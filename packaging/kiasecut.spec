@@ -42,6 +42,19 @@ if dsp.compiler():
 elif dsp._read(dsp_lib + ".stamp") != dsp._stamp():
     raise SystemExit("No C compiler, and no up-to-date sound library for " + dsp.platform_tag())
 
+# whisper.cpp's whisper-cli for 自動字幕 (tools/build_whisper.py): without git / cmake / a compiler the build goes on without it,
+# and 自動字幕 then looks for one the user put in tools/ or set in KIASECUT_WHISPER
+import build_whisper  # noqa: E402
+import subprocess  # noqa: E402
+whisper_files = []
+try:
+    whisper_exe = build_whisper.build()
+    whisper_files = [(whisper_exe, "whisper")]
+    whisper_license = (build_whisper.LICENSE, "LICENSES/third-party")
+except (SystemExit, subprocess.CalledProcessError, OSError) as _why:
+    print("WARNING: whisper-cli not built in (" + str(_why) + "): 自動字幕 needs one set up by hand")
+    whisper_license = None
+
 app = Analysis([os.path.join(SPECPATH, "entry.py")], pathex=[ROOT],
                hiddenimports=["kiasecut.fxthumbs", "kiasecut.prewarm", "kiasecut.wikibuild"],
                datas=[(os.path.join(ROOT, "kiasecut", "filters"), "kiasecut/filters"),
@@ -52,8 +65,8 @@ app = Analysis([os.path.join(SPECPATH, "entry.py")], pathex=[ROOT],
                       (commit_stamp, "kiasecut"),
                       (os.path.join(ROOT, "LICENSE"), "."),
                       (os.path.join(ROOT, "THIRD-PARTY-NOTICES.md"), "."),
-                      (os.path.join(ROOT, "LICENSES"), "LICENSES")],
-               binaries=[(dsp_lib, "kiasecut/dsp/bin/" + dsp.platform_tag())],
+                      (os.path.join(ROOT, "LICENSES"), "LICENSES"), *([whisper_license] if whisper_license else [])],
+               binaries=[(dsp_lib, "kiasecut/dsp/bin/" + dsp.platform_tag()), *whisper_files],
               excludes=["tkinter", "kiasecut.engine", "kiasedesign"])     # (KiaseDesign does not ship yet: kiasecut/features.py)
 app.binaries = no_mlt(app.binaries)
 import slim_qt  # noqa: E402  (tools/: the Qt the program never uses - Quick, QML, Pdf, Qt's own FFmpeg... - stays out)
