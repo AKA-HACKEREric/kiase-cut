@@ -14,7 +14,7 @@ import sys
 import tempfile
 import urllib.request
 
-from .build import find_ffmpeg
+from .build import android_program, find_ffmpeg
 from .i18n import tr
 
 US = 1_000_000
@@ -52,6 +52,8 @@ def program():
     over = os.environ.get("KIASECUT_WHISPER")
     if over and os.path.exists(over):
         return over
+    if android_program("whisper-cli"):                  # (libwhisper-cli.so in the app's native library directory)
+        return android_program("whisper-cli")
     exe = ".exe" if sys.platform == "win32" else ""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for name in ("whisper-cli", "whisper-cpp"):
