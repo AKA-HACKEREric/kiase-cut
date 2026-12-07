@@ -3,7 +3,7 @@ recognises it in the background (autosub.py) and hands the words back as resultR
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
-from .. import autosub, build
+from .. import autosub, build, edit
 from ..i18n import tr
 from .inspector import ComboBox
 
@@ -13,14 +13,14 @@ class Worker(QThread):
     done = Signal(list)
     failed = Signal(str)
 
-    def __init__(self, clip, stream, lang, model, prompt="", vad=True):
+    def __init__(self, clips, stream, lang, model, prompt="", vad=True):
         super().__init__()
-        self.clip, self.stream, self.lang, self.model, self.prompt, self.vad = clip, stream, lang, model, prompt, vad
+        self.clips, self.stream, self.lang, self.model, self.prompt, self.vad = clip, stream, lang, model, prompt, vad
         self.stop = False
 
     def run(self):
         try:
-            self.done.emit(autosub.transcribe_clip(self.clip, self.stream, self.lang, self.model, self.step.emit, lambda: self.stop, self.prompt, self.vad))
+            self.done.emit(autosub.transcribe_clips(self.clips, self.stream, self.lang, self.model, self.step.emit, lambda: self.stop, self.prompt, self.vad))
         except autosub.Cancelled:
             self.failed.emit("")
         except Exception as exc:
@@ -30,10 +30,15 @@ class Worker(QThread):
 class AutoSubDialog(QDialog):
     resultReady = Signal(list, object)
 
-    def __init__(self, clip, tracks, parent=None):
-        """clip: the sound clip; tracks: the level's tracks (the picture ones can take the words)."""
+    def __init__(self, clips, tracks, parent=None):
+        """clips: the selected sound clips (the first one is the primary); tracks: the level's tracks (the picture ones can
+        take the words, and the sound ones can be listened to whole)."""
         super().__init__(parent)
-        self.clip = clip
+        clip = clips[0]
+        here = next((t["clips"] for t in tracks if any(c["id"] == clip["id"] for c in t["clips"])), clips)
+        self.track_clips = [c for c in here if edit.has_sound(c) and c.get("media")]
+        picked = {c["id"] for c in clips}
+        self.clips = [c for c in self.track_clips if c["id"] in picked] or clips      # (the sounds of one track: on two they would overlap)
         self.worker = None
         self.setWindowTitle(tr("自動字幕"))
         self.setModal(True)
@@ -46,6 +51,12 @@ class AutoSubDialog(QDialog):
             self.stream.addItem(build.stream_label(streams, n) if streams else tr("音軌 {n}").format(n=1), n)
         self.stream.setCurrentIndex(min(build.audio_stream(clip), self.stream.count() - 1))
         form.addRow(tr("音軌"), self.stream)
+        self.scope = ComboBox()
+        self.scope.addItem(tr("選取的片段（{n} 個）").format(n=len(self.clips)), "selected")
+        if len(self.track_clips) > len(self.clips):
+            self.scope.addItem(tr("整條軌道（{n} 個片段）").format(n=len(self.track_clips)), "track")
+            self.scope.setCurrentIndex(1 if len(self.clips) == 1 else 0)
+        form.addRow(tr("範圍"), self.scope)
         self.lang = ComboBox()
         for k, name in (("zh", tr("中文")), ("en", "English"), ("auto", tr("自動偵測（中英夾雜）"))):
             self.lang.addItem(name, k)
@@ -88,9 +99,9 @@ class AutoSubDialog(QDialog):
             self.go.setEnabled(False)
 
     def start(self):
-        for w in (self.stream, self.lang, self.model, self.prompt, self.vad, self.track, self.go):
+        for w in (self.stream, self.scope, self.lang, self.model, self.prompt, self.vad, self.track, self.go):
             w.setEnabled(False)
-        self.worker = Worker(self.clip, self.stream.currentData(), self.lang.currentData(), self.model.currentData(), self.prompt.text(), self.vad.isChecked())
+        self.worker = Worker(self.track_clips if self.scope.currentData() == "track" else self.clips, self.stream.currentData(), self.lang.currentData(), self.model.currentData(), self.prompt.text(), self.vad.isChecked())
         self.worker.step.connect(self.status.setText)
         self.worker.done.connect(self._done)
         self.worker.failed.connect(self._failed)
@@ -105,7 +116,7 @@ class AutoSubDialog(QDialog):
             self.reject()
             return
         self.status.setText(msg)
-        for w in (self.stream, self.lang, self.model, self.prompt, self.vad, self.track, self.go):
+        for w in (self.stream, self.scope, self.lang, self.model, self.prompt, self.vad, self.track, self.go):
             w.setEnabled(True)
 
     def reject(self):

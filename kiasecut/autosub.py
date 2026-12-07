@@ -6,18 +6,24 @@ app, they are downloaded from Hugging Face the first time one is used, into the 
 
 A clip's sound is cut to the stretch the clip plays, made 16 kHz mono by ffmpeg, and recognised; the words come back with
 times of that stretch, which timeline_times() turns into times of the timeline (the clip's start, its speed)."""
+import collections
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.request
+import wave
 
-from .build import android_program, find_ffmpeg
+import numpy as np
+
+from .build import android_program, audio_streams, find_ffmpeg, media_start
 from .i18n import tr
 
 US = 1_000_000
+RATE = 16000
 BASE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
 MODELS = {                                    # name: (file, bytes): the quantised ones whisper.cpp publishes
     "small": ("ggml-small-q5_1.bin", 190_085_487),
@@ -132,8 +138,8 @@ def _us(s):
     return ((int(h) * 60 + int(m)) * 60 + int(sec)) * US + int(ms.ljust(3, "0")) * 1000
 
 
-def parse_srt(text):
-    """[(start_us, end_us, words)] of an SRT (or VTT) text."""
+def parse_srt(text, raw=False):
+    """[(start_us, end_us, words)] of an SRT (or VTT) text. raw: the words as written (a word's leading space kept)."""
     out = []
     for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n").strip()):
         lines = [ln for ln in block.split("\n") if ln.strip()]
@@ -145,8 +151,8 @@ def parse_srt(text):
             start, end = _us(a), _us(b.split()[0])
         except (AttributeError, ValueError, IndexError):
             continue
-        words = " ".join(ln.strip() for ln in lines[i + 1:]).strip()
-        if words:
+        words = "".join(lines[i + 1:]) if raw else " ".join(ln.strip() for ln in lines[i + 1:]).strip()
+        if words.strip():
             out.append((start, end, words))
     return out
 
@@ -164,66 +170,156 @@ def to_vtt(items):
     return "WEBVTT\n\n" + "".join(f"{_stamp(a, '.')} --> {_stamp(b, '.')}\n{w}\n\n" for a, b, w in items)
 
 
-def recognise(wav, model, lang, cancelled=None, prompt="", vad=False):
-    """[(start_us, end_us, words)] of a 16 kHz wav, by whisper-cli."""
+CLAUSE_END = "，。、；：,.;:"                       # (a pause in speech: a line ends here and the mark is left off)
+SENTENCE_END = "？！?!"                              # (ends a line too, and stays)
+LINE_CHARS = 20                                     # (longest a line gets before it is cut at the next word)
+LINE_PAUSE_US = 800_000                             # (a silence this long between two words starts a new line)
+TRADITIONAL = "以下是繁體中文的句子。"                  # (the prompt that makes Chinese come out in traditional characters)
+
+
+def group_lines(tokens):
+    """Subtitle lines [(start_us, end_us, words)] from whisper's words one by one (parse_srt raw=True): a line ends at a
+    mark of speech, at a pause, or when it has LINE_CHARS characters."""
+    out, cur = [], []
+
+    def flush():
+        text = "".join(t[2] for t in cur).strip()
+        if text:
+            out.append((cur[0][0], cur[-1][1], text))
+        cur.clear()
+
+    for a, b, w in tokens:
+        mark = w.strip()
+        if mark and all(ch in CLAUSE_END + SENTENCE_END for ch in mark):
+            if cur and any(ch in SENTENCE_END for ch in mark):
+                cur.append((cur[-1][1], cur[-1][1], mark))           # (the mark stays, without a time of its own)
+            if cur:
+                flush()
+            continue
+        if cur and (a - cur[-1][1] >= LINE_PAUSE_US or len("".join(t[2] for t in cur).strip()) + len(mark) > LINE_CHARS):
+            flush()
+        cur.append((a, b, w))
+    if cur:
+        flush()
+    return out
+
+
+def threads():
+    """How many threads whisper-cli computes with (its own default is 4)."""
+    n = os.cpu_count() or 4
+    return 4 if sys.platform == "android" else max(4, min(n - 2, 10))
+
+
+def recognise(wav, model, lang, cancelled=None, prompt="", vad=False, progress=None):
+    """[(start_us, end_us, words)] of a 16 kHz wav, by whisper-cli. progress(percent) as it goes."""
     exe = program()
     if not exe:
         raise AutoSubError(tr("找不到 whisper.cpp 的 whisper-cli：放在程式的 tools 資料夾，或設定環境變數 KIASECUT_WHISPER。"))
     if lang not in LANGUAGES:
         raise AutoSubError(f"language {lang}")
     base = wav[:-4]
-    cmd = [exe, "-m", model_path(model) if model in MODELS else model, "-f", wav, "-l", lang, "-osrt", "-of", base, "-np"]
+    cmd = [exe, "-m", model_path(model) if model in MODELS else model, "-f", wav, "-l", lang, "-osrt", "-of", base, "-np",
+           "-pp", "-t", str(threads())]
     if vad:
         cmd += ["--vad", "-vm", model_path("vad")]
-    if prompt.strip():                                  # (words to lean towards: names, terms, how it is written)
-        cmd += ["--prompt", prompt.strip(), "--carry-initial-prompt"]
+    cmd += ["-ml", "1"]                                 # (every word with its own time: the lines are cut by group_lines)
+    words = prompt.strip()                              # (words to lean towards: names, terms, how it is written)
+    if lang == "zh":
+        cmd += ["--prompt", TRADITIONAL + words] + (["--carry-initial-prompt"] if words else [])
+    elif words:
+        cmd += ["--prompt", words, "--carry-initial-prompt"]
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
-    err = b""
+    tail = collections.deque(maxlen=8)
+
+    def pump():                                         # (its progress and its complaints both come on stderr)
+        for raw in proc.stderr:
+            line = raw.decode(errors="replace").strip()
+            m = re.search(r"progress\s*=\s*(\d+)%", line)
+            if m and progress:
+                progress(int(m.group(1)))
+            elif line:
+                tail.append(line)
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
     while True:
         try:
-            _, err = proc.communicate(timeout=0.3)
+            proc.wait(timeout=0.3)
             break
         except subprocess.TimeoutExpired:
             if cancelled and cancelled():
                 proc.kill()
-                proc.communicate()
+                proc.wait()
                 raise Cancelled(tr("已取消"))
+    reader.join(2)
     if proc.returncode != 0 or not os.path.exists(base + ".srt"):
-        raise AutoSubError(err.decode(errors="replace").strip()[-300:] or tr("辨識失敗"))
+        raise AutoSubError("\n".join(tail)[-300:] or tr("辨識失敗"))
     with open(base + ".srt", encoding="utf-8", errors="replace") as f:
-        return parse_srt(f.read())
+        return group_lines(parse_srt(f.read(), raw=True))
 
 
-def timeline_times(items, clip):
-    """The words as (start_us, end_us, words) on the timeline: the clip's start plus the time into its stretch, over its
-    speed; what falls outside the clip is cut off and a line never runs into the next one."""
-    speed = float(clip.get("speed") or 1.0) or 1.0
-    top = clip["start_us"] + clip["duration_us"]
-    out = []
-    for a, b, words in items:
-        a = clip["start_us"] + round(a / speed)
-        b = min(clip["start_us"] + round(b / speed), top)
-        if a >= top or b <= a:
-            continue
-        out.append([a, b, words])
-    for cur, nxt in zip(out, out[1:]):
-        cur[1] = min(cur[1], nxt[0])
-    return [(a, b, w) for a, b, w in out if b > a]
+def _decode(path, stream):
+    """The whole sound stream as 16 kHz mono int16, and the time its first sample is at."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise AutoSubError(tr("找不到 ffmpeg"))
+    r = subprocess.run([ffmpeg, "-v", "error", "-i", path, "-map", f"0:a:{stream}", "-vn", "-ac", "1", "-ar", str(RATE),
+                        "-f", "s16le", "-"], capture_output=True, timeout=6 * 3600, creationflags=NO_WINDOW)
+    if r.returncode != 0 and not r.stdout:
+        raise AutoSubError(r.stderr.decode(errors="replace").strip()[-300:] or tr("讀不到聲音"))
+    return np.frombuffer(r.stdout, np.int16), media_start(path, stream)
 
 
-def transcribe_clip(clip, stream, lang, model, progress=None, cancelled=None, prompt="", vad=True):
-    """Words of a sound clip's sound stream on the timeline: [(start_us, end_us, words)]. progress(text) says the step."""
+def mix_wav(clips, stream, dst, cancelled=None):
+    """One 16 kHz mono wav of the sound of clips as they stand on the timeline (a gap is silence; a clip's speed is
+    applied), starting at the first clip's start. Each file is read once, however many clips cut it up. Returns that
+    start (us)."""
+    t0 = min(c["start_us"] for c in clips)
+    out = np.zeros(max(round((max(c["start_us"] + c["duration_us"] for c in clips) - t0) / US * RATE), 1), np.int16)
+    whole = {}
+    for c in clips:
+        if cancelled and cancelled():
+            raise Cancelled(tr("已取消"))
+        path = c["media"]["path"]
+        n = stream if stream < max(len(audio_streams(path)), 1) else 0     # (a file with fewer sounds: its first)
+        if (path, n) not in whole:
+            whole[path, n] = _decode(path, n)
+        pcm, lead = whole[path, n]
+        speed = float(c.get("speed") or 1.0) or 1.0
+        n_out = round(c["duration_us"] / US * RATE)
+        first = round((c.get("source_start_us", 0) / US - lead) * RATE)
+        want = round(n_out * speed)
+        seg = pcm[max(first, 0):max(first, 0) + want + min(first, 0)] if want > 0 else pcm[:0]
+        if first < 0:
+            seg = np.concatenate([np.zeros(min(-first, want), np.int16), seg])
+        if len(seg) and speed != 1.0:
+            seg = np.interp(np.linspace(0, len(seg) - 1, n_out), np.arange(len(seg)), seg).astype(np.int16)
+        at = round((c["start_us"] - t0) / US * RATE)
+        seg = seg[:max(min(len(seg), len(out) - at), 0)]
+        out[at:at + len(seg)] = seg
+    with wave.open(dst, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(out.tobytes())
+    return t0
+
+
+def transcribe_clips(clips, stream, lang, model, progress=None, cancelled=None, prompt="", vad=True):
+    """Words of the sound of clips (sound clips of one track, in any number) as [(start_us, end_us, words)] on the
+    timeline. The clips are joined into one sound where they stand and recognised in one go. progress(text) says the step."""
     say = progress or (lambda text: None)
     for need in (model, *(["vad"] if vad else [])):
         if not has_model(need):
             say(tr("下載模型…"))
             download_model(need, lambda d, t: say(tr("下載模型… {p}%").format(p=100 * d // max(t, 1))), cancelled)
-    src = clip.get("source_start_us", 0)
-    speed = float(clip.get("speed") or 1.0) or 1.0
     with tempfile.TemporaryDirectory(prefix="kiasecut-sub-") as tmp:
         wav = os.path.join(tmp, "sound.wav")
         say(tr("讀出聲音…"))
-        extract_wav(clip["media"]["path"], stream, src, round(clip["duration_us"] * speed), wav)
+        t0 = mix_wav(clips, stream, wav, cancelled)
         say(tr("辨識中…"))
-        items = recognise(wav, model, lang, cancelled, prompt, vad)
-    return timeline_times(items, clip)
+        items = recognise(wav, model, lang, cancelled, prompt, vad, lambda p: say(tr("辨識中… {p}%").format(p=p)))
+    out = [[a + t0, b + t0, w] for a, b, w in items]
+    for cur, nxt in zip(out, out[1:]):
+        cur[1] = min(cur[1], nxt[0])                    # (a line never runs into the next)
+    return [(a, b, w) for a, b, w in out if b > a]

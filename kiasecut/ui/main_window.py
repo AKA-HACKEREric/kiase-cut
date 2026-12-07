@@ -4130,7 +4130,7 @@ class MainWindow(QMainWindow):
         if not self.proj or not clips:
             self.statusBar().showMessage(tr("先在時間軸上選取有聲音的片段"), 3000)
             return
-        dlg = autosub_dialog.AutoSubDialog(clips[0], self.container()["tracks"], self)
+        dlg = autosub_dialog.AutoSubDialog(clips, self.container()["tracks"], self)
         dlg.resultReady.connect(lambda items, tid: self.apply("自動字幕", edit.add_subtitles, items, tid))
         dlg.exec()
 

@@ -22,10 +22,33 @@ class AutoSub(unittest.TestCase):
         self.assertEqual(autosub.parse_srt(autosub.to_srt(items)), items)
         self.assertEqual(autosub.parse_srt(autosub.to_vtt(items)), items)
 
-    def test_timeline_times(self):
-        clip = {"start_us": 10 * S, "duration_us": 2 * S, "speed": 2.0}
-        out = autosub.timeline_times([(0, 2 * S, "a"), (2 * S, 3 * S, "b"), (5 * S, 6 * S, "c")], clip)
-        self.assertEqual(out, [(10 * S, 11 * S, "a"), (11 * S, 11_500_000, "b")])
+    def test_group_lines(self):
+        t = lambda a, b, w: (int(a * S), int(b * S), w)
+        toks = [t(0, .3, "就"), t(.3, .6, "會"), t(.6, .9, "缺"), t(.9, 1.0, "，"), t(1.0, 1.3, "但"), t(1.3, 1.6, "是"),
+                t(1.6, 1.7, "？"), t(3.0, 3.3, "好"), t(3.3, 3.5, " hello"), t(3.5, 3.7, " world")]
+        self.assertEqual(autosub.group_lines(toks), [(0, 900_000, "就會缺"), (1_000_000, 1_600_000, "但是？"),
+                                                     (3_000_000, 3_700_000, "好 hello world")])        # (a pause cut the last one off)
+        long = [t(i * .1, i * .1 + .1, "字") for i in range(30)]
+        self.assertEqual([len(w) for _, _, w in autosub.group_lines(long)], [20, 10])
+
+    def test_mix_wav_puts_each_clip_where_it_stands(self):
+        import wave
+        import numpy as np
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "s.wav")
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=f=440:d=6", "-ar", "16000", src], check=True)
+            media = {"path": src, "duration_us": 6 * S}
+            clips = [{"start_us": 10 * S, "duration_us": 2 * S, "source_start_us": 0, "media": media},
+                     {"start_us": 14 * S, "duration_us": S, "source_start_us": 1 * S, "media": media, "speed": 2.0}]   # (2 s of source in 1 s)
+            dst = os.path.join(tmp, "m.wav")
+            t0 = autosub.mix_wav(clips, 0, dst)
+            with wave.open(dst) as w:
+                pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(float)
+            self.assertEqual(t0, 10 * S)
+            self.assertEqual(len(pcm), 5 * 16000)                              # 10 s to 15 s
+            loud = lambda a, b: np.abs(pcm[int(a * 16000):int(b * 16000)]).mean() > 1000
+            self.assertTrue(loud(0, 2) and loud(4, 5))
+            self.assertFalse(loud(2.2, 3.8))                                    # the gap is silent
 
     def test_add_subtitles(self):
         p = proj()
@@ -51,11 +74,12 @@ class AutoSub(unittest.TestCase):
                 items = autosub.recognise(wav, "x.bin", "zh", prompt="缺斤少兩", vad=True)
             finally:
                 del os.environ["KIASECUT_WHISPER"]
-            self.assertEqual(items[0][2], "你好")
+            self.assertTrue(items[0][2].startswith("你好"))
             with open(fake + ".args", encoding="utf-8") as f:
                 args = f.read()
-                self.assertIn("--prompt 缺斤少兩", args)
+                self.assertIn("--prompt " + autosub.TRADITIONAL + "缺斤少兩", args)
                 self.assertIn("--vad -vm", args)
+                self.assertIn("-ml 1", args)
 
 
 if __name__ == "__main__":
