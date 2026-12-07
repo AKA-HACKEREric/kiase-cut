@@ -1770,4 +1770,7 @@ TEXTS = {
     "沒有辨識到任何話": "No speech was recognised",
     "字幕要放在沒有鎖定的畫面軌道上": "Subtitles go on an unlocked picture track",
     "那條軌道上沒有空位": "No room on that track",
+    "提示詞": "Prompt",
+    "例如：缺斤少兩、人名、專有名詞": "e.g. names, terms, unusual words",
+    "這支影片會出現的詞：辨識時會比較傾向用這些字，不保證每次都對": "Words this video uses: recognition leans towards them, but it is not always right",
 }

@@ -22,6 +22,7 @@ BASE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
 MODELS = {                                    # name: (file, bytes): the quantised ones whisper.cpp publishes
     "small": ("ggml-small-q5_1.bin", 190_085_487),
     "medium": ("ggml-medium-q5_0.bin", 539_212_467),
+    "large-v3-turbo": ("ggml-large-v3-turbo-q5_0.bin", 574_041_195),
 }
 LANGUAGES = ("zh", "en", "auto")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -161,7 +162,7 @@ def to_vtt(items):
     return "WEBVTT\n\n" + "".join(f"{_stamp(a, '.')} --> {_stamp(b, '.')}\n{w}\n\n" for a, b, w in items)
 
 
-def recognise(wav, model, lang, cancelled=None):
+def recognise(wav, model, lang, cancelled=None, prompt=""):
     """[(start_us, end_us, words)] of a 16 kHz wav, by whisper-cli."""
     exe = program()
     if not exe:
@@ -170,6 +171,8 @@ def recognise(wav, model, lang, cancelled=None):
         raise AutoSubError(f"language {lang}")
     base = wav[:-4]
     cmd = [exe, "-m", model_path(model) if model in MODELS else model, "-f", wav, "-l", lang, "-osrt", "-of", base, "-np"]
+    if prompt.strip():                                  # (words to lean towards: names, terms, how it is written)
+        cmd += ["--prompt", prompt.strip(), "--carry-initial-prompt"]
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
     err = b""
     while True:
@@ -204,7 +207,7 @@ def timeline_times(items, clip):
     return [(a, b, w) for a, b, w in out if b > a]
 
 
-def transcribe_clip(clip, stream, lang, model, progress=None, cancelled=None):
+def transcribe_clip(clip, stream, lang, model, progress=None, cancelled=None, prompt=""):
     """Words of a sound clip's sound stream on the timeline: [(start_us, end_us, words)]. progress(text) says the step."""
     say = progress or (lambda text: None)
     if not has_model(model):
@@ -217,5 +220,5 @@ def transcribe_clip(clip, stream, lang, model, progress=None, cancelled=None):
         say(tr("讀出聲音…"))
         extract_wav(clip["media"]["path"], stream, src, round(clip["duration_us"] * speed), wav)
         say(tr("辨識中…"))
-        items = recognise(wav, model, lang, cancelled)
+        items = recognise(wav, model, lang, cancelled, prompt)
     return timeline_times(items, clip)

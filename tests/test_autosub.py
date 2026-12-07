@@ -40,17 +40,19 @@ class AutoSub(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fake = os.path.join(tmp, "whisper-cli")
             with open(fake, "w") as f:
-                f.write('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = "-of" ] && of="$2"; shift; done\n'
+                f.write('#!/bin/sh\necho "$@" > "$0.args"\nwhile [ $# -gt 0 ]; do [ "$1" = "-of" ] && of="$2"; shift; done\n'
                         f'printf %b {SRT!r} > "$of.srt"\n'.replace("\\n", "\\n"))
             os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
             wav = os.path.join(tmp, "a.wav")
             subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", wav], check=True)
             os.environ["KIASECUT_WHISPER"] = fake
             try:
-                items = autosub.recognise(wav, "x.bin", "zh")
+                items = autosub.recognise(wav, "x.bin", "zh", prompt="缺斤少兩")
             finally:
                 del os.environ["KIASECUT_WHISPER"]
             self.assertEqual(items[0][2], "你好")
+            with open(fake + ".args", encoding="utf-8") as f:
+                self.assertIn("--prompt 缺斤少兩", f.read())
 
 
 if __name__ == "__main__":
