@@ -79,7 +79,7 @@ from .browsers import CATEGORY_BROWSER as BROWSER_OF, LazyPage, MinePage, Source
 from .vfx_panel import VfxPanel, dropped_fx
 from .vfxnodes import dropped_vfx
 from .vfxnodes import VfxNodePanel
-from . import androidbar, androidfiles, appevents, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
+from . import androidbar, androidfiles, appevents, autosub_dialog, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
 from .livesync import LiveSync
 from .rack_panel import RackPanel
 from .steadylabel import SteadyLabel
@@ -1459,6 +1459,7 @@ class MainWindow(QMainWindow):
         add(m, N_("全選片段"), lambda: self.timeline.select_all())
         add(m, N_("取消選取"), self.do_deselect)
         add(m, N_("新增文字"), self.do_text)
+        add(m, N_("自動字幕…"), self.do_auto_subtitles)
         viz_menu = m.addMenu(tr("新增 Audio Visualizer"))
         for kind, name in viz.KINDS.items():
             add(viz_menu, name, lambda _=False, k=kind: self.add_visualizer(k))
@@ -4122,6 +4123,16 @@ class MainWindow(QMainWindow):
     def do_text(self):
         if self.proj:
             self.apply("新增文字", edit.add_text, self.edge_us(), select=lambda c: c["id"])
+
+    def do_auto_subtitles(self):
+        """自動字幕…: the selected sound clip's speech written as text clips (autosub.py), on a track of the user's choice."""
+        clips = [c for c in self.timeline.selected_clips_primary_first() if edit.has_sound(c) and c.get("media")]
+        if not self.proj or not clips:
+            self.statusBar().showMessage(tr("先在時間軸上選取有聲音的片段"), 3000)
+            return
+        dlg = autosub_dialog.AutoSubDialog(clips[0], self.container()["tracks"], self)
+        dlg.resultReady.connect(lambda items, tid: self.apply("自動字幕", edit.add_subtitles, items, tid))
+        dlg.exec()
 
     def apply_each(self, label, fn, ids, *args, merge=None):
         """fn(level, clip id, *args) for every clip of a selection, as one undo step."""
