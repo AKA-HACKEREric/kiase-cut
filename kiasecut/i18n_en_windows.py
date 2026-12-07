@@ -1773,4 +1773,6 @@ TEXTS = {
     "提示詞": "Prompt",
     "例如：缺斤少兩、人名、專有名詞": "e.g. names, terms, unusual words",
     "這支影片會出現的詞：辨識時會比較傾向用這些字，不保證每次都對": "Words this video uses: recognition leans towards them, but it is not always right",
+    "只辨識有人聲的地方": "Recognise only where there is a voice",
+    "先找出有人說話的地方再辨識：字幕的時間貼著人聲，靜音裡不會多出字；第一次使用要另外下載約 1 MB": "Finds where someone speaks first: subtitle times follow the voice and silence gets no words; downloads about 1 MB the first time",
 }

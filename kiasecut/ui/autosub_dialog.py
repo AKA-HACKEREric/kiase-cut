@@ -1,7 +1,7 @@
 """自動字幕…: asks which sound of the selected clip to listen to, the language, the model and the track the words go to, then
 recognises it in the background (autosub.py) and hands the words back as resultReady([(start_us, end_us, words)], track id)."""
 from PySide6.QtCore import QThread, Signal
-from PySide6.QtWidgets import QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
+from PySide6.QtWidgets import QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
 from .. import autosub, build
 from ..i18n import tr
@@ -13,14 +13,14 @@ class Worker(QThread):
     done = Signal(list)
     failed = Signal(str)
 
-    def __init__(self, clip, stream, lang, model, prompt=""):
+    def __init__(self, clip, stream, lang, model, prompt="", vad=True):
         super().__init__()
-        self.clip, self.stream, self.lang, self.model, self.prompt = clip, stream, lang, model, prompt
+        self.clip, self.stream, self.lang, self.model, self.prompt, self.vad = clip, stream, lang, model, prompt, vad
         self.stop = False
 
     def run(self):
         try:
-            self.done.emit(autosub.transcribe_clip(self.clip, self.stream, self.lang, self.model, self.step.emit, lambda: self.stop, self.prompt))
+            self.done.emit(autosub.transcribe_clip(self.clip, self.stream, self.lang, self.model, self.step.emit, lambda: self.stop, self.prompt, self.vad))
         except autosub.Cancelled:
             self.failed.emit("")
         except Exception as exc:
@@ -59,6 +59,10 @@ class AutoSubDialog(QDialog):
         self.prompt.setPlaceholderText(tr("例如：缺斤少兩、人名、專有名詞"))
         self.prompt.setToolTip(tr("這支影片會出現的詞：辨識時會比較傾向用這些字，不保證每次都對"))
         form.addRow(tr("提示詞"), self.prompt)
+        self.vad = QCheckBox(tr("只辨識有人聲的地方"))
+        self.vad.setChecked(True)
+        self.vad.setToolTip(tr("先找出有人說話的地方再辨識：字幕的時間貼著人聲，靜音裡不會多出字；第一次使用要另外下載約 1 MB"))
+        form.addRow("", self.vad)
         self.track = ComboBox()
         self.track.addItem(tr("新軌道"), None)
         for t in reversed(tracks):
@@ -84,9 +88,9 @@ class AutoSubDialog(QDialog):
             self.go.setEnabled(False)
 
     def start(self):
-        for w in (self.stream, self.lang, self.model, self.prompt, self.track, self.go):
+        for w in (self.stream, self.lang, self.model, self.prompt, self.vad, self.track, self.go):
             w.setEnabled(False)
-        self.worker = Worker(self.clip, self.stream.currentData(), self.lang.currentData(), self.model.currentData(), self.prompt.text())
+        self.worker = Worker(self.clip, self.stream.currentData(), self.lang.currentData(), self.model.currentData(), self.prompt.text(), self.vad.isChecked())
         self.worker.step.connect(self.status.setText)
         self.worker.done.connect(self._done)
         self.worker.failed.connect(self._failed)
@@ -101,7 +105,7 @@ class AutoSubDialog(QDialog):
             self.reject()
             return
         self.status.setText(msg)
-        for w in (self.stream, self.lang, self.model, self.prompt, self.track, self.go):
+        for w in (self.stream, self.lang, self.model, self.prompt, self.vad, self.track, self.go):
             w.setEnabled(True)
 
     def reject(self):

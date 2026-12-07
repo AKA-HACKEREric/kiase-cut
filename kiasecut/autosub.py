@@ -24,6 +24,8 @@ MODELS = {                                    # name: (file, bytes): the quantis
     "medium": ("ggml-medium-q5_0.bin", 539_212_467),
     "large-v3-turbo": ("ggml-large-v3-turbo-q5_0.bin", 574_041_195),
 }
+VAD = ("ggml-silero-v5.1.2.bin", 885_098)                   # the speech finder (whisper.cpp's own): the words are timed where there is a voice
+VAD_URL = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/"
 LANGUAGES = ("zh", "en", "auto")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -69,7 +71,7 @@ def program():
 
 
 def model_path(name):
-    return os.path.join(data_dir(), MODELS[name][0])
+    return os.path.join(data_dir(), VAD[0] if name == "vad" else MODELS[name][0])
 
 
 def has_model(name):
@@ -80,12 +82,12 @@ def has_model(name):
 def download_model(name, progress=None, cancelled=None):
     """Fetch a model to the data folder (progress(done, total) in bytes; cancelled() true stops it). Written to a .part
     file first, so a stopped download is never taken for a model."""
-    fname, size = MODELS[name]
+    fname, size = VAD if name == "vad" else MODELS[name]
     dst = model_path(name)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     part = dst + ".part"
     try:
-        req = urllib.request.Request(BASE_URL + fname, headers={"User-Agent": "kiasecut"})
+        req = urllib.request.Request((VAD_URL if name == "vad" else BASE_URL) + fname, headers={"User-Agent": "kiasecut"})
         with urllib.request.urlopen(req, timeout=30) as r, open(part, "wb") as f:
             total = int(r.headers.get("Content-Length") or size)
             done = 0
@@ -162,7 +164,7 @@ def to_vtt(items):
     return "WEBVTT\n\n" + "".join(f"{_stamp(a, '.')} --> {_stamp(b, '.')}\n{w}\n\n" for a, b, w in items)
 
 
-def recognise(wav, model, lang, cancelled=None, prompt=""):
+def recognise(wav, model, lang, cancelled=None, prompt="", vad=False):
     """[(start_us, end_us, words)] of a 16 kHz wav, by whisper-cli."""
     exe = program()
     if not exe:
@@ -171,6 +173,8 @@ def recognise(wav, model, lang, cancelled=None, prompt=""):
         raise AutoSubError(f"language {lang}")
     base = wav[:-4]
     cmd = [exe, "-m", model_path(model) if model in MODELS else model, "-f", wav, "-l", lang, "-osrt", "-of", base, "-np"]
+    if vad:
+        cmd += ["--vad", "-vm", model_path("vad")]
     if prompt.strip():                                  # (words to lean towards: names, terms, how it is written)
         cmd += ["--prompt", prompt.strip(), "--carry-initial-prompt"]
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
@@ -207,12 +211,13 @@ def timeline_times(items, clip):
     return [(a, b, w) for a, b, w in out if b > a]
 
 
-def transcribe_clip(clip, stream, lang, model, progress=None, cancelled=None, prompt=""):
+def transcribe_clip(clip, stream, lang, model, progress=None, cancelled=None, prompt="", vad=True):
     """Words of a sound clip's sound stream on the timeline: [(start_us, end_us, words)]. progress(text) says the step."""
     say = progress or (lambda text: None)
-    if not has_model(model):
-        say(tr("下載模型…"))
-        download_model(model, lambda d, t: say(tr("下載模型… {p}%").format(p=100 * d // max(t, 1))), cancelled)
+    for need in (model, *(["vad"] if vad else [])):
+        if not has_model(need):
+            say(tr("下載模型…"))
+            download_model(need, lambda d, t: say(tr("下載模型… {p}%").format(p=100 * d // max(t, 1))), cancelled)
     src = clip.get("source_start_us", 0)
     speed = float(clip.get("speed") or 1.0) or 1.0
     with tempfile.TemporaryDirectory(prefix="kiasecut-sub-") as tmp:
@@ -220,5 +225,5 @@ def transcribe_clip(clip, stream, lang, model, progress=None, cancelled=None, pr
         say(tr("讀出聲音…"))
         extract_wav(clip["media"]["path"], stream, src, round(clip["duration_us"] * speed), wav)
         say(tr("辨識中…"))
-        items = recognise(wav, model, lang, cancelled, prompt)
+        items = recognise(wav, model, lang, cancelled, prompt, vad)
     return timeline_times(items, clip)

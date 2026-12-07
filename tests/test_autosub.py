@@ -48,12 +48,14 @@ class AutoSub(unittest.TestCase):
             subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", wav], check=True)
             os.environ["KIASECUT_WHISPER"] = fake
             try:
-                items = autosub.recognise(wav, "x.bin", "zh", prompt="缺斤少兩")
+                items = autosub.recognise(wav, "x.bin", "zh", prompt="缺斤少兩", vad=True)
             finally:
                 del os.environ["KIASECUT_WHISPER"]
             self.assertEqual(items[0][2], "你好")
             with open(fake + ".args", encoding="utf-8") as f:
-                self.assertIn("--prompt 缺斤少兩", f.read())
+                args = f.read()
+                self.assertIn("--prompt 缺斤少兩", args)
+                self.assertIn("--vad -vm", args)
 
 
 if __name__ == "__main__":
