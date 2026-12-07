@@ -846,7 +846,7 @@ def add_text(proj, at_us, content=None, duration_us=None, track_id=None, style=N
 
 
 SUBTITLE_STYLE = {"size": 5.0, "stroke_on": True, "stroke": 3.0, "stroke_color": [0.0, 0.0, 0.0], "align": "center"}
-SUBTITLE_Y = 0.38                               # (canvas fractions, down: near the bottom)
+SUBTITLE_Y = -0.38                              # (canvas fractions, y is up: near the bottom)
 
 
 def add_subtitles(proj, items, track_id=None):

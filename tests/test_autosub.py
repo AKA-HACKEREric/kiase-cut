@@ -33,6 +33,7 @@ class AutoSub(unittest.TestCase):
         self.assertEqual([c["text"]["content"] for c in clips], ["one", "two"])
         tracks = {t["id"] for t in p["tracks"] if any(c in t["clips"] for c in clips)}
         self.assertEqual(len(tracks), 1)
+        self.assertLess(clips[0]["transform"]["y"], 0)            # (y is up: the bottom of the picture)
         with self.assertRaises(edit.EditError):
             edit.add_subtitles(p, [])
 
