@@ -2713,7 +2713,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             if e.modifiers() & Qt.ControlModifier or typed is not None:    # Ctrl: move freely
                 self.guides = []
             else:
-                dx, dy, self.guides = self._snap(self._union(boxes), dx, dy, [o.extents() for o in d["others"]],
+                dx, dy, self.guides = self._snap(self._union(boxes), dx, dy, self._others_ext(d),
                                                  SNAP_PX * self._k())
             if d.get("modal"):                                 # (G: X / Y keep it to one way, a typed number is the way)
                 axis = d["axis"]
@@ -2867,7 +2867,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
                 kx = ky = kx if sx else ky
         self.guides = []
         if not mods & Qt.ControlModifier:                      # Ctrl: scale freely
-            kx, ky, self.guides = self._snap_scale(box, d.get("others", []), (bool(sx) or tied, bool(sy) or tied),
+            kx, ky, self.guides = self._snap_scale(box, self._others_ext(d), (bool(sx) or tied, bool(sy) or tied),
                                                    (ax, ay), (kx, ky), tied)
         if sized or framed:                                    # its own size changes, not the scale
             w0, h0 = box.bw, box.bh
@@ -2950,9 +2950,18 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         px, py = round(q.x() / (box.W / 2) / box.unit[0], 5), round(-q.y() / (box.H / 2) / box.unit[1], 5)
         return {"pivot_x": px, "pivot_y": py}
 
+    @staticmethod
+    def _others_ext(d):
+        """The extents of drag d's others (the clips it snaps to stay put while it lasts: measured once, not at each
+        mouse move - 2000 layers took 14 ms a move)."""
+        got = d.get("others_ext")
+        if got is None:
+            got = d["others_ext"] = [o.extents() for o in d.get("others", [])]
+        return got
+
     def _snap_scale(self, box, others, driven, anchor, ks, tied):
         """Snap the factors ks = (kx, ky) of a scale drag so that a moving edge lands on the
-        canvas centre lines / edges or another clip's centre / edges. Only for a clip turned by
+        canvas centre lines / edges or another clip's centre / edges (others: their extents). Only for a clip turned by
         a right angle (its edges are then upright); `driven`: which axes the drag changes,
         `anchor`: the clip-frame point that stays put, `tied`: kx = ky. Returns (kx, ky, guides)."""
         r = box.deg % 90
@@ -2961,8 +2970,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         tol = SNAP_PX * self._kd()
         ex, ey = self._extra_targets()
         targets = {"x": [self.W / 2, 0, self.W] + ex, "y": [self.H / 2, 0, self.H] + ey}
-        for o in others:
-            ol, orr, ot, ob = o.extents()
+        for ol, orr, ot, ob in others:
             targets["x"] += [(ol + orr) / 2, ol, orr]
             targets["y"] += [(ot + ob) / 2, ot, ob]
         pxf = (self.drag or {}).get("pxf")
