@@ -164,6 +164,12 @@ ZOOM_MIN, ZOOM_MAX = 0.05, 64.0   # view zoom, 1 = the canvas fits the widget
 GIZMO_COLOR = "#4fc3f7"
 theme.bind(__name__, GIZMO_COLOR="pv_gizmo")
 SHAPE_TOOL_BLUE = "#1e8fff"                              # the shape being dragged out with the shape tool, and its size
+# the colours of what the preview draws over the picture to edit it (Preview.marks: a design app on white artboards gives
+# its own - DESIGN_MARKS in kiasedesign/canvas.py; these are KiaseCut's, for a dark picture)
+MARKS = {"frame": "#ffffff", "frame_inner": "#e6e6e6", "handle": "#ffffff", "handle_edge": "#070707", "rot_handle": "#e6e6e6",
+         "group_kids": "#9ec3ff", "multi": "#ffffff", "multi_box": "#e6e6e6", "marquee": "#e6e6e6", "marquee_fill": "#ffffff1c",
+         "marquee_hit": "#ffffff", "guide": "#e6e6e6", "guide_dash": True, "gap": "#5cffb8", "gap_edge": "#ffffff",
+         "gap_fill": "#5cffb832", "label": "#ffffff", "label_on": "#ffffff"}
 
 
 def draw_handle(p, pt, k, round_=False, color="#ffffff"):
@@ -387,6 +393,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         #                                    given, visible_boxes() is worked out once per scene, time and selection (a canvas of thousands of
         #                                    layers measured them all for every paint and every mouse move). None: every time, as KiaseCut does
         self._boxes_memo = None
+        self.marks = dict(MARKS)           # the colours of the editing marks (MARKS); a design app gives its own
         self._grid = None                  # (what the pixel grid's picture was made for, it): _paint_pixel_grid
         self._snap_memo = {}               # kind -> (the others, what else they were made from, the snap targets): _snap_targets
         self._track_boxes = {}             # (boxes_stamp given) id(track) -> (the track, what its boxes were made from, its boxes)
@@ -2004,15 +2011,15 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             else:
                 self._paint_transform(p, box, k)
         if self.drag and self.drag["kind"] == "zoombox" and self.drag["moved"]:
-            p.setPen(QPen(QColor("#e6e6e6"), 1 * k, Qt.DashLine))
+            p.setPen(QPen(_mark(self.marks["marquee"]), 1 * k, Qt.DashLine))
             p.setBrush(Qt.NoBrush)
             p.drawRect(self.drag["rect"])
         if self.drag and self.drag["kind"] == "marquee" and self.drag["moved"]:
-            p.setPen(QPen(QColor("#e6e6e6"), 1 * k, Qt.DashLine))
-            p.setBrush(QColor(255, 255, 255, 28))
+            p.setPen(QPen(_mark(self.marks["marquee"]), 1 * k, Qt.DashLine))
+            p.setBrush(_mark(self.marks["marquee_fill"]))
             p.drawRect(self.drag["rect"])
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor("#ffffff"), 1.5 * k))
+            p.setPen(QPen(_mark(self.marks["marquee_hit"]), 1.5 * k))
             for b in self.drag["hits"]:
                 p.drawPolygon(QPolygonF(b.corners()))
         for i, b in enumerate(self.drop_replace):         # an Alt-drop's clips (替換素材)
@@ -2060,21 +2067,21 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             if g[0] == "gap":                            # an equal gap: a line with ends
                 a, b = g[1], g[2]
                 n = QPointF(0, 5 * k) if abs(b.x() - a.x()) > abs(b.y() - a.y()) else QPointF(5 * k, 0)
-                p.setPen(QPen(QColor("#5cffb8"), 1.5 * k))
+                p.setPen(QPen(_mark(self.marks["gap"]), 1.5 * k))
                 p.drawLine(a, b)
                 p.drawLine(a - n, a + n)
                 p.drawLine(b - n, b + n)
                 continue
-            p.setPen(QPen(QColor("#e6e6e6"), 1.5 * k, Qt.DashLine))
+            p.setPen(QPen(_mark(self.marks["guide"]), 1.5 * k, Qt.DashLine if self.marks["guide_dash"] else Qt.SolidLine))
             if g[0] == "x":
                 p.drawLine(QPointF(g[1], 0), QPointF(g[1], self.H))
             else:
                 p.drawLine(QPointF(0, g[1]), QPointF(self.W, g[1]))
 
-    def _handle(self, p, pt, k, round_=False, color="#ffffff"):
+    def _handle(self, p, pt, k, round_=False, color=None):
         s = HANDLE_PX * touch.scale() * k
-        p.setPen(QPen(QColor("#070707"), 1 * k))
-        p.setBrush(QColor(color))
+        p.setPen(QPen(_mark(self.marks["handle_edge"]), 1 * k))
+        p.setBrush(_mark(color or self.marks["handle"]))
         if round_:
             p.drawEllipse(pt, s / 1.6, s / 1.6)
         else:
@@ -2086,28 +2093,28 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         to, lb, lk = box.cmap, unlift(box), box.local_k(k)
         pts = box.corners()
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor("#ffffff"), 2 * k))
+        p.setPen(QPen(_mark(self.marks["frame"]), 2 * k))
         p.drawPolygon(QPolygonF(pts))
-        p.setPen(QPen(QColor("#e6e6e6"), 1 * k))
+        p.setPen(QPen(_mark(self.marks["frame_inner"]), 1 * k))
         p.drawPolygon(QPolygonF(pts))
         if getattr(box, "group", False):                # a group: its outline only (moved by dragging)
-            p.setPen(QPen(QColor("#9ec3ff"), 1 * k, Qt.DashLine))
+            p.setPen(QPen(_mark(self.marks["group_kids"]), 1 * k, Qt.DashLine))
             for kid in box.kids:
                 p.drawPolygon(QPolygonF([to(box.gxf.map(q)) for q in kid.corners()]))
             return
         top = (pts[0] + pts[1]) / 2
         rh = to(lb.rot_handle(lk))
-        p.setPen(QPen(QColor("#ffffff"), 1 * k))
+        p.setPen(QPen(_mark(self.marks["frame"]), 1 * k))
         p.drawLine(top, rh)
         for _sx, _sy, pt in lb.handles():
             self._handle(p, to(pt), k)
-        self._handle(p, rh, k, round_=True, color="#e6e6e6")
+        self._handle(p, rh, k, round_=True, color=self.marks["rot_handle"])
         if self._has_radius_handles(box):
             for key, pt in self.radius_handles(lb, lk):
-                self._handle(p, to(pt), k, round_=True, color="#5881fe" if self.drag and self.drag["kind"] == "radius" else "#ffffff")
+                self._handle(p, to(pt), k, round_=True, color="#5881fe" if self.drag and self.drag["kind"] == "radius" else None)
             if self.drag and self.drag["kind"] == "radius":
                 v = (self.live[1] if self.live else {}).get(self.drag["corner"], curves.value((box.clip.get("transform") or {}).get(self.drag["corner"], 0.0), box.t))
-                p.setPen(QColor("#ffffff"))
+                p.setPen(_mark(self.marks["label"]))
                 f = p.font()
                 f.setPixelSize(round(14 * k))
                 p.setFont(f)
@@ -2127,7 +2134,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             p.drawLine(pv - QPointF(2 * r, 0), pv + QPointF(2 * r, 0))
             p.drawLine(pv - QPointF(0, 2 * r), pv + QPointF(0, 2 * r))
         if self.drag and self.drag["kind"] == "rotate":
-            p.setPen(QColor("#ffffff"))
+            p.setPen(_mark(self.marks["label"]))
             f = p.font()
             f.setPixelSize(round(14 * k))
             p.setFont(f)
@@ -2140,26 +2147,26 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             return
         p.setBrush(Qt.NoBrush)
         for b in boxes:
-            p.setPen(QPen(QColor("#ffffff"), (2 if b.clip["id"] == self.selected_id else 1.25) * k))
+            p.setPen(QPen(_mark(self.marks["multi"]), (2 if b.clip["id"] == self.selected_id else 1.25) * k))
             p.drawPolygon(QPolygonF(b.corners()))
         l, r, t, b = self._union(boxes)
-        p.setPen(QPen(QColor("#e6e6e6"), 1 * k, Qt.DashLine))
+        p.setPen(QPen(_mark(self.marks["multi_box"]), 1 * k, Qt.DashLine))
         p.drawRect(QRectF(l, t, r - l, b - t))
         dragging = self.drag and self.drag["kind"] == "gap"
         if not (self.gap_hover or dragging):
             return
         gaps = self._gaps(boxes, k)
-        pink = QColor("#5cffb8")
+        pink = _mark(self.marks["gap"])
         if dragging or self.gap_hover == "handle":       # where the gaps are (while dragging: its kind)
             area = QPainterPath()
             area.setFillRule(Qt.WindingFill)             # (where gaps cross: tinted once)
             for axis, _, _, rect, _ in gaps:
                 if not dragging or axis == self.drag["axis"]:
                     area.addRect(rect)
-            p.fillPath(area, QColor(92, 255, 184, 50))
+            p.fillPath(area, _mark(self.marks["gap_fill"]))
         for _, _, bars, _, _ in gaps:                    # pink bars in each gap, drawn on white
             for line in bars:
-                p.setPen(QPen(QColor("#ffffff"), 4 * k, Qt.SolidLine, Qt.RoundCap))
+                p.setPen(QPen(_mark(self.marks["gap_edge"]), 4 * k, Qt.SolidLine, Qt.RoundCap))
                 p.drawLine(*line)
                 p.setPen(QPen(pink, 2 * k, Qt.SolidLine, Qt.RoundCap))
                 p.drawLine(*line)
@@ -2174,7 +2181,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             p.setPen(Qt.NoPen)
             p.setBrush(pink)
             p.drawRoundedRect(box, 3 * k, 3 * k)
-            p.setPen(QColor("#ffffff"))
+            p.setPen(_mark(self.marks["label_on"]))
             p.drawText(box, Qt.AlignCenter, text)
 
     @staticmethod
@@ -3940,3 +3947,12 @@ def _best_ordered(cands, ordered, tol):
             if abs(v - g) < tol and (hit is None or abs(g - v) < abs(hit[0])):
                 hit = (g - v, g)
     return hit
+
+
+def _mark(spec):
+    """A QColor of a MARKS entry: #rrggbb or #rrggbbaa (alpha last, as CSS writes it)."""
+    if isinstance(spec, str) and len(spec) == 9:
+        c = QColor(spec[:7])
+        c.setAlpha(int(spec[7:], 16))
+        return c
+    return QColor(spec)

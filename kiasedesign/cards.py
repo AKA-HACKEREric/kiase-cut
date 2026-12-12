@@ -88,11 +88,12 @@ def glyph_icon(text, size=20):
 _drawn = {}
 
 
-def drawn_icon(name, size=16):
+def drawn_icon(name, size=16, ink=None):
     """Icons drawn with lines (KiaseCut's set has none of these; LayerRow shows ● / · as text: WALLS.md #12):
     eye, eye_off, lock, unlock, trash, styles, plus, portrait, landscape, fit, corners, smooth, link, unlink, flip_h, flip_v,
-    copy, expand, close, drop, solid, linear, radial, angular, diamond, image, reset, settings."""
-    key = (name, size, theme.hex("text"))
+    copy, expand, close, drop, solid, linear, radial, angular, diamond, image, reset, settings, bool_union, bool_subtract,
+    bool_intersect, bool_xor, flatten. ink: the colour to draw it in (a menu's text colour: menus are dark), else the theme's."""
+    key = (name, size, theme.hex("text"), ink)
     if key in _drawn:
         return _drawn[key]
     ic = QIcon()
@@ -102,10 +103,10 @@ def drawn_icon(name, size=16):
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
         p.scale(size * 2 / 16, size * 2 / 16)
-        ink = QColor(theme.hex(role))
-        p.setPen(QPen(ink, 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        col = QColor(ink) if ink is not None and role != "text_faint" else QColor(theme.hex(role))
+        p.setPen(QPen(col, 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.setBrush(Qt.NoBrush)
-        _draw(p, name, ink)
+        _draw(p, name, col)
         p.end()
         pm.setDevicePixelRatio(2)
         ic.addPixmap(pm, mode)
@@ -241,6 +242,28 @@ def _draw(p, name, ink):
         p.drawRect(QRectF(6.5, 4, 3, 8) if name == "dist_h" else QRectF(4, 6.5, 8, 3))
     elif name == "chevron":
         p.drawPolyline(QPolygonF([P(4, 6), P(8, 10), P(12, 6)]))
+    elif name.startswith("bool_"):                       # 布林運算: the lower square and the upper one, what it keeps filled
+        a, b = QPainterPath(), QPainterPath()
+        a.addRect(QRectF(1.5, 1.5, 9, 9))
+        b.addRect(QRectF(5.5, 5.5, 9, 9))
+        keep = {"bool_union": lambda: a.united(b), "bool_subtract": lambda: a.subtracted(b),
+                "bool_intersect": lambda: a.intersected(b), "bool_xor": lambda: a.united(b).subtracted(a.intersected(b))}[name]()
+        p.fillPath(keep, ink)
+        p.setPen(QPen(ink, 1.0))
+        p.drawPath(a.united(b) if name == "bool_union" else a)
+        if name != "bool_union":
+            p.drawPath(b)
+    elif name == "flatten":                              # 扁平化: one path, its points
+        path = QPainterPath(P(2.5, 12.5))
+        path.lineTo(P(5.5, 3))
+        path.cubicTo(P(9, 2), P(14, 5), P(13.5, 9.5))
+        path.lineTo(P(7.5, 13.5))
+        path.closeSubpath()
+        p.drawPath(path)
+        p.setPen(Qt.NoPen)
+        p.setBrush(ink)
+        for q in (P(2.5, 12.5), P(5.5, 3), P(13.5, 9.5), P(7.5, 13.5)):
+            p.drawRect(QRectF(q.x() - 1.5, q.y() - 1.5, 3, 3))
 
 
 class Floating(QFrame):

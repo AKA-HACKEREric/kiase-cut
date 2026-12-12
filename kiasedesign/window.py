@@ -146,6 +146,7 @@ class DesignWindow(QMainWindow):
         self.doc_actions = []                              # the actions that need a document in front (off on the home tab)
         self._untitled = 0
         self._going = False                                # shutdown() was called: closing asks nothing more
+        self.clipboard = None                              # layers copied (edit.copy_clips): copy_layers, paste_layers
         self._thumbs = collections.OrderedDict()           # the layers' small pictures (layer_thumb), the least recently used going first
         self._boards_due = set()                           # artboard rows whose picture is to be drawn again (_board_thumb)
         self._boards_whole = False                         # (_boards_again: they are drawn whole now)
@@ -1147,6 +1148,170 @@ class DesignWindow(QMainWindow):
                     if 0 <= j < len(order) and order[j] not in ids:
                         order[i], order[j] = order[j], order[i]
             self.restack(orders)
+
+    # -- 複製 / 剪下 / 貼上, 全選, 解散群組, 移到最上 / 最下層, 隱藏 / 鎖定 (KiaseCut's edit.* keys, for layers) -----------------------
+    @staticmethod
+    def _typing():
+        """The text field being typed in, if any (a number field's own line): copy, paste and select all are its own then."""
+        fw = QApplication.focusWidget()
+        if isinstance(fw, QAbstractSpinBox):
+            return fw.lineEdit()
+        return fw if isinstance(fw, QLineEdit) or fw is not None and hasattr(fw, "toPlainText") else None
+
+    def copy_layers(self, cut=False):
+        """Ctrl+C / Ctrl+X: the selected layers kept to be pasted (in any tab, on any artboard); cut takes them away."""
+        fw = self._typing()
+        if fw is not None:
+            fw.cut() if cut else fw.copy()
+            return
+        ids = [c["id"] for c in self.session.selected_clips()]
+        if not ids:
+            return
+        self.clipboard = edit.copy_clips(self.session.level(), ids)
+        if cut:
+            self.session.apply("剪下", edit.delete_many, ids)
+
+    def paste_layers(self):
+        """Ctrl+V: copies of the layers copied, where they were on their canvas, on top of the ones of theirs in the open
+        level (on a level of their own: on top), picked."""
+        fw = self._typing()
+        if fw is not None:
+            fw.paste()
+            return
+        if not getattr(self, "clipboard", None):
+            self.toast(tr("沒有複製的圖層"))
+            return
+        s = self.session
+        made = s.apply_root("貼上", lambda root, lvl: edit.paste_clips(root, lvl, self.clipboard, 0, own=True))
+        if made:
+            s.select({c["id"] for c in made}, made[0]["id"])
+
+    def select_all(self):
+        """Ctrl+A: every layer of the open level that can be picked (not locked)."""
+        fw = self._typing()
+        if fw is not None:
+            fw.selectAll()
+            return
+        s = self.session
+        lvl = s.level()
+        ids = [c["id"] for c in edit.layers(lvl) if not project.locked(edit.find(lvl, c["id"])[0])]
+        if ids:
+            s.select(set(ids), ids[0])
+
+    def ungroup(self):
+        """Ctrl+Shift+G: the selected groups taken apart, their layers picked."""
+        s = self.session
+        ids = [c["id"] for c in s.selected_clips() if project.is_group(c)]
+        if not ids:
+            return
+        out = s.apply_root("解散群組", lambda root, lvl: edit.ungroup_many(root, lvl, ids))
+        if out:
+            s.select({c["id"] for c in out}, out[0]["id"])
+
+    def to_end(self, top):
+        """Ctrl+Shift+] / [: the selected layers to the top (or the bottom) of their level or group, in their own order."""
+        s = self.session
+        ids = {c["id"] for c in s.selected_clips()}
+        if not ids:
+            return
+
+        def fn(lvl):
+            by = {}
+            for cid in ids:
+                by.setdefault(edit.layer_parent(lvl, cid) or "", []).append(cid)
+            for parent in by:
+                order = [c["id"] for c in edit.layers(edit.find(lvl, parent)[1] if parent else lvl)]
+                picked = [i for i in order if i in ids]
+                rest = [i for i in order if i not in ids]
+                edit.set_layer_order(lvl, picked + rest if top else rest + picked, parent or None)
+        s.apply("移到最上層" if top else "移到最下層", fn)
+
+    def toggle_layers(self, flag):
+        """Ctrl+Shift+H / L: the selected layers hidden (locked), or shown (unlocked) when they all are."""
+        s = self.session
+        lvl = s.level()
+        tracks = [edit.find(lvl, c["id"])[0] for c in s.selected_clips()]
+        if not tracks:
+            return
+        on = not all(t.get(flag) for t in tracks)
+        tids = list(dict.fromkeys(t["id"] for t in tracks))
+        s.apply(("隱藏" if on else "顯示") if flag == "hidden" else ("鎖定" if on else "解鎖"),
+                lambda lvl: [edit.set_track_flag(lvl, tid, flag, on) for tid in tids])
+        if on:
+            s.select(())                                  # (what is hidden or locked is not picked)
+
+    # -- 扁平化: shapes, texts and boolean groups become paths (MainWindow.to_path / flatten_booleans, copied) -----------------
+    def _outline_of(self, box):
+        """(QPainterPath in its canvas's px, colour) of a shape's or a text's outline as drawn, or None (MainWindow._outline_of)."""
+        from kiasecut import render, textvars, vector
+        c = box.clip
+        if c.get("asset") and c["asset"].get("family") not in project.BOOLEAN_NOT:
+            q = assets.at(c["asset"], box.t)
+            qp = vector.parse_d(assets.outline_d(q, q["w"], q["h"]))
+            qp.translate(-q["w"] / 2, -q["h"] / 2)
+            return box.xf().map(qp), q.get("color") or "#ffffff"
+        if c["type"] == "text":
+            spec = textvars.spec_at(c["text"], box.t, render.TEXT_FIELDS)
+            layers = vector.text_layers(spec, box.H)
+            if layers:
+                return box.xf().map(layers[0].path), assets.hex_of(layers[0].fill) if layers[0].fill else "#ffffff"
+        return None
+
+    def flatten(self):
+        """Ctrl+Shift+F 扁平化: each selected shape, text or boolean group becomes a 路徑 layer of what it draws now - in its place
+        among the layers (inside its group too), with its name, mask, effects, blend and opacity - one undo step."""
+        import copy
+
+        from kiasecut import render
+        s, pv = self.session, self.preview
+        ids = set(s.selected_ids)
+        lvl = s.level()
+        W, H, fps = lvl["width"], lvl["height"], s.root["fps"]
+        todo = []
+        for b in reversed(pv.visible_boxes()):
+            c = b.clip
+            if c["id"] not in ids:
+                continue
+            if project.is_group(c) and (c.get("matte") or {}).get("boolean"):
+                t = min(max(s.frame_us - c["start_us"], 0), c["duration_us"])
+                got = render.boolean_path(render.group_content(c, W, H), project.source_time(c, t), W, H, fps)
+                got = got and (render.clip_world(c, t, W, H).map(got[0].translated(-W / 2, -H / 2)), got[1])
+            elif getattr(b, "group", False):
+                continue
+            else:
+                got = self._outline_of(b)
+            paths = pentool.paths_of_qpath(got[0]) if got else None
+            if not paths:
+                continue
+            p, centre = assets.path_params(paths, got[1])
+            todo.append((c["id"], p, centre, assets.store(document.media_dir(), p)))
+        if not todo:
+            self.toast(tr("扁平化：選形狀、文字或布林運算群組"))
+            return
+
+        def fn(lvl):
+            made = []
+            for cid, p, (cx, cy), path in todo:
+                t, old = edit.find(lvl, cid)
+                at = t["clips"].index(old)
+                c = library.clip_from(assets.item(p, path), old["start_us"])
+                c["asset"] = p
+                for k in ("mask", "effects", "start_us", "duration_us", "name", "blend"):
+                    if old.get(k) is not None:
+                        c[k] = copy.deepcopy(old[k])
+                tf = c.setdefault("transform", {})
+                tf["x"], tf["y"] = round((cx - W / 2) / (W / 2), 5), round((H / 2 - cy) / (H / 2), 5)
+                if (old.get("transform") or {}).get("opacity") is not None:
+                    tf["opacity"] = old["transform"]["opacity"]
+                edit.delete_many(lvl, [cid])
+                t["clips"].insert(min(at, len(t["clips"])), c)
+                if not any(t is x for x in project.all_tracks(lvl["tracks"])):
+                    raise edit.EditError("the layer's track went with it")
+                made.append(c)
+            return made
+        made = s.apply("扁平化", fn)
+        if made:
+            s.select({c["id"] for c in made}, made[-1]["id"])
 
     def artboard_action(self, action):
         """刪除 / 複製 / 上移 / 下移 of the picked artboard."""
