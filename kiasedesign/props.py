@@ -215,9 +215,13 @@ class DesignPanel(QWidget):
         art = getattr(s, "artboard_selected", False)
         self.kind = "tool" if self.win.tool == "artboard" else "artboard" if art else "layer" if clips else "none"
         c = clips[0] if clips else None
-        key = (self.kind, self.tabs.currentIndex(), tuple(k["id"] for k in clips), c and c["type"],
-               c and (c.get("asset") or {}).get("family"), s.kid, self.show_all_colours, len(self.export_rows),
-               len(s.boards()) > 1)
+        a = (c or {}).get("asset") or {}
+        # (the 設計 tab is laid out the same for any layer of a kind - picking another one fills it in, 60 ms of widgets
+        #  spared; the 匯出 tab names the layers)
+        which = tuple(k["id"] for k in clips) if self.tabs.currentIndex() == 1 else \
+            (len(clips) >= 2, bool(a) or bool((c or {}).get("text")))
+        key = (self.kind, self.tabs.currentIndex(), which, c and c["type"], s.kid, self.show_all_colours,
+               len(self.export_rows), len(s.boards()) > 1)
         self.clip_ids = [k["id"] for k in clips]
         if key != self._key:
             self._key = key
@@ -636,6 +640,8 @@ class DesignPanel(QWidget):
             paint = c.get("asset") or c.get("text") or {}
             f["blend"].setCurrentIndex(max(0, f["blend"].findData(c.get("blend", "normal"))))
             used = self.colours_used(clips)
+        if "radius" in f:
+            f["radius"].setEnabled(self.kind != "artboard" and "radius" in (clips[0].get("asset") or {}))
         for k, v in vals.items():
             if k in f and not f[k].hasFocus() and not isinstance(v, (list, dict)):
                 f[k].show_value(round(float(v), 2))
