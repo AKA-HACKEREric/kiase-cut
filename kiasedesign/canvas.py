@@ -52,6 +52,11 @@ HANDLE = 7               # an artboard's resize handle (px)
 DRAG_PX = 3              # a press becomes a drag once the pointer has moved this far
 ARTBOARD_MIN = 8         # the smallest artboard the artboard tool drags out (px of the page)
 SELECT = "#4c8dff"       # the picked artboard's outline and name
+GUIDE = "#ff2d6f"        # the lines a drag snaps to and the equal gaps (seen on white artboards and on the dark workspace alike)
+DESIGN_MARKS = {"frame": SELECT, "frame_inner": SELECT, "handle": "#ffffff", "handle_edge": SELECT, "rot_handle": "#ffffff",
+                "group_kids": SELECT, "multi": SELECT, "multi_box": SELECT, "marquee": SELECT, "marquee_fill": SELECT + "22",
+                "marquee_hit": SELECT, "guide": GUIDE, "guide_dash": False, "gap": GUIDE, "gap_edge": "#ffffff",
+                "gap_fill": GUIDE + "26", "label": SELECT, "label_on": "#ffffff"}      # (Preview.marks: KiaseCut's are white)
 
 Navigator = Navigation   # (the skeleton's name for it)
 SIDES = {(-1, -1): Qt.SizeFDiagCursor, (1, 1): Qt.SizeFDiagCursor, (1, -1): Qt.SizeBDiagCursor, (-1, 1): Qt.SizeBDiagCursor,
@@ -416,6 +421,7 @@ class Canvas(SessionCanvas):
         self.worker.timeout.connect(self._draw_next)
         self._ready = True
         pv.paint_under, pv.paint_over = self.paint_under, self.paint_over
+        pv.marks = dict(pvmod.MARKS, **DESIGN_MARKS)
         pv.boxes_stamp = lambda: self.pictures.generation    # (the layers' outlines measured once per change, not per paint)
         pv.track_digest = lambda tr: source.layered.digests.of(tr, self.stamp)      # (one look at each layer per change)
         pv.installEventFilter(self)
