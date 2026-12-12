@@ -789,7 +789,9 @@ class DesignWindow(QMainWindow):
         from kiasecut.ui.layers import ROLE
         lst = self.layers.list
         it = next((lst.item(i) for i in range(lst.count()) if lst.item(i).data(ROLE) == cid), None)
-        row = lst.itemWidget(it) if it is not None else None
+        if it is not None:
+            lst.scrollToItem(it)
+        row = self.layers.row_of(it) if it is not None else None
         if row is None:
             return None
         ed = QLineEdit(getattr(row, "full_name", row.name.text()), row)

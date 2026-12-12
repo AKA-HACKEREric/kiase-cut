@@ -54,6 +54,9 @@ TRACK = Qt.UserRole + 1          # (track id, {"hidden", "locked"}) of a layer
 PARENT = Qt.UserRole + 2         # the group it is in ("": the level itself)
 MATTE = Qt.UserRole + 3          # a group's 遮罩: {on, invert}
 KIND = Qt.UserRole + 4           # the clip's type
+NAME = Qt.UserRole + 5           # the name its row shows (a row not made yet - LAZY_ROWS - has it too)
+LAZY_ROWS = 200                  # more layers than this: a row (its widgets, its thumbnail) is made once it comes in sight
+ROWS_AROUND = 30                 # ... with this many round what is in sight (2000 rows took 2.4 s to open)
 THUMB_H = 26                     # px: the height of a layer's picture
 KINDS = {"image": "▧", "video": "▶", "text": "T", "compound": "▣", "group": "▾", "filter": "✦"}
 
@@ -349,6 +352,7 @@ class LayerPanel(QWidget):
     paramExpr = Signal(str, str, str)              # parameter id, layer id, prop: edit the expression it sets that through
     paramAdd = Signal(str)                         # kind: a parameter made by hand
     componentRequested = Signal()                  # 轉為元件: the open static compound becomes a component
+    rowsMade = Signal()                            # rows that were not made yet were made (LAZY_ROWS): as set_layers makes them
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -357,6 +361,8 @@ class LayerPanel(QWidget):
         self.opened = set()             # groups open in the list
         self._shown = None              # (level, selected ids, primary): what the list shows
         self._row_sigs = []             # (what each row was made from: set_layers makes again only the rows that changed)
+        self._todo = {}                 # row -> what it is made from, for the rows not made yet (LAZY_ROWS)
+        self._todo_of = None            # (level, bound) they are made with
         box = QHBoxLayout(self)
         box.setContentsMargins(6, 4, 6, 4)
         self.split = QSplitter(Qt.Horizontal)       # the layers | a component's parameters: drag the line between
@@ -388,6 +394,8 @@ class LayerPanel(QWidget):
         self.list.replaceDropped.connect(self.replaceDropped)
         self.list.menuRequested.connect(self._menu)
         DuplicateKey(self.list, lambda: self.list.selectedItems() and self.actionRequested.emit("copy"))
+        self.list.verticalScrollBar().valueChanged.connect(lambda _v: self._make_rows())
+        self.list.verticalScrollBar().rangeChanged.connect(lambda _a, _b: self._make_rows())
         lay.addWidget(self.list, 1)
         bar_box = QWidget()                          # (the buttons wrap in a narrow panel)
         bar = FlowLayout(bar_box)
@@ -448,7 +456,7 @@ class LayerPanel(QWidget):
 
     def _rename(self, it):
         """Rename a layer, the name field over its name in the row."""
-        row = self.list.itemWidget(it)
+        row = self.row_of(it)
         if isinstance(row, LayerRow):
             inplace.hint(row.name)
         self.renameRequested.emit(it.data(ROLE))
@@ -551,13 +559,22 @@ class LayerPanel(QWidget):
         try:
             same_rows = len(sigs) == self.list.count() and \
                 all(self.list.item(i).data(ROLE) == e[0]["id"] for i, e in enumerate(entries))
+            lazy = len(entries) > LAZY_ROWS
             if same_rows:
+                if not lazy:
+                    self._todo = {}
+                self._todo_of = (level, bound)
                 for i, (e, sig) in enumerate(zip(entries, sigs)):
                     if sig is None or sig != self._row_sigs[i]:
                         it = self.list.item(i)
                         self._fill_item(it, *e)
-                        self.list.setItemWidget(it, self._row(it, level, bound, *e))
+                        if lazy and self.list.itemWidget(it) is None:
+                            self._todo[i] = e
+                        else:
+                            self._todo.pop(i, None)
+                            self.list.setItemWidget(it, self._row(it, level, bound, *e))
                 self._row_sigs = sigs
+                self._make_rows(now=True)
                 current = None
                 for i, e in enumerate(entries):
                     it = self.list.item(i)
@@ -572,14 +589,18 @@ class LayerPanel(QWidget):
                     self.list.selectionModel().setCurrentIndex(QModelIndex(), QItemSelectionModel.NoUpdate)
                 return
             bar = self.list.verticalScrollBar().value()
+            self._todo, self._todo_of = {}, (level, bound)
             self.list.clear()
             rows = []
-            for e in entries:
+            for i, e in enumerate(entries):
                 it = QListWidgetItem()
                 self._fill_item(it, *e)
                 it.setSizeHint(QSize(200, THUMB_H + 6))
                 self.list.addItem(it)
-                rows.append((it, self._row(it, level, bound, *e)))
+                if lazy:
+                    self._todo[i] = e
+                else:
+                    rows.append((it, self._row(it, level, bound, *e)))
                 it.setSelected(e[0]["id"] in selected_ids)
                 if e[0]["id"] == primary:
                     self.list.setCurrentItem(it, QItemSelectionModel.NoUpdate)
@@ -587,12 +608,42 @@ class LayerPanel(QWidget):
                 self.list.setItemWidget(it, row)            # all the ones before it out again - 540 ms for a thousand, now 25)
             self._row_sigs = sigs
             self.list.verticalScrollBar().setValue(bar)
+            self._make_rows(now=True)
         finally:
             self._filling = False
+
+    def _make_rows(self, also=(), now=False):
+        """Make the rows not made yet that are in sight (and ROWS_AROUND round them), and rows also. (While set_layers fills
+        the list - the scroll bar moving as it does - only when it asks: now.)"""
+        if not self._todo or (self._filling and not now and not also):
+            return
+        lst = self.list
+        n = lst.count()
+        top = lst.indexAt(lst.viewport().rect().topLeft()).row()
+        top = max(0, top if top >= 0 else lst.verticalScrollBar().value() * n // max(1, lst.verticalScrollBar().maximum() + 1))
+        seen = lst.viewport().height() // (THUMB_H + 6 + 2 * lst.spacing()) + 1
+        want = set(range(max(0, top - ROWS_AROUND), min(n, top + seen + ROWS_AROUND))) | set(also)
+        made = False
+        level, bound = self._todo_of
+        for i in sorted(want & self._todo.keys()):
+            e = self._todo.pop(i)
+            it = lst.item(i)
+            lst.setItemWidget(it, self._row(it, level, bound, *e))
+            made = True
+        if made:
+            self.rowsMade.emit()
+
+    def row_of(self, it):
+        """The row of list item it (made now if it was not yet)."""
+        i = self.list.row(it)
+        if i in self._todo:
+            self._make_rows(also=(i,), now=True)
+        return self.list.itemWidget(it)
 
     @staticmethod
     def _fill_item(it, c, t, depth, parent, lock, opened, shown, mask):
         it.setData(ROLE, c["id"])
+        it.setData(NAME, clip_name(c))
         it.setData(TRACK, (t["id"], {"hidden": bool(t.get("hidden")), "locked": bool(t.get("locked"))}))
         it.setData(PARENT, parent)
         it.setData(KIND, c["type"])
