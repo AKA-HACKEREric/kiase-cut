@@ -573,7 +573,7 @@ def linked_keys(c):
     """The keys of clip c that only point at its compound in memory (left out when it is stored or copied)."""
     if "compound_id" not in c:
         return ()
-    return ("compound", "tracks", "matte") if is_group(c) else ("compound",)
+    return ("compound", "tracks", "matte") if is_group(c) else ("compound", "variant_comps")
 
 
 def unlinked(c):
@@ -587,6 +587,11 @@ def link_clip(comps, c):
     them edits the compound) and c["matte"] (the compound's, made when it has none)."""
     comp = comps[c["compound_id"]]
     c["compound"] = comp
+    sid = (comp.get("variant") or {}).get("set")
+    if sid and not is_group(c):                         # (a variant of a set - KiaseDesign's 變體: its siblings, to be picked)
+        c["variant_comps"] = {k: v for k, v in comps.items() if (v.get("variant") or {}).get("set") == sid}
+    else:
+        c.pop("variant_comps", None)
     if is_group(c):
         if c.get("source_start_us", 0) + c.get("duration_us", 0) > (comp.get("duration_us") or 0) + 1 and \
                 c.get("source_start_us", 0) > 0:          # (past its content: a leftover of before version 6 - from its start)
