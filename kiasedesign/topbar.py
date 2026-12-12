@@ -135,6 +135,7 @@ class TopBar(QWidget):
         self.act(m, tr("新增畫板"), lambda: w.new_artboard((w.session.level()["width"], w.session.level()["height"])), "design.new_artboard")
         self.act(m, tr("群組"), lambda: w.layer_action("group"), "design.group")
         self.act(m, tr("解散群組"), w.ungroup, "design.ungroup")
+        self.act(m, tr("建立元件"), w.create_component, "design.component")
         m.addSeparator()
         self.act(m, tr("移到最上層"), lambda: w.to_end(True), "design.front")
         self.act(m, tr("上移一層"), lambda: w.layer_action("up"), "design.up")

@@ -3,7 +3,7 @@ the selection - 布林運算 (two or more shapes, or a boolean group), 扁平化
 編輯路徑 (one shape)."""
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QHBoxLayout, QMenu, QPushButton, QToolButton
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QPushButton, QToolButton
 
 from kiasecut import project, shortcuts
 from kiasecut.i18n import tr
@@ -21,6 +21,11 @@ class ContextBar(Card):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 4, 8, 4)
         lay.setSpacing(4)
+        self.editing = QLabel()                                  # a component being edited: its name, and 完成 to go back
+        lay.addWidget(self.editing)
+        self.done = QPushButton(tr("完成"))
+        self.done.clicked.connect(lambda: win.session.leave_component())
+        lay.addWidget(self.done)
         self.boolean = QToolButton()
         self.boolean.setText(tr("布林運算") + " ▾")
         self.boolean.setPopupMode(QToolButton.InstantPopup)
@@ -50,17 +55,28 @@ class ContextBar(Card):
         self.flatten.clicked.connect(win.flatten)
         lay.addWidget(self.flatten)
         self.component = QPushButton(tr("建立元件"))
-        self.component.setToolTip(tr("建立元件（KiaseCut 的「轉為元件」在 MainWindow 裡，尚未接上）"))
-        self.component.setEnabled(False)
+        self.component.clicked.connect(win.create_component)
         lay.addWidget(self.component)
+        self.open_component = QPushButton(tr("編輯元件"))
+        self.open_component.clicked.connect(win.edit_instance_component)
+        lay.addWidget(self.open_component)
         self.path = QPushButton(tr("編輯路徑"))
         self.path.clicked.connect(win.edit_path)
         lay.addWidget(self.path)
 
     def sync(self, clips):
-        """Show what fits clips (the selection); hidden with nothing."""
-        self.setVisible(bool(clips))
+        """Show what fits clips (the selection); hidden with nothing (unless a component is being edited)."""
+        s = self.win.session
+        kid = s.editing() if not self.win.at_home and self.win.doc is not None else None
+        self.editing.setVisible(bool(kid))
+        self.done.setVisible(bool(kid))
+        if kid:
+            self.editing.setText("❖ " + (s.root["compounds"][kid].get("name") or ""))
+        self.setVisible(bool(clips) or bool(kid))
+        for w in (self.boolean, self.flatten, self.component, self.open_component, self.path):
+            w.setVisible(False)
         if not clips:
+            self.adjustSize()
             return
         operands = sum(1 for c in clips if project.boolean_operand(c))
         bools = [c for c in clips if is_boolean(c)]
@@ -68,6 +84,8 @@ class ContextBar(Card):
         self.flatten.setVisible(bool(bools) or any(c.get("type") == "text" or (c.get("asset") or {}).get("family") not in
                                                    (None, "path", *project.BOOLEAN_NOT) for c in clips))
         self.path.setVisible(len(clips) == 1 and bool((clips[0].get("asset") or {}).get("family")))
+        self.component.setVisible(True)
+        self.open_component.setVisible(len(clips) == 1 and clips[0].get("type") == "compound")
         self.adjustSize()
 
     def sizeHint(self):

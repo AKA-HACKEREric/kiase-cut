@@ -15,12 +15,14 @@ KiaseCut's Inspector cannot be shaped like this (WALLS.md #5): this is a thin pa
 inspector.SpinBox (number fields you drag), canvasgeo.Box (X / Y / W / H), fx / edit, and the whole of KiaseCut's 效果 panel
 (ui/effects_panel.py EffectsPanel: every built-in effect, node effects, 套用至背景 / 隱藏本體) inside the 效果 card.
 """
+import os
+
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QScrollArea, QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget)
 
-from kiasecut import edit, project, theme
+from kiasecut import components, edit, project, theme
 from kiasecut.i18n import N_, tr
 from kiasecut.ui.effects_panel import EffectsPanel
 from kiasecut.ui.inspector import SpinBox
@@ -220,8 +222,10 @@ class DesignPanel(QWidget):
         #  spared; the 匯出 tab names the layers)
         which = tuple(k["id"] for k in clips) if self.tabs.currentIndex() == 1 else \
             (len(clips) >= 2, bool(a) or bool((c or {}).get("text")))
+        comp = components.of_clip(c) if c is not None and len(clips) == 1 else None
+        inst = (c["compound_id"], tuple((p["id"], p["kind"], p["name"]) for p in components.params(comp))) if comp else None
         key = (self.kind, self.tabs.currentIndex(), which, c and c["type"], s.kid, self.show_all_colours,
-               len(self.export_rows), len(s.boards()) > 1)
+               len(self.export_rows), len(s.boards()) > 1, inst)
         self.clip_ids = [k["id"] for k in clips]
         if key != self._key:
             self._key = key
@@ -334,6 +338,8 @@ class DesignPanel(QWidget):
         art = self.kind == "artboard"
         c = clips[0] if clips else None
         a = (c or {}).get("asset") or {}
+        if not art and len(clips) == 1 and components.of_clip(c):
+            self._build_instance(c)
         pos = self.add(Section(tr("畫板") if art else tr("位置")))
         pos.title.hide()
         row = QHBoxLayout()
@@ -453,6 +459,77 @@ class DesignPanel(QWidget):
             fx.form.addWidget(ef)
             ef.show()
         self.add(Section(tr("佈局指南"), [icon_button("plus", tr("佈局指南（尚未實作）"), enabled=False)]))
+
+    def _build_instance(self, c):
+        """An instance of a component: its name, 編輯元件, and a field for each of its parameters (the instance's own value;
+        ↺ gives it back the component's)."""
+        comp = components.of_clip(c)
+        sec = self.add(Section("❖ " + (comp.get("name") or tr("元件")),
+                               [icon_button("expand", tr("編輯元件"), self.win.edit_instance_component)]))
+        self.fields["inst_section"] = sec
+        for p in components.params(comp):
+            key = "inst:" + p["id"]
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            lab = QLabel(p["name"])
+            lab.setMinimumWidth(60)
+            row.addWidget(lab)
+            kind = p["kind"]
+            if kind == "text":
+                ed = QLineEdit()
+                ed.editingFinished.connect(lambda k=key, e=ed: self.set_value(k, e.text()))
+                self.fields[key] = ed
+                row.addWidget(ed, 1)
+            elif kind == "color":
+                row.addWidget(self.swatch(key))
+                row.addStretch(1)
+            elif kind == "visible":
+                box = QCheckBox()
+                box.clicked.connect(lambda on, k=key: self.set_value(k, bool(on)))
+                self.fields[key] = box
+                row.addWidget(box)
+                row.addStretch(1)
+            elif kind == "number":
+                row.addWidget(self.number(key, "", -1e6, 1e6, 1.0, 2), 1)
+            elif kind == "image":
+                b = QPushButton(tr("選擇圖片…"))
+                b.clicked.connect(lambda _=False, k=key: self._pick_image(k))
+                self.fields[key] = b
+                row.addWidget(b, 1)
+            back = icon_button("reset", tr("回到元件的值"), lambda _=False, pid=p["id"]: self.win.set_instance_param(pid, None))
+            self.fields[key + ":reset"] = back
+            row.addWidget(back)
+            sec.form.addLayout(row)
+
+    def _pick_image(self, key):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, tr("圖片"), "", tr("圖片 (*.png *.jpg *.jpeg *.webp *.bmp *.svg)"))
+        if path:
+            self.set_value(key, path)
+
+    def _fill_instance(self, c):
+        comp = components.of_clip(c)
+        own = c.get("params") or {}
+        for p in components.params(comp):
+            key = "inst:" + p["id"]
+            w = self.fields.get(key)
+            if w is None:
+                continue
+            v = components.value(c, p, 0)
+            w.blockSignals(True)
+            if p["kind"] == "text" and not w.hasFocus():
+                w.setText(str(v))
+            elif p["kind"] == "color":
+                w.set(hexof(v))
+            elif p["kind"] == "visible":
+                w.setChecked(bool(v))
+            elif p["kind"] == "number" and not w.hasFocus():
+                w.show_value(round(float(v), 2))
+            elif p["kind"] == "image":
+                w.setText(os.path.basename(str(v)) if v else tr("選擇圖片…"))
+                w.setToolTip(str(v or ""))
+            w.blockSignals(False)
+            self.fields[key + ":reset"].setEnabled(p["id"] in own)
 
     @staticmethod
     def _note(text):
@@ -633,6 +710,8 @@ class DesignPanel(QWidget):
             used = self.colours_used(project.walk_clips(lvl["tracks"]))
         else:
             c = clips[0]
+            if "inst_section" in f and components.of_clip(c):
+                self._fill_instance(c)
             b = self.box_of(c)
             tf = c.get("transform") or {}
             vals = {"X": b.cx - b.w / 2, "Y": b.cy - b.h / 2, "W": b.w, "H": b.h, "rotation": tf.get("rotation", 0.0),
@@ -712,6 +791,12 @@ class DesignPanel(QWidget):
             return
         if key in ("new_w", "new_h"):
             self.new_size = (round(v), self.new_size[1]) if key == "new_w" else (self.new_size[0], round(v))
+            return
+        if key.startswith("inst:"):                      # (an instance's parameter)
+            if isinstance(v, str) and v.startswith("#"):
+                q = qcolour(v)
+                v = [round(x, 4) for x in q.getRgbF()]
+            self.win.set_instance_param(key[5:], v)
             return
         if self.kind == "artboard":
             self._set_artboard(key, v)

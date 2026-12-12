@@ -195,9 +195,12 @@ def read(path):
 
 
 def artboards(doc):
-    """[{"id", "name", "width", "height", "page"}] of the file's artboards, in order (the pasteboards are not among them)."""
+    """[{"id", "name", "width", "height", "page"}] of the file's artboards, in order (the pasteboards are not among them, nor
+    its components' pages: a component comes with the instances that show it)."""
     comps, out = doc.root.get("compounds") or {}, []
     for pg in doc.root.get("pages") or []:
+        if pg.get("component"):
+            continue
         for a in pg.get("artboards") or []:
             comp = comps.get(a.get("kid"))
             if comp is not None:

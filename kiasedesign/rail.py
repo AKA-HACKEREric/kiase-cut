@@ -14,6 +14,7 @@ from kiasecut.ui.flowlayout import FlowLayout
 from kiasecut.ui.layers import NAME, PARENT, ROLE, LayerPanel
 
 from .cards import Card, Grip, drawn_icon, glyph_icon
+from .comppanel import ComponentsPage
 
 PAGES = (("layers", N_("圖層"), "☰", "Alt+1"), ("components", N_("元件"), "❖", "Alt+2"), ("styles", N_("樣式／變數"), "◐", "Alt+3"))
 OP_GLYPHS = {"union": "∪", "subtract": "−", "intersect": "∩", "xor": "⊻"}
@@ -112,7 +113,7 @@ class LayersPage(QWidget):
             self.panel.opened |= {c["id"] for c in project.walk_clips(level["tracks"]) if project.is_group(c)}
         self.panel.set_layers(level, selected, primary)
         self.panel.to_component.hide()                      # (set_layers shows them again)
-        self.panel.params_box.hide()
+        self.panel.params_box.setVisible(bool(level.get("component")))     # (a component being edited: its 參數)
         self._fix_rows()
         self._op_icons()
         self.apply_filter()
@@ -241,7 +242,7 @@ class SidePanel(Card):
         lay.addWidget(self.stack, 1)
         self.layers = LayersPage()
         self.pages = {"layers": self.layers,
-                      "components": Placeholder(tr("元件：KiaseCut 的元件（靜態元件）是一個複合片段加參數；這裡還沒有元件庫。")),
+                      "components": ComponentsPage(),
                       "styles": Placeholder(tr("樣式／變數：KiaseCut 的模型裡沒有共用樣式；全局參數架最接近變數。"))}
         for w in self.pages.values():
             self.stack.addWidget(w)
