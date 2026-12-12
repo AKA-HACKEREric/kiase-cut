@@ -903,7 +903,7 @@ class Inspector(QWidget):
                 if c.get("viz"):
                     self._build_viz(form, c["viz"])
                 if components.of_clip(c) is not None:
-                    self._build_params(form, components.of_clip(c))
+                    self._build_params(form, components.of_clip(c), c)
                 form.cat = "transform"
                 scene = bool(self.scene_check and self.scene_check(c))
                 form.addRow(section(tr("位置與變形")))
@@ -2615,9 +2615,25 @@ class Inspector(QWidget):
             self._queue("asset", f, rgba(col))
             self._flush()
 
-    def _build_params(self, form, comp):
-        """元件參數: the component's parameters as this clip's own values, each with ◆ and ↺."""
+    def _build_params(self, form, comp, clip=None):
+        """元件參數: the component's parameters as this clip's own values, each with ◆ and ↺ - first 變體 when its component
+        is a variant of a set (KiaseDesign's): which one it shows, keyframed like the others (held)."""
         form.addRow(section(tr("元件參數")))
+        choices = components.variant_choices(clip) if clip is not None else []
+        if choices:
+            w = ComboBox()
+            for name, kid in choices:
+                w.addItem(name, kid)
+            w.activated.connect(lambda i, w=w: self._emit_now(self.paramEdited, "params", components.VARIANT, w.itemData(i)))
+            self.widgets[("params", components.VARIANT)] = w
+            row = self._with_key(w, "params", components.VARIANT)
+            reset = QPushButton("↺")
+            reset.setFixedWidth(26)
+            reset.setToolTip(tr("回到片段本身的元件（不再切換變體）"))
+            reset.clicked.connect(lambda _=False: self._emit_now(self.paramReset, [components.VARIANT]))
+            self.widgets[("reset", components.VARIANT)] = reset
+            row.layout().addWidget(reset)
+            form.addRow(tr("變體"), row)
         if not components.params(comp):
             return
         for p in components.params(comp):
@@ -2669,6 +2685,20 @@ class Inspector(QWidget):
     def _show_params(self, clips, ts, easings):
         """The parameters' values at the playhead (each clip at its own time), their ◆ and
         whether a clip sets them itself (↺ lit)."""
+        wid = self.widgets.get(("params", components.VARIANT))
+        if wid is not None:
+            vals = []
+            for k, t in zip(clips, ts):
+                q = (k.get("params") or {}).get(components.VARIANT)
+                if edit.key_at(q, t) is not None:
+                    easings.add(edit.easing_at(q, t))
+                vals.append(k.get("compound_id") if q is None else curves.value(q, t))
+            wid.blockSignals(True)
+            wid.setCurrentIndex(wid.findData(vals[0]) if len(set(vals)) == 1 else -1)
+            wid.blockSignals(False)
+            own = self.widgets.get(("reset", components.VARIANT))
+            if own is not None:
+                own.setEnabled(any(components.VARIANT in (k.get("params") or {}) for k in clips))
         for p in components.params(components.of_clip(clips[0])):
             wid = self.widgets.get(("params", p["id"]))
             if wid is None:

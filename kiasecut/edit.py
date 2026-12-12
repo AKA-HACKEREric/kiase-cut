@@ -1256,6 +1256,8 @@ def _valid_key(c, group, key):
     if group == "asset":
         return bool(c.get("asset")) and key in assets.fields_of(c["asset"].get("family"))
     if group == "params":                        # a component instance's own values (元件參數)
+        if key == components.VARIANT:
+            return bool(components.variant_choices(c))
         return components.param(components.of_clip(c), key) is not None
     if group.startswith("tvar:"):                # a text variable's value (文字變數)
         return key == "value" and c.get("text") is not None and textvars.find(c["text"], group[5:]) is not None
@@ -1529,7 +1531,11 @@ def set_param(proj, clip_id, group, key, value, t=None):
         if not _valid_key(c, group, key):
             raise EditError(f"unknown asset field {key}")
         value = assets.clean(key, value)
-    if group == "params":
+    if group == "params" and key == components.VARIANT:      # (which variant of its set it shows: a compound id)
+        if str(value) not in dict((k, n) for n, k in components.variant_choices(c)):
+            raise EditError(tr("沒有這個變體"))
+        value = str(value)
+    elif group == "params":
         p = components.param(components.of_clip(c), key)
         if p is None:
             raise EditError(tr("元件沒有這個參數"))
