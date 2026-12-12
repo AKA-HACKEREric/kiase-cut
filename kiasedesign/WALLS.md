@@ -316,6 +316,9 @@ QT_QPA_PLATFORM=offscreen python -m kiasedesign --shot kiasedesign/shots
   文字、群組、畫板沒有向量輸出。
 - **骨架怎麼繞過**：`window.export_files`：每個圖層單獨畫一張、裁到它的外框；PNG / JPG / WEBP 用 `QImage.save`；SVG 只寫內建形狀；CSS 自己組。
 - **正確修法**（core）：`renderexport` 加「單一圖層 / 範圍」的靜態匯出；向量輸出（SVG / PDF）走 `render` 的路徑（`clip_outline` 已經有外框）。
+- **2026-12-13**：SVG / PDF 改成 `kiasedesign/vectorout.py`：形狀用它自己的 SVG（`assets.svg`，算圖也是從這裡來），文字和布林群組用外框，
+  群組和元件實例往裡走；不能保持向量的圖層（效果、遮罩、混合模式、邊緣淡出…）照畫布畫成點陣圖，匯出前列出來、選 DPI（`rasterdialog.py`）。
+  還沒做：漸層填色以外的文字樣式、遮罩保持向量、PDF 裡可以選取的文字（現在文字是外框）。
 
 ---
 
