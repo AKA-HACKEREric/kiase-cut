@@ -296,6 +296,45 @@ class DesignLinks(QObject):
             self.told.pop(kid, None)
         self.watch()
 
+    def restore(self, kid):
+        """還原已刪除的圖層: the file's layers deleted here come back (read from the file again now)."""
+        n = self.win.apply_root("還原已刪除的圖層", kdesign.restore_deleted, kid)
+        if n:
+            self.handled.pop(kid, None)
+            self.check(only={kid}, force=True)
+        self.win.statusBar().showMessage(tr("還原了 {n} 個圖層").format(n=n or 0), 4000)
+
+    def export(self, kid):
+        """匯出成 KiaseDesign 設計檔: the static compound as a .kdesign; asked whether its pictures go into the file."""
+        win = self.win
+        comp = win.proj["compounds"][kid]
+        path, _ = QFileDialog.getSaveFileName(win, tr("匯出成 KiaseDesign 設計檔"), (comp.get("name") or "design") + ".kdesign", FILTER)
+        if not path:
+            return None
+        if not path.lower().endswith(".kdesign"):
+            path += ".kdesign"
+        embed = self.ask_embed()
+        if embed is None:
+            return None
+        try:
+            kdesign.export(win.proj, [kid], path, embed=embed)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(win, tr("匯出失敗"), f"{path}\n{exc}")
+            return None
+        win.statusBar().showMessage(tr("已匯出：{path}").format(path=path), 5000)
+        return path
+
+    def ask_embed(self):
+        """Whether the pictures go into the file (True), are linked (False), or None (cancelled)."""
+        box = QMessageBox(QMessageBox.Question, tr("匯出成 KiaseDesign 設計檔"), tr("要把圖片也封裝進檔案嗎？"), QMessageBox.NoButton, self.win)
+        yes = box.addButton(tr("封裝圖片"), QMessageBox.AcceptRole)
+        no = box.addButton(tr("只記路徑"), QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(yes)
+        box.exec()
+        got = box.clickedButton()
+        return True if got is yes else False if got is no else None
+
     def unlink(self, kid):
         """中斷連結: an ordinary compound from now on."""
         if kdesign.link_of(self.win.proj, kid):

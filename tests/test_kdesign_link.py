@@ -827,7 +827,7 @@ win.changeEvent(QEvent(QEvent.ActivationChange))
 from PySide6.QtWidgets import QMenu
 m = QMenu()
 win.compounds._item_actions(m, ("def", kid))
-assert not [a for a in m.actions() if "KiaseDesign" in a.text()], [a.text() for a in m.actions()]
+assert not [a for a in m.actions() if "KiaseDesign" in a.text() and "匯出" not in a.text()], [a.text() for a in m.actions()]
 for _ in range(60):
     app.processEvents()
 win.save_project()
@@ -1215,6 +1215,57 @@ class WindowTests(Base):
         wait(seconds=0.5)
         self.assertEqual(stored(w.proj)["compounds"], was)
         self.assertEqual(self.steps(), 0)                                  # (nothing to merge: the file is what it was)
+
+
+class ExportFromKiaseCutTests(Base):
+    """KiaseCut's 匯出成 KiaseDesign 設計檔 (link.export) and 還原已刪除的圖層 (link.restore_deleted)."""
+
+    def test_a_static_compound_goes_out_with_its_animation_and_pictures(self):
+        p, (kid,) = self.imported([link.artboards(link.read(self.file))[0]["name"]])
+        comp = p["compounds"][kid]
+        rect = next(c for t in comp["tracks"] for c in t["clips"] if project.clip_name(c) == "Rectangle")
+        keyframes(comp, rect["id"], "x", -0.5, 0.5)
+        out = self.dir + "/out.kdesign"
+        link.export(p, [kid], out)
+        root, kept = kdesign.read(out)
+        self.assertEqual(document.artboard_ids(root), [kid])
+        board = root["compounds"][kid]
+        self.assertEqual(names(board), names(comp))
+        moved = next(c for t in board["tracks"] for c in t["clips"] if project.clip_name(c) == "Rectangle")
+        self.assertTrue(curves.is_animated(moved["transform"]["x"]))           # (KiaseDesign shows a frame, keeps the rest)
+        self.assertNotIn(link.KEY, board)
+        self.assertFalse(any(link.MARK in c for c in project.all_clips(root)))
+        self.assertTrue(any(e["file"].startswith("assets/") for e in kept.manifest.get("embedded") or []))
+        self.assertNotIn("linked", kept.manifest)
+
+    def test_pictures_can_be_linked_instead(self):
+        p, (kid,) = self.imported([link.artboards(link.read(self.file))[0]["name"]])
+        out = self.dir + "/linked.kdesign"
+        link.export(p, [kid], out, embed=False)
+        root, kept = kdesign.read(out)
+        self.assertTrue(kept.manifest.get("linked"))
+        photo = next(c for c in project.walk_clips(root["compounds"][kid]["tracks"]) if project.clip_name(c) == "Photo")
+        self.assertTrue(os.path.isfile(photo["media"]["path"]))
+        self.assertIn(photo["media"]["path"].replace("\\", "/"), kept.manifest["linked"])
+
+    def test_only_a_static_compound(self):
+        p = project.new(1920, 1080, 30)
+        kid = edit.add_compound(p)
+        with self.assertRaises(ValueError):
+            link.export(p, [kid], self.dir + "/no.kdesign")
+
+    def test_deleted_layers_come_back_when_asked(self):
+        p, (kid,) = self.imported([link.artboards(link.read(self.file))[0]["name"]])
+        comp = p["compounds"][kid]
+        rect = next(c for t in comp["tracks"] for c in t["clips"] if project.clip_name(c) == "Rectangle")
+        edit.delete_many(comp, [rect["id"]])
+        change_file(self.file, lambda root, layers, board: edit.rename_clip(layers["Ellipse"][0], layers["Ellipse"][1]["id"], "Ball"))
+        self.update(p, kid)
+        self.assertNotIn("Rectangle", names(comp))                            # (deleted here: it stays deleted)
+        self.assertEqual(link.restore_deleted(p, kid), 1)
+        self.update(p, kid)
+        self.assertIn("Rectangle", names(comp))
+        self.assertEqual(link.restore_deleted(p, kid), 0)
 
 
 if __name__ == "__main__":

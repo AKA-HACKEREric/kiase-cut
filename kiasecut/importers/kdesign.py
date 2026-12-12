@@ -717,6 +717,54 @@ def unlink(root, kid):
 
 
 # -- 在 KiaseDesign 中編輯 ---------------------------------------------------------------------------------------------
+# -- writing one: KiaseCut's static compounds as a .kdesign (the exchange format: every layer as it is, animation and all) --
+def export(proj, kids, path, embed=True):
+    """Static compounds kids of project proj as the artboards of a new .kdesign file path, side by side on its one page,
+    with every compound they show (groups, components and their variants); their layers as they are here - keyframes,
+    expressions, LFOs (KiaseDesign shows one frame and keeps the rest). embed False: the pictures are linked, not put in
+    (kdesign.write). A compound linked to a file is written without its link. The path written."""
+    from kiasedesign import document
+    comps = proj.get("compounds") or {}
+    kids = [k for k in kids if (comps.get(k) or {}).get("static") and not comps[k].get("fit")]
+    if not kids:
+        raise ValueError(tr("只有靜態片段可以匯出成 KiaseDesign 設計檔"))
+    first = comps[kids[0]]
+    root, default = document.new((first["width"], first["height"]))
+    page = document.pages(root)[0]
+    root["compounds"].pop(default, None)
+    page["artboards"] = []
+    root["fps"] = proj.get("fps", root["fps"])
+    if proj.get("rack"):
+        root["rack"] = copy.deepcopy(proj["rack"])
+    x = 0
+    for kid in kids:
+        for dk in _deps(comps, kid):
+            if dk not in root["compounds"]:
+                stored = json.loads(json.dumps(dict(comps[dk], tracks=project._tracks_out(comps[dk]["tracks"])), ensure_ascii=False))
+                stored.pop(KEY, None)
+                root["compounds"][dk] = stored
+        page["artboards"].append({"kid": kid, "x": x, "y": 0})
+        x += comps[kid]["width"] + document.ARTBOARD_GAP
+    for c in project.all_clips(root):
+        c.pop(MARK, None)                        # (which layer of another file it was: that file's business, not this one's)
+    project.link(root)
+    return _kd().write(path, root, embed=embed)
+
+
+def restore_deleted(root, kid):
+    """還原已刪除的圖層: the layers of the file deleted here no longer stay deleted - the next merge brings them back (as new).
+    How many there were."""
+    link = link_of(root, kid)
+    if not link:
+        return 0
+    here = {c[MARK].get("id") for c in project.all_clips(root) if isinstance(c.get(MARK), dict)}
+    gone = [did for did in (link.get("layers") or {}) if did not in here]
+    for did in gone:
+        del link["layers"][did]
+    link.pop("hash", None)                       # (read again, whatever it was when it was last read)
+    return len(gone)
+
+
 def packaged_launcher():
     """PACKAGING (a later step - nothing builds this yet): the KiaseDesign program of a built KiaseCut, or None.
 

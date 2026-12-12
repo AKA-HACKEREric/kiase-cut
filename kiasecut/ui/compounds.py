@@ -415,6 +415,7 @@ class CompoundPanel(QWidget):
                 menu.addAction(tr("在 KiaseDesign 中編輯"), lambda: self.designRequested.emit(kid, "edit"))
                 menu.addAction(tr("重新連結…"), lambda: self.designRequested.emit(kid, "relink"))
                 menu.addAction(tr("中斷連結"), lambda: self.designRequested.emit(kid, "unlink"))
+                menu.addAction(tr("還原已刪除的圖層"), lambda: self.designRequested.emit(kid, "restore"))
                 menu.addSeparator()
             if fit:
                 menu.addAction(tr("在新的分頁開啟"), lambda: self.tabRequested.emit(kid))
@@ -424,6 +425,8 @@ class CompoundPanel(QWidget):
             menu.addAction(tr("建立副本"), lambda: self.cloneRequested.emit(kid))
             self._move_menu(menu, kid)
             menu.addAction(tr("存到 Library…"), lambda: self.libraryRequested.emit(kid))
+            if (self.comps.get(kid) or {}).get("static") and not fit:
+                menu.addAction(tr("匯出成 KiaseDesign 設計檔…"), lambda: self.designRequested.emit(kid, "export"))
             if not fit:
                 comp = self.comps.get(kid) or {}
                 menu.addAction(tr("解析度…"), lambda: self.sizeRequested.emit(kid))

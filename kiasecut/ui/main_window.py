@@ -2857,9 +2857,11 @@ class MainWindow(QMainWindow):
         return self._design_links
 
     def design_link_action(self, kid, action):
-        """A linked compound's 在 KiaseDesign 中編輯 ("edit"), 重新連結 ("relink") or 中斷連結 ("unlink")."""
+        """A linked compound's 在 KiaseDesign 中編輯 ("edit"), 重新連結 ("relink"), 中斷連結 ("unlink") or 還原已刪除的圖層
+        ("restore"); a static compound's 匯出成 KiaseDesign 設計檔 ("export")."""
         links = self.design_links()
-        {"edit": links.edit_in_design, "relink": links.relink, "unlink": links.unlink}[action](kid)
+        {"edit": links.edit_in_design, "relink": links.relink, "unlink": links.unlink, "restore": links.restore,
+         "export": links.export}[action](kid)
 
     def open_project(self):
         if not self.maybe_save():
