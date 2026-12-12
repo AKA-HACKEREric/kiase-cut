@@ -167,9 +167,10 @@ def artboard_at(root, page, x, y):
     return None
 
 
-def boxes(level, t_us=0):
+def boxes(level, t_us=0, only=None):
     """The outlines of level's own layers on its canvas (canvasgeo.Box; a group as one GroupBox round its clips), the top one
-    first, hidden ones left out - what the canvas picks and measures by (Preview.visible_boxes, without a selection)."""
+    first, hidden ones left out - what the canvas picks and measures by (Preview.visible_boxes, without a selection).
+    only: the ids of the level's own layers to measure (the others are not looked at); None: all."""
     from kiasecut.canvasgeo import Box, GroupBox
     W, H = level["width"], level["height"]
 
@@ -181,7 +182,7 @@ def boxes(level, t_us=0):
             ax, ay = project.anchored(g, tr, t_us) if g is not None else (0.0, 0.0)
             shift = (ax * W / 2, -ay * H / 2)
             for c in tr["clips"]:
-                if c["type"] == "filter" or c.get("transform") is None:
+                if c["type"] == "filter" or c.get("transform") is None or (only is not None and g is None and c["id"] not in only):
                     continue
                 t = t_us - c["start_us"]
                 try:

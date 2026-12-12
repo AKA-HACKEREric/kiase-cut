@@ -175,7 +175,7 @@ class DesignSession(Session):
     def home_of(self, ids):
         """The level the layers ids of the open level belong on, by where the middle of them all is on the page: the
         artboard it is on, else the pasteboard (None when the page has none yet)."""
-        ext = document.extents([b for b in document.boxes(self.level(), self.frame_us) if b.clip["id"] in ids])
+        ext = document.extents([b for b in document.boxes(self.level(), self.frame_us, only=ids) if b.clip["id"] in ids])
         if ext is None:
             return self.kid
         ox, oy = self.origin()
