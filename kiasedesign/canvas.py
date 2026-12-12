@@ -31,6 +31,8 @@ from PySide6.QtWidgets import QLineEdit
 
 from kiasecut import edit, fonts, fx, gpu, theme
 from kiasecut.ui import preview as pvmod
+
+from . import comppanel
 from kiasecut.ui.canvas import SETTLE_MS, Navigation, SessionCanvas, StaticFrameSource
 from kiasecut.ui.layerpictures import Layered
 from kiasecut.ui.preview import Preview
@@ -73,6 +75,23 @@ def digest(*what):
     except (ValueError, RecursionError, pickle.PicklingError, TypeError):
         return None
     return hashlib.blake2b(out.getbuffer(), digest_size=16).digest()
+
+
+_CHECKER = []
+
+
+def checker():
+    """A brush of light grey and white squares (what is see-through, as image editors show it)."""
+    if not _CHECKER:
+        from PySide6.QtGui import QBrush, QPixmap
+        pm = QPixmap(16, 16)
+        pm.fill(QColor("#ffffff"))
+        q = QPainter(pm)
+        q.fillRect(0, 0, 8, 8, QColor("#e6e6e9"))
+        q.fillRect(8, 8, 8, 8, QColor("#e6e6e9"))
+        q.end()
+        _CHECKER.append(QBrush(pm))
+    return _CHECKER[0]
 
 
 class LevelSource(StaticFrameSource):
@@ -392,6 +411,7 @@ class _EscKey(QObject):
 class Canvas(SessionCanvas):
     """Owns a Preview and keeps it in step with a DesignSession (see the module notes)."""
     pageShown = Signal()                    # another page is shown: the window fits it
+    componentDropped = Signal(str, float, float)    # a component dragged from the 元件 list let go: its id, the page point
 
     def __init__(self, session):
         pv = Preview(interactive=True)
@@ -481,6 +501,8 @@ class Canvas(SessionCanvas):
         lvl = s.level()
         if lvl.get("design_fill_on", True):
             p.fillRect(board, QColor(lvl.get("design_fill", ARTBOARD_FILL)))
+        elif s.editing():                                  # (a component: see-through, shown on a light chequer while edited)
+            p.fillRect(board, checker())
         if lvl.get("design_clip", True):
             p.setClipRect(board)
 
@@ -741,6 +763,12 @@ class Canvas(SessionCanvas):
             return False
         if t in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
             return e.button() == Qt.LeftButton and self._press(e, t == QEvent.MouseButtonDblClick)
+        if t in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop) and e.mimeData().hasFormat(comppanel.MIME):
+            e.acceptProposedAction()
+            if t == QEvent.Drop:
+                x, y = self.to_page(e.position())
+                self.componentDropped.emit(bytes(e.mimeData().data(comppanel.MIME)).decode(), x, y)
+            return True
         if t == QEvent.MouseMove:
             return self._move(e)
         if t == QEvent.MouseButtonRelease and e.button() == Qt.LeftButton:
@@ -792,7 +820,20 @@ class Canvas(SessionCanvas):
         kid = self.level_at(pos)
         if kid is not None and kid != s.kid:
             s.set_level(kid)
+        if double and self._open_instance(pos):              # (an instance: its component opened, to be edited)
+            self._eat_release = True
+            return True
         return False
+
+    def _open_instance(self, pos):
+        """A double-click on an instance of a component in the open level (not inside a group) opens that component."""
+        s = self.session
+        x, y = self.to_page(pos)
+        bx, by = s.origin()
+        hit = next((b for b in document.boxes(s.level(), s.frame_us) if not b.locked and b.contains(x - bx, y - by)), None)
+        if hit is None or hit.clip.get("type") != "compound" or not document.is_component(self.root, hit.clip.get("compound_id")):
+            return False
+        return s.edit_component(hit.clip["compound_id"])
 
     def _move(self, e):
         pv = self.preview

@@ -205,6 +205,15 @@ class DesignWindow(QMainWindow):
         lp.flagsToggled.connect(self.set_flags)
         lp.actionRequested.connect(self.layer_action)
         lp.renameRequested.connect(self.rename_row)
+        lp.paramBind.connect(self.param_bind)
+        lp.paramUnbind.connect(lambda binds: self._comp_edit("解除參數", edit.unbind_param, binds))
+        lp.paramAction.connect(self.param_action)
+        lp.paramAdd.connect(self.param_add)
+        cp = self.side.pages["components"]
+        cp.placeRequested.connect(lambda kid: self.place_component(kid))
+        cp.editRequested.connect(lambda kid: self.session.edit_component(kid))
+        cp.renameRequested.connect(self.rename_component)
+        cp.deleteRequested.connect(self.delete_component)
         self.layers_page.pageChosen.connect(lambda pid: self.session.set_page(pid))
         self.layers_page.pageAdded.connect(lambda: self.session.add_page())
 
@@ -285,6 +294,7 @@ class DesignWindow(QMainWindow):
         pv.surround = self._surround()
         pv.pixel_grid = PIXEL_GRID if self.pixel_grid_on() else 0.0
         pv.penFinished.connect(self.on_pen_finished)
+        doc.canvas.componentDropped.connect(lambda kid, x, y, d=doc: d is self.doc and self.place_component(kid, (x, y)))
         pv.regionChanged.connect(lambda _r, d=doc: d is self.doc and self.place_label())          # (the view moved or zoomed)
         doc.canvas.tools = self.canvas_tools
         doc.canvas.pageShown.connect(lambda d=doc: d is self.doc and self.fit_all())
@@ -624,6 +634,8 @@ class DesignWindow(QMainWindow):
         self.side.setVisible(self.rail_page is not None)
         if self.rail_page is not None:
             self.side.show_page(self.rail_page)
+        if self.rail_page == "components" and self.doc is not None:
+            self.side.pages["components"].set_components(self.session.root, self.session.editing())
         self.relayout()
 
     def _side_dragged(self, dx):
@@ -657,6 +669,8 @@ class DesignWindow(QMainWindow):
         if s.selected_ids and not s.on_pasteboard():
             self.layers.opened.add(AB + s.kid)
         self.layers_page.set_pages(s.pages(), (s.page or {}).get("id"))
+        if self.rail_page == "components":
+            self.side.pages["components"].set_components(s.root, s.editing())
         picked = set(s.selected_ids) | ({AB + s.kid} if s.artboard_selected else set())
         self.layers_page.set_layers(self.page_level(), picked, AB + s.kid if s.artboard_selected else s.primary)
         clips = s.selected_clips()
@@ -694,7 +708,11 @@ class DesignWindow(QMainWindow):
                        "source_start_us": 0, "transform": {}, "tracks": own(kid), "size": [lvl["width"], lvl["height"]],
                        "fill": lvl.get("design_fill", "#ffffff") if lvl.get("design_fill_on", True) else None}
                 tracks.append({"id": ABT + kid, "kind": "video", "name": row["name"], "clips": [row]})
-        return {"width": 1, "height": 1, "static": True, "tracks": tracks}
+        out = {"width": 1, "height": 1, "static": True, "tracks": tracks}
+        comp = comps.get(s.editing()) if s.editing() else None
+        if comp is not None:                                     # (a component being edited: its 參數 in the list)
+            out.update(component=True, params=comp.get("params") or [])
+        return out
 
     def level_of(self, cid):
         """The id of the level of the page shown that layer cid is in (the list's rows), or None."""
@@ -1076,6 +1094,9 @@ class DesignWindow(QMainWindow):
         if e.key() == Qt.Key_Escape and not self.at_home and self.tool != "select":
             self.set_tool("select")
             return
+        if e.key() == Qt.Key_Escape and not self.at_home and self.session.editing() and not self.session.selected_ids:
+            self.session.leave_component()                # (a component being edited, nothing picked in it: back out)
+            return
         super().keyPressEvent(e)
 
     def eventFilter(self, obj, e):
@@ -1239,6 +1260,134 @@ class DesignWindow(QMainWindow):
                 lambda lvl: [edit.set_track_flag(lvl, tid, flag, on) for tid in tids])
         if on:
             s.select(())                                  # (what is hidden or locked is not picked)
+
+    # -- 元件: made from the selection, placed from the 元件 list, edited on a page of its own; 參數 bound in it --------------------
+    def create_component(self):
+        """建立元件 (Ctrl+Alt+K): the selected layers of the open level become a component, an instance in their place, picked."""
+        s = self.session
+        lvl = s.level()
+        ids = [c["id"] for c in edit.layers(lvl) if c["id"] in s.selected_ids]
+        if not ids:
+            self.toast(tr("建立元件：先選這個畫板上的圖層"))
+            return None
+        kid = s.kid
+        s.select(())                                     # (they go inside the component: nothing of it stays picked)
+        got = s.root_edit("建立元件", lambda root: document.make_component(root, kid, ids))
+        if got:
+            s.select({got[1]["id"]}, got[1]["id"])
+            return got[0]
+        return None
+
+    def place_component(self, comp_kid, at=None):
+        """An instance of component comp_kid at page point at (None: the middle of what the canvas shows), picked."""
+        if at is None:
+            r = self.visible_rect()
+            at = self.canvas.to_page(r.center())
+        made = self.add_layer("放入元件", at, lambda lvl, x, y: document.add_instance(self.session.root, lvl, comp_kid, x, y))
+        if made is None:
+            self.toast(tr("元件不能放進自己裡面"))
+        return made
+
+    def rename_component(self, comp_kid):
+        from kiasecut.ui import inplace
+        comp = self.session.root["compounds"].get(comp_kid)
+        if comp is None:
+            return
+        name, ok = inplace.ask_name(self, comp.get("name") or "")
+        if ok and name.strip():
+            def fn(root):
+                root["compounds"][comp_kid]["name"] = name.strip()
+                pg = document.component_page(root, comp_kid)
+                if pg is not None:
+                    pg["name"] = name.strip()
+                return True
+            self.session.root_edit("重新命名元件", fn)
+
+    def delete_component(self, comp_kid):
+        s = self.session
+        if document.instances(s.root, comp_kid):
+            self.toast(tr("這個元件還有實例在用"))
+            return
+        if s.editing() == comp_kid:
+            s.leave_component()
+        s.root_edit("刪除元件", lambda root: document.delete_component(root, comp_kid) or True)
+
+    def edit_instance_component(self):
+        """編輯元件 of the one instance picked."""
+        clips = self.session.selected_clips()
+        if len(clips) == 1 and clips[0].get("type") == "compound":
+            self.session.edit_component(clips[0].get("compound_id"))
+
+    def _comp_edit(self, label, fn, *args):
+        """fn(root, the component being edited's id, *args) as one undo step."""
+        kid = self.session.editing()
+        if kid:
+            return self.session.root_edit(label, lambda root: fn(root, kid, *args) or True)
+        return None
+
+    def param_bind(self, pid, prop, ids):
+        """設為參數 (a layer's right-click in a component being edited): prop of layers ids set by parameter pid, or ("") a new one."""
+        from PySide6.QtWidgets import QInputDialog
+
+        from kiasecut import components
+        from kiasecut.ui.params import clip_name
+        kid = self.session.editing()
+        if not kid:
+            return
+        comp = self.session.root["compounds"][kid]
+        binds = [[cid, prop] for cid in ids]
+        if pid:
+            self._comp_edit("設為參數", edit.bind_param, pid, binds)
+            return
+        c = edit.find(comp, ids[0])[1]
+        label = components.prop_label(c, prop)
+        name, ok = QInputDialog.getText(self, tr("新參數"), tr("參數名稱："), text=label if len(ids) > 1 else f"{clip_name(c)} {label}")
+        if ok:
+            self._comp_edit("新增參數", lambda root, k: edit.add_param(root, k, components.prop_kind(prop), name, binds))
+
+    def param_add(self, kind):
+        from PySide6.QtWidgets import QInputDialog
+
+        from kiasecut import components
+        name, ok = QInputDialog.getText(self, tr("新參數"), tr("參數名稱："), text=tr(components.KINDS[kind]))
+        if ok:
+            self._comp_edit("新增參數", lambda root, k: edit.add_param(root, k, kind, name, []))
+
+    def param_action(self, action, pid):
+        """The 參數 list's rename, restack, kind, delete (a parameter's default: its layers' own values, edited in the component)."""
+        from kiasecut import components
+        from kiasecut.ui import inplace
+        kid = self.session.editing()
+        p = components.param(self.session.root["compounds"].get(kid), pid) if kid else None
+        if p is None:
+            return
+        if action.startswith("kind:"):
+            self._comp_edit("改參數種類", edit.set_param_kind, pid, action[5:])
+        elif action == "rename":
+            name, ok = inplace.ask_name(self, p["name"])
+            if ok:
+                self._comp_edit("重新命名參數", edit.rename_param, pid, name)
+        elif action in ("up", "down"):
+            self._comp_edit("參數順序", edit.move_param, pid, -1 if action == "up" else 1)
+        elif action == "delete":
+            self._comp_edit("刪除參數", edit.delete_param, pid)
+
+    def set_instance_param(self, pid, value):
+        """The picked instance's own value of parameter pid (None: back to the component's)."""
+        clips = self.session.selected_clips()
+        if len(clips) != 1:
+            return
+        cid = clips[0]["id"]
+
+        def fn(lvl):
+            c = edit.find(lvl, cid)[1]
+            if value is None:
+                (c.get("params") or {}).pop(pid, None)
+                if "params" in c and not c["params"]:
+                    del c["params"]
+                return c
+            return edit.set_param(lvl, cid, "params", pid, value)
+        self.session.apply("元件參數", fn, merge=f"inst:{cid}:{pid}")     # (a colour picked, a number spun: one step)
 
     # -- 扁平化: shapes, texts and boolean groups become paths (MainWindow.to_path / flatten_booleans, copied) -----------------
     def _outline_of(self, box):
