@@ -28,6 +28,7 @@ from kiasecut.ui.effects_panel import EffectsPanel
 from kiasecut.ui.inspector import SpinBox
 from kiasecut.canvasgeo import Box
 
+from . import document
 from .cards import GAP, Card, drawn_icon
 
 BLENDS = [(m, m.replace("_", " ").title()) for m in edit.BLEND_MODES]
@@ -223,7 +224,8 @@ class DesignPanel(QWidget):
         which = tuple(k["id"] for k in clips) if self.tabs.currentIndex() == 1 else \
             (len(clips) >= 2, bool(a) or bool((c or {}).get("text")))
         comp = components.of_clip(c) if c is not None and len(clips) == 1 else None
-        inst = (c["compound_id"], tuple((p["id"], p["kind"], p["name"]) for p in components.params(comp))) if comp else None
+        inst = (c["compound_id"], tuple((p["id"], p["kind"], p["name"]) for p in components.params(comp)),
+                tuple((k, document.label_of(s.root, k)) for k in document.components(s.root))) if comp else None
         key = (self.kind, self.tabs.currentIndex(), which, c and c["type"], s.kid, self.show_all_colours,
                len(self.export_rows), len(s.boards()) > 1, inst)
         self.clip_ids = [k["id"] for k in clips]
@@ -464,9 +466,26 @@ class DesignPanel(QWidget):
         """An instance of a component: its name, 編輯元件, and a field for each of its parameters (the instance's own value;
         ↺ gives it back the component's)."""
         comp = components.of_clip(c)
-        sec = self.add(Section("❖ " + (comp.get("name") or tr("元件")),
+        root = self.win.session.root
+        sec = self.add(Section("❖ " + (document.label_of(root, c["compound_id"]) or tr("元件")),
                                [icon_button("expand", tr("編輯元件"), self.win.edit_instance_component)]))
         self.fields["inst_section"] = sec
+        sid = document.set_of(root, c["compound_id"])
+        pairs = [(tr("變體"), [(document.variant_name(root, k), k) for k in document.variants(root, sid)])] if sid else []
+        pairs.append((tr("元件"), [(document.label_of(root, k), k) for k in document.components(root)]))
+        for label, items in pairs:                       # 變體 (of its set) and 元件 (any): 替換
+            row = QHBoxLayout()
+            lab = QLabel(label)
+            lab.setMinimumWidth(60)
+            row.addWidget(lab)
+            box = QComboBox()
+            for text, k in items:
+                box.addItem(text, k)
+            box.setCurrentIndex(max(0, box.findData(c["compound_id"])))
+            box.activated.connect(lambda i, b=box: b.itemData(i) != c["compound_id"] and self.win.swap_instance(b.itemData(i)))
+            row.addWidget(box, 1)
+            sec.form.addLayout(row)
+            self.fields["inst_variant" if label == tr("變體") else "inst_swap"] = box
         for p in components.params(comp):
             key = "inst:" + p["id"]
             row = QHBoxLayout()

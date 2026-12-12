@@ -214,6 +214,10 @@ class DesignWindow(QMainWindow):
         cp.editRequested.connect(lambda kid: self.session.edit_component(kid))
         cp.renameRequested.connect(self.rename_component)
         cp.deleteRequested.connect(self.delete_component)
+        cp.variantRequested.connect(self.add_variant)
+        cp.combineRequested.connect(self.combine_variants)
+        cp.renameSetRequested.connect(self.rename_set)
+        cp.in_set = lambda kid: self.doc is not None and document.set_of(self.session.root, kid) is not None
         self.layers_page.pageChosen.connect(lambda pid: self.session.set_page(pid))
         self.layers_page.pageAdded.connect(lambda: self.session.add_page())
 
@@ -1289,19 +1293,57 @@ class DesignWindow(QMainWindow):
         return made
 
     def rename_component(self, comp_kid):
+        """重新命名: a component's name, a variant's variant name."""
         from kiasecut.ui import inplace
-        comp = self.session.root["compounds"].get(comp_kid)
+        root = self.session.root
+        comp = root["compounds"].get(comp_kid)
         if comp is None:
             return
-        name, ok = inplace.ask_name(self, comp.get("name") or "")
+        variant = document.set_of(root, comp_kid) is not None
+        name, ok = inplace.ask_name(self, document.variant_name(root, comp_kid) if variant else comp.get("name") or "")
         if ok and name.strip():
             def fn(root):
-                root["compounds"][comp_kid]["name"] = name.strip()
+                c = root["compounds"][comp_kid]
+                if variant:
+                    c["variant"]["name"] = name.strip()
+                else:
+                    c["name"] = name.strip()
                 pg = document.component_page(root, comp_kid)
                 if pg is not None:
-                    pg["name"] = name.strip()
+                    pg["name"] = document.label_of(root, comp_kid)
                 return True
             self.session.root_edit("重新命名元件", fn)
+
+    def rename_set(self, comp_kid):
+        from kiasecut.ui import inplace
+        root = self.session.root
+        sid = document.set_of(root, comp_kid)
+        if sid is None:
+            return
+        name, ok = inplace.ask_name(self, root["component_sets"][sid].get("name") or "")
+        if ok and name.strip():
+            self.session.root_edit("重新命名元件組", lambda root: root["component_sets"][sid].update(name=name.strip()) or True)
+
+    def add_variant(self, comp_kid):
+        """加入變體: a copy of the component as another variant of its set, opened to be edited."""
+        new = self.session.root_edit("加入變體", lambda root: document.add_variant(root, comp_kid))
+        if new:
+            self.session.edit_component(new)
+        return new
+
+    def combine_variants(self, kids):
+        """合併成變體: the components picked in the list become one set's variants."""
+        return self.session.root_edit("合併成變體", lambda root: document.combine_variants(root, kids))
+
+    def swap_instance(self, comp_kid):
+        """The picked instance shows another component (a variant of its set, or any other)."""
+        clips = self.session.selected_clips()
+        if len(clips) != 1 or clips[0].get("type") != "compound":
+            return
+        cid = clips[0]["id"]
+        s = self.session
+        if s.apply("替換元件", lambda lvl: document.swap_instance(s.root, lvl, cid, comp_kid)) is None:
+            self.toast(tr("元件不能放進自己裡面"))
 
     def delete_component(self, comp_kid):
         s = self.session
