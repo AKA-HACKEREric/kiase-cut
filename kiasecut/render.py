@@ -63,6 +63,26 @@ BLEND_OPS = {"normal": QPainter.CompositionMode_SourceOver, "multiply": QPainter
              "add": QPainter.CompositionMode_Plus}
 
 
+_SRGB = []
+
+
+def to_srgb(im):
+    """Picture im in sRGB: one whose file carries another colour profile (a Display P3 photo, Adobe RGB...) converted, so it
+    is not drawn too dull or too loud (KiaseDesign's 色彩管理: everything is sRGB); one in sRGB, or with no profile (taken
+    as sRGB), as it is."""
+    cs = im.colorSpace()
+    if not cs.isValid():
+        return im
+    if not _SRGB:
+        from PySide6.QtGui import QColorSpace
+        _SRGB.append(QColorSpace(QColorSpace.SRgb))
+    srgb = _SRGB[0]
+    if cs == srgb or (cs.primaries() == srgb.primaries() and cs.transferFunction() == srgb.transferFunction()):
+        return im
+    out = im.convertedToColorSpace(srgb)
+    return out if not out.isNull() else im
+
+
 class Mips:
     """A picture file's mip levels: its size halved n times (level n), while both sides are
     over 64 px. Each is decoded when it is first needed: a JPEG straight at that level's size
@@ -106,13 +126,13 @@ class Mips:
             r.setScaledSize(QSize(h, w) if self.turned else QSize(w, h))
             im = r.read()
             if not im.isNull():
-                return im.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+                return to_srgb(im).convertToFormat(QImage.Format_ARGB32_Premultiplied)
         if not bigger:
             src = QImage(self.path)
             if src.isNull():
                 self.levels[0] = self._missing()
                 return self.levels[0]
-            self.levels[0] = src.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+            self.levels[0] = to_srgb(src).convertToFormat(QImage.Format_ARGB32_Premultiplied)
             bigger = [0]
         m = max(bigger)
         im = self.levels[m]
