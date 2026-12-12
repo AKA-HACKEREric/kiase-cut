@@ -173,15 +173,19 @@ class LayersPage(QWidget):
     def _op_icons(self):
         """A boolean group's children: its operation's icon before their name (LayerRow has no place for one)."""
         lst = self.panel.list
+        ops = {}                                            # (each group looked up once: 5000 rows took 100 ms)
         for i in range(lst.count()):
             it = lst.item(i)
             parent = it.data(PARENT)
             if not parent:
                 continue
-            g = edit.find(self.level, parent)[1]
-            op = (g.get("matte") or {}).get("boolean")
             row = lst.itemWidget(it)
-            if op and row is not None and not getattr(row, "op_icon", None):
+            if row is None or getattr(row, "op_icon", None):
+                continue
+            if parent not in ops:
+                ops[parent] = (edit.find(self.level, parent)[1].get("matte") or {}).get("boolean")
+            op = ops[parent]
+            if op:
                 lab = QLabel(OP_GLYPHS.get(op, "?"))
                 lab.setToolTip(tr("路徑運算的運算元"))
                 lab.setFixedWidth(12)
