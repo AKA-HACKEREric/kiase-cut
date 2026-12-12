@@ -120,6 +120,7 @@ G, R and S with the mouse over the preview (Blender's grab, rotate, scale): the 
 follows the pointer - R turns about the pivot, S scales by how far the pointer is from it - till a click or Enter keeps
 it; Esc or the right button puts it back. X / Y keep a G to one way; a typed number (px, degrees, times) says how much.
 """
+import bisect
 import copy
 import json
 import math
@@ -386,6 +387,8 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         #                                    given, visible_boxes() is worked out once per scene, time and selection (a canvas of thousands of
         #                                    layers measured them all for every paint and every mouse move). None: every time, as KiaseCut does
         self._boxes_memo = None
+        self._grid = None                  # (what the pixel grid's picture was made for, it): _paint_pixel_grid
+        self._snap_memo = {}               # kind -> (the others, what else they were made from, the snap targets): _snap_targets
         self._track_boxes = {}             # (boxes_stamp given) id(track) -> (the track, what its boxes were made from, its boxes)
         self._digests = (None, {})         # (... the stamp, {id(track): (the track, its content's digest)} while it stays)
         self.W, self.H = 1920, 1080
@@ -1825,26 +1828,32 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             p.drawImage(dest, img)
 
     def _paint_pixel_grid(self, p, r):
-        """(pixel_grid) a thin line along every canvas px over the whole view, from pixel_grid % on."""
+        """(pixel_grid) a thin line along every canvas px over the whole view, from pixel_grid % on. The lines are a picture
+        made once for the view as it is (drawing them took 20 ms a paint: each mouse move of a drag zoomed in), with what
+        Qt draws for them - a cosmetic grey line of a quarter alpha along each device px, aliased - put in by hand."""
         if not self.pixel_grid or self.zoom_percent() < self.pixel_grid:
             return
+        import numpy as np
         dpr = self.devicePixelRatioF()
         s = r.width() / max(1, self.W)                  # widget px per canvas px
         w, h = self.width(), self.height()
-        lines = []
-        for i in range(math.floor(-r.x() / s), math.ceil((w - r.x()) / s) + 1):
-            x = round((r.x() + i * s) * dpr) / dpr
-            lines.append(QLineF(x, 0, x, h))
+        dw, dh = max(1, round(w * dpr)), max(1, round(h * dpr))
+        xs = tuple(x for x in (round((r.x() + i * s) * dpr) for i in range(math.floor(-r.x() / s), math.ceil((w - r.x()) / s) + 1))
+                   if 0 <= x < dw)
         s = r.height() / max(1, self.H)
-        for i in range(math.floor(-r.y() / s), math.ceil((h - r.y()) / s) + 1):
-            y = round((r.y() + i * s) * dpr) / dpr
-            lines.append(QLineF(0, y, w, y))
-        p.save()
-        p.setRenderHint(QPainter.Antialiasing, False)
-        pen = QPen(QColor(128, 128, 128, 64), 0)        # (cosmetic: one device px)
-        p.setPen(pen)
-        p.drawLines(lines)
-        p.restore()
+        ys = tuple(y for y in (round((r.y() + i * s) * dpr) for i in range(math.floor(-r.y() / s), math.ceil((h - r.y()) / s) + 1))
+                   if 0 <= y < dh)
+        key = (dw, dh, dpr, xs, ys)
+        if self._grid is None or self._grid[0] != key:
+            a = np.zeros((dh, dw), np.uint32)
+            line, both = 0x40202020, 0x70383838         # (QColor(128, 128, 128, 64) premultiplied; one over another)
+            a[:, list(xs)] = line
+            a[list(ys), :] = line
+            a[np.ix_(list(ys), list(xs))] = both
+            img = QImage(a.data, dw, dh, dw * 4, QImage.Format_ARGB32_Premultiplied).copy()
+            img.setDevicePixelRatio(dpr)
+            self._grid = (key, img)
+        p.drawImage(QPointF(0, 0), self._grid[1])
 
     def _draw_picture(self, p, dest):
         if self.frame is None:
@@ -2638,11 +2647,15 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         between clips (others: their rects). Returns dx, dy and the guides to draw."""
         l, r, t, b = rect
         ex, ey = self._extra_targets()
-        tx = [self.W / 2, 0, self.W] + [v for o in others for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
-        ty = [self.H / 2, 0, self.H] + [v for o in others for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
+
+        def make():
+            tx = [self.W / 2, 0, self.W] + [v for o in others for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
+            ty = [self.H / 2, 0, self.H] + [v for o in others for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
+            return _ordered(tx), _ordered(ty)
+        tx, ty = self._snap_targets("move", others, (self.W, self.H, tuple(ex), tuple(ey)), make)
 
         def axis(name, lo, hi, d, gaps, point):
-            hit = self._best([(lo + hi) / 2 + d, lo + d, hi + d], tx if name == "x" else ty, tol)
+            hit = _best_ordered([(lo + hi) / 2 + d, lo + d, hi + d], tx if name == "x" else ty, tol)
             best = (abs(hit[0]), hit[0], [(name, hit[1])]) if hit else None
             for nl, segs in gaps:
                 s = nl - (lo + d)
@@ -2650,10 +2663,19 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
                     best = (abs(s), s, [("gap", point(a, c), point(z, c)) for a, z, c in segs])
             return (d, []) if best is None else (d + best[1], best[2])
 
-        dy, gy = axis("y", t, b, dy, gap_snaps(t + dy, b + dy, l + dx, r + dx, [(o[2], o[3], o[0], o[1]) for o in others], tol),
+        across = self._snap_targets("across", others, None, lambda: [(o[2], o[3], o[0], o[1]) for o in others])
+        dy, gy = axis("y", t, b, dy, gap_snaps(t + dy, b + dy, l + dx, r + dx, across, tol),
                       lambda a, c: QPointF(c, a))
         dx, gx = axis("x", l, r, dx, gap_snaps(l + dx, r + dx, t + dy, b + dy, others, tol), lambda a, c: QPointF(a, c))
         return dx, dy, gx + gy
+
+    def _snap_targets(self, kind, others, key, make):
+        """make() (the snap targets, put in order: _ordered) kept while others - a drag's, _others_ext: the same list for
+        all of it - and key stay (5000 layers' 15000 lines put together and looked through at each mouse move: 10 ms)."""
+        got = self._snap_memo.get(kind)
+        if got is None or got[0] is not others or got[1] != key:
+            got = self._snap_memo[kind] = (others, key, make())
+        return got[2]
 
     @staticmethod
     def _best(cands, targets, tol):
@@ -3008,16 +3030,22 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             return ks[0], ks[1], []
         tol = SNAP_PX * self._kd()
         ex, ey = self._extra_targets()
-        targets = {"x": [self.W / 2, 0, self.W] + ex, "y": [self.H / 2, 0, self.H] + ey}
-        for ol, orr, ot, ob in others:
-            targets["x"] += [(ol + orr) / 2, ol, orr]
-            targets["y"] += [(ot + ob) / 2, ot, ob]
         pxf = (self.drag or {}).get("pxf")
         if pxf is not None:                                    # (a clip inside groups: the lines in its group's canvas)
             if abs(pxf.m12()) > 1e-9 or abs(pxf.m21()) > 1e-9 or not pxf.m11() or not pxf.m22():
                 return ks[0], ks[1], []                        # (turned groups: no edge of it is upright on the canvas)
-            targets = {"x": [(v - pxf.dx()) / pxf.m11() for v in targets["x"]],
-                       "y": [(v - pxf.dy()) / pxf.m22() for v in targets["y"]]}
+
+        def make():
+            targets = {"x": [self.W / 2, 0, self.W] + ex, "y": [self.H / 2, 0, self.H] + ey}
+            for ol, orr, ot, ob in others:
+                targets["x"] += [(ol + orr) / 2, ol, orr]
+                targets["y"] += [(ot + ob) / 2, ot, ob]
+            if pxf is not None:
+                targets = {"x": [(v - pxf.dx()) / pxf.m11() for v in targets["x"]],
+                           "y": [(v - pxf.dy()) / pxf.m22() for v in targets["y"]]}
+            return {k: _ordered(v) for k, v in targets.items()}
+        targets = self._snap_targets("scale", others, (self.W, self.H, tuple(ex), tuple(ey), None if pxf is None else
+                                                       (pxf.m11(), pxf.m22(), pxf.dx(), pxf.dy())), make)
         c, s = round(math.cos(box.rot)), round(math.sin(box.rot))
         hits = [None, None]                                    # per axis: (distance, k, canvas axis, target)
         for i, u, half in ((0, (c, s), box.w / 2), (1, (-s, c), box.h / 2)):
@@ -3030,7 +3058,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
                 if abs(v) < 1e-9:                              # the edge that stays put
                     continue
                 pos = base + a * sign + v * ks[i]
-                for g in targets[axis]:
+                for g in _near_ordered(targets[axis], pos, tol):
                     k = (g - base - a * sign) / v
                     if abs(pos - g) < tol and k > 0 and (hits[i] is None or abs(pos - g) < hits[i][0]):
                         hits[i] = (abs(pos - g), k, axis, g)
@@ -3882,3 +3910,27 @@ class FullscreenPreview(QWidget):
         self.hide_timer.stop()
         self.closed.emit()
         super().closeEvent(e)
+
+
+def _ordered(values):
+    """values (snap targets) with them sorted, for _best_ordered / _near_ordered: (values, sorted values, their places in values)."""
+    order = sorted((i for i in range(len(values)) if values[i] == values[i]), key=values.__getitem__)    # (NaN meets nothing)
+    return values, [values[i] for i in order], order
+
+
+def _near_ordered(ordered, pos, tol):
+    """The values of ordered (_ordered) within tol of pos, in the order they have in values (what a pass over all of them
+    would meet first, first)."""
+    _values, vals, order = ordered
+    lo, hi = bisect.bisect_left(vals, pos - tol), bisect.bisect_right(vals, pos + tol)
+    return [vals[j] for j in sorted(range(lo, hi), key=order.__getitem__)]
+
+
+def _best_ordered(cands, ordered, tol):
+    """Preview._best(cands, values, tol) of ordered = _ordered(values), looking only at the values near each candidate."""
+    hit = None
+    for v in cands:
+        for g in _near_ordered(ordered, v, tol):
+            if abs(v - g) < tol and (hit is None or abs(g - v) < abs(hit[0])):
+                hit = (g - v, g)
+    return hit
