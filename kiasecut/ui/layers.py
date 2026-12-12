@@ -363,6 +363,7 @@ class LayerPanel(QWidget):
         self._row_sigs = []             # (what each row was made from: set_layers makes again only the rows that changed)
         self._todo = {}                 # row -> what it is made from, for the rows not made yet (LAZY_ROWS)
         self._todo_of = None            # (level, bound) they are made with
+        self._entries = []              # what each row is made from (set_layers)
         box = QHBoxLayout(self)
         box.setContentsMargins(6, 4, 6, 4)
         self.split = QSplitter(Qt.Horizontal)       # the layers | a component's parameters: drag the line between
@@ -556,6 +557,7 @@ class LayerPanel(QWidget):
         sigs = [self._sig_of((common, c, {k: v for k, v in t.items() if k != "clips"}, depth, parent, lock, opened, shown, mask,
                               bound.get(c["id"], ()))) for c, t, depth, parent, lock, opened, shown, mask in entries]
         self._filling = True
+        self._entries = entries
         try:
             same_rows = len(sigs) == self.list.count() and \
                 all(self.list.item(i).data(ROLE) == e[0]["id"] for i, e in enumerate(entries))
@@ -632,6 +634,19 @@ class LayerPanel(QWidget):
             made = True
         if made:
             self.rowsMade.emit()
+
+    def remake_row(self, cid):
+        """Make the row of layer cid again, as it is (what it shows changed without the layer changing: its thumbnail)."""
+        i = next((i for i, e in enumerate(self._entries) if e[0]["id"] == cid), None)
+        if i is None or i in self._todo or i >= self.list.count() or self._todo_of is None:
+            return
+        it = self.list.item(i)
+        level, bound = self._todo_of
+        was = it.isSelected()
+        self.list.setItemWidget(it, self._row(it, level, bound, *self._entries[i]))
+        if it.isSelected() != was:
+            it.setSelected(was)
+        self.rowsMade.emit()
 
     def row_of(self, it):
         """The row of list item it (made now if it was not yet)."""

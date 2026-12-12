@@ -637,6 +637,24 @@ class LayerListTests(Base):
         shots.settle()
         self.assertEqual({it.data(Qt.UserRole) for it in lst.selectedItems()}, {AB + self.c})
 
+    def test_an_artboard_row_picture_follows_an_edit_once_the_document_rests(self):
+        from kiasedesign import window
+        s, w = self.s, self.w
+        lst = w.layers.list
+        i = layer_ids(w).index(AB + self.a)
+        row = lst.itemWidget(lst.item(i))
+        pic = lambda r: next(lab for lab in r.findChildren(window.QLabel) if lab.pixmap() is not None and
+                             not lab.pixmap().isNull()).pixmap().toImage()
+        before = pic(row)
+        ell = named(self.root, self.a, "Ellipse")
+        s.apply("顏色", lambda lvl: edit.set_param(lvl, ell["id"], "asset", "color", "#00ff00"))
+        self.assertEqual(pic(lst.itemWidget(lst.item(i))), before)        # (the picture it had, meanwhile)
+        shots.settle(3)
+        QTest.qWait(window.BOARD_THUMB_MS + 200)
+        shots.settle(3)
+        self.assertNotEqual(pic(lst.itemWidget(lst.item(i))), before)
+        self.assertFalse(w._boards_due)
+
     def test_rows_dragged_into_another_order_and_into_another_artboard(self):
         s, w = self.s, self.w
         own = [c["id"] for c in edit.layers(self.root["compounds"][self.a])]

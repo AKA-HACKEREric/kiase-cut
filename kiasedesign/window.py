@@ -49,6 +49,7 @@ from .toolcard import GROUPS, SHAPE_KEYS, TOOLS, ToolCard
 from .topbar import TopBar
 
 THUMBS_KEPT = 5000         # layer thumbnails kept (a few KB each)
+BOARD_THUMB_MS = 300       # an artboard's row picture is drawn again once the document has not changed for this long
 
 # -- the window's docks: the stage (canvas + cards) and the node editor -----------------------------------------------
 DESIGN = Spec(("canvas", "nodes"), {"canvas": N_("畫布"), "nodes": N_("節點")}, {"nodes": N_("選取有節點效果的物件")},
@@ -134,6 +135,10 @@ class DesignWindow(QMainWindow):
         self._untitled = 0
         self._going = False                                # shutdown() was called: closing asks nothing more
         self._thumbs = collections.OrderedDict()           # the layers' small pictures (layer_thumb), the least recently used going first
+        self._boards_due = set()                           # artboard rows whose picture is to be drawn again (_board_thumb)
+        self._boards_whole = False                         # (_boards_again: they are drawn whole now)
+        self._board_timer = QTimer(self, singleShot=True, interval=BOARD_THUMB_MS)
+        self._board_timer.timeout.connect(self._boards_again)
         self.current = -1
         # the tool in use and the way round the canvas: the library's canvas interaction layer (WALLS.md #8)
         self.canvas_tools = Tools(lambda: self.preview, SHAPE_KEYS, [[t[0] for t in tools] for _g, tools in GROUPS],
@@ -832,7 +837,7 @@ class DesignWindow(QMainWindow):
         or the fonts change (as MainWindow's: a thousand layers drew a thousand of them at every refresh)."""
         comps = self.session.root["compounds"]
         if c["id"].startswith(AB):                           # (an artboard's row: the artboard)
-            level = comps[c["id"][len(AB):]]
+            return self._board_thumb(c, comps[c["id"][len(AB):]])
         else:                                                # (the list's level is the page: the layer's own is the one it is in)
             level = comps.get(getattr(self, "_home", {}).get(c["id"]), level)
         try:
@@ -850,7 +855,48 @@ class DesignWindow(QMainWindow):
                 self._thumbs.popitem(last=False)
         return pix
 
-    def _draw_thumb(self, c, level):
+    def _board_thumb(self, c, level):
+        """An artboard row's picture, from its layers' pictures as the canvas has them. One that is out of date stays until
+        the document has rested BOARD_THUMB_MS (at each edit it took 50 ms of 5000 layers); one drawn before its layers all
+        have pictures (just opened: drawing them for it took 1.5 s) is drawn again once they have."""
+        doc = self.doc
+        kept = doc.__dict__.setdefault("board_thumbs", {})
+        key = (doc.canvas.stamp, c.get("fill"), fonts.map_key())
+        got = kept.get(c["id"])
+        if got is not None and got[0] == key:
+            return got[1]
+        if got is None:
+            pix, whole = self._draw_thumb(c, level, budget=None if self._boards_whole else 0.0)
+            kept[c["id"]] = got = (key if whole else None, pix)
+            if whole:
+                return pix
+        self._boards_due.add(c["id"])
+        self._board_timer.start()
+        return got[1]
+
+    def _boards_again(self):
+        """The artboard rows whose picture is out of date drawn again (_board_thumb) - once the canvas has drawn its layers."""
+        doc = self.doc
+        if doc is None or not self._boards_due:
+            return
+        src = doc.canvas.source
+        if src.timer.isActive() or src.layered.pending or doc.canvas.worker.isActive():
+            self._board_timer.start()
+            return
+        due, self._boards_due = self._boards_due, set()
+        kept = doc.__dict__.setdefault("board_thumbs", {})
+        comps = self.session.root["compounds"]
+        self._boards_whole = True
+        try:
+            for cid in due:
+                kept.pop(cid, None)
+                if cid[len(AB):] in comps:
+                    self.layers.remake_row(cid)             # (asks layer_thumb: drawn now, whole)
+        finally:
+            self._boards_whole = False
+
+    def _draw_thumb(self, c, level, budget=None):
+        """(an artboard's: (the picture, whether all its layers are in it); budget: Layered.render's)"""
         bw, bh = round(THUMB_H * 16 / 9), THUMB_H
         k = min(bw / level["width"], bh / level["height"])
         w, h = max(2, round(level["width"] * k)), max(2, round(level["height"] * k))
@@ -861,12 +907,14 @@ class DesignWindow(QMainWindow):
         gpu.enabled = False
         try:
             img = None
-            if c["id"].startswith(AB):                       # (an artboard: from its layers' pictures as the canvas has them)
-                img = self.canvas.source.small(document.artboard_view(self.session.root, c["id"][len(AB):]), w, h)
+            board = c["id"].startswith(AB)
+            if board:                                        # (an artboard: from its layers' pictures as the canvas has them)
+                img = self.canvas.source.small(document.artboard_view(self.session.root, c["id"][len(AB):]), w, h, budget)
+                whole = img is None or not self.canvas.source.layered.pending
             if img is None:
                 img = self.canvas.renderer.render(view, 0, w, h, alpha=True)
         except Exception:
-            return None
+            return (None, True) if c["id"].startswith(AB) else None
         finally:
             gpu.enabled = was
         pix = QPixmap(w, h)
@@ -880,7 +928,7 @@ class DesignWindow(QMainWindow):
             p.fillRect(0, 0, w, h, QColor(c["fill"]))
         p.drawImage(0, 0, img)
         p.end()
-        return pix
+        return (pix, whole) if board else pix
 
     # -- view ----------------------------------------------------------------------------------------
     def zoom_percent_now(self):

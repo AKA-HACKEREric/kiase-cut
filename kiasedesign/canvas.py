@@ -104,12 +104,13 @@ class LevelSource(StaticFrameSource):
             self._more = True
         return img
 
-    def small(self, v, w, h):
-        """Level view v as a small picture (w x h, no margin) from the pictures its layers have (a thumbnail), or None."""
+    def small(self, v, w, h, budget=None):
+        """Level view v as a small picture (w x h, no margin) from the pictures its layers have (a thumbnail), or None.
+        budget: as Layered.render's (the layers that have no picture yet: layered.pending of them left out)."""
         r = self.renderer
         r.sharp, r.square = True, self.sharp
         try:
-            return self.layered.render(v, 0, w, h, reuse=True, stamp=self.canvas.stamp)
+            return self.layered.render(v, 0, w, h, reuse=True, stamp=self.canvas.stamp, budget=budget)
         finally:
             r.sharp = r.square = False
 
