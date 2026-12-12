@@ -6,7 +6,8 @@ action to the canvas at rest again (event loop idle, nothing left to draw):
     pick      a layer picked (nothing drawn changes); pick 2: another one of the same kind then (the panels only filled in)
     colour    one layer's fill changed (one undo step)
     nudge     one layer moved by a key's worth (one undo step)
-    drag      a layer dragged with the mouse, 20 steps: the time of a step, and of letting go
+    drag      a layer dragged with the mouse, 20 steps: the time of a step, and of letting go (small on the screen: by a
+              scale handle); move: the same 4x zoomed in (by its middle)
     pan       30 steps;  zoom: 10 wheel notches;  each with what is drawn once the view rests
     memory    the process's peak
 
@@ -138,6 +139,8 @@ def steps(label, step, n):
         per.append(time.perf_counter() - t0)
         spin(0.016)
     during = len(stats["render"])
+    if os.environ.get("LAYERBENCH_STEPS"):
+        print("   ", [round(1000 * x, 1) for x in per])
     took, drawn = rest()
     print(f"  {label:<7} step avg {1000 * sum(per) / n:6.1f}  max {1000 * max(per):6.1f} ms  ({during} picture(s) drawn while moving; "
           f"at rest after {1000 * took:.0f} ms, {drawn} more)", flush=True)
@@ -190,6 +193,18 @@ def run(n):
         QApplication.sendEvent(pv, e)
     steps("pan", pan, 30)
     steps("zoom", wheel, 10)
+    c = edit.find(s.level(), near)[1]                    # (one not changed yet, big enough on the screen to be moved: 4x in)
+    r = pv._rect()
+    at = QPoint(round(r.x() + r.width() * (c["transform"]["x"] + 1) / 2), round(r.y() + r.height() * (1 - c["transform"]["y"]) / 2))
+    pv.zoom_to(pv.zoom * 4, QPointF(at))
+    rest()
+    r = pv._rect()
+    at = QPoint(round(r.x() + r.width() * (c["transform"]["x"] + 1) / 2), round(r.y() + r.height() * (1 - c["transform"]["y"]) / 2))
+    QTest.mousePress(pv, Qt.LeftButton, Qt.NoModifier, at)
+    QApplication.processEvents()
+    kind = (pv.drag or {}).get("kind")
+    steps("move" if kind == "move" else f"[{kind}]", lambda i: QTest.mouseMove(pv, at + QPoint(3 * (i + 1), 2 * (i + 1))), 20)
+    timed("let go", lambda: QTest.mouseRelease(pv, Qt.LeftButton, Qt.NoModifier, at + QPoint(60, 40)))
     print(f"  memory  {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} MB peak", flush=True)
     w.shutdown()
     w.close()
