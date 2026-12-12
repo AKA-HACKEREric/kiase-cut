@@ -533,6 +533,36 @@ def snap_angle(deg, free):
     return r if abs(deg - r) <= ANGLE_SNAP else deg
 
 
+_NEXT = {}                          # id(rects) -> (rects, its starts sorted, each one's next along): _next_along
+
+
+def _next_along(rects):
+    """(the starts of rects sorted, [for each rect, the nearest one starting past its end that is side by side with it -
+    the first of rects among equally near ones - or None], the gaps to those sorted, [the rect of each of those gaps]),
+    kept for the list rects while it is the same object (a drag snaps to the same others at every mouse move)."""
+    got = _NEXT.get(id(rects))
+    if got is not None and got[0] is rects:
+        return got[1:]
+    order = sorted(range(len(rects)), key=lambda i: rects[i][0])        # (stable: the first of equal starts first)
+    starts = [rects[i][0] for i in order]
+    nxt = []
+    for p in rects:
+        q = None
+        for k in range(bisect.bisect_right(starts, p[1]), len(order)):
+            o = rects[order[k]]
+            if o[3] > p[2] and o[2] < p[3]:
+                q = o
+                break
+        nxt.append(q)
+    by_gap = sorted((i for i, q in enumerate(nxt) if q is not None and q[0] - rects[i][1] == q[0] - rects[i][1]),
+                    key=lambda i: nxt[i][0] - rects[i][1])
+    gaps = [nxt[i][0] - rects[i][1] for i in by_gap]
+    if len(_NEXT) >= 8:
+        _NEXT.clear()
+    _NEXT[id(rects)] = (rects, starts, nxt, gaps, by_gap)
+    return starts, nxt, gaps, by_gap
+
+
 def gap_snaps(lo, hi, clo, chi, rects, tol):
     """Equal spacing along one axis. lo / hi: the moved outline's span along it, clo / chi:
     across it; rects: the other clips' (lo, hi, clo, chi). Returns [(lo, gaps)]: where lo
@@ -551,21 +581,21 @@ def gap_snaps(lo, hi, clo, chi, rects, tol):
         out.append((nl, [(left[1], nl, across(me, left[2:])), (nl + w, right[0], across(me, right[2:]))]))
     if not left and not right:
         return out
-    # the gaps between other clips. A gap g is of use only where it puts lo within tol of where it is (_snap takes no
-    # other): next to left that is g = lo - left's end, next to right g = right's start - hi. Only the clips that have
-    # another one starting that far past their end are looked at (each took a pass over all the others: 2000 layers,
-    # 60 ms a mouse move).
+    # the gaps between other clips (each clip's to the next one side by side with it past its end: _next_along). A gap g is
+    # of use only where it puts lo within tol of where it is (_snap takes no other): next to left that is g = lo - left's
+    # end, next to right g = right's start - hi - only those are given, found among the gaps in order (each clip took a
+    # pass over all the others: 2000 layers, 60 ms a mouse move; a grid, where every gap is the same, 80 ms).
     want = ([lo - left[1]] if left else []) + ([right[0] - hi] if right else [])
-    starts = sorted(o[0] for o in rects)
-    for p in rects:
-        if not any(bisect.bisect_left(starts, p[1] + g - tol) < bisect.bisect_right(starts, p[1] + g + tol) for g in want):
-            continue
-        q = min((o for o in rects if o[0] > p[1] and o[3] > p[2] and o[2] < p[3]), key=lambda o: o[0], default=None)
-        if q is None or (p is left and q is right):
+    _starts, nxt, gaps, by_gap = _next_along(rects)
+    room = tol * 1.000001 + 1e-9                                    # (a little more: whether it is within tol is told below, as _snap does)
+    near = sorted({by_gap[k] for v in want for k in range(bisect.bisect_left(gaps, v - room), bisect.bisect_right(gaps, v + room))})
+    for i in near:
+        p, q = rects[i], nxt[i]
+        if p is left and q is right:
             continue
         g, seg = q[0] - p[1], (p[1], q[0], across(p[2:], q[2:]))
-        if left:
+        if left and abs(left[1] + g - lo) < tol:
             out.append((left[1] + g, [(left[1], left[1] + g, across(me, left[2:])), seg]))
-        if right:
+        if right and abs(right[0] - g - w - lo) < tol:
             out.append((right[0] - g - w, [(right[0] - g, right[0], across(me, right[2:])), seg]))
     return out
