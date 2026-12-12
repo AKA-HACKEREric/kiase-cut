@@ -3,7 +3,7 @@ layers (shapes in a grid, one in fifty with a blur, one in forty a text) in a 16
 action to the canvas at rest again (event loop idle, nothing left to draw):
 
     open      the window made and shown, its first picture drawn
-    pick      a layer picked (nothing drawn changes)
+    pick      a layer picked (nothing drawn changes); pick 2: another one of the same kind then (the panels only filled in)
     colour    one layer's fill changed (one undo step)
     nudge     one layer moved by a key's worth (one undo step)
     drag      a layer dragged with the mouse, 20 steps: the time of a step, and of letting go
@@ -32,6 +32,7 @@ from kiasedesign import document, shots
 from kiasedesign.window import DesignWindow
 
 stats = {"render": [], "paint": []}
+PAINTED = []                # when each paint of the canvas ended (never cleared)
 real_render = render.Renderer.render
 real_paint = pvmod.Preview.paintEvent
 
@@ -47,6 +48,7 @@ def timed_paint(self, e):
     t = time.perf_counter()
     real_paint(self, e)
     stats["paint"].append(time.perf_counter() - t)
+    PAINTED.append(time.perf_counter())
 
 
 render.Renderer.render = timed_render
@@ -106,15 +108,19 @@ def rest(quiet=0.25, limit=30.0):
 
 
 def timed(label, act):
+    """The action, then the event loop until all is at rest: the whole time, the action's own and when the canvas was first
+    painted after it began (what is seen; the rest may be the panels' buttons fading - motion.py - or layers still drawn)."""
     rest()
     for k in stats:
         stats[k].clear()
+    n0 = len(PAINTED)
     t0 = time.perf_counter()
     act()
     took_act = time.perf_counter() - t0
     took, drawn = rest()
-    print(f"  {label:<7} {1000 * (took_act + took):7.0f} ms  (the action itself {1000 * took_act:6.0f} ms; {drawn} picture(s) drawn, "
-          f"{1000 * sum(stats['render']):.0f} ms)", flush=True)
+    shown = f"on screen after {1000 * (PAINTED[n0] - t0):4.0f} ms" if len(PAINTED) > n0 else "nothing painted"
+    print(f"  {label:<7} {1000 * (took_act + took):7.0f} ms  (the action itself {1000 * took_act:6.0f} ms, {shown}; {drawn} picture(s) "
+          f"drawn, {1000 * sum(stats['render']):.0f} ms)", flush=True)
 
 
 def steps(label, step, n):
@@ -154,7 +160,10 @@ def run(n):
     if (edit.find(s.level(), mid)[1].get("type")) == "text":
         mid = ids[len(ids) // 2 + 1]
     timed("pick", lambda: s.select({mid}, mid))
-    timed("colour", lambda: s.apply("顏色", lambda lvl: edit.set_param(lvl, mid, "asset", "c1", "#ff00aa")))
+    near = next(i for i in ids[ids.index(mid) + 1:] if edit.find(s.level(), i)[1].get("type") == "image")
+    timed("pick 2", lambda: s.select({near}, near))
+    timed("pick", lambda: s.select({mid}, mid))
+    timed("colour", lambda: s.apply("顏色", lambda lvl: edit.set_param(lvl, mid, "asset", "color", "#ff00aa")))
     timed("nudge", lambda: s.apply("移動", lambda lvl: edit.set_param(lvl, mid, "transform", "x",
                                                                     edit.find(lvl, mid)[1]["transform"]["x"] + 0.01)))
     c = edit.find(s.level(), mid)[1]
