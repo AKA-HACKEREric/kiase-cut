@@ -1,6 +1,7 @@
-"""The 元件 page of the side panel: the document's components (document.components), each with its picture and name. Drag one
-onto the canvas for an instance there; double-click one to edit it (its own page: DesignSession.edit_component); right-click:
-放到畫板上, 編輯, 重新命名, 刪除 (one no instance uses)."""
+"""The 元件 page of the side panel: the document's components (document.components), each with its picture and name (a
+variant's: "set / variant"). Drag one onto the canvas for an instance there; double-click one to edit it (its own page:
+DesignSession.edit_component); right-click: 放到畫板上, 編輯, 加入變體, 合併成變體 (several picked), 重新命名 (a variant's
+name), 重新命名元件組, 刪除 (one no instance uses)."""
 from PySide6.QtCore import QMimeData, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QDrag, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QListWidget, QListWidgetItem, QMenu, QVBoxLayout, QWidget
@@ -32,6 +33,9 @@ class ComponentsPage(QWidget):
     editRequested = Signal(str)
     renameRequested = Signal(str)
     deleteRequested = Signal(str)
+    variantRequested = Signal(str)               # 加入變體: a copy of it, another variant of its set
+    combineRequested = Signal(list)              # 合併成變體: the components picked
+    renameSetRequested = Signal(str)             # the set a component is a variant of: its name
 
     def __init__(self):
         super().__init__()
@@ -41,6 +45,7 @@ class ComponentsPage(QWidget):
         self.list.setIconSize(QSize(THUMB, THUMB))
         self.list.setDragEnabled(True)
         self.list.setDragDropMode(QAbstractItemView.DragOnly)
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._menu)
         self.list.itemDoubleClicked.connect(lambda it: self.editRequested.emit(it.data(Qt.UserRole)))
@@ -58,7 +63,7 @@ class ComponentsPage(QWidget):
             key = (kid, digest(comp.get("tracks"), comp.get("width"), comp.get("height")))
             if key not in self._pics:
                 self._pics[key] = self._icon(root, kid)
-            rows.append((kid, comp.get("name") or "", key))
+            rows.append((kid, document.label_of(root, kid), key))
         shown = (tuple(rows), editing)
         if shown == self._shown:
             return
@@ -89,13 +94,23 @@ class ComponentsPage(QWidget):
         if it is None:
             return
         kid = it.data(Qt.UserRole)
+        picked = [i.data(Qt.UserRole) for i in self.list.selectedItems()]
         m = QMenu(self)
         m.addAction(tr("放到畫板上"), lambda: self.placeRequested.emit(kid))
         m.addAction(tr("編輯元件"), lambda: self.editRequested.emit(kid))
+        m.addSeparator()
+        m.addAction(tr("加入變體"), lambda: self.variantRequested.emit(kid))
+        if len(picked) >= 2:
+            m.addAction(tr("合併成變體"), lambda: self.combineRequested.emit(picked))
+        m.addSeparator()
         m.addAction(tr("重新命名"), lambda: self.renameRequested.emit(kid))
+        if self.in_set(kid):
+            m.addAction(tr("重新命名元件組"), lambda: self.renameSetRequested.emit(kid))
         m.addSeparator()
         m.addAction(tr("刪除"), lambda: self.deleteRequested.emit(kid))
         m.exec(self.list.viewport().mapToGlobal(pos))
+
+    in_set = staticmethod(lambda kid: False)     # (set by the window: whether component kid is a variant)
 
     def content_height(self):
         return max(120, self.list.count() * (THUMB + 8) + 16)

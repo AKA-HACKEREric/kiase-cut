@@ -9,6 +9,7 @@ from kiasecut import project, shortcuts
 from kiasecut.i18n import tr
 from kiasecut.ui import pentool
 
+from . import document
 from .cards import Card, drawn_icon
 from .props import is_boolean
 
@@ -71,7 +72,7 @@ class ContextBar(Card):
         self.editing.setVisible(bool(kid))
         self.done.setVisible(bool(kid))
         if kid:
-            self.editing.setText("❖ " + (s.root["compounds"][kid].get("name") or ""))
+            self.editing.setText("❖ " + document.label_of(s.root, kid))
         self.setVisible(bool(clips) or bool(kid))
         for w in (self.boolean, self.flatten, self.component, self.open_component, self.path):
             w.setVisible(False)
