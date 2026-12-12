@@ -88,14 +88,24 @@ class Document:
         """The document as it is now is what its file holds (or, never saved, what it began as)."""
         h = self.session.history
         self._saved = (len(h.undo_stack), h.undo_stack[-1] if h.undo_stack else None, h.snap())
+        self._dirty = None
 
-    def dirty(self):
-        """Whether the document differs from what was last saved (an edit undone again does not count)."""
+    def dirty(self, exact=False):
+        """Whether the document differs from what was last saved (an edit undone again does not count). The answer is
+        kept until the history or the document changes (each tab and title update wrote the whole document out: 20 ms
+        of 2000 layers); exact: worked out again all the same (before closing it)."""
         h = self.session.history
         n, top, snap = self._saved
-        if len(h.undo_stack) == n and (h.undo_stack[-1] if h.undo_stack else None) is top:
+        last = h.undo_stack[-1] if h.undo_stack else None
+        if len(h.undo_stack) == n and last is top:
             return False
-        return h.snap() != snap
+        key = (len(h.undo_stack), len(h.redo_stack), self.canvas.stamp)
+        got = self._dirty
+        if not exact and got is not None and got[0] == key and got[1] is last:
+            return got[2]
+        out = h.snap() != snap
+        self._dirty = (key, last, out)
+        return out
 
 
 class Stage(QWidget):
@@ -381,7 +391,7 @@ class DesignWindow(QMainWindow):
 
     def may_close(self, doc):
         """A document about to close: unsaved changes are asked about (儲存 / 不儲存 / 取消). False: it stays open."""
-        if not doc.dirty():
+        if not doc.dirty(exact=True):
             return True
         if doc in self.docs and not self.at_home:
             self.switch(self.docs.index(doc))                # (the one the question is about, in front)
