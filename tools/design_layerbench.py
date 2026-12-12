@@ -2,7 +2,7 @@
 layers (shapes in a grid, one in fifty with a blur, one in forty a text) in a 1600 x 1000 window. Measured, each from the
 action to the canvas at rest again (event loop idle, nothing left to draw):
 
-    open      the window made and shown, its first picture drawn
+    open      the window made and shown, every layer drawn (and when the first picture of it was on the screen)
     pick      a layer picked (nothing drawn changes); pick 2: another one of the same kind then (the panels only filled in)
     colour    one layer's fill changed (one undo step)
     nudge     one layer moved by a key's worth (one undo step)
@@ -33,6 +33,7 @@ from kiasedesign.window import DesignWindow
 
 stats = {"render": [], "paint": []}
 PAINTED = []                # when each paint of the canvas ended (never cleared)
+SHOWN = []                  # ... those with a picture of the document
 real_render = render.Renderer.render
 real_paint = pvmod.Preview.paintEvent
 
@@ -49,6 +50,8 @@ def timed_paint(self, e):
     real_paint(self, e)
     stats["paint"].append(time.perf_counter() - t)
     PAINTED.append(time.perf_counter())
+    if self.img is not None:
+        SHOWN.append(PAINTED[-1])
 
 
 render.Renderer.render = timed_render
@@ -145,6 +148,7 @@ def run(n):
     root, kid, ids = artboard(n)
     built = time.perf_counter() - t0
     t0 = time.perf_counter()
+    n0 = len(SHOWN)
     w = DesignWindow(root, kid)
     w.resize(1600, 1000)
     w.show()
@@ -152,7 +156,8 @@ def run(n):
     w.fit_all()
     took, _drawn = rest()
     print(f"{n} layers (document made in {built:.1f} s):", flush=True)
-    print(f"  open    {1000 * (time.perf_counter() - t0 - 0.25):7.0f} ms", flush=True)
+    first = f"first picture on screen after {1000 * (SHOWN[n0] - t0):.0f} ms" if len(SHOWN) > n0 else "no picture"
+    print(f"  open    {1000 * (time.perf_counter() - t0 - 0.25):7.0f} ms  ({first})", flush=True)
     pv, s = w.preview, w.session
     inertia.state["separate"] = False
     inertia.state["all"] = 0
