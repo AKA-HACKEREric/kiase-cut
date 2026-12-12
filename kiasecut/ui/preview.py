@@ -391,6 +391,8 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         self._snap_memo = {}               # kind -> (the others, what else they were made from, the snap targets): _snap_targets
         self._track_boxes = {}             # (boxes_stamp given) id(track) -> (the track, what its boxes were made from, its boxes)
         self._digests = (None, {})         # (... the stamp, {id(track): (the track, its content's digest)} while it stays)
+        self.track_digest = None           # (boxes_stamp given) track_digest(track) -> its digest (layerpictures.digest) while the
+        #                                    document stays the same, or None (not told): a canvas that keeps them shares them
         self.W, self.H = 1920, 1080
         self.view = None
         self.t_us = 0
@@ -1688,7 +1690,11 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         from .layerpictures import digest
         seen = self._digests[1]
         got = seen.get(id(tr))
-        if got is not None and got[0] is tr:
+        if self.track_digest is not None:
+            d = self.track_digest(tr)
+            if d is None:
+                return None
+        elif got is not None and got[0] is tr:
             d = got[1]                                  # (the document has not changed since: the track is as it was)
         else:
             d = digest(tr)

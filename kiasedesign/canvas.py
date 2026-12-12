@@ -417,6 +417,7 @@ class Canvas(SessionCanvas):
         self._ready = True
         pv.paint_under, pv.paint_over = self.paint_under, self.paint_over
         pv.boxes_stamp = lambda: self.pictures.generation    # (the layers' outlines measured once per change, not per paint)
+        pv.track_digest = lambda tr: source.layered.digests.of(tr, self.stamp)      # (one look at each layer per change)
         pv.installEventFilter(self)
         pv.regionChanged.connect(self._view_moved)
         session.changed.connect(self._content_changed)       # (after refresh(): SessionCanvas connected that one first)
