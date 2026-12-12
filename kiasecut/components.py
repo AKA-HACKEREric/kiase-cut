@@ -41,6 +41,8 @@ from .i18n import tr
 ICON = "❖"
 KINDS = {"text": "文字", "number": "數字", "color": "顏色", "image": "圖片", "visible": "勾選"}
 INST = "inst:"                             # a nested component instance's parameter that is no number: "inst:<kind>:<parameter id>" (a number's is "params.<id>")
+VARIANT = "@variant"                     # an instance's own value that picks a variant of its component's set (a compound id; it can
+#                                          have keyframes, held: KiaseDesign's 變體) - c["variant_comps"] {compound id: compound}
 FX_ON, FX_BOOL = "fxon:", "fxb:"          # the check props of a layer's filter: "fxon:<effect id>" (the effect on / off), "fxb:<effect id>.<name>" (one of its check boxes)
 PROPS = {                         # prop: (kind, label)
     "content": ("text", "文字內容"),
@@ -490,7 +492,30 @@ LFO_DONE = "lfo!"
 LFO_INSIDE = "lfo_inside!"
 
 
+def variant_choices(c):
+    """[(variant name, compound id)] of the set instance c's component is a variant of (KiaseDesign's 變體), or []."""
+    return [((k.get("variant") or {}).get("name") or k.get("name") or kid, kid) for kid, k in (c.get("variant_comps") or {}).items()]
+
+
+def _variant(c, t):
+    """Instance c showing the variant its VARIANT value picks at clip time t - its own values of the parameters of the same
+    name and kind carried over - or c itself."""
+    own = c.get("params") or {}
+    if VARIANT not in own:
+        return c
+    pick = (c.get("variant_comps") or {}).get(curves.value(own[VARIANT], t))
+    comp = c.get("compound")
+    if pick is None or pick is comp:
+        return c
+    by = {(p["name"], p["kind"]): p["id"] for p in params(pick)}
+    was = {p["id"]: (p["name"], p["kind"]) for p in params(comp)}
+    mine = {by[was[pid]]: v for pid, v in own.items() if pid in was and was[pid] in by}
+    places = {by[was[pid]]: v for pid, v in (c.get("places") or {}).items() if pid in was and was[pid] in by}
+    return dict(c, compound=pick, params=mine, places=places)
+
+
 def _content(c, t):
+    c = _variant(c, t)
     comp = c.get("compound")
     own = c.get("params") or {}
     places = c.get("places") or {}

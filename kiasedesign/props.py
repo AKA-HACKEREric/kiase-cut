@@ -39,7 +39,8 @@ PLATFORMS = (N_("網頁"), "iOS", "Android")
 SIZES = (("iPhone 15", 393, 852), ("Android", 360, 800), ("iPad", 834, 1194), ("Desktop", 1440, 1024), ("MacBook", 1512, 982),
          ("Full HD", 1920, 1080), ("A4", 595, 842), (N_("Instagram 貼文"), 1080, 1080), (N_("Instagram 限時動態"), 1080, 1920),
          (N_("YouTube 縮圖"), 1280, 720))
-EXPORT_FORMATS = ("PNG", "JPG", "WEBP", "SVG")
+EXPORT_FORMATS = ("PNG", "JPG", "WEBP", "SVG", "PDF")
+SLICES = ((1.0, ""), (2.0, "@2x"), (3.0, "@3x"))        # 1x 2x 3x: the three sizes a screen design is handed over in
 COLOR_FORMATS = ("HEX", "RGB", "HSL")
 ARTBOARD = "@artboard"                          # (the selection when the artboard itself is picked)
 
@@ -90,7 +91,7 @@ def icon_button(name, tip="", slot=None, enabled=True, checkable=False, text=Non
     b.setToolTip(tip)
     b.setEnabled(enabled)
     b.setCheckable(checkable)
-    b.setFixedSize(24, 24)
+    b.setFixedSize(max(24, b.fontMetrics().horizontalAdvance(text) + 10) if text else 24, 24)
     if slot is not None:
         (b.toggled if checkable else b.clicked).connect(slot)
     return b
@@ -611,7 +612,8 @@ class DesignPanel(QWidget):
         self.fields["export_colour_text"].setTextInteractionFlags(Qt.TextSelectableByMouse)
         row.addWidget(self.fields["export_colour_text"], 1)
         top.form.addLayout(row)
-        exp = self.add(Section(tr("匯出"), [icon_button("plus", tr("新增一列"), self.add_export_row)]))
+        exp = self.add(Section(tr("匯出"), [icon_button("", tr("@1x、@2x、@3x 三個大小"), self.slices, text="1·2·3x"),
+                                             icon_button("plus", tr("新增一列"), self.add_export_row)]))
         self.fields["export_rows"] = []
         for i, r in enumerate(self.export_rows):
             row = QHBoxLayout()
@@ -656,6 +658,12 @@ class DesignPanel(QWidget):
         s = self.win.session
         boards = s.boards()
         return s.root["compounds"][s.kid if s.kid in boards else boards[0]]
+
+    def slices(self):
+        """The rows become @1x, @2x and @3x of the first row's format."""
+        fmt = self.export_rows[0]["format"] if self.export_rows else "PNG"
+        self.export_rows[:] = [{"scale": k, "suffix": sfx, "format": fmt} for k, sfx in SLICES]
+        self.refresh()
 
     def add_export_row(self):
         self.export_rows.append({"scale": 2.0, "suffix": "@2x", "format": "PNG"})

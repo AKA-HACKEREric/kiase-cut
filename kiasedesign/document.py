@@ -628,7 +628,7 @@ def combine_variants(root, kids, name=None):
         raise edit.EditError("合併成變體：至少要兩個元件")
     sets = root.setdefault("component_sets", {})
     comps = root["compounds"]
-    sid = _new_id(set(sets), "set")
+    sid = "set" + uuid.uuid4().hex[:10]
     sets[sid] = {"name": name or comps[kids[0]].get("name") or "元件組"}
     for k in kids:
         old = set_of(root, k)
@@ -668,7 +668,7 @@ def add_variant(root, kid, name=None):
     sid = set_of(root, kid)
     if sid is None:
         sets = root.setdefault("component_sets", {})
-        sid = _new_id(set(sets), "set")
+        sid = "set" + uuid.uuid4().hex[:10]
         sets[sid] = {"name": src.get("name") or "元件組"}
         src["variant"] = {"set": sid, "name": "預設"}
     taken = {variant_name(root, k) for k in variants(root, sid)}

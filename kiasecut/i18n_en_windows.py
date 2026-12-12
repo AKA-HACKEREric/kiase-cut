@@ -1742,4 +1742,7 @@ TEXTS = {
     "封裝圖片": "Embed pictures",
     "只記路徑": "Link (paths only)",
     "已匯出：{path}": "Exported: {path}",
+    "變體": "Variant",
+    "沒有這個變體": "No such variant",
+    "回到片段本身的元件（不再切換變體）": "Back to the clip's own component (no more variant switching)",
 }

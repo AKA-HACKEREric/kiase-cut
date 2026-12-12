@@ -1714,22 +1714,57 @@ class DesignWindow(QMainWindow):
             out.append((named(c.get("name") or c["id"]), dict(base, tracks=[{"id": "_", "kind": "video", "clips": [c]}]), crop, c, None))
         return out
 
+    def _vector_plan(self, c, board, dpi, draw=True):
+        """(vectorout.Plan, crop) of an export target: an artboard (on its fill) or one layer of the open level."""
+        from . import vectorout
+        s = self.session
+        if board is not None:
+            fill = QColor(board.get("design_fill", "#ffffff")) if board.get("design_fill_on", True) else None
+            return vectorout.plan(s.root, board, None, s.frame_us, fill, dpi, draw), None
+        return vectorout.plan(s.root, s.level(), [c], s.frame_us, None, dpi, draw), None
+
+    def ask_rasters(self, rasters):
+        """SVG / PDF with layers that cannot stay vectors: they are listed (a double-click picks one and stops), with the dpi
+        they are drawn at. The dpi, or None (not exported)."""
+        from .rasterdialog import RasterDialog
+        dlg = RasterDialog(rasters, self)
+        dlg.picked.connect(lambda cid: self.pick_layer(cid))
+        return dlg.dpi() if dlg.exec() else None
+
+    def pick_layer(self, cid):
+        """Select layer cid wherever it is on the page (its level opened)."""
+        s = self.session
+        kid = document.level_of(s.root, s.page, cid)
+        if kid:
+            s.set_level(kid)
+            s.select({cid}, cid)
+
     def export_files(self, folder, rows, every=False):
-        """Every target (export_targets) in every row's scale / suffix / format into folder; the paths written. SVG:
-        built-in shapes only (assets.svg); a text, a group or an artboard has none (WALLS.md #17). An artboard is on its own
-        fill; a see-through one is a see-through PNG / WEBP (a JPG has no see-through: white)."""
+        """Every target (export_targets) in every row's scale / suffix / format into folder; the paths written. SVG and PDF
+        stay vectors (vectorout: the layers that cannot are pictures - asked about first, ask_rasters: None stops it). An
+        artboard is on its own fill; a see-through one is a see-through PNG / WEBP (a JPG has no see-through: white)."""
         from kiasecut import render
+
+        from . import vectorout
         written = []
-        for name, view, crop, c, board in self.export_targets(every):
+        targets = self.export_targets(every)
+        dpi = 144
+        if any(r["format"].lower() in ("svg", "pdf") for r in rows):
+            rasters = [x for _n, _v, _crop, c, board in targets for x in self._vector_plan(c, board, 0, draw=False)[0].rasters]
+            if rasters:
+                dpi = self.ask_rasters(rasters)
+                if dpi is None:
+                    return written
+        plans = {}
+        for name, view, crop, c, board in targets:
             for r in rows:
                 fmt = r["format"].lower()
                 path = os.path.join(folder, f"{name}{r['suffix']}.{fmt}")
-                if fmt == "svg":
-                    a = (c or {}).get("asset")
-                    if not a:
-                        continue
-                    with open(path, "w", encoding="utf-8") as fh:
-                        fh.write(assets.svg(assets.at(a, 0)))
+                if fmt in ("svg", "pdf"):
+                    key = id(c) if board is None else id(board)
+                    if key not in plans:
+                        plans[key] = self._vector_plan(c, board, dpi)[0]
+                    (vectorout.write_svg if fmt == "svg" else vectorout.write_pdf)(path, plans[key], crop)
                     written.append(path)
                     continue
                 k = float(r["scale"])

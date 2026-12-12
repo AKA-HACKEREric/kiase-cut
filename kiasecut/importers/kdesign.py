@@ -249,6 +249,9 @@ def _deps(comps, kid):
         if k in out or k not in comps:
             continue
         out.append(k)
+        sid = (comps[k].get("variant") or {}).get("set")
+        if sid:                                         # (a variant: the others of its set, to be picked - components.VARIANT)
+            todo += [x for x, v in comps.items() if (v.get("variant") or {}).get("set") == sid]
         for t in comps[k].get("tracks") or []:
             for c in t.get("clips") or []:
                 todo += [h["compound_id"] for h in project.compound_holders(c)]
