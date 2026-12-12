@@ -386,6 +386,8 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         #                                    given, visible_boxes() is worked out once per scene, time and selection (a canvas of thousands of
         #                                    layers measured them all for every paint and every mouse move). None: every time, as KiaseCut does
         self._boxes_memo = None
+        self._track_boxes = {}             # (boxes_stamp given) id(track) -> (the track, what its boxes were made from, its boxes)
+        self._digests = (None, {})         # (... the stamp, {id(track): (the track, its content's digest)} while it stays)
         self.W, self.H = 1920, 1080
         self.view = None
         self.t_us = 0
@@ -1624,12 +1626,28 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             return []
         picked = []
         fps = self.view["fps"]
+        kept = self._track_boxes if self.boxes_stamp is not None else None
+        fresh = {}
+        env = (fps, self.W, self.H, self.mask_mode, self.selected_id if self.mask_mode else None, fonts.map_key())
+        if kept is not None:
+            stamp = self.boxes_stamp()
+            if self._digests[0] != stamp or len(self._digests[1]) > 50000:
+                self._digests = (stamp, {})
 
         def boxes(tracks, t_us, locked, xf=None, g=None):
             out = []
             for tr in reversed(tracks):
                 if tr["kind"] == "audio" or tr.get("hidden"):
                     continue
+                key = None
+                if kept is not None and g is None and not any(project.is_group(c) for c in tr["clips"]):
+                    key = self._track_key(tr, t_us, locked, env)        # (a track of the level's own, no group in it: its
+                    got = kept.get(id(tr))                              #  boxes again while it stays as it was)
+                    if key is not None and got is not None and got[0] is tr and got[1] == key:
+                        fresh[id(tr)] = got
+                        out.extend(got[2])
+                        continue
+                    first = len(out)
                 ax, ay = project.anchored(g, tr, t_us) if g is not None else (0.0, 0.0)
                 shift = (ax * self.W / 2, -ay * self.H / 2)
                 for c in tr["clips"]:
@@ -1652,9 +1670,30 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
                     if xf is not None and c["id"] in self.selected_ids and abs(xf.determinant()) > 1e-12:
                         picked.append(lift(b, xf))      # (a group scaled to nothing shows nothing of it: no box to grab)
                     out.append(b)
+                if key is not None:
+                    fresh[id(tr)] = (tr, key, out[first:])
             return out
         top = boxes(self.view["tracks"], self.t_us, False)
+        if kept is not None:
+            self._track_boxes = fresh
         return picked + top
+
+    def _track_key(self, tr, t_us, locked, env):
+        """What the boxes of a track (of the level's own, no group in it) are made from, or None when it cannot be told:
+        the track's content (whichever dicts are one object: its clips as the same objects too), the time, the selection
+        in it and the canvas. 2000 layers took 45 ms to measure again after each change, for the one or two that changed."""
+        from .layerpictures import digest
+        seen = self._digests[1]
+        got = seen.get(id(tr))
+        if got is not None and got[0] is tr:
+            d = got[1]                                  # (the document has not changed since: the track is as it was)
+        else:
+            d = digest(tr)
+            if d is None:
+                return None
+            seen[id(tr)] = (tr, d)
+        ids = [c["id"] for c in tr["clips"]]
+        return (d, tuple(map(id, tr["clips"])), t_us, locked, env, tuple(i for i in ids if i in self.selected_ids))
 
     def _path_at(self, x, y):
         """[(box, xf)] under canvas point (x, y): the topmost clip or group there (not locked), then down through the
