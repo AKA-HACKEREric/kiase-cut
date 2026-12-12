@@ -24,6 +24,7 @@ canvas_rect / to_canvas, and `surround`, the colour round the canvas, its own).
 import io
 import math
 import pickle
+import time
 
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter
@@ -69,7 +70,13 @@ class FrameSource(QObject):
         preview.renderWidth.connect(self._render_width)
         if self.sharp:
             preview.regionChanged.connect(self._region)
+            preview.installEventFilter(self)            # (a wheel turning: the view is moving even before it changes - view_moving)
         self.request()
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Wheel:
+            self.moved_at = time.monotonic()
+        return False
 
     def request(self):
         """Draw again (once the event loop comes round: many requests, one picture)."""
@@ -78,11 +85,17 @@ class FrameSource(QObject):
     def _render_width(self, w):
         if w != self.width:
             self.width = w
+            self.moved_at = time.monotonic()
             self.settle.start() if self.sharp else self.request()      # (sharp: a zoom step only moves and scales the last picture)
 
     def _region(self, _region):
         if self.sharp:                                  # (the part to draw follows the view, once it rests)
+            self.moved_at = time.monotonic()
             self.settle.start()
+
+    def view_moving(self, within):
+        """Whether the view was zoomed or panned less than `within` ms ago (what can wait does not draw in between)."""
+        return time.monotonic() - getattr(self, "moved_at", -1e9) < within / 1000
 
     def picture(self, width, part=None):
         raise NotImplementedError
@@ -144,6 +157,9 @@ class FrameSource(QObject):
 
     def _draw_back(self):
         if self.preview is not None and self.drawn_part is not None:
+            if self.view_moving(SETTLE_MS):                  # (the view is moving - a zoom, a pan: once it rests, not in between)
+                self.back_timer.start(BACK_MS)
+                return
             self.preview.set_backdrop(self.back(BACK_PX))
 
 

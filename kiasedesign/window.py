@@ -922,7 +922,7 @@ class DesignWindow(QMainWindow):
         if doc is None or not self._boards_due:
             return
         src = doc.canvas.source
-        if src.timer.isActive() or src.layered.pending or doc.canvas.worker.isActive():
+        if src.timer.isActive() or src.layered.pending or doc.canvas.worker.isActive() or src.view_moving(BOARD_THUMB_MS):
             self._board_timer.start()
             return
         due, self._boards_due = self._boards_due, set()
