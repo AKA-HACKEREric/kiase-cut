@@ -22,7 +22,7 @@ from kiasedesign.app import make_app  # noqa: E402
 
 APP = make_app([])
 
-from kiasecut import project, shortcuts  # noqa: E402
+from kiasecut import edit, project, shortcuts  # noqa: E402
 from kiasedesign import __main__ as entry, document, kdesign, prefs, shots  # noqa: E402
 from kiasedesign.window import UNSAVED, DesignWindow  # noqa: E402
 
@@ -147,6 +147,22 @@ class HomeTests(Base):
         w.switch(1)
         self.assertIs(w.doc, a)
         self.assertIs(w.stage.canvases.currentWidget(), a.canvas.preview)
+
+    def test_an_edit_that_brings_back_what_was_saved_loses_the_mark_once_the_document_rests(self):
+        from kiasedesign import window
+        w = self.window()
+        doc = w.new_document()
+        self.draw(w)
+        self.assertTrue(w.save_as(path=self.path("back")))
+        cid = w.session.primary
+        x = w.session.clip(cid)["transform"]["x"]
+        w.session.apply("移動", lambda lvl: edit.set_param(lvl, cid, "transform", "x", x + 0.1))
+        self.assertEqual(self.tab(), "back" + UNSAVED)
+        w.session.apply("移動", lambda lvl: edit.set_param(lvl, cid, "transform", "x", x))      # (as saved, in another step)
+        self.assertEqual(self.tab(), "back" + UNSAVED)                       # (a guess meanwhile)
+        QTest.qWait(window.BOARD_THUMB_MS + 150)
+        self.assertEqual(self.tab(), "back")
+        self.assertFalse(doc.dirty(exact=True))
 
 
 class SaveTests(Base):

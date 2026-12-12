@@ -91,10 +91,11 @@ class Document:
         self._saved = (len(h.undo_stack), h.undo_stack[-1] if h.undo_stack else None, h.snap())
         self._dirty = None
 
-    def dirty(self, exact=False):
+    def dirty(self, exact=False, guess=False):
         """Whether the document differs from what was last saved (an edit undone again does not count). The answer is
         kept until the history or the document changes (each tab and title update wrote the whole document out: 20 ms
-        of 2000 layers); exact: worked out again all the same (before closing it)."""
+        of 2000 layers); exact: worked out again all the same (before closing it); guess: not worked out when it is not
+        known (True: the history is off what was saved - dirty_known() says whether it was a guess)."""
         h = self.session.history
         n, top, snap = self._saved
         last = h.undo_stack[-1] if h.undo_stack else None
@@ -104,9 +105,20 @@ class Document:
         got = self._dirty
         if not exact and got is not None and got[0] == key and got[1] is last:
             return got[2]
+        if guess:
+            return True
         out = h.snap() != snap
         self._dirty = (key, last, out)
         return out
+
+    def dirty_known(self):
+        """Whether dirty(guess=True) gives what dirty() would (not a guess)."""
+        h = self.session.history
+        n, top, _snap = self._saved
+        last = h.undo_stack[-1] if h.undo_stack else None
+        got = self._dirty
+        return (len(h.undo_stack) == n and last is top) or (
+            got is not None and got[0] == (len(h.undo_stack), len(h.redo_stack), self.canvas.stamp) and got[1] is last)
 
 
 class Stage(QWidget):
@@ -139,6 +151,8 @@ class DesignWindow(QMainWindow):
         self._boards_whole = False                         # (_boards_again: they are drawn whole now)
         self._board_timer = QTimer(self, singleShot=True, interval=BOARD_THUMB_MS)
         self._board_timer.timeout.connect(self._boards_again)
+        self._dirty_timer = QTimer(self, singleShot=True, interval=BOARD_THUMB_MS)     # (update_tab: a guess worked out)
+        self._dirty_timer.timeout.connect(self._dirty_again)
         self.current = -1
         # the tool in use and the way round the canvas: the library's canvas interaction layer (WALLS.md #8)
         self.canvas_tools = Tools(lambda: self.preview, SHAPE_KEYS, [[t[0] for t in tools] for _g, tools in GROUPS],
@@ -439,15 +453,24 @@ class DesignWindow(QMainWindow):
         if self.topbar is None or doc not in self.docs:
             return
         i = self.docs.index(doc)
-        text = doc.title + (UNSAVED if doc.dirty() else "")
+        text = doc.title + (UNSAVED if doc.dirty(guess=True) else "")
+        if not doc.dirty_known():
+            self._dirty_timer.start()                    # (worked out once the document rests: an edit of 5000 layers wrote them all out, 60 ms)
         if self.topbar.tabs.tabText(i) != text:
             self.topbar.tabs.setTabText(i, text)
         self.topbar.tabs.setTabToolTip(i, doc.path or "")
         self._window_title()
 
+    def _dirty_again(self):
+        """The tabs whose unsaved mark was a guess (update_tab): worked out now."""
+        for doc in list(self.docs):
+            if not doc.dirty_known():
+                doc.dirty()
+                self.update_tab(doc)
+
     def _window_title(self):
         doc = None if self.at_home else self.doc
-        self.setWindowTitle("KiaseDesign" if doc is None else f"{doc.title}{UNSAVED if doc.dirty() else ''} - KiaseDesign")
+        self.setWindowTitle("KiaseDesign" if doc is None else f"{doc.title}{UNSAVED if doc.dirty(guess=True) else ''} - KiaseDesign")
 
     def show_home(self):
         """⌂: the home tab in front (the recent files); the documents stay open behind it."""
