@@ -578,10 +578,138 @@ def instances(root, comp_kid):
 
 
 def delete_component(root, comp_kid):
-    """A component no instance shows any more goes, with its page."""
+    """A component no instance shows any more goes, with its page (and from its set: a set left empty goes too)."""
     if instances(root, comp_kid):
         raise edit.EditError("這個元件還有實例在用")
     pg = component_page(root, comp_kid)
     if pg is not None:
         pages(root).remove(pg)
+    sid = set_of(root, comp_kid)
     root["compounds"].pop(comp_kid, None)
+    if sid and not variants(root, sid):
+        (root.get("component_sets") or {}).pop(sid, None)
+
+
+# -- variants (變體): components put in a set (root["component_sets"] {set id: {"name"}}), each with its variant name
+#    (comp["variant"] {"set", "name"}); an instance picks one of the set - swap_instance, as for any other component ----
+def set_of(root, kid):
+    """The id of the set component kid is a variant of, or None."""
+    v = ((root.get("compounds") or {}).get(kid) or {}).get("variant") or {}
+    return v.get("set") if v.get("set") in (root.get("component_sets") or {}) else None
+
+
+def variants(root, sid):
+    """The components of set sid, in the order they were made."""
+    comps = root.get("compounds") or {}
+    return [k for k in components(root) if (comps[k].get("variant") or {}).get("set") == sid]
+
+
+def variant_name(root, kid):
+    return ((root["compounds"].get(kid) or {}).get("variant") or {}).get("name") or ""
+
+
+def label_of(root, kid):
+    """What the lists call component kid: its name, or "set / variant" for a variant."""
+    sid = set_of(root, kid)
+    if sid is None:
+        return root["compounds"][kid].get("name") or ""
+    return "{s} / {v}".format(s=root["component_sets"][sid].get("name") or "", v=variant_name(root, kid))
+
+
+def _new_id(taken, head):
+    return next(f"{head}{i}" for i in range(1, len(taken) + 2) if f"{head}{i}" not in taken)
+
+
+def combine_variants(root, kids, name=None):
+    """合併成變體: components kids become the variants of one new set (each named by its name, or a set's variant by its
+    variant name; a set they were in loses them). The set's id."""
+    kids = [k for k in dict.fromkeys(kids) if k in components(root)]
+    if len(kids) < 2:
+        raise edit.EditError("合併成變體：至少要兩個元件")
+    sets = root.setdefault("component_sets", {})
+    comps = root["compounds"]
+    sid = _new_id(set(sets), "set")
+    sets[sid] = {"name": name or comps[kids[0]].get("name") or "元件組"}
+    for k in kids:
+        old = set_of(root, k)
+        comps[k]["variant"] = {"set": sid, "name": variant_name(root, k) if old else comps[k].get("name") or ""}
+        if old and not variants(root, old):
+            sets.pop(old, None)
+    return sid
+
+
+def add_variant(root, kid, name=None):
+    """加入變體: a copy of component kid (its layers with ids of their own, its parameters on them, its size) as another
+    variant of its set - made of kid and it when kid is in none. The copy's id."""
+    comps = root["compounds"]
+    src = comps[kid]
+    new = edit.add_compound(root, static=True, size=(src["width"], src["height"]))
+    dst = comps[new]
+    for k, v in src.items():
+        if k not in ("tracks", "name", "width", "height", "duration_us", "params", "variant"):
+            dst[k] = json_copy(v)
+    order = edit.layers(src)                            # (top first)
+    idmap = {}
+    if order:
+        made = edit.paste_clips(root, dst, edit.copy_clips(src, [c["id"] for c in order]), 0, own=True)
+        edit.flatten_static(dst, root["fps"])
+        edit.set_layer_order(dst, [c["id"] for c in made])
+        a, b = list(project.walk_clips(src["tracks"])), list(project.walk_clips(dst["tracks"]))
+        if len(a) == len(b) and all(x["type"] == y["type"] for x, y in zip(a, b)):
+            idmap = {x["id"]: y["id"] for x, y in zip(a, b)}
+    params = []
+    for p in json_copy(src.get("params") or []):
+        p["binds"] = [[idmap[cid], prop] for cid, prop in p.get("binds") or [] if cid in idmap]
+        if p.get("exprs"):
+            p["exprs"] = {f"{idmap[k.split(':', 1)[0]]}:{k.split(':', 1)[1]}": v for k, v in p["exprs"].items()
+                          if k.split(":", 1)[0] in idmap}
+        params.append(p)
+    dst["params"] = params
+    sid = set_of(root, kid)
+    if sid is None:
+        sets = root.setdefault("component_sets", {})
+        sid = _new_id(set(sets), "set")
+        sets[sid] = {"name": src.get("name") or "元件組"}
+        src["variant"] = {"set": sid, "name": "預設"}
+    taken = {variant_name(root, k) for k in variants(root, sid)}
+    vname = name or next(f"變體 {i}" for i in range(2, len(taken) + 3) if f"變體 {i}" not in taken)
+    dst["name"] = f"{root['component_sets'][sid]['name']} {vname}"
+    dst["variant"] = {"set": sid, "name": vname}
+    pages(root).append({"id": _new_page_id(), "name": dst["name"], "component": new, "artboards": [{"kid": new, "x": 0, "y": 0}]})
+    project.link(root)
+    return new
+
+
+def swap_instance(root, lvl, cid, comp_kid):
+    """替換 (a variant picked, or another component): instance cid of level lvl shows component comp_kid; its own values
+    of parameters the new one has too - the same name and kind - stay; it keeps its middle and how much bigger than its
+    component it is drawn."""
+    comps = root["compounds"]
+    c = edit.find(lvl, cid)[1]
+    old = comps.get(c.get("compound_id"))
+    new = comps[comp_kid]
+    if old is new:
+        return c
+    if project.contains(root, comp_kid, next((k for k, v in comps.items() if v is lvl), None)):
+        raise edit.EditError("元件不能放進自己裡面")
+    by = {(p["name"], p["kind"]): p["id"] for p in new.get("params") or []}
+    was = {p["id"]: (p["name"], p["kind"]) for p in (old or {}).get("params") or []}
+    for held in ("params", "places"):
+        own = c.get(held) or {}
+        moved = {by[was[pid]]: v for pid, v in own.items() if pid in was and was[pid] in by}
+        if moved:
+            c[held] = moved
+        else:
+            c.pop(held, None)
+    W, H = lvl["width"], lvl["height"]
+    tf = c.setdefault("transform", {})
+    if old is not None:
+        k_old, k_new = min(W / old["width"], H / old["height"]), min(W / new["width"], H / new["height"])
+        for key in ("scale", "scale_y"):
+            if key in tf and not isinstance(tf[key], (dict, list)):
+                tf[key] = tf[key] * k_old / k_new
+    if old is not None and c.get("name") in (old.get("name"), label_of(root, c["compound_id"])):
+        c["name"] = label_of(root, comp_kid)            # (a name of its own stays)
+    c["compound_id"] = comp_kid
+    project.link(root)
+    return c
