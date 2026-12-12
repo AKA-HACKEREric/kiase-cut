@@ -147,10 +147,11 @@ class FrameSource(QObject):
             self.preview.set_backdrop(self.back(BACK_PX))
 
 
-def separable(view):
+def separable(view, compounds=False):
     """Whether the level's tracks can be drawn apart and laid on each other with the same picture: every layer a picture,
     a shape, a text or a group of them, in the normal blend, working on nothing under it (套用至背景, a filter clip),
-    reading no other layer (a 軌道 mask or source node, a visualizer) and no camera, no lights."""
+    reading no other layer (a 軌道 mask or source node, a visualizer) and no camera, no lights. compounds: a static
+    compound clip (a component's instance) whose content is so is one too (KiaseDesign's layer pictures)."""
     if camera.on(view.get("camera")):
         return False
 
@@ -158,7 +159,10 @@ def separable(view):
         for tr in tracks:
             for c in tr["clips"]:
                 group = project.is_group(c)
-                if not group and c["type"] not in ("image", "text"):
+                inner = (c.get("compound") or {}) if compounds and c["type"] == "compound" else None
+                if inner is not None and not (inner.get("static") and not camera.on(inner.get("camera")) and ok(inner["tracks"])):
+                    return False
+                if not group and inner is None and c["type"] not in ("image", "text"):
                     return False
                 if c.get("blend", "normal") != "normal" or camera.is_clip(c) or lights.is_clip(c) or c.get("viz"):
                     return False

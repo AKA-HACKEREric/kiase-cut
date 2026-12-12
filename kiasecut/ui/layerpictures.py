@@ -228,7 +228,7 @@ class Layered:
         for mending. stamp: a value that changes whenever a track may have been changed in place; given, a track that
         is the same object as at the last render with that stamp is taken to be as it was (not looked through again:
         2000 layers took 13 ms a picture)."""
-        if not alpha or any(t.get("solo") for t in view["tracks"]) or not separable(dict(view, tracks=[])):
+        if not alpha or any(t.get("solo") for t in view["tracks"]) or not separable(dict(view, tracks=[]), compounds=True):
             return None
         tracks = [t for t in view["tracks"] if t.get("kind") != "audio"]
         if len({t.get("id") for t in tracks}) != len(tracks) or any(t.get("id") is None for t in tracks):
@@ -276,7 +276,7 @@ class Layered:
             if d not in self._apart:
                 if len(self._apart) > 50000:
                     self._apart.clear()
-                self._apart[d] = separable(dict(view, tracks=[tr]))
+                self._apart[d] = separable(dict(view, tracks=[tr]), compounds=True)
             if not self._apart[d]:
                 return None
             okey = (d, env)
