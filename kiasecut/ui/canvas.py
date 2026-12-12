@@ -124,7 +124,7 @@ class FrameSource(QObject):
                 if self.drawn_part is None or self.preview.backdrop is None:
                     self.back_timer.start(0)            # (just zoomed in this far: something under the part soon)
                 else:
-                    self.back_timer.start()
+                    self.back_timer.start(BACK_MS)      # (start(0) above set the interval: say it again)
                 self.drawn_part = part
                 self.preview.show_image(img)
             return
