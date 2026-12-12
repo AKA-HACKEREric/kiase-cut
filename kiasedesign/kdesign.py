@@ -138,19 +138,25 @@ def _png(img):
     return bytes(data)
 
 
-def write(path, root, kept=None, preview=True):
+def write(path, root, kept=None, preview=True, embed=True):
     """Save document root as the .kdesign file path (kept: what read() gave for the file it came from, or None).
-    preview: preview.png drawn now (True), a QImage to use, or False for none. The file is replaced only once the new one
-    is whole; raises OSError (the old file untouched) when it cannot be written."""
+    preview: preview.png drawn now (True), a QImage to use, or False for none. embed False (KiaseCut's export, asked):
+    the pictures are not put in the file - their paths are kept as they are and listed in the manifest ("linked"). The file
+    is replaced only once the new one is whole; raises OSError (the old file untouched) when it cannot be written."""
     kept = kept or Kept()
     path = os.path.abspath(path)
     files, names = {}, {}                       # {file: its name in the zip}, {name: file}
+    linked = set()
 
     def into(p, _role=None, _clip=None):
         """The zip name of file p (hashed once); what is not a file there stays as it is."""
         if not isinstance(p, str) or not p:
             return p
         key = os.path.abspath(p)
+        if not embed:
+            if os.path.isfile(key):
+                linked.add(key.replace("\\", "/"))
+            return p
         name = files.get(key)
         if name is None:
             if not os.path.isfile(key):
@@ -182,6 +188,10 @@ def write(path, root, kept=None, preview=True):
         if isinstance(item, dict) and item.get("file") in others:
             embedded.append(item)
     manifest["embedded"] = embedded
+    if linked:
+        manifest["linked"] = sorted(linked)       # (not in the file: where they were when it was written)
+    else:
+        manifest.pop("linked", None)
     if picture:
         manifest["preview"] = PREVIEW
     else:
