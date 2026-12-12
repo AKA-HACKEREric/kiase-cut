@@ -299,5 +299,38 @@ class KiaseCutUnchangedTests(unittest.TestCase):
         self.assertGreater(c.green(), 200)
 
 
+class PixelGridPictureTests(unittest.TestCase):
+    def test_the_grid_picture_is_what_drawing_its_lines_gave(self):
+        import math
+        from PySide6.QtCore import QLineF
+        from PySide6.QtGui import QPainter, QPen
+        pv = Preview(interactive=True)
+        self.addCleanup(pv.deleteLater)
+        pv.resize(300, 200)
+        pv.W, pv.H = 64, 48
+        pv.pixel_grid = 0.001
+        for r in (QRectF(-13.3, 7.6, 64 * 6.37, 48 * 6.37), QRectF(20.5, -40.25, 64 * 11.0, 48 * 11.0)):
+            got = QImage(300, 200, QImage.Format_ARGB32_Premultiplied)
+            got.fill(Qt.white)
+            p = QPainter(got)
+            pv._paint_pixel_grid(p, r)
+            p.end()
+            want = QImage(300, 200, QImage.Format_ARGB32_Premultiplied)   # (as it was drawn before: line by line)
+            want.fill(Qt.white)
+            p = QPainter(want)
+            p.setRenderHint(QPainter.Antialiasing, False)
+            p.setPen(QPen(QColor(128, 128, 128, 64), 0))
+            s = r.width() / 64
+            p.drawLines([QLineF(round(r.x() + i * s), 0, round(r.x() + i * s), 200)
+                         for i in range(math.floor(-r.x() / s), math.ceil((300 - r.x()) / s) + 1)])
+            s = r.height() / 48
+            p.drawLines([QLineF(0, round(r.y() + i * s), 300, round(r.y() + i * s))
+                         for i in range(math.floor(-r.y() / s), math.ceil((200 - r.y()) / s) + 1)])
+            p.end()
+            a, b = render.image_to_array(got).astype(int), render.image_to_array(want).astype(int)
+            self.assertLessEqual(abs(a - b).max(), 1)
+            self.assertGreater((a != 255).sum(), 1000)
+
+
 if __name__ == "__main__":
     unittest.main()

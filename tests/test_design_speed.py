@@ -75,6 +75,53 @@ class LayerListTests(unittest.TestCase):
         self.assertTrue(all(r is not None for r in self.rows()))
 
 
+class LazyRowTests(unittest.TestCase):
+    """More layers than LAZY_ROWS: a row is made once it comes in sight (2000 rows took 2.4 s to open)."""
+
+    def setUp(self):
+        from kiasecut.ui import layers
+        self.layers = layers
+        self.s, self.ids = doc(layers.LAZY_ROWS + 60)
+        self.lp = LayerPanel()
+        self.lp.thumb = None
+        self.lp.resize(320, 400)
+        self.lp.show()
+        self.addCleanup(self.lp.close)
+        self.lp.set_layers(self.s.container(), set(), None)
+        APP.processEvents()
+
+    def made(self):
+        lst = self.lp.list
+        return [i for i in range(lst.count()) if lst.itemWidget(lst.item(i)) is not None]
+
+    def test_only_the_rows_in_sight_are_made(self):
+        made = self.made()
+        self.assertIn(0, made)
+        self.assertLess(len(made), 120)
+        self.assertEqual(self.lp.list.item(self.lp.list.count() - 1).data(self.layers.NAME), "layer 0")
+        got = []
+        self.lp.rowsMade.connect(lambda: got.append(1))
+        self.lp.list.scrollToBottom()
+        APP.processEvents()
+        self.assertIn(self.lp.list.count() - 1, self.made())
+        self.assertTrue(got)
+
+    def test_a_row_asked_for_is_made(self):
+        lst = self.lp.list
+        it = lst.item(lst.count() - 2)
+        self.assertIsNone(lst.itemWidget(it))
+        row = self.lp.row_of(it)
+        self.assertIsNotNone(row)
+        self.assertEqual(row.name.text(), "layer 1")
+
+    def test_an_edit_out_of_sight_is_made_when_it_comes_in_sight(self):
+        self.s.apply("改名", lambda lvl: edit.rename_clip(lvl, self.ids[0], "renamed"))
+        self.lp.set_layers(self.s.container(), set(), None)
+        lst = self.lp.list
+        self.assertIsNone(lst.itemWidget(lst.item(lst.count() - 1)))
+        self.assertEqual(self.lp.row_of(lst.item(lst.count() - 1)).name.text(), "renamed")
+
+
 class FrameSourceTests(unittest.TestCase):
     def test_nothing_changed_nothing_drawn(self):
         s, ids = doc(2)

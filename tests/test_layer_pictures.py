@@ -305,6 +305,27 @@ class BoxesOncePerScene(unittest.TestCase):
         self.pv.visible_boxes()
         self.assertEqual(len(self.calls), 4 if a else 3)
 
+    def test_with_a_stamp_a_track_that_did_not_change_keeps_its_boxes(self):
+        stamp = [0]
+        self.pv.boxes_stamp = lambda: stamp[0]
+        fresh = lambda: [(b.clip["id"], round(b.cx, 3), round(b.cy, 3), round(b.w, 3)) for b in self.pv._visible_boxes()]
+        before = self.pv.visible_boxes()
+        tracks = self.view["tracks"]
+        moved = tracks[3]["clips"][0]
+        moved["transform"]["x"] += 0.25                              # (in place, as an edit does)
+        stamp[0] = 1
+        after = self.pv.visible_boxes()
+        self.assertEqual([(b.clip["id"], round(b.cx, 3), round(b.cy, 3), round(b.w, 3)) for b in after],
+                         (self.pv._track_boxes.clear(), fresh())[1])  # (the same as measured from nothing)
+        same = {b.clip["id"] for a, b in zip(before, after) if a is b}
+        self.assertNotIn(moved["id"], same)
+        self.assertEqual(len(same), len(after) - 1)                  # (only the moved layer's box made again)
+        twin = dict(moved, transform=dict(moved["transform"]))        # (an undo: equal content, other objects)
+        tracks[3]["clips"][0] = twin
+        stamp[0] = 2
+        b = next(b for b in self.pv.visible_boxes() if b.clip["id"] == twin["id"])
+        self.assertIs(b.clip, twin)
+
 
 if __name__ == "__main__":
     unittest.main()

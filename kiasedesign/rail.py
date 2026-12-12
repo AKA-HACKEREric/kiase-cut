@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QComboBox, QGraphicsOpacityEffect, QHBoxLayout, Q
 from kiasecut import edit, project
 from kiasecut.i18n import N_, tr
 from kiasecut.ui.flowlayout import FlowLayout
-from kiasecut.ui.layers import PARENT, ROLE, LayerPanel
+from kiasecut.ui.layers import NAME, PARENT, ROLE, LayerPanel
 
 from .cards import Card, Grip, drawn_icon, glyph_icon
 
@@ -82,6 +82,7 @@ class LayersPage(QWidget):
         self.search.textChanged.connect(lambda _t: self.apply_filter())
         lay.addWidget(self.search)
         self.panel = LayerPanel()
+        self.panel.rowsMade.connect(lambda: (self._fix_rows(), self._op_icons()))     # (rows made as they come in sight)
         self._strip(self.panel)
         lay.addWidget(self.panel, 1)
         self.level = None
@@ -172,15 +173,19 @@ class LayersPage(QWidget):
     def _op_icons(self):
         """A boolean group's children: its operation's icon before their name (LayerRow has no place for one)."""
         lst = self.panel.list
+        ops = {}                                            # (each group looked up once: 5000 rows took 100 ms)
         for i in range(lst.count()):
             it = lst.item(i)
             parent = it.data(PARENT)
             if not parent:
                 continue
-            g = edit.find(self.level, parent)[1]
-            op = (g.get("matte") or {}).get("boolean")
             row = lst.itemWidget(it)
-            if op and row is not None and not getattr(row, "op_icon", None):
+            if row is None or getattr(row, "op_icon", None):
+                continue
+            if parent not in ops:
+                ops[parent] = (edit.find(self.level, parent)[1].get("matte") or {}).get("boolean")
+            op = ops[parent]
+            if op:
                 lab = QLabel(OP_GLYPHS.get(op, "?"))
                 lab.setToolTip(tr("路徑運算的運算元"))
                 lab.setFixedWidth(12)
@@ -197,7 +202,8 @@ class LayersPage(QWidget):
             for i in range(lst.count()):
                 it = lst.item(i)
                 row = lst.itemWidget(it)
-                if row is not None and words in getattr(row, "full_name", row.name.text()).lower():
+                name = getattr(row, "full_name", row.name.text()) if row is not None else it.data(NAME) or ""
+                if words in name.lower():
                     keep.add(it.data(ROLE))
                     p = it.data(PARENT)
                     while p:

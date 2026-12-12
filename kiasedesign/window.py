@@ -49,6 +49,7 @@ from .toolcard import GROUPS, SHAPE_KEYS, TOOLS, ToolCard
 from .topbar import TopBar
 
 THUMBS_KEPT = 5000         # layer thumbnails kept (a few KB each)
+BOARD_THUMB_MS = 300       # an artboard's row picture is drawn again once the document has not changed for this long
 
 # -- the window's docks: the stage (canvas + cards) and the node editor -----------------------------------------------
 DESIGN = Spec(("canvas", "nodes"), {"canvas": N_("畫布"), "nodes": N_("節點")}, {"nodes": N_("選取有節點效果的物件")},
@@ -88,14 +89,36 @@ class Document:
         """The document as it is now is what its file holds (or, never saved, what it began as)."""
         h = self.session.history
         self._saved = (len(h.undo_stack), h.undo_stack[-1] if h.undo_stack else None, h.snap())
+        self._dirty = None
 
-    def dirty(self):
-        """Whether the document differs from what was last saved (an edit undone again does not count)."""
+    def dirty(self, exact=False, guess=False):
+        """Whether the document differs from what was last saved (an edit undone again does not count). The answer is
+        kept until the history or the document changes (each tab and title update wrote the whole document out: 20 ms
+        of 2000 layers); exact: worked out again all the same (before closing it); guess: not worked out when it is not
+        known (True: the history is off what was saved - dirty_known() says whether it was a guess)."""
         h = self.session.history
         n, top, snap = self._saved
-        if len(h.undo_stack) == n and (h.undo_stack[-1] if h.undo_stack else None) is top:
+        last = h.undo_stack[-1] if h.undo_stack else None
+        if len(h.undo_stack) == n and last is top:
             return False
-        return h.snap() != snap
+        key = (len(h.undo_stack), len(h.redo_stack), self.canvas.stamp)
+        got = self._dirty
+        if not exact and got is not None and got[0] == key and got[1] is last:
+            return got[2]
+        if guess:
+            return True
+        out = h.snap() != snap
+        self._dirty = (key, last, out)
+        return out
+
+    def dirty_known(self):
+        """Whether dirty(guess=True) gives what dirty() would (not a guess)."""
+        h = self.session.history
+        n, top, _snap = self._saved
+        last = h.undo_stack[-1] if h.undo_stack else None
+        got = self._dirty
+        return (len(h.undo_stack) == n and last is top) or (
+            got is not None and got[0] == (len(h.undo_stack), len(h.redo_stack), self.canvas.stamp) and got[1] is last)
 
 
 class Stage(QWidget):
@@ -124,6 +147,12 @@ class DesignWindow(QMainWindow):
         self._untitled = 0
         self._going = False                                # shutdown() was called: closing asks nothing more
         self._thumbs = collections.OrderedDict()           # the layers' small pictures (layer_thumb), the least recently used going first
+        self._boards_due = set()                           # artboard rows whose picture is to be drawn again (_board_thumb)
+        self._boards_whole = False                         # (_boards_again: they are drawn whole now)
+        self._board_timer = QTimer(self, singleShot=True, interval=BOARD_THUMB_MS)
+        self._board_timer.timeout.connect(self._boards_again)
+        self._dirty_timer = QTimer(self, singleShot=True, interval=BOARD_THUMB_MS)     # (update_tab: a guess worked out)
+        self._dirty_timer.timeout.connect(self._dirty_again)
         self.current = -1
         # the tool in use and the way round the canvas: the library's canvas interaction layer (WALLS.md #8)
         self.canvas_tools = Tools(lambda: self.preview, SHAPE_KEYS, [[t[0] for t in tools] for _g, tools in GROUPS],
@@ -381,7 +410,7 @@ class DesignWindow(QMainWindow):
 
     def may_close(self, doc):
         """A document about to close: unsaved changes are asked about (儲存 / 不儲存 / 取消). False: it stays open."""
-        if not doc.dirty():
+        if not doc.dirty(exact=True):
             return True
         if doc in self.docs and not self.at_home:
             self.switch(self.docs.index(doc))                # (the one the question is about, in front)
@@ -424,15 +453,24 @@ class DesignWindow(QMainWindow):
         if self.topbar is None or doc not in self.docs:
             return
         i = self.docs.index(doc)
-        text = doc.title + (UNSAVED if doc.dirty() else "")
+        text = doc.title + (UNSAVED if doc.dirty(guess=True) else "")
+        if not doc.dirty_known():
+            self._dirty_timer.start()                    # (worked out once the document rests: an edit of 5000 layers wrote them all out, 60 ms)
         if self.topbar.tabs.tabText(i) != text:
             self.topbar.tabs.setTabText(i, text)
         self.topbar.tabs.setTabToolTip(i, doc.path or "")
         self._window_title()
 
+    def _dirty_again(self):
+        """The tabs whose unsaved mark was a guess (update_tab): worked out now."""
+        for doc in list(self.docs):
+            if not doc.dirty_known():
+                doc.dirty()
+                self.update_tab(doc)
+
     def _window_title(self):
         doc = None if self.at_home else self.doc
-        self.setWindowTitle("KiaseDesign" if doc is None else f"{doc.title}{UNSAVED if doc.dirty() else ''} - KiaseDesign")
+        self.setWindowTitle("KiaseDesign" if doc is None else f"{doc.title}{UNSAVED if doc.dirty(guess=True) else ''} - KiaseDesign")
 
     def show_home(self):
         """⌂: the home tab in front (the recent files); the documents stay open behind it."""
@@ -779,7 +817,9 @@ class DesignWindow(QMainWindow):
         from kiasecut.ui.layers import ROLE
         lst = self.layers.list
         it = next((lst.item(i) for i in range(lst.count()) if lst.item(i).data(ROLE) == cid), None)
-        row = lst.itemWidget(it) if it is not None else None
+        if it is not None:
+            lst.scrollToItem(it)
+        row = self.layers.row_of(it) if it is not None else None
         if row is None:
             return None
         ed = QLineEdit(getattr(row, "full_name", row.name.text()), row)
@@ -820,7 +860,7 @@ class DesignWindow(QMainWindow):
         or the fonts change (as MainWindow's: a thousand layers drew a thousand of them at every refresh)."""
         comps = self.session.root["compounds"]
         if c["id"].startswith(AB):                           # (an artboard's row: the artboard)
-            level = comps[c["id"][len(AB):]]
+            return self._board_thumb(c, comps[c["id"][len(AB):]])
         else:                                                # (the list's level is the page: the layer's own is the one it is in)
             level = comps.get(getattr(self, "_home", {}).get(c["id"]), level)
         try:
@@ -838,7 +878,48 @@ class DesignWindow(QMainWindow):
                 self._thumbs.popitem(last=False)
         return pix
 
-    def _draw_thumb(self, c, level):
+    def _board_thumb(self, c, level):
+        """An artboard row's picture, from its layers' pictures as the canvas has them. One that is out of date stays until
+        the document has rested BOARD_THUMB_MS (at each edit it took 50 ms of 5000 layers); one drawn before its layers all
+        have pictures (just opened: drawing them for it took 1.5 s) is drawn again once they have."""
+        doc = self.doc
+        kept = doc.__dict__.setdefault("board_thumbs", {})
+        key = (doc.canvas.stamp, c.get("fill"), fonts.map_key())
+        got = kept.get(c["id"])
+        if got is not None and got[0] == key:
+            return got[1]
+        if got is None:
+            pix, whole = self._draw_thumb(c, level, budget=None if self._boards_whole else 0.0)
+            kept[c["id"]] = got = (key if whole else None, pix)
+            if whole:
+                return pix
+        self._boards_due.add(c["id"])
+        self._board_timer.start()
+        return got[1]
+
+    def _boards_again(self):
+        """The artboard rows whose picture is out of date drawn again (_board_thumb) - once the canvas has drawn its layers."""
+        doc = self.doc
+        if doc is None or not self._boards_due:
+            return
+        src = doc.canvas.source
+        if src.timer.isActive() or src.layered.pending or doc.canvas.worker.isActive():
+            self._board_timer.start()
+            return
+        due, self._boards_due = self._boards_due, set()
+        kept = doc.__dict__.setdefault("board_thumbs", {})
+        comps = self.session.root["compounds"]
+        self._boards_whole = True
+        try:
+            for cid in due:
+                kept.pop(cid, None)
+                if cid[len(AB):] in comps:
+                    self.layers.remake_row(cid)             # (asks layer_thumb: drawn now, whole)
+        finally:
+            self._boards_whole = False
+
+    def _draw_thumb(self, c, level, budget=None):
+        """(an artboard's: (the picture, whether all its layers are in it); budget: Layered.render's)"""
         bw, bh = round(THUMB_H * 16 / 9), THUMB_H
         k = min(bw / level["width"], bh / level["height"])
         w, h = max(2, round(level["width"] * k)), max(2, round(level["height"] * k))
@@ -849,12 +930,14 @@ class DesignWindow(QMainWindow):
         gpu.enabled = False
         try:
             img = None
-            if c["id"].startswith(AB):                       # (an artboard: from its layers' pictures as the canvas has them)
-                img = self.canvas.source.small(document.artboard_view(self.session.root, c["id"][len(AB):]), w, h)
+            board = c["id"].startswith(AB)
+            if board:                                        # (an artboard: from its layers' pictures as the canvas has them)
+                img = self.canvas.source.small(document.artboard_view(self.session.root, c["id"][len(AB):]), w, h, budget)
+                whole = img is None or not self.canvas.source.layered.pending
             if img is None:
                 img = self.canvas.renderer.render(view, 0, w, h, alpha=True)
         except Exception:
-            return None
+            return (None, True) if c["id"].startswith(AB) else None
         finally:
             gpu.enabled = was
         pix = QPixmap(w, h)
@@ -868,7 +951,7 @@ class DesignWindow(QMainWindow):
             p.fillRect(0, 0, w, h, QColor(c["fill"]))
         p.drawImage(0, 0, img)
         p.end()
-        return pix
+        return (pix, whole) if board else pix
 
     # -- view ----------------------------------------------------------------------------------------
     def zoom_percent_now(self):

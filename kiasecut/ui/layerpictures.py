@@ -98,16 +98,17 @@ def outline(view, track, t_us=0):
 class Unit:
     """A layer's picture: img (None: nothing of it shows) with its top left at (x, y) px of the canvas drawn width x
     height; part: the part of the canvas it was drawn for when it is too big to be kept whole (else None)."""
-    __slots__ = ("img", "x", "y", "width", "height", "part", "used", "bytes", "of")
+    __slots__ = ("img", "x", "y", "width", "height", "part", "used", "bytes", "of", "_rect")
 
     def __init__(self, img, x, y, width, height, part=None):
         self.img, self.x, self.y, self.width, self.height, self.part = img, x, y, width, height, part
         self.used = 0
         self.of = None                  # (the track's digest, the view's) it was drawn from
         self.bytes = img.sizeInBytes() if img is not None else 0
+        self._rect = (x, y, x + img.width(), y + img.height()) if img is not None else None
 
     def rect(self):
-        return (self.x, self.y, self.x + self.img.width(), self.y + self.img.height()) if self.img is not None else None
+        return self._rect
 
 
 def _alpha(img):
@@ -116,9 +117,34 @@ def _alpha(img):
     return np.ndarray((h, w), np.uint8, buffer=img.constBits(), offset=3, strides=(img.bytesPerLine(), 4))
 
 
+class Digests:
+    """digest(track) of each track object while a stamp stays - a value that changes whenever a track may have been changed
+    in place: a track that is the same object is taken to be as it was. One can be shared (a canvas's Layered and its
+    Preview's boxes: each looked 5000 layers through after every edit, 30 ms)."""
+
+    def __init__(self):
+        self.stamp = None
+        self.seen = {}                  # id(track) -> (the track, its digest)
+
+    def of(self, tr, stamp):
+        if stamp != self.stamp or len(self.seen) > 40000:
+            self.seen, self.stamp = {}, stamp
+        got = self.seen.get(id(tr))
+        if got is not None and got[0] is tr:
+            return got[1]
+        d = digest(tr)
+        if d is not None:
+            self.seen[id(tr)] = (tr, d)                 # (the track kept: its id is no other object's meanwhile)
+        return d
+
+    def clear(self):
+        self.seen, self.stamp = {}, None
+
+
 class Layered:
-    def __init__(self, renderer=None):
+    def __init__(self, renderer=None, digests=None):
         self.renderer = renderer or render.Renderer()
+        self.digests = digests or Digests()
         self.units = {}                 # key -> Unit
         self.by_track = {}              # track id -> its last Unit (shown at another scale until the new one is drawn)
         self.bytes = 0
@@ -130,16 +156,16 @@ class Layered:
         #                                 (sig, [keys], img, {track id: its unit's rect}) - a few levels' (LASTS)
         self._outlines = {}             # (track digest, env) -> outline
         self._apart = {}                # track digest -> whether it can be drawn alone (canvas.separable)
-        self._seen = {}                 # id(track) -> (the track, its digest), while render()'s stamp stays
-        self._stamp = None
+        self._kept = (None, {})         # (what the last render() with a stamp asked for, {id(track): (the track, its key, its unit)})
         self.same = False               # the last render() gave the picture it gave before (nothing changed)
 
     def forget(self):
+        self._kept = (None, {})
         self.units.clear()
         self.by_track.clear()
         self._outlines.clear()
         self._apart.clear()
-        self._seen = {}
+        self.digests.clear()
         self.bytes = 0
         self._last = {}
 
@@ -227,19 +253,26 @@ class Layered:
         keys, ids, rects = [], [], {}    # every layer's key (None: out of sight) and id; {id: its picture's rect, px of the canvas}
         self.pending = 0
         self.same = False
-        if stamp is None or stamp != self._stamp or len(self._seen) > 40000:
-            self._seen = {}
-        self._stamp = stamp
+        # (with a stamp, a track that is the same object as at the last call asking for the same - a drag: all but the
+        #  dragged layers' - gets the picture it got then, not looked at again: 5000 layers took 13 ms a mouse move)
+        asked = (stamp, env, width, height, want) if stamp is not None and not reuse else None
+        kept = self._kept[1] if asked is not None and self._kept[0] == asked and len(self._kept[1]) < 4 * len(tracks) + 1000 else {}
+        self._kept = (asked, kept)                      # (kept is added to: a call for some of the layers - _finish's - keeps the rest)
         for tr in tracks:
-            seen = self._seen.get(id(tr)) if stamp is not None else None
-            if seen is not None and seen[0] is tr:
-                d = seen[1]
-            else:
-                d = digest(tr)
-                if d is None:
-                    return None
-                if stamp is not None:
-                    self._seen[id(tr)] = (tr, d)                # (the track kept: its id is no other object's meanwhile)
+            got = kept.get(id(tr))
+            if got is not None and got[0] is tr and self.units.get(got[1]) is got[2]:
+                unit = got[2]
+                unit.used = self.turn
+                self.by_track[tr["id"]] = unit
+                ids.append(tr["id"])
+                keys.append(got[1] if unit.part is None else (got[1], unit.part))
+                if unit.img is not None:
+                    placed.append((unit, False))
+                    rects[tr["id"]] = unit.rect()
+                continue
+            d = self.digests.of(tr, stamp) if stamp is not None else digest(tr)
+            if d is None:
+                return None
             if d not in self._apart:
                 if len(self._apart) > 50000:
                     self._apart.clear()
@@ -283,6 +316,8 @@ class Layered:
             if unit.img is not None:
                 placed.append((unit, False))
                 rects[tr["id"]] = unit.rect()
+            if asked is not None:
+                kept[id(tr)] = (tr, key, unit)
         sig = (full_w, full_h, tx, ty, width, height, env)
         ids = tuple(ids)
         at = np.array([rects[i] for i in ids if i in rects], np.int64).reshape(-1, 4)       # (placed's rects, in its order)

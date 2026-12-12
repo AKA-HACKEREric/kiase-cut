@@ -2,11 +2,12 @@
 layers (shapes in a grid, one in fifty with a blur, one in forty a text) in a 1600 x 1000 window. Measured, each from the
 action to the canvas at rest again (event loop idle, nothing left to draw):
 
-    open      the window made and shown, its first picture drawn
-    pick      a layer picked (nothing drawn changes)
+    open      the window made and shown, every layer drawn (and when the first picture of it was on the screen)
+    pick      a layer picked (nothing drawn changes); pick 2: another one of the same kind then (the panels only filled in)
     colour    one layer's fill changed (one undo step)
     nudge     one layer moved by a key's worth (one undo step)
-    drag      a layer dragged with the mouse, 20 steps: the time of a step, and of letting go
+    drag      a layer dragged with the mouse, 20 steps: the time of a step, and of letting go (small on the screen: by a
+              scale handle); move: the same 4x zoomed in (by its middle)
     pan       30 steps;  zoom: 10 wheel notches;  each with what is drawn once the view rests
     memory    the process's peak
 
@@ -32,6 +33,8 @@ from kiasedesign import document, shots
 from kiasedesign.window import DesignWindow
 
 stats = {"render": [], "paint": []}
+PAINTED = []                # when each paint of the canvas ended (never cleared)
+SHOWN = []                  # ... those with a picture of the document
 real_render = render.Renderer.render
 real_paint = pvmod.Preview.paintEvent
 
@@ -47,6 +50,9 @@ def timed_paint(self, e):
     t = time.perf_counter()
     real_paint(self, e)
     stats["paint"].append(time.perf_counter() - t)
+    PAINTED.append(time.perf_counter())
+    if self.img is not None:
+        SHOWN.append(PAINTED[-1])
 
 
 render.Renderer.render = timed_render
@@ -106,15 +112,19 @@ def rest(quiet=0.25, limit=30.0):
 
 
 def timed(label, act):
+    """The action, then the event loop until all is at rest: the whole time, the action's own and when the canvas was first
+    painted after it began (what is seen; the rest may be the panels' buttons fading - motion.py - or layers still drawn)."""
     rest()
     for k in stats:
         stats[k].clear()
+    n0 = len(PAINTED)
     t0 = time.perf_counter()
     act()
     took_act = time.perf_counter() - t0
     took, drawn = rest()
-    print(f"  {label:<7} {1000 * (took_act + took):7.0f} ms  (the action itself {1000 * took_act:6.0f} ms; {drawn} picture(s) drawn, "
-          f"{1000 * sum(stats['render']):.0f} ms)", flush=True)
+    shown = f"on screen after {1000 * (PAINTED[n0] - t0):4.0f} ms" if len(PAINTED) > n0 else "nothing painted"
+    print(f"  {label:<7} {1000 * (took_act + took):7.0f} ms  (the action itself {1000 * took_act:6.0f} ms, {shown}; {drawn} picture(s) "
+          f"drawn, {1000 * sum(stats['render']):.0f} ms)", flush=True)
 
 
 def steps(label, step, n):
@@ -129,6 +139,8 @@ def steps(label, step, n):
         per.append(time.perf_counter() - t0)
         spin(0.016)
     during = len(stats["render"])
+    if os.environ.get("LAYERBENCH_STEPS"):
+        print("   ", [round(1000 * x, 1) for x in per])
     took, drawn = rest()
     print(f"  {label:<7} step avg {1000 * sum(per) / n:6.1f}  max {1000 * max(per):6.1f} ms  ({during} picture(s) drawn while moving; "
           f"at rest after {1000 * took:.0f} ms, {drawn} more)", flush=True)
@@ -139,6 +151,7 @@ def run(n):
     root, kid, ids = artboard(n)
     built = time.perf_counter() - t0
     t0 = time.perf_counter()
+    n0 = len(SHOWN)
     w = DesignWindow(root, kid)
     w.resize(1600, 1000)
     w.show()
@@ -146,7 +159,8 @@ def run(n):
     w.fit_all()
     took, _drawn = rest()
     print(f"{n} layers (document made in {built:.1f} s):", flush=True)
-    print(f"  open    {1000 * (time.perf_counter() - t0 - 0.25):7.0f} ms", flush=True)
+    first = f"first picture on screen after {1000 * (SHOWN[n0] - t0):.0f} ms" if len(SHOWN) > n0 else "no picture"
+    print(f"  open    {1000 * (time.perf_counter() - t0 - 0.25):7.0f} ms  ({first})", flush=True)
     pv, s = w.preview, w.session
     inertia.state["separate"] = False
     inertia.state["all"] = 0
@@ -154,7 +168,10 @@ def run(n):
     if (edit.find(s.level(), mid)[1].get("type")) == "text":
         mid = ids[len(ids) // 2 + 1]
     timed("pick", lambda: s.select({mid}, mid))
-    timed("colour", lambda: s.apply("顏色", lambda lvl: edit.set_param(lvl, mid, "asset", "c1", "#ff00aa")))
+    near = next(i for i in ids[ids.index(mid) + 1:] if edit.find(s.level(), i)[1].get("type") == "image")
+    timed("pick 2", lambda: s.select({near}, near))
+    timed("pick", lambda: s.select({mid}, mid))
+    timed("colour", lambda: s.apply("顏色", lambda lvl: edit.set_param(lvl, mid, "asset", "color", "#ff00aa")))
     timed("nudge", lambda: s.apply("移動", lambda lvl: edit.set_param(lvl, mid, "transform", "x",
                                                                     edit.find(lvl, mid)[1]["transform"]["x"] + 0.01)))
     c = edit.find(s.level(), mid)[1]
@@ -176,6 +193,18 @@ def run(n):
         QApplication.sendEvent(pv, e)
     steps("pan", pan, 30)
     steps("zoom", wheel, 10)
+    c = edit.find(s.level(), near)[1]                    # (one not changed yet, big enough on the screen to be moved: 4x in)
+    r = pv._rect()
+    at = QPoint(round(r.x() + r.width() * (c["transform"]["x"] + 1) / 2), round(r.y() + r.height() * (1 - c["transform"]["y"]) / 2))
+    pv.zoom_to(pv.zoom * 4, QPointF(at))
+    rest()
+    r = pv._rect()
+    at = QPoint(round(r.x() + r.width() * (c["transform"]["x"] + 1) / 2), round(r.y() + r.height() * (1 - c["transform"]["y"]) / 2))
+    QTest.mousePress(pv, Qt.LeftButton, Qt.NoModifier, at)
+    QApplication.processEvents()
+    kind = (pv.drag or {}).get("kind")
+    steps("move" if kind == "move" else f"[{kind}]", lambda i: QTest.mouseMove(pv, at + QPoint(3 * (i + 1), 2 * (i + 1))), 20)
+    timed("let go", lambda: QTest.mouseRelease(pv, Qt.LeftButton, Qt.NoModifier, at + QPoint(60, 40)))
     print(f"  memory  {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} MB peak", flush=True)
     w.shutdown()
     w.close()
