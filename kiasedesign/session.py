@@ -44,7 +44,31 @@ class DesignSession(Session):
 
     def pages(self):
         """[(page id, page name)] of the pages that have an artboard."""
-        return [(pg["id"], pg["name"]) for pg in document.pages(self.root) if document.first_artboard(self.root, pg)]
+        return [(pg["id"], pg["name"]) for pg in document.pages(self.root)
+                if not pg.get("component") and document.first_artboard(self.root, pg)]
+
+    # -- components: each on a page of its own (document.make_component); editing one opens it, done goes back -------------
+    def editing(self):
+        """The component being edited (its compound id: the open level), or None."""
+        pg = self.page
+        return pg.get("component") if document.is_component_page(pg) else None
+
+    def edit_component(self, comp_kid):
+        """Open component comp_kid to edit it; leave_component() goes back to where this was."""
+        if comp_kid not in document.components(self.root) or comp_kid == self.kid:
+            return False
+        if not self.editing():
+            self._came_from = self.kid
+        return self.set_level(comp_kid)
+
+    def leave_component(self):
+        """Back from editing a component to the level it was opened from (else the first artboard)."""
+        if not self.editing():
+            return False
+        back = getattr(self, "_came_from", None)
+        if back not in self.root.get("compounds", {}) or document.is_component(self.root, back):
+            back = document.first_artboard(self.root)
+        return self.set_level(back)
 
     def set_page(self, page_id):
         """Show the page page_id (the id of one of its artboards will do): its first artboard open."""
@@ -124,7 +148,10 @@ class DesignSession(Session):
         self.changed.emit()
 
     def add_artboard(self, size, at=None):
-        """A new artboard on the page shown (at: its top left corner; None: where it covers no other), open and picked."""
+        """A new artboard on the page shown (at: its top left corner; None: where it covers no other), open and picked. None
+        while a component is edited (its page holds it alone)."""
+        if self.editing():
+            return None
         pid, beside = self.page["id"], self.kid
         kid = self.root_edit("新增畫板", lambda root: document.new_artboard(
             root, next(g for g in document.pages(root) if g["id"] == pid), size, at, beside=beside))
@@ -148,7 +175,7 @@ class DesignSession(Session):
 
     def duplicate_artboard(self, kid=None):
         kid = self.kid if kid is None else kid
-        if kid not in self.boards():
+        if kid not in self.boards() or self.editing():
             return None
         new = self.root_edit("複製畫板", lambda root: document.duplicate_artboard(root, kid))
         if new:
@@ -187,8 +214,8 @@ class DesignSession(Session):
         now lie on (home_of), in place on the page. The level they are on after it, or None when they stay."""
         lvl = self.container(root)
         own = [c for c in edit.layers(lvl) if c["id"] in set(ids)]
-        if not own or len(own) != len(set(ids)):
-            return None
+        if not own or len(own) != len(set(ids)) or self.editing():
+            return None                                  # (a component's layers stay in it wherever they are put)
         pg = document.page_of(root, self.kid)
         home = self.home_of({c["id"] for c in own})
         if home == self.kid:

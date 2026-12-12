@@ -16,6 +16,7 @@ A document is a KiaseCut project (`root`, kiasecut/project.py) used the way Kias
 
 Everything here is plain data (JSON): the undo history snapshots it. Core: QtCore / QtGui only, no widget.
 """
+import math
 import os
 import uuid
 
@@ -69,9 +70,10 @@ def page_of(root, kid):
 
 
 def artboard_ids(root, page=None):
-    """The artboards' compound ids, in order: of one page, or of every page."""
+    """The artboards' compound ids, in order: of one page, or of every page (not the components': components())."""
     comps = root.get("compounds") or {}
-    return [a["kid"] for pg in ([page] if page is not None else pages(root)) for a in pg.get("artboards") or () if a["kid"] in comps]
+    return [a["kid"] for pg in ([page] if page is not None else [g for g in pages(root) if not g.get("component")])
+            for a in pg.get("artboards") or () if a["kid"] in comps]
 
 
 def first_artboard(root, page=None):
@@ -500,3 +502,86 @@ def preview(root):
     """preview.png's picture: the first artboard, small. None when the document has no artboard."""
     kid = first_artboard(root)
     return picture(root, kid, PREVIEW) if kid else None
+
+
+# -- components (元件): KiaseCut's static components (components.py), each kept on a page of its own that is not listed with
+#    the others (the page's one "artboard" is the component): it is edited there as any artboard; the canvas, the lists and
+#    the KiaseCut importer leave those pages out (is_component_page). Instances are compound clips showing it. ------------
+def is_component_page(page):
+    return bool(page) and bool(page.get("component"))
+
+
+def components(root):
+    """The document's components' compound ids, in the order they were made."""
+    comps = root.get("compounds") or {}
+    return [pg["component"] for pg in pages(root) if pg.get("component") in comps]
+
+
+def component_page(root, kid):
+    return next((pg for pg in pages(root) if pg.get("component") == kid), None)
+
+
+def is_component(root, kid):
+    return component_page(root, kid) is not None
+
+
+def _instance_tf(level, comp, cx, cy):
+    """The transform that shows comp at its own size with its middle at level px (cx, cy)."""
+    W, H, w, h = level["width"], level["height"], comp["width"], comp["height"]
+    k = 1.0 / min(W / w, H / h)                  # (a compound clip at scale 1 is fitted into its level: canvasgeo.base_size)
+    return {"x": round((cx - W / 2) / (W / 2), 5), "y": round((H / 2 - cy) / (H / 2), 5), "scale": k, "rotation": 0.0,
+            "opacity": 1.0}
+
+
+def make_component(root, kid, clip_ids, name=None):
+    """建立元件: the layers clip_ids of level kid (its own) become a new component as big as they are, kept on its own page,
+    and an instance of it takes their place, where they were and as big. (component's id, the instance)."""
+    comps = root["compounds"]
+    lvl = comps[kid]
+    own = [c["id"] for c in edit.layers(lvl) if c["id"] in set(clip_ids)]
+    if not own:
+        raise edit.EditError("建立元件：先選這個畫板上的圖層")
+    ext = extents(boxes(lvl, 0, only=set(own)))
+    if ext is None:
+        raise edit.EditError("建立元件：選的圖層沒有大小")
+    l, t = math.floor(ext[0]), math.floor(ext[1])
+    w, h = max(1, math.ceil(ext[2]) - l), max(1, math.ceil(ext[3]) - t)
+    W, H = lvl["width"], lvl["height"]
+    clip = edit.make_compound(root, lvl, own, static=True, component=True)
+    ckid = clip["compound_id"]
+    comp = comps[ckid]
+    comp["name"] = name or "元件 {n}".format(n=len(components(root)) + 1)
+    comp.update(design_fill_on=False, design_clip=False)
+    edit.resize_compound(root, ckid, (w, h), scale=1.0)          # (each layer its size in px, the middle where it was)
+    shift_layers(edit.layers(comp), (W - w) / 2 - l, (H - h) / 2 - t, w, h)
+    clip["name"] = comp["name"]
+    clip["transform"] = _instance_tf(lvl, comp, l + w / 2, t + h / 2)
+    pages(root).append({"id": _new_page_id(), "name": comp["name"], "component": ckid, "artboards": [{"kid": ckid, "x": 0, "y": 0}]})
+    edit.flatten_static(lvl, root["fps"])
+    project.link(root)
+    return ckid, clip
+
+
+def add_instance(root, lvl, comp_kid, cx, cy):
+    """An instance of component comp_kid on top of level lvl, its middle at level px (cx, cy), at the component's own size."""
+    clip = edit.place_compound(root, lvl, comp_kid, None, 0)
+    clip["transform"] = _instance_tf(lvl, root["compounds"][comp_kid], cx, cy)
+    edit.flatten_static(lvl, root["fps"])
+    return clip
+
+
+def instances(root, comp_kid):
+    """[(level id, clip)] of the clips showing component comp_kid, anywhere in the document (inside groups and other
+    components too)."""
+    return [(kid, c) for kid, comp in (root.get("compounds") or {}).items() for c in project.walk_clips(comp["tracks"])
+            if c.get("type") == "compound" and c.get("compound_id") == comp_kid]
+
+
+def delete_component(root, comp_kid):
+    """A component no instance shows any more goes, with its page."""
+    if instances(root, comp_kid):
+        raise edit.EditError("這個元件還有實例在用")
+    pg = component_page(root, comp_kid)
+    if pg is not None:
+        pages(root).remove(pg)
+    root["compounds"].pop(comp_kid, None)
