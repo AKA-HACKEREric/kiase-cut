@@ -967,7 +967,7 @@ class Canvas(SessionCanvas):
             x, y = self.to_page(pos)
             self.drag = {"kind": "new", "from": (x, y), "at": pos, "moved": False, "rect": None}
             return True
-        if self.tool() != "select" or pv.shape_tool is not None or pv.pen is not None or pv.text_box is not None \
+        if self.tool() != "select" or pv.shape_tool is not None or pv.pen is not None or pv.pencil is not None or pv.text_box is not None \
                 or (pv.drag and pv.drag.get("modal")):
             return False
         side = self.handle_at(pos)
@@ -1020,7 +1020,7 @@ class Canvas(SessionCanvas):
         pos = e.position()
         d = self.drag
         if d is None:
-            if e.buttons() != Qt.NoButton or self.tool() != "select" or pv.shape_tool is not None or pv.pen is not None:
+            if e.buttons() != Qt.NoButton or self.tool() != "select" or pv.shape_tool is not None or pv.pen is not None or pv.pencil is not None:
                 return False
             side = self.handle_at(pos)
             if side is not None:

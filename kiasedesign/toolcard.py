@@ -25,7 +25,7 @@ GROUPS = [
                ("triangle", N_("三角形"), "", "shape:triangle", True), ("polygon", N_("多邊形"), "", "shape:pentagon", True),
                ("star", N_("星形"), "", "shape:star", True)]),
     ("text", [("text", N_("文字"), "T", "text", True)]),
-    ("pen", [("pen", N_("鋼筆"), "P", "pen", True), ("pencil", N_("鉛筆"), "", "glyph:✎", False)]),
+    ("pen", [("pen", N_("鋼筆"), "P", "pen", True), ("pencil", N_("鉛筆"), "Shift+P", "pencil", True)]),
     ("image", [("image", N_("圖片"), "M", "glyph:▣", False)]),
 ]
 TOOLS = {t[0]: (g, *t[1:]) for g, tools in GROUPS for t in tools}        # key -> (group, name, key, icon, works)

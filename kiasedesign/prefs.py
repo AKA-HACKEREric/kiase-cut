@@ -32,6 +32,7 @@ COMMANDS = (
     ("design.tool.slice", N_("切圖工具"), ("E",)), ("design.tool.rect", N_("矩形工具"), ("R",)),
     ("design.tool.line", N_("直線工具"), ("L",)), ("design.tool.ellipse", N_("橢圓工具"), ("O",)),
     ("design.tool.text", N_("文字工具"), ("T",)), ("design.tool.pen", N_("鋼筆工具"), ("P",)),
+    ("design.tool.pencil", N_("鉛筆工具"), ("Shift+P",)),
     ("design.tool.image", N_("圖片工具"), ("M",)),
     ("design.panel.layers", N_("圖層面板"), ("Alt+1",)), ("design.panel.components", N_("元件面板"), ("Alt+2",)),
     ("design.panel.styles", N_("樣式／變數面板"), ("Alt+3",)),

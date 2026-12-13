@@ -350,6 +350,9 @@ class DesignWindow(QMainWindow):
         pv.whole_px = True                               # (a drag ends on whole px; Ctrl: free, with the fractions shown)
         pv.grab_keys = self._grab_free                   # (G / S grab as in KiaseCut; R is 矩形 here: never a key a KiaseDesign command has)
         pv.penFinished.connect(self.on_pen_finished)
+        pv.pencilFinished.connect(lambda parts: self.on_pen_finished(parts, "鉛筆"))
+        pv.penFinishedIn.connect(lambda parts, gid: self.on_pen_finished_in(parts, gid))
+        pv.pencilFinishedIn.connect(lambda parts, gid: self.on_pen_finished_in(parts, gid, "鉛筆"))
         doc.canvas.componentDropped.connect(lambda kid, x, y, d=doc: d is self.doc and self.place_component(kid, (x, y)))
         pv.regionChanged.connect(lambda _r, d=doc: d is self.doc and self.place_label())          # (the view moved or zoomed)
         doc.canvas.tools = self.canvas_tools
@@ -2459,7 +2462,7 @@ class DesignWindow(QMainWindow):
         if not self.preview.pen_edit():
             self.toast(tr("編輯路徑：這個形狀還不能直接改點（要先轉成路徑）"))
 
-    def on_pen_finished(self, parts):
+    def on_pen_finished(self, parts, name="鋼筆"):
         """A path drawn with the pen: a 路徑 layer (MainWindow.add_path_clips, copied), on the artboard its middle is on."""
         p, (cx, cy) = assets.path_params(parts, "#7a7aff")
 
@@ -2469,7 +2472,23 @@ class DesignWindow(QMainWindow):
             c["asset"] = p
             c["transform"]["x"], c["transform"]["y"] = (x - W / 2) / (W / 2), (H / 2 - y) / (H / 2)
             return c
-        return self.add_layer("鋼筆", self.on_page(cx, cy), make)
+        return self.add_layer(name, self.on_page(cx, cy), make)
+
+    def on_pen_finished_in(self, parts, gid, name="鋼筆"):
+        """A path drawn in an entered group (the pen's or the pencil's): a 路徑 layer in that group, its parts in the group's canvas."""
+        p, (cx, cy) = assets.path_params(parts, "#7a7aff")
+
+        def make(level, _x, _y):
+            W, H = level["width"], level["height"]
+            try:
+                holder = edit.find(level, gid)[1]
+            except edit.EditError:
+                return None
+            c = library.place_item(holder, assets.item(p, assets.store(document.media_dir(), p)), None, 0)
+            c["asset"] = p
+            c["transform"]["x"], c["transform"]["y"] = round((cx - W / 2) / (W / 2), 5), round((H / 2 - cy) / (H / 2), 5)
+            return c
+        return self.add_layer(name, None, make)
 
     def export_png(self, path, k=1):
         v = self.session.view()
