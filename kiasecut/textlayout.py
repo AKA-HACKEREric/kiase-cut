@@ -48,9 +48,15 @@ DECOR = {"shadow_on": False, "shadow_color": [0.0, 0.0, 0.0, 0.6], "shadow_x": 4
          "baseline": 0.0, "scale_h": 1.0, "scale_v": 1.0, "small_caps": False, "script": "none",      # 字元排版
          "indent": 0.0, "space_before": 0.0, "space_after": 0.0,                                      # 段落
          "underline": False, "strike": False, "stroke_below": False, "autofit": False,                # 線條與裝飾, 自動縮字
-         "text_case": "none", "word_spacing": 0.0, "reveal": 1.0, "max_chars": 0.0, "max_lines": 0.0, "ellipsis": True}   # (文字專屬: 大小寫, 詞距, 逐字顯示, 截斷)
+         "text_case": "none", "word_spacing": 0.0, "reveal": 1.0, "max_chars": 0.0, "max_lines": 0.0, "ellipsis": True,   # (文字專屬: 大小寫, 詞距, 逐字顯示, 截斷)
+         "ot_features": [], "kerning": False}     # OpenType 特性 (one letter at a time: OT_FEATURES), 字距調整 (the font's own, pair by pair)
 DECOR.update(textanim.DEFAULTS)                  # (文字動畫器: an1_start ... an3_blur, textanim.py)
 CASES = ("none", "upper", "lower", "title")
+# OpenType features that work on one letter at a time - what a text laid out letter by letter can take (連字 cannot: it joins
+# several); the font draws the letter it has for them, and one without them draws its own
+OT_FEATURES = ("tnum", "pnum", "onum", "lnum", "smcp", "c2sc", "zero", "case", "salt", "sups", "subs", "ordn", "swsh",
+               *(f"ss{i:02d}" for i in range(1, 21)))
+_PAIR_OFF = ["-liga", "-clig", "-calt", "-dlig", "-rlig"]          # (a pair's 字距調整 measured without its ligature)
 SCRIPTS = ("none", "super", "sub")        # (上標 / 下標: smaller, raised or lowered)
 PADS = ("l", "r", "t", "b")                      # the background's padding, side by side (bg_pad: every side, older files)
 FALLBACK_FONTS = [
@@ -63,13 +69,52 @@ _fonts = {}
 MAX_FONTS = 24      # a CJK face is ~10 MB in memory: a size that is animated asks for a new one every frame
 
 
-def font(path, size):
+def can_shape():
+    """Whether OpenType features can be used here (Pillow with libraqm: HarfBuzz lays out what is drawn)."""
+    if not _CAN:
+        try:
+            from PIL import features as pil
+            _CAN.append(bool(pil.check("raqm")))
+        except Exception:
+            _CAN.append(False)
+    return _CAN[0]
+
+
+_CAN = []
+
+
+class _OTFont(ImageFont.FreeTypeFont):
+    """A font that draws and measures with OpenType features (kc_features) whenever it is not asked for others."""
+    kc_features = None
+
+    def getlength(self, text, mode="", direction=None, features=None, language=None):
+        return super().getlength(text, mode, direction, features or self.kc_features, language)
+
+    def getbbox(self, text, mode="", direction=None, features=None, language=None, *a, **k):
+        return super().getbbox(text, mode, direction, features or self.kc_features, language, *a, **k)
+
+    def getmask2(self, text, mode="", *a, **k):
+        if not a or len(a) < 2:
+            k["features"] = k.get("features") or self.kc_features
+        return super().getmask2(text, mode, *a, **k)
+
+
+def features_of(spec):
+    """The OpenType features of a text spec this computer can use: a tuple of tags (() for none)."""
+    got = spec.get("ot_features") or ()
+    if not got or not can_shape():
+        return ()
+    return tuple(t for t in dict.fromkeys(got) if t in OT_FEATURES)
+
+
+def font(path, size, feats=()):
+    """The font of path at size (feats: OpenType features it draws with, features_of)."""
     if not isinstance(path, (str, bytes, os.PathLike)):
         path = None                             # (PIL's built-in font has no file: its .path is a BytesIO)
     size = max(size, 0.01)                      # (字號 0: FreeType wants more than nothing; draws nothing seen)
     # (asked for once a character: no look at the disk unless the font is not open yet - hundreds of words took a fifth of a
     # second a layout for it)
-    key = (path, round(size * 100), fonts.map_key())
+    key = (path, round(size * 100), fonts.map_key(), feats)
     got = _fonts.pop(key, None)
     if got is None:
         path = fonts.resolve(path)              # a font this system lacks: its stand-in (font map)
@@ -77,7 +122,7 @@ def font(path, size):
             del _fonts[next(iter(_fonts))]
         for p in [path] + FALLBACK_FONTS:
             if p and fonts.exists(p):
-                got = _open(p, size)
+                got = _open(p, size, feats)
                 break
         else:
             got = ImageFont.load_default(size)
@@ -85,17 +130,20 @@ def font(path, size):
     return got
 
 
-def _open(name, size):
+def _open(name, size, feats=()):
     """The font a font's name ("path" or "path|N", fonts.py) stands for; its .kc_name says which
-    face it is (face_name). A collection without that face any more gives its first."""
+    face it is (face_name). A collection without that face any more gives its first. feats: an _OTFont drawing with them."""
     file, face = fonts.split(name)
+    make = (lambda i: _OTFont(file, size, index=i)) if feats else (lambda i: ImageFont.truetype(file, size, index=i))
     try:
-        f = ImageFont.truetype(file, size, index=face)
+        f = make(face)
     except OSError:
         if not face:
             raise
-        face, f = 0, ImageFont.truetype(file, size, index=0)
+        face, f = 0, make(0)
     f.kc_name = fonts.join(file, face)
+    if feats:
+        f.kc_features = list(feats)
     return f
 
 
@@ -108,6 +156,7 @@ def face_name(f):
 def forget():
     """Drop the opened fonts (the installed ones changed)."""
     _fonts.clear()
+    _pairs.clear()
     _has.clear()
     _fallbacks.clear()
 
@@ -139,7 +188,7 @@ def with_fallback(f, ch, em):
         if here is None:
             here = _fallbacks[p] = os.path.exists(p)
         if here and p != face_name(f):
-            g = font(p, em)
+            g = font(p, em, tuple(getattr(f, "kc_features", None) or ()))
             if has_glyph(g, ch):
                 return g
     return f
@@ -265,6 +314,8 @@ def _layout_at(spec, scale, canvas_h):
     def width(glyphs):
         return glyphs[-1][0] + glyphs[-1][4] if glyphs else 0.0
 
+    feats = features_of(spec) if not editing else ()
+    kern = bool(spec.get("kerning")) and can_shape() and not editing
     lines, cur = [], []
     for i, ch in enumerate(text):
         if ch == "\n":
@@ -278,12 +329,14 @@ def _layout_at(spec, scale, canvas_h):
             em *= 0.58
         if small and ch.islower() and len(ch.upper()) == 1:
             ch, em = ch.upper(), em * 0.8
-        f = with_fallback(font(st.get("font_path") or path, em), ch, em)
+        f = with_fallback(font(st.get("font_path") or path, em, feats), ch, em)
         col = st.get("color") or spec.get("color") or [1, 1, 1]
         rgba = tuple(int(round(v * 255)) for v in col[:3]) + (255,)
         # unhinted advance: small sizes round each glyph and drift across a long line
-        adv = font(face_name(f), 1000).getlength(ch) / 1000 * em * sx_h
+        adv = font(face_name(f), 1000, feats).getlength(ch) / 1000 * em * sx_h
         x = width(cur) + (ls + (ws if cur[-1][1] == " " else 0.0)) * base_em if cur else 0.0
+        if kern and cur and face_name(cur[-1][2]) == face_name(f) and cur[-1][2].size == f.size:     # 字距調整
+            x += _pair(face_name(f), cur[-1][1], ch, feats) / 1000 * em * sx_h
         if fix_w and cur and x + adv > limit - (indent if para[len(lines)] else 0.0):      # 文字框: wrap
             para.append(False)
             if ch.isspace():
@@ -354,6 +407,26 @@ def _layout_at(spec, scale, canvas_h):
                 st["sx"], st["sy"], st["dy"] = st["sx"] * sx_h, st["sy"] * sx_v, st["dy"] - shift
     return dict(lines=lines, gstate=gstate, content_w=content_w, content_h=content_h, lead=lead, base_em=base_em, px=px, asc=asc, desc=desc, step=step, ext_top=ext_top, fw=fw, fh=fh, ct=ct,
                 half_w=max(fw / 2, content_w - fw / 2), half_h=max(fh / 2, -ct, ct + content_h))
+
+
+_pairs = {}
+
+
+def _pair(name, a, b, feats):
+    """The font's own 字距調整 between letters a and b, in its units at size 1000 (0 for none)."""
+    key = (name, a, b, feats)
+    got = _pairs.get(key)
+    if got is None:
+        if len(_pairs) > 20000:
+            _pairs.clear()
+        f = font(name, 1000)
+        on = list(feats) + _PAIR_OFF
+        try:
+            got = f.getlength(a + b, features=on) - f.getlength(a, features=on) - f.getlength(b, features=on)
+        except (OSError, ValueError, KeyError):
+            got = 0.0
+        _pairs[key] = got = 0.0 if abs(got) < 1e-6 else got
+    return got
 
 
 def _line_x(align, lines, li, fw):

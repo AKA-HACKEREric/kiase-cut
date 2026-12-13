@@ -1390,7 +1390,8 @@ def _coerce(value):
     if isinstance(value, bool):
         return value
     if isinstance(value, (list, tuple)):
-        return [_coerce(v) if isinstance(v, (list, tuple, dict)) else float(v) for v in value]     # (gradient stops, a curve's keys: lists of lists)
+        return [_coerce(v) if isinstance(v, (list, tuple, dict)) else v if isinstance(v, str) else float(v)
+                for v in value]     # (gradient stops, a curve's keys: lists of lists; OpenType feature tags: words)
     return value if curves.discrete(value) else float(value)
 
 
