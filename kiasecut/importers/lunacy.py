@@ -462,36 +462,49 @@ def _rounded(nodes, radii, closed):
 
 # -- fonts ------------------------------------------------------------------------------------------------------------
 def _ps_names(path):
-    """The PostScript names (name ID 6) of the faces of a font file, {name: face index}."""
+    """The PostScript names (name ID 6) of the faces of a font file, {name: face index}. Only the table directories and the
+    name tables are read (the whole files were: 1.4 s for a thousand fonts, the first .free opened)."""
     out = {}
     try:
-        with open(path, "rb") as fh:
-            data = fh.read()
+        fh = open(path, "rb")
     except OSError:
         return out
-    offsets = [0]
-    if data[:4] == b"ttcf":
-        n = struct.unpack_from(">I", data, 8)[0]
-        offsets = list(struct.unpack_from(f">{n}I", data, 12))
-    for face, off in enumerate(offsets):
+    with fh:
+        def at(off, n):
+            fh.seek(off)
+            got = fh.read(n)
+            if len(got) < n:
+                raise struct.error("short")
+            return got
         try:
-            num = struct.unpack_from(">H", data, off + 4)[0]
-            for i in range(num):
-                tag, _sum, toff, _len = struct.unpack_from(">4sIII", data, off + 12 + 16 * i)
-                if tag != b"name":
-                    continue
-                _fmt, count, strings = struct.unpack_from(">HHH", data, toff)
-                for r in range(count):
-                    pid, eid, _lang, nid, length, soff = struct.unpack_from(">HHHHHH", data, toff + 6 + 12 * r)
-                    if nid != 6:
+            head = at(0, 12)
+            offsets = [0]
+            if head[:4] == b"ttcf":
+                n = struct.unpack_from(">I", head, 8)[0]
+                offsets = list(struct.unpack(f">{n}I", at(12, 4 * n)))
+        except (struct.error, OSError):
+            return out
+        for face, off in enumerate(offsets):
+            try:
+                num = struct.unpack(">H", at(off + 4, 2))[0]
+                dirs = at(off + 12, 16 * num)
+                for i in range(num):
+                    tag, _sum, toff, tlen = struct.unpack_from(">4sIII", dirs, 16 * i)
+                    if tag != b"name":
                         continue
-                    raw = data[toff + strings + soff:toff + strings + soff + length]
-                    name = raw.decode("utf-16-be", "ignore") if pid in (0, 3) or (pid == 2 and eid == 1) else \
-                        raw.decode("latin-1", "ignore")
-                    if name:
-                        out.setdefault(name, face)
-        except struct.error:
-            continue
+                    data = at(toff, tlen)
+                    _fmt, count, strings = struct.unpack_from(">HHH", data, 0)
+                    for r in range(count):
+                        pid, eid, _lang, nid, length, soff = struct.unpack_from(">HHHHHH", data, 6 + 12 * r)
+                        if nid != 6:
+                            continue
+                        raw = data[strings + soff:strings + soff + length]
+                        name = raw.decode("utf-16-be", "ignore") if pid in (0, 3) or (pid == 2 and eid == 1) else \
+                            raw.decode("latin-1", "ignore")
+                        if name:
+                            out.setdefault(name, face)
+            except (struct.error, OSError):
+                continue
     return out
 
 
