@@ -17,7 +17,7 @@ inspector.SpinBox (number fields you drag), canvasgeo.Box (X / Y / W / H), fx / 
 """
 import os
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QMenu, QScrollArea, QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget)
@@ -1250,7 +1250,14 @@ class DesignPanel(QWidget):
         pick.typeChosen.connect(lambda t, p=pre: self.paint_type(p, t))
         pick.paintEdited.connect(lambda ch, p=pre: self.apply_paint(p, ch))
         pick.variableRequested.connect(self.win.add_colour_variable)
+        pv = self.win.preview                            # (the canvas's gradient handles come and go with it; a click on one keeps it)
+        handles = getattr(self.win.canvas, "gradient", None)
+        if handles is not None:
+            pick.keep = lambda at, h=handles, v=pv: v.isVisible() and h.hit(QPointF(v.mapFromGlobal(at))) is not None
+        for sig in (pick.closed, pick.typeChosen, pick.bar.selected):
+            sig.connect(lambda *_a, v=pv: v.update())
         self.picker = pick
+        pv.update()
         return pick
 
     # -- paint: the fill / outline of what is picked (a shape's built-in asset parameters) -------------------------------
@@ -1300,6 +1307,44 @@ class DesignPanel(QWidget):
                 c = assets.to_rgba(paint.get(col, "#000000"))
                 changes[pre + "_stops"] = [[0.0, c], [1.0, c[:3] + [0.0]]]
         self.apply_paint(pre, changes, tr("填色類型"))
+
+    def gradient_target(self):
+        """What the canvas's gradient handles edit (gradienthandles): the open picker's gradient on the first picked paint
+        target, or None."""
+        pick = getattr(self, "picker", None)
+        try:
+            if pick is None or not hasattr(pick, "gradient_on") or not pick.isVisible() or not pick.gradient_on():
+                return None
+        except RuntimeError:                              # (the picker was closed and deleted)
+            return None
+        paint, size = self.paint_params()
+        if paint is None or paint.get(pick.pre + "_type") != "gradient":
+            return None
+        xf = self.paint_frame()
+        if xf is None:
+            return None
+
+        def select(i):
+            pick.bar.sel = max(0, min(i, len(pick.bar.stops) - 1))
+            pick.bar.selected.emit()
+            pick.bar.update()
+        return {"pre": pick.pre, "paint": paint, "size": size, "xf": xf, "selected": pick.bar.sel, "select": select,
+                "apply": lambda ch, p=pick.pre: self.apply_paint(p, ch)}
+
+    def paint_frame(self):
+        """QTransform: the first picked paint target's box, as 0 - 1 fractions -> the canvas widget's px."""
+        from PySide6.QtGui import QTransform
+        s = self.win.session
+        c = next((k for k in s.selected_clips() if k.get("asset")), None)
+        if c is None:
+            return None
+        pv = self.win.preview
+        b = self.box_of(c)
+        lvl = s.level()
+        r = pv.canvas_rect()
+        frac = QTransform(b.bw, 0, 0, b.bh, -b.bw / 2, -b.bh / 2)
+        view = QTransform(r.width() / lvl["width"], 0, 0, r.height() / lvl["height"], r.x(), r.y())
+        return frac * b.cxf() * view
 
     def _sync_picker(self):
         """An open picker of a paint row follows what the target is now (an undo, the canvas's handles)."""

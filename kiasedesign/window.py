@@ -352,6 +352,8 @@ class DesignWindow(QMainWindow):
         pv.regionChanged.connect(lambda _r, d=doc: d is self.doc and self.place_label())          # (the view moved or zoomed)
         doc.canvas.tools = self.canvas_tools
         doc.canvas.pageShown.connect(lambda d=doc: d is self.doc and self.fit_all())
+        from .gradienthandles import GradientHandles
+        doc.canvas.gradient = GradientHandles(doc.canvas, lambda d=doc: self.design.gradient_target() if d is self.doc else None)
 
     @property
     def doc(self):

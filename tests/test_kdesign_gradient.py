@@ -1,0 +1,112 @@
+"""KiaseDesign's gradients on the canvas: the handles (gradienthandles) of the gradient the colour picker shows - the ends
+dragged, a stop dragged along the line, a double click adding one; the picker following."""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+
+from kiasedesign import document, shots  # noqa: E402
+from kiasedesign.window import DesignWindow  # noqa: E402
+
+
+class GradientHandleTests(unittest.TestCase):
+    def setUp(self):
+        self.w = DesignWindow(*document.demo())
+        self.w.resize(1600, 960)
+        self.w.show()
+        shots.settle(10)
+        self.w.fit_all()
+        shots.settle()
+        self.addCleanup(self.close)
+
+    def close(self):
+        self.w.shutdown()
+        self.w.close()
+        self.w.deleteLater()
+        shots.settle()
+
+    def open(self, kind, layer="Rectangle", key="color"):
+        w = self.w
+        self.clip = w.pick(layer)
+        shots.settle()
+        pick = w.design.pick(key, w.design.fields[key])
+        shots.settle()
+        pick.types[kind].click()
+        shots.settle()
+        return pick
+
+    def asset(self):
+        return self.w.session.clip(self.clip["id"])["asset"]
+
+    def drag(self, a, b):
+        pv = self.w.preview
+        QTest.mousePress(pv, Qt.LeftButton, Qt.NoModifier, QPoint(round(a.x()), round(a.y())))
+        QTest.mouseMove(pv, QPoint(round((a.x() + b.x()) / 2), round((a.y() + b.y()) / 2)))
+        QTest.mouseMove(pv, QPoint(round(b.x()), round(b.y())))
+        QTest.mouseRelease(pv, Qt.LeftButton, Qt.NoModifier, QPoint(round(b.x()), round(b.y())))
+        shots.settle()
+
+    def test_handles_only_while_a_gradient_is_edited(self):
+        h = self.w.canvas.gradient
+        self.assertIsNone(h.state())
+        pick = self.open("linear")
+        self.assertIsNotNone(h.state())
+        pick.types["solid"].click()
+        shots.settle()
+        self.assertIsNone(h.state())
+
+    def test_dragging_the_ends_of_a_linear_gradient(self):
+        self.open("linear")
+        h = self.w.canvas.gradient
+        _t, _g, _geo, _st, pts = h.state()
+        a, b = pts["from"], pts["to"]
+        mid = QPointF((a.x() + b.x()) / 2, (a.y() + b.y()) / 2)
+        self.drag(b, mid)
+        geo = self.asset()["fill_ggeo"]
+        self.assertAlmostEqual(geo[2], 0.5, delta=0.02)
+        self.assertAlmostEqual(geo[0], 0.0, delta=0.02)
+        self.assertEqual(self.w.design.picker.gradient()[1][2], geo[2])           # (the picker follows)
+        _t, _g, _geo, _st, pts = h.state()
+        self.drag(pts["from"], QPointF(pts["from"].x(), pts["from"].y() + 30))
+        self.assertGreater(self.asset()["fill_ggeo"][1], 0.55)
+
+    def test_a_stop_dragged_and_one_added(self):
+        pick = self.open("linear")
+        h = self.w.canvas.gradient
+        _t, _g, _geo, st, pts = h.state()
+        a, b = pts["from"], pts["to"]
+        at = lambda u: QPointF(a.x() + (b.x() - a.x()) * u, a.y() + (b.y() - a.y()) * u)      # noqa: E731
+        QTest.mouseDClick(self.w.preview, Qt.LeftButton, Qt.NoModifier, at(0.5).toPoint())
+        shots.settle()
+        stops = self.asset()["fill_stops"]
+        self.assertEqual(len(stops), 3)
+        self.assertAlmostEqual(stops[1][0], 0.5, delta=0.02)
+        self.assertEqual(pick.bar.sel, 1)
+        self.drag(at(0.5), at(0.25))
+        self.assertAlmostEqual(self.asset()["fill_stops"][1][0], 0.25, delta=0.02)
+
+    def test_a_radial_gradient_moves_turns_and_squashes(self):
+        self.open("radial")
+        h = self.w.canvas.gradient
+        _t, _g, geo0, _st, pts = h.state()
+        self.drag(pts["from"], pts["from"] + QPointF(20, 0))
+        geo = self.asset()["fill_ggeo"]
+        self.assertGreater(geo[0], geo0[0])
+        self.assertAlmostEqual(geo[2] - geo[0], geo0[2] - geo0[0], delta=0.01)     # (all of it moved)
+        _t, _g, geo1, _st, pts = h.state()
+        side = pts["side"]
+        self.drag(side, QPointF((side.x() + pts["from"].x()) / 2, (side.y() + pts["from"].y()) / 2))
+        geo = self.asset()["fill_ggeo"]
+        self.assertAlmostEqual(geo[5] - geo[1], (geo1[5] - geo1[1]) / 2, delta=0.02)
+
+
+if __name__ == "__main__":
+    unittest.main()
