@@ -35,7 +35,7 @@ from kiasecut.ui.dockmodel import Group, Split
 from kiasecut.ui.layers import THUMB_H
 from kiasecut.ui.node_editor import NodeEditor
 
-from . import document, kdesign, prefs
+from . import document, freefile, kdesign, prefs
 from kiasecut.ui.canvas import Navigation, Tools
 
 from .canvas import PIXEL_GRID, Canvas
@@ -75,10 +75,13 @@ class Document:
     """One tab: a session and its canvas; the file it is (path; None: not saved yet, called `untitled`) and what that file
     held that this program does not know (kept: kdesign.Kept, written back by a save)."""
 
-    def __init__(self, root, kid, untitled="", path=None, kept=None):
+    def __init__(self, root, kid, untitled="", path=None, kept=None, free=None):
         self.session = DesignSession(root, kid)
         self.canvas = Canvas(self.session)
         self.untitled, self.path, self.kept = untitled, path, kept
+        self.free = free                # (a Lunacy file it was opened from: freefile.Source - what is written back of it)
+        self.save_kind = None           # (a .free: "free" / "kdesign" once asked, at its first save)
+        self.losses_seen = None         # (what saving it as a .free loses, as the user last agreed to)
         self.mark_saved()
 
     @property
@@ -336,7 +339,8 @@ class DesignWindow(QMainWindow):
         return doc
 
     def open_file(self, path=None):
-        """開啟: the .kdesign file path (None: asked for) in a tab of its own, in front; the tab it is open in already.
+        """開啟: the .kdesign (or Lunacy .free) file path (None: asked for) in a tab of its own, in front; the tab it is open
+        in already.
         The Document, or None (nothing chosen, or it cannot be opened: the user is told why)."""
         path = path or self.pick_open()
         if not path:
@@ -347,6 +351,8 @@ class DesignWindow(QMainWindow):
                 self.switch(i)
                 return d
         name = os.path.basename(path)
+        if freefile.is_free(path):
+            return self._open_free(path)
         try:
             root, kept = kdesign.read(path)
         except kdesign.TooNew as exc:
@@ -368,24 +374,79 @@ class DesignWindow(QMainWindow):
         prefs.add_recent(path)
         return self._show_new(Document(root, kid, path=path, kept=kept))
 
-    def save(self, doc=None):
-        """儲存: the document (the one in front) into its file; one never saved is asked a name (另存新檔). Whether it was."""
-        doc = doc or self.doc
-        if doc is None:
-            return False
-        return self._write(doc, doc.path) if doc.path else self.save_as(doc)
+    def _open_free(self, path):
+        """A Lunacy file (.free) opened in a tab of its own (what KiaseDesign cannot draw of it is told, and kept)."""
+        name = os.path.basename(path)
+        try:
+            root, src = freefile.read(path)
+        except freefile.Damaged as exc:
+            self.warn(tr("無法開啟「{name}」：檔案已損壞，或不是 Lunacy 檔案。").format(name=name), str(exc))
+            return None
+        kid = document.first_artboard(root)
+        prefs.add_recent(path)
+        doc = self._show_new(Document(root, kid, path=path, free=src))
+        if src.warnings:
+            self.warn(tr("「{name}」有些內容 KiaseDesign 畫不出來。").format(name=name), "\n".join(src.warnings))
+        return doc
 
-    def save_as(self, doc=None, path=None):
-        """另存新檔: into path (None: asked for), which the tab is from then on."""
+    def save(self, doc=None):
+        """儲存: the document (the one in front) into its file; one never saved is asked a name (另存新檔). A Lunacy file is
+        asked, its first time, whether it is saved back as one or as a .kdesign. Whether it was."""
         doc = doc or self.doc
         if doc is None:
             return False
-        path = path or self.pick_save(doc)
+        if not doc.path:
+            return self.save_as(doc)
+        if freefile.is_free(doc.path):
+            kind = doc.save_kind or self.ask_save_kind(doc)
+            if kind == "kdesign":
+                return self.save_as(doc, kind="kdesign")
+            if kind != "free":
+                return False
+            return self._write_free(doc, doc.path)
+        return self._write(doc, doc.path)
+
+    def save_as(self, doc=None, path=None, kind=None):
+        """另存新檔: into path (None: asked for - a .kdesign, or a Lunacy .free; kind: only that one offered), which the tab is
+        from then on."""
+        doc = doc or self.doc
+        if doc is None:
+            return False
+        path = path or (self.pick_save(doc, kind) if kind else self.pick_save(doc))
         if not path:
             return False
+        path = os.path.abspath(path).replace("\\", "/")
+        if freefile.is_free(path):
+            return self._write_free(doc, path)
         if not path.lower().endswith(kdesign.EXT):
             path += kdesign.EXT
-        return self._write(doc, os.path.abspath(path).replace("\\", "/"))
+        if doc.path and freefile.is_free(doc.path):
+            doc.save_kind = "kdesign"
+        return self._write(doc, path)
+
+    def _write_free(self, doc, path):
+        """Save doc as the Lunacy file path: what it loses (freefile) told first - unless the user agreed to just that
+        before - with 存成 .kdesign instead offered."""
+        root = doc.session.root
+        w = freefile.prepare(root, doc.free)
+        if w.losses and w.losses != doc.losses_seen:
+            ans = self.ask_losses(doc, w.losses)
+            if ans == "kdesign":
+                return self.save_as(doc, kind="kdesign")
+            if ans != "free":
+                return False
+        try:
+            freefile.save(path, root, w)
+        except OSError as exc:
+            self.warn(tr("無法儲存「{name}」：{why}").format(name=os.path.basename(path), why=exc.strerror or exc))
+            return False
+        doc.losses_seen = w.losses
+        doc.save_kind = "free"
+        doc.path = path
+        doc.mark_saved()
+        prefs.add_recent(path)
+        self.update_tab(doc)
+        return True
 
     def _write(self, doc, path):
         try:
@@ -399,13 +460,52 @@ class DesignWindow(QMainWindow):
         self.update_tab(doc)
         return True
 
-    # (the three questions a test answers by replacing them)
+    # (the questions a test answers by replacing them)
     def pick_open(self):
-        return QFileDialog.getOpenFileName(self, tr("開啟"), prefs.last_dir(), tr("KiaseDesign 檔案 (*.kdesign)"))[0]
+        return QFileDialog.getOpenFileName(self, tr("開啟"), prefs.last_dir(),
+                                           tr("設計檔 (*.kdesign *.free);;KiaseDesign 檔案 (*.kdesign);;Lunacy 檔案 (*.free)"))[0]
 
-    def pick_save(self, doc):
-        start = doc.path or os.path.join(prefs.last_dir(), doc.title + kdesign.EXT)
-        return QFileDialog.getSaveFileName(self, tr("另存新檔"), start, tr("KiaseDesign 檔案 (*.kdesign)"))[0]
+    def pick_save(self, doc, kind=None):
+        """A path to save doc in (kind "kdesign": only a .kdesign offered), with its extension; "" when none was chosen."""
+        kd, fr = tr("KiaseDesign 檔案 (*.kdesign)"), tr("Lunacy 檔案 (*.free)")
+        ext = freefile.EXT if kind != "kdesign" and doc.path and freefile.is_free(doc.path) and doc.save_kind != "kdesign" \
+            else kdesign.EXT
+        start = os.path.join(os.path.dirname(doc.path) if doc.path else prefs.last_dir(), doc.title + ext)
+        filters = kd if kind == "kdesign" else ";;".join((fr, kd) if ext == freefile.EXT else (kd, fr))
+        path, chosen = QFileDialog.getSaveFileName(self, tr("另存新檔"), start, filters)
+        if path and chosen == fr and not freefile.is_free(path):
+            path += freefile.EXT
+        return path
+
+    def ask_save_kind(self, doc):
+        """A Lunacy file's first save: "free" (saved back as one), "kdesign" or "cancel"."""
+        box = QMessageBox(QMessageBox.Question, "KiaseDesign", tr("「{name}」是 Lunacy 檔案，要存成哪一種？").format(name=doc.title),
+                          parent=self)
+        box.setObjectName("ask_save_kind")
+        buttons = {box.addButton(tr("存回 .free"), QMessageBox.AcceptRole): "free",
+                   box.addButton(tr("存成 .kdesign"), QMessageBox.AcceptRole): "kdesign",
+                   box.addButton(tr("取消"), QMessageBox.RejectRole): "cancel"}
+        box.setDefaultButton(next(iter(buttons)))
+        box.setStyleSheet("QPushButton { border-radius: 0; }")
+        box.exec()
+        return buttons.get(box.clickedButton(), "cancel")
+
+    def ask_losses(self, doc, losses):
+        """Before a save as a .free that loses something (losses: {what: [layer names]}): "free", "kdesign" or "cancel"."""
+        lines = []
+        for why, names in losses.items():
+            shown = "、".join(names[:6]) + ("…" if len(names) > 6 else "")
+            lines.append(f"・{why}：{shown}")
+        box = QMessageBox(QMessageBox.Warning, "KiaseDesign", tr("存成 .free 會失去這些：") + "\n\n" + "\n".join(lines),
+                          parent=self)
+        box.setObjectName("ask_losses")
+        buttons = {box.addButton(tr("存回 .free"), QMessageBox.AcceptRole): "free",
+                   box.addButton(tr("存成 .kdesign"), QMessageBox.AcceptRole): "kdesign",
+                   box.addButton(tr("取消"), QMessageBox.RejectRole): "cancel"}
+        box.setDefaultButton(list(buttons)[1])
+        box.setStyleSheet("QPushButton { border-radius: 0; }")
+        box.exec()
+        return buttons.get(box.clickedButton(), "cancel")
 
     def ask_unsaved(self, doc):
         """Before a document with unsaved changes closes: "save", "discard" or "cancel"."""
