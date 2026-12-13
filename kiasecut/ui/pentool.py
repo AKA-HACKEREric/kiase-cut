@@ -508,33 +508,70 @@ class PenMixin:
 
     # -- snapping -------------------------------------------------------------------------------------------------------
     def _pen_snap(self, pt, mods, skip=()):
-        """pt (canvas px) settled on the canvas centre / edges, reference lines, the grid and the other points' lines (Ctrl:
-        freely; Shift with a point before it: a 45° step from it)."""
+        """pt (canvas px) settled on the canvas centre / edges, the other clips' centres and edges, reference lines, the grid and
+        the other points' lines, on whole px where whole_px is on (Ctrl: freely; Shift with a point before it: a 45° step
+        from it)."""
         self.guides = []
         pen = self.pen
-        x, y = pt.x(), pt.y()
         cur = pen["paths"][pen["cur"]]["nodes"] if pen["cur"] is not None else []
         last = cur[-1] if cur else None
         if mods & Qt.ShiftModifier and last is not None:
-            dx, dy = x - last[0], y - last[1]
-            ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
-            r = math.hypot(dx, dy)
-            return QPointF(last[0] + r * math.cos(ang), last[1] + r * math.sin(ang))
+            return self._pen_whole(self._pen_step(pt, last[0], last[1]), mods)
+        return self._pen_settle(pt, mods, skip)
+
+    @staticmethod
+    def _pen_step(pt, ox, oy):
+        """pt at the nearest 45° step round (ox, oy)."""
+        dx, dy = pt.x() - ox, pt.y() - oy
+        ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
+        r = math.hypot(dx, dy)
+        return QPointF(ox + r * math.cos(ang), oy + r * math.sin(ang))
+
+    def _pen_whole(self, pt, mods):
+        if self.whole_px and not mods & Qt.ControlModifier:
+            return QPointF(round(pt.x()), round(pt.y()))
+        return pt
+
+    def _pen_settle(self, pt, mods, skip=()):
+        """pt on the lines near it (see _pen_snap), no 45° step."""
         if mods & Qt.ControlModifier:
-            return QPointF(x, y)
-        tol = 7 * self._k()
+            return QPointF(pt)
+        from .preview import SNAP_PX, _best_ordered, _ordered
+        pen = self.pen
+        if pen.get("others") is None:                   # (the other clips' extents, measured once: _snap_targets keeps their lines)
+            mine = pen["edit"]
+            pen["others"] = [b.extents() for b in self.visible_boxes() if b.clip["id"] != mine]
+        others = pen["others"]
         ex, ey = self._extra_targets()
-        others = [n for pi, sub in enumerate(pen["paths"]) for ni, n in enumerate(sub["nodes"]) if (pi, ni) not in skip]
-        tx = [self.W / 2, 0, self.W] + ex + [n[0] for n in others]
-        ty = [self.H / 2, 0, self.H] + ey + [n[1] for n in others]
-        hx, hy = self._best([x], tx, tol), self._best([y], ty, tol)
-        if hx:
-            x = hx[1]
-            self.guides.append(("x", x))
-        if hy:
-            y = hy[1]
-            self.guides.append(("y", y))
-        return QPointF(x, y)
+
+        def make():
+            tx = [self.W / 2, 0, self.W] + [v for o in others for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
+            ty = [self.H / 2, 0, self.H] + [v for o in others for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
+            return _ordered(tx), _ordered(ty)
+        tx, ty = self._snap_targets("pen", others, (self.W, self.H, tuple(ex), tuple(ey)), make)
+        tol = SNAP_PX * self._k()
+        x, y = pt.x(), pt.y()
+        mine = [n for pi, sub in enumerate(pen["paths"]) for ni, n in enumerate(sub["nodes"]) if (pi, ni) not in skip]
+        for axis, v, ordered, own in (("x", x, tx, [n[0] for n in mine]), ("y", y, ty, [n[1] for n in mine])):
+            hit = _best_ordered([v], ordered, tol)
+            hit2 = self._best([v], own, tol)
+            if hit2 and (not hit or abs(hit2[0]) < abs(hit[0])):
+                hit = hit2
+            if hit:
+                v = hit[1]
+                self.guides.append((axis, v))
+            if axis == "x":
+                x = v
+            else:
+                y = v
+        return self._pen_whole_free_axis(QPointF(x, y), mods)
+
+    def _pen_whole_free_axis(self, pt, mods):
+        """pt with the axis that has not settled on a line rounded to a whole px."""
+        if not self.whole_px or mods & Qt.ControlModifier:
+            return pt
+        on = {g[0] for g in self.guides}
+        return QPointF(pt.x() if "x" in on else round(pt.x()), pt.y() if "y" in on else round(pt.y()))
 
     # -- events ---------------------------------------------------------------------------------------------------------
     def _pen_hit(self, m, k):
@@ -701,11 +738,7 @@ class PenMixin:
         n = paths[d["p"]]["nodes"][d["i"]]
         alt = bool(e.modifiers() & Qt.AltModifier)
         if d["kind"] == "new":                                      # pulling a smooth point's handles out of the click
-            dx, dy = m.x() - n[0], m.y() - n[1]
-            if e.modifiers() & Qt.ShiftModifier:
-                ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
-                r = math.hypot(dx, dy)
-                dx, dy = r * math.cos(ang), r * math.sin(ang)
+            dx, dy = self._pen_handle_to(m, n, e.modifiers())
             n[4], n[5] = dx, dy
             n[2], n[3] = (0.0, 0.0) if alt else (-dx, -dy)
         elif d["kind"] == "node":                                   # every selected point moves with the one dragged
@@ -716,15 +749,21 @@ class PenMixin:
                 node = paths[sp]["nodes"][sn]
                 node[0], node[1] = x0 + dx, y0 + dy
         else:
-            dx, dy = m.x() - n[0], m.y() - n[1]
-            if e.modifiers() & Qt.ShiftModifier:
-                ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
-                r = math.hypot(dx, dy)
-                dx, dy = r * math.cos(ang), r * math.sin(ang)
+            dx, dy = self._pen_handle_to(m, n, e.modifiers())
             set_handle(n, d["which"], dx, dy, d["mirror"] and not alt)
         if pen["edit"] is not None:                                 # the clip is drawn as it will be (not an edit yet)
             self._pen_live()
         self.update()
+
+    def _pen_handle_to(self, m, n, mods):
+        """The offset from node n of the handle dragged to canvas point m: Shift keeps a 45° step, else it settles on the lines
+        near it and on whole px as a point does (Ctrl: freely)."""
+        self.guides = []
+        if mods & Qt.ShiftModifier:
+            p = self._pen_whole(self._pen_step(m, n[0], n[1]), mods)
+        else:
+            p = self._pen_settle(m, mods)
+        return p.x() - n[0], p.y() - n[1]
 
     # (the points and their outline are drawn by the tool at every move; the clip itself follows at most every LIVE_MS:
     # with hundreds of points - a text made a path - working the clip out and drawing it at each move lagged the drag)
@@ -792,6 +831,7 @@ class PenMixin:
         self._pen_live_stop()
         d, pen["drag"] = pen["drag"], None
         self.guides = []
+        pen["others"] = None
         if d is not None and d["kind"] == "marquee":
             if d["moved"]:
                 r = d["rect"]
