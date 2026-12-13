@@ -15,7 +15,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QPainterPath, QTransform
 
-from . import camera, components, curves, edit, fonts, masks, nodegraph, project, render, textlayout, textvars
+from . import autolayout, camera, components, curves, edit, fonts, masks, nodegraph, project, render, textlayout, textvars
 
 ROT_PX = 34                   # rotation handle distance from the outline
 ANGLE_SNAP = 3.0              # degrees within which rotation settles on a right angle
@@ -38,7 +38,13 @@ def base_size(c, W, H, t):
         spec = textvars.spec_at(c["text"], t, render.TEXT_FIELDS)
         return textlayout.box_size(spec, H)
     if c["type"] == "compound":
-        w, h = c["compound"]["width"], c["compound"]["height"]
+        comp = c["compound"]
+        w, h = comp["width"], comp["height"]
+        if c.get("params") and (comp.get("auto_layout") or autolayout.has(comp["tracks"])):     # (自動排版 made it bigger)
+            got = components.content(c, t)
+            fw0, fh0 = got.get("fit_as") or (w, h)
+            k = min(W / fw0, H / fh0)
+            return got["width"] * k, got["height"] * k
     elif c.get("asset") or c.get("media", {}).get("width"):       # (a shape 0 wide is 0, not the canvas)
         return project.picture_size(c, W, H, t=t)
     else:
