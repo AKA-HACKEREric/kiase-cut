@@ -388,6 +388,8 @@ def parse(text, ref, fallback_name="效果"):
                 head["shared"] = True
             elif key == "nodes":                          # made for the node editor: not in the filter library or a clip's 新增效果
                 head["nodes"] = True
+            elif key == "library":                        # @library [category]: a filter of filters/nodes/ that is also an effect of its own (the filter library, 新增效果)
+                head["library"] = rest.strip() or True
             elif key == "time":                           # @time cond: it reads the time only while cond holds (read once every @param is known)
                 head.setdefault("time", []).append((line, rest))
             elif key == "bake":                           # (read once every @param is known)
@@ -504,6 +506,7 @@ def parse(text, ref, fallback_name="效果"):
     d.input_use = input_use
     d.dynamic = head.get("dynamic")
     d.nodes_only = bool(head.get("nodes"))
+    d.library = head.get("library")                   # (a node filter that is an effect too: its category there, True for its own)
     d.time_when = []                                  # [[conditions]]: it reads the time while any of them holds (stillspans.py)
     for line, rest in head.get("time", []):
         m = ENABLE.match("_ " + rest.strip())
@@ -675,6 +678,31 @@ def def_of(e):
     return get(e["filter"])
 
 
+_library_cats = {}
+
+
+def _library_category(ref):
+    """The category a node filter has in the effect library (its @library), None if it is not an effect: read from the file's text, so the lists are made without compiling every node."""
+    if ref not in _library_cats:
+        path = os.path.join(PKG, ref[len(BUILTIN):] + ".glsl")
+        got = None
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if not line.startswith("//"):
+                    break
+                m = re.match(r"//\s*@library\b\s*(.*)", line)
+                if m:
+                    got = m.group(1).strip() or ""
+                    break
+        _library_cats[ref] = got
+    return _library_cats[ref]
+
+
+def library_category(d):
+    """The category of filter d in the effect lists: a node filter's @library one if it says, else its own."""
+    return d.library if isinstance(getattr(d, "library", None), str) and d.library else d.category
+
+
 def builtin_refs(nodes=False):
     """Refs of the built-in filters, in the order the menus list them; the ones made for the node editor (@nodes) too
     with nodes (the node editor's lists), not in the filter library. A clip that has one keeps it: the ref still works."""
@@ -683,9 +711,13 @@ def builtin_refs(nodes=False):
         name = os.path.splitext(os.path.basename(path))[0]
         if not name.startswith("_") and (nodes or not getattr(get(BUILTIN + name), "nodes_only", False)):
             out.append(BUILTIN + name)
+    for path in sorted(glob.glob(os.path.join(PKG, "nodes", "*.glsl"))):       # (the node filters that are effects too: @library)
+        ref = BUILTIN + "nodes/" + os.path.splitext(os.path.basename(path))[0]
+        if _library_category(ref) is not None:
+            out.append(ref)
     if nodes:
         out += list(_registered)
-    return sorted(out, key=lambda r: (get(r).category, get(r).name))
+    return sorted(out, key=lambda r: (library_category(get(r)), get(r).name))
 
 
 def default_params(d):

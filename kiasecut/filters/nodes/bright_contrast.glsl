@@ -1,6 +1,7 @@
 // @filter 亮度／對比
 // @category 色彩
-// @description 節點用：照 Blender 的「亮度／對比」節點（Werner D. Streidt 的算法）
+// @description 照 Blender 的「亮度／對比」節點（Werner D. Streidt 的算法）
+// @library
 // @source 顏色
 // @param bright float 0 -100 100 "亮度"
 // @param contrast float 0 -100 100 "對比"

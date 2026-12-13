@@ -281,7 +281,7 @@ class VfxPanel(QWidget):
         cats = {}
         for ref in fx.builtin_refs():
             d = fx.get(ref)
-            cats.setdefault(d.category or N_("其他"), []).append((d.name, ref, d.description, d.error))
+            cats.setdefault(fx.library_category(d) or N_("其他"), []).append((d.name, ref, d.description, d.error))
         if self.mine:
             cats[N_("我的效果（Library）")] = [(name, ref, fx.get(ref).description, fx.get(ref).error)
                                               for name, ref in self.mine]

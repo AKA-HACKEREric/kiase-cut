@@ -8939,7 +8939,7 @@ class MainWindow(QMainWindow):
         cats = {}
         for ref in fx.builtin_refs():
             d = fx.get(ref)
-            cats.setdefault(d.category or N_("其他"), []).append((d.name, ref))
+            cats.setdefault(fx.library_category(d) or N_("其他"), []).append((d.name, ref))
         for cat, items in cats.items():
             shown = tr(cat, "filter")
             sub = menu.addMenu(shown)

@@ -1,6 +1,7 @@
 // @filter 伽瑪
 // @category 色彩
-// @description 節點用：照 Blender 的「伽瑪」節點：顏色取 1/伽瑪 次方（負的顏色不動）
+// @description 照 Blender 的「伽瑪」節點：顏色取伽瑪次方（大於 1 變暗、小於 1 變亮，負的顏色不動）
+// @library
 // @source 顏色
 // @param gamma float 1 0.001 10 "伽瑪"
 

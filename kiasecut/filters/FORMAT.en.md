@@ -108,6 +108,7 @@ Here are all the headers, grouped by use. The details are in the later sections.
 | `// @bake parameters…` | Writes these menu, integer and tick box parameters into the shader as constants |
 | `// @dynamic name` | The sockets and menu options are decided by the node's own data (a generator in `dynamic.py`) |
 | `// @nodes` | This effect is for the node editor: the effect library and a clip's "Add effect" do not list it, while the node editor does. Ones already on clips keep working |
+| `// @library [category]` | Only in `nodes/`: this node is just as useful on its own, so the effect library and a clip's "Add effect" list it too (the node editor still does). Without a category its own `@category` is used; a node's category decides its colour, so write another here to file it elsewhere in the library |
 | `// @time condition` | `time`, `progress` and `frame` are only read when the condition holds (such as `animated` or `rate != 0`, written as for `@enable`; with several lines, any one of them holding is enough). For a stretch that does not read time, the RAM preview works out one frame and the whole stretch turns green; with no such line while the code uses time, every frame is taken to differ |
 
 ## 4. Parameters

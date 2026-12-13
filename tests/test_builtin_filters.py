@@ -76,6 +76,34 @@ class BuiltinFilterTests(unittest.TestCase):
         self.assertIn(fx.BUILTIN + "blender_glare", lib)
         self.assertIn(fx.BUILTIN + "blender_sensor_noise", lib)
 
+    def test_library_nodes_are_effects_too(self):
+        """@library: a node filter that is also an effect of its own (the filter library, 新增效果) - and still a node."""
+        lib = set(fx.builtin_refs())
+        want = {"bright_contrast": "色彩", "gamma": "色彩", "hue_sat_value": "色彩", "rgb_curves": "色彩", "filter": "風格"}
+        for name, cat in want.items():
+            ref = fx.BUILTIN + "nodes/" + name
+            with self.subTest(node=name):
+                self.assertIn(ref, lib)
+                self.assertIn(ref, fx.builtin_refs(nodes=True))
+                self.assertIsNone(fx.get(ref).error)
+                self.assertEqual(fx.library_category(fx.get(ref)), cat)
+        self.assertEqual(fx.get(fx.BUILTIN + "nodes/filter").category, "效果")        # (the node's own category: its colour in the editor)
+        self.assertNotIn(fx.BUILTIN + "nodes/mix", lib)                                 # (the rest of the nodes are not effects)
+        self.assertEqual(len(lib), len(set(fx.builtin_refs())))
+
+    def test_library_nodes_work_on_a_clip(self):
+        """On a clip no socket is linked: the node's own settings (the curves, the sliders) do the work."""
+        if self.eng is None:
+            self.skipTest("no OpenGL for filters")
+        img = np.array([[(29, 100, 132, 255)]], np.uint8)
+        d = fx.get(fx.BUILTIN + "nodes/rgb_curves")
+        vals = {p.name: fx.uniform_value(p, p.default, 0) for p in d.params}
+        self.assertEqual(tuple(self.eng.run(d, vals, img)[0, 0, :3]), (29, 100, 132))          # (straight curves: nothing changes)
+        d = fx.get(fx.BUILTIN + "nodes/gamma")
+        vals = {p.name: fx.uniform_value(p, 2.0 if p.name == "gamma" else p.default, 0) for p in d.params}
+        out = self.eng.run(d, vals, img)[0, 0]
+        self.assertLess(int(out[1]), 60)                                                        # (Blender raises the colour to the gamma: 2 darkens the middle)
+
     def test_blender_textures_are_the_node_ones(self):
         """The [Blender] Texture filters were the node editor's textures twice over: a clip or graph that has one draws the node one."""
         for k in ("brick", "checker", "gradient", "magic", "noise", "voronoi", "wave", "white_noise"):

@@ -1,6 +1,7 @@
 // @filter 色相／飽和度／明度
 // @category 色彩
-// @description 節點用：照 Blender 的「色相／飽和度／明度」節點：色相 0.5 是不變，其他三項 1 是不變；係數是和原圖的混合
+// @description 照 Blender 的「色相／飽和度／明度」節點：色相 0.5 是不變，其他三項 1 是不變；係數是和原圖的混合
+// @library
 // @source 顏色
 // @param hue float 0.5 0 1 "色相"
 // @param sat float 1 0 2 "飽和度"
