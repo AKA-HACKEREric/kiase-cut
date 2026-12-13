@@ -16,7 +16,7 @@
 import copy
 import uuid
 
-from kiasecut import assets, autolayout, edit, project
+from kiasecut import assets, autolayout, components, edit, project
 from kiasecut.session import copy_through
 
 from . import document, textstyles
@@ -211,16 +211,18 @@ def masters_of(root, payloads):
                            for k in stored if document.is_component(root, k)}}
 
 
-def bring_masters(root, payloads, masters):
+def bring_masters(root, payloads, masters, pages=True):
     """The components copied clips show (masters: masters_of), in root: its own where it has them - one that holds a
     layer of the copied one; never changed - else brought over as new components on pages of their own, with their sets
     and the sets' other variants (a set root has gets the variants it lacks). Returns the payloads with their clips
-    pointing at root's components (copies; the ones given are not changed)."""
+    pointing at root's components (copies; the ones given are not changed). pages False: root is a KiaseCut project -
+    its components are the compounds marked so, and they have no pages."""
     if not masters or not masters.get("components"):
         return list(payloads)
     comps = root["compounds"]
     stored, named = masters["compounds"], masters["components"]
-    here = {k: _own_ids(comps[k]) for k in document.components(root)}
+    here = {k: _own_ids(comps[k]) for k in (document.components(root) if pages else
+                                            [k for k, v in comps.items() if components.is_component(v)])}
     taken = None                                         # (every layer id of root: looked up when something is brought)
     done = {}                                            # compound id where it was copied -> its id in root
 
@@ -257,8 +259,9 @@ def bring_masters(root, payloads, masters):
                     c["compound_id"] = bring(c["compound_id"])
         if k in named:
             here[new] = _own_ids(comp)
-            document.pages(root).append({"id": document._new_page_id(), "name": named[k] or comp.get("name") or "",
-                                         "component": new, "artboards": [{"kid": new, "x": 0, "y": 0}]})
+            if pages:
+                document.pages(root).append({"id": document._new_page_id(), "name": named[k] or comp.get("name") or "",
+                                             "component": new, "artboards": [{"kid": new, "x": 0, "y": 0}]})
             sid = (comp.get("variant") or {}).get("set")
             if sid and sid in masters.get("sets", {}):
                 root.setdefault("component_sets", {}).setdefault(sid, copy.deepcopy(masters["sets"][sid]))

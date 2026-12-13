@@ -1449,9 +1449,12 @@ class DesignWindow(QMainWindow):
         md = QGuiApplication.clipboard().mimeData()
         clip = sysclip.get(md)
         outside = clip is None                           # (another program's: a picture, an SVG, words, files - pastein.py)
-        clips = pastein.read(md) if outside else [clip] if clip["kind"] != "style" else []
+        left = 0
+        if clip is not None and clip.get("source") == sysclip.KIASECUT and clip["kind"] == "layers":
+            clip, left = sysclip.for_design(clip)        # (KiaseCut's clips: a still picture has no use for videos and sounds)
+        clips = pastein.read(md) if outside else [clip] if clip is not None and clip["kind"] != "style" else []
         if not clips:
-            self.toast(tr("沒有複製的圖層"))
+            self.toast(tr("略過 {n} 個 KiaseDesign 用不到的片段").format(n=left) if left else tr("沒有複製的圖層"))
             return None
         s = self.session
         if clips[0]["kind"] == "artboards":
@@ -1483,6 +1486,8 @@ class DesignWindow(QMainWindow):
         made = s.root_edit("貼上", fn)
         if made:
             s.select({c["id"] for c in made}, made[0]["id"])
+            if left:
+                self.toast(tr("略過 {n} 個 KiaseDesign 用不到的片段").format(n=left))
         else:
             self.toast(tr("沒辦法貼在這裡"))
         return made

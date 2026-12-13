@@ -3723,10 +3723,22 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(tr("先在時間軸上選取片段"), 3000)
             return
         self.clipboard = edit.copy_clips(self.container(), ids)
-        systempaste.mark_clips()
+        systempaste.mark_clips(self._layers_for_design(self.clipboard))
         self.statusBar().showMessage((tr("已剪下 {n} 個片段") if cut else tr("已複製 {n} 個片段")).format(n=len(ids)), 3000)
         if cut:
             self.do_delete()
+
+    def _layers_for_design(self, payload):
+        """What KiaseDesign pastes of the clips just copied (payload: edit.copy_clips), as a function that makes it when
+        KiaseDesign asks: this program's own paste never needs it."""
+        level, proj = self.container(), self.proj
+        size = (level.get("width") or proj["width"], level.get("height") or proj["height"])
+        sets = copy.deepcopy(proj.get("component_sets") or {})
+
+        def make():
+            from kiasedesign import sysclip              # (both programs ship together: importers/kdesign.py)
+            return sysclip.from_kiasecut(payload, size, sets)
+        return make
 
     def do_paste(self, linked=False):
         """Ctrl+V. In the static compound editor a pasted group gets content of its own; linked (Ctrl+Shift+V, 關聯貼上): it

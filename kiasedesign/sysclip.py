@@ -181,3 +181,32 @@ def release():
         md = QGuiApplication.clipboard().mimeData()
         if isinstance(md, Data):
             QGuiApplication.clipboard().clear()
+
+
+# -- KiaseCut <-> KiaseDesign ----------------------------------------------------------------------------------------------
+KIASECUT = "KiaseCut"
+NOT_DRAWN = ("video", "audio")                           # clip types a still picture has no use for
+
+
+def from_kiasecut(clips, size, sets=None):
+    """The bytes KiaseCut offers of clips it copied (edit.copy_clips' payload; size: their level's canvas): a layers
+    payload, the components they show as its masters."""
+    from kiasecut import components
+    kept = clips.get("compounds") or {}
+    named = {k: v.get("name") or "" for k, v in kept.items() if components.is_component(v)}
+    used = {(v.get("variant") or {}).get("set") for k, v in kept.items() if k in named}
+    masters = {"compounds": kept, "components": named, "sets": {k: v for k, v in (sets or {}).items() if k in used}} if named else None
+    return to_json({"kind": "layers", "doc": None, "level": None, "page": None, "size": [size[0], size[1]], "origin": [0, 0],
+                    "pasteboard": False, "clips": clips, "flags": {}, "masters": masters}, KIASECUT)
+
+
+def for_design(payload):
+    """(payload, how many clips were left out) of what KiaseCut copied, as KiaseDesign can take it: videos and sounds are
+    left out (texts, shapes, pictures, groups and compound clips stay, with their keyframes; a paste puts them all on the
+    one frame a static level has). The payload is None when nothing is left."""
+    clips = payload["clips"]
+    keep = [it for it in clips["items"] if it.get("kind") != "audio" and it["clip"].get("type") not in NOT_DRAWN]
+    left = len(clips["items"]) - len(keep)
+    if not keep:
+        return None, left
+    return dict(payload, clips=dict(clips, items=keep)), left
