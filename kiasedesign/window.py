@@ -24,7 +24,7 @@ import pickle
 import uuid
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QCursor, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QStackedWidget, QTextEdit, QWidget)
 
@@ -36,7 +36,7 @@ from kiasecut.ui.dockmodel import Group, Split
 from kiasecut.ui.layers import THUMB_H
 from kiasecut.ui.node_editor import NodeEditor
 
-from . import clipboard, document, freefile, kdesign, prefs
+from . import clipboard, document, freefile, kdesign, pastein, prefs, sysclip
 from kiasecut.ui.canvas import Navigation, Tools
 
 from .canvas import PIXEL_GRID, Canvas
@@ -152,8 +152,7 @@ class DesignWindow(QMainWindow):
         self.doc_actions = []                              # the actions that need a document in front (off on the home tab)
         self._untitled = 0
         self._going = False                                # shutdown() was called: closing asks nothing more
-        self.clipboard = None                              # layers or artboards copied (clipboard.py): copy_layers, paste_layers
-        self.style_clipboard = None                        # a layer's style copied (clipboard.copy_style)
+        self.style_clipboard = None                        # the style last copied here (the system clipboard may hold other things since)
         self._thumbs = collections.OrderedDict()           # the layers' small pictures (layer_thumb), the least recently used going first
         self._boards_due = set()                           # artboard rows whose picture is to be drawn again (_board_thumb)
         self._boards_whole = False                         # (_boards_again: they are drawn whole now)
@@ -735,6 +734,7 @@ class DesignWindow(QMainWindow):
         """Before the window goes: the docks' visibility signals must not reach Panels while Qt takes them apart (WALLS.md #13).
         A window shut down closes without asking about unsaved changes (a test's, a screenshot run's)."""
         self._going = True
+        sysclip.release()                                 # (PySide crashes at exit while the clipboard holds what was copied here)
         QApplication.instance().removeEventFilter(self)
         self.panels.restoring = True
         for w in self.panels.windows.values():
@@ -1398,6 +1398,16 @@ class DesignWindow(QMainWindow):
             return fw.lineEdit()
         return fw if isinstance(fw, QLineEdit) or fw is not None and hasattr(fw, "toPlainText") else None
 
+    @property
+    def clipboard(self):
+        """What was copied last, when it is layers, artboards or a style of KiaseDesign's (sysclip.py: the system
+        clipboard holds it, so another program's copy takes its place); else None."""
+        return sysclip.get()
+
+    @clipboard.setter
+    def clipboard(self, payload):
+        sysclip.put(payload)
+
     def copy_layers(self, cut=False):
         """Ctrl+C / Ctrl+X: the selected layers - or the artboards picked, whole - kept to be pasted (in any tab, on any
         page); cut takes them away (a page keeps one artboard, as when they are deleted)."""
@@ -1436,17 +1446,20 @@ class DesignWindow(QMainWindow):
         if fw is not None:
             fw.paste()
             return None
-        clip = self.clipboard
-        if not clip:
+        md = QGuiApplication.clipboard().mimeData()
+        clip = sysclip.get(md)
+        outside = clip is None                           # (another program's: a picture, an SVG, words, files - pastein.py)
+        clips = pastein.read(md) if outside else [clip] if clip["kind"] != "style" else []
+        if not clips:
             self.toast(tr("沒有複製的圖層"))
             return None
         s = self.session
-        if clip["kind"] == "artboards":
-            return self._paste_artboards(clip)
+        if clips[0]["kind"] == "artboards":
+            return self._paste_artboards(clips[0])
         if here and at is None:
             at = self.mouse_page()
         pid = s.page["id"]
-        ours = clip.get("doc") == self.doc.uid
+        mid = self.canvas.to_page(self.visible_rect().center()) if outside else None
         if at is not None and not s.editing():
             kid, into, above = document.artboard_at(s.root, s.page, *at), None, None
         else:
@@ -1456,9 +1469,15 @@ class DesignWindow(QMainWindow):
         def fn(root):
             pg = next(g for g in document.pages(root) if g["id"] == pid)
             home = document.pasteboard(root, pg) if kid is None else kid
-            ox, oy = document.origin(root, home)
-            made = clipboard.paste_layers(root, clip, home, into, above, None if at is None else (at[0] - ox, at[1] - oy),
-                                          same=ours and clip.get("level") == home)
+            ox, oy, w, h = document.rect_of(root, home)
+            made = []
+            for clip in clips:
+                point = at
+                if point is None and outside:            # (it was nowhere here: the middle of what is seen, or of its artboard)
+                    seen = document.is_pasteboard(root, home) or (ox <= mid[0] < ox + w and oy <= mid[1] < oy + h)
+                    point = mid if seen else (ox + w / 2, oy + h / 2)
+                made += clipboard.paste_layers(root, clip, home, into, above, None if point is None else (point[0] - ox, point[1] - oy),
+                                               same=clip.get("doc") == self.doc.uid and clip.get("level") == home)
             s._moved_to = home
             return made
         made = s.root_edit("貼上", fn)
@@ -1488,15 +1507,33 @@ class DesignWindow(QMainWindow):
         clips = self.session.selected_clips()
         if clips:
             self.style_clipboard = clipboard.copy_style(clips[0])
+            sysclip.put(self.style_clipboard)             # (another tab, another window of the program can paste it)
 
     def paste_style(self):
         """The style copied on every layer picked (what each has a place for), one undo step."""
         s = self.session
         ids = [c["id"] for c in s.selected_clips()]
-        st = self.style_clipboard
+        got = sysclip.get()
+        st = got if got and got.get("kind") == "style" else self.style_clipboard
         if not st or not ids:
             return
         s.apply_root("貼上樣式", lambda root, lvl: [clipboard.paste_style(root, lvl, cid, st) for cid in ids])
+
+    # -- 複製為 CSS / SVG: words on the clipboard ------------------------------------------------------------------------------
+    def copy_as(self, what):
+        """複製為 ▸ CSS: what the 匯出 tab's CSS card says of the layers picked (of the artboard with none); SVG: their SVG
+        source - the document Ctrl+C offers other programs as image/svg+xml."""
+        s = self.session
+        if what == "css":
+            text = self.design.css_text(s.selected_clips())
+        else:
+            ids = [c["id"] for c in s.selected_clips()]
+            boards = s.boards()
+            payload = clipboard.copy_layers(s.root, s.kid, ids) if ids else \
+                clipboard.copy_artboards(s.root, [s.kid if s.kid in boards else boards[0]])
+            text = sysclip.svg(payload)
+        sysclip.put_text(text)
+        return text
 
     # -- 再製 (Ctrl+D), Figma's: a copy moved, then 再製 again, puts the next one as far again -------------------------------
     DUP_MOVES = ("移動位置", "移動畫板")

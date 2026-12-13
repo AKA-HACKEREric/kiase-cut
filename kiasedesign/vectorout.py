@@ -293,6 +293,13 @@ def _inner_svg(text, rect, n):
 
 def write_svg(path, plan, crop=None):
     """plan as an SVG file as big as its canvas (or crop of it)."""
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(svg_text(plan, crop))
+    return True
+
+
+def svg_text(plan, crop=None):
+    """plan as an SVG document (its text), as big as its canvas (or crop of it)."""
     crop = crop or QRectF(0, 0, plan.width, plan.height)
     w, h = crop.width(), crop.height()
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{_num(w)}" '
@@ -318,7 +325,5 @@ def write_svg(path, plan, crop=None):
                          f'height="{_num(rect.height())}" preserveAspectRatio="none" '
                          f'xlink:href="data:image/png;base64,{_png(img)}"/></g>')
     parts.append("</svg>\n")
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(parts))
-    return True
+    return "\n".join(parts)
 

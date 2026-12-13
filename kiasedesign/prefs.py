@@ -38,6 +38,7 @@ COMMANDS = (
     ("design.paste_here", N_("貼在滑鼠位置"), ("Ctrl+Shift+V",)),
     ("design.copy_style", N_("複製樣式"), ("Ctrl+Alt+C",)), ("design.paste_style", N_("貼上樣式"), ("Ctrl+Alt+V",)),
     ("design.duplicate_page", N_("複製頁面"), ()),
+    ("design.copy_css", N_("複製為 CSS"), ()), ("design.copy_svg", N_("複製為 SVG"), ()),
     ("design.ungroup", N_("解散群組（設計）"), ("Ctrl+Shift+G",)), ("design.flatten", N_("扁平化"), ("Ctrl+Shift+F",)),
     ("design.front", N_("移到最上層"), ("Ctrl+Shift+]",)), ("design.back", N_("移到最下層"), ("Ctrl+Shift+[",)),
     ("design.hide", N_("隱藏 / 顯示圖層"), ("Ctrl+Shift+H",)), ("design.lock", N_("鎖定 / 解鎖圖層"), ("Ctrl+Shift+L",)),

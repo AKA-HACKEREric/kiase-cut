@@ -172,6 +172,9 @@ class TopBar(QWidget):
         for name, op in pentool.OPS:
             a = self.act(sub, tr(name), lambda _=False, op=op, name=name: w.boolean(op, name), "design.bool." + op)
             a.setIcon(drawn_icon("bool_" + op, ink=sub.palette().text().color().name()))
+        sub = m.addMenu(tr("複製為"))
+        self.act(sub, "CSS", lambda: w.copy_as("css"), "design.copy_css")
+        self.act(sub, "SVG", lambda: w.copy_as("svg"), "design.copy_svg")
         a = self.act(m, tr("扁平化"), w.flatten, "design.flatten")
         a.setIcon(drawn_icon("flatten", ink=m.palette().text().color().name()))
         m = self.menus.addMenu(tr("文字"))

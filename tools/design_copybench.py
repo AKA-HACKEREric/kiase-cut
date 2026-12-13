@@ -1,7 +1,7 @@
 """What 複製 / 貼上 costs in KiaseDesign with many layers (offscreen): an artboard of N layers (tools/design_layerbench.py's)
 in a window; each line is the call itself, then the time until the canvas is at rest again.
 
-    copy layers      every layer picked, Ctrl+C
+    copy layers      every layer picked, Ctrl+C; its PNG / its SVG: what another program waits for when it pastes them
     paste layers     Ctrl+V on the same artboard (nothing picked: on top)
     paste elsewhere  Ctrl+V on another, smaller artboard (every layer placed anew)
     copy artboard    the artboard picked, Ctrl+C
@@ -26,6 +26,8 @@ with open(os.path.join(HERE, "design_layerbench.py"), encoding="utf-8") as f:
 _ns = {"__file__": os.path.join(HERE, "design_layerbench.py"), "__name__": "design_layerbench"}
 exec(compile(_src[:_src.index("\ndef timed(")], _ns["__file__"], "exec"), _ns)
 lb.artboard, lb.rest = _ns["artboard"], _ns["rest"]
+
+from PySide6.QtGui import QGuiApplication  # noqa: E402
 
 from kiasedesign import shots  # noqa: E402
 from kiasedesign.window import DesignWindow  # noqa: E402
@@ -52,6 +54,9 @@ def run(n):
     s.select(set(ids), ids[0])
     lb.rest()
     timed("copy layers", w.copy_layers)
+    md = QGuiApplication.clipboard().mimeData()
+    timed("  its PNG", lambda: md.data("image/png"))          # (drawn when another program asks for it)
+    timed("  its SVG", lambda: md.data("image/svg+xml"))
     s.select(())
     lb.rest()
     timed("paste layers", w.paste_layers)
