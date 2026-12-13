@@ -106,6 +106,7 @@ class LayersPage(QWidget):
         lp.to_component.hide()
         lp.to_component.setVisible = lambda _on: None       # (KiaseDesign makes components its own way: never shown again)
         lp.params_box.hide()
+        lp.list.deselect = None                              # (KiaseCut's 取消選取 key is 再製 here: the window's)
 
     def set_pages(self, pages, current):
         self.pages.blockSignals(True)

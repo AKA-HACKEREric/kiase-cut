@@ -92,7 +92,8 @@ def differences(keys):
 
 def parse(data):
     """(changes, notes) of a set's stored form; ValueError when it is not one or a key is malformed.
-    Commands this program does not know are left out, each with a note."""
+    The keys of commands this program does not know (the other program's: KiaseCut and KiaseDesign keep their keys in the
+    same sets) are kept as they are - written back with the set - and not used here."""
     if not isinstance(data, dict) or "kiasecut_shortcuts" not in data:
         raise ValueError(tr("不是 KiaseCut 的快速鍵檔"))
     if data["kiasecut_shortcuts"] != FORMAT:
@@ -102,11 +103,12 @@ def parse(data):
         raise ValueError(tr("快速鍵檔裡沒有 keys"))
     changes, notes = {}, []
     for cid, ks in keys.items():
-        if cid not in shortcuts.BY_ID:
-            notes.append(tr("不認得的命令「{cid}」，略過").format(cid=cid))
-            continue
         if not isinstance(ks, list):
             raise ValueError(tr("「{cid}」的快速鍵格式不對").format(cid=cid))
+        if cid not in shortcuts.BY_ID:
+            changes[cid] = [k for k in ks if isinstance(k, str)]
+            notes.append(tr("「{cid}」不是這個程式的命令：留在組裡，這裡不用").format(cid=cid))
+            continue
         fixed = []
         for k in ks:
             n = shortcuts.norm(k) if isinstance(k, str) else ""
@@ -117,6 +119,11 @@ def parse(data):
         if tuple(fixed) != shortcuts.BY_ID[cid].keys:
             changes[cid] = fixed
     return changes, notes
+
+
+def others(changes):
+    """The part of changes for commands this program does not know (kept for the other program)."""
+    return {cid: list(ks) for cid, ks in changes.items() if cid not in shortcuts.BY_ID}
 
 
 def _load(path):

@@ -201,7 +201,24 @@ class SetTests(Base):
         self.assertEqual(ed.active, "user:Mine 2")                 # (the name is taken)
         self.assertEqual(ed.keys_of("edit.copy"), ("Ctrl+C", "F9"))
 
-    def test_import_skips_unknown_commands_and_refuses_bad_keys(self):
+    def test_saving_keeps_the_keys_of_the_other_program(self):
+        os.makedirs(self.sets_dir(), exist_ok=True)
+        keysets.write(self.sets_dir(), "Mine", {"edit.copy": ["F9"], "design.tool.rect": ["F7"]})   # (KiaseDesign's too)
+        QSettings(self.ini, QSettings.IniFormat).setValue(keysets.SETTING, "user:Mine")
+        dlg, ed = self.make()
+        self.assertNotIn("design.tool.rect", shortcuts.BY_ID)           # (KiaseCut does not know it)
+        self.assertTrue(ed.assign("edit.copy", "F10"))
+        ed.reset_command() if ed.current_id() else None
+        ed.commit()
+        changes, _notes = keysets.read(self.sets_dir(), "Mine")
+        self.assertEqual(changes["design.tool.rect"], ["F7"])
+        self.assertIn("F10", changes["edit.copy"])
+        out = os.path.join(self.root, "out.json")
+        ed.export_file(out)
+        with open(out, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["keys"]["design.tool.rect"], ["F7"])
+
+    def test_import_keeps_unknown_commands_aside_and_refuses_bad_keys(self):
         dlg, ed = self.make()
         good = os.path.join(self.root, "a.json")
         with open(good, "w", encoding="utf-8") as fh:
@@ -210,6 +227,8 @@ class SetTests(Base):
         self.assertEqual(ed.active, "user:Foreign")
         self.assertEqual(ed.keys_of("edit.copy"), ("F9",))
         self.assertIn("no.such", ed.status.text())
+        self.assertEqual(ed.changes()["no.such"], ["F1"])               # (another program's: kept in the set, not used here)
+        self.assertNotIn("no.such", shortcuts.BY_ID)
         for bad in ({"kiasecut_shortcuts": 1, "keys": {"edit.copy": ["Ctrl+Blah"]}},
                     {"kiasecut_shortcuts": 1, "keys": {"edit.copy": ["Ctrl+K, Ctrl+B"]}},
                     {"kiasecut_shortcuts": 1, "keys": {"edit.copy": "F9"}},

@@ -3,7 +3,7 @@
 A command has a stable id ("edit.split"), its label (the text of the menu item, as written: the
 menus find their command by it), a group (what the editor sorts them under), its default keys and
 a scope: "main" (the window: menus and bare keys), "preview", "timeline", "node", "curve" or "keysheet" (the keys that
-widget handles itself). Two commands of the same scope using one key clash. A widget's key beats
+widget handles itself), "design" (KiaseDesign's window: its commands are added when it runs - kiasedesign/prefs.py). Two commands of the same scope using one key clash. A widget's key beats
 the window's while the pointer is over it (that is how G, R, S, Home and the like are shared with
 menu items), so a key may be a window command's and a widget's at once.
 
@@ -201,6 +201,7 @@ _WIDGET_ROWS = (
 COMMANDS = []
 BY_ID = {}
 _BY_LABEL = {}
+editor_scopes = None          # the scopes the 快速鍵 page offers (None: every one that has commands; KiaseDesign: its own)
 
 
 def norm(key):

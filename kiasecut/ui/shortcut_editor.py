@@ -92,8 +92,15 @@ class CommandTree(QTreeWidget):
         return mime
 
 
-SCOPES = (("main", N_("主視窗")), ("preview", N_("預覽")), ("timeline", N_("時間線")), ("node", N_("節點編輯器")),
-          ("curve", N_("曲線編輯器")), ("keysheet", N_("關鍵幀面板")))
+SCOPES = (("design", N_("KiaseDesign")), ("main", N_("主視窗")), ("preview", N_("預覽")), ("timeline", N_("時間線")),
+          ("node", N_("節點編輯器")), ("curve", N_("曲線編輯器")), ("keysheet", N_("關鍵幀面板")))
+
+
+def offered_scopes():
+    """The scopes the page offers: those with commands in this program (shortcuts.editor_scopes when it says)."""
+    have = {c.scope for c in shortcuts.COMMANDS}
+    want = shortcuts.editor_scopes
+    return [(sc, name) for sc, name in SCOPES if sc in have and (want is None or sc in want)]
 
 
 class ShortcutEditor(QWidget):
@@ -138,7 +145,7 @@ class ShortcutEditor(QWidget):
         self.redo_btn.clicked.connect(self.redo)
         self.scope_box = QPushButton()
         self.scope_box.setMenu(QMenu(self.scope_box))
-        for scope, name in SCOPES:
+        for scope, name in offered_scopes():
             self.scope_box.menu().addAction(tr(name)).triggered.connect(lambda _=False, sc=scope: self.set_scope(sc))
         self.keyboard = KeyboardView()
         self.keyboard.picked.connect(self.select)
@@ -210,7 +217,7 @@ class ShortcutEditor(QWidget):
         self.split.setStretchFactor(1, 1)
         lay.addWidget(self.split, 1)
         self._build()
-        self.set_scope("main")
+        self.set_scope(offered_scopes()[0][0])
         self._show_set()
         self._picked()
 
@@ -399,7 +406,7 @@ class ShortcutEditor(QWidget):
         if not path:
             return
         try:
-            keysets.export_to(path, self.title_now(), keysets.differences(self.full()))
+            keysets.export_to(path, self.title_now(), dict(keysets.differences(self.full()), **keysets.others(self.changes())))
         except OSError as exc:
             QMessageBox.warning(self, tr("匯出快速鍵檔"), str(exc))
 
@@ -555,7 +562,7 @@ class ShortcutEditor(QWidget):
     @staticmethod
     def _tidy(ch):
         """Drop what equals the default."""
-        for cid in [c for c, ks in ch.items() if tuple(ks) == shortcuts.BY_ID[c].keys]:
+        for cid in [c for c, ks in ch.items() if c in shortcuts.BY_ID and tuple(ks) == shortcuts.BY_ID[c].keys]:
             del ch[cid]
 
     # --- the keys held on the real keyboard show on the picture ------------------------------------

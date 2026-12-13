@@ -3,8 +3,9 @@
 
 - 快速鍵: KiaseDesign's commands are added to KiaseCut's one registry (shortcuts.add_command) with Lunacy's keys as their
   defaults - that is the "Lunacy keyset" - and the window's QActions are bound to them (shortcuts.bind), so the user's set
-  (keysets.load_active) and the 快速鍵 editor change them. The registry is one namespace for both programs: KiaseCut's
-  commands are listed in the editor too, and the sets are saved in KiaseCut's settings (WALLS.md #9).
+  (keysets.load_active) and the 快速鍵 editor change them. Their scope is "design": a key KiaseCut's window uses is no
+  clash (the two never take keys in one window); the editor offers KiaseDesign's places only (EDITOR_SCOPES). The sets are
+  KiaseCut's files, shared: each program keeps the other's keys in them as they are (keysets.parse) (WALLS.md #9).
 - 按鍵行為: the user's set is used (mousemap.load_active); with none chosen yet, the built-in Lunacy / Figma preset (the
   wheel scrolls, Ctrl + wheel zooms, Shift + wheel scrolls sideways, the middle button pans). The canvas's wheel follows it.
 - 使用習慣: habits.load. The settings dialog is KiaseCut's SettingsDialog with every other page hidden (it has no way to
@@ -19,6 +20,8 @@ from kiasecut import keysets, mousemap, shortcuts
 from kiasecut.i18n import N_
 
 GROUP = N_("KiaseDesign")
+SCOPE = "design"           # (its own place: a key of KiaseCut's window is no clash - the two never take keys in one window)
+EDITOR_SCOPES = (SCOPE, "preview", "node")      # (the places KiaseDesign has: what its 快速鍵 page shows)
 # (id, label, keys) - Lunacy's keys
 COMMANDS = (
     ("design.tool.select", N_("選取工具"), ("V",)), ("design.tool.zoom", N_("縮放工具"), ("K",)),
@@ -112,7 +115,8 @@ def register():
     """KiaseDesign's commands in the registry (once)."""
     for cid, label, keys in COMMANDS:
         if cid not in shortcuts.BY_ID:
-            shortcuts.add_command(cid, label, GROUP, keys)
+            shortcuts.add_command(cid, label, GROUP, keys, SCOPE)
+    shortcuts.editor_scopes = EDITOR_SCOPES
 
 
 def app_root(settings):

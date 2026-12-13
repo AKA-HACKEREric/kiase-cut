@@ -318,6 +318,7 @@ class DesignWindow(QMainWindow):
         pv.surround = self._surround()
         pv.pixel_grid = PIXEL_GRID if self.pixel_grid_on() else 0.0
         pv.whole_px = True                               # (a drag ends on whole px; Ctrl: free, with the fractions shown)
+        pv.grab_keys = False                             # (R, S... are tools here, whatever is selected: never a grab)
         pv.penFinished.connect(self.on_pen_finished)
         doc.canvas.componentDropped.connect(lambda kid, x, y, d=doc: d is self.doc and self.place_component(kid, (x, y)))
         pv.regionChanged.connect(lambda _r, d=doc: d is self.doc and self.place_label())          # (the view moved or zoomed)
