@@ -105,16 +105,14 @@ class WindowTests(Base):
     def test_the_node_editor_window_only_with_a_node_effect(self):
         w = self.window(*document.demo())
         s = w.session
-        nodes = w._node_windows()
-        self.assertTrue(nodes)
-        self.assertFalse(any(x.isVisible() for x in nodes))
+        self.assertEqual(w._node_windows(), [], "no window at all: a hidden one still took the mouse")
         star = next(c for c in project.walk_clips(s.level()["tracks"]) if project.clip_name(c) == "Star")
         s.select({star["id"]}, star["id"])
         shots.settle()
         self.assertTrue(any(x.isVisible() for x in w._node_windows()))
         s.select(())
         shots.settle()
-        self.assertFalse(any(x.isVisible() for x in w._node_windows()))
+        self.assertEqual(w._node_windows(), [])
 
     def test_open_tabs_come_back(self):
         w = self.window()

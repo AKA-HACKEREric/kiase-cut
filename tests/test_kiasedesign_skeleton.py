@@ -111,6 +111,9 @@ class SkeletonTests(unittest.TestCase):
 
     def test_the_node_editor_floats_and_docks_back(self):
         lay = self.w.panels.layout
+        self.assertIsNone(lay.group_of("nodes"), "no node editor till a layer with a node effect is picked")
+        self.w.pick("Star")
+        shots.settle()
         g = lay.group_of("nodes")
         self.assertIsNotNone(lay.float_of(g), "the node editor is a window of its own by default")
         self.w.dock_nodes()

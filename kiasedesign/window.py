@@ -257,13 +257,10 @@ class DesignWindow(QMainWindow):
         self.resize(1600, 960)
         self.panels = Panels(self, {"canvas": self.stage, "nodes": nd}, DESIGN)
         self.panels.arrange("design")
-        self.panels.float_dock(self.panels["nodes"])            # the node editor floats by default (the user's preference)
         self.panels.set_usable("nodes", False)
-        self._nodes_on = False                                  # (its window is shown when a layer with a node effect is picked)
-        self._nodes_for = None                                  # (the layer it was shown for: closed by the user, it stays closed for it)
+        self.panels.close("nodes")                              # (no window till a layer with a node effect is picked: _nodes_follow;
+        self._nodes_for = None                                  #  a hidden window of its own still took the mouse on Windows)
         self.panels.changed.connect(self._canvas_title)
-        self.panels.changed.connect(self._nodes_window)
-        self._nodes_window()
         self._canvas_title()
         self._place_floats()
 
@@ -657,6 +654,7 @@ class DesignWindow(QMainWindow):
 
     def dock_nodes(self):
         """The node editor back into the window (what dragging its window onto the window does)."""
+        self._nodes_up()
         g = self.panels.layout.group_of("nodes")
         if g is not None and self.panels.layout.float_of(g) is not None:
             self.panels.dock_back(g)
@@ -671,8 +669,7 @@ class DesignWindow(QMainWindow):
         clips = self.session.selected_clips()
         if clips:
             self.nodes.show_clip(clips[0], want=eid)
-        self._nodes_on = True
-        self.panels.show("nodes")
+        self._nodes_up()
         for w in self._node_windows():
             w.show()
             w.raise_()
@@ -680,21 +677,42 @@ class DesignWindow(QMainWindow):
     def _node_windows(self):
         return [w for f, w in self.panels.windows.items() if "nodes" in (f.group.panels if f.group is not None else ())]
 
-    def _nodes_window(self):
-        """The node editor's own window shown only while it has something to show (a layer with a node effect picked, or
-        asked for); in the window it stays where it is."""
-        for w in self._node_windows():
-            if w.isVisible() != self._nodes_on and not self._going:
-                w.setVisible(self._nodes_on)
+    def _nodes_up(self):
+        """The node editor open: back in a window of its own when it was closed (as it starts)."""
+        lay = self.panels.layout
+        if lay.group_of("nodes") is not None:
+            return
+        self.panels.show("nodes")
+        g = lay.group_of("nodes")
+        if g is not None and lay.float_of(g) is None:
+            self.panels.float_dock(self.panels["nodes"])
+            geom = getattr(self, "_nodes_geom", None)             # (where the user last had it)
+            for f, w in self.panels.windows.items():
+                if "nodes" in f.group.panels:
+                    if geom is not None:
+                        w.setGeometry(geom)
+                        f.geom = [geom.x(), geom.y(), geom.width(), geom.height()]
+                    else:
+                        g0 = self.geometry()
+                        w.setGeometry(g0.x() + 360, g0.y() + g0.height() - 440, 800, 400)
+                        f.geom = [w.x(), w.y(), w.width(), w.height()]
 
     def _nodes_follow(self, clip, graph):
-        """The selection changed: the node editor's window up for a layer with a node effect newly picked, away when none
-        is (one the user closed stays closed for that layer)."""
+        """The selection changed: the node editor up for a layer with a node effect newly picked; its window closed when none
+        is (a window closed - not merely hidden - takes no mouse); docked in the window, it stays (its note shows).
+        One the user closed stays closed for that layer."""
         cid = clip["id"] if graph and clip is not None else None
-        if cid != self._nodes_for:
-            self._nodes_for = cid
-            self._nodes_on = cid is not None
-            self._nodes_window()
+        if cid == self._nodes_for or self._going:
+            return
+        self._nodes_for = cid
+        lay = self.panels.layout
+        g = lay.group_of("nodes")
+        if cid is not None:
+            self._nodes_up()
+        elif g is not None and lay.float_of(g) is not None and len(g.panels) == 1:
+            for w in self._node_windows():
+                self._nodes_geom = w.geometry()
+            self.panels.close("nodes")
 
     def closeEvent(self, e):
         for doc in [] if self._going else list(self.docs):   # (every document with unsaved changes is asked about)
