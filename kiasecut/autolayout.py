@@ -230,18 +230,61 @@ def relayout(level, t_us=0, fps=30.0, _depth=0):
     own = level.get("auto_layout")
     if isinstance(own, dict):
         s = settings(level)
-        s.update(x=0.0, y=0.0, w=W, h=H, size=["fixed", "fixed"])
-        changed |= _apply(level["tracks"], s, W, H, t_us, fps)
+        hug = [m == "hug" for m in (list(s["size"]) + ["fixed", "fixed"])[:2]] if level.get("component") else [False, False]
+        s.update(x=0.0, y=0.0, w=W, h=H, size=["hug" if h else "fixed" for h in hug])
+        frame = {}
+        changed |= _apply(level["tracks"], s, W, H, t_us, fps, frame)
+        if any(hug):                                     # (a component that hugs: the size it wants - frame_of)
+            own["w"], own["h"] = frame.get("w", W), frame.get("h", H)
     return changed
 
 
-def laid_out(tracks, W, H, t_us, fps=30.0):
-    """tracks (a component's content, its parameters put in) with every auto layout in them done again at t_us: copies of the
-    groups and layers that change; the very list when nothing does."""
-    if not has(tracks):
-        return tracks
+def frame_of(level):
+    """(w, h) a component level with an auto layout that hugs wants to be (relayout found it), or None."""
+    own = level.get("auto_layout") if level.get("component") else None
+    if not isinstance(own, dict) or "w" not in own or not any(m == "hug" for m in (own.get("size") or ())):
+        return None
+    w = own["w"] if own["size"][0] == "hug" else level["width"]
+    h = own["h"] if (list(own["size"]) + ["fixed"])[1] == "hug" else level["height"]
+    return max(1.0, float(w)), max(1.0, float(h))
+
+
+def laid_out(comp, tracks, t_us, fps=30.0):
+    """(tracks, size) of component comp's content tracks (its parameters put in) with every auto layout in them - its own too
+    - done again at t_us: copies of the groups and layers that change (the very list when nothing does), and the size it
+    then wants when it hugs (None: its own)."""
+    own = comp.get("auto_layout")
+    if not (isinstance(own, dict) or has(tracks)):
+        return tracks, None
+    W, H = comp.get("width") or 1920, comp.get("height") or 1080
     work = _copy(tracks)
-    return work if relayout({"width": W, "height": H, "tracks": work}, t_us, fps) else tracks
+    level = {"width": W, "height": H, "tracks": work, "component": comp.get("component")}
+    if isinstance(own, dict):
+        level["auto_layout"] = copy.deepcopy(own)
+    if not relayout(level, t_us, fps):
+        return tracks, None
+    size = frame_of(level)
+    if size is not None and abs(size[0] - W) < EPS and abs(size[1] - H) < EPS:
+        size = None
+    if size is not None:                                 # (laid out again on a canvas of that size: the middle stays)
+        dx, dy = (size[0] - W) / 2, (size[1] - H) / 2
+        _shift(work, -dx, -dy, W, H, size)
+        level.update(width=size[0], height=size[1])
+        relayout(level, t_us, fps)
+    return work, size
+
+
+def _shift(tracks, dx, dy, W, H, size):
+    """(laid_out) layers' positions moved by (dx, dy) px and given in half-canvases of size instead of W x H."""
+    w2, h2 = size
+    for tr in tracks:
+        for c in tr["clips"]:
+            tf = c.get("transform")
+            if tf is None or curves.is_animated(tf.get("x")) or curves.is_animated(tf.get("y")):
+                continue
+            px = W / 2 + float(tf.get("x", 0.0)) * W / 2 + dx
+            py = H / 2 - float(tf.get("y", 0.0)) * H / 2 + dy
+            tf["x"], tf["y"] = (px - w2 / 2) / (w2 / 2), (h2 / 2 - py) / (h2 / 2)
 
 
 def _copy(tracks):
@@ -256,6 +299,8 @@ def _copy(tracks):
             if project.is_group(c):
                 inner = _copy(c["tracks"])
                 k["compound"] = dict(c.get("compound") or {}, tracks=inner)
+                if isinstance(k["compound"].get("auto_layout"), dict):
+                    k["compound"]["auto_layout"] = copy.deepcopy(k["compound"]["auto_layout"])
                 k["tracks"], k["matte"] = inner, c.get("matte")
             else:
                 for x in keys:

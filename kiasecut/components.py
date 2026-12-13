@@ -35,7 +35,7 @@ frame). It reaches the layer as layer["place"] (the renderers draw the picture t
 """
 import os
 
-from . import assets, curves, expr, fx, lfo, mapping, project, svgimage, textvars
+from . import assets, autolayout, curves, expr, fx, lfo, mapping, project, svgimage, textvars
 from .i18n import tr
 
 ICON = "❖"
@@ -546,6 +546,11 @@ def _content(c, t):
     if not over:
         return comp
     tracks = _subst(comp["tracks"], over)
+    size = None
+    if tracks is not comp["tracks"]:                 # 自動排版: its own values may make its layers bigger (a button widens)
+        tracks, size = autolayout.laid_out(comp, tracks, t)
+    if size is not None:                             # (bigger or smaller, at the scale it has: fit_as - render.draw_clip)
+        return dict(comp, tracks=tracks, width=size[0], height=size[1], fit_as=(comp["width"], comp["height"]))
     return comp if tracks is comp["tracks"] else dict(comp, tracks=tracks)
 
 

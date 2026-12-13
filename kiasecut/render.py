@@ -1621,7 +1621,8 @@ class Renderer:
             if kind == "compound" and camera.on(c.get("camera")):          # 攝影機 (camera.py): the clip's own
                 comp = dict(comp, camera=c["camera"])
             cw, ch = comp["width"], comp["height"]
-            fit = min(W / cw, H / ch)
+            fw0, fh0 = comp.get("fit_as") or (cw, ch)     # (a component an auto layout made bigger: at the scale of its own size)
+            fit = min(W / fw0, H / fh0)
             bw, bh = cw * fit, ch * fit
             k = fit * max(abs(sx), abs(sy), 0.01) * px_per_unit       # layer px per compound unit
             if kind == "group" and curves.value(c.get("blend", "normal"), t) == "pass_through" \
