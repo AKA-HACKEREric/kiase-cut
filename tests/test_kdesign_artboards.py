@@ -519,7 +519,7 @@ class ArtboardTests(Base):
     def test_renamed_on_the_canvas_and_in_the_layer_list(self):
         s, w = self.s, self.w
         pv = w.preview
-        w.toggle_rail("layers")
+        w.open_rail("layers")
         shots.settle()
         label = w.canvas.label_rect(self.b).center()
         for kind in ("press", "release", "double", "release"):
@@ -636,7 +636,7 @@ class ManyArtboardsTests(Base):
 class LayerListTests(Base):
     def setUp(self):
         super().setUp()
-        self.w.toggle_rail("layers")
+        self.w.open_rail("layers")
         shots.settle()
 
     def test_the_artboards_are_the_top_level_with_their_layers_under_them(self):
@@ -787,6 +787,7 @@ class ExportAndFileTests(Base):
         where = on_page(self.root, s.page["pasteboard"], ell)
         s.order_artboards([self.b, self.c, self.a])                       # (top first: 畫板 1 is the first of the page)
         w.fit_all()
+        s.select(())                                                       # (nothing outlined: the file keeps no selection)
         before = self.shot()
         path = os.path.join(self.dir, "three.kdesign")
         self.assertTrue(w.save_as(path=path))

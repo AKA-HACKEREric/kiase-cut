@@ -790,6 +790,8 @@ class Canvas(SessionCanvas):
     def _press(self, e, double):
         s, pv = self.session, self.preview
         pos = e.position()
+        if not pv.show_guides:                                 # (預覽: nothing is picked, moved or opened here; the view
+            return False                                       #  still moves - the Preview's own, which picks nothing either)
         if self._shown == self._shown_now():
             self._read_view()
         if self.tool() == "artboard":

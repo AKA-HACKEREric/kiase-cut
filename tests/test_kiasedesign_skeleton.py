@@ -64,7 +64,7 @@ class SkeletonTests(unittest.TestCase):
     def test_the_canvas_fills_the_window_and_the_cards_are_over_it(self):
         w = self.w
         self.assertEqual(w.preview.geometry(), w.stage.rect())
-        self.assertFalse(w.side.isVisible(), "the rail's panel is closed as the window opens")
+        self.assertTrue(w.side.isVisible(), "the layer list is open as the window opens")
         self.assertLess(self.x(w.rail), self.x(w.tools))
         self.assertLess(self.x(w.tools), self.x(w.design))
         self.assertGreater(w.design.geometry().right(), w.stage.width() - 20)          # (the right panel along the right edge)
@@ -80,6 +80,9 @@ class SkeletonTests(unittest.TestCase):
 
     def test_alt_1_opens_and_closes_the_layers(self):
         w = self.w
+        QTest.keyClick(w, Qt.Key_1, Qt.AltModifier)                          # (open as the window opens: closed)
+        shots.settle()
+        self.assertFalse(w.side.isVisible())
         x0 = self.x(w.tools)
         QTest.keyClick(w, Qt.Key_1, Qt.AltModifier)
         shots.settle()
@@ -100,7 +103,7 @@ class SkeletonTests(unittest.TestCase):
 
     def test_the_side_panel_width_is_dragged(self):
         w = self.w
-        w.toggle_rail("layers")
+        w.open_rail("layers")
         before = w.side.width()
         w.side.grip.moved.emit(60)
         shots.settle()
@@ -329,7 +332,7 @@ class LunacyRoundThreeTests(unittest.TestCase):
         from PySide6.QtCore import QRect
         from PySide6.QtWidgets import QWidget
         w = self.w
-        w.toggle_rail("layers")
+        w.open_rail("layers")
         w.tools.open_flyout("shape").close()
         shots.settle()
         rail_x = w.rail.mapTo(w, QPoint()).x()
@@ -343,7 +346,7 @@ class LunacyRoundThreeTests(unittest.TestCase):
 
     def test_the_layers_panel_fits_its_rows_and_its_bottom_edge_is_dragged(self):
         w = self.w
-        w.toggle_rail("layers")
+        w.open_rail("layers")
         shots.settle()
         h = w.side.height()
         self.assertLess(h, w.stage.height() - 100, "as tall as its layers, not the window")
@@ -355,7 +358,7 @@ class LunacyRoundThreeTests(unittest.TestCase):
 
     def test_layer_rows_have_icons_one_arrow_and_cut_names(self):
         w = self.w
-        w.toggle_rail("layers")
+        w.open_rail("layers")
         rect = named(w, "Rectangle")
         w.session.apply("改名", lambda lvl: edit.rename_clip(lvl, rect["id"], "A very long layer name that cannot fit in the row"))
         shots.settle(4)
