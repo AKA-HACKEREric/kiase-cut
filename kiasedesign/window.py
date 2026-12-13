@@ -1542,7 +1542,8 @@ class DesignWindow(QMainWindow):
 
         def fn(lvl):
             target = edit.find(lvl, gid)[1]["compound"] if gid else lvl
-            st = {"dir": "row", "gap": 10.0, "pad": [0.0, 0.0, 0.0, 0.0], "align": ["start", "start"], "size": ["hug", "hug"]}
+            st = {"dir": "row", "gap": 10.0, "pad": [0.0, 0.0, 0.0, 0.0], "align": ["start", "start"],
+                  "size": ["hug", "hug"] if gid or s.editing() else ["fixed", "fixed"]}       # (an artboard keeps its size)
             if gid:
                 ext = document.extents(document.boxes({"width": lvl["width"], "height": lvl["height"],
                                                        "tracks": target["tracks"]}))

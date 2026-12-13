@@ -8,6 +8,8 @@ the document and its undo history (Session.proj / history / run / undo / redo), 
 selection (session.Selection, shared by the canvas, the layer list and the right panel), the values being dragged
 (Session.set_live / shown_view). WALLS.md #2, #3, #4.
 """
+import math
+
 from PySide6.QtCore import Signal
 
 from kiasecut import edit
@@ -315,7 +317,22 @@ class DesignSession(Session):
                 lvl = self.container(root)
             except (edit.EditError, KeyError):
                 return out
-            autolayout.relayout(lvl, self.frame_us, root.get("fps", 30))
+            fps = root.get("fps", 30)
+            autolayout.relayout(lvl, self.frame_us, fps)
+            size = autolayout.frame_of(lvl)                # (a component that hugs: its canvas as big as its frame)
+            if size is not None and (abs(size[0] - lvl["width"]) > 0.5 or abs(size[1] - lvl["height"]) > 0.5):
+                kid = next(k for k, v in root["compounds"].items() if v is lvl)
+                w0, h0 = lvl["width"], lvl["height"]
+                w1, h1 = max(1, math.ceil(size[0])), max(1, math.ceil(size[1]))
+                edit.resize_compound(root, kid, (w1, h1), scale=1.0)
+                autolayout.relayout(lvl, self.frame_us, fps)
+                for home, c in document.instances(root, kid):     # (each instance as big per px of it as it was)
+                    L = root["compounds"][home]
+                    k = min(L["width"] / w0, L["height"] / h0) / min(L["width"] / w1, L["height"] / h1)
+                    tf = c.get("transform") or {}
+                    for key in ("scale", "scale_y"):
+                        if key in tf and isinstance(tf[key], (int, float)):
+                            tf[key] = tf[key] * k
             return out
         return super().run(label, laid, args, merge)
 

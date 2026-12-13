@@ -670,7 +670,7 @@ class DesignPanel(QWidget):
             row.addWidget(self._combo("layout_align0", self.LAYOUT_ALIGNS, lambda v: win.set_layout("align:0", v)), 1)
             row.addWidget(self._combo("layout_align1", self.LAYOUT_ALIGNS, lambda v: win.set_layout("align:1", v)), 1)
             sec.form.addLayout(row)
-            if holder is not win.session.level():                # (a group's frame: hugs or is given its size)
+            if holder is not win.session.level() or win.session.editing():    # (a group's frame, a component's: hugs or not)
                 for i, axis in enumerate(("W", "H")):
                     row = QHBoxLayout()
                     row.addWidget(QLabel(axis))
@@ -705,8 +705,9 @@ class DesignPanel(QWidget):
                 vals.update({"lay:w": full.get("w", 0.0), "lay:h": full.get("h", 0.0)})
                 for i in range(2):
                     f[f"layout_size{i}"].setCurrentIndex(max(0, f[f"layout_size{i}"].findData(full["size"][i])))
-                f["lay:w"].setEnabled(full["size"][0] == "fixed")
-                f["lay:h"].setEnabled(full["size"][1] == "fixed")
+                group = holder is not self.win.session.level()           # (a component's own size is its canvas's)
+                f["lay:w"].setEnabled(group and full["size"][0] == "fixed")
+                f["lay:h"].setEnabled(group and full["size"][1] == "fixed")
             for k, v in vals.items():
                 if not f[k].hasFocus():
                     f[k].show_value(round(float(v), 1))
