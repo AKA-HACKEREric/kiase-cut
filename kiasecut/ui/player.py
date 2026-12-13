@@ -46,7 +46,7 @@ from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
-from .. import framecache, fx, glrender, gpu, gpuinfo, render, sharedgl, stretch, sysmem, videoreader
+from .. import framecache, fx, glrender, gpu, gpuinfo, project, proxies, render, sharedgl, stretch, sysmem, videoreader
 from ..i18n import tr
 from ..audiomix import CHANNELS, RATE, Mixer
 
@@ -73,6 +73,21 @@ RECENT = 60                 # frames drawn whose times the status bar's mean and
 # the picture shown last, for the status bar: took: seconds it took to draw (of a kept one, what it took back then; None:
 # not known), cached: it came out of the RAM preview, w / h: the canvas's size it was drawn at, gpu: by the GPU
 FrameStat = collections.namedtuple("FrameStat", "took cached w h gpu")
+
+
+def video_ranges(view):
+    """{path: [(from, to)]}: the source times, in microseconds, the view's clips show of each video file (proxies.used: what
+    is made a proxy of first)."""
+    out = {}
+    try:
+        for c in project.walk_clips(view.get("tracks") or []):
+            m = c.get("media") or {}
+            if c.get("type") == "video" and m.get("path"):
+                a, b = project.source_time(c, 0), project.source_time(c, c.get("duration_us", 0))
+                out.setdefault(m["path"], []).append((int(min(a, b)), int(max(a, b))))
+    except Exception:                                    # (a clip this cannot read: the order proxies are made in is all that is lost)
+        pass
+    return out
 
 
 def cache_limit(share=CACHE_SHARE):
@@ -436,6 +451,8 @@ class Worker(QObject):
                 moved_output, self.new_output = self.new_output, False
                 new_rate, self.new_rate = self.new_rate, False
                 playing = self.playing
+            if playing or want is not None:
+                proxies.activity()                      # (no proxy is encoded while the preview plays or the playhead moves)
             if cfg is not None:
                 self.cache_on, self.cache_idle = cfg[0], cfg[1]
                 self.cache.set_limit(cache_limit(cfg[2]) if cfg[0] else 0)
@@ -483,6 +500,7 @@ class Worker(QObject):
                     self._send_bar()
                     self.cache_dir = self.renderer.cache_dir = cache
                     self.readers.proxy_dir = os.path.join(cache, "proxy") if cache else None     # 預覽代理檔 (proxies.py)
+                    proxies.used(video_ranges(view))
                     if self.mixer is None or self.mixer.dir != os.path.join(cache, "audio"):   # (設定 > 緩存位置)
                         self.mixer = Mixer(cache)
                     self.mixer.set_view(view)

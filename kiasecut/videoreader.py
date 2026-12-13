@@ -59,6 +59,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PIPE_SIZE = 1031 if sys.platform.startswith("linux") else 0          # (fcntl's F_SETPIPE_SZ)
 WIN_PIPE_MAX = 36 << 20       # the largest pipe asked of Windows (a 4K RGBA picture is 32 MB)
 PUMP_AHEAD = 3                # frames a stream's thread reads ahead of the renderer
+PART_AHEAD_S = 0.5            # this long before the end of a part of a proxy, the next part's stream is started
 
 _info = {}
 _info_lock = threading.Lock()
@@ -98,6 +99,15 @@ def info(path):
     with _info_lock:
         _info[path] = res
     return res
+
+
+def note_proxy(path, inf, size):
+    """A preview proxy (or a part of one) made of the file with info `inf` is at `path`, size (w, h): what info() says of it is known
+    without asking ffprobe (30-60 ms, for every part of a proxy being made)."""
+    with _info_lock:
+        if path not in _info:
+            _info[path] = {"w": size[0], "h": size[1], "fps": inf["fps"], "codec": "h264", "pix": "yuv420p", "space": "bt709",
+                           "full": False, "matrix": "auto", "alpha": False}
 
 
 def stream_size(src_w, src_h, w, h):
@@ -368,20 +378,24 @@ class Readers:
         self.recent = {}                     # path -> the last few source times asked for
         self.frame = 0                       # counts the frames drawn (next_frame); 0: not counted
 
-    def through_proxy(self, path, w, h):
-        """(the file to read, whether it is a proxy): a finished preview proxy of `path` if the picture asked for fits in it."""
+    def through_proxy(self, path, w, h, us=0):
+        """(the file to read, whether it is a proxy, the source time in microseconds its first frame is at): the preview proxy of
+        `path` - the whole one, or while it is being made the part source time us is in - if that is made and the picture asked
+        for fits in it."""
         if not self.proxy_dir:
-            return path, False
+            return path, False, 0
         got = self.proxied.get(path)
         if got is None:
             inf = info(path)
             if inf is not None:
-                got = proxies.request(self.proxy_dir, path, inf)
+                got = proxies.lookup(self.proxy_dir, path, inf, us)
                 if got is not None:
-                    self.proxied[path] = got
+                    note_proxy(got[0], inf, got[1])
+                    if got[3]:
+                        self.proxied[path] = got
         if got is not None and w <= got[1][0] and h <= got[1][1]:
-            return got[0], True
-        return path, False
+            return got[0], True, got[2]
+        return path, False, 0
 
     def next_frame(self):
         """A new frame is being drawn: a stream another clip read for this one is not taken on further by the next clip
@@ -391,7 +405,9 @@ class Readers:
 
     def get(self, path, us, w, h):
         """QImage of video `path` at source time us, at least w x h (or the source size)."""
-        path, proxy = self.through_proxy(path, w, h)
+        src, src_us = path, us
+        path, proxy, first = self.through_proxy(path, w, h, us)
+        us -= first
         inf = info(path)
         if inf is None or not find_ffmpeg():
             return None
@@ -417,6 +433,8 @@ class Readers:
             if img is not None:
                 s.used = self.clock
                 s.read_in = self.frame
+                if proxy and path not in self.proxied.get(src, ()):
+                    self._part_ahead(src, src_us, w, h, yuv)
                 return img
         if not follows and ENGINE and not proxy:     # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
             return None
@@ -425,7 +443,8 @@ class Readers:
     def prefetch(self, path, us, w, h, seconds=0.5, stop=lambda: False):
         """Have a stream of path at source time us (started now unless one is there) with the
         next `seconds` decoded, so playing from us reads them at once (stop(): give up)."""
-        path, _proxy = self.through_proxy(path, w, h)
+        path, _proxy, first = self.through_proxy(path, w, h, us)
+        us -= first
         inf = info(path)
         if inf is None or not find_ffmpeg() or stop():
             return
@@ -440,14 +459,34 @@ class Readers:
         self.recent.setdefault(path, []).append(us)
         s.fill(math.ceil(seconds * s.fps) + 1, stop)
 
-    def _start(self, path, us, w, h, inf, yuv=None):
-        decoder = alpha_decoder(inf)
-        hw = (not decoder and path not in self.no_gpu
-              and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
+    def _part_ahead(self, src, us, w, h, yuv):
+        """A stream reading a part of a proxy that is being made comes near the part's end: the next part's stream is started
+        now, so that the picture after the last one is there when it is asked for (a stream takes 50 ms and more to start)."""
+        inf = info(src)
+        nxt = inf and proxies.part_after(self.proxy_dir, src, inf, us)
+        if not nxt or nxt[1] > PART_AHEAD_S * US:
+            return
+        path, size, _first = nxt[0]
+        if w > size[0] or h > size[1] or any(s.path == path for s in self.streams):
+            return
+        note_proxy(path, inf, size)
+        sw, sh = stream_size(size[0], size[1], w, h)
+        self._room()
+        s = Stream(path, 0, sw, sh, inf["fps"], None, "auto", None, "h264", yuv)
+        s.used = self.clock
+        self.streams.append(s)
+
+    def _room(self):
         while len(self.streams) >= MAX_STREAMS:
             old = min(self.streams, key=lambda s: s.used)
             old.close()
             self.streams.remove(old)
+
+    def _start(self, path, us, w, h, inf, yuv=None):
+        decoder = alpha_decoder(inf)
+        hw = (not decoder and path not in self.no_gpu
+              and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
+        self._room()
         s = Stream(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"], yuv)
         img = s.read_to(0)
         if img is None:
