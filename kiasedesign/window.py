@@ -84,6 +84,7 @@ class Document:
         self.save_kind = None           # (a .free: "free" / "kdesign" once asked, at its first save)
         self.losses_seen = None         # (what saving it as a .free loses, as the user last agreed to)
         self.uid = uuid.uuid4().hex     # (tells this document from another: what was copied here, pasted here)
+        self.dup = None                 # (再製 last made: DesignWindow._dup_offset)
         self.mark_saved()
 
     @property
@@ -1364,9 +1365,7 @@ class DesignWindow(QMainWindow):
         elif s.artboard_selected and action in ("delete", "copy", "up", "down"):
             self.artboard_action(action)
         elif action == "copy" and ids:
-            made = s.apply_root("複製", lambda root, lvl: edit.duplicate_clips(root, lvl, ids, own=True))
-            if made:
-                s.select({c["id"] for c in made}, made[0]["id"])
+            self.duplicate_layers(ids)
         elif action == "group" and ids:
             g = s.apply_root("群組", lambda root, lvl: edit.make_group(root, lvl, ids))
             if g:
@@ -1481,6 +1480,80 @@ class DesignWindow(QMainWindow):
             s.pick_boards(made, made[0])
             if not all(self.visible_rect().intersects(self.canvas.board_rect(k)) for k in made):
                 self.fit_all()
+        return made
+
+    # -- 再製 (Ctrl+D), Figma's: a copy moved, then 再製 again, puts the next one as far again -------------------------------
+    DUP_MOVES = ("移動位置", "移動畫板")
+
+    def _dup_offset(self, kind, ids):
+        """(dx, dy) page px the copies 再製 last made (they are what is picked: ids) were moved from what they are copies of -
+        only moved, nothing else edited since - or None."""
+        mem, h = self.doc.dup, self.session.history
+        if not mem or mem["kind"] != kind or set(mem["made"]) != set(ids) or len(h.undo_stack) < mem["n"] \
+                or h.undo_stack[mem["n"] - 1] is not mem["top"]:
+            return None
+        for label, _before, merge, _t in h.undo_stack[mem["n"]:]:
+            moved = label in self.DUP_MOVES or (isinstance(merge, tuple) and merge and merge[0] in ("panel", "artboard")
+                                                and merge[-1] in ("X", "Y"))
+            if not moved:
+                return None
+        now = self._dup_place(kind, mem["made"][0])
+        if now is None:
+            return None
+        dx, dy = round(now[0] - mem["from"][0]), round(now[1] - mem["from"][1])
+        return (dx, dy) if dx or dy else None
+
+    def _dup_place(self, kind, one):
+        """Where artboard one (its corner) or layer one of the open level (its middle) is on the page; None: a layer in a group."""
+        s = self.session
+        if kind == "boards":
+            return s.origin(one)
+        ext = document.extents(document.boxes(s.level(), s.frame_us, only={one}))
+        if ext is None:
+            return None
+        ox, oy = s.origin()
+        return ox + (ext[0] + ext[2]) / 2, oy + (ext[1] + ext[3]) / 2
+
+    def _dup_made(self, kind, made, was):
+        h = self.session.history
+        self.doc.dup = {"kind": kind, "made": list(made), "from": was, "n": len(h.undo_stack), "top": h.undo_stack[-1]} \
+            if made and was is not None and h.undo_stack else None
+
+    def duplicate_layers(self, ids):
+        s = self.session
+        off = self._dup_offset("layers", ids)
+        was = self._dup_place("layers", ids[0])
+
+        def fn(root):
+            lvl = s.container(root)
+            made = edit.duplicate_clips(root, lvl, ids, own=True)
+            if off:
+                edit.flatten_static(lvl, root["fps"])
+                document.shift_layers(made, off[0], off[1], lvl["width"], lvl["height"])
+                s.rehome(root, [c["id"] for c in made])
+            return made
+        made = s.root_edit("複製", fn)
+        if made:
+            s.select({c["id"] for c in made}, made[0]["id"])
+            self._dup_made("layers", [c["id"] for c in made], was)
+        return made
+
+    def duplicate_boards(self, picked):
+        s = self.session
+        off = self._dup_offset("boards", picked)
+        was = s.origin(picked[0])
+        if off:
+            if s.editing():
+                return []
+            made = s.root_edit("複製畫板", lambda root: [document.duplicate_artboard(
+                root, k, at=(document.origin(root, k)[0] + off[0], document.origin(root, k)[1] + off[1])) for k in picked]) or []
+            if made:
+                s.pick_boards(made, made[0])
+        elif len(picked) > 1:
+            made = s.duplicate_artboards(picked)
+        else:
+            made = [k for k in [s.duplicate_artboard()] if k]
+        self._dup_made("boards", made, was)
         return made
 
     def select_all(self):
@@ -1965,10 +2038,7 @@ class DesignWindow(QMainWindow):
             elif not s.delete_artboard():
                 self.toast(tr("頁面至少要有一個畫板"))
         elif action == "copy":
-            if len(picked) > 1:
-                s.duplicate_artboards(picked)
-            else:
-                s.duplicate_artboard()
+            self.duplicate_boards(picked or [s.kid])
         else:
             order = list(reversed(s.boards()))                   # (top first)
             i = order.index(s.kid)

@@ -365,6 +365,69 @@ class TargetTests(Base):
         self.assertTrue(ids)
 
 
+class DuplicateTests(Base):
+    def move(self, s, cid, dx, dy):
+        lvl = s.level()
+        W, H = lvl["width"], lvl["height"]
+        tf = edit.find(lvl, cid)[1]["transform"]
+        s.apply("移動位置", lambda level: [edit.set_param(level, cid, "transform", "x", tf["x"] + dx / (W / 2), 0),
+                                         edit.set_param(level, cid, "transform", "y", tf["y"] - dy / (H / 2), 0)])
+
+    def test_again_puts_the_next_one_as_far_again(self):
+        w, s = self.demo()
+        (rid,) = self.pick(s, "Rectangle")
+        l, t, r, b = box(s.level(), rid)
+        w.layer_action("copy")
+        (c1,) = s.selected_ids
+        self.assertEqual(box(s.level(), c1), (l, t, r, b))             # (in place, as ever)
+        self.move(s, c1, 40, 25)
+        got = []
+        for _ in range(3):
+            w.layer_action("copy")
+            (c,) = s.selected_ids
+            got.append(box(s.level(), c))
+        self.assertEqual([(g[0] - l, g[1] - t) for g in got], [(80, 50), (120, 75), (160, 100)])
+        n = len(s.history.undo_stack)
+        s.undo()
+        self.assertEqual(len(s.history.undo_stack), n - 1)             # (each one step)
+
+    def test_another_selection_or_another_edit_forgets_it(self):
+        w, s = self.demo()
+        (rid,) = self.pick(s, "Rectangle")
+        l, t, _r, _b = box(s.level(), rid)
+        w.layer_action("copy")
+        (c1,) = s.selected_ids
+        self.move(s, c1, 40, 0)
+        s.select({rid}, rid)                                           # (another selection)
+        w.layer_action("copy")
+        (c,) = s.selected_ids
+        self.assertEqual(box(s.level(), c)[:2], (l, t))
+        self.move(s, c, 40, 0)
+        s.apply("調整", lambda level: edit.set_param(level, c, "transform", "opacity", 0.5, 0))     # (another edit)
+        w.layer_action("copy")
+        (c2,) = s.selected_ids
+        self.assertEqual(box(s.level(), c2)[:2], (l + 40, t))          # (in place: on its original)
+
+    def test_artboards_too(self):
+        w, s = self.demo()
+        a = s.kid
+        s.select_artboard()
+        w.layer_action("copy")
+        b = s.kid
+        self.assertNotEqual(a, b)
+        x, y = s.origin()
+        self.assertEqual((x, y), (1280 + document.ARTBOARD_GAP, 0))
+        s.move_artboard(b, 0, 1000)
+        w.layer_action("copy")
+        self.assertEqual(s.origin(), (0, 2000))
+        w.layer_action("copy")
+        self.assertEqual(s.origin(), (0, 3000))
+        self.assertEqual(len(s.boards()), 4)
+        s.select_artboard(a)
+        w.layer_action("copy")                                         # (another one picked: where it covers no other)
+        self.assertEqual(s.origin(), (1280 + document.ARTBOARD_GAP, 0))
+
+
 class ComponentTests(Base):
     def component(self, w, s, *names):
         self.pick(s, *names)
