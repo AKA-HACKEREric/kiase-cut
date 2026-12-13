@@ -5,7 +5,7 @@ import datetime
 import os
 import re
 
-from PySide6.QtCore import QMimeData, QStandardPaths
+from PySide6.QtCore import QByteArray, QMimeData, QStandardPaths
 from PySide6.QtGui import QGuiApplication, QImage
 
 from .. import library
@@ -14,10 +14,43 @@ CLIPS_MIME = "application/x-kiasecut-clips"
 IMAGE_NAME = "%Y-%m-%d_%H-%M-%S_past-image.png"
 
 
-def mark_clips():
-    """Clips were just copied: the system clipboard says so, in place of what it held."""
-    md = QMimeData()
-    md.setData(CLIPS_MIME, b"1")
+LAYERS_MIME = "application/x-kiase-layers"       # what KiaseDesign pastes (kiasedesign/sysclip.py)
+
+
+class _Clips(QMimeData):
+    """The mark, and the copied clips in KiaseDesign's format - made only when a program asks for them."""
+
+    def __init__(self, layers):
+        super().__init__()
+        self.setData(CLIPS_MIME, b"1")
+        self._layers, self._made = layers, None
+
+    def formats(self):
+        return [CLIPS_MIME, LAYERS_MIME]
+
+    def hasFormat(self, fmt):
+        return fmt in (CLIPS_MIME, LAYERS_MIME)
+
+    def retrieveData(self, fmt, kind):
+        if fmt == LAYERS_MIME:
+            if self._made is None:
+                try:
+                    self._made = QByteArray(self._layers() or b"")
+                except Exception:                       # (KiaseDesign gets nothing; the clips are pasted here as ever)
+                    self._made = QByteArray()
+            return self._made
+        return super().retrieveData(fmt, kind)
+
+
+def mark_clips(layers=None):
+    """Clips were just copied: the system clipboard says so, in place of what it held. layers: a function giving them as
+    KiaseDesign's clipboard format (bytes), offered beside the mark so that KiaseDesign can paste them; called only when
+    it does."""
+    if layers is None:
+        md = QMimeData()
+        md.setData(CLIPS_MIME, b"1")
+    else:
+        md = _Clips(layers)
     QGuiApplication.clipboard().setMimeData(md)
     atexit.unregister(_release)
     atexit.register(_release)

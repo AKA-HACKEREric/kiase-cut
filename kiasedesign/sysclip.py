@@ -181,3 +181,103 @@ def release():
         md = QGuiApplication.clipboard().mimeData()
         if isinstance(md, Data):
             QGuiApplication.clipboard().clear()
+
+
+# -- KiaseCut <-> KiaseDesign ----------------------------------------------------------------------------------------------
+KIASECUT = "KiaseCut"
+NOT_DRAWN = ("video", "audio")                           # clip types a still picture has no use for
+
+
+def from_kiasecut(clips, size, sets=None):
+    """The bytes KiaseCut offers of clips it copied (edit.copy_clips' payload; size: their level's canvas): a layers
+    payload, the components they show as its masters."""
+    from kiasecut import components
+    kept = clips.get("compounds") or {}
+    named = {k: v.get("name") or "" for k, v in kept.items() if components.is_component(v)}
+    used = {(v.get("variant") or {}).get("set") for k, v in kept.items() if k in named}
+    masters = {"compounds": kept, "components": named, "sets": {k: v for k, v in (sets or {}).items() if k in used}} if named else None
+    return to_json({"kind": "layers", "doc": None, "level": None, "page": None, "size": [size[0], size[1]], "origin": [0, 0],
+                    "pasteboard": False, "clips": clips, "flags": {}, "masters": masters}, KIASECUT)
+
+
+def for_design(payload):
+    """(payload, how many clips were left out) of what KiaseCut copied, as KiaseDesign can take it: videos and sounds are
+    left out (texts, shapes, pictures, groups and compound clips stay, with their keyframes; a paste puts them all on the
+    one frame a static level has). The payload is None when nothing is left."""
+    clips = payload["clips"]
+    keep = [it for it in clips["items"] if it.get("kind") != "audio" and it["clip"].get("type") not in NOT_DRAWN]
+    left = len(clips["items"]) - len(keep)
+    if not keep:
+        return None, left
+    return dict(payload, clips=dict(clips, items=keep)), left
+
+
+def _into_media(path, media_dir):
+    """A picture kept in KiaseDesign's cache, copied into the KiaseCut project's Media folder (as importers/kdesign.py
+    does for a linked file); any other path as it is."""
+    import os
+    import shutil
+
+    from . import kdesign
+    if not isinstance(path, str) or not path or os.path.dirname(os.path.abspath(path)) != os.path.abspath(kdesign.assets_dir()):
+        return path
+    dest = os.path.join(media_dir, "KiaseDesign")
+    to = os.path.join(dest, os.path.basename(path))
+    if not os.path.isfile(to) and os.path.isfile(path):
+        os.makedirs(dest, exist_ok=True)
+        shutil.copyfile(path, to + ".tmp")
+        os.replace(to + ".tmp", to)
+    return to.replace("\\", "/") if os.path.isfile(to) else path
+
+
+def into_kiasecut(root, container, payload, at_us, media_dir):
+    """(inside an edit of a KiaseCut project) What KiaseDesign copied, as 靜態複合片段 shown at at_us on new tracks on top of
+    container: each artboard one - as big as it, with its name, over its fill - or the copied layers together - as big
+    as the box round them, named by the first. The layers stay as they are (keyframes, LFOs, effects); a component comes
+    along unless the project has it (one holding a layer of it). The new clips."""
+    from kiasecut import assets, library, project
+    jobs = [dict(payload, boards=[b]) for b in payload["boards"]] if payload["kind"] == "artboards" else [payload]
+    comps = root["compounds"]
+    out = []
+    for job in jobs:
+        s_root, s_kid, crop, fill = scene(job)
+        lvl = s_root["compounds"][s_kid]
+        if job["kind"] == "layers":
+            if crop is None:
+                continue
+            edit.ROOTS.append(s_root)
+            try:
+                document.resize_artboard(s_root, s_kid, (crop.width(), crop.height()), at=(crop.x(), crop.y()))
+            finally:
+                edit.ROOTS.pop()
+        order = edit.layers(lvl)
+        name = job["boards"][0]["name"] if job["kind"] == "artboards" else (order[0].get("name") if order else "")
+        before = set(comps)
+        kid = edit.add_compound(root, static=True, size=(lvl["width"], lvl["height"]))
+        comp = comps[kid]
+        if name:
+            comp["name"] = name
+        if order:
+            p = _stored_clips(edit.copy_clips(lvl, [c["id"] for c in order]))
+            (p,) = clipboard.bring_masters(root, [p], clipboard.masters_of(s_root, [p]), pages=False)
+            made = edit.paste_clips(root, comp, p, 0)
+            edit.flatten_static(comp, root["fps"])
+            edit.set_layer_order(comp, [c["id"] for c in made])
+        if fill is not None:                             # (an artboard's fill is KiaseDesign's own: here a layer under the others)
+            a = assets.make(assets.get("solid.custom"), fill.name(), None, lvl["width"], lvl["height"])
+            c = library.clip_from(assets.item(a, assets.store(media_dir, a)), 0)
+            c.update(asset=a, id=edit.new_clip_id(), name="背景")
+            comp["tracks"].insert(0, {"id": edit.new_track_id(comp), "kind": "video", "name": "背景", "clips": [c]})
+            edit.flatten_static(comp, root["fps"])
+        project.link(root)
+        new = {k: comps[k] for k in set(comps) - before}
+        library.map_paths({"compounds": new}, lambda path, _role=None, _clip=None: _into_media(path, media_dir))
+        for k in new:                                    # (built-in shapes: their pictures among this project's media)
+            for t in comps[k]["tracks"]:
+                for c in t["clips"]:
+                    if c.get("asset") and not (c.get("media") or {}).get("path", "").startswith(media_dir):
+                        w, h = assets.size_at(c["asset"], 0)
+                        c["media"] = {"path": assets.store(media_dir, assets.normalize(c["asset"])), "width": w, "height": h}
+        out.append(edit.place_compound(root, container, kid, None, at_us))
+    project.link(root)
+    return out

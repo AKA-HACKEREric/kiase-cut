@@ -9,6 +9,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+CACHE = tempfile.mkdtemp(prefix="kdesign-sysclip-cache-", dir=os.environ.get("TMPDIR") or None)
+os.environ["XDG_CACHE_HOME"] = CACHE               # (KiaseDesign's cache - where pasted pictures are kept: never the user's)
 
 from PySide6.QtCore import QByteArray, QMimeData, QRectF, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter  # noqa: E402
@@ -62,6 +64,10 @@ def differ(a, b, step=3):
             total += abs(p.red() - q.red()) + abs(p.green() - q.green()) + abs(p.blue() - q.blue()) + abs(p.alpha() - q.alpha())
             n += 4
     return total / max(1, n)
+
+
+def tearDownModule():
+    shutil.rmtree(CACHE, ignore_errors=True)
 
 
 class Base(unittest.TestCase):

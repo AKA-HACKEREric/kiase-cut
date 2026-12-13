@@ -3723,10 +3723,31 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(tr("先在時間軸上選取片段"), 3000)
             return
         self.clipboard = edit.copy_clips(self.container(), ids)
-        systempaste.mark_clips()
+        systempaste.mark_clips(self._layers_for_design(self.clipboard))
         self.statusBar().showMessage((tr("已剪下 {n} 個片段") if cut else tr("已複製 {n} 個片段")).format(n=len(ids)), 3000)
         if cut:
             self.do_delete()
+
+    def _layers_for_design(self, payload):
+        """What KiaseDesign pastes of the clips just copied (payload: edit.copy_clips), as a function that makes it when
+        KiaseDesign asks: this program's own paste never needs it."""
+        level, proj = self.container(), self.proj
+        size = (level.get("width") or proj["width"], level.get("height") or proj["height"])
+        sets = copy.deepcopy(proj.get("component_sets") or {})
+
+        def make():
+            from kiasedesign import sysclip              # (both programs ship together: importers/kdesign.py)
+            return sysclip.from_kiasecut(payload, size, sets)
+        return make
+
+    def paste_design(self, payload):
+        """Ctrl+V of what was copied in KiaseDesign: each artboard - or the copied layers together - as one 靜態複合片段 at
+        the playhead, on a new track on top (kiasedesign/sysclip.into_kiasecut). Not linked to any .kdesign file."""
+        if not self.ensure_project():
+            return
+        from kiasedesign import sysclip
+        at, media = self.edge_us(), self.asset_media_dir()
+        self._select_new(self.apply_root("貼上", lambda root: sysclip.into_kiasecut(root, self.container(root), payload, at, media)))
 
     def do_paste(self, linked=False):
         """Ctrl+V. In the static compound editor a pasted group gets content of its own; linked (Ctrl+Shift+V, 關聯貼上): it
@@ -3736,6 +3757,12 @@ class MainWindow(QMainWindow):
             fw.paste()
             return
         md = QGuiApplication.clipboard().mimeData()
+        if md is not None and md.hasFormat(systempaste.LAYERS_MIME) and not md.hasFormat(systempaste.CLIPS_MIME):
+            from kiasedesign import sysclip              # (copied in KiaseDesign: layers or artboards)
+            payload = sysclip.get(md)
+            if payload is not None and payload.get("kind") in ("layers", "artboards"):
+                self.paste_design(payload)
+                return
         kind, got = systempaste.read(md)
         if kind != "files":
             svg = systempaste.svg_of(md)
