@@ -1472,6 +1472,8 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
                 self._measure_update(t == QEvent.KeyPress and self.drag is None, x, y)
             return False
         if t == QEvent.KeyRelease:
+            if self.pen is not None and e.key() == Qt.Key_Space and not e.isAutoRepeat():
+                self._pen_space(False)
             return False
         if (self.view3d_on and self.view3d.modal is not None and t in (QEvent.ShortcutOverride, QEvent.KeyPress)
                 and isinstance(obj, QWidget) and obj.window() is self.window()):

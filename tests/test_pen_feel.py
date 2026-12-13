@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
 
 from test_align_space import APP, scene  # noqa: E402,F401
@@ -86,6 +86,50 @@ class Close(unittest.TestCase):
         self.assertTrue(self.done[0][0]["closed"])
         self.assertAlmostEqual(n[2], -200, delta=2)         # (the handle that comes in is the drag turned round)
         self.assertAlmostEqual(n[3], -20, delta=2)
+
+
+class SpaceAndUndo(unittest.TestCase):
+    def setUp(self):
+        self.p, self.pv = scene((100, 100))
+        self.pv.resize(1000, 600)
+        self.pv.pen_begin()
+
+    def nodes(self):
+        return self.pv.pen["paths"][0]["nodes"]
+
+    def test_space_moves_the_point_being_put(self):
+        pv = self.pv
+        mouse(pv, "press", (500, 500))
+        mouse(pv, "move", (700, 500))                       # (the handle: 200 out)
+        press_key(pv, Qt.Key_Space)
+        pv.pen["drag"]["space_m"] = QPointF(700, 500)       # (where the mouse was when it went down: not the offscreen cursor)
+        mouse(pv, "move", (750, 540))                       # (the point goes with the mouse, the handle stays as it is)
+        n = self.nodes()[0]
+        self.assertAlmostEqual(n[0], 550, delta=0.5)
+        self.assertAlmostEqual(n[1], 540, delta=0.5)
+        self.assertAlmostEqual(n[4], 200, delta=0.5)
+        pv._pen_space(False)
+        mouse(pv, "move", (850, 540))                       # (then the handle follows again: from the new place)
+        n = self.nodes()[0]
+        self.assertAlmostEqual(n[4], 300, delta=0.5)
+        mouse(pv, "release", (850, 540))
+
+    def test_undo_and_redo_one_point_at_a_time(self):
+        pv = self.pv
+        for pt in ((300, 300), (600, 300), (600, 600)):
+            mouse(pv, "press", pt)
+            mouse(pv, "release", pt)
+        press_key(pv, Qt.Key_Z, Qt.ControlModifier)
+        self.assertEqual(len(self.nodes()), 2)
+        press_key(pv, Qt.Key_Backspace)
+        self.assertEqual(len(self.nodes()), 1)
+        press_key(pv, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+        self.assertEqual(len(self.nodes()), 2)
+        self.assertEqual([round(v) for v in self.nodes()[1][:2]], [600, 300])
+        mouse(pv, "press", (900, 900))                      # (a new point: nothing left to redo)
+        mouse(pv, "release", (900, 900))
+        press_key(pv, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+        self.assertEqual(len(self.nodes()), 3)
 
 
 if __name__ == "__main__":

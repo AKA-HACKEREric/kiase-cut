@@ -669,6 +669,7 @@ class PenMixin:
             pen["first"] = ("added", pen["cur"], len(nodes), under)
             p = self._pen_snap(m, mods)
             nodes.append([p.x(), p.y(), 0.0, 0.0, 0.0, 0.0])
+            pen["redo"] = []
             pen["drag"] = {"kind": "new", "p": pen["cur"], "i": len(nodes) - 1, "m0": m, "moved": False}
             pen["sel"] = {(pen["cur"], len(nodes) - 1)}
             self.update()
@@ -737,6 +738,13 @@ class PenMixin:
         paths = pen["paths"]
         n = paths[d["p"]]["nodes"][d["i"]]
         alt = bool(e.modifiers() & Qt.AltModifier)
+        if d["kind"] == "new" and d.get("space"):                   # (Space: the point moves, its handles with it)
+            sm = d["space_m"]
+            n[0] += m.x() - sm.x()
+            n[1] += m.y() - sm.y()
+            d["space_m"] = m
+            self.update()
+            return
         if d["kind"] == "new":                                      # pulling a smooth point's handles out of the click
             dx, dy = self._pen_handle_to(m, n, e.modifiers())
             n[4], n[5] = dx, dy
@@ -904,6 +912,13 @@ class PenMixin:
         if (shortcuts.matches("preview.grab_move", k, mods) and editing and pen["sel"] and pen["cur"] is None
                 and pen["drag"] is None):
             return self._pen_grab_begin
+        if k == Qt.Key_Space and not mods and pen["drag"] is not None and pen["drag"]["kind"] == "new":
+            return lambda: self._pen_space(True)
+        if pen["cur"] is not None and pen["drag"] is None:      # one point back / forward at a time
+            if shortcuts.matches("edit.undo", k, mods) or (k == Qt.Key_Backspace and not mods):
+                return self._pen_back
+            if shortcuts.matches("edit.redo", k, mods):
+                return self._pen_forward
         if k in (Qt.Key_Return, Qt.Key_Enter):
             return self._pen_finish if pen["cur"] is not None else (self.pen_end if editing else self._pen_finish)
         if k == Qt.Key_Escape:
@@ -913,16 +928,6 @@ class PenMixin:
                 return self._pen_finish
             return self._pen_clear_or_end
         if k in (Qt.Key_Backspace, Qt.Key_Delete):
-            if pen["cur"] is not None and k == Qt.Key_Backspace:
-                def back():
-                    nodes = pen["paths"][pen["cur"]]["nodes"]
-                    if nodes:
-                        nodes.pop()
-                    if not nodes and editing:
-                        del pen["paths"][pen["cur"]]
-                        pen["cur"] = None
-                    self.update()
-                return back
             if editing and pen["sel"]:
                 return self._pen_delete_selected
             return None
@@ -941,6 +946,38 @@ class PenMixin:
         if k == Qt.Key_P and not mods:
             return self.pen_end if not editing and not pen["paths"][0]["nodes"] else None
         return None
+
+    def _pen_back(self):
+        """Ctrl+Z / Backspace while drawing: the last point taken back (kept for a redo); in an edited path the one the drawing
+        began with goes the path with it."""
+        pen = self.pen
+        nodes = pen["paths"][pen["cur"]]["nodes"]
+        if nodes:
+            pen.setdefault("redo", []).append((pen["cur"], nodes.pop()))
+            pen["sel"] = {(pen["cur"], len(nodes) - 1)} if nodes else set()
+        if not nodes and pen["edit"] is not None:
+            del pen["paths"][pen["cur"]]
+            pen["cur"] = None
+        self.update()
+
+    def _pen_forward(self):
+        """Ctrl+Shift+Z while drawing: the point taken back, put again."""
+        pen = self.pen
+        redo = pen.get("redo")
+        if redo and redo[-1][0] == pen["cur"]:
+            nodes = pen["paths"][pen["cur"]]["nodes"]
+            nodes.append(redo.pop()[1])
+            pen["sel"] = {(pen["cur"], len(nodes) - 1)}
+            self.update()
+
+    def _pen_space(self, on):
+        """Space held in the middle of putting a point (the mouse down): the point itself follows the mouse, the handles stay."""
+        d = self.pen["drag"] if self.pen is not None else None
+        if d is None or d["kind"] != "new":
+            return
+        d["space"] = on
+        if on:
+            d["space_m"] = QPointF(*self._to_canvas(QPointF(self.mapFromGlobal(QCursor.pos()))))
 
     def pen_set_type(self, kind):
         """The toolbar's point types: the selected points (while drawing: the last one) become that kind."""
