@@ -26,7 +26,7 @@ from kiasedesign.app import make_app  # noqa: E402
 
 APP = make_app([])
 
-from kiasecut import edit, library, project, workspace  # noqa: E402
+from kiasecut import components, edit, library, project, workspace  # noqa: E402
 from kiasecut.ui import systempaste  # noqa: E402
 from kiasedesign import document, shots, sysclip  # noqa: E402
 from kiasedesign.window import DesignWindow  # noqa: E402
@@ -82,6 +82,75 @@ class Base(unittest.TestCase):
         ids = [named(s.level(), n)["id"] for n in names]
         s.select(set(ids), ids[0])
         return ids
+
+
+class DesignToCut(Base):
+    def test_layers_become_one_static_compound_at_the_playhead(self):
+        w, s = self.design()
+        rid, eid = self.pick(s, "Rectangle", "Ellipse")
+        keys = {"keys": [[0, 1.0, 0, 0, 0, 0], [20000, 0.2, 0, 0, 0, 0]]}
+        s.apply("k", lambda lvl: edit.find(lvl, eid)[1]["transform"].update(opacity=json.loads(json.dumps(keys))))
+        ext = document.extents(document.boxes(s.level(), 0, only={rid, eid}))
+        w.copy_layers()
+        self.cut.set_playhead(2_000_000) if hasattr(self.cut, "set_playhead") else None
+        at = self.cut.edge_us()
+        n = len(self.cut.history.undo_stack)
+        self.cut.do_paste()
+        self.assertEqual(len(self.cut.history.undo_stack), n + 1)
+        (c,) = self.clips()
+        self.assertEqual((c["type"], c["start_us"]), ("compound", at))
+        comp = self.cut.proj["compounds"][c["compound_id"]]
+        self.assertTrue(comp.get("static"))
+        self.assertFalse(comp.get("kdesign"))                           # (no link to a .kdesign file)
+        self.assertEqual((comp["width"], comp["height"]), (round(ext[2] - ext[0]), round(ext[3] - ext[1])))
+        self.assertEqual(comp["name"], "Ellipse")                      # (the first layer's: the top one)
+        self.assertEqual([k["name"] for k in edit.layers(comp)], [k["name"] for k in edit.layers(s.level()) if k["id"] in (rid, eid)])
+        self.assertEqual(named(comp, "Ellipse")["transform"]["opacity"]["keys"], keys["keys"])      # (keyframes as they were)
+        media = os.path.abspath(self.cut.asset_media_dir())
+        for k in edit.layers(comp):
+            self.assertTrue(os.path.abspath(k["media"]["path"]).startswith(media), k["media"]["path"])
+            self.assertTrue(os.path.isfile(k["media"]["path"]))
+        self.assertEqual(self.cut.timeline.selected_id, c["id"])
+        self.cut.do_paste()                                            # (again: another one, on a track of its own)
+        self.assertEqual(len(self.clips()), 2)
+        self.assertEqual(len({id(t) for t in self.cut.proj["tracks"] if t["clips"]}), 2)
+
+    def test_artboards_one_each_with_their_size_name_and_fill(self):
+        w, s = self.design()
+        a = s.kid
+        s.root["compounds"][a].update(design_fill="#102030")
+        b = s.add_artboard((300, 200))
+        s.rename_artboard(b, "Small")
+        s.pick_boards([a, b], a)
+        w.copy_layers()
+        self.cut.do_paste()
+        got = self.clips()
+        self.assertEqual(len(got), 2)
+        comps = self.cut.proj["compounds"]
+        by = {comps[c["compound_id"]]["name"]: comps[c["compound_id"]] for c in got}
+        self.assertEqual(set(by), {s.root["compounds"][a]["name"], "Small"})
+        big = by[s.root["compounds"][a]["name"]]
+        self.assertEqual((big["width"], big["height"]), (1280, 840))
+        self.assertEqual((by["Small"]["width"], by["Small"]["height"]), (300, 200))
+        fill = edit.layers(big)[-1]                                    # (the artboard's fill: a layer under the others)
+        self.assertEqual(fill["asset"]["family"], "solid")
+        self.assertEqual(len(edit.layers(big)), len(edit.layers(s.root["compounds"][a])) + 1)
+        self.assertEqual(len(edit.layers(by["Small"])), 1)
+
+    def test_a_component_comes_along_once(self):
+        w, s = self.design()
+        self.pick(s, "Rectangle")
+        w.create_component()
+        (inst,) = s.selected_ids
+        s.select({inst}, inst)
+        w.copy_layers()
+        self.cut.do_paste()
+        self.cut.do_paste()
+        comps = self.cut.proj["compounds"]
+        mine = [k for k, v in comps.items() if components.is_component(v)]
+        self.assertEqual(len(mine), 1)                                 # (the second paste shows the project's own)
+        shown = [k["compound_id"] for c in self.clips() for k in edit.layers(comps[c["compound_id"]])]
+        self.assertEqual(shown, mine * 2)
 
 
 class CutToDesign(Base):
@@ -147,8 +216,9 @@ class CutToCut(Base):
         project.link(want)
         made = edit.paste_clips(want, want, win.clipboard, win.edge_us(), False)
         edit.ROOTS.pop()
-        with mock.patch.object(win, "paste_outside") as outside:
+        with mock.patch.object(win, "paste_design") as design, mock.patch.object(win, "paste_outside") as outside:
             win.do_paste()
+        design.assert_not_called()
         outside.assert_not_called()
         self.assertIsNone(md._made)                                    # (its own paste never asks for the other format)
         got = self.clips()

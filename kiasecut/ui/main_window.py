@@ -3740,6 +3740,15 @@ class MainWindow(QMainWindow):
             return sysclip.from_kiasecut(payload, size, sets)
         return make
 
+    def paste_design(self, payload):
+        """Ctrl+V of what was copied in KiaseDesign: each artboard - or the copied layers together - as one 靜態複合片段 at
+        the playhead, on a new track on top (kiasedesign/sysclip.into_kiasecut). Not linked to any .kdesign file."""
+        if not self.ensure_project():
+            return
+        from kiasedesign import sysclip
+        at, media = self.edge_us(), self.asset_media_dir()
+        self._select_new(self.apply_root("貼上", lambda root: sysclip.into_kiasecut(root, self.container(root), payload, at, media)))
+
     def do_paste(self, linked=False):
         """Ctrl+V. In the static compound editor a pasted group gets content of its own; linked (Ctrl+Shift+V, 關聯貼上): it
         goes on sharing the original's, as on the timeline."""
@@ -3748,6 +3757,12 @@ class MainWindow(QMainWindow):
             fw.paste()
             return
         md = QGuiApplication.clipboard().mimeData()
+        if md is not None and md.hasFormat(systempaste.LAYERS_MIME) and not md.hasFormat(systempaste.CLIPS_MIME):
+            from kiasedesign import sysclip              # (copied in KiaseDesign: layers or artboards)
+            payload = sysclip.get(md)
+            if payload is not None and payload.get("kind") in ("layers", "artboards"):
+                self.paste_design(payload)
+                return
         kind, got = systempaste.read(md)
         if kind != "files":
             svg = systempaste.svg_of(md)

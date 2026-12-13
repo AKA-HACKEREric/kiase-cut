@@ -210,3 +210,74 @@ def for_design(payload):
     if not keep:
         return None, left
     return dict(payload, clips=dict(clips, items=keep)), left
+
+
+def _into_media(path, media_dir):
+    """A picture kept in KiaseDesign's cache, copied into the KiaseCut project's Media folder (as importers/kdesign.py
+    does for a linked file); any other path as it is."""
+    import os
+    import shutil
+
+    from . import kdesign
+    if not isinstance(path, str) or not path or os.path.dirname(os.path.abspath(path)) != os.path.abspath(kdesign.assets_dir()):
+        return path
+    dest = os.path.join(media_dir, "KiaseDesign")
+    to = os.path.join(dest, os.path.basename(path))
+    if not os.path.isfile(to) and os.path.isfile(path):
+        os.makedirs(dest, exist_ok=True)
+        shutil.copyfile(path, to + ".tmp")
+        os.replace(to + ".tmp", to)
+    return to.replace("\\", "/") if os.path.isfile(to) else path
+
+
+def into_kiasecut(root, container, payload, at_us, media_dir):
+    """(inside an edit of a KiaseCut project) What KiaseDesign copied, as 靜態複合片段 shown at at_us on new tracks on top of
+    container: each artboard one - as big as it, with its name, over its fill - or the copied layers together - as big
+    as the box round them, named by the first. The layers stay as they are (keyframes, LFOs, effects); a component comes
+    along unless the project has it (one holding a layer of it). The new clips."""
+    from kiasecut import assets, library, project
+    jobs = [dict(payload, boards=[b]) for b in payload["boards"]] if payload["kind"] == "artboards" else [payload]
+    comps = root["compounds"]
+    out = []
+    for job in jobs:
+        s_root, s_kid, crop, fill = scene(job)
+        lvl = s_root["compounds"][s_kid]
+        if job["kind"] == "layers":
+            if crop is None:
+                continue
+            edit.ROOTS.append(s_root)
+            try:
+                document.resize_artboard(s_root, s_kid, (crop.width(), crop.height()), at=(crop.x(), crop.y()))
+            finally:
+                edit.ROOTS.pop()
+        order = edit.layers(lvl)
+        name = job["boards"][0]["name"] if job["kind"] == "artboards" else (order[0].get("name") if order else "")
+        before = set(comps)
+        kid = edit.add_compound(root, static=True, size=(lvl["width"], lvl["height"]))
+        comp = comps[kid]
+        if name:
+            comp["name"] = name
+        if order:
+            p = _stored_clips(edit.copy_clips(lvl, [c["id"] for c in order]))
+            (p,) = clipboard.bring_masters(root, [p], clipboard.masters_of(s_root, [p]), pages=False)
+            made = edit.paste_clips(root, comp, p, 0)
+            edit.flatten_static(comp, root["fps"])
+            edit.set_layer_order(comp, [c["id"] for c in made])
+        if fill is not None:                             # (an artboard's fill is KiaseDesign's own: here a layer under the others)
+            a = assets.make(assets.get("solid.custom"), fill.name(), None, lvl["width"], lvl["height"])
+            c = library.clip_from(assets.item(a, assets.store(media_dir, a)), 0)
+            c.update(asset=a, id=edit.new_clip_id(), name="背景")
+            comp["tracks"].insert(0, {"id": edit.new_track_id(comp), "kind": "video", "name": "背景", "clips": [c]})
+            edit.flatten_static(comp, root["fps"])
+        project.link(root)
+        new = {k: comps[k] for k in set(comps) - before}
+        library.map_paths({"compounds": new}, lambda path, _role=None, _clip=None: _into_media(path, media_dir))
+        for k in new:                                    # (built-in shapes: their pictures among this project's media)
+            for t in comps[k]["tracks"]:
+                for c in t["clips"]:
+                    if c.get("asset") and not (c.get("media") or {}).get("path", "").startswith(media_dir):
+                        w, h = assets.size_at(c["asset"], 0)
+                        c["media"] = {"path": assets.store(media_dir, assets.normalize(c["asset"])), "width": w, "height": h}
+        out.append(edit.place_compound(root, container, kid, None, at_us))
+    project.link(root)
+    return out
