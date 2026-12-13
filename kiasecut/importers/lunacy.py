@@ -83,8 +83,22 @@ def read(path):
     for pg in pages:
         collect(pg.get("layers") or [])
     frames = [l for pg in pages for l in pg.get("layers") or [] if l.get("_t") in ("FRAME", "COMPONENT")]
-    return {"path": path.replace("\\", "/"), "vars": {v["id"]: v.get("value", "0") for v in doc.get("colorVariables", [])},
-            "components": comps, "frames": frames}
+    return {"path": path.replace("\\", "/"), "vars": colour_vars(doc), "components": comps, "frames": frames}
+
+
+def colour_vars(doc):
+    """{colour id: hex} of a document.json: its colour variables (older files' colorVariables; variableCollections - their
+    first theme's value) and colour styles."""
+    out = {v["id"]: v.get("value", "0") for v in doc.get("colorVariables", []) if isinstance(v, dict) and "id" in v}
+    for col in doc.get("variableCollections") or []:
+        for v in col.get("variables") or []:
+            vals = v.get("values") or []
+            if v.get("_t") == "COLOR" and "id" in v and vals and isinstance(vals[0], dict):
+                out.setdefault(v["id"], vals[0].get("value", "0"))
+    for st in doc.get("colorStyles") or []:
+        if isinstance(st, dict) and "id" in st and isinstance(st.get("fill"), str):
+            out.setdefault(st["id"], st["fill"])
+    return out
 
 
 def frame_name(f):
@@ -519,6 +533,8 @@ class Builder:
         self.cw, self.ch = max(1, round(fw * k)), max(1, round(fh * k))
         self.media_dir = media_dir
         self.clips, self.warnings = [], []
+        self.tag = False                    # (KiaseDesign's .free: each clip told the layer it was made of - free_id - and
+        self._src, self.at = [], {}         # where each layer was: at[layer id] = its matrix, layer px -> canvas px)
 
     # colours and paints
     def colour(self, f):
@@ -589,6 +605,8 @@ class Builder:
         if flip_v:
             tf["flip_v"] = True
         c.update(id=edit.new_clip_id(), start_us=0, duration_us=US, source_start_us=0, transform=tf)
+        if self.tag and self._src and "free_id" not in c:
+            c["free_id"] = self._src[-1]
         self.clips.append(c)
         return c
 
@@ -647,6 +665,16 @@ class Builder:
     def layer(self, l, parent, as_group=False):
         """Clips of layer l, whose parent's matrix (frame px -> canvas px) is parent. as_group: a group-like layer becomes a
         group clip even when it needs none (it gets an effect)."""
+        if not self.tag or not l.get("id") or (self._src and self._src[-1] == l["id"]):
+            return self._layer(l, parent, as_group)
+        self.at.setdefault(l["id"], mul(parent, matrix(l)))
+        self._src.append(l["id"])
+        try:
+            return self._layer(l, parent, as_group)
+        finally:
+            self._src.pop()
+
+    def _layer(self, l, parent, as_group=False):
         if hidden(l):                                       # (made all the same, on hidden tracks: as in Lunacy, there to show)
             n = len(self.clips)
             try:
@@ -663,7 +691,7 @@ class Builder:
             return self.blurred(l, parent, *blur)
         inner = lone_text(l)
         if inner is not None:
-            return self.layer(inner, parent, as_group)
+            return self._layer(inner, parent, as_group)          # (the SHAPE it is in is the layer it was made of)
         blend = BLENDS.get(l.get("blendMode")) if l.get("blendMode") else None
         if blend:                                           # (a blend mode KiaseCut has: on the clip it makes, one group of several)
             n = len(self.clips)
@@ -762,6 +790,8 @@ class Builder:
             self.layer(ch, m)
         g = self.grouped(n, name, force=True)
         g["matte"] = {"on": True, "show": False, "invert": False, "body": True}
+        if self.tag and mask.get("id") and all(ch.get("id") for ch in kids):
+            g["free_id"] = "+".join([mask["id"]] + [ch["id"] for ch in kids])     # (no layer of its own: these, side by side)
 
     def _shows(self, f):
         """Whether fill f draws anything (on, and not see-through)."""
