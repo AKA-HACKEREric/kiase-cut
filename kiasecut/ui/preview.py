@@ -417,6 +417,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         self.measure = None                              # (selection rect, other rect) while Alt is held over another clip or the canvas
         self.guide_live = None                           # ([x], [y]) while a reference line is dragged
         self.show_guides = True                          # 輔助線: the frame, handles and notes drawn over the picture (off: just the picture)
+        self.whole_px = False                            # (KiaseDesign's) a drag ends on whole px - moved to them, sized to them; Ctrl: free
         self.mask_mode = False
         self.gizmo_node = None                  # the node of that node effect whose handles they are
         self.gizmo = None                       # id of the effect whose handles (gizmos.py) are on the canvas (編輯控制點)
@@ -2789,6 +2790,9 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             else:
                 dx, dy, self.guides = self._snap(self._union(boxes), dx, dy, self._others_ext(d),
                                                  SNAP_PX * self._k())
+                if self.whole_px:                              # (its left / top edge on a whole px)
+                    l, _r, t, _b = self._union(boxes)
+                    dx, dy = round(l + dx) - l, round(t + dy) - t
             if d.get("modal"):                                 # (G: X / Y keep it to one way, a typed number is the way)
                 axis = d["axis"]
                 if typed is not None:
@@ -2952,6 +2956,8 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
                 nw, grown[0] = (abs(px - ax) * (2 if centre else 1) / (abs(box.s) or 1.0)), (px - ax) / 2
             if not h0 and sy:
                 nh, grown[1] = (abs(py - ay) * (2 if centre else 1) / (abs(box.sy) or 1.0)), (py - ay) / 2
+            if self.whole_px and not mods & Qt.ControlModifier:     # (whole px wide and high; Ctrl: free)
+                nw, nh = (max(least, round(nw)) if sx or tied else nw), (max(least, round(nh)) if sy or tied else nh)
             kx, ky = (nw / w0 if w0 else 1.0), (nh / h0 if h0 else 1.0)
             if sized:
                 vals = {sized: {"w": round(nw, 1), "h": round(nh, 1)}, "transform": {}}

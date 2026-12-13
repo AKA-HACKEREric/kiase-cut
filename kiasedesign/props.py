@@ -97,6 +97,14 @@ def icon_button(name, tip="", slot=None, enabled=True, checkable=False, text=Non
     return b
 
 
+class TrimSpin(SpinBox):
+    """A number field that writes its decimals only where the value has them: 138, 138.5 (a layer moved with Ctrl is off
+    the whole px, and it shows)."""
+
+    def textFromValue(self, v):
+        text = f"{v:.{self.decimals()}f}"
+        return text.rstrip("0").rstrip(".") if "." in text else text
+
 class Section(Card):
     """One card: a title row (its words, then what sits at its right) and a body. folded: the body starts closed, the title
     row has a chevron."""
@@ -276,7 +284,8 @@ class DesignPanel(QWidget):
         return section
 
     def number(self, key, label, lo, hi, step=1.0, decimals=0, suffix="", enabled=True):
-        """A labelled number field (inspector.SpinBox): self.fields[key]; edited -> self.set_value(key, value)."""
+        """A labelled number field (inspector.SpinBox): self.fields[key]; edited -> self.set_value(key, value). decimals
+        shown only where the value has them (12, 12.5)."""
         box = QWidget()
         lay = QHBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -286,7 +295,7 @@ class DesignPanel(QWidget):
             tag.setStyleSheet(theme.sheet("color: @text_muted;"))
             tag.setFixedWidth(14)
             lay.addWidget(tag)
-        sp = SpinBox()
+        sp = TrimSpin()
         sp.set_limits(lo, hi)
         sp.setDecimals(decimals)
         sp.setSingleStep(step)
@@ -385,15 +394,15 @@ class DesignPanel(QWidget):
             pos.form.addLayout(row)
         g = QGridLayout()
         g.setHorizontalSpacing(6)
-        g.addWidget(self.number("X", "X", -1e6, 1e6), 0, 0)           # (an artboard's: where it is on the page)
-        g.addWidget(self.number("Y", "Y", -1e6, 1e6), 0, 1)
+        g.addWidget(self.number("X", "X", -1e6, 1e6, decimals=2), 0, 0)           # (an artboard's: where it is on the page)
+        g.addWidget(self.number("Y", "Y", -1e6, 1e6, decimals=2), 0, 1)
         flips = QHBoxLayout()
         flips.setSpacing(0)
         flips.addWidget(icon_button("flip_h", tr("水平翻轉"), lambda: self.flip("flip_h"), enabled=not art))
         flips.addWidget(icon_button("flip_v", tr("垂直翻轉"), lambda: self.flip("flip_v"), enabled=not art))
         g.addLayout(flips, 0, 2)
-        g.addWidget(self.number("W", "W", 0, 1e5), 1, 0)
-        g.addWidget(self.number("H", "H", 0, 1e5), 1, 1)
+        g.addWidget(self.number("W", "W", 0, 1e5, decimals=2), 1, 0)
+        g.addWidget(self.number("H", "H", 0, 1e5, decimals=2), 1, 1)
         lock = icon_button("link" if self.aspect_locked else "unlink", tr("鎖定長寬比"), checkable=True)
         lock.setChecked(self.aspect_locked)
 
