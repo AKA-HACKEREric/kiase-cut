@@ -1142,6 +1142,9 @@ class MainWindow(QMainWindow):
         lp.mediaDropped.connect(lambda ids, paths, above, g: self.layer_drop(ids, paths, above, None, g or None))
         lp.movedInto.connect(self.layers_into_group)
         lp.movedOut.connect(self.layers_out_of_group)
+        lp.list.nested = True                    # (Lunacy's / Figma's drop: a line where the rows go, left = an outer level)
+        lp.list.setDropIndicatorShown(False)     # (Qt's line knows nothing of groups: the list draws its own)
+        lp.dropped.connect(self.layers_dropped)
         lp.fxDropped.connect(self.layer_fx_drop)
         lp.replaceDropped.connect(self.replace_source)
         lp.renameRequested.connect(lambda cid: self.on_clip_action("rename", cid))
@@ -5552,6 +5555,37 @@ class MainWindow(QMainWindow):
                 edit.set_layer_order(level, want)
             return out
         self.apply_root("移出群組", fn)
+        self._update_layers()                            # (refused: the list as it was)
+
+    def layers_dropped(self, ids, parent, order):
+        """Layers dragged in the layer list and dropped where its line showed: into group parent ("": the level), out of
+        their own groups as they must to get there, then stacked as order (parent's layers, top first) - one undo step."""
+        if not self.proj:
+            return
+        gid = parent or None
+
+        def fn(root):
+            level = self.container(root)
+            out = [cid for cid in ids if gid is None and edit.layer_parent(level, cid) is not None]
+            if out:
+                edit.move_out_of_group(root, level, out)
+            need = [cid for cid in ids if gid is not None and edit.layer_parent(level, cid) != gid]
+            if need:
+                edit.move_into_group(root, level, need, gid)
+            holder = edit.find(level, gid)[1] if gid else level
+            have = [c["id"] for c in edit.layers(holder)]
+            want = [i for i in order if i in have]
+            want += [i for i in have if i not in want]
+            if want != have:
+                edit.set_layer_order(level, want, gid)
+            return True
+        now = self.container(self.proj)
+        was = {cid: edit.layer_parent(now, cid) for cid in ids}
+        label = ("移入群組" if gid and any(p != gid for p in was.values()) else
+                 "移出群組" if any(p != gid for p in was.values()) else "圖層順序")
+        if self.apply_root(label, fn) is not None and gid:
+            self.layers.opened.add(gid)
+            self.timeline.open_groups.add(gid)
         self._update_layers()                            # (refused: the list as it was)
 
     def move_into_group(self, ids, gid, track_id=None, start_us=None):

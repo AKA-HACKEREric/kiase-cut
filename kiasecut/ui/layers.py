@@ -138,6 +138,11 @@ class LayerList(QListWidget):
     def drop_target(self, pos):
         """(group id or "", how many of its layers are above) for a drop at pos: between two rows
         (the nearer gap), in the group whose layers are there; on a group's row: at its top."""
+        if self.nested:                                 # (where the line shows, as for rows dragged in the list)
+            t = self.nested_target(pos, [""])
+            if t is None:
+                return "", 0
+            return t["parent"], sum(1 for i in range(t["at"]) if (self.item(i).data(PARENT) or "") == t["parent"])
         g = self._on_group(pos)
         if g is not None:
             return g.data(ROLE), 0
@@ -187,8 +192,12 @@ class LayerList(QListWidget):
             e.setDropAction(Qt.CopyAction)
             e.accept()
             lit = self._replace_rows(e)
-            if lit != self.replacing:
-                self.replacing = lit
+            hint = None
+            if self.nested and not lit:
+                t = self.nested_target(e.position(), [""])
+                hint = t and t["hint"]
+            if lit != self.replacing or hint != self.hint:
+                self.replacing, self.hint = lit, hint
                 self.viewport().update()
         else:
             super().dragMoveEvent(e)
@@ -249,7 +258,7 @@ class LayerList(QListWidget):
             return
         md, pos = e.mimeData(), e.position()
         group, at = self.drop_target(pos)
-        lit, self.replacing = self._replace_rows(e), []
+        lit, self.replacing, self.hint = self._replace_rows(e), [], None
         self.viewport().update()
         if lit:                                         # Alt: the layer's (layers') source
             ident = bytes(md.data(MEDIA_MIME)).decode("utf-8").split(",")[0]
