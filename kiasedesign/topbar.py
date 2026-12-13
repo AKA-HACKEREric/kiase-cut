@@ -69,7 +69,9 @@ class TopBar(QWidget):
         self.zoom.setText("100%")
         self.zoom.setAutoRaise(True)
         self.zoom.setPopupMode(QToolButton.InstantPopup)
-        self.zoom.setMinimumWidth(64)
+        # (a fixed size: a new % no longer asks the window to lay itself out again, which repainted all of it - the layer
+        # panel's rows, every card - each notch of the wheel, 40 ms)
+        self.zoom.setFixedSize(max(64, self.zoom.fontMetrics().horizontalAdvance("25600%") + 30), self.zoom.sizeHint().height())
         lay.addWidget(self.zoom)
         self._build_menus()
 

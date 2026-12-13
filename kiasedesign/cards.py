@@ -22,6 +22,9 @@ class Card(QWidget):
         self.setObjectName("card_" + name)
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.setAutoFillBackground(False)
+        # (it paints every pixel of itself: Qt then leaves it out of what the canvas under it dirties - a pan, a zoom,
+        # a drag step no longer repaints the layer panel's rows and every button on the cards, 20 ms a step)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
 
     def paintEvent(self, e):
         p = QPainter(self)

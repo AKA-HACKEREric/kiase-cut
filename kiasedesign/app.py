@@ -7,6 +7,12 @@ from PySide6.QtWidgets import QApplication
 
 from kiasecut import i18n
 
+# The canvas is an ordinary widget here, not KiaseCut's GPU one (設定 > 預覽用 GPU 繪圖): the cards lie over it, and Qt paints
+# all that is over and under a QOpenGLWidget again for each picture it shows - every card, the layer panel's rows and their
+# buttons - at each step of a pan, a zoom, a drag (40 - 50 ms a step against 12); KiaseDesign draws its canvas on the CPU
+# all the same. (Read when kiasecut.ui.preview is first imported, after this. KIASECUT_PREVIEW_GL=1: the GPU one again.)
+os.environ.setdefault("KIASECUT_PREVIEW_GL", "0")
+
 
 def make_app(argv=None):
     """The QApplication with KiaseCut's look (style, palette, style sheet) and the app-wide helpers the widgets assume."""
