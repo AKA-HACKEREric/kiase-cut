@@ -21,7 +21,7 @@ Lunacy knows of it that KiaseDesign does not; a changed or a new one is written 
                                 Lunacy has not...) - told beforehand (losses())
 
 Frames keep what the file had of them (export settings, a component's id...); pages their place and zoom; the document its
-colour variables and styles; the zip what else it held (shared libraries, pictures still used). The format has no public
+colour variables and styles; the zip all else it held (shared libraries, pictures, ...). The format has no public
 description: it is what Lunacy 14 writes (meta.json version 8), read from files it made.
 """
 import base64
@@ -43,11 +43,11 @@ from kiasecut.importers import lunacy
 from . import document
 
 EXT = ".free"
+OWN_FILES = ("document.json", "meta.json", "preview.webp")     # (written again each time; and pages/)
 META = {"version": 8, "app": "lunacy", "variant": "Standalone", "appVersion": "14.1.0.0"}   # (a file made here)
 BG = "#fill"                                                # (free_id of the layer a frame's gradient fill was made into)
 RIGID = ("x", "y", "rotation", "flip_h", "flip_v")          # (what moving a layer changes: its Lunacy matrix follows)
-KEEP = ("locked", "export", "constraints", "skipConstraints", "lockAspect", "expand", "breakMask")   # (what a layer written
-FRAME_KEEP = KEEP + ("componentId", "version", "viewport", "backgroundInExport", "clipContent", "radius")  # again keeps)
+KEEP = ("export", "constraints", "skipConstraints", "lockAspect", "expand", "breakMask")   # (what a layer written again keeps)
 BLEND_OF = {v: k for k, v in lunacy.BLENDS.items()}
 BOOL_OF = {"union": 0, "subtract": 1, "intersect": 2, "xor": 3, "difference": 3, "exclude": 3}
 PICTURE_DPI = 192                                           # a layer Lunacy cannot show: drawn at 2x
@@ -68,6 +68,8 @@ class Source:
         self.layers, self.at = {}, {}
         self.files = {}                 # zip name -> bytes (images/, shared/...)
         self.sigs, self.where = {}, {}
+        self.flags = {}                 # free_id -> (hidden, locked) of the track it was opened on
+        self.fills = {}                 # frame id -> (design_fill, design_fill_on) as it was opened
         self.warnings = []
 
 
@@ -89,10 +91,12 @@ def read(path):
                 src.meta = json.loads(z.read("meta.json"))
             pages = []
             for pid in src.document.get("pages") or []:
-                if f"pages/{pid}.json" in names:
-                    pages.append(json.loads(z.read(f"pages/{pid}.json")))
-            for n in names:
-                if not n.endswith("/") and n.split("/")[0] in ("images", "shared"):
+                if isinstance(pid, str) and f"pages/{pid}.json" in names:
+                    pg = json.loads(z.read(f"pages/{pid}.json"))
+                    if isinstance(pg, dict):
+                        pages.append(pg)
+            for n in names:                                 # (all the rest, written back as it was: pictures, libraries...)
+                if not n.endswith("/") and n not in OWN_FILES and not n.startswith("pages/"):
                     src.files[n] = z.read(n)
     except (OSError, KeyError, ValueError, zipfile.BadZipFile) as exc:
         raise Damaged(str(exc)) from exc
@@ -117,14 +121,18 @@ def read(path):
     edit.ROOTS.append(root)
     try:
         for pg in pages:
+            if not isinstance(pg, dict) or not pg.get("id"):
+                continue
             src.pages[pg["id"]] = {k: v for k, v in pg.items() if k != "layers"}
             page = {"id": document._new_page_id(), "name": pg.get("name") or tr("頁面"), "artboards": [], "free_id": pg["id"]}
             root["pages"].append(page)
             loose = []
             for l in pg.get("layers") or []:
+                if not isinstance(l, dict):
+                    continue
                 if l.get("_t") in ("FRAME", "COMPONENT"):
                     _artboard(root, ldoc, l, page, src)
-                elif isinstance(l, dict):
+                else:
                     loose.append(l)
             if loose:
                 _pasteboard(root, ldoc, loose, page, src)
@@ -132,12 +140,29 @@ def read(path):
             document.add_page(root)
         elif not any(pg["artboards"] for pg in root["pages"]):
             document.add_artboard(root, root["pages"][0])
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, ZeroDivisionError) as exc:
+        raise Damaged(f"{type(exc).__name__}: {exc}") from exc         # (a file not as Lunacy writes them)
     finally:
         edit.ROOTS.pop()
     project.link(root)
     assets.restore_project(root, document.media_dir())
+    _lock(root, src)
     _remember(root, src)
     return root, src
+
+
+def _lock(root, src):
+    """The tracks of clips made of a layer locked in Lunacy locked (written back locked while they stay so)."""
+    def walk(tracks):
+        for tr_ in tracks:
+            keys = {c.get("free_id") for c in tr_.get("clips") or []}
+            if len(keys) == 1 and (src.layers.get(next(iter(keys))) or {}).get("locked"):
+                tr_["locked"] = True
+            for c in tr_.get("clips") or []:
+                if project.is_group(c):
+                    walk(c["tracks"])
+    for lvl in _levels(root):
+        walk(lvl["tracks"])
 
 
 class _Builder(lunacy.Builder):
@@ -147,12 +172,15 @@ class _Builder(lunacy.Builder):
         super().__init__(*a, **k)
         self.tag = True
         self.fill_hex = None
+        self._masks = set()
 
     def background(self):
         try:
             col = self.fill(self.frame)
         except lunacy.Unsupported:
             col = None
+            self.warnings.append(tr("「{name}」的背景 KiaseDesign 畫不出來，存回 .free 時照原樣保留").format(
+                name=lunacy.frame_name(self.frame)))
         if isinstance(col, dict):                         # (a gradient: the importer's layer, told it is the frame's fill)
             n = len(self.clips)
             super().background()
@@ -164,16 +192,53 @@ class _Builder(lunacy.Builder):
 
     BOOL_OPS = {0: "union", 1: "subtract", 2: "intersect", 3: "xor"}
 
+    def layer(self, l, parent, as_group=False):
+        """The importer's; a layer of the file that makes no clip (see-through, nothing to fill, an empty group, a hidden one that
+        cannot be made...) an empty one in its place that keeps it: written back as the file had it while it is left alone."""
+        own = bool(l.get("id")) and not self._plain and not (self._src and self._src[-1] == l["id"]) \
+            and l["id"] not in self._masks
+        n = len(self.clips)
+        got = super().layer(l, parent, as_group)
+        if own and len(self.clips) == n:
+            self.hold(l, parent)
+        return got
+
+    def masked(self, mask, kids, m, name):
+        self._masks.add(mask.get("id"))                   # (the mask must make one clip itself: never a stand-in)
+        try:
+            return super().masked(mask, kids, m, name)
+        finally:
+            self._masks.discard(mask.get("id"))
+
+    def hold(self, l, parent):
+        """An empty clip standing for layer l (its box, where it is) - a hidden one on a hidden track."""
+        m = lunacy.mul(parent, lunacy.matrix(l))
+        self.at.setdefault(l["id"], m)
+        try:
+            w, h = (float(v) for v in l.get("size") or (1, 1))
+        except (TypeError, ValueError):
+            w, h = 1.0, 1.0
+        p = {"key": "empty", "family": "empty", "w": max(w, 1.0), "h": max(h, 1.0)}
+        c = self.asset_clip(p, lunacy.layer_name(l))
+        rot, _sx, _sy = lunacy.decompose(m)
+        self.place(c, *lunacy.apply(m, w / 2, h / 2), rot)
+        c["free_id"] = l["id"]
+        if lunacy.hidden(l):
+            c["_hidden"] = True
+        return c
+
     def _layer(self, l, parent, as_group=False):
         """A SHAPE whose parts are each combined one way, said outright (boolOp on every one after the first: Lunacy's boolean
         shape, KiaseDesign's own written back) is a boolean group of them, still editable; any other layer as the importer
         makes it (outlines without a boolOp are filled even-odd: a letter's holes)."""
-        kids = [ch for ch in l.get("layers") or [] if not lunacy.hidden(ch)]
+        kids = list(l.get("layers") or [])
         ops = {int(ch.get("boolOp", 0) or 0) for ch in kids[1:]}
-        plain = not any(k in l for k in ("blur", "shadows", "mask", "blendMode")) and float(l.get("opacity", 1.0)) >= 1
+        plain = not any(k in l for k in ("blur", "shadows", "mask", "blendMode")) and float(l.get("opacity", 1.0)) >= 1 \
+            and not lunacy.hidden(l)
         if l.get("_t") != "SHAPE" or len(kids) < 2 or len(ops) != 1 or ops.pop() not in self.BOOL_OPS or not plain \
-                or any("boolOp" not in ch for ch in kids[1:]) or not lunacy.fills_of(l) or lunacy.borders_of(l) \
-                or any(ch.get("_t") not in lunacy.PATH_KINDS + ("SHAPE",) or ch.get("blur") or ch.get("mask") for ch in kids):
+                or any("boolOp" not in ch for ch in kids[1:]) or not self._solid(l) or lunacy.borders_of(l) \
+                or any(ch.get("_t") not in lunacy.PATH_KINDS + ("SHAPE",) or lunacy.hidden(ch)
+                       or any(ch.get(k) for k in ("blur", "mask", "shadows", "blendMode")) for ch in kids):
             return super()._layer(l, parent, as_group)
         op = self.BOOL_OPS[int(kids[1].get("boolOp", 0) or 0)]
         fills = lunacy.fills_of(l)                          # (filled as the shape is: a boolean group is painted as its first part)
@@ -187,6 +252,13 @@ class _Builder(lunacy.Builder):
             return
         g["matte"] = dict(project.GROUP_MATTE_DEFAULT, boolean=op)
 
+    def _solid(self, l):
+        """Whether layer l is filled with one plain colour (what a boolean group is painted with, and written back as)."""
+        try:
+            return isinstance(self.fill(l), list)
+        except lunacy.Unsupported:
+            return False
+
     def build(self):
         """The frame's layers; one that cannot be made (lunacy.Unsupported) an empty layer in its place that keeps it: written
         back as the file had it while it is left alone."""
@@ -199,14 +271,7 @@ class _Builder(lunacy.Builder):
                 del self.clips[n:]
                 if not l.get("id"):
                     continue
-                self.at.setdefault(l["id"], lunacy.matrix(l))
-                w, h = (float(v) for v in l.get("size") or (1, 1))
-                m = lunacy.matrix(l)
-                p = {"key": "empty", "family": "empty", "w": max(w, 1.0), "h": max(h, 1.0)}
-                c = self.asset_clip(p, lunacy.layer_name(l))
-                rot, _sx, _sy = lunacy.decompose(m)
-                self.place(c, *lunacy.apply(m, w / 2, h / 2), rot)
-                c["free_id"] = l["id"]
+                self.hold(l, lunacy.IDENTITY)
                 self.warnings.append(tr("「{name}」KiaseDesign 畫不出來（{what}），存回 .free 時照原樣保留").format(
                     name=lunacy.layer_name(l), what=exc))
         return self.clips
@@ -235,6 +300,8 @@ def _artboard(root, ldoc, frame, page, src):
     kid, comp = _level(root, b, clips, lunacy.frame_name(frame), b.cw, b.ch)
     comp["design_fill"] = b.fill_hex or document.ARTBOARD_FILL
     comp["design_fill_on"] = b.fill_hex is not None
+    if frame.get("id"):
+        src.fills[frame["id"]] = (comp["design_fill"], comp["design_fill_on"])
     if frame.get("clipContent") is False:
         comp["design_clip"] = False
     comp["free_id"] = frame.get("id")
@@ -298,18 +365,23 @@ def _visit(tracks, W, H, t_us, xf, fn, fps):
                 _visit(c["tracks"], W, H, project.source_time(c, t), QTransform().translate(-W / 2, -H / 2) * world, fn, fps)
 
 
-def _parts(level, t_us, fps):
-    """{free_id: ([clips], [worlds])} of a level: the outermost clips made of each Lunacy layer, in drawing order."""
+def _parts(level, t_us, fps, xf=None, inside=None):
+    """{free_id: ([clips], [worlds], [tracks])} of a level: the outermost clips made of each Lunacy layer, in drawing order
+    (worlds: clip space -> the canvas xf puts the level on; the level's own canvas without one). inside: a list given each of
+    those clips that is a group, with its world and its time (what is in it: the layers it was made of)."""
     out = {}
 
-    def fn(c, world, _tr):
+    def fn(c, world, tr_):
         key = c.get("free_id")
         if isinstance(key, str) and key:
-            got = out.setdefault(key, ([], []))
+            got = out.setdefault(key, ([], [], []))
             got[0].append(c)
             got[1].append(world)
+            got[2].append(tr_)
+            if inside is not None and project.is_group(c):
+                inside.append((c, world))
             return True                              # (what is in it is part of it)
-    _visit(level["tracks"], level["width"], level["height"], t_us, QTransform(), fn, fps)
+    _visit(level["tracks"], level["width"], level["height"], t_us, xf or QTransform(), fn, fps)
     return out
 
 
@@ -323,11 +395,28 @@ def _levels(root):
 
 
 def _remember(root, src):
+    """What every Lunacy layer's clips were as opened - those in a group too, so that what is left alone in a group that
+    changed is still written as the file had it; where they were on their level's canvas, their track's flags."""
     fps = float(root.get("fps") or document.FPS)
     for lvl in _levels(root):
-        for key, (clips, worlds) in _parts(lvl, 0, fps).items():
-            src.sigs[key] = _sig(clips, worlds)
-            src.where[key] = worlds[0]
+        _remember_in(lvl["tracks"], lvl["width"], lvl["height"], 0, QTransform(), src, fps)
+
+
+def _remember_in(tracks, W, H, t_us, xf, src, fps):
+    groups = []
+    for key, (clips, worlds, trs) in _parts({"tracks": tracks, "width": W, "height": H}, t_us, fps, xf, groups).items():
+        if key in src.sigs:                             # (a layer's own clip in what it was made into: the outer one counts)
+            continue
+        src.sigs[key] = _sig(clips, worlds)
+        src.where[key] = worlds[0]
+        src.flags[key] = _flags(trs[0])
+    for g, world in groups:
+        t = project.stepped(g, t_us - g["start_us"])
+        _remember_in(g["tracks"], W, H, project.source_time(g, t), QTransform().translate(-W / 2, -H / 2) * world, src, fps)
+
+
+def _flags(track):
+    return bool(track.get("hidden")), bool(track.get("locked"))
 
 
 # -- writing -----------------------------------------------------------------------------------------------------------
@@ -435,18 +524,26 @@ class Writer:
         return out
 
     def frame(self, lvl, x, y):
+        """A frame's JSON: what the file had of it (its border, shadows, export settings...) but its name, place, size, fill and
+        layers - its fill as the file had it while it is left as it was opened."""
         fid = lvl.get("free_id")
         orig = self.src.layers.get(fid) if self.src and fid else None
-        d = {k: copy.deepcopy(v) for k, v in (orig or {}).items() if k in FRAME_KEEP or k == "_t"}
+        self.skip = set()                                   # (a copy's fill layer, in another frame, is a layer of it)
+        d = {k: copy.deepcopy(v) for k, v in (orig or {}).items() if k not in ("layers", "fill", "fills", "fillId")}
         d.setdefault("_t", "FRAME")
         d["id"] = self._id(fid)
         d["name"] = lvl.get("name") or "Frame"
-        d["transform"] = [_num(x), _num(y)]
+        d.pop("pos", None)
+        m = list(lunacy.matrix(orig)) if orig else [1, 0, 0, 0, 1, 0]
+        m[2], m[5] = x, y
+        d["transform"] = _matrix(_qt(m))
         d["size"] = [_num(lvl["width"]), _num(lvl["height"])]
         d.setdefault("breakMask", True)
         bg = f"{fid}{BG}"
         parts = _parts(lvl, self.t, self.fps).get(bg) if orig and self.src else None
-        if parts and self.src.sigs.get(bg) == _sig(*parts):
+        fill = (lvl.get("design_fill"), lvl.get("design_fill_on", True))
+        if parts and self.src.sigs.get(bg) == _sig(parts[0], parts[1]) \
+                or orig and not parts and self.src.fills.get(fid) == fill and f"{fid}{BG}" not in self.src.sigs:
             d.update({k: copy.deepcopy(orig[k]) for k in ("fill", "fills", "fillId") if k in orig})
             self.skip.add(bg)
         elif lvl.get("design_fill_on", True):
@@ -461,7 +558,7 @@ class Writer:
         return d
 
     def _id(self, want):
-        if isinstance(want, str) and want and "+" not in want and want not in self.used:
+        if isinstance(want, str) and want and "+" not in want and BG not in want and want not in self.used:
             self.used.add(want)
             return want
         nid = new_id()
@@ -474,7 +571,7 @@ class Writer:
         return self.tracks(lvl["tracks"], lvl["width"], lvl["height"], self.t, QTransform(), lvl)
 
     def tracks(self, tracks, W, H, t_us, xf, lvl=None):
-        found = _parts({"tracks": tracks, "width": W, "height": H}, t_us, self.fps) if self.src else {}
+        found = _parts({"tracks": tracks, "width": W, "height": H}, t_us, self.fps, xf) if self.src else {}
         done = set()
         out = []
         for tr_ in tracks:
@@ -491,27 +588,30 @@ class Writer:
                 if key in done or key in self.skip:
                     continue
                 if key and key in found:
-                    got = self.kept(key, found[key], xf)
+                    got = self.kept(key, found[key])
                     if got is not None:
                         done.add(key)
+                        flags = _flags(tr_)
+                        if flags != self.src.flags.get(key, flags):     # (hidden / locked here since: as it is now)
+                            for o in got:
+                                _set_flags(o.d, *flags)
                         out += got
                         continue
                 got = self.clip(c, tr_, world, W, H, t, t_us, xf)
                 if got is not None:
-                    if tr_.get("hidden"):
-                        got.d["hidden"] = True
-                    if tr_.get("locked"):
-                        got.d["locked"] = True
+                    _set_flags(got.d, *_flags(tr_))
                     out.append(got)
         return out
 
-    def kept(self, key, parts, xf):
+    def kept(self, key, parts):
         """[_Out] of the Lunacy layers clips were made of, as the file had them, when nothing of them changed but where they
-        are (they moved, turned or flipped together); else None."""
+        are (they moved, turned or flipped together); else None - also when one of their ids (or of a layer in them) is
+        already written: a copy of the layer made in KiaseDesign, written before it."""
         src = self.src
-        clips, worlds = parts
+        clips, worlds = parts[0], parts[1]
         ids = key.split("+")
-        if src.sigs.get(key) != _sig(clips, [w for w in worlds]) or any(i not in src.layers or i in self.used for i in ids):
+        if src.sigs.get(key) != _sig(clips, worlds) or any(i not in src.layers for i in ids) \
+                or any(i in self.used for i in ids for i in _ids(src.layers[i])):
             return None
         then = src.where.get(key)
         if then is None:
@@ -532,9 +632,7 @@ class Writer:
         return out
 
     def _mark(self, d):
-        self.used.add(d.get("id"))
-        for ch in d.get("layers") or []:
-            self._mark(ch)
+        self.used.update(_ids(d))
 
     def clip(self, c, track, world, W, H, t, t_us, xf):
         """An _Out of one clip written from what it is now, or None (it draws nothing); the Lunacy layer it was made of (one
@@ -547,8 +645,16 @@ class Writer:
         for k in KEEP:
             if k in orig and k not in d:
                 d[k] = copy.deepcopy(orig[k])
+        name = d.get("name") or lunacy.layer_name(orig)
+        if orig.get("_t") == "INSTANCE":
+            self.lost(tr("元件實例（變成一般群組）"), name)
+        if orig.get("shadows") and d.get("_t") != "TEXT" or orig.get("blendMode") and "blendMode" not in d:
+            self.lost(tr("陰影、混合模式（變成圖片）"), name)
+        if any(k in orig for k in ("fillId", "borderId")) or any(isinstance(f, dict) and f.get("colorId")
+                                                                for f in lunacy.fills_of(orig) + lunacy.borders_of(orig)):
+            self.lost(tr("顏色變數的連結（留下顏色）"), name)
         made = {lunacy.layer_name(orig), (orig.get("text") or "")[:20]}     # (the names the importer gives it)
-        if d.get("name") in made:
+        if d.get("name") in made or c["type"] == "text" and not c.get("named"):    # (a text named by its words: still so)
             if "name" in orig:
                 d["name"] = orig["name"]
             else:
@@ -563,6 +669,8 @@ class Writer:
         if why:
             self.lost(tr("{why}（變成圖片）").format(why=why), name)
             return self.picture(c, track, W, H, t_us, xf)
+        for what in _unwritten(c):
+            self.lost(tr("{what}（不會存進 .free）").format(what=what), name)
         d = {"_t": "RECT", "id": self._id(c.get("free_id")), "name": name}
         op = float(curves.value((c.get("transform") or {}).get("opacity", 1.0), t))
         if op < 1:
@@ -673,7 +781,7 @@ class Writer:
         from kiasecut import components
         self.lost(tr("元件實例（變成一般群組）"), d["name"])
         comp = components.content(c, t)
-        w2, h2 = comp["width"], comp["height"]
+        w2, h2 = max(comp["width"], 1), max(comp["height"], 1)
         k = min(W / w2, H / h2)
         inner = QTransform().translate(-w2 / 2, -h2 / 2) * QTransform().scale(k, k) * world
         kids = self.tracks(comp["tracks"], w2, h2, project.source_time(c, t), inner)
@@ -756,14 +864,26 @@ class Writer:
     def text(self, c, d, world, W, H, t):
         spec = textvars.spec_at(c["text"], t, render.TEXT_FIELDS, self.fps)
         bw, bh = textlayout.box_size(spec, H)
-        m, size = _boxed(QTransform().translate(-bw / 2, -bh / 2) * world, bw, bh)
+        orig = self.src.layers.get(c.get("free_id")) if self.src else None
+        orig = orig if orig and orig.get("_t") == "TEXT" else None
+        x0 = -bw / 2
+        if orig is not None and spec.get("box_w"):          # (the importer's box is wider than Lunacy's: as wide as it was)
+            align = spec.get("align", "left")
+            wider = 1.0 if align == "justify" else 1.5 if not orig.get("behavior") else 1.03
+            lw = bw / wider
+            x0 = {"left": -bw / 2, "right": bw / 2 - lw}.get(align, -lw / 2)
+            bw = lw
+        m, size = _boxed(QTransform().translate(x0, -bh / 2) * world, bw, bh)
         k = size[0] / bw if bw else 1.0
         unit = textlayout.PX_PER_FONT_UNIT * H / 1080
         px = float(spec.get("size", 40)) * unit * k
         fpath = spec.get("font_path") or project.DEFAULT_FONT
         d.update({"_t": "TEXT", "size": [_num(v) for v in size], "text": spec.get("content", ""), "font": _ps_name(fpath),
                   "fontSize": _num(px), "fill": _hex(list(spec.get("color") or (1, 1, 1))[:3] + [1.0])})
-        if spec.get("box_w"):
+        if orig is not None:
+            if "behavior" in orig:
+                d["behavior"] = orig["behavior"]
+        elif spec.get("box_w"):
             d["behavior"] = 1
         al = {"left": 0, "right": 1, "center": 2, "justify": 3}.get(spec.get("align", "left"), 0)
         if al:
@@ -806,6 +926,51 @@ class Writer:
         d.update({"_t": "RECT", "size": [_num(v) for v in size],
                   "fills": [{"type": 4, "pattern": {"type": 2, "image": self.add_image(data, ext)}}]})
         return _Out(d, m, size)
+
+
+TEXT_UNWRITTEN = (("bg_on", "文字背景"), ("underline", "底線"), ("strike", "刪除線"), ("text_case", "大小寫"),
+                  ("small_caps", "小型大寫"), ("script", "上下標"), ("baseline", "基線位移"), ("scale_h", "水平縮放"),
+                  ("scale_v", "垂直縮放"), ("indent", "縮排"), ("space_before", "段前距離"), ("space_after", "段後距離"),
+                  ("word_spacing", "詞距"), ("max_chars", "截斷"), ("max_lines", "截斷"), ("autofit", "自動縮字"),
+                  ("reveal", "逐字顯示"))
+
+
+def _unwritten(c):
+    """What of clip c a Lunacy layer written of it has no room for (the clip is written all the same)."""
+    out = []
+    tf = c.get("transform") or {}
+    if any(tf.get(k) for k in project.CORNERS) and not c.get("asset"):
+        out.append(tr("個別圓角"))
+    if c["type"] == "text":
+        s = c.get("text") or {}
+        for k, what in TEXT_UNWRITTEN:
+            if k in s and s[k] != textlayout.DECOR[k] and tr(what) not in out:
+                out.append(tr(what))
+    return out
+
+
+def _ids(d):
+    """The ids of layer JSON d and of the layers in it."""
+    out = [d.get("id")] if d.get("id") else []
+    for ch in d.get("layers") or []:
+        if isinstance(ch, dict):
+            out += _ids(ch)
+    return out
+
+
+def _set_flags(d, hidden, locked):
+    """Layer JSON d hidden / locked as said (Lunacy's way of each: "hidden" / "visible" false, "locked")."""
+    if hidden:
+        if not lunacy.hidden(d):
+            d["hidden"] = True
+    else:
+        d.pop("hidden", None)
+        if d.get("visible") is False:
+            del d["visible"]
+    if locked:
+        d["locked"] = True
+    else:
+        d.pop("locked", None)
 
 
 def _animated(c):
@@ -970,8 +1135,7 @@ def save(path, root, w):
     files.update(w.images)
     if src:
         for n, data in src.files.items():
-            if n.startswith("shared/"):
-                files[n] = data
+            files.setdefault(n, data)
     files["meta.json"] = json.dumps(meta, separators=(",", ":")).encode("utf-8")
     pv = _preview(root)
     if pv:
