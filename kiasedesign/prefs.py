@@ -38,7 +38,7 @@ COMMANDS = (
     ("design.ungroup", N_("解散群組（設計）"), ("Ctrl+Shift+G",)), ("design.flatten", N_("扁平化"), ("Ctrl+Shift+F",)),
     ("design.front", N_("移到最上層"), ("Ctrl+Shift+]",)), ("design.back", N_("移到最下層"), ("Ctrl+Shift+[",)),
     ("design.hide", N_("隱藏 / 顯示圖層"), ("Ctrl+Shift+H",)), ("design.lock", N_("鎖定 / 解鎖圖層"), ("Ctrl+Shift+L",)),
-    ("design.component", N_("建立元件"), ("Ctrl+Alt+K",)),
+    ("design.component", N_("建立元件"), ("Ctrl+Alt+K",)), ("design.autolayout", N_("加入自動排版"), ("Shift+A",)),
     ("design.new_artboard", N_("新增畫板"), ()), ("design.group", N_("群組（設計）"), ("Ctrl+G",)),
     ("design.up", N_("上移一層"), ("Ctrl+]",)), ("design.down", N_("下移一層"), ("Ctrl+[",)),
     ("design.zoom100", N_("100%"), ("Ctrl+0",)), ("design.fit_all", N_("全部顯示"), ("Ctrl+1",)),

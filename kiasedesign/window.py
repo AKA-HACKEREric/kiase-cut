@@ -1509,6 +1509,107 @@ class DesignWindow(QMainWindow):
         label = {"apply": "套用樣式", "reset": "還原成樣式", "detach": "解除樣式"}[action]
         return s.apply_root(label, lambda root, lvl: [each(root, edit.find(lvl, cid)[1]["text"]) for cid in ids] or True)
 
+    # -- 自動排版 (kiasecut/autolayout.py): on a group, or on the artboard; a layer's own way in it ---------------------------
+    def layout_holder(self):
+        """(what the auto layout is on - a group clip's compound or the open level -, the group clip or None) of the
+        selection: one group picked, or the artboard; (None, None) otherwise."""
+        s = self.session
+        clips = s.selected_clips()
+        if s.artboard_selected and not clips:
+            return s.level(), None
+        if len(clips) == 1 and project.is_group(clips[0]) and not (clips[0].get("matte") or {}).get("boolean"):
+            return clips[0].get("compound"), clips[0]
+        return None, None
+
+    def add_layout(self):
+        """Shift+A 加入自動排版: on the group picked (or the artboard); layers picked are put in a new group first. The
+        frame starts where its layers are."""
+        s = self.session
+        holder, g = self.layout_holder()
+        if holder is None:
+            ids = [c["id"] for c in edit.layers(s.level()) if c["id"] in s.selected_ids]
+            if not ids:
+                self.toast(tr("自動排版：先選圖層、一個群組或畫板"))
+                return None
+            g = s.apply_root("群組", lambda root, lvl: edit.make_group(root, lvl, ids))
+            if not g:
+                return None
+            s.select({g["id"]}, g["id"])
+        holder, g = self.layout_holder()
+        if holder is None or isinstance(holder.get("auto_layout"), dict):
+            return holder
+        gid = g["id"] if g is not None else None
+
+        def fn(lvl):
+            target = edit.find(lvl, gid)[1]["compound"] if gid else lvl
+            st = {"dir": "row", "gap": 10.0, "pad": [0.0, 0.0, 0.0, 0.0], "align": ["start", "start"], "size": ["hug", "hug"]}
+            if gid:
+                ext = document.extents(document.boxes({"width": lvl["width"], "height": lvl["height"],
+                                                       "tracks": target["tracks"]}))
+                st.update(x=round(ext[0], 3), y=round(ext[1], 3)) if ext else st.update(x=0.0, y=0.0)
+            target["auto_layout"] = st
+            return True
+        return s.apply("加入自動排版", fn)
+
+    def remove_layout(self):
+        holder, g = self.layout_holder()
+        if holder is None or "auto_layout" not in holder:
+            return None
+        gid = g["id"] if g is not None else None
+        return self.session.apply("移除自動排版", lambda lvl: (edit.find(lvl, gid)[1]["compound"] if gid else lvl)
+                                  .pop("auto_layout", None) is not None)
+
+    def set_layout(self, key, v):
+        """A setting of the auto layout picked (dir, gap, spread, pad i, align i, size i)."""
+        holder, g = self.layout_holder()
+        if holder is None or not isinstance(holder.get("auto_layout"), dict):
+            return None
+        gid = g["id"] if g is not None else None
+
+        def fn(lvl):
+            st = (edit.find(lvl, gid)[1]["compound"] if gid else lvl)["auto_layout"]
+            if key.startswith(("pad:", "align:", "size:")):
+                name, i = key.split(":")
+                base = {"pad": [0.0, 0.0, 0.0, 0.0], "align": ["start", "start"], "size": ["hug", "hug"]}[name]
+                arr = list(st.get(name) or base)
+                arr[int(i)] = v
+                st[name] = arr
+            else:
+                st[key] = v
+            if key.startswith("size:") and v == "fixed":
+                st.setdefault("w", 100.0)
+                st.setdefault("h", 100.0)
+            return True
+        return self.session.apply("自動排版", fn, merge=f"layout:{gid}:{key}")
+
+    def layout_parent(self):
+        """The group (clip) with an auto layout that the one layer picked is in, or None."""
+        s = self.session
+        clips = s.selected_clips()
+        if len(clips) != 1:
+            return None
+        pid = edit.layer_parent(s.level(), clips[0]["id"])
+        if not pid:
+            return None
+        g = edit.find(s.level(), pid)[1]
+        return g if isinstance((g.get("compound") or {}).get("auto_layout"), dict) else None
+
+    def set_child_layout(self, key, v):
+        """The picked layer's own way in its group's auto layout: w / h ("fixed" / "fill"), absolute."""
+        clips = self.session.selected_clips()
+        if len(clips) != 1:
+            return None
+        cid = clips[0]["id"]
+
+        def fn(lvl):
+            c = edit.find(lvl, cid)[1]
+            own = c.setdefault("layout", {})
+            own[key] = v
+            if not any(own.values()) or own == {"w": "fixed", "h": "fixed"}:
+                c.pop("layout", None)
+            return True
+        return self.session.apply("自動排版", fn)
+
     # -- 扁平化: shapes, texts and boolean groups become paths (MainWindow.to_path / flatten_booleans, copied) -----------------
     def _outline_of(self, box):
         """(QPainterPath in its canvas's px, colour) of a shape's or a text's outline as drawn, or None (MainWindow._outline_of)."""

@@ -304,6 +304,21 @@ class DesignSession(Session):
             self.changed.emit()
         return label
 
+    def run(self, label, fn, args=(), merge=None):
+        """Session.run, and every 自動排版 of the open level laid out again in the same step (what is stored is what is
+        drawn and picked: autolayout.relayout)."""
+        from kiasecut import autolayout
+
+        def laid(root, *a):
+            out = fn(root, *a)
+            try:
+                lvl = self.container(root)
+            except (edit.EditError, KeyError):
+                return out
+            autolayout.relayout(lvl, self.frame_us, root.get("fps", 30))
+            return out
+        return super().run(label, laid, args, merge)
+
     # -- selection (Session.selection; the artboard itself is KiaseDesign's own) -------------------------
     def select(self, ids, primary=None):
         was = self.artboard_selected

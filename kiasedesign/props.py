@@ -223,6 +223,8 @@ class DesignPanel(QWidget):
         # (the 設計 tab is laid out the same for any layer of a kind - picking another one fills it in, 60 ms of widgets
         #  spared; the 匯出 tab names the layers)
         texts = bool(clips) and all(k.get("text") for k in clips)
+        holder, _g = self.win.layout_holder() if self.tabs.currentIndex() == 0 else (None, None)
+        laid = (holder is not None, isinstance((holder or {}).get("auto_layout"), dict), self.win.layout_parent() is not None)
         which = tuple(k["id"] for k in clips) if self.tabs.currentIndex() == 1 else \
             (len(clips) >= 2, bool(a) or bool((c or {}).get("text")), texts,
              tuple((sid, st.get("name")) for sid, st in (s.root.get("text_styles") or {}).items()) if texts else (),
@@ -230,7 +232,7 @@ class DesignPanel(QWidget):
         comp = components.of_clip(c) if c is not None and len(clips) == 1 else None
         inst = (c["compound_id"], tuple((p["id"], p["kind"], p["name"]) for p in components.params(comp)),
                 tuple((k, document.label_of(s.root, k)) for k in document.components(s.root))) if comp else None
-        key = (self.kind, self.tabs.currentIndex(), which, c and c["type"], s.kid, self.show_all_colours,
+        key = (self.kind, self.tabs.currentIndex(), which, laid, c and c["type"], s.kid, self.show_all_colours,
                len(self.export_rows), len(s.boards()) > 1, inst)
         self.clip_ids = [k["id"] for k in clips]
         if key != self._key:
@@ -419,7 +421,7 @@ class DesignPanel(QWidget):
         else:
             sec = self.add(Section(tr("約束條件"), folded=True))
             sec.form.addWidget(self._note(tr("KiaseCut 的模型沒有約束條件（WALLS.md #10）")))
-        self.add(Section(tr("自動佈局"), [icon_button("plus", tr("自動佈局（尚未實作）"), enabled=False)]))
+        self._build_layout()
         opacity = self.number("opacity", "", 0, 100, 1, 0, "%", enabled=not art)
         opacity.setFixedWidth(64)
         blend = QComboBox()
@@ -628,6 +630,94 @@ class DesignPanel(QWidget):
         sset = next((x for x in feats if x.startswith("ss")), "")
         f["ot_set"].setCurrentIndex(max(0, f["ot_set"].findData(sset)))
         f["ot_kerning"].setChecked(bool(t.get("kerning")))
+
+    # -- 自動排版: the group picked (or the artboard), and the picked layer's own way in its group's ----------------------
+    LAYOUT_DIRS = (("row", N_("橫排")), ("column", N_("直排")), ("wrap", N_("換行")))
+    LAYOUT_ALIGNS = (("start", N_("靠前")), ("center", N_("置中")), ("end", N_("靠後")))
+
+    def _combo(self, key, items, slot):
+        box = QComboBox()
+        for v, name in items:
+            box.addItem(tr(name), v)
+        box.activated.connect(lambda i, b=box: slot(b.itemData(i)))
+        self.fields[key] = box
+        return box
+
+    def _build_layout(self):
+        f = self.fields
+        win = self.win
+        holder, _g = win.layout_holder()
+        on = isinstance((holder or {}).get("auto_layout"), dict)
+        right = [icon_button("trash", tr("移除自動排版"), win.remove_layout)] if on else \
+            [icon_button("plus", tr("加入自動排版（Shift+A）"), win.add_layout)]
+        sec = self.add(Section(tr("自動佈局"), right))
+        f["layout_section"] = sec
+        if on:
+            row = QHBoxLayout()
+            row.addWidget(self._combo("layout_dir", self.LAYOUT_DIRS, lambda v: win.set_layout("dir", v)), 1)
+            spread = QCheckBox(tr("平均分配"))
+            spread.clicked.connect(lambda v: win.set_layout("spread", bool(v)))
+            f["layout_spread"] = spread
+            row.addWidget(spread)
+            sec.form.addLayout(row)
+            g = QGridLayout()
+            g.setHorizontalSpacing(6)
+            g.addWidget(self.number("lay:gap", "↔", -10000, 10000, 1, 0, " px"), 0, 0, 1, 2)
+            for i, label in enumerate(("↑", "→", "↓", "←")):
+                g.addWidget(self.number(f"lay:pad:{i}", label, 0, 10000, 1, 0), 1 + i // 2, i % 2)
+            sec.form.addLayout(g)
+            row = QHBoxLayout()
+            row.addWidget(self._combo("layout_align0", self.LAYOUT_ALIGNS, lambda v: win.set_layout("align:0", v)), 1)
+            row.addWidget(self._combo("layout_align1", self.LAYOUT_ALIGNS, lambda v: win.set_layout("align:1", v)), 1)
+            sec.form.addLayout(row)
+            if holder is not win.session.level():                # (a group's frame: hugs or is given its size)
+                for i, axis in enumerate(("W", "H")):
+                    row = QHBoxLayout()
+                    row.addWidget(QLabel(axis))
+                    row.addWidget(self._combo(f"layout_size{i}", (("hug", N_("跟內容")), ("fixed", N_("固定"))),
+                                              lambda v, i=i: win.set_layout(f"size:{i}", v)), 1)
+                    row.addWidget(self.number(f"lay:{'wh'[i]}", "", 0, 100000, 1, 0, " px"), 1)
+                    sec.form.addLayout(row)
+        if win.layout_parent() is not None:
+            child = self.add(Section(tr("在自動佈局裡")))
+            row = QHBoxLayout()
+            for i, axis in enumerate(("w", "h")):
+                row.addWidget(QLabel(axis.upper()))
+                row.addWidget(self._combo(f"layout_child_{axis}", (("fixed", N_("固定")), ("fill", N_("填滿"))),
+                                          lambda v, a=axis: win.set_child_layout(a, v)), 1)
+            child.form.addLayout(row)
+            absolute = QCheckBox(tr("絕對位置"))
+            absolute.clicked.connect(lambda v: win.set_child_layout("absolute", bool(v)))
+            f["layout_absolute"] = absolute
+            child.form.addWidget(absolute)
+
+    def _fill_layout(self):
+        f = self.fields
+        holder, _g = self.win.layout_holder()
+        st = (holder or {}).get("auto_layout")
+        if isinstance(st, dict) and "layout_dir" in f:
+            from kiasecut import autolayout
+            full = dict(autolayout.DEFAULT, **st)
+            f["layout_dir"].setCurrentIndex(max(0, f["layout_dir"].findData(full["dir"])))
+            f["layout_spread"].setChecked(bool(full.get("spread")))
+            vals = {"lay:gap": full["gap"], **{f"lay:pad:{i}": v for i, v in enumerate((list(full["pad"]) + [0] * 4)[:4])}}
+            if "lay:w" in f:
+                vals.update({"lay:w": full.get("w", 0.0), "lay:h": full.get("h", 0.0)})
+                for i in range(2):
+                    f[f"layout_size{i}"].setCurrentIndex(max(0, f[f"layout_size{i}"].findData(full["size"][i])))
+                f["lay:w"].setEnabled(full["size"][0] == "fixed")
+                f["lay:h"].setEnabled(full["size"][1] == "fixed")
+            for k, v in vals.items():
+                if not f[k].hasFocus():
+                    f[k].show_value(round(float(v), 1))
+            for i in range(2):
+                f[f"layout_align{i}"].setCurrentIndex(max(0, f[f"layout_align{i}"].findData(full["align"][i])))
+        if "layout_absolute" in f:
+            clips = self.win.session.selected_clips()
+            own = (clips[0].get("layout") or {}) if clips else {}
+            for axis in ("w", "h"):
+                f[f"layout_child_{axis}"].setCurrentIndex(1 if own.get(axis) == "fill" else 0)
+            f["layout_absolute"].setChecked(bool(own.get("absolute")))
 
     def _build_instance(self, c):
         """An instance of a component: its name, 編輯元件, and a field for each of its parameters (the instance's own value;
@@ -914,6 +1004,8 @@ class DesignPanel(QWidget):
             paint = c.get("asset") or c.get("text") or {}
             f["blend"].setCurrentIndex(max(0, f["blend"].findData(c.get("blend", "normal"))))
             used = self.colours_used(clips)
+        if "layout_section" in f:
+            self._fill_layout()
         if "radius" in f:
             f["radius"].setEnabled(self.kind != "artboard" and "radius" in (clips[0].get("asset") or {}))
         for k, v in vals.items():
@@ -986,6 +1078,10 @@ class DesignPanel(QWidget):
             return
         if key in ("new_w", "new_h"):
             self.new_size = (round(v), self.new_size[1]) if key == "new_w" else (self.new_size[0], round(v))
+            return
+        if key.startswith("lay:"):                       # (the 自動佈局 card's numbers)
+            k = key[4:]
+            self.win.set_layout(k, float(v))
             return
         if key.startswith("txt:"):                       # (the 文字 card: every text picked)
             self.win.set_text(key[4:], v)
