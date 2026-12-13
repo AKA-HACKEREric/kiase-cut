@@ -2447,6 +2447,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         if self.shape_tool is None:
             return
         self.shape_tool = None
+        self.guides = []
         self.unsetCursor()
         self.shapeToolToggled.emit(False)
         self.update()
@@ -2466,25 +2467,58 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             return QRectF(a.x() - abs(dx), a.y() - abs(dy), abs(dx) * 2, abs(dy) * 2)
         return QRectF(a, QPointF(a.x() + dx, a.y() + dy)).normalized()
 
+    def shape_point(self, e):
+        """Where the shape's corner is for mouse event e (canvas px): snapped as a moved clip is - to the canvas's centre
+        lines and edges, the other clips' centres and edges, the reference lines and the grid - with the guides shown
+        (Ctrl: as it is); on whole px where a drag ends on them (whole_px)."""
+        x, y = self._to_canvas(e.position())
+        self.guides = []
+        if not e.modifiers() & Qt.ControlModifier:
+            t = self.shape_tool
+            if t.get("others") is None:                  # (the clips shown, measured once a drag: _snap_targets keeps their lines)
+                t["others"] = [b.extents() for b in self.visible_boxes()]
+            others = t["others"]
+            ex, ey = self._extra_targets()
+
+            def make():
+                tx = [self.W / 2, 0, self.W] + [v for o in others for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
+                ty = [self.H / 2, 0, self.H] + [v for o in others for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
+                return _ordered(tx), _ordered(ty)
+            tx, ty = self._snap_targets("shape", others, (self.W, self.H, tuple(ex), tuple(ey)), make)
+            tol = SNAP_PX * self._k()
+            hit = _best_ordered([x], tx, tol)
+            if hit:
+                x = hit[1]
+                self.guides.append(("x", x))
+            hit = _best_ordered([y], ty, tol)
+            if hit:
+                y = hit[1]
+                self.guides.append(("y", y))
+            if self.whole_px:
+                x, y = round(x), round(y)
+        return QPointF(x, y)
+
     def shape_press(self, e):
         if e.button() == Qt.RightButton:
             self.shape_end()
         elif e.button() == Qt.LeftButton:
-            self.shape_tool["a"] = self.shape_tool["b"] = QPointF(*self._to_canvas(e.position()))
+            self.shape_tool["others"] = None
+            self.shape_tool["a"] = self.shape_tool["b"] = self.shape_point(e)
             self.shape_tool["mods"] = e.modifiers()
             self.update()
 
     def shape_move(self, e):
         t = self.shape_tool
         if t["a"] is not None:
-            t["b"], t["mods"] = QPointF(*self._to_canvas(e.position())), e.modifiers()
+            t["b"], t["mods"] = self.shape_point(e), e.modifiers()
             self.update()
 
     def shape_release(self, e):
         t = self.shape_tool
         if e.button() != Qt.LeftButton or t["a"] is None:
             return
-        t["b"] = QPointF(*self._to_canvas(e.position()))
+        t["b"] = self.shape_point(e)
+        self.guides = []
         r = self.shape_rect(e.modifiers())
         k = self.SHAPE_CLICK
         if r.width() < 4 and r.height() < 4:
