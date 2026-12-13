@@ -264,29 +264,116 @@ def delete_artboard(root, kid):
     project.link(root)
 
 
-def duplicate_artboard(root, kid):
-    """A copy of artboard kid - its size, fill, 剪輯內容 and layers (copies with ids of their own, groups with content of
-    their own) - where it covers no other, right above kid in the page's order. Its compound id."""
-    pg = page_of(root, kid)
+FLAGS = ("hidden", "locked", "color")           # a layer's track's switches: a copy of the layer has them too
+_OWN_KEYS = ("tracks", "name", "width", "height", "duration_us")
+
+
+def board_data(root, kid):
+    """What a copy of level kid (an artboard, a pasteboard) is made of, as it is now: its name, size, where it is on its
+    page, its own keys (fill, 剪輯內容, 自動排版 ...) and its layers (edit.copy_clips: copies of the groups' content with them),
+    the top one first, with their tracks' switches. Kept by the clipboard: the level may be gone when it is pasted."""
     src = root["compounds"][kid]
-    new = new_artboard(root, pg, (src["width"], src["height"]), name=COPY_NAME.format(name=src.get("name") or ""), beside=kid)
-    dst = root["compounds"][new]
-    for k, v in src.items():
-        if k not in ("tracks", "name", "width", "height", "duration_us"):
-            dst[k] = json_copy(v)
     order = edit.layers(src)                            # (top first)
-    if order:
-        made = edit.paste_clips(root, dst, edit.copy_clips(src, [c["id"] for c in order]), 0, own=True)
+    x, y = origin(root, kid)
+    flags = {c["id"]: {f: t[f] for f in FLAGS if t.get(f)} for t in src["tracks"] for c in t["clips"]}
+    return {"kid": kid, "name": src.get("name") or "", "size": [src["width"], src["height"]], "x": x, "y": y,
+            "keys": {k: json_copy(v) for k, v in src.items() if k not in _OWN_KEYS},
+            "clips": edit.copy_clips(src, [c["id"] for c in order]) if order else None,
+            "order": [c["id"] for c in order], "flags": {k: v for k, v in flags.items() if v}}
+
+
+def fill_level(root, dst, data):
+    """Level dst given what board_data kept: the keys and copies of the layers (ids of their own, groups with content of
+    their own), in their order, their tracks' switches as they were."""
+    for k, v in data["keys"].items():
+        dst[k] = json_copy(v)
+    if data.get("clips"):
+        made = edit.paste_clips(root, dst, data["clips"], 0, own=True)
         edit.flatten_static(dst, root["fps"])
         edit.set_layer_order(dst, [c["id"] for c in made])
-        flags = {c["id"]: t for t in src["tracks"] for c in t["clips"]}
-        for c, t in zip(made, (flags[c["id"]] for c in order)):
-            mine = next(x for x in dst["tracks"] if c in x["clips"])
-            for f in ("hidden", "locked", "color"):
-                if t.get(f):
-                    mine[f] = t[f]
+        for c, old in zip(made, data["order"]):
+            flags = data["flags"].get(old)
+            if flags:
+                next(x for x in dst["tracks"] if c in x["clips"]).update(flags)
+
+
+def duplicate_artboard(root, kid, at=None):
+    """A copy of artboard kid - its size, fill, 剪輯內容 and layers (copies with ids of their own, groups with content of
+    their own) - where it covers no other (at: its top left corner on the page instead), right above kid in the page's
+    order. Its compound id."""
+    pg = page_of(root, kid)
+    data = board_data(root, kid)
+    new = new_artboard(root, pg, data["size"], at=at, name=COPY_NAME.format(name=data["name"]), beside=kid)
+    fill_level(root, root["compounds"][new], data)
     boards = pg["artboards"]
     boards.insert(next(i for i, a in enumerate(boards) if a["kid"] == kid) + 1, boards.pop())
+    project.link(root)
+    return new
+
+
+def paste_artboards(root, page, boards, same_page=False):
+    """Copies of the artboards board_data kept (boards) on page, on top of its others: together right of them all,
+    ARTBOARD_GAP away, as they lay to each other; their top where it was (same_page: they were copied from this page) or
+    level with the page's first artboard. A name the page has already gets 複本 after it. Their compound ids."""
+    comps = root["compounds"]
+    here = [a for a in page.get("artboards") or () if a["kid"] in comps]
+    left, top = min(b["x"] for b in boards), min(b["y"] for b in boards)
+    x0 = max(a.get("x", 0) + comps[a["kid"]]["width"] for a in here) + ARTBOARD_GAP if here else 0
+    y0 = top if same_page or not here else here[0].get("y", 0)
+    made = []
+    for b in boards:
+        name = b["name"] or None
+        if name and _name_taken(root, page, name):
+            name = COPY_NAME.format(name=name)
+        new = new_artboard(root, page, b["size"], at=(x0 + b["x"] - left, y0 + b["y"] - top), name=name)
+        fill_level(root, comps[new], b)
+        made.append(new)
+    project.link(root)
+    return made
+
+
+def drop_unused(root, before):
+    """The compounds made since `before` (the ids there were) that nothing shows: paste_clips leaves the copy it made of a
+    group's content behind when the group then gets content of its own (a group pasted from another document) - one more
+    compound in the file, and an instance in it no one sees kept its component from being deleted."""
+    comps = root["compounds"]
+    new = set(comps) - set(before)
+    while new:
+        used = {a["kid"] for pg in pages(root) for a in pg.get("artboards") or ()}
+        used |= {pg.get(k) for pg in pages(root) for k in ("pasteboard", "component")}
+        used |= {h["compound_id"] for comp in comps.values() for t in project.all_tracks(comp["tracks"], inline=False)
+                 for c in t["clips"] for h in project.compound_holders(c)}
+        gone = [k for k in new if k not in used and not comps[k].get("fit")]
+        if not gone:
+            break
+        for k in gone:
+            comps.pop(k)
+            new.discard(k)
+
+
+def duplicate_page(root, page_id):
+    """複製頁面: a copy of page page_id - its artboards where they are, with their names, and its pasteboard, every layer a
+    copy with an id of its own - named 複本, right after it in the list. The new page."""
+    pgs = pages(root)
+    src = next((g for g in pgs if g["id"] == page_id), None)
+    if src is None or is_component_page(src):
+        raise edit.EditError("no such page")
+    comps = root["compounds"]
+    new = {k: json_copy(v) for k, v in src.items() if k not in ("id", "name", "artboards", "pasteboard")}
+    new.update(id=_new_page_id(), name=COPY_NAME.format(name=src.get("name") or ""), artboards=[])
+    pgs.insert(pgs.index(src) + 1, new)
+    for a in list(src.get("artboards") or ()):
+        if a["kid"] in comps:
+            data = board_data(root, a["kid"])
+            kid = add_artboard(root, new, data["size"], data["name"], (data["x"], data["y"]))
+            fill_level(root, comps[kid], data)
+    pb = pasteboard(root, src, make=False)
+    if pb:
+        data = board_data(root, pb)
+        kid = edit.add_compound(root, static=True, size=tuple(data["size"]))
+        comps[kid]["name"] = data["name"]
+        new["pasteboard"] = kid
+        fill_level(root, comps[kid], data)
     project.link(root)
     return new
 

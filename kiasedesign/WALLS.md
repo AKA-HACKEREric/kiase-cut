@@ -30,6 +30,7 @@ QT_QPA_PLATFORM=offscreen python -m kiasedesign --shot kiasedesign/shots
 | `session.py` | KiaseDesign 的 editing session：**繼承函式庫的 `kiasecut/session.py`**（文件、undo / redo、打開的層級、選取模型都是函式庫的），自己只加頁面、一頁的畫板與暫存區（打開的層、畫板的新增 / 刪除 / 複製 / 移動 / 改大小 / 改名 / 排序、圖層跟著落點換層）、選到畫板本身、凍結的影格（見牆 2、3、4、10）。 |
 | `document.py` | 文件模型（新增 / 開啟 / 儲存用的就是它）：頁面、畫板（靜態複合片段）、暫存區、畫板在頁面上的位置與操作（`new_artboard`、`delete_artboard`、`duplicate_artboard`、`move_artboard`、`resize_artboard`、`order_artboards`、`move_layers`：圖層換層時位置和大小不變、id 不變）、凍結的影格、畫板的圖片（`picture`、`preview`）、快取資料夾；`new()` 是空白文件，`demo()` 是測試與截圖用的範例文件（畫板 1 1280×840：背景、矩形、橢圓、文字、群組〔星形帶節點效果＋徽章〕、路徑運算群組〔方形減圓〕），程式啟動時不會開它。核心：不載入 QtWidgets。 |
 | `kdesign.py` | `.kdesign` 檔：zip 容器（`manifest.json`、`document.json`、`assets/` 用 sha256 命名且不壓縮、`preview.png`）。`read()` / `write()`；版本規則用 KiaseCut 的（`project.Rule`）；寫入是原子的。格式說明在檔案開頭。核心：不載入 QtWidgets。 |
+| `clipboard.py` | 複製 / 貼上（純資料，沒有視窗）：圖層（貼在原本畫板裡的位置；放不下就置中；暫存區用頁面座標；貼在滑鼠位置；貼進群組、貼在選取圖層上面）、畫板（整個帶走，貼在其他畫板右邊）、元件跨文件（對方沒有就帶本體和變體組，有就共用、不覆蓋；用圖層 id 認元件，因為 compound id 每個文件各自編號）、複製樣式 / 貼上樣式。 |
 | `home.py` | 首頁分頁：新增、開啟…、最近的檔案（附 `preview.png` 縮圖）。 |
 | `cards.py`、`app.py`、`shots.py`、`qa.py` | 卡片、啟動、離屏截圖、介面檢查。 |
 

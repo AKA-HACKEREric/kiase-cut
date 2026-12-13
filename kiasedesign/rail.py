@@ -60,6 +60,7 @@ class IconRail(Card):
 class LayersPage(QWidget):
     pageChosen = Signal(str)                    # compound id of a page
     pageAdded = Signal()
+    pageDuplicated = Signal()
 
     def __init__(self):
         super().__init__()
@@ -76,6 +77,12 @@ class LayersPage(QWidget):
         add.clicked.connect(self.pageAdded)
         self.add_page = add
         row.addWidget(add)
+        dup = QToolButton()
+        dup.setIcon(drawn_icon("copy"))
+        dup.setToolTip(tr("複製頁面"))
+        dup.clicked.connect(self.pageDuplicated)
+        self.dup_page = dup
+        row.addWidget(dup)
         lay.addLayout(row)
         self.search = QLineEdit()
         self.search.setPlaceholderText(tr("搜尋圖層"))

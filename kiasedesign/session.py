@@ -91,6 +91,16 @@ class DesignSession(Session):
             self.set_level(kid)
         return kid
 
+    def duplicate_page(self):
+        """複製頁面: a copy of the page shown (document.duplicate_page) right after it, opened. None while a component is edited."""
+        if self.editing():
+            return None
+        pid = self.page["id"]
+        kid = self.root_edit("複製頁面", lambda root: document.first_artboard(root, document.duplicate_page(root, pid)))
+        if kid:
+            self.set_level(kid)
+        return kid
+
     def set_level(self, kid, artboard=False):
         """Level kid (an artboard, a pasteboard) open: what the canvas edits. artboard: the artboard itself picked.
         Nothing of another level stays selected. Whether it was another one."""
