@@ -228,9 +228,12 @@ def write(path, root, kept=None, preview=True, embed=True):
 
 # -- reading -----------------------------------------------------------------------------------------------------------
 def name_of(path):
-    """A file's name as the tab shows it: without its folder and ".kdesign"."""
+    """A file's name as the tab shows it: without its folder and ".kdesign" (or a Lunacy file's ".free")."""
     name = os.path.basename(str(path))
-    return name[:-len(EXT)] if name.lower().endswith(EXT) else name
+    for ext in (EXT, ".free"):
+        if name.lower().endswith(ext):
+            return name[:-len(ext)]
+    return name
 
 
 def read_manifest(path):
@@ -253,10 +256,10 @@ def _manifest(z, path):
 
 
 def read_preview(path):
-    """preview.png's bytes of file path, or None."""
+    """preview.png's bytes of file path (a Lunacy file's preview.webp), or None."""
     try:
         with zipfile.ZipFile(path) as z:
-            return z.read(PREVIEW)
+            return z.read("preview.webp" if str(path).lower().endswith(".free") else PREVIEW)
     except (zipfile.BadZipFile, OSError, KeyError):
         return None
 

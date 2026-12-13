@@ -12,7 +12,7 @@ def start(argv):
     from .window import DesignWindow
     win = DesignWindow(*(document.demo() if "--shot" in argv or "--demo" in argv else ()))
     for path in argv[1:]:
-        if path.lower().endswith(kdesign.EXT):
+        if path.lower().endswith((kdesign.EXT, ".free")):
             win.open_file(path)
     return win
 
