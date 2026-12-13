@@ -1071,13 +1071,35 @@ class DesignPanel(QWidget):
             f[k].setText(f"{round(v)} px")
         f["export_colour"].set(col)
         f["export_colour_text"].setText(fmt_colour(col, self.colour_format))
+        f["css"].setPlainText(self.css_of(clips[0] if clips else None))
+
+    def css_of(self, c=None):
+        """The CSS of layer c (None: of the artboard the 匯出 tab shows) - what the CSS card says."""
+        if c is not None:
+            b = self.box_of(c)
+            w, h, x, y = b.w, b.h, b.cx - b.w / 2, b.cy - b.h / 2
+            paint = c.get("asset") or c.get("text") or {}
+            col = hexof(paint.get("color", "#ffffff"))
+            radius = (c.get("asset") or {}).get("radius", 0)
+            opacity = (c.get("transform") or {}).get("opacity", 1.0)
+        else:
+            lvl = self.export_board()
+            w, h, x, y = lvl["width"], lvl["height"], 0, 0
+            col, radius, opacity = lvl.get("design_fill", "#ffffff"), 0, 1.0
         css = [f"width: {round(w)}px;", f"height: {round(h)}px;", f"left: {round(x)}px;", f"top: {round(y)}px;",
                f"background: {fmt_colour(col, self.colour_format).lower() if self.colour_format != 'HEX' else col.lower()};"]
         if radius:
             css.append(f"border-radius: {round(radius)}px;")
         if opacity != 1.0:
             css.append(f"opacity: {opacity:g};")
-        f["css"].setPlainText("\n".join(css))
+        return "\n".join(css)
+
+    def css_text(self, clips):
+        """複製為 CSS: one layer's CSS as the card has it; several: each under a comment with its name."""
+        if len(clips) < 2:
+            return self.css_of(clips[0] if clips else None)
+        return "\n\n".join("/* {name} */\n{css}".format(name=str(c.get("name") or "").replace("*/", "* /"), css=self.css_of(c))
+                           for c in clips)
 
     # -- edits -----------------------------------------------------------------------------------------
     def set_value(self, key, v):
