@@ -1264,6 +1264,41 @@ class NodeEditorTests(unittest.TestCase):
         self.assertAlmostEqual(x, 50, delta=2)
         self.assertAlmostEqual(y, 60, delta=2)
 
+    def test_the_node_picker_is_off_to_begin_with_and_lists_the_add_menus_nodes(self):
+        ed = self.make()
+        self.assertFalse(ed.picker.isVisible())
+        self.assertFalse(ed.picker_btn.isChecked())
+        ed.picker_btn.setChecked(True)
+        self.assertTrue(ed.picker.isVisible())
+        tree = ed.picker.tree
+
+        def leaves(item=None):
+            kids = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())] if item is None else [item.child(i) for i in range(item.childCount())]
+            return [x for k in kids for x in ([k] if k.data(0, Qt.UserRole) else leaves(k))]
+        found = [json.loads(x.data(0, Qt.UserRole)) for x in leaves()]
+        self.assertIn({"type": ng.FILTER, "ref": "builtin:nodes/mix"}, found)
+        self.assertGreater(len(found), 100)
+        ed.picker.search.setText("mix")                              # (typed: the matches in a list, as the menu's search)
+        first = json.loads(tree.topLevelItem(0).data(0, Qt.UserRole))
+        self.assertEqual(first["ref"], "builtin:nodes/mix")
+        ed.picker_btn.setChecked(False)
+        self.assertFalse(ed.picker.isVisible())
+
+    def test_a_node_dragged_from_the_picker_is_added_where_it_is_let_go(self):
+        from kiasecut.ui.node_picker import NODE_MIME
+        ed = self.make()
+        got = []
+        ed.addRequested.connect(lambda *a: got.append(a))
+        md = QMimeData()
+        md.setData(NODE_MIME, json.dumps({"type": ng.FILTER, "ref": "builtin:nodes/mix"}).encode())
+        v = ed.view
+        v.dropEvent(QDropEvent(QPointF(v.mapFromScene(QPointF(300, 200))), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual(len(got), 1)
+        eid, node, x, y = got[0]
+        self.assertEqual((eid, node["ref"], node["drop"]), ("e1", "builtin:nodes/mix", True))
+        self.assertAlmostEqual(x + 105, 300, delta=22)               # (its middle is at the pointer, on the grid)
+        self.assertAlmostEqual(y + 12, 200, delta=22)
+
     def test_blender_mark_is_not_shown_in_the_node_editor(self):
         self.assertEqual(ng.short_name("[Blender] Color Ramp"), "Color Ramp")
         self.assertEqual(ng.short_name("模糊"), "模糊")

@@ -21,7 +21,7 @@ from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QHBoxLayout, QLabel, QDoubleSpinBox, QMenu, QPushButton, QSplitter, QTabBar, QVBoxLayout, QWidget
 
-from .. import assets, curves, dynamic, fx, liveedit, menugroups, nodegraph as ng, nodemenu, soundmeter, vfxtree
+from .. import assets, curves, dynamic, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, soundmeter, vfxtree
 from .. import theme
 from ..i18n import N_, tr
 from . import appevents, icons
@@ -33,6 +33,7 @@ from .node_style import GL_VIEW  # noqa: F401
 from .node_items import *  # noqa: F401,F403
 from .node_view import *  # noqa: F401,F403
 from .node_panel import *  # noqa: F401,F403
+from .node_picker import NodePicker
 from .node_items import _ScreenMove  # noqa: F401
 from .node_panel import _RenameKeys  # noqa: F401
 
@@ -154,6 +155,12 @@ class NodeEditor(QWidget):
         side.toggled.connect(self.set_panel)
         self.panel_btn = side
         bar.addWidget(side)
+        pick = QPushButton(tr("節點選擇器"))
+        pick.setCheckable(True)
+        pick.setToolTip(tr("右邊的節點選擇器：所有節點照新增選單的分類排好，拖到節點圖上就新增；雙擊加在畫面中間。不取代 Shift + A"))
+        pick.toggled.connect(self.set_picker)
+        self.picker_btn = pick
+        bar.addWidget(pick)
         add = QPushButton(tr("新增節點 (Shift+A)"))
         add.clicked.connect(lambda: self.add_menu(self.view.mapToScene(self.view.viewport().rect().center()),
                                                   add.mapToGlobal(add.rect().bottomLeft())))
@@ -278,12 +285,19 @@ class NodeEditor(QWidget):
                                                               if self.panel.group else self.removeExposedRequested.emit(self.eid, name)))
         self.panel.added.connect(lambda kind: self.eid and self.addExposedRequested.emit(self.eid, kind))
         self.panel.hide()
+        self.picker = NodePicker()
+        self.picker.picked.connect(lambda node: self.add_here(node))
+        self.picker.hide()
+        self._picker_sig = None
+        self.split.addWidget(self.picker)
         self.split.addWidget(self.panel)
         self.split.setStretchFactor(0, 1)
         self.split.setStretchFactor(1, 0)
-        self.split.setSizes([900, 300])
+        self.split.setStretchFactor(2, 0)
+        self.split.setSizes([900, 260, 300])
         lay.addWidget(self.split, 1)
         self.panel_btn.setChecked(self._side_open())         # (as it was left)
+        self.picker_btn.setChecked(self._picker_open())
         self.view.hide()
         self.setFocusProxy(self.view)
         appevents.watch(self, (QEvent.ShortcutOverride, QEvent.KeyPress), self._panel_key)
@@ -316,6 +330,53 @@ class NodeEditor(QWidget):
         node = self.graph["nodes"].get(nid)            # (written into the project's node itself: saved with it, not an undo step)
         if node is not None:
             node.setdefault("open", {})[name] = bool(on)
+
+    @staticmethod
+    def _picker_open():
+        try:
+            return str(QSettings("KiaseCut", "KiaseCut").value("node_picker_panel", False)).lower() in ("true", "1")
+        except Exception:
+            return False
+
+    def set_picker(self, on):
+        """Show or hide the 節點選擇器 (off to begin with; kept as it was left)."""
+        self.picker.setVisible(bool(on) and self.eid is not None)
+        try:
+            QSettings("KiaseCut", "KiaseCut").setValue("node_picker_panel", "true" if on else "false")
+        except Exception:
+            pass
+        if on:
+            self.fill_picker()
+
+    def fill_picker(self):
+        """The picker's list again when what the Add menu offers changed (a path graph's nodes, the project's VFX Nodes, the user's effects, the language)."""
+        if not self.picker.isVisible():
+            return
+        sig = (ng.is_path_graph(self.graph), tuple(sorted((v, m.get("name")) for v, m in self.vfx_trees.items())), tuple(self.user_filters), i18n.language())
+        if sig == self._picker_sig:
+            return
+        self._picker_sig = sig
+        menu, box = self._add_menu_build(lambda _node: None)
+        self.picker.fill(box)
+        menu.deleteLater()
+
+    def add_here(self, node):
+        """A node of the picker double-clicked: added in the middle of the view, where it is put down at once."""
+        if self.eid:
+            at = self.view.mapToScene(self.view.viewport().rect().center())
+            self.add_dropped(node, at)
+
+    def add_dropped(self, node, at):
+        """A node of the picker put down (dragged onto the graph, or double-clicked) at scene point `at`: its middle is there, on the grid as a dragged node."""
+        if not self.eid:
+            return
+        x, y = at.x() - WIDTH / 2, at.y() - HEAD / 2
+        if self.view.snap:
+            x, y = round(x / GRID) * GRID, round(y / GRID) * GRID
+        node = dict(node, drop=True)
+        if self.level:
+            node["group"] = self.level
+        self.addRequested.emit(self.eid, node, x, y)
 
     def set_panel(self, on):
         """Show or hide the 參數 panel (N)."""
@@ -358,6 +419,7 @@ class NodeEditor(QWidget):
     # -- what it shows ---------------------------------------------------------------------------------
     def set_user_filters(self, filters):
         self.user_filters = list(filters)
+        self.fill_picker()
 
     def set_media(self, images, videos, compounds, tracks=()):
         """What the picture / video / compound / track nodes can show (as the effects panel's source menus have)."""
@@ -568,6 +630,7 @@ class NodeEditor(QWidget):
             self.note.show()
             self.unshare_btn.hide()
             self.panel.hide()
+            self.picker.hide()
             self.view.hide()
             self.view.scene().clear()
             self.view.items_by_id, self.view.link_items, self.view.links_of = {}, [], {}
@@ -579,6 +642,8 @@ class NodeEditor(QWidget):
         self.note.hide()
         self.view.show()
         self.panel.setVisible(self.panel_btn.isChecked())
+        self.picker.setVisible(self.picker_btn.isChecked())
+        self.fill_picker()
         key = tab_key(clip, e)
         arriving = key != self.tab_key                      # (another tab's graph: its own view and selection come back)
         if arriving:
@@ -1749,6 +1814,15 @@ class NodeEditor(QWidget):
                 self.addLinkedRequested.emit(self.eid, node, scene_pos.x(), scene_pos.y(), link[0], link[1])
             else:
                 self.addRequested.emit(self.eid, node, scene_pos.x(), scene_pos.y())
+        menu, box = self._add_menu_build(ask, link, feed, canvas)
+        menu.search, menu.results = box.search, box.results       # (for the tests)
+        menu.setActiveAction(box.box)
+        QTimer.singleShot(0, box.search.setFocus)
+        self.popup(menu, global_pos)
+
+    def _add_menu_build(self, ask, link=None, feed=None, canvas=False):
+        """(the menu of nodes, its SearchBox): every node the editor offers, in the layout of Blender's Add menu. ask(node) is what choosing
+        one does. The 節點選擇器 reads the box's entries for its tree."""
         menu = QMenu(self)
         box = SearchBox(menu, lambda node: ask(dict(node)), tr("搜尋節點…"))
         entries, groups = box, box.groups                 # (entries.add(path, name, node): what the search looks through)
@@ -1818,11 +1892,7 @@ class NodeEditor(QWidget):
         if ng.is_path_graph(self.graph):                  # (a 路徑效果: only the nodes that work on outlines)
             fill(menu, nodemenu.PATH_ROOT, "", True)
             export_item()
-            menu.search, menu.results = box.search, box.results
-            menu.setActiveAction(box.box)
-            QTimer.singleShot(0, box.search.setFocus)
-            self.popup(menu, global_pos)
-            return
+            return menu, box
         fill(menu, nodemenu.ROOT, "", True)
         placed = nodemenu.placed()
         effects = menu.addMenu(tr("KiaseCut 效果"))           # what Blender has no place for: the other effects of the 效果 list, as nodes
@@ -1857,7 +1927,4 @@ class NodeEditor(QWidget):
         menu.addSeparator()
         fill(menu, nodemenu.AFTER, "", True)
         export_item()
-        menu.search, menu.results = box.search, box.results       # (for the tests)
-        menu.setActiveAction(box.box)
-        QTimer.singleShot(0, box.search.setFocus)
-        self.popup(menu, global_pos)
+        return menu, box
