@@ -15,6 +15,7 @@ KiaseCut's Inspector cannot be shaped like this (WALLS.md #5): this is a thin pa
 inspector.SpinBox (number fields you drag), canvasgeo.Box (X / Y / W / H), fx / edit, and the whole of KiaseCut's 效果 panel
 (ui/effects_panel.py EffectsPanel: every built-in effect, node effects, 套用至背景 / 隱藏本體) inside the 效果 card.
 """
+import json
 import os
 
 from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
@@ -143,6 +144,28 @@ class Section(Card):
         self.head = head
 
 
+def board_clip(lvl):
+    """An artboard as a clip of its own effects (design_effects), what the 效果 panel and edit's effect functions work on."""
+    return {"id": ARTBOARD, "type": "compound", "name": lvl.get("name") or "", "start_us": 0,
+            "duration_us": int(lvl.get("duration_us") or 1), "source_start_us": 0, "transform": {},
+            "effects": lvl.get("design_effects") or []}
+
+
+def on_board(level, fn):
+    """fn(a level holding only the artboard as a clip - board_clip -, ARTBOARD): an edit of KiaseCut's that finds a clip in a
+    level, done to the artboard's own effects; they are written back to it (design_effects)."""
+    c = board_clip(level)
+    c["effects"] = json.loads(json.dumps(c["effects"]))
+    fake = {"width": level["width"], "height": level["height"], "duration_us": c["duration_us"], "static": True,
+            "tracks": [{"id": "t", "kind": "video", "name": "", "clips": [c]}]}
+    out = fn(fake, ARTBOARD)
+    if c.get("effects"):
+        level["design_effects"] = c["effects"]
+    else:
+        level.pop("design_effects", None)
+    return out
+
+
 def set_board_paint(level, changes):
     """{asset key: value} on an artboard's own paint (boardpaint): its colour and fill switch as ever (design_fill,
     design_fill_on), the rest in design_paint - each value as a 矩形 keeps it (assets.clean)."""
@@ -238,7 +261,9 @@ class DesignPanel(QWidget):
         """base, or wider while the 效果 card holds effects: KiaseCut's effect form needs ~350 px (its labels, number fields,
         ◆ and 使用遮罩 in one row) and clips its fields when squeezed (WALLS.md #5)."""
         clips = self.win.session.selected_clips()
-        if self.tabs.currentIndex() != 0 or self.kind != "layer" or not any(c.get("effects") for c in clips):
+        if self.kind == "artboard":
+            clips = [self.board_clip()]
+        if self.tabs.currentIndex() != 0 or self.kind not in ("layer", "artboard") or not any(c.get("effects") for c in clips):
             return base
         bar = self.scroll.verticalScrollBar().sizeHint().width()
         return max(base, self.effects.minimumSizeHint().width() + 20 + bar)
@@ -277,6 +302,8 @@ class DesignPanel(QWidget):
         self._fill()
         if self.kind == "layer" and self.tabs.currentIndex() == 0:
             self.effects.show_clips(clips, s.frame_us, s.root["fps"])
+        elif self.kind == "artboard" and self.tabs.currentIndex() == 0:
+            self.effects.show_clips([self.board_clip()], s.frame_us, s.root["fps"])
         QTimer.singleShot(0, self.heightChanged.emit)          # (measured again once the cards have laid out)
 
     def _rebuild(self):
@@ -459,13 +486,12 @@ class DesignPanel(QWidget):
             sec = self.add(Section(tr("約束條件"), folded=True))
             sec.form.addWidget(self._note(tr("KiaseCut 的模型沒有約束條件（WALLS.md #10）")))
         self._build_layout()
-        opacity = self.number("opacity", "", 0, 100, 1, 0, "%", enabled=not art)
+        opacity = self.number("opacity", "", 0, 100, 1, 0, "%")
         opacity.setFixedWidth(64)
         blend = QComboBox()
         for m, name in BLENDS:
             blend.addItem(name, m)
         blend.activated.connect(lambda i: self.set_value("blend", blend.itemData(i)))
-        blend.setEnabled(not art)
         self.fields["blend"] = blend
         self.add(Section(tr("圖層"), [opacity, blend]))
         if not art and clips and all(k.get("text") for k in clips):
@@ -497,14 +523,11 @@ class DesignPanel(QWidget):
         ef.add_btn.setIcon(drawn_icon("plus"))
         ef.add_btn.setAutoRaise(True)
         ef.add_btn.setToolTip(tr("新增效果（KiaseCut 的全部內建效果、節點效果、路徑效果）"))
-        ef.add_btn.setEnabled(not art)
+        ef.add_btn.setEnabled(True)
         fx = self.add(Section(tr("效果"), [ef.add_btn]))
-        if art:
-            fx.form.addWidget(self._note(tr("畫板（KiaseCut 的層級）不能有效果：效果在圖層上（WALLS.md #10）")))
-        else:
-            fx.form.addWidget(ef.cat_bar)                      # (視覺 / 路徑: shown by EffectsPanel for an outline)
-            fx.form.addWidget(ef)
-            ef.show()
+        fx.form.addWidget(ef.cat_bar)                          # (視覺 / 路徑: shown by EffectsPanel for an outline)
+        fx.form.addWidget(ef)
+        ef.show()
         self.add(Section(tr("佈局指南"), [icon_button("plus", tr("佈局指南（尚未實作）"), enabled=False)]))
 
     # -- 文字: the font and its 樣式, size, spacing, alignment, how the box is sized, OpenType; 段落樣式 --------------------
@@ -1024,7 +1047,8 @@ class DesignPanel(QWidget):
             ox, oy = s.origin()
             paint = boardpaint.params(lvl)
             vals = {"X": ox, "Y": oy, "W": lvl["width"], "H": lvl["height"], "rotation": 0, "radius": paint.get("radius", 0),
-                    "opacity": 100}
+                    "opacity": 100 * boardpaint.opacity(lvl)}
+            f["blend"].setCurrentIndex(max(0, f["blend"].findData(lvl.get("design_blend", "normal"))))
             f["clip_content"].setChecked(lvl.get("design_clip", True))
             sizes = (lvl["width"], lvl["height"])           # (findData does not find a tuple: Qt hands it back as a list)
             box = f["preset"]
@@ -1236,6 +1260,10 @@ class DesignPanel(QWidget):
             return
         elif key == "clip_content":
             new = {"design_clip": bool(v)}
+        elif key == "opacity":
+            new = {"design_opacity": round(min(100.0, max(0.0, float(v))) / 100, 4)}
+        elif key == "blend":
+            new = {"design_blend": v if v in edit.BLEND_MODES else "normal"}
         if size:
             s.resize_artboard(s.kid, size, merge=("artboard", s.kid, key))
         elif new:
@@ -1277,6 +1305,11 @@ class DesignPanel(QWidget):
         return pick
 
     # -- paint: the fill / outline of what is picked (a shape's built-in asset parameters) -------------------------------
+    def board_clip(self):
+        """The open artboard as a clip for KiaseCut's 效果 panel: id ARTBOARD, its effects (design_effects)."""
+        lvl = self.win.session.level()
+        return board_clip(lvl)
+
     def paint_ids(self):
         """The picked layers whose fill / outline the paint rows edit (built-in assets); [ARTBOARD] for the artboard."""
         if self.kind == "artboard":

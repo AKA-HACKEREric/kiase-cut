@@ -111,7 +111,34 @@ def reach(lvl):
     return assets.overflow(params(lvl)) if d.get("stroke_on") else 0.0
 
 
-def picture(lvl, img, fill=True):
+def opacity(lvl):
+    v = lvl.get("design_opacity", 1.0)
+    try:
+        return min(1.0, max(0.0, float(1.0 if v is None else v)))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def picture(lvl, img, fill=True, whole=False):
+    """img (the artboard's layers, its size) laid on its fill, cut to its rounded corners, its outline over it - fill False:
+    the layers alone - and at its opacity: a new QImage as big (what lies past the edge - an outline outside - is not in
+    it). whole: img is all of that already (document.board_view: the artboard with its effects): only its opacity is put on."""
+    from PySide6.QtGui import QImage
+    if not whole:
+        img = _laid(lvl, img, fill)
+    k = opacity(lvl) if fill else 1.0
+    if k >= 1.0:
+        return img
+    out = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setOpacity(k)
+    p.drawImage(0, 0, img)
+    p.end()
+    return out
+
+
+def _laid(lvl, img, fill=True):
     """img (the artboard's layers, its size) laid on its fill, cut to its rounded corners, its outline over it: a new
     QImage as big (what lies past the edge - an outline outside - is not in it)."""
     from PySide6.QtGui import QImage

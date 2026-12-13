@@ -2481,11 +2481,13 @@ class DesignWindow(QMainWindow):
     def _wire_effects(self, ef):
         s = lambda: self.session                                   # noqa: E731  (the tab in front)
 
+        from .props import ARTBOARD, on_board
+
         def each(label, ids, fn):
             def run(lvl):
                 for cid in ids:
                     try:
-                        fn(lvl, cid)
+                        on_board(lvl, fn) if cid == ARTBOARD else fn(lvl, cid)     # (the artboard's own effects)
                     except edit.EditError:
                         pass                                  # (a clip of the selection without that effect)
             s().apply(label, run)
@@ -2505,7 +2507,7 @@ class DesignWindow(QMainWindow):
         ef.paramEdited.connect(lambda ids, group, key, value: each("調整效果", ids,
                                                                    lambda lvl, cid: edit.set_param(lvl, cid, group, key, value, 0)))
         ef.keyToggled.connect(lambda *_a: self.toast(tr("KiaseDesign 是靜態的：沒有關鍵幀")))
-        ef.liveEdited.connect(lambda ids, group, key, value: ids and s().set_live((ids[0], group, {key: value})))
+        ef.liveEdited.connect(lambda ids, group, key, value: ids and ids[0] != ARTBOARD and s().set_live((ids[0], group, {key: value})))
         ef.liveCancelled.connect(lambda: s().set_live(None))
         ef.backdropChosen.connect(self.on_backdrop)
         ef.nodesRequested.connect(self.open_nodes)

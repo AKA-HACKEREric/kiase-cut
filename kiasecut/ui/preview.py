@@ -389,6 +389,8 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         self.dim_outside = True            # what the picture holds outside the canvas is drawn dimmed
         self.paint_under = None            # paint_under(painter): called once the surround is filled, before the canvas and its picture
         self.paint_over = None             # paint_over(painter): called once the picture is drawn, before the frames and handles
+        self.picture_opacity = 1.0         # how the picture is laid on what paint_under drew: its opacity and composition mode (an
+        self.picture_mode = None           #  app whose canvas is one layer among others: KiaseDesign's artboard); None: over
         self.boxes_stamp = None            # boxes_stamp() -> a value that changes whenever the scene's clips change without a new view (set_scene);
         #                                    given, visible_boxes() is worked out once per scene, time and selection (a canvas of thousands of
         #                                    layers measured them all for every paint and every mouse move). None: every time, as KiaseCut does
@@ -1914,6 +1916,12 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         if self.canvas_fill is not None or free:
             p.fillRect(r, QColor(self.canvas_fill or "black"))
         shown = self.img is not None or self.frame is not None
+        laid = self.picture_opacity < 1.0 or self.picture_mode is not None
+        if laid:
+            p.save()
+            p.setOpacity(self.picture_opacity)
+            if self.picture_mode is not None:
+                p.setCompositionMode(self.picture_mode)
         if shown and self.frame_rect:   # (a part of a canvas too big to be drawn whole: where it is, what lies outside the canvas dimmed)
             x0, y0, x1, y1 = self.frame_rect
             m = QRectF(r.x() + r.width() * x0, r.y() + r.height() * y0, r.width() * (x1 - x0), r.height() * (y1 - y0))
@@ -1955,6 +1963,8 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
                 p.fillPath(outside, QColor(42, 42, 47, 150))
         elif shown:
             self._draw_picture(p, r)                   # (no smoothing: zoomed in, the pixels stay square)
+        if laid:
+            p.restore()
         if self.interactive and not free and shown:
             self._paint_pixel_grid(p, r)
         if self.paint_over is not None and not free:

@@ -12,6 +12,7 @@ told (Plan.rasters: [(layer id, name, why, kind)]) so the export can say so firs
 dashes, gradients: their SVG), paths, texts (as outlines: they cannot be selected in the file), boolean groups, opacity.
 Not kept (pictures): effects, masks, blend modes, 邊緣淡出, 3D, a text with a shadow, anything else."""
 import base64
+import math
 import re
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMarginsF, QRectF, QSizeF, Qt
@@ -87,12 +88,36 @@ def _opacity(c, t):
 def plan(root, level, clips=None, t_us=0, fill=None, dpi=144, draw=True):
     """The plan of level (a compound: an artboard, a component) - or of only those of its own layers - at time t_us. draw
     False: only what would become pictures is found (Plan.rasters), nothing is drawn."""
+    from . import document
+    if isinstance(fill, dict) and document.board_fx(fill) and clips is None:      # (an artboard with effects: one picture)
+        return _board_picture(root, level, t_us, dpi, draw)
     out = Plan(level["width"], level["height"], fill)
     tracks = level["tracks"]
     if clips is not None:
         ids = {c["id"] for c in clips}
         tracks = [dict(tr_, clips=[c for c in tr_["clips"] if c["id"] in ids]) for tr_ in tracks]
     _walk(root, out, tracks, level["width"], level["height"], t_us, QTransform(), 1.0, dpi if draw else 0, top=level)
+    return out
+
+
+def _board_picture(root, level, t_us, dpi, draw):
+    """The plan of an artboard with effects of its own: all of it one picture (document.board_view) at dpi."""
+    from . import boardpaint, document
+    out = Plan(level["width"], level["height"], None)
+    kid = next((k for k, v in root["compounds"].items() if v is level), None)
+    out.rasters.append((None, level.get("name") or "", tr("畫板的效果"), "artboard"))
+    if not draw or kid is None:
+        return out
+    W, H = level["width"], level["height"]
+    k = min(dpi / 96.0, math.sqrt(PICTURE_PX / max(1.0, W * H)))
+    was = gpu.enabled
+    gpu.enabled = False
+    try:
+        img = render.Renderer().render(document.board_view(root, kid), round(t_us * root.get("fps", 30) / 1_000_000),
+                                       max(1, round(W * k)), max(1, round(H * k)), alpha=True)
+    finally:
+        gpu.enabled = was
+    out.items.append(("image", img, QRectF(0, 0, W, H), QTransform(), boardpaint.opacity(level)))
     return out
 
 

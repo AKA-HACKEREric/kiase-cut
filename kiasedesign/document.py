@@ -579,6 +579,59 @@ def artboard_view(root, kid):
     return dict(level_view(root, [OPEN_PREFIX + kid], root["compounds"][kid]), clear_under=True)
 
 
+BOARD_CLIP = "@board"       # the clip (and compound) id of an artboard drawn as one object (board_view)
+
+
+def board_fx(lvl):
+    """Whether the artboard has effects of its own that are on (design_effects): it is then drawn as one object, its
+    effects over the whole of it (board_view)."""
+    return any(not e.get("disabled") for e in lvl.get("design_effects") or [])
+
+
+def rounded_paths(w, h, r):
+    """A path mask's parts (masks.PATH: 0 - 1 across a w x h frame) of a w x h rectangle with corners rounded by r px."""
+    r = max(0.0, min(r, w / 2, h / 2))
+    k = 0.5522847 * r
+    pts = [(r, 0, -k, 0, 0, 0), (w - r, 0, 0, 0, k, 0), (w, r, 0, -k, 0, 0), (w, h - r, 0, 0, 0, k),
+           (w - r, h, k, 0, 0, 0), (r, h, 0, 0, -k, 0), (0, h - r, 0, k, 0, 0), (0, r, 0, 0, 0, -k)]
+    return [{"nodes": [[x / w, y / h, ix / w, iy / h, ox / w, oy / h] for x, y, ix, iy, ox, oy in pts], "closed": True}]
+
+
+def board_view(root, kid, view=None):
+    """Artboard kid as one object, as a layer is drawn: one compound clip (BOARD_CLIP) of its fill, its layers and its
+    outline (KiaseCut's board_assets: what KiaseCut's link makes of them), cut to its rounded corners while it cuts its
+    content (a path mask), with the artboard's effects - on a clear canvas as big as the artboard. view: the level's view
+    to draw it from (the canvas's, with what is being dragged), else artboard_view. Its opacity and blend mode are not in it:
+    they are how it is laid on what is under it."""
+    from kiasecut.importers.kdesign import board_assets
+    lvl = root["compounds"][kid]
+    v = view if view is not None else artboard_view(root, kid)
+    W, H = v["width"], v["height"]
+    dur = int(lvl.get("duration_us") or 1)
+    fill, outline = board_assets(lvl)
+
+    def layer(p, cid):
+        c = {"id": cid, "type": "image", "name": "", "start_us": 0, "duration_us": dur, "source_start_us": 0, "asset": p,
+             "media": {"path": "", "width": W, "height": H}, "transform": {}}
+        return {"id": cid, "kind": "video", "name": "", "clips": [c]}
+    tracks = ([layer(fill, "@fill")] if fill else []) + list(v["tracks"]) + ([layer(outline, "@stroke")] if outline else [])
+    comps = dict(v.get("compounds") or root["compounds"])
+
+    def holding(cid, tracks):                       # (a clip showing a compound of these tracks, as big as the artboard)
+        comps[cid] = {"name": lvl.get("name") or "", "width": W, "height": H, "duration_us": dur, "static": True, "tracks": tracks}
+        return {"id": cid, "type": "compound", "name": "", "start_us": 0, "duration_us": dur, "source_start_us": 0,
+                "compound_id": cid, "compound": comps[cid], "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+    from . import boardpaint
+    r = boardpaint.radius(lvl)
+    if r > 0 and lvl.get("design_clip", True):     # (cut before the effects: a clip's mask cuts what its effects made too)
+        cut = holding(BOARD_CLIP + "/cut", tracks)
+        cut["mask"] = {"kind": "path", "paths": rounded_paths(W, H, r), "pth_w": W, "pth_h": H}
+        tracks = [{"id": BOARD_CLIP + "/cut", "kind": "video", "name": "", "clips": [cut]}]
+    clip = holding(BOARD_CLIP, tracks)
+    clip["effects"] = json_copy(lvl.get("design_effects") or [])
+    return dict(v, compounds=comps, tracks=[{"id": BOARD_CLIP, "kind": "video", "name": "", "clips": [clip]}], clear_under=True)
+
+
 def picture(root, kid, longest=None, fill=True):
     """Artboard kid as a QImage, drawn with the core's CPU renderer at frame 0: its layers over its own fill (fill;
     transparent when it has none), cut to its rounded corners, its outline over them (boardpaint.picture). longest: its
@@ -589,12 +642,13 @@ def picture(root, kid, longest=None, fill=True):
     w, h = max(1, round(lvl["width"] * k)), max(1, round(lvl["height"] * k))
     was = gpu.enabled
     gpu.enabled = False
+    from . import boardpaint
+    fx_on = board_fx(lvl) and fill
     try:
-        img = render.Renderer().render(artboard_view(root, kid), 0, w, h, alpha=True)
+        img = render.Renderer().render(board_view(root, kid) if fx_on else artboard_view(root, kid), 0, w, h, alpha=True)
     finally:
         gpu.enabled = was
-    from . import boardpaint
-    return boardpaint.picture(lvl, img, fill)
+    return boardpaint.picture(lvl, img, fill, whole=fx_on)
 
 
 def preview(root):
