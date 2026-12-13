@@ -129,6 +129,9 @@ TEXTS = {
     "鋼筆工具（P，滑鼠在預覽上）：畫貝茲曲線路徑，變成一個可以改填色 / 外框的片段；雙擊路徑片段編輯節點":
         "Pen tool (P with the mouse over the preview): draws a Bezier path as a clip with fill and outline; "
         "double-click a path clip to edit its points",
+    "鉛筆工具（Shift+P，滑鼠在預覽上）：按住拖曳手繪，放開變成平滑的路徑片段；終點靠近起點會封閉（放開時按住 Alt 不封閉）；Esc 結束":
+        "Pencil tool (Shift+P with the mouse over the preview): hold and drag to draw freehand; let go and it becomes a smooth "
+        "path clip, closed when it ends near where it began (hold Alt as you let go to leave it open); Esc ends it",
     "3D 視角（只在開了攝影機的 3D 場景裡）：像 Blender 的 3D 視窗從外面看場景。中鍵環繞、Shift+中鍵平移、Ctrl+中鍵或滾輪推拉；小鍵盤 1 / 3 / 7 正面 / 右側 / 上方（Ctrl 反面，會變正交），5 切換正交／透視，0 看攝影機，Home 看全部，小鍵盤 . 對準選取的片段":
         "3D view (only in a 3D scene with its camera on): look at the scene from outside, as in Blender's viewport. "
         "Middle drag orbits, Shift+middle pans, Ctrl+middle or the wheel dollies; numpad 1 / 3 / 7 front / right / "
@@ -309,6 +312,7 @@ TEXTS = {
     "放大背景圖": "Zoom the backdrop in",
     "新增節點選單": "Add-node menu",
     "鋼筆（畫路徑）": "Pen (draw a path)",
+    "鉛筆（手繪路徑）": "Pencil (draw freehand)",
     "選取工具（結束鋼筆、形狀和遮罩編輯）": "Select tool (ends pen, shape and mask editing)",
     "畫面適合視窗": "Fit the picture to the view",
     "移動（抓取）": "Move (grab)",

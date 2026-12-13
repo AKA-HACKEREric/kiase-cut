@@ -48,6 +48,7 @@ GUIDES_MID = {
 <ul>
 <li><b>Select</b> ({{key:preview.select|V}}): select, move, scale and turn layers in the preview; it also ends pen and mask editing.</li>
 <li><b>Pen</b> ({{key:preview.pen|P}}): draws paths (see [[guide:pen|The pen and paths]]).</li>
+<li><b>Pencil</b> ({{key:preview.pencil|Shift+P}}): hold and drag to draw freehand; let go and it becomes a smooth path, closed when it ends near where it began (hold Alt as you let go to leave it open).</li>
 <li><b>Text</b>: adds a text layer at the top.</li>
 <li><b>Shape</b>: click it, then drag in the preview to draw the shape (Shift: a square, Alt: from the centre, a click alone: the default size); right-click the button, or hold it and drag down, for another shape.</li>
 <li><b>Edit mask</b> ({{key:edit.mask_edit|Shift+M}}), and the switches for guides and outside the canvas.</li>

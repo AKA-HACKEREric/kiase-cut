@@ -50,6 +50,7 @@ GUIDES_MID = {
 <ul>
 <li><b>選取</b>（{{key:preview.select|V}}）：在預覽上選取、移動、縮放、旋轉圖層；也用來結束鋼筆和遮罩編輯。</li>
 <li><b>鋼筆</b>（{{key:preview.pen|P}}）：畫路徑（見 [[guide:pen|鋼筆與路徑]]）。</li>
+<li><b>鉛筆</b>（{{key:preview.pencil|Shift+P}}）：按住拖曳手繪，放開變成平滑的路徑；終點靠近起點會封閉（放開時按住 Alt 不封閉）。</li>
 <li><b>文字</b>：在最上面加一個文字圖層。</li>
 <li><b>形狀</b>：按一下，再在預覽上拖曳畫出形狀（Shift 正方形、Alt 從中心畫，只按不拖是預設大小）；在按鈕上按右鍵，或按住往下拖，換別的形狀。</li>
 <li><b>編輯遮罩</b>（{{key:edit.mask_edit|Shift+M}}），還有參考線和「畫布外」的開關。</li>
