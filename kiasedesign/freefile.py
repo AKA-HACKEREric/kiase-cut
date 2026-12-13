@@ -40,7 +40,7 @@ from kiasecut import assets, curves, edit, fonts, project, render, textlayout, t
 from kiasecut.i18n import tr
 from kiasecut.importers import lunacy
 
-from . import document
+from . import document, kdesign
 
 EXT = ".free"
 OWN_FILES = ("document.json", "meta.json", "preview.webp")     # (written again each time; and pages/)
@@ -98,7 +98,7 @@ def read(path):
             for n in names:                                 # (all the rest, written back as it was: pictures, libraries...)
                 if not n.endswith("/") and n not in OWN_FILES and not n.startswith("pages/"):
                     src.files[n] = z.read(n)
-    except (OSError, KeyError, ValueError, zipfile.BadZipFile) as exc:
+    except (OSError, KeyError, ValueError) + kdesign.ZIP_ERRORS as exc:
         raise Damaged(str(exc)) from exc
     if not isinstance(src.document, dict) or not isinstance(src.document.get("pages"), list):
         raise Damaged("document.json")
@@ -1123,7 +1123,11 @@ def write(path, root, src=None):
 
 
 def save(path, root, w):
-    """Write prepare()'s w as the .free file path (never half: a file of its own first). Its losses."""
+    """Write prepare()'s w as the .free file path (never half: a file of its own first; a link: the file it links to;
+    read-only: PermissionError). Its losses."""
+    path = os.path.realpath(os.path.abspath(path))
+    if os.path.exists(path) and not os.access(path, os.W_OK):
+        raise PermissionError(13, os.strerror(13), path)
     src, pages = w.src, w.made
     doc = dict(src.document) if src else {"id": new_id()}
     doc["pages"] = [pid for pid, _ in pages]

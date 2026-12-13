@@ -37,6 +37,7 @@ import os
 import re
 import tempfile
 import zipfile
+import zlib
 
 from kiasecut import __version__, library, project
 
@@ -60,13 +61,19 @@ class Damaged(ValueError):
     """The file is not a .kdesign, or is one that cannot be read (cut short, a part missing or of the wrong shape)."""
 
 
+ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, UnicodeDecodeError)
+# (what a damaged or unusual zip raises as it is read: a bad compressed stream, cut short, a method or encryption zipfile
+#  has not - none of them OSError)
+
+
 class Kept:
     """What a file held that this program does not know (see the module notes), carried from read() to write():
     manifest (the manifest as read), document (document.json's unknown top-level keys), members ({name in the zip: its
     bytes, or the path of its copy in the cache})."""
 
-    def __init__(self, manifest=None, extra=None, members=None):
+    def __init__(self, manifest=None, extra=None, members=None, source=None):
         self.manifest, self.document, self.members = dict(manifest or {}), dict(extra or {}), dict(members or {})
+        self.source = source            # (the file read: its assets copied again when the cache lost them)
 
 
 def kind_of(name):
@@ -138,13 +145,18 @@ def _png(img):
     return bytes(data)
 
 
-def write(path, root, kept=None, preview=True, embed=True):
+def write(path, root, kept=None, preview=True, embed=True, missing=None):
     """Save document root as the .kdesign file path (kept: what read() gave for the file it came from, or None).
     preview: preview.png drawn now (True), a QImage to use, or False for none. embed False (KiaseCut's export, asked):
     the pictures are not put in the file - their paths are kept as they are and listed in the manifest ("linked"). The file
-    is replaced only once the new one is whole; raises OSError (the old file untouched) when it cannot be written."""
+    is replaced only once the new one is whole; raises OSError (the old file untouched) when it cannot be written - also
+    when it is read-only (a link: the file it links to is written). missing: a list given the pictures the document uses
+    that are nowhere (the cache emptied, and not in the file it was read from either): not in the file written."""
     kept = kept or Kept()
-    path = os.path.abspath(path)
+    path = os.path.realpath(os.path.abspath(path))
+    if os.path.exists(path) and not os.access(path, os.W_OK):
+        raise PermissionError(13, os.strerror(13), path)
+    cache = os.path.abspath(document.cache_dir())
     files, names = {}, {}                       # {file: its name in the zip}, {name: file}
     linked = set()
 
@@ -159,7 +171,9 @@ def write(path, root, kept=None, preview=True, embed=True):
             return p
         name = files.get(key)
         if name is None:
-            if not os.path.isfile(key):
+            if not os.path.isfile(key) and not _again(key, kept):
+                if key.startswith(cache + os.sep) and missing is not None and p not in missing:
+                    missing.append(p)              # (the cache's copy is gone: what the file would point at is nowhere)
                 return p
             m = ASSET_NAME.match(ASSETS + os.path.basename(key)) if os.path.dirname(key) == os.path.abspath(assets_dir()) else None
             digest = m.group(1) if m else file_hash(key)         # (a copy made by read() is named by its hash already)
@@ -183,7 +197,15 @@ def write(path, root, kept=None, preview=True, embed=True):
     manifest["document"] = DOCUMENT
     embedded = [{"kind": kind_of(name), "hash": ASSET_NAME.match(name).group(1), "size": os.path.getsize(src), "file": name}
                 for name, src in sorted(names.items())]
-    others = {name: data for name, data in kept.members.items() if name not in names}
+    others = {}
+    for name, data in kept.members.items():
+        if name in names:
+            continue
+        if isinstance(data, str) and not os.path.isfile(data) and not _again(data, kept, name):
+            if missing is not None:
+                missing.append(name)
+            continue
+        others[name] = data
     for item in kept.manifest.get("embedded") or []:                        # (fonts, and what a newer program embeds)
         if isinstance(item, dict) and item.get("file") in others:
             embedded.append(item)
@@ -200,7 +222,7 @@ def write(path, root, kept=None, preview=True, embed=True):
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
         with open(tmp, "wb") as fh:
-            with zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as z:
+            with zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:   # (a file from before 1980)
                 z.writestr(MANIFEST, json.dumps(manifest, ensure_ascii=False, indent=1))
                 z.writestr(DOCUMENT, json.dumps(doc, ensure_ascii=False, indent=1))
                 for name, src in sorted(names.items()):
@@ -222,8 +244,24 @@ def write(path, root, kept=None, preview=True, embed=True):
         except OSError:
             pass
         raise
-    project.shown_name = name_of(path)
     return path
+
+
+def _again(dest, kept, name=None):
+    """Whether the cache's copy dest of an asset (zip name: its name under assets/) could be taken from the file it was read
+    from again (kept.source) - it is there now."""
+    src = kept.source if kept is not None else None
+    if not src or not os.path.isfile(src):
+        return False
+    name = name or ASSETS + os.path.basename(dest)
+    if not ASSET_NAME.match(name) or os.path.dirname(os.path.abspath(dest)) != os.path.abspath(assets_dir()):
+        return False
+    try:
+        with zipfile.ZipFile(src) as z:
+            _extract(z, z.getinfo(name), assets_dir())
+    except (KeyError, OSError, Damaged) + ZIP_ERRORS:
+        return False
+    return os.path.isfile(dest)
 
 
 # -- reading -----------------------------------------------------------------------------------------------------------
@@ -241,14 +279,14 @@ def read_manifest(path):
     try:
         with zipfile.ZipFile(path) as z:
             return _manifest(z, path)
-    except (zipfile.BadZipFile, OSError, KeyError) as exc:
+    except (OSError, KeyError) + ZIP_ERRORS as exc:
         raise Damaged(f"{path}: not a KiaseDesign file ({exc})") from exc
 
 
 def _manifest(z, path):
     try:
         manifest = json.loads(z.read(MANIFEST).decode("utf-8"))
-    except (KeyError, ValueError) as exc:
+    except (KeyError, ValueError) + ZIP_ERRORS as exc:
         raise Damaged(f"{path}: not a KiaseDesign file ({exc})") from exc
     if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
         raise Damaged(f"{path}: not a KiaseDesign file")
@@ -260,7 +298,7 @@ def read_preview(path):
     try:
         with zipfile.ZipFile(path) as z:
             return z.read("preview.webp" if str(path).lower().endswith(".free") else PREVIEW)
-    except (zipfile.BadZipFile, OSError, KeyError):
+    except (OSError, KeyError) + ZIP_ERRORS:
         return None
 
 
@@ -321,7 +359,7 @@ def read(path):
             keep_all = project.newer(manifest, RULE)
             try:
                 doc = json.loads(z.read(manifest.get("document") or DOCUMENT).decode("utf-8"))
-            except (KeyError, ValueError) as exc:
+            except (KeyError, ValueError) + ZIP_ERRORS as exc:
                 raise Damaged(f"{path}: the file is damaged ({exc})") from exc
             members = {}
             listed = {i.get("file"): i for i in manifest.get("embedded") or [] if isinstance(i, dict)}
@@ -335,8 +373,8 @@ def read(path):
                         members[name] = copy            # (a font, or anything of a newer file: written back whoever uses it)
                 else:
                     members[name] = z.read(info)       # (a part this program does not know)
-    except zipfile.BadZipFile as exc:
-        raise Damaged(f"{path}: not a KiaseDesign file ({exc})") from exc
+    except ZIP_ERRORS as exc:
+        raise Damaged(f"{path}: the file is damaged ({type(exc).__name__}: {exc})") from exc
 
     if not isinstance(doc, dict) or not isinstance(doc.get("pages"), list) or not isinstance(doc.get("project", {}), dict):
         raise Damaged(f"{path}: the file is damaged (document.json)")
@@ -382,4 +420,4 @@ def read(path):
     library.map_paths(root, lambda p, _role, _clip: _slash(os.path.join(cache, p)) if ASSET_NAME.match(p) else p)   # (a shape's own pictures)
     project.shown_name = name_of(path)
     document.set_frame(root, frame if isinstance(frame, int) else 0)
-    return root, Kept(manifest, doc, members)
+    return root, Kept(manifest, doc, members, path)

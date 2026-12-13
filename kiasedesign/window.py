@@ -36,7 +36,7 @@ from kiasecut.ui.dockmodel import Group, Split
 from kiasecut.ui.layers import THUMB_H
 from kiasecut.ui.node_editor import NodeEditor
 
-from . import clipboard, document, freefile, kdesign, pastein, prefs, sysclip
+from . import autosave, clipboard, document, freefile, kdesign, pastein, prefs, sysclip
 from kiasecut.ui.canvas import Navigation, Tools
 
 from .canvas import PIXEL_GRID, Canvas
@@ -85,11 +85,17 @@ class Document:
         self.losses_seen = None         # (what saving it as a .free loses, as the user last agreed to)
         self.uid = uuid.uuid4().hex     # (tells this document from another: what was copied here, pasted here)
         self.dup = None                 # (再製 last made: DesignWindow._dup_offset)
+        self.autosaved = None           # (the history when it was last autosaved, and that file: DesignWindow.autosave_now)
         self.mark_saved()
 
     @property
     def title(self):
         return kdesign.name_of(self.path) if self.path else self.untitled
+
+    def mark_unsaved(self):
+        """The document is not what its file holds (brought back from an autosave)."""
+        self._saved = (-1, None, None)
+        self._dirty = None
 
     def mark_saved(self):
         """The document as it is now is what its file holds (or, never saved, what it began as)."""
@@ -152,6 +158,7 @@ class DesignWindow(QMainWindow):
         self.doc_actions = []                              # the actions that need a document in front (off on the home tab)
         self._untitled = 0
         self._going = False                                # shutdown() was called: closing asks nothing more
+        self.autosave_dir = None                           # (start_autosave: where the unsaved tabs are written)
         self.style_clipboard = None                        # the style last copied here (the system clipboard may hold other things since)
         self._thumbs = collections.OrderedDict()           # the layers' small pictures (layer_thumb), the least recently used going first
         self._boards_due = set()                           # artboard rows whose picture is to be drawn again (_board_thumb)
@@ -372,6 +379,9 @@ class DesignWindow(QMainWindow):
         except OSError as exc:
             self.warn(tr("無法開啟「{name}」：{why}").format(name=name, why=exc.strerror or exc))
             return None
+        except Exception as exc:                             # (a file no rule above foresaw: told, never a crash)
+            self.failed(tr("無法開啟「{name}」").format(name=name), exc)
+            return None
         kid = document.first_artboard(root)
         if kid is None:                                      # (a file without one artboard: the window shows artboards)
             edit.ROOTS.append(root)
@@ -389,6 +399,9 @@ class DesignWindow(QMainWindow):
             root, src = freefile.read(path)
         except freefile.Damaged as exc:
             self.warn(tr("無法開啟「{name}」：檔案已損壞，或不是 Lunacy 檔案。").format(name=name), str(exc))
+            return None
+        except Exception as exc:
+            self.failed(tr("無法開啟「{name}」").format(name=name), exc)
             return None
         kid = document.first_artboard(root)
         prefs.add_recent(path)
@@ -424,10 +437,15 @@ class DesignWindow(QMainWindow):
         if not path:
             return False
         path = os.path.abspath(path).replace("\\", "/")
+        if not freefile.is_free(path) and not path.lower().endswith(kdesign.EXT):
+            path += kdesign.EXT
+        other = next((d for d in self.docs if d is not doc and d.path
+                      and os.path.normcase(os.path.realpath(d.path)) == os.path.normcase(os.path.realpath(path))), None)
+        if other is not None:
+            self.warn(tr("「{name}」已經在另一個分頁開著，不能存成它。").format(name=os.path.basename(path)))
+            return False
         if freefile.is_free(path):
             return self._write_free(doc, path)
-        if not path.lower().endswith(kdesign.EXT):
-            path += kdesign.EXT
         if doc.path and freefile.is_free(doc.path):
             doc.save_kind = "kdesign"
         return self._write(doc, path)
@@ -448,21 +466,35 @@ class DesignWindow(QMainWindow):
         except OSError as exc:
             self.warn(tr("無法儲存「{name}」：{why}").format(name=os.path.basename(path), why=exc.strerror or exc))
             return False
+        except Exception as exc:
+            self.failed(tr("無法儲存「{name}」").format(name=os.path.basename(path)), exc)
+            return False
         doc.losses_seen = w.losses
         doc.save_kind = "free"
         doc.path = path
+        if doc is self.doc:
+            project.shown_name = doc.title
         doc.mark_saved()
         prefs.add_recent(path)
         self.update_tab(doc)
         return True
 
     def _write(self, doc, path):
+        missing = []
         try:
-            kdesign.write(path, doc.session.root, doc.kept)
+            kdesign.write(path, doc.session.root, doc.kept, missing=missing)
         except OSError as exc:
             self.warn(tr("無法儲存「{name}」：{why}").format(name=os.path.basename(path), why=exc.strerror or exc))
             return False
+        except Exception as exc:
+            self.failed(tr("無法儲存「{name}」").format(name=os.path.basename(path)), exc)
+            return False
+        if missing:
+            self.warn(tr("「{name}」已儲存，但有 {n} 張圖片找不到，沒有存進檔案。").format(name=os.path.basename(path), n=len(missing)),
+                      "\n".join(missing))
         doc.path = path
+        if doc is self.doc:
+            project.shown_name = doc.title
         doc.mark_saved()
         prefs.add_recent(path)
         self.update_tab(doc)
@@ -526,6 +558,14 @@ class DesignWindow(QMainWindow):
         box.setStyleSheet("QPushButton { border-radius: 0; }")
         box.exec()
         return buttons.get(box.clickedButton(), "cancel")
+
+    def failed(self, text, exc):
+        """Something that should not have failed did: told (its kind and message, the stack as the details), and kept as a
+        crash report (crashreport.py: when one is being kept)."""
+        import traceback
+        from kiasecut import crashreport
+        crashreport.write_exception(text, type(exc), exc, exc.__traceback__)
+        self.warn(f"{text}：{type(exc).__name__}: {exc}", "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
 
     def warn(self, text, detail=""):
         box = QMessageBox(QMessageBox.Warning, "KiaseDesign", text, QMessageBox.Ok, self)
@@ -629,6 +669,7 @@ class DesignWindow(QMainWindow):
         self.current = i
         self.at_home = False
         self.home.hide()
+        project.shown_name = self.doc.title               # (名稱 nodes: the file in front)
         if self.topbar is not None and self.topbar.tabs.currentIndex() != i:
             self.topbar.tabs.setCurrentIndex(i)
         self.stage.canvases.setCurrentWidget(self.preview)
@@ -720,7 +761,12 @@ class DesignWindow(QMainWindow):
 
     def closeEvent(self, e):
         for doc in [] if self._going else list(self.docs):   # (every document with unsaved changes is asked about)
-            if not self.may_close(doc):
+            try:
+                stays = not self.may_close(doc)
+            except Exception:                                # (it stays open: nothing unsaved goes with it)
+                e.ignore()
+                raise
+            if stays:
                 e.ignore()
                 return
         if not self._going:                                  # (the tabs open now: open again next time)
@@ -728,7 +774,101 @@ class DesignWindow(QMainWindow):
             cur = saved.index(self.doc) if self.doc in saved and not self.at_home else -1
             prefs.set_open_tabs([d.path for d in saved], cur)
         self.shutdown()
+        if self.autosave_dir:                                # (closed as it should: nothing to bring back)
+            autosave.end(self.autosave_dir)
+            self.autosave_dir = None
         super().closeEvent(e)
+
+    # -- autosave (autosave.py) ---------------------------------------------------------------------
+    def start_autosave(self, where=None):
+        """This program's session in the autosave folder (where: autosave.folder()), its crash report, and the timer that
+        writes the tabs with unsaved changes there every few minutes."""
+        try:
+            where = where or autosave.folder()
+            autosave.begin(where)
+        except OSError:
+            return
+        self.autosave_dir = where
+        self._autosave_timer = QTimer(self, interval=autosave.minutes() * 60 * 1000)
+        self._autosave_timer.timeout.connect(self.autosave_now)
+        self._autosave_timer.start()
+
+    def autosave_now(self):
+        """The tabs with unsaved changes written to the autosave folder (each once per change: what it was last written as
+        stays), listed in the session file; the older files past the limit removed."""
+        if not self.autosave_dir:
+            return
+        tabs = []
+        for doc in self.docs:
+            if not doc.dirty():
+                doc.autosaved = None
+                continue
+            h = doc.session.history
+            mark = (len(h.undo_stack), h.undo_stack[-1] if h.undo_stack else None, len(h.redo_stack), doc.canvas.stamp)
+            if doc.autosaved is None or doc.autosaved[0] != mark or not os.path.isfile(doc.autosaved[1]):
+                try:
+                    path = autosave.write(self.autosave_dir, doc)
+                except Exception as exc:                     # (an autosave that fails is told, never in the way)
+                    self.toast(tr("自動存檔失敗：{why}").format(why=exc))
+                    continue
+                old = doc.autosaved[1] if doc.autosaved else None
+                doc.autosaved = (mark, path)
+                if old and old != path:
+                    try:
+                        os.remove(old)
+                    except OSError:
+                        pass
+            tabs.append({"title": doc.title, "path": doc.path, "free": doc.free is not None, "autosave": doc.autosaved[1]})
+        try:
+            autosave.note(self.autosave_dir, tabs)
+            autosave.prune(self.autosave_dir, autosave.limit())
+        except OSError:
+            pass
+
+    def offer_recovery(self):
+        """At start: a KiaseDesign that ended unexpectedly left tabs with unsaved changes; offered back (each in a tab, with
+        its unsaved changes: its file is not touched until it is saved). Whether they were opened."""
+        if not self.autosave_dir:
+            return False
+        found = autosave.crashed(self.autosave_dir)
+        if not found:
+            return False
+        session, tabs = found[0]                             # (others are offered at the next start)
+        answer = self.ask_recover(tabs)
+        from kiasecut import recovery
+        recovery.forget(session)
+        if not answer:
+            return False                                     # (the files stay in the folder, within the limit)
+        for t in tabs:
+            try:
+                root, kept = kdesign.read(t["autosave"])
+            except Exception as exc:
+                self.failed(tr("無法開啟自動存檔「{name}」").format(name=os.path.basename(t["autosave"])), exc)
+                continue
+            path = t.get("path") if not t.get("free") else None      # (a Lunacy file's: what it kept of the file is gone)
+            if path and any(d.path and os.path.normcase(d.path) == os.path.normcase(path) for d in self.docs):
+                path = None                                          # (open already, as saved: this one beside it)
+            title = t.get("title") or tr("未命名")
+            kid = document.first_artboard(root)
+            doc = Document(root, kid, untitled=title if path else tr("{name}（復原）").format(name=title), path=path,
+                           kept=kept if path else None)
+            doc.mark_unsaved()
+            self._show_new(doc)
+        return True
+
+    def ask_recover(self, tabs):
+        """Whether the tabs a KiaseDesign that ended unexpectedly left are opened again."""
+        names = "\n".join("・" + (t.get("title") or tr("未命名")) for t in tabs)
+        box = QMessageBox(QMessageBox.Warning, tr("回復自動存檔"),
+                          tr("KiaseDesign 上次沒有正常結束，留下了尚未儲存的修改：\n\n{names}\n\n要打開自動存檔的內容嗎？打開後記得儲存（Ctrl+S）。").format(
+                              names=names), parent=self)
+        box.setObjectName("ask_recover")
+        yes = box.addButton(tr("回復"), QMessageBox.AcceptRole)
+        box.addButton(tr("不要"), QMessageBox.RejectRole)
+        box.setDefaultButton(yes)
+        box.setStyleSheet("QPushButton { border-radius: 0; }")
+        box.exec()
+        return box.clickedButton() is yes
 
     def shutdown(self):
         """Before the window goes: the docks' visibility signals must not reach Panels while Qt takes them apart (WALLS.md #13).
@@ -748,7 +888,10 @@ class DesignWindow(QMainWindow):
         opened = []
         for p in paths:
             if os.path.isfile(p):
-                d = self.open_file(p)
+                try:
+                    d = self.open_file(p)
+                except Exception:                            # (open_file tells; a tab never stops the start)
+                    d = None
                 if d is not None:
                     opened.append(d)
             else:

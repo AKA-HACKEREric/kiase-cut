@@ -28,9 +28,12 @@ def main(argv=None):
         from . import shots
         shots.save(win, argv[argv.index("--shot") + 1])
         return 0
+    win.start_autosave()                                   # (autosave, crash report; what a KiaseDesign that crashed left)
     win.show()
     for w in win.panels.windows.values():
         w.show()
+    from PySide6.QtCore import QTimer
+    QTimer.singleShot(0, win.offer_recovery)
     return app.exec()
 
 
