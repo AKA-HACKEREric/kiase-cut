@@ -14,7 +14,7 @@ where they overlap). Points: click selects one (Shift+click adds or takes out), 
 dragging a selected point moves all selected ones, arrow keys move them by a pixel (Shift: ten), Delete takes them out, Ctrl+A
 selects all. Handles: drag one (a smooth point keeps its handles in line, Alt breaks that). A click on a segment (lit as the mouse is over it) adds a point, a drag on it bends it,
 Alt+click or a double click on a point toggles corner / smooth (all selected ones). Ctrl+click on the end of an open path goes on drawing from it
-(a click on the first point closes it, on the end of another open path joins the two), Shift+click on empty space starts a
+(a click on the first point closes it, on the end of another open path joins the two); a plain click on an end of an open path goes on drawing from it too (from its first point the new points come in front), Shift+click on empty space starts a
 new part. Enter / Esc end the drawing, then the tool; a click on another clip ends it and picks that clip. Every change is one
 edit (paramsCommitted, group "multi": the paths, the frame they fill and where it sits); a drag shows live (paramsLive).
 
@@ -462,6 +462,7 @@ class PenMixin:
         pen = self.pen
         if pen["edit"] is not None:
             if pen["cur"] is not None:
+                self._pen_unflip()
                 pen["cur"] = None
                 pen["paths"] = self._pen_tidy() or pen["paths"]
                 self._pen_commit()
@@ -622,10 +623,21 @@ class PenMixin:
         """Go on drawing from the end of open path pi (its first point: the path is turned round first)."""
         pen = self.pen
         sub = pen["paths"][pi]
+        pen["flip"] = None
         if ni == 0 and len(sub["nodes"]) > 1:
-            pen["paths"][pi] = reversed_path(sub)
+            pen["paths"][pi] = reversed_path(sub)                   # (drawn on from its end; turned back when the drawing stops)
+            pen["flip"] = pi
         pen["cur"] = pi
+        pen["floor"] = len(pen["paths"][pi]["nodes"])               # (Ctrl+Z only takes back what was added since)
         pen["sel"] = set()
+
+    def _pen_unflip(self):
+        """A path continued from its first point is turned back to the way it ran (its new points come in front)."""
+        pen = self.pen
+        pi = pen.get("flip")
+        pen["flip"] = None
+        if pi is not None and pi < len(pen["paths"]):
+            pen["paths"][pi] = reversed_path(pen["paths"][pi])
 
     def pen_press(self, e):
         pen = self.pen
@@ -661,6 +673,7 @@ class PenMixin:
                         n = other["nodes"][ni]
                         if self._near(QPointF(n[0], n[1]), m, k):
                             ends = ("first" if ni == 0 else "last")
+                            pen["flip"] = None
                             paths[pen["cur"]] = joined(sub, other, "last", ends)
                             del paths[pi]
                             pen["cur"] = None
@@ -710,6 +723,7 @@ class PenMixin:
                 if (pi, ni) not in pen["sel"]:
                     pen["sel"] = {(pi, ni)}
                 pen["drag"] = {"kind": "node", "p": pi, "i": ni, "m0": m, "moved": False,
+                               "cont": self._is_end(sub, ni) and pen["sel"] == {(pi, ni)},     # (a click on an end goes on from it)
                                "p0": {s: (paths[s[0]]["nodes"][s[1]][0], paths[s[0]]["nodes"][s[1]][1]) for s in pen["sel"]}}
         else:
             _, pi, seg, t = hit                                     # (a click adds a point there, a drag bends the segment)
@@ -877,6 +891,12 @@ class PenMixin:
         d, pen["drag"] = pen["drag"], None
         self.guides = []
         pen["others"] = None
+        if d is not None and d["kind"] == "node" and d.get("cont") and not d["moved"]:
+            self._pen_continue(d["p"], d["i"])
+            sub = pen["paths"][d["p"]]
+            pen["first"] = ("continued", d["p"], len(sub["nodes"]) - 1)
+            self.update()
+            return
         if d is not None and d["kind"] == "seg" and not d["moved"]:      # a click on a segment: a point there
             sub = pen["paths"][d["p"]]
             sub["nodes"], at = split(sub["nodes"], sub["closed"], d["seg"], d["t"])
@@ -898,6 +918,7 @@ class PenMixin:
                 p = self._pen_snap(d["m0"], Qt.NoModifier)
                 pen["paths"].append({"nodes": [[p.x(), p.y(), 0.0, 0.0, 0.0, 0.0]], "closed": False})
                 pen["cur"] = len(pen["paths"]) - 1
+                pen["floor"] = 0
                 pen["sel"] = set()
             else:
                 if d["had"]:
@@ -930,6 +951,12 @@ class PenMixin:
                 self._pen_toggle(*first[1:])
                 self._pen_commit()
                 self.update()
+        elif plain and first and first[0] == "continued":      # a double click on an end: its handles off / on, no drawing on
+            self._pen_toggle(first[1], first[2])
+            self._pen_unflip()
+            pen["cur"] = None
+            self._pen_commit()
+            self.update()
         elif plain and first and first[0] == "added" and first[3] is not None:
             _, p, added, under = first
             del pen["paths"][p]["nodes"][added]                     # the point the first click put on top of it
@@ -991,7 +1018,7 @@ class PenMixin:
         began with goes the path with it."""
         pen = self.pen
         nodes = pen["paths"][pen["cur"]]["nodes"]
-        if nodes:
+        if len(nodes) > pen.get("floor", 0):
             pen.setdefault("redo", []).append((pen["cur"], nodes.pop()))
             pen["sel"] = {(pen["cur"], len(nodes) - 1)} if nodes else set()
         if not nodes and pen["edit"] is not None:

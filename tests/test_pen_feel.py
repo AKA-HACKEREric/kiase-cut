@@ -177,5 +177,63 @@ class Segments(unittest.TestCase):
         self.assertAlmostEqual(nodes[0][5], a[5], delta=0.5)
 
 
+class Continue(unittest.TestCase):
+    """The open path 400,300 - 800,300 - 800,600 - 400,600 in edit mode: a click on an end goes on drawing from it."""
+
+    def setUp(self):
+        tpt.MultiSelect.setUp(self)
+
+    def finish(self):
+        from kiasecut import edit
+        press_key(self.pv, Qt.Key_Return)
+        for g, vals in self.got[-1][1].items():
+            for k, v in vals.items():
+                edit.set_param(self.p, "k0", g, k, v)
+        self.pv.set_scene(self.p, 0, "k0", {"k0"})
+        return [[round(v) for v in n[:2]] for n in pv_nodes(self.pv, self.p)]
+
+    def test_a_click_on_the_last_point_goes_on_after_it(self):
+        pv = self.pv
+        mouse(pv, "press", (400, 600))
+        mouse(pv, "release", (400, 600))
+        self.assertEqual(pv.pen["cur"], 0)
+        mouse(pv, "press", (400, 900))
+        mouse(pv, "release", (400, 900))
+        self.assertEqual(self.finish(), [[400, 300], [800, 300], [800, 600], [400, 600], [400, 900]])
+
+    def test_a_click_on_the_first_point_puts_the_new_point_in_front(self):
+        pv = self.pv
+        mouse(pv, "press", (400, 300))
+        mouse(pv, "release", (400, 300))
+        self.assertEqual(pv.pen["cur"], 0)
+        mouse(pv, "press", (200, 300))
+        mouse(pv, "release", (200, 300))
+        self.assertEqual(self.finish(), [[200, 300], [400, 300], [800, 300], [800, 600], [400, 600]])
+
+    def test_dragging_an_end_still_moves_it(self):
+        pv = self.pv
+        mouse(pv, "press", (400, 600))
+        mouse(pv, "move", (450, 650))
+        mouse(pv, "move", (500, 700))
+        mouse(pv, "release", (500, 700))
+        self.assertIsNone(pv.pen["cur"])
+        self.assertEqual([round(v) for v in pv.pen["paths"][0]["nodes"][3][:2]], [500, 700])
+
+    def test_undo_does_not_eat_the_old_points(self):
+        pv = self.pv
+        mouse(pv, "press", (400, 300))
+        mouse(pv, "release", (400, 300))
+        press_key(pv, Qt.Key_Z, Qt.ControlModifier)
+        self.assertEqual(len(pv.pen["paths"][0]["nodes"]), 4)
+
+    def test_a_double_click_on_an_end_toggles_it_and_does_not_go_on(self):
+        pv = self.pv
+        mouse(pv, "press", (400, 600))
+        mouse(pv, "release", (400, 600))
+        mouse(pv, "double", (400, 600))
+        self.assertIsNone(pv.pen["cur"])
+        self.assertTrue(any(pv.pen["paths"][0]["nodes"][3][2:6]))      # (smooth now)
+
+
 if __name__ == "__main__":
     unittest.main()
