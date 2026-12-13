@@ -142,6 +142,39 @@ class ShownClipTests(unittest.TestCase):
         self.assertFalse(eff()["graph"]["nodes"][ids["shape"]]["open"]["位置"])
         self.assertFalse(ed.panel_opened(ids["shape"], "位置", True))
 
+    def test_a_collapsed_node_keeps_its_outputs_and_the_inputs_a_link_feeds(self):
+        ed, _history, eff, ids, _show = self.make()
+        nid = ids["exposure"]
+        item = ed.view.items_by_id[nid]
+        full = [(r["kind"], r["socket"]) for r in item.rows]
+        h = item.h
+        ed.select(nid)
+        ed.collapse_selected()
+        item = ed.view.items_by_id[nid]
+        self.assertTrue(eff()["graph"]["nodes"][nid]["collapsed"])        # (kept in the node, saved with the project)
+        self.assertEqual([r["kind"] for r in item.rows], ["out"])
+        self.assertLess(item.h, h)
+        self.assertEqual([r["y"] for r in item.rows], [item.rows[0]["y"]])
+        ed.select(nid)
+        ed.collapse_selected()
+        item = ed.view.items_by_id[nid]
+        self.assertNotIn("collapsed", eff()["graph"]["nodes"][nid])
+        self.assertEqual([(r["kind"], r["socket"]) for r in item.rows], full)
+        self.assertEqual(item.h, h)
+
+    def test_a_collapsed_node_still_shows_a_linked_input(self):
+        def build(e):
+            a = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/exposure"}, 0, 0, base="a")
+            b = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/exposure"}, 300, 0, base="b")
+            ng.connect(e["graph"], a, b, "src")
+            e["graph"]["nodes"][b]["collapsed"] = True
+        ed = NodeEditorTests.make(self, build)
+        nid = next(i for i in ed.graph["nodes"] if i.startswith("b"))
+        item = ed.view.items_by_id[nid]
+        self.assertEqual([r["kind"] for r in item.rows], ["out", "image"])
+        self.assertEqual(item.rows[1]["socket"], "src")
+        self.assertTrue(0 < item.input_pos("src").y() < item.h)         # (its link still ends on the row)
+
 
 class NodeEditorTests(unittest.TestCase):
     def make(self, graph_fn=None):

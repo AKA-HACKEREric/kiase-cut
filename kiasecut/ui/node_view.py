@@ -1158,7 +1158,7 @@ class GraphView(QGraphicsView):
         ed = self.editor
         for cid, fn in (("node.select_all", self._select_all), ("node.deselect", self._deselect),
                         ("node.dissolve", ed.dissolve_selected), ("node.delete", ed.remove_selected),
-                        ("node.mute", ed.mute_selected), ("node.duplicate", ed.duplicate_selected),
+                        ("node.mute", ed.mute_selected), ("node.collapse", ed.collapse_selected), ("node.duplicate", ed.duplicate_selected),
                         ("node.copy", ed.copy_selected), ("node.paste", ed.paste_here), ("node.grab", ed.grab_selected),
                         ("node.group", ed.group_selected), ("node.ungroup", ed.ungroup_selected),
                         ("node.rename", ed.rename_selected), ("node.tab", ed.tab),

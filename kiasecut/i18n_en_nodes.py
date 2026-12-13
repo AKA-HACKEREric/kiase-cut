@@ -926,6 +926,8 @@ TEXTS = {
     "建立副本": "Duplicate",
     "停用": "Disable",
     "取消停用": "Enable",
+    "摺疊": "Collapse",
+    "展開": "Expand",
     "加入框架": "Add frame",
     "刪除並保留連線": "Delete, keep links",
     "進入群組": "Enter group",

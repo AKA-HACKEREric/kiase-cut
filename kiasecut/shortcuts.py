@@ -181,6 +181,7 @@ _WIDGET_ROWS = (
     ("node.dissolve", N_("溶解節點（連線接起來）"), NODE, ("Ctrl+X",), "node"),
     ("node.delete", N_("刪除節點"), NODE, ("X", "Delete"), "node"),
     ("node.mute", N_("靜音／啟用節點"), NODE, ("M",), "node"),
+    ("node.collapse", N_("摺疊／展開節點"), NODE, ("H",), "node"),
     ("node.duplicate", N_("建立節點副本"), NODE, ("Shift+D",), "node"),
     ("node.copy", N_("複製節點"), NODE, ("Ctrl+C",), "node"),
     ("node.paste", N_("貼上節點"), NODE, ("Ctrl+V",), "node"),

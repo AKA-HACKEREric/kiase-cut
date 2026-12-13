@@ -1132,6 +1132,20 @@ class NodeEditor(QWidget):
         if ids and self.eid:
             self.muteRequested.emit(self.eid, ids, not all(self.graph["nodes"][i].get("mute") for i in ids))
 
+    def collapse_selected(self):
+        """H: fold the selected nodes (or unfold them): only their outputs and linked inputs stay. Kept in the node, saved with the project, not an undo step (as an open panel)."""
+        nodes = self.graph["nodes"]
+        ids = [i for i in self.selected() if i in nodes and ng.collapsible(nodes[i])]
+        if not ids:
+            return
+        on = not all(nodes[i].get("collapsed") for i in ids)
+        for i in ids:
+            if on:
+                nodes[i]["collapsed"] = True
+            else:
+                nodes[i].pop("collapsed", None)
+        self.rebuild()
+
     def option_menu(self, nid, sock, pos):
         """Right click on an option of a Menu Switch: rename, delete, move."""
         node = self.graph["nodes"][nid]
@@ -1514,6 +1528,9 @@ class NodeEditor(QWidget):
         if filters:
             off = all(nodes[i].get("mute") for i in filters)
             acts.append(((tr("取消停用") if off else tr("停用")) + "\tM", self.mute_selected))
+        folding = [i for i in ids if ng.collapsible(nodes[i])]
+        if folding:
+            acts.append(((tr("展開") if all(nodes[i].get("collapsed") for i in folding) else tr("摺疊")) + "\tH", self.collapse_selected))
         acts.append(None)
         if kinds - {ng.OUTPUT, ng.FRAME}:
             acts.append((tr("建立群組") + "\tCtrl+G", self.group_selected))

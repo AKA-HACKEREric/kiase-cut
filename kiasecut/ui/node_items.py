@@ -270,7 +270,17 @@ class NodeItem(QGraphicsItem):
         if self.editor.show_thumbs and node["type"] not in (ng.OUTPUT, ng.VIEWER, ng.PARAMS, ng.GROUP, "groupin", "groupout") + SOUND_NODES:
             for name, _label in self.shown_outputs():
                 add("thumb", "", p=name, h=THUMB_H)
+        if self.collapsed():
+            rows[:] = [r for r in rows if r["kind"] == "out" or r["socket"] in self.linked]
+            y = HEAD + PAD
+            for r in rows:
+                r["y"] = y
+                y += r["h"]
         self.h = y + PAD
+
+    def collapsed(self):
+        """Whether the node is folded (H): only its outputs and the inputs a link feeds are left under the head."""
+        return bool(self.node.get("collapsed")) and ng.collapsible(self.node)
 
     def _inline_curves(self):
         """A curve or gradient parameter is edited in place: the keyframe editor's plot and its buttons, the ramp's bar and
@@ -631,7 +641,7 @@ class NodeItem(QGraphicsItem):
         p.setFont(f)
         p.setPen(QColor("white") if not muted else QColor(255, 255, 255, 110))
         p.drawText(QRectF(8, 0, self.w - 16, HEAD), Qt.AlignVCenter | Qt.AlignLeft,
-                   self.title + (tr("（停用）") if muted else ""))
+                   ("▸ " if self.collapsed() else "") + self.title + (tr("（停用）") if muted else ""))
         users = self.editor.vfx_users.get(self.node.get("vfx"), 0) if self.node["type"] == ng.GROUP else 0
         if users > 1:                                       # (how many nodes share the VFX Node: Blender's user count)
             f.setBold(False)

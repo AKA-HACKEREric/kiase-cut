@@ -226,6 +226,12 @@ def move_item(graph, params, nid, sock, delta):
 MAKE_LIST = "builtin:nodes/list_make"
 
 
+def collapsible(node):
+    """Whether node can be folded (H): a filter or drawn node shows only its outputs and the inputs a link feeds. A 組成列表's one long
+    socket, the group ports, a reroute, a frame and the effect's own 輸入 / 輸出 are drawn as they are."""
+    return (node.get("type") == FILTER or is_drawn(node)) and not is_list_maker(node)
+
+
 def is_list_maker(node):
     """Whether node is a 組成列表: its inputs are one socket that takes many links (each its own item, in order)."""
     return node is not None and node.get("type") == FILTER and node.get("ref") == MAKE_LIST
