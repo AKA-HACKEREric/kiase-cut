@@ -648,8 +648,8 @@ class PenMixin:
             sub = paths[pen["cur"]]
             nodes = sub["nodes"]
             if len(nodes) >= 3 and self._near(QPointF(nodes[0][0], nodes[0][1]), m, k * CLOSE_PICK_PX / 9):
-                sub["closed"] = True
-                self._pen_finish()
+                pen["drag"] = {"kind": "close", "p": pen["cur"], "i": 0, "m0": m, "moved": False}     # (closed on release: a drag pulls the start's handle)
+                self.update()
                 return
             if pen["edit"] is not None and nodes:                   # the end of another open path: the two are joined
                 for pi, other in enumerate(paths):
@@ -741,6 +741,12 @@ class PenMixin:
             dx, dy = self._pen_handle_to(m, n, e.modifiers())
             n[4], n[5] = dx, dy
             n[2], n[3] = (0.0, 0.0) if alt else (-dx, -dy)
+        elif d["kind"] == "close":                                  # closing on the first point, pulling its handle
+            paths[d["p"]]["closed"] = True
+            dx, dy = self._pen_handle_to(m, n, e.modifiers())
+            n[2], n[3] = (-dx, -dy)
+            if len(n) > 6:
+                del n[6:]
         elif d["kind"] == "node":                                   # every selected point moves with the one dragged
             x0, y0 = d["p0"][(d["p"], d["i"])]
             p = self._pen_snap(QPointF(m.x() + x0 - d["m0"].x(), m.y() + y0 - d["m0"].y()), e.modifiers(), skip=set(d["p0"]))
@@ -832,6 +838,10 @@ class PenMixin:
         d, pen["drag"] = pen["drag"], None
         self.guides = []
         pen["others"] = None
+        if d is not None and d["kind"] == "close":
+            pen["paths"][d["p"]]["closed"] = True
+            self._pen_finish()
+            return
         if d is not None and d["kind"] == "marquee":
             if d["moved"]:
                 r = d["rect"]

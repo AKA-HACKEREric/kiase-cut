@@ -110,6 +110,7 @@ class Draw(unittest.TestCase):
             mouse(pv, "press", pt)
             mouse(pv, "release", pt)
         mouse(pv, "press", (300, 300))
+        mouse(pv, "release", (300, 300))                 # (closed on release: a drag there pulls the start's handle)
         self.assertTrue(self.done[0][0]["closed"])
         self.assertEqual(len(self.done[0][0]["nodes"]), 3)
 
