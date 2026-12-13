@@ -123,6 +123,42 @@ class BackdropTests(unittest.TestCase):
         g = assets.at(assets.make(assets.get("gradient.8"), "", "", 1920, 1080), 0)   # 暗角
         self.assertEqual((assets.cover(g)["color"], assets.cover(g)["color2"]), ("#ffffff", "#ffffff"))
 
+    def test_reads_only_its_box(self):
+        """Only what is under the shape's box goes through its effects (past the box: its edge pixels, repeated), and they
+        show only inside the shape: a blue picture right beside it does not bleed in, nor is the blur seen outside it."""
+        if not self.fx:
+            self.skipTest("needs OpenGL for filters")
+        view = self.view(hide=True)
+        top = view["tracks"][1]["clips"][0]
+        top["asset"].update(w=480)
+        top["transform"]["x"] = -0.25                                   # device x 16 - 32 (of 64): over red only
+        blur = fx.new_effect("builtin:blur", "e1")
+        blur["params"].update(radius=300, radius_y=300)                 # (10 device px)
+        top["effects"] = [blur]
+        blue = self.s.pic("blue", self.s.blue)
+        blue["transform"].update(scale=0.5, x=0.5)                      # device x 32 - 64, y 9 - 27: right beside it
+        view["tracks"].insert(1, {"id": "tb", "kind": "video", "name": "v", "clips": [blue]})
+        for r in self.renderers():
+            name = type(r).__name__
+            img = r.render(view, 0, W, H)
+            self.assertEqual(r.errors, [], name)
+            for x in (17, 24, 30):
+                px = rgb(img, x, 18)
+                self.assertTrue(px[0] > 250 and px[2] < 6, (name, x, px))        # red blurred with red only
+            self.assertEqual(rgb(img, 34, 18), (0, 0, 255), name)               # outside it: untouched
+            self.assertEqual(rgb(img, 14, 18), (255, 0, 0), name)
+
+    def test_off_the_picture(self):
+        """A shape whose box is off the picture: its effects have nothing to work on, it is drawn as it is."""
+        if not self.fx:
+            self.skipTest("needs OpenGL for filters")
+        view = self.view()
+        view["tracks"][1]["clips"][0]["transform"]["x"] = 3.0
+        for r in self.renderers():
+            img = r.render(view, 0, W, H)
+            self.assertEqual(r.errors, [], type(r).__name__)
+            self.assertEqual(rgb(img, 32, 18), (255, 0, 0), type(r).__name__)
+
     def test_picture_always_hides_itself(self):
         if not self.fx:
             self.skipTest("needs OpenGL for filters")

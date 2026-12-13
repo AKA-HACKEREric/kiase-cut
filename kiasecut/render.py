@@ -9,7 +9,8 @@ follows the same rules as build.py:
     clip centre - or its pivot (中心點, project.centre_px); pictures are fitted into the canvas, texts are textlayout images;
   * masks live in material space (they move with the clip), drawn as clip paths;
   * a clip whose effects go to the background (project.backdrop_of) runs them on what is
-    under it, inside its shape (a built-in asset's: where it is, not its colours' alpha nor
+    under it inside its box (past the box, its edge pixels repeated: edge_box, repeat_edges),
+    shown inside its shape (a built-in asset's: where it is, not its colours' alpha nor
     its opacity, assets.cover), then draws itself on top unless its body is hidden;
   * a group (群組) is drawn like a compound the size of its level: its tracks go to a layer
     at group time (draw_content: with its matte on, the bottom track's clips cut the ones
@@ -1695,8 +1696,9 @@ class Renderer:
                 q.setClipPath(rounded_path(disp, radii), Qt.IntersectClip)
                 square(q)
                 q.restore()
-        if backdrop:                                       # 套用至背景: the effects work on what is under it
-            self.draw_backdrop(p, c, W, H, t, disp, fps, px_per_unit,
+        if backdrop:                                       # 套用至背景: the effects work on what is under it, in its box
+            box = rect if kind in ("text", "image", "video") else QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1])
+            self.draw_backdrop(p, c, W, H, t, disp, fps, px_per_unit, box,
                                lambda q: self.paint_body(q, c, W, H, t, disp, cover or draw,
                                                          1.0 if cover else opacity, fps))
             if hide or opacity <= 0:
@@ -1733,14 +1735,19 @@ class Renderer:
             self.draw_matte_ghost(p, c.get("mask"), t, disp, fps, self.matte_preview.get("opacity", 0.4))
         p.restore()
 
-    def draw_backdrop(self, p, c, W, H, t, disp, fps, unit, body):
-        """套用至背景: what has been drawn so far goes through the clip's effects inside the clip's
+    def draw_backdrop(self, p, c, W, H, t, disp, fps, unit, box, body):
+        """套用至背景: what has been drawn so far inside the clip's box (clip space; past it, its edge
+        pixels repeated: edge_box) goes through the clip's effects, which show inside the clip's
         coverage (body(painter) paints the clip as it would show: its alpha, mask, opacity;
         unit: device px per canvas px)."""
         dev = p.device()
         if not isinstance(dev, QImage):
             return
         dw, dh = dev.width(), dev.height()
+        world = clip_world(c, t, W, H) * p.worldTransform()
+        edges = edge_box(world, box, dw, dh)
+        if edges is None:                                  # (not on the picture: nothing to show)
+            return
         cov = QImage(dw, dh, QImage.Format_ARGB32_Premultiplied)
         cov.fill(Qt.transparent)
         cp = QPainter(cov)
@@ -1749,8 +1756,8 @@ class Renderer:
         body(cp)
         cp.end()
         base = dev.copy().convertToFormat(QImage.Format_ARGB32_Premultiplied)
-        out = self.run_effects(c["effects"], self.seen(p, base), t, c["duration_us"], fps,
-                               clip_world(c, t, W, H) * p.worldTransform(), disp, unit, c["start_us"])
+        out = self.run_effects(c["effects"], repeat_edges(self.seen(p, base), edges), t, c["duration_us"], fps,
+                               world, disp, unit, c["start_us"])
         a = image_to_array(cov)[..., 3:4].astype(np.float32) / 255
         b0, b1 = image_to_array(base).astype(np.float32), image_to_array(out).astype(np.float32)
         res = np.ascontiguousarray((b0 + (b1 - b0) * a).round().astype(np.uint8))
@@ -2052,6 +2059,30 @@ def source_map(src, t, disp, world, w, h):
     linv, _ = local.inverted()
     m = QTransform.fromScale(w, h) * inv * linv * QTransform.fromScale(1 / sw, 1 / sh) * QTransform.fromTranslate(0.5, 0.5)
     return (m.m11(), m.m12(), m.m13(), m.m21(), m.m22(), m.m23(), m.m31(), m.m32(), m.m33())
+
+
+def edge_box(world, box, w, h):
+    """(x0, y0, x1, y1), the device pixels (inclusive, on the w x h device) that clip-space rect box covers through world,
+    or None when it covers none: what 套用至背景 reads (repeat_edges)."""
+    r = world.mapRect(box)
+    x0, y0 = max(0, math.floor(r.left() + 1e-6)), max(0, math.floor(r.top() + 1e-6))
+    x1, y1 = min(w - 1, math.ceil(r.right() - 1e-6) - 1), min(h - 1, math.ceil(r.bottom() - 1e-6) - 1)
+    return (x0, y0, x1, y1) if x0 <= x1 and y0 <= y1 else None
+
+
+def repeat_edges(img, edges):
+    """img with what lies outside pixel box edges (edge_box) made of the box's edge pixels, repeated (Repeat Edge Pixels)."""
+    x0, y0, x1, y1 = edges
+    if (x0, y0, x1, y1) == (0, 0, img.width() - 1, img.height() - 1):
+        return img
+    out = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    out = out.copy() if out.cacheKey() == img.cacheKey() else out        # (img is left as it is)
+    a = np.ndarray((out.height(), out.width()), np.uint32, buffer=out.bits(), strides=(out.bytesPerLine(), 4))
+    a[:y0] = a[y0]
+    a[y1 + 1:] = a[y1]
+    a[:, :x0] = a[:, x0:x0 + 1]
+    a[:, x1 + 1:] = a[:, x1:x1 + 1]
+    return out
 
 
 def placed(rect, place, bw, bh):

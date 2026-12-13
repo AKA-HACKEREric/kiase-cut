@@ -790,6 +790,7 @@ class Builder:
             self.layer(ch, m)
         g = self.grouped(n, name, force=True)
         g["matte"] = {"on": True, "show": False, "invert": False, "body": True}
+        g["blend"] = "pass_through"                         # (as Lunacy: a 背景模糊 in it sees what is under the group)
         if self.tag and mask.get("id") and all(ch.get("id") for ch in kids):
             g["free_id"] = "+".join([mask["id"]] + [ch["id"] for ch in kids])     # (no layer of its own: these, side by side)
 
