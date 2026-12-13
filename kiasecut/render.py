@@ -64,24 +64,7 @@ BLEND_OPS = {"normal": QPainter.CompositionMode_SourceOver, "multiply": QPainter
              "add": QPainter.CompositionMode_Plus}
 
 
-_SRGB = []
-
-
-def to_srgb(im):
-    """Picture im in sRGB: one whose file carries another colour profile (a Display P3 photo, Adobe RGB...) converted, so it
-    is not drawn too dull or too loud (KiaseDesign's 色彩管理: everything is sRGB); one in sRGB, or with no profile (taken
-    as sRGB), as it is."""
-    cs = im.colorSpace()
-    if not cs.isValid():
-        return im
-    if not _SRGB:
-        from PySide6.QtGui import QColorSpace
-        _SRGB.append(QColorSpace(QColorSpace.SRgb))
-    srgb = _SRGB[0]
-    if cs == srgb or (cs.primaries() == srgb.primaries() and cs.transferFunction() == srgb.transferFunction()):
-        return im
-    out = im.convertedToColorSpace(srgb)
-    return out if not out.isNull() else im
+from .srgb import to_srgb  # noqa: E402,F401  (pictures in sRGB: srgb.py)
 
 
 class Mips:
@@ -1224,10 +1207,12 @@ class Renderer:
                 im = QImage(max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)), QImage.Format_ARGB32_Premultiplied)
                 im.fill(Qt.transparent)
                 lp = QPainter(im)
-                lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-                lp.scale(k, k)
-                self.draw_tracks(lp, comp["tracks"], cw, ch, fps, comp["level_t"], k)
-                lp.end()
+                try:  # (an error with a painter still on its picture: Qt crashes when the picture goes)
+                    lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+                    lp.scale(k, k)
+                    self.draw_tracks(lp, comp["tracks"], cw, ch, fps, comp["level_t"], k)
+                finally:
+                    lp.end()
                 return im
             finally:
                 self._matting.discard(key)
@@ -1242,10 +1227,12 @@ class Renderer:
             im = QImage(max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)), QImage.Format_ARGB32_Premultiplied)
             im.fill(Qt.transparent)
             lp = QPainter(im)
-            lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-            lp.scale(k, k)
-            self.draw_tracks(lp, comp["tracks"], cw, ch, fps, matte_time(comp, t + mask.get("t_off", 0), fps), k)
-            lp.end()
+            try:
+                lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+                lp.scale(k, k)
+                self.draw_tracks(lp, comp["tracks"], cw, ch, fps, matte_time(comp, t + mask.get("t_off", 0), fps), k)
+            finally:
+                lp.end()
             return im
         finally:
             self._matting.discard(kid)

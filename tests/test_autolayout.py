@@ -60,6 +60,12 @@ class LayoutTests(unittest.TestCase):
         self.assertAlmostEqual(st["h"], 5 + tallest + 7, 1)
         self.assertFalse(autolayout.relayout(lvl))           # (laid out: nothing moves again)
 
+    def test_a_level_that_hugs_laid_out_again_is_no_change(self):
+        _root, lvl, g, kids = shapes((100, 50), (80, 30))
+        lvl.update(component=True, auto_layout={"dir": "row", "gap": 10, "size": ["hug", "hug"]})
+        autolayout.relayout(lvl)
+        self.assertFalse(autolayout.relayout(lvl))           # (its own frame as before: nothing to lay out again)
+
     def test_a_column_and_wrap(self):
         _root, lvl, g, kids = shapes((100, 50), (100, 50), (100, 50))
         g["compound"]["auto_layout"] = {"dir": "column", "gap": 0, "x": 0, "y": 0}
@@ -156,6 +162,24 @@ class ButtonTests(unittest.TestCase):
         self.w.undo()
         lvl = s.level()                                                              # (an undo puts new objects in)
         self.assertEqual(canvasgeo.base_size(edit.find(lvl, self.inst)[1], lvl["width"], lvl["height"], 0), before)
+
+    def test_an_instance_that_grows_keeps_its_words_their_size(self):
+        """Taller (three lines): the canvas grows both ways, the words stay as big in px as in the component."""
+        s = self.w.session
+        comp = s.root["compounds"][self.kid]
+        lvl = s.level()
+        s.select({self.inst}, self.inst)
+        words = "one\ntwo\nthree"
+        self.w.set_instance_param(components.params(comp)[0]["id"], words)
+        inst = edit.find(lvl, self.inst)[1]
+        got = components.content(inst, 0)
+        self.assertGreater(got["height"], comp["height"] + 20)
+        drawn = next(c for c in project.walk_clips(got["tracks"]) if c["id"] == self.title["id"])
+        alone = dict(self.title, text=dict(self.title["text"], content=words))
+        a = canvasgeo.Box(drawn, got["width"], got["height"], 0).extents()
+        b = canvasgeo.Box(alone, comp["width"], comp["height"], 0).extents()
+        self.assertAlmostEqual(a[3] - a[2], b[3] - b[2], delta=1.0)                # (as tall in px: not scaled with the canvas)
+        self.assertAlmostEqual(a[1] - a[0], b[1] - b[0], delta=1.0)
 
 
 if __name__ == "__main__":

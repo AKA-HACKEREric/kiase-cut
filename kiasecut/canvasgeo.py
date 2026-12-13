@@ -40,11 +40,13 @@ def base_size(c, W, H, t):
     if c["type"] == "compound":
         comp = c["compound"]
         w, h = comp["width"], comp["height"]
-        if c.get("params") and (comp.get("auto_layout") or autolayout.has(comp["tracks"])):     # (自動排版 made it bigger)
-            got = components.content(c, t)
-            fw0, fh0 = got.get("fit_as") or (w, h)
-            k = min(W / fw0, H / fh0)
-            return got["width"] * k, got["height"] * k
+        own = c.get("params") or {}
+        if components.VARIANT in own or own and (comp.get("auto_layout") or autolayout.has(comp["tracks"])):
+            got = components.content(c, t)               # (the variant it shows, 自動排版 making it bigger: as it is drawn)
+            if got is not None:
+                fw0, fh0 = got.get("fit_as") or (got["width"], got["height"])
+                k = min(W / fw0, H / fh0)
+                return got["width"] * k, got["height"] * k
     elif c.get("asset") or c.get("media", {}).get("width"):       # (a shape 0 wide is 0, not the canvas)
         return project.picture_size(c, W, H, t=t)
     else:

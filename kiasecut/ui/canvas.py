@@ -300,16 +300,18 @@ class StaticFrameSource(FrameSource):
         if common is None:
             return None
         out = self._render(dict(v, tracks=tracks[lo:hi]), geo, t_us)
-        p = QPainter(out)
-        p.setCompositionMode(QPainter.CompositionMode_DestinationOver)
         below = self._part("below", dict(v, tracks=tracks[:lo]), geo, t_us, common) if lo else None
-        if below is not None:
-            p.drawImage(0, 0, below)
-        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
         above = self._part("above", dict(v, tracks=tracks[hi:]), geo, t_us, common) if hi < len(tracks) else None
-        if above is not None:
-            p.drawImage(0, 0, above)
-        p.end()
+        p = QPainter(out)                                # (the parts drawn first: nothing can fail while it paints)
+        try:
+            p.setCompositionMode(QPainter.CompositionMode_DestinationOver)
+            if below is not None:
+                p.drawImage(0, 0, below)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            if above is not None:
+                p.drawImage(0, 0, above)
+        finally:
+            p.end()
         return out
 
     def _part(self, name, v, geo, t_us, common):

@@ -393,6 +393,8 @@ def split(proj, clip_id, at_us):
     right = copy.deepcopy(project.unlinked(c))
     if "compound_id" in c and "compound" in c:
         project.link_clip({c["compound_id"]: c["compound"]}, right)      # both halves show the same shared compound
+        if "variant_comps" in c:                                        # (and pick from the same variants: its @variant keys)
+            right["variant_comps"] = c["variant_comps"]
     right["id"] = new_clip_id(proj)
     right.pop(transitions.KEY, None)          # (轉場: the one coming in stays on the left half)
     right["start_us"] = at_us
@@ -1536,6 +1538,10 @@ def set_param(proj, clip_id, group, key, value, t=None):
         if str(value) not in dict((k, n) for n, k in components.variant_choices(c)):
             raise EditError(tr("沒有這個變體"))
         value = str(value)
+        root = _root(proj)
+        here = next((kid for kid, k in (root.get("compounds") or {}).items() if k is proj), None)
+        if here is not None and project.contains(root, value, here):     # (it would draw itself, over and over)
+            raise EditError(tr("這個變體裡面有這個實例所在的元件，不能切換成它"))
     elif group == "params":
         p = components.param(components.of_clip(c), key)
         if p is None:
@@ -3045,31 +3051,15 @@ def _scale_camera(cam, ax, ay):
             cam["fov"] = _map_value(cam["fov"], lens)
 
 
-def resize_compound(root, kid, size, effects=True, scale=None):
-    """解析度: compound kid (a plain, static or component one - not a timeline, nor a group's) becomes size (width, height), looking
-    the same: its content is scaled as a whole by s = how much bigger it gets (the smaller of the two ways) and stays in the middle; when
-    the proportions change, what is left over is empty, or cut off. Clips showing it fit it into their level as before (by its new
-    proportions); compound masks made of it take them too. Positions, 中心點 and 錨點 are in half-canvas units and a text's size in px of
-    a 1080-high canvas, a picture fits the canvas, a shape's size is in canvas px - each is set so that it comes out s times its old
-    size in px; 3D depths (z), cameras and 沿路徑's 偏移 too. effects (同時縮放): the effects' own px numbers (a blur's size, a
-    glow's radius... their filters' @px parameters, fx.py) are scaled the same way, so they look the same; expressions are not
-    changed. scale: how much bigger the content gets instead of s (1.0: every clip keeps its size in px and its place from the
-    middle - a canvas made bigger or smaller round its content, KiaseDesign's artboards). Returns the compound."""
-    comp = (root.get("compounds") or {}).get(kid)
-    if comp is None:
-        raise EditError(tr("沒有這個複合片段"))
-    if comp.get("fit") or comp.get("canvas") == "parent":
-        raise EditError(tr("時間線和群組的大小跟著外層，不能自己改"))
-    W1, H1 = (int(v) for v in size)
-    if W1 < 1 or H1 < 1 or max(W1, H1) > 16384:
-        raise EditError(tr("大小要在 1 到 16384 像素之間"))
-    W0, H0 = comp.get("width") or root.get("width", 1920), comp.get("height") or root.get("height", 1080)
-    if (W0, H0) == (W1, H1):
-        return comp
-    s = min(W1 / W0, H1 / H0) if scale is None else float(scale)
+def rescale_tracks(tracks, comps, old, new, s, effects=True):
+    """(resize_compound's work) The clips of tracks - on a canvas old (w, h) that becomes new - set so that each comes out s
+    times its old size in px, its place from the middle s times as far (positions, 中心點 and 錨點, a text's size, a picture's
+    fit, shapes, corners, shadows, 3D depths, cameras inside; effects: their px numbers too); in place. comps: the compounds
+    compound clips show (theirs: c["compound"] when not there)."""
+    W0, H0 = old
+    W1, H1 = new
     ax, ay = s * W0 / W1, s * H0 / H1                      # half-canvas units: x, y and the pivots; ay: also z (half-heights) and
                                                            # px of a 1080-high canvas (a shadow's, 沿路徑's 偏移, particles')
-    comps = root["compounds"]
 
     def grows(c):
         """How much c's scale is multiplied by for it to be s times its old size in px."""
@@ -3122,7 +3112,34 @@ def resize_compound(root, kid, size, effects=True, scale=None):
             for c in (c for t in tracks for c in t["clips"] if c.get("type") == "filter"):
                 for e in c.get("effects") or ():
                     scale_effect_px(e, s, ay)
-    level(comp["tracks"])
+    level(tracks)
+
+
+def resize_compound(root, kid, size, effects=True, scale=None):
+    """解析度: compound kid (a plain, static or component one - not a timeline, nor a group's) becomes size (width, height), looking
+    the same: its content is scaled as a whole by s = how much bigger it gets (the smaller of the two ways) and stays in the middle; when
+    the proportions change, what is left over is empty, or cut off. Clips showing it fit it into their level as before (by its new
+    proportions); compound masks made of it take them too. Positions, 中心點 and 錨點 are in half-canvas units and a text's size in px of
+    a 1080-high canvas, a picture fits the canvas, a shape's size is in canvas px - each is set so that it comes out s times its old
+    size in px; 3D depths (z), cameras and 沿路徑's 偏移 too. effects (同時縮放): the effects' own px numbers (a blur's size, a
+    glow's radius... their filters' @px parameters, fx.py) are scaled the same way, so they look the same; expressions are not
+    changed. scale: how much bigger the content gets instead of s (1.0: every clip keeps its size in px and its place from the
+    middle - a canvas made bigger or smaller round its content, KiaseDesign's artboards). Returns the compound."""
+    comp = (root.get("compounds") or {}).get(kid)
+    if comp is None:
+        raise EditError(tr("沒有這個複合片段"))
+    if comp.get("fit") or comp.get("canvas") == "parent":
+        raise EditError(tr("時間線和群組的大小跟著外層，不能自己改"))
+    W1, H1 = (int(v) for v in size)
+    if W1 < 1 or H1 < 1 or max(W1, H1) > 16384:
+        raise EditError(tr("大小要在 1 到 16384 像素之間"))
+    W0, H0 = comp.get("width") or root.get("width", 1920), comp.get("height") or root.get("height", 1080)
+    if (W0, H0) == (W1, H1):
+        return comp
+    s = min(W1 / W0, H1 / H0) if scale is None else float(scale)
+    ax, ay = s * W0 / W1, s * H0 / H1
+    comps = root["compounds"]
+    rescale_tracks(comp["tracks"], comps, (W0, H0), (W1, H1), s, effects)
     if isinstance(comp.get("camera"), dict):
         _scale_camera(comp["camera"], ax, ay)
     comp["width"], comp["height"] = W1, H1

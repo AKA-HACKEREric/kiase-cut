@@ -1820,8 +1820,9 @@ def paint_of(q, pre, w, h):
             except ValueError:
                 img = None
         else:
+            from .srgb import to_srgb
             img = QImage(path)
-            img = None if img.isNull() else img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+            img = None if img.isNull() else to_srgb(img).convertToFormat(QImage.Format_ARGB32_Premultiplied)
     if img is None or img.isNull():
         return plain
     img, k = _cover_image(img, w, h)
@@ -1835,32 +1836,34 @@ def render(layers, w, h, k=1.0):
     img = QImage(max(1, w), max(1, h), QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
     p = QPainter(img)
-    p.setRenderHints(QPainter.Antialiasing)
-    p.translate(w / 2, h / 2)
-    p.scale(k, k)
-    for l in layers:
-        if l.fill:
-            p.fillPath(l.path, _qcolour(l.fill))
-        if l.stroke and l.width > 0:
-            joins = {"round": Qt.RoundJoin, "bevel": Qt.BevelJoin}.get(l.join, Qt.MiterJoin)
-            line, wide, cap = l.path, l.width, Qt.FlatCap
-            if l.dash:                               # the marks themselves, on the side of the edge they show on
-                line = dashes.painter_path(dashes.of_path(l.path, l.dash, l.width, l.align))
-                cap = Qt.RoundCap if l.dash.cap == "round" else Qt.FlatCap
-            if l.align == "center":
-                p.strokePath(line, QPen(_qcolour(l.stroke), wide, Qt.SolidLine, cap, joins))
-            else:                                    # (a solid one: twice as wide, the other half cut off by the outline)
-                pen = QPen(_qcolour(l.stroke), wide if l.dash else 2 * wide, Qt.SolidLine, cap, joins)
-                p.save()
-                if l.align == "inside":
-                    p.setClipPath(l.path)
-                else:
-                    cut = QPainterPath()
-                    cut.addRect(QRectF(-w / k, -h / k, 2 * w / k, 2 * h / k))
-                    p.setClipPath(cut.subtracted(l.path))
-                p.strokePath(line, pen)
-                p.restore()
-    p.end()
+    try:  # (an error with a painter still on its picture: Qt crashes when the picture goes)
+        p.setRenderHints(QPainter.Antialiasing)
+        p.translate(w / 2, h / 2)
+        p.scale(k, k)
+        for l in layers:
+            if l.fill:
+                p.fillPath(l.path, _qcolour(l.fill))
+            if l.stroke and l.width > 0:
+                joins = {"round": Qt.RoundJoin, "bevel": Qt.BevelJoin}.get(l.join, Qt.MiterJoin)
+                line, wide, cap = l.path, l.width, Qt.FlatCap
+                if l.dash:                               # the marks themselves, on the side of the edge they show on
+                    line = dashes.painter_path(dashes.of_path(l.path, l.dash, l.width, l.align))
+                    cap = Qt.RoundCap if l.dash.cap == "round" else Qt.FlatCap
+                if l.align == "center":
+                    p.strokePath(line, QPen(_qcolour(l.stroke), wide, Qt.SolidLine, cap, joins))
+                else:                                    # (a solid one: twice as wide, the other half cut off by the outline)
+                    pen = QPen(_qcolour(l.stroke), wide if l.dash else 2 * wide, Qt.SolidLine, cap, joins)
+                    p.save()
+                    if l.align == "inside":
+                        p.setClipPath(l.path)
+                    else:
+                        cut = QPainterPath()
+                        cut.addRect(QRectF(-w / k, -h / k, 2 * w / k, 2 * h / k))
+                        p.setClipPath(cut.subtracted(l.path))
+                    p.strokePath(line, pen)
+                    p.restore()
+    finally:
+        p.end()
     return img
 
 
