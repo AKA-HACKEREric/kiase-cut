@@ -46,12 +46,14 @@ class GradientHandleTests(unittest.TestCase):
     def asset(self):
         return self.w.session.clip(self.clip["id"])["asset"]
 
-    def drag(self, a, b):
+    def drag(self, a, b, mods=Qt.NoModifier):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QMouseEvent
         pv = self.w.preview
-        QTest.mousePress(pv, Qt.LeftButton, Qt.NoModifier, QPoint(round(a.x()), round(a.y())))
-        QTest.mouseMove(pv, QPoint(round((a.x() + b.x()) / 2), round((a.y() + b.y()) / 2)))
-        QTest.mouseMove(pv, QPoint(round(b.x()), round(b.y())))
-        QTest.mouseRelease(pv, Qt.LeftButton, Qt.NoModifier, QPoint(round(b.x()), round(b.y())))
+        QTest.mousePress(pv, Qt.LeftButton, mods, QPoint(round(a.x()), round(a.y())))
+        for q in (QPointF((a.x() + b.x()) / 2, (a.y() + b.y()) / 2), QPointF(round(b.x()), round(b.y()))):
+            QApplication.sendEvent(pv, QMouseEvent(QEvent.MouseMove, q, pv.mapToGlobal(q), Qt.NoButton, Qt.LeftButton, mods))
+        QTest.mouseRelease(pv, Qt.LeftButton, mods, QPoint(round(b.x()), round(b.y())))
         shots.settle()
 
     def test_handles_only_while_a_gradient_is_edited(self):
@@ -103,9 +105,33 @@ class GradientHandleTests(unittest.TestCase):
         self.assertAlmostEqual(geo[2] - geo[0], geo0[2] - geo0[0], delta=0.01)     # (all of it moved)
         _t, _g, geo1, _st, pts = h.state()
         side = pts["side"]
-        self.drag(side, QPointF((side.x() + pts["from"].x()) / 2, (side.y() + pts["from"].y()) / 2))
+        half = QPointF((side.x() + pts["from"].x()) / 2, (side.y() + pts["from"].y()) / 2)
+        self.drag(side, half, Qt.ShiftModifier)                                 # (Shift: that axis alone)
         geo = self.asset()["fill_ggeo"]
         self.assertAlmostEqual(geo[5] - geo[1], (geo1[5] - geo1[1]) / 2, delta=0.02)
+        self.assertAlmostEqual(geo[2] - geo[0], geo1[2] - geo1[0], delta=0.005)
+
+    def test_a_radial_gradient_sizes_as_a_whole(self):
+        """Without Shift, a radius handle sizes both axes together: the ellipse keeps its shape."""
+        self.open("radial")
+        h = self.w.canvas.gradient
+        _t, _g, geo0, _st, pts = h.state()
+        side = pts["side"]
+        self.drag(side, QPointF((side.x() + pts["from"].x()) / 2, (side.y() + pts["from"].y()) / 2))
+        geo = self.asset()["fill_ggeo"]
+        self.assertAlmostEqual(geo[5] - geo[1], (geo0[5] - geo0[1]) / 2, delta=0.02)
+        self.assertAlmostEqual(geo[2] - geo[0], (geo0[2] - geo0[0]) / 2, delta=0.02)
+        _t, _g, geo1, _st, pts = h.state()
+        to = pts["to"]
+        self.drag(to, QPointF(pts["from"].x() + (to.x() - pts["from"].x()) * 1.5, to.y()))
+        geo = self.asset()["fill_ggeo"]
+        self.assertAlmostEqual(geo[2] - geo[0], (geo1[2] - geo1[0]) * 1.5, delta=0.02)
+        self.assertAlmostEqual(geo[5] - geo[1], (geo1[5] - geo1[1]) * 1.5, delta=0.02)
+        _t, _g, geo2, _st, pts = h.state()
+        to = pts["to"]
+        self.drag(to, QPointF(pts["from"].x() + (to.x() - pts["from"].x()) * 0.5, to.y()), Qt.ShiftModifier)
+        geo = self.asset()["fill_ggeo"]
+        self.assertAlmostEqual(geo[5] - geo[1], geo2[5] - geo2[1], delta=0.01)    # (Shift: side as it was)
 
 
 if __name__ == "__main__":

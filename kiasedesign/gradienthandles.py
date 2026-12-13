@@ -6,8 +6,8 @@ what it paints and can be dragged there.
     ◆                               one turns round from, starting towards to. The stops (■) lie along from -> to in their
                                     colours: dragged along it they move, a double click on the line adds one.
 
-Dragging the centre of a radial / diamond / angular gradient moves all of it; dragging to turns it (side keeps its length,
-square to it); dragging side only changes that axis's length. Every drag writes the gradient's shape out (*_ggeo,
+Dragging the centre of a radial / diamond / angular gradient moves all of it; dragging to turns it and dragging side sizes it,
+both axes together (its shape kept); with Shift held only that axis changes (to: side keeps its length, square to it). Every drag writes the gradient's shape out (*_ggeo,
 assets.gradient_geo) and its stops - through the target's apply, the same undo step as the picker's edits.
 
 The target (target()) is what DesignPanel.gradient_target gives: None when no gradient is being edited, else
@@ -153,7 +153,7 @@ class GradientHandles(QObject):
                          "stop": stops[what[1]] if isinstance(what, tuple) else None}
             return True
         if et == QEvent.MouseMove and self.drag is not None:
-            self._dragged(e.position())
+            self._dragged(e.position(), bool(e.modifiers() & Qt.ShiftModifier))
             return True
         if et == QEvent.MouseMove:
             if self.target() is not None:
@@ -165,7 +165,9 @@ class GradientHandles(QObject):
             return True
         return False
 
-    def _dragged(self, pos):
+    def _dragged(self, pos, apart=False):
+        """(apart - Shift held: a radial / diamond / angular gradient's to or side changes that axis alone; else both axes
+        grow and shrink together, its shape kept)"""
         d = self.drag
         t, geo, gtype = d["target"], d["geo"], d["gtype"]
         w, h = t["size"]
@@ -186,10 +188,12 @@ class GradientHandles(QObject):
         elif what == "to":
             if gtype == "linear":
                 geo[2], geo[3] = fx, fy
-            else:                                          # (turned: side square to it, as long as it was, in px)
-                side = math.hypot((geo[4] - geo[0]) * w, (geo[5] - geo[1]) * h)
+            else:                                          # (turned: side square to it, as long as it was - or, both axes
+                side = math.hypot((geo[4] - geo[0]) * w, (geo[5] - geo[1]) * h)          #  together, as much longer as to)
                 ax, ay = (fx - geo[0]) * w, (fy - geo[1]) * h
                 n = math.hypot(ax, ay) or 1e-9
+                if not apart:
+                    side *= n / (math.hypot((geo[2] - geo[0]) * w, (geo[3] - geo[1]) * h) or 1e-9)
                 geo[2], geo[3] = fx, fy
                 geo[4], geo[5] = geo[0] + (-ay / n) * side / w, geo[1] + (ax / n) * side / h
         else:                                              # side: only its length, along the square to `to`
@@ -197,6 +201,9 @@ class GradientHandles(QObject):
             n = math.hypot(ax, ay) or 1e-9
             px, py = -ay / n, ax / n
             k = max(1e-3, (fx - geo[0]) * w * px + (fy - geo[1]) * h * py)
+            if not apart:                                  # (to as much longer as side: the shape kept)
+                was = math.hypot((geo[4] - geo[0]) * w, (geo[5] - geo[1]) * h) or 1e-9
+                geo[2], geo[3] = geo[0] + (geo[2] - geo[0]) * k / was, geo[1] + (geo[3] - geo[1]) * k / was
             geo[4], geo[5] = geo[0] + px * k / w, geo[1] + py * k / h
         if gtype == "linear":                              # (side kept square to the line: what turning it again needs)
             ax, ay = (geo[2] - geo[0]) * w, (geo[3] - geo[1]) * h
