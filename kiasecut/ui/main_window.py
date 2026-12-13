@@ -9351,6 +9351,8 @@ class MainWindow(QMainWindow):
 
     def on_node_add(self, eid, node, x, y):
         cid = self.node_clip()
+        node = dict(node)
+        dropped = node.pop("drop", False)                       # (from the 節點選擇器: put down where it was let go, not stuck to the pointer)
         if cid:
             made = []
             def add(lvl):
@@ -9358,7 +9360,7 @@ class MainWindow(QMainWindow):
                 pair = edit.graph_of(lvl, cid, eid)["nodes"][nid].get("pair")
                 made[:] = [nid] + ([pair] if pair else [])      # (a zone: its two ends together)
             self.apply("新增節點", add)
-            if made:
+            if made and not dropped:
                 self.nodes.carry(made)                         # (stuck to the pointer till a click, as Blender's)
 
     def on_node_remove(self, eid, ids):

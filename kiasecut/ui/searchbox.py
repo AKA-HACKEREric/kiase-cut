@@ -171,19 +171,8 @@ class SearchBox:
         if focus:
             QTimer.singleShot(0, self.search.setFocus)
 
-    def refresh(self, text):
-        self.found.clear()
-        self.results.clear()
-        text = text.strip().lower()
-        for act in self.groups:
-            if act.isVisible() == bool(text):
-                act.setVisible(not text)
-        if not text:
-            self.shown_action.setVisible(False)
-            self.results.hide()                    # (the widget of a hidden action stays up, over the categories, when it is not hidden itself)
-            self.menu.adjustSize()
-            self._keep_focus()
-            return
+    def rank(self, text):
+        """[(the line shown, payload)] of the entries that fit `text` (lower case), the best first."""
         ranked, seen = [], set()
         for i, (path, name, payload, words) in enumerate(self.entries):
             at = score(text, path, name, payload, words)
@@ -199,7 +188,22 @@ class SearchBox:
                 continue
             seen.add(same)
             ranked.append((at, i, f"{name}　（{path}）" if path else name, payload))
-        names = [(t, p) for _, _, t, p in sorted(ranked, key=lambda r: r[:2])]
+        return [(t, p) for _, _, t, p in sorted(ranked, key=lambda r: r[:2])]
+
+    def refresh(self, text):
+        self.found.clear()
+        self.results.clear()
+        text = text.strip().lower()
+        for act in self.groups:
+            if act.isVisible() == bool(text):
+                act.setVisible(not text)
+        if not text:
+            self.shown_action.setVisible(False)
+            self.results.hide()                    # (the widget of a hidden action stays up, over the categories, when it is not hidden itself)
+            self.menu.adjustSize()
+            self._keep_focus()
+            return
+        names = self.rank(text)
         res = self.results
         res.setUpdatesEnabled(False)
         if names:

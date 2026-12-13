@@ -142,6 +142,53 @@ class ShownClipTests(unittest.TestCase):
         self.assertFalse(eff()["graph"]["nodes"][ids["shape"]]["open"]["位置"])
         self.assertFalse(ed.panel_opened(ids["shape"], "位置", True))
 
+    def test_a_collapsed_node_keeps_its_outputs_and_the_inputs_a_link_feeds(self):
+        ed, _history, eff, ids, _show = self.make()
+        nid = ids["exposure"]
+        item = ed.view.items_by_id[nid]
+        full = [(r["kind"], r["socket"]) for r in item.rows]
+        h = item.h
+        ed.select(nid)
+        ed.collapse_selected()
+        item = ed.view.items_by_id[nid]
+        self.assertTrue(eff()["graph"]["nodes"][nid]["collapsed"])        # (kept in the node, saved with the project)
+        self.assertEqual([r["kind"] for r in item.rows], ["out"])
+        self.assertLess(item.h, h)
+        self.assertEqual([r["y"] for r in item.rows], [item.rows[0]["y"]])
+        ed.select(nid)
+        ed.collapse_selected()
+        item = ed.view.items_by_id[nid]
+        self.assertNotIn("collapsed", eff()["graph"]["nodes"][nid])
+        self.assertEqual([(r["kind"], r["socket"]) for r in item.rows], full)
+        self.assertEqual(item.h, h)
+
+    def test_a_long_node_starts_collapsed_when_it_is_added(self):
+        from kiasecut import edit, project
+        p = project.new(320, 180, 30)
+        p["tracks"].append({"id": "vid", "kind": "video", "name": "V", "clips": [
+            {"id": "pic", "type": "image", "name": "g", "start_us": 0, "duration_us": 4_000_000, "source_start_us": 0,
+             "media": {"path": "g.png", "width": 320, "height": 180},
+             "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}]})
+        eid = edit.add_effect(p, "pic", fx.GRAPH)["id"]
+        long = edit.add_graph_node(p, "pic", eid, {"type": ng.FILTER, "ref": "builtin:nodes/map_range"})
+        short = edit.add_graph_node(p, "pic", eid, {"type": ng.FILTER, "ref": "builtin:nodes/exposure"})
+        nodes = edit.find(p, "pic")[1]["effects"][0]["graph"]["nodes"]
+        self.assertTrue(nodes[long].get("collapsed"))
+        self.assertNotIn("collapsed", nodes[short])
+
+    def test_a_collapsed_node_still_shows_a_linked_input(self):
+        def build(e):
+            a = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/exposure"}, 0, 0, base="a")
+            b = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/exposure"}, 300, 0, base="b")
+            ng.connect(e["graph"], a, b, "src")
+            e["graph"]["nodes"][b]["collapsed"] = True
+        ed = NodeEditorTests.make(self, build)
+        nid = next(i for i in ed.graph["nodes"] if i.startswith("b"))
+        item = ed.view.items_by_id[nid]
+        self.assertEqual([r["kind"] for r in item.rows], ["out", "image"])
+        self.assertEqual(item.rows[1]["socket"], "src")
+        self.assertTrue(0 < item.input_pos("src").y() < item.h)         # (its link still ends on the row)
+
 
 class NodeEditorTests(unittest.TestCase):
     def make(self, graph_fn=None):
@@ -1216,6 +1263,41 @@ class NodeEditorTests(unittest.TestCase):
         self.assertEqual((eid, ids, paths), ("e1", ["m1", "cmp:k1"], []))
         self.assertAlmostEqual(x, 50, delta=2)
         self.assertAlmostEqual(y, 60, delta=2)
+
+    def test_the_node_picker_is_off_to_begin_with_and_lists_the_add_menus_nodes(self):
+        ed = self.make()
+        self.assertFalse(ed.picker.isVisible())
+        self.assertFalse(ed.picker_btn.isChecked())
+        ed.picker_btn.setChecked(True)
+        self.assertTrue(ed.picker.isVisible())
+        tree = ed.picker.tree
+
+        def leaves(item=None):
+            kids = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())] if item is None else [item.child(i) for i in range(item.childCount())]
+            return [x for k in kids for x in ([k] if k.data(0, Qt.UserRole) else leaves(k))]
+        found = [json.loads(x.data(0, Qt.UserRole)) for x in leaves()]
+        self.assertIn({"type": ng.FILTER, "ref": "builtin:nodes/mix"}, found)
+        self.assertGreater(len(found), 100)
+        ed.picker.search.setText("mix")                              # (typed: the matches in a list, as the menu's search)
+        first = json.loads(tree.topLevelItem(0).data(0, Qt.UserRole))
+        self.assertEqual(first["ref"], "builtin:nodes/mix")
+        ed.picker_btn.setChecked(False)
+        self.assertFalse(ed.picker.isVisible())
+
+    def test_a_node_dragged_from_the_picker_is_added_where_it_is_let_go(self):
+        from kiasecut.ui.node_picker import NODE_MIME
+        ed = self.make()
+        got = []
+        ed.addRequested.connect(lambda *a: got.append(a))
+        md = QMimeData()
+        md.setData(NODE_MIME, json.dumps({"type": ng.FILTER, "ref": "builtin:nodes/mix"}).encode())
+        v = ed.view
+        v.dropEvent(QDropEvent(QPointF(v.mapFromScene(QPointF(300, 200))), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual(len(got), 1)
+        eid, node, x, y = got[0]
+        self.assertEqual((eid, node["ref"], node["drop"]), ("e1", "builtin:nodes/mix", True))
+        self.assertAlmostEqual(x + 105, 300, delta=22)               # (its middle is at the pointer, on the grid)
+        self.assertAlmostEqual(y + 12, 200, delta=22)
 
     def test_blender_mark_is_not_shown_in_the_node_editor(self):
         self.assertEqual(ng.short_name("[Blender] Color Ramp"), "Color Ramp")

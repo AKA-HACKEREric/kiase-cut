@@ -818,6 +818,8 @@ TEXTS = {
         "The parameter panel on the right: rename, reorder or delete the effect's parameters and set their range and "
         "default. N with the mouse over the node editor does the same",
     "新增節點 (Shift+A)": "Add node (Shift+A)",
+    "節點選擇器": "Node picker",
+    "右邊的節點選擇器：所有節點照新增選單的分類排好，拖到節點圖上就新增；雙擊加在畫面中間。不取代 Shift + A": "The node picker on the right: every node in the Add menu's categories - drag one onto the graph to add it, double-click to add it in the middle. It does not replace Shift + A",
     "全部顯示 (Home)": "Show all (Home)",
     "全螢幕 (Ctrl+Space)": "Full screen (Ctrl+Space)",
     "全螢幕顯示節點編輯器；再按一次或按 Ctrl+Space 返回原本版面": "Shows the node editor full screen; press again or Ctrl+Space to return",
@@ -926,6 +928,8 @@ TEXTS = {
     "建立副本": "Duplicate",
     "停用": "Disable",
     "取消停用": "Enable",
+    "摺疊": "Collapse",
+    "展開": "Expand",
     "加入框架": "Add frame",
     "刪除並保留連線": "Delete, keep links",
     "進入群組": "Enter group",

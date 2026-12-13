@@ -293,6 +293,7 @@ TEXTS = {
     "取消選取節點": "Deselect nodes",
     "溶解節點（連線接起來）": "Dissolve nodes (join the links)",
     "靜音／啟用節點": "Mute / enable nodes",
+    "摺疊／展開節點": "Collapse / expand nodes",
     "建立節點副本": "Duplicate nodes",
     "移動節點（抓取）": "Move nodes (grab)",
     "建立節點群組": "Group nodes",

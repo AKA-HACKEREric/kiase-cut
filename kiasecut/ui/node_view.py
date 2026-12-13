@@ -1,5 +1,6 @@
 """Node editor: the graph view (mouse, drag, zoom, link drag, preview backdrop) (split from node_editor.py)."""
 import functools
+import json
 import math
 import sys
 import shiboken6
@@ -135,8 +136,9 @@ class GraphView(QGraphicsView):
     # -- media dragged in (the library's pictures / videos / compounds, or files): source nodes
     @staticmethod
     def _takes(md):
+        from .node_picker import NODE_MIME
         from .timeline import MEDIA_MIME
-        return md.hasFormat(MEDIA_MIME) or md.hasUrls()
+        return md.hasFormat(MEDIA_MIME) or md.hasFormat(NODE_MIME) or md.hasUrls()
 
     @guarded
     def dragEnterEvent(self, e):
@@ -161,6 +163,12 @@ class GraphView(QGraphicsView):
         if not (self.editor.eid and self._takes(md)):
             return super().dropEvent(e)
         at = self.mapToScene(e.position().toPoint())
+        from .node_picker import NODE_MIME
+        if md.hasFormat(NODE_MIME):                        # (a node of the 節點選擇器: put down where it is let go)
+            e.setDropAction(Qt.CopyAction)
+            e.accept()
+            self.editor.add_dropped(json.loads(bytes(md.data(NODE_MIME)).decode("utf-8")), at)
+            return
         if md.hasFormat(MEDIA_MIME):
             ids = [i for i in bytes(md.data(MEDIA_MIME)).decode("utf-8").split(",") if i]
             paths = []
@@ -1158,7 +1166,7 @@ class GraphView(QGraphicsView):
         ed = self.editor
         for cid, fn in (("node.select_all", self._select_all), ("node.deselect", self._deselect),
                         ("node.dissolve", ed.dissolve_selected), ("node.delete", ed.remove_selected),
-                        ("node.mute", ed.mute_selected), ("node.duplicate", ed.duplicate_selected),
+                        ("node.mute", ed.mute_selected), ("node.collapse", ed.collapse_selected), ("node.duplicate", ed.duplicate_selected),
                         ("node.copy", ed.copy_selected), ("node.paste", ed.paste_here), ("node.grab", ed.grab_selected),
                         ("node.group", ed.group_selected), ("node.ungroup", ed.ungroup_selected),
                         ("node.rename", ed.rename_selected), ("node.tab", ed.tab),
