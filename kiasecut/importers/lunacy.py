@@ -29,9 +29,9 @@ How each kind arrives:
   a picture fill     an image clip (covering, fitted or stretched) cut to the layer's outline by a 路徑 mask
   a blur             a 模糊 effect: a layer's on it, a background blur on what is under it (套用至背景)
   SHAPE of a TEXT    the text; with other layers, combined by their boolOp (text as outlines: vector.text_layers)
-  a gradient        a linear or radial gradient fill / border (the only one): KiaseCut's own (assets: a linear one at an angle, its
-                     stops moved to Lunacy's ends; a radial one with its own ellipse, fill_ggeo)
-What cannot be a layer of KiaseCut's (gradients over other fills, an angular gradient, a border not plain, a hue / colour blend...) is drawn as one SVG picture
+  a gradient        a linear, radial, angular or diamond gradient fill / border (the only one): KiaseCut's own (assets), with
+                     Lunacy's ends / ellipse as its own shape (fill_ggeo)
+What cannot be a layer of KiaseCut's (gradients over other fills, a border not plain, a hue / colour blend...) is drawn as one SVG picture
 (the group it is in, written to the project's Media/Lunacy folder); what even the SVG cannot draw stops the frame
 (Unsupported), and the 剪映 import then keeps the exported picture.
 
@@ -124,52 +124,29 @@ def rgba(text):
 
 
 # -- gradients ------------------------------------------------------------------------------------------------------
+GRADIENT_KINDS = {0: "linear", 1: "radial", 2: "angular", 3: "diamond"}     # (Lunacy's gradient "type"; 2 and 3 as Sketch numbers them)
 def gradient_params(pre, g, lw, lh, frac, w, h):
     """The fill ("fill") / outline ("stroke") parameters of an asset w x h px painted with Lunacy gradient g (Builder.gradient: in
-    the layer's lw x lh box; frac(x, y) a point of that box as fractions of the asset's). A linear one is KiaseCut's own at an
-    angle, its stops moved to where Lunacy's ends fall on it (still editable as any); a radial one keeps its own shape (*_ggeo)."""
+    the layer's lw x lh box; frac(x, y) a point of that box as fractions of the asset's), its ends / ellipse kept as its own
+    shape (*_ggeo)."""
     (fx, fy), (tx, ty) = frac(g["from"][0] * lw, g["from"][1] * lh), frac(g["to"][0] * lw, g["to"][1] * lh)
     stops = g["stops"]
     out = {pre + "_type": "gradient", ("color" if pre == "fill" else "stroke_color"): stops[0][1]}
     if g["radial"]:
+        kind = g.get("kind", "radial")
         if g["side"] is not None:
             sx, sy = frac(g["side"][0] * lw, g["side"][1] * lh)
         else:                            # (a circle: the second axis as long as the first, square to it in px)
             ax, ay = (g["to"][0] - g["from"][0]) * lw, (g["to"][1] - g["from"][1]) * lh
             sx, sy = frac(g["from"][0] * lw - ay, g["from"][1] * lh + ax)
-        out.update({pre + "_gtype": "radial", pre + "_ggeo": [fx, fy, tx, ty, sx, sy],
+        out.update({pre + "_gtype": kind, pre + "_ggeo": [fx, fy, tx, ty, sx, sy],
                     pre + "_stops": [[x, c] for x, c in stops]})
         return out
     dx, dy = (tx - fx) * w, (ty - fy) * h
-    length = math.hypot(dx, dy)
-    if length < 1e-9:                    # (no length: the last colour everywhere)
+    if math.hypot(dx, dy) < 1e-9:        # (no length: the last colour everywhere)
         return {pre + "_type": "solid", ("color" if pre == "fill" else "stroke_color"): stops[-1][1]}
-    ux, uy = dx / length, dy / length
-    half = (abs(ux) * w + abs(uy) * h) / 2               # (assets._grad_def: the gradient spans the box along its angle)
-    base = (fx * w - (w / 2 - ux * half)) * ux + (fy * h - (h / 2 - uy * half)) * uy
-    out.update({pre + "_gtype": "linear", pre + "_angle": math.degrees(math.atan2(dy, dx)),
-                pre + "_stops": _in_range([((base + x * length) / (2 * half), c) for x, c in stops])})
-    return out
-
-
-def _in_range(stops):
-    """Stops [(position, colour)] in order held to 0 - 1 as the gradient looks: past an end, the colour there takes its place."""
-    def at(u):
-        if u <= stops[0][0]:
-            return list(stops[0][1])
-        for (a, ca), (b, cb) in zip(stops, stops[1:]):
-            if u <= b:
-                k = (u - a) / (b - a) if b > a else 1.0
-                return [p + (q - p) * k for p, q in zip(ca, cb)]
-        return list(stops[-1][1])
-    out = [[x, list(c)] for x, c in stops if 0.0 <= x <= 1.0]
-    if stops[0][0] < 0.0:
-        out.insert(0, [0.0, at(0.0)])
-    if stops[-1][0] > 1.0:
-        out.append([1.0, at(1.0)])
-    if len(out) < 2:                     # (all of it past one end)
-        c = out[0][1] if out else at(0.0 if stops[0][0] > 1.0 else 1.0)
-        out = [[0.0, c], [1.0, list(c)]]
+    out.update({pre + "_gtype": "linear", pre + "_angle": math.degrees(math.atan2(dy, dx)),     # (its own ends: *_ggeo)
+                pre + "_ggeo": [fx, fy, tx, ty, fx - dy / w, fy + dx / h], pre + "_stops": [[x, c] for x, c in stops]})
     return out
 
 
@@ -574,7 +551,7 @@ class Builder:
         """Fill / border f's linear or radial gradient: {"radial": bool, "from", "to", "side" (fractions of the layer's box; side
         None: a circle), "stops": [(position, colour)]} - a colour when it has one stop."""
         g = f["gradient"]
-        if g.get("type", 0) not in (0, 1):
+        if g.get("type", 0) not in GRADIENT_KINDS:
             raise Unsupported("gradient")
         a = float(f["opacity"]) if f.get("opacity") is not None else 1.0
         stops = []
@@ -588,7 +565,8 @@ class Builder:
         if len(stops) == 1:
             return stops[0][1]
         pt = lambda v, d: (float(v[0]), float(v[1])) if isinstance(v, list) and len(v) == 2 else d
-        return {"radial": g.get("type", 0) == 1, "from": pt(g.get("from"), (0.5, 0.0)), "to": pt(g.get("to"), (0.5, 1.0)),
+        kind = GRADIENT_KINDS[g.get("type", 0)]
+        return {"radial": kind != "linear", "kind": kind, "from": pt(g.get("from"), (0.5, 0.0)), "to": pt(g.get("to"), (0.5, 1.0)),
                 "side": pt(g.get("side"), None), "stops": stops}
 
     def painted(self, p, lw, lh, frac):

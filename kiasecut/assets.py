@@ -13,8 +13,8 @@ clip["asset"] = {key, family, w, h, color, ...}   key: the preset it came from; 
 
 Shapes have a fill (fill: on / off, in color) and an outline (stroke_on, in stroke_color,
 stroke px wide - 0 draws none; stroke_dash...: dashes.py) that can be on together. Each is painted with fill_type /
-stroke_type: a plain colour, a gradient (to fill_color2 / stroke_color2, linear at fill_angle
-or radial; across the shape's w x h box - a radial one can have its own shape, fill_ggeo / stroke_ggeo, from Lunacy) or a picture (fill_image / stroke_image: a file,
+stroke_type: a plain colour, a gradient (to fill_color2 / stroke_color2, or along *_stops; linear at fill_angle, radial,
+angular or diamond; across the shape's w x h box - or along a shape of its own, fill_ggeo / stroke_ggeo: gradient_geo) or a picture (fill_image / stroke_image: a file,
 covering the box) or one of Blender's textures (textures.py, in the two colours, at *_scale and
 moved by *_seed and *_z, a third direction the 3D patterns change smoothly along). stroke_align puts the outline inside
 the shape's edge, on it or outside it; join shapes its corners (miter, round, bevel). An
@@ -65,7 +65,8 @@ SHAPE_PX = 400                             # a new shape's size on a 1080-high c
 PAINT_TYPES = (("純色", "solid"), ("漸變", "gradient"), ("圖片", "image"), ("Blender 棋盤格", "checker"),
                ("Blender 磚塊", "brick"), ("Blender 噪點", "noise"), ("Blender Voronoi", "voronoi"),
                ("Blender 波浪", "wave"), ("Blender Magic", "magic"))
-GRADIENT_TYPES = (("線性", "linear"), ("放射", "radial"))
+GRADIENT_TYPES = (("線性", "linear"), ("放射", "radial"), ("角度", "angular"), ("菱形", "diamond"))
+RASTER_GRADIENTS = ("angular", "diamond")  # (SVG has neither: drawn as a picture - gradient_rgba)
 
 # field: label, kind, min, max, step, decimals (min / max: the soft limits a drag keeps to)
 FIELD_INFO = {
@@ -106,7 +107,7 @@ FIELD_INFO = {
     "fill_color2": ("填充顏色 2", "color"),
     "fill_gtype": ("填充漸變", "choice", GRADIENT_TYPES),
     "fill_angle": ("填充漸變角度 °", "number", -360, 360, 1, 0),
-    "fill_ggeo": ("填充放射漸變形狀", "geo"),
+    "fill_ggeo": ("填充漸變形狀", "geo"),
     "fill_image": ("填充圖片", "image"),
     "fill_scale": ("填充材質比例", "number", 0.1, 100, 0.1, 2),
     "fill_seed": ("填充材質位置", "number", -1000, 1000, 0.1, 2),
@@ -117,7 +118,7 @@ FIELD_INFO = {
     "stroke_color2": ("外框顏色 2", "color"),
     "stroke_gtype": ("外框漸變", "choice", GRADIENT_TYPES),
     "stroke_angle": ("外框漸變角度 °", "number", -360, 360, 1, 0),
-    "stroke_ggeo": ("外框放射漸變形狀", "geo"),
+    "stroke_ggeo": ("外框漸變形狀", "geo"),
     "stroke_image": ("外框圖片", "image"),
     "stroke_scale": ("外框材質比例", "number", 0.1, 100, 0.1, 2),
     "stroke_seed": ("外框材質位置", "number", -1000, 1000, 0.1, 2),
@@ -348,8 +349,10 @@ def _paths(v):
 
 
 def _geo(v):
-    """A radial gradient's own shape [from x, y, to x, y, side x, y] (fractions of the w x h box: its centre and the ends of its
-    two axes, as Lunacy / Sketch keep it), or None (the plain one: from the centre to the corners)."""
+    """A gradient's own shape [from x, y, to x, y, side x, y] (fractions of the w x h box, as Lunacy / Sketch keep it): a linear one
+    runs from `from` to `to` (side is not used); a radial or diamond one has its centre at `from` and the ends of its two axes at
+    `to` and `side`; an angular one turns round `from`, starting towards `to` (side: its second axis). None: the plain one
+    (gradient_geo)."""
     try:
         g = [float(x) for x in v]
     except (TypeError, ValueError):
@@ -375,6 +378,115 @@ def stops_of(p, pre=""):
         return [(x, c) for x, c in own]
     a = p.get("color") if pre in ("", "fill") else p.get("stroke_color", "#000000")
     return [(0.0, a), (1.0, p.get((pre + "_" if pre else "") + "color2", "#000000"))]
+
+
+def gradient_geo(p, pre, w, h):
+    """(type, geo, stops) of the gradient of p (as at() gives it; pre "fill" / "stroke", "" for a gradient asset) over its w x h
+    box: geo [from x, y, to x, y, side x, y] (_geo) - its own, or the one the plain look is (linear at the angle across the box;
+    radial from the centre to the corners; angular / diamond round the centre, turned by the angle, reaching the box's edges) -
+    and its stops [(position, colour)] (a radial one with no stops of its own: colour 1 holds to 0.35, as drawn)."""
+    k = (pre + "_") if pre else ""
+    gtype = p.get(k + "gtype", "linear")
+    if gtype not in ("linear", "radial", "angular", "diamond"):
+        gtype = "linear"
+    own = p.get(k + "stops") or []
+    stops = [(float(x), c) for x, c in own] if own else stops_of(p, pre)
+    if gtype == "radial" and not own:                     # (as _grad_def draws it)
+        stops = [(0.35, stops[0][1]), (1.0, stops[-1][1])]
+    geo = _geo(p.get(k + "ggeo")) if p.get(k + "ggeo") else None
+    if geo is not None:
+        return gtype, geo, stops
+    w, h = max(float(w), 1e-6), max(float(h), 1e-6)
+    if gtype == "radial":
+        r = math.hypot(w, h) / 2
+        return gtype, [0.5, 0.5, 0.5 + r / w, 0.5, 0.5, 0.5 + r / h], stops
+    a = math.radians(float(p.get(k + "angle", 0) or 0))
+    dx, dy = math.cos(a), math.sin(a)
+    if gtype == "linear":
+        half = (abs(dx) * w + abs(dy) * h) / 2
+        fx, fy, tx, ty = 0.5 - dx * half / w, 0.5 - dy * half / h, 0.5 + dx * half / w, 0.5 + dy * half / h
+        ax, ay = (tx - fx) * w, (ty - fy) * h
+        return gtype, [fx, fy, tx, ty, fx - ay / w, fy + ax / h], stops
+    return gtype, [0.5, 0.5, 0.5 + dx / 2, 0.5 + dy / 2, 0.5 - dy / 2, 0.5 + dx / 2], stops
+
+
+def geo_angle(geo, w, h):
+    """The direction ° of a gradient shape (_geo) in px of its w x h box: from `from` towards `to`."""
+    return math.degrees(math.atan2((geo[3] - geo[1]) * h, (geo[2] - geo[0]) * w))
+
+
+def turn_geo(geo, angle, w, h, gtype="linear"):
+    """Gradient shape geo turned so it points at angle ° (px of its w x h box): a linear one round its middle, the others round
+    their centre; its lengths kept."""
+    w, h = max(float(w), 1e-6), max(float(h), 1e-6)
+    d = math.radians(angle - geo_angle(geo, w, h))
+    co, si = math.cos(d), math.sin(d)
+    fx, fy, tx, ty, sx, sy = (v * (w if i % 2 == 0 else h) for i, v in enumerate(geo))
+    ox, oy = ((fx + tx) / 2, (fy + ty) / 2) if gtype == "linear" else (fx, fy)
+    out = []
+    for x, y in ((fx, fy), (tx, ty), (sx, sy)):
+        x, y = x - ox, y - oy
+        out += [(ox + x * co - y * si) / w, (oy + x * si + y * co) / h]
+    return out
+
+
+def gradient_rgba(gtype, geo, stops, w, h, box=None, px=None):
+    """A gradient drawn as pixels: uint8 [rows, cols, 4] (straight alpha) over box (x, y, width, height in the w x h box's px;
+    None: the box itself), px wide at most (None: GRADIENT_PX). For the kinds SVG cannot draw (angular, diamond); any works."""
+    import numpy as np
+    bx, by, bw, bh = box if box is not None else (0.0, 0.0, float(w), float(h))
+    k = min(1.0, (px or GRADIENT_PX) / max(bw, bh, 1.0))
+    cols, rows = max(1, round(bw * k)), max(1, round(bh * k))
+    xs = bx + (np.arange(cols, dtype=np.float64) + 0.5) * bw / cols
+    ys = by + (np.arange(rows, dtype=np.float64) + 0.5) * bh / rows
+    X, Y = np.meshgrid(xs, ys)
+    fx, fy, tx, ty, sx, sy = geo
+    ox, oy = fx * w, fy * h
+    ax, ay, cx, cy = (tx - fx) * w, (ty - fy) * h, (sx - fx) * w, (sy - fy) * h
+    X, Y = X - ox, Y - oy
+    if gtype == "linear":
+        n = ax * ax + ay * ay or 1e-12
+        t = (X * ax + Y * ay) / n
+    else:
+        det = ax * cy - ay * cx
+        if abs(det) < 1e-12:
+            det = 1e-12
+        u, v = (X * cy - Y * cx) / det, (Y * ax - X * ay) / det       # (in the axes' units)
+        if gtype == "angular":
+            t = np.mod(np.arctan2(v, u) / (2 * math.pi), 1.0)
+        elif gtype == "diamond":
+            t = np.abs(u) + np.abs(v)
+        else:
+            t = np.sqrt(u * u + v * v)
+    pos = np.array([min(1.0, max(0.0, float(x))) for x, _c in stops])
+    col = np.array([to_rgba(c, (0.0, 0.0, 0.0, 1.0)) for _x, c in stops], dtype=np.float64)
+    order = np.argsort(pos, kind="stable")
+    pos, col = pos[order], col[order]
+    lut_x = np.linspace(0.0, 1.0, 1024)
+    lut = np.stack([np.interp(lut_x, pos, col[:, i]) for i in range(4)], axis=1)
+    idx = np.clip(np.rint(np.clip(t, 0.0, 1.0) * 1023), 0, 1023).astype(np.int32)
+    return np.ascontiguousarray((lut[idx] * 255 + 0.5).astype(np.uint8))
+
+
+GRADIENT_PX = 2048
+
+
+def _gradient_uri(gtype, geo, stops, w, h, box):
+    """A data URI (PNG) of gradient_rgba, kept (_PICTURES)."""
+    key = ("gradient", gtype, tuple(geo), tuple((x, str(c)) for x, c in stops), round(w, 2), round(h, 2), tuple(round(v, 2) for v in box))
+    uri = _PICTURES.get(key)
+    if uri is None:
+        from PIL import Image
+        import base64
+        import io
+        a = gradient_rgba(gtype, geo, stops, w, h, box)
+        buf = io.BytesIO()
+        Image.fromarray(a, "RGBA").save(buf, "PNG")
+        uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        if len(_PICTURES) >= 16:
+            _PICTURES.pop(next(iter(_PICTURES)))
+        _PICTURES[key] = uri
+    return uri
 
 
 def make(a, c1, c2, canvas_w, canvas_h):
@@ -707,16 +819,23 @@ def _grad_def(gid, a, b, gtype, angle, w, h, stops=None, geo=None):
                         f'gradientTransform="matrix({" ".join(f"{v:.4f}" for v in m)})">{body}</radialGradient>')
         return (f'<radialGradient id="{gid}" cx="{w / 2:g}" cy="{h / 2:g}" r="{math.hypot(w, h) / 2:.1f}" '
                 f'gradientUnits="userSpaceOnUse">{body}</radialGradient>')
-    r = math.radians(angle)               # 0° left to right, 90° top to bottom, across the whole box
-    dx, dy = math.cos(r), math.sin(r)
-    half = (abs(dx) * w + abs(dy) * h) / 2
-    x1, y1, x2, y2 = w / 2 - dx * half, h / 2 - dy * half, w / 2 + dx * half, h / 2 + dy * half
+    if geo:                               # (its own ends)
+        x1, y1, x2, y2 = geo[0] * w, geo[1] * h, geo[2] * w, geo[3] * h
+    else:
+        r = math.radians(angle)           # 0° left to right, 90° top to bottom, across the whole box
+        dx, dy = math.cos(r), math.sin(r)
+        half = (abs(dx) * w + abs(dy) * h) / 2
+        x1, y1, x2, y2 = w / 2 - dx * half, h / 2 - dy * half, w / 2 + dx * half, h / 2 + dy * half
     return (f'<linearGradient id="{gid}" x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" '
             f'gradientUnits="userSpaceOnUse">'
             + ("".join(_stop(x, c) for x, c in stops) if stops else f"{_stop(0, a)}{_stop(1, b)}") + '</linearGradient>')
 
 
 def _gradient(p, w, h):
+    if p["gtype"] in RASTER_GRADIENTS:
+        gtype, geo, stops = gradient_geo(p, "", w, h)
+        uri = _gradient_uri(gtype, geo, stops, w, h, (0.0, 0.0, float(w), float(h)))
+        return _svg(w, h, f'<image width="{w}" height="{h}" preserveAspectRatio="none" xlink:href="{uri}"/>')
     g = _grad_def("g", p["color"], p["color2"], p["gtype"], p["angle"], w, h, p.get("stops") or None)
     return _svg(w, h, f'<rect width="{w}" height="{h}" fill="url(#g)"/>', g)
 
@@ -778,11 +897,15 @@ def _texture(kind, w, h, scale, seed, z, c1, c2):
     return uri
 
 
-def _paint(p, pre, w, h):
+def _paint(p, pre, w, h, pad=0.0):
     """How the fill (pre "fill") or outline ("stroke") of p is painted: (kind, value, defs) -
-    ("solid", colour, ""), ("gradient", "url(#id)", the gradient) or ("image", data URI, "")."""
+    ("solid", colour, ""), ("gradient", "url(#id)", the gradient) or ("image", data URI, ""): a picture over the box and pad
+    round it (an angular or diamond gradient is one)."""
     c = p["color"] if pre == "fill" else p.get("stroke_color", "#000000")
     kind = p.get(pre + "_type", "solid")
+    if kind == "gradient" and p.get(pre + "_gtype") in RASTER_GRADIENTS:
+        gtype, geo, stops = gradient_geo(p, pre, w, h)
+        return "image", _gradient_uri(gtype, geo, stops, w, h, (-pad, -pad, w + 2 * pad, h + 2 * pad)), ""
     if kind == "gradient":
         gid = "g" + pre[0]
         return kind, f"url(#{gid})", _grad_def(gid, c, p.get(pre + "_color2", "#000000"), p.get(pre + "_gtype", "linear"),
@@ -1074,7 +1197,7 @@ def _shape(p, w, h, part=None):
         """Add the fill / outline made by make(paint attributes): a picture shows through a mask
         of the same shape drawn in white."""
         nonlocal defs
-        kind, value, gdefs = _paint(p, pre, w, h)
+        kind, value, gdefs = _paint(p, pre, w, h, pad)
         defs += gdefs
         if kind == "image":
             defs += (f'<mask id="m{pre[0]}" maskUnits="userSpaceOnUse" {box}><rect {box} fill="#000"/>'

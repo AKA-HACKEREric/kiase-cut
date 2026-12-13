@@ -1787,6 +1787,26 @@ def paint_of(q, pre, w, h):
     c2 = q.get(pre + "_color2", "#000000")
     kind = q.get(pre + "_type", "solid")
     plain = tuple(assets.to_rgba(c, (0.0, 0.0, 0.0, 1.0) if pre == "stroke" else (1.0, 1.0, 1.0, 1.0)))
+    if kind == "gradient" and (q.get(pre + "_gtype") in assets.RASTER_GRADIENTS or q.get(pre + "_ggeo")):
+        gtype, geo, pts = assets.gradient_geo(q, pre, w, h)
+        fx, fy, tx, ty, sx, sy = geo
+        if gtype == "linear":
+            g = QLinearGradient(fx * w - w / 2, fy * h - h / 2, tx * w - w / 2, ty * h - h / 2)
+        elif gtype == "radial":
+            g = QRadialGradient(0.0, 0.0, 1.0)
+        else:
+            a = assets.gradient_rgba(gtype, geo, pts, w, h)
+            img = QImage(a.data, a.shape[1], a.shape[0], a.shape[1] * 4, QImage.Format_RGBA8888).copy()
+            brush = QBrush(img.convertToFormat(QImage.Format_ARGB32_Premultiplied))
+            brush.setTransform(QTransform().translate(-w / 2, -h / 2).scale(w / a.shape[1], h / a.shape[0]))
+            return brush
+        for x, col in pts:
+            g.setColorAt(min(max(float(x), 0.0), 1.0), _qcolor_of(col))
+        brush = QBrush(g)
+        if gtype == "radial":                         # (the unit circle carried onto the ellipse whose axes end at to and side)
+            brush.setTransform(QTransform((tx - fx) * w, (ty - fy) * h, (sx - fx) * w, (sy - fy) * h,
+                                          fx * w - w / 2, fy * h - h / 2))
+        return brush
     if kind == "gradient":
         stops = q.get(pre + "_stops") or None
         if q.get(pre + "_gtype", "linear") == "radial":

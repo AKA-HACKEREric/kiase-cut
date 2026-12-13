@@ -9,7 +9,7 @@ Saving one (write()): the file is written again from the document. A layer kept 
 but where it is (moved, turned, flipped: its Lunacy matrix follows) - is written back exactly as the file had it, with all
 Lunacy knows of it that KiaseDesign does not; a changed or a new one is written from KiaseDesign's layer:
 
-    a 矩形 / 純色 / 漸變        RECT (its corner radius, fill, border, linear or radial gradient)
+    a 矩形 / 純色 / 漸變        RECT (its corner radius, fill, border, linear / radial / angular / diamond gradient)
     a whole 橢圓                OVAL
     any other shape, a path     PATH (several outlines: a SHAPE of them, each over the ones before by difference, as
                                 Lunacy fills holes)
@@ -838,21 +838,18 @@ class Writer:
             d["fill"] = _hex(q.get("color"))
             return
         if fam == "gradient":
-            f = _gradient(q.get("gtype", "linear"), q.get("angle", 0), q.get("stops") or [[0, q.get("color")], [1, q.get("color2")]],
-                          None, size)
+            f = _gradient(q, "", size)
             d["fills"] = [f]
             return
         if q.get("fill", True) and fam not in ("line",) or fam == "line":
             if q.get("fill_type", "solid") == "gradient":
-                d["fills"] = [_gradient(q.get("fill_gtype", "linear"), q.get("fill_angle", 0), q.get("fill_stops") or [],
-                                        q.get("fill_ggeo"), size)]
+                d["fills"] = [_gradient(q, "fill", size)]
             else:
                 d["fill"] = _hex(q.get("color"))
         if q.get("stroke_on") and float(q.get("stroke", 0) or 0) > 0:
             pos = {"center": 0, "inside": 1, "outside": 2}.get(q.get("stroke_align", "center"), 0)
             if q.get("stroke_type", "solid") == "gradient":
-                b = _gradient(q.get("stroke_gtype", "linear"), q.get("stroke_angle", 0), q.get("stroke_stops") or [],
-                              q.get("stroke_ggeo"), size)
+                b = _gradient(q, "stroke", size)
                 b.update(thickness=_num(float(q["stroke"]) * k), pos=pos)
                 d["borders"] = [b]
             else:
@@ -1010,38 +1007,26 @@ def _points(sub, w, h):
     return out
 
 
-def _gradient(kind, angle, stops, geo, size):
-    """A Lunacy gradient fill of KiaseCut's (linear at angle across the box, or radial: geo [from x, from y, to x, to y, side
-    x, side y] fractions, else from the middle to the edge)."""
-    st = []
-    for s in stops:
-        if isinstance(s, (list, tuple)) and len(s) >= 2:
-            pos, col = s[0], s[1]
-        elif isinstance(s, dict):
-            pos, col = s.get("pos", 0), s.get("color")
-        else:
-            continue
+GRADIENT_TYPE = {v: k for k, v in lunacy.GRADIENT_KINDS.items()}
+
+
+def _gradient(q, pre, size):
+    """A Lunacy gradient fill of KiaseCut's asset parameters q (pre "fill" / "stroke"; "" for a gradient asset) over a layer of
+    size px (assets.gradient_geo: its own ends / ellipse, or the plain one's - linear at its angle across the box, radial from the
+    middle to the corners, angular / diamond round the middle)."""
+    w, h = size
+    gtype, g6, st = assets.gradient_geo(q, pre, w or 1, h or 1)
+    out = []
+    for pos, col in sorted(st, key=lambda s: s[0]):
         e = {"color": _hex(col)}
         if float(pos):
             e["pos"] = _num(pos)
-        st.append(e)
-    if not st:
-        st = [{"color": "0"}, {"pos": 1, "color": "F"}]
-    w, h = size
-    if kind == "radial":
-        if geo:
-            g = {"type": 1, "from": [_num(geo[0]), _num(geo[1])], "to": [_num(geo[2]), _num(geo[3])],
-                 "side": [_num(geo[4]), _num(geo[5])]}
-        else:
-            g = {"type": 1, "from": [0.5, 0.5], "to": [0.5, 1]}
-    else:
-        a = math.radians(float(angle or 0))
-        ux, uy = math.cos(a), math.sin(a)
-        half = (abs(ux) * w + abs(uy) * h) / 2
-        g = {"from": [_num((w / 2 - ux * half) / (w or 1)), _num((h / 2 - uy * half) / (h or 1))],
-             "to": [_num((w / 2 + ux * half) / (w or 1)), _num((h / 2 + uy * half) / (h or 1))]}
-    g["stops"] = st
-    return {"type": 1, "color": st[0]["color"], "gradient": g}
+        out.append(e)
+    g = {"from": [_num(g6[0]), _num(g6[1])], "to": [_num(g6[2]), _num(g6[3])]}
+    if gtype != "linear":
+        g = {"type": GRADIENT_TYPE[gtype], **g, "side": [_num(g6[4]), _num(g6[5])]}
+    g["stops"] = out
+    return {"type": 1, "color": out[0]["color"], "gradient": g}
 
 
 def _utf16(text, i):
