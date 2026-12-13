@@ -11,7 +11,8 @@ from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
 
 from test_align_space import APP, scene  # noqa: E402,F401
-from test_pen_tool import mouse  # noqa: E402
+import test_pen_tool as tpt  # noqa: E402
+from test_pen_tool import mouse, pv_nodes  # noqa: E402
 
 
 def press_key(pv, k, mods=Qt.NoModifier):
@@ -130,6 +131,50 @@ class SpaceAndUndo(unittest.TestCase):
         mouse(pv, "release", (900, 900))
         press_key(pv, Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
         self.assertEqual(len(self.nodes()), 3)
+
+
+class Segments(unittest.TestCase):
+    """An open path 400,300 - 800,300 - 800,600 - 400,600 in edit mode."""
+
+    def setUp(self):
+        tpt.MultiSelect.setUp(self)
+
+    def apply(self):
+        from kiasecut import edit
+        for g, vals in self.got[-1][1].items():
+            for k, v in vals.items():
+                edit.set_param(self.p, "k0", g, k, v)
+        self.pv.set_scene(self.p, 0, "k0", {"k0"})
+
+    def test_hover_marks_the_segment(self):
+        mouse(self.pv, "move", (600, 301))
+        self.assertEqual(self.pv.pen["hover_seg"][:2], (0, 0))
+        self.assertAlmostEqual(self.pv.pen["hover_seg"][2], 0.5, delta=0.02)
+        mouse(self.pv, "move", (600, 450))
+        self.assertIsNone(self.pv.pen["hover_seg"])
+
+    def test_a_click_puts_a_point_on_the_segment(self):
+        mouse(self.pv, "press", (600, 300))
+        self.assertEqual(self.got, [])                     # (not yet: a drag bends it instead)
+        mouse(self.pv, "release", (600, 300))
+        self.assertEqual(len(self.pv.pen["paths"][0]["nodes"]), 5)
+        self.assertEqual(self.pv.pen["sel"], {(0, 1)})
+        self.apply()
+        self.assertEqual(len(pv_nodes(self.pv, self.p)), 5)
+
+    def test_a_drag_bends_the_segment_through_the_mouse(self):
+        mouse(self.pv, "press", (600, 300))
+        mouse(self.pv, "move", (600, 340))
+        mouse(self.pv, "move", (600, 400))
+        mouse(self.pv, "release", (600, 400))
+        self.assertEqual(len(self.pv.pen["paths"][0]["nodes"]), 4)       # (no point added)
+        a, b = self.pv.pen["paths"][0]["nodes"][:2]
+        self.assertEqual((a[0], a[1], b[0], b[1]), (400, 300, 800, 300))
+        mid_y = 0.125 * 300 + 0.375 * (300 + a[5]) + 0.375 * (300 + b[3]) + 0.125 * 300
+        self.assertAlmostEqual(mid_y, 400, delta=1)
+        self.apply()
+        nodes = pv_nodes(self.pv, self.p)
+        self.assertAlmostEqual(nodes[0][5], a[5], delta=0.5)
 
 
 if __name__ == "__main__":

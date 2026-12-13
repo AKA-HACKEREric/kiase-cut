@@ -341,7 +341,7 @@ class InGroups(unittest.TestCase):
     def draw(self, pts):
         self.assertTrue(self.pv.pen_begin())
         for at in pts:
-            click(self.pv, at)
+            click(self.pv, at, CTRL)         # (Ctrl: not settled on the other clips' lines)
         click(self.pv, pts[0])                                                   # (on the first point: closed)
         self.assertIsNone(self.pv.pen)
         self.assertEqual(len(self.drawn), 1)
@@ -451,7 +451,7 @@ class PlainGroups(Scene):
             pts = [QPointF(700.0, 600.0), QPointF(900.0, 640.0), QPointF(820.0, 820.0)]
             self.assertTrue(self.pv.pen_begin())
             for at in pts:
-                click(self.pv, at)
+                click(self.pv, at, CTRL)         # (Ctrl: not settled on the other clips' lines)
             mouse(self.pv, "press", pts[-1] + QPointF(40.0, 0.0))                 # (a click and drag: a smooth point)
             mouse(self.pv, "move", pts[-1] + QPointF(40.0, 60.0), CTRL)
             mouse(self.pv, "release", pts[-1] + QPointF(40.0, 60.0), CTRL)
@@ -526,7 +526,7 @@ class InTheWindow(unittest.TestCase):
         n0 = len(edit.find(self.level(), self.inner["id"])[1]["tracks"])
         self.assertTrue(self.pv.pen_begin())
         for at in pts:
-            click(self.pv, at)
+            click(self.pv, at, CTRL)         # (Ctrl: not settled on the other clips' lines)
         click(self.pv, pts[0])
         run_for(0.2)
         g = edit.find(self.level(), self.inner["id"])[1]

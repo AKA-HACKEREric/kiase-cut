@@ -1,8 +1,10 @@
 """The pen tool (鋼筆工具): draw and edit Bézier paths on the preview.
 
 P with the mouse over the preview (or the 鋼筆 button) starts a new path: a click puts a corner point, a click and drag a smooth
-one (the drag pulls its out handle, the in handle mirrors it; Alt: only the out one), Shift keeps the next point to a 45° step
-from the last, a click on the first point closes the path (a fill), Enter / double click / the right button ends an open one (a
+one (the drag pulls its out handle, the in handle mirrors it; Alt: only the out one; Space held: the point itself follows the
+mouse), Shift keeps the next point to a 45° step from the last, points and handles settle on the other clips' edges and centres,
+the canvas, reference lines, the grid and whole px (Ctrl: freely), Ctrl+Z / Backspace take the last point back (Ctrl+Y / Ctrl+Shift+Z
+put it again), a click on the first point closes the path on release (a drag there pulls its handle; a fill), Enter / double click / the right button ends an open one (a
 line), a double click on a point already there toggles it (corner / smooth) and the drawing goes on, Backspace takes the last point
 back, Enter or Esc ends it and keeps it. It becomes a "path" built-in asset clip (assets.path_params) at the
 playhead, which has the usual fill / outline / colour parameters.
@@ -10,7 +12,7 @@ playhead, which has the usual fill / outline / colour parameters.
 A path clip is edited with a double click on it (or Enter with it selected). A clip has one or more paths (parts, holes show
 where they overlap). Points: click selects one (Shift+click adds or takes out), a drag from empty space boxes some in (Shift: added - Shift+click without a drag starts a new part),
 dragging a selected point moves all selected ones, arrow keys move them by a pixel (Shift: ten), Delete takes them out, Ctrl+A
-selects all. Handles: drag one (a smooth point keeps its handles in line, Alt breaks that). A click on a segment adds a point,
+selects all. Handles: drag one (a smooth point keeps its handles in line, Alt breaks that). A click on a segment (lit as the mouse is over it) adds a point, a drag on it bends it,
 Alt+click or a double click on a point toggles corner / smooth (all selected ones). Ctrl+click on the end of an open path goes on drawing from it
 (a click on the first point closes it, on the end of another open path joins the two), Shift+click on empty space starts a
 new part. Enter / Esc end the drawing, then the tool; a click on another clip ends it and picks that clip. Every change is one
@@ -710,11 +712,10 @@ class PenMixin:
                 pen["drag"] = {"kind": "node", "p": pi, "i": ni, "m0": m, "moved": False,
                                "p0": {s: (paths[s[0]]["nodes"][s[1]][0], paths[s[0]]["nodes"][s[1]][1]) for s in pen["sel"]}}
         else:
-            _, pi, seg, t = hit
-            sub = paths[pi]
-            sub["nodes"], at = split(sub["nodes"], sub["closed"], seg, t)
-            pen["sel"] = {(pi, at)}
-            self._pen_commit()
+            _, pi, seg, t = hit                                     # (a click adds a point there, a drag bends the segment)
+            i, j = pairs(paths[pi]["nodes"], paths[pi]["closed"])[seg]
+            pen["drag"] = {"kind": "seg", "p": pi, "i": i, "j": j, "seg": seg, "t": t, "m0": m, "moved": False,
+                           "orig": [list(paths[pi]["nodes"][i]), list(paths[pi]["nodes"][j])]}
         self.update()
 
     def pen_move(self, e):
@@ -725,7 +726,13 @@ class PenMixin:
         if d is None:
             pen["hover"] = self._pen_snap(m, e.modifiers()) if pen["cur"] is not None else m
             if pen["cur"] is None:
-                self.setCursor(Qt.PointingHandCursor if self._pen_hit(m, k) else Qt.ArrowCursor)
+                hit = self._pen_hit(m, k)
+                self.setCursor(Qt.PointingHandCursor if hit else Qt.ArrowCursor)
+                seg = ((hit[1], hit[2], hit[3]) if hit and hit[0] == "seg" else None)
+                if seg != pen.get("hover_seg"):
+                    pen["hover_seg"] = seg
+                self.update()
+                return
             self.update()
             return
         if not d["moved"] and math.hypot(m.x() - d["m0"].x(), m.y() - d["m0"].y()) < 3 * k:
@@ -738,6 +745,12 @@ class PenMixin:
         paths = pen["paths"]
         n = paths[d["p"]]["nodes"][d["i"]]
         alt = bool(e.modifiers() & Qt.AltModifier)
+        if d["kind"] == "seg":
+            self._pen_bend(d, m)
+            if pen["edit"] is not None:
+                self._pen_live()
+            self.update()
+            return
         if d["kind"] == "new" and d.get("space"):                   # (Space: the point moves, its handles with it)
             sm = d["space_m"]
             n[0] += m.x() - sm.x()
@@ -768,6 +781,24 @@ class PenMixin:
         if pen["edit"] is not None:                                 # the clip is drawn as it will be (not an edit yet)
             self._pen_live()
         self.update()
+
+    def _pen_bend(self, d, m):
+        """Segment d["seg"] pulled so that it passes through canvas point m at d["t"]: both handles take the same share of the
+        move (a straight segment gets handles first), a smooth end keeps its handles in line."""
+        nodes = self.pen["paths"][d["p"]]["nodes"]
+        a, b = nodes[d["i"]], nodes[d["j"]]
+        a0, b0 = d["orig"]
+        smooth = (is_smooth(a0), is_smooth(b0))
+        if not (a0[4] or a0[5] or b0[2] or b0[3]):
+            a0, b0 = list(a0), list(b0)
+            a0[4], a0[5] = (b0[0] - a0[0]) / 3, (b0[1] - a0[1]) / 3
+            b0[2], b0[3] = (a0[0] - b0[0]) / 3, (a0[1] - b0[1]) / 3
+        t = d["t"]
+        w = 1 / (3 * max(0.1, min(0.9, t)) * (1 - max(0.1, min(0.9, t))))
+        dx, dy = (m.x() - d["m0"].x()) * w, (m.y() - d["m0"].y()) * w
+        a[2:6], b[2:6] = a0[2:6], b0[2:6]
+        set_handle(a, "out", a0[4] + dx, a0[5] + dy, smooth[0])
+        set_handle(b, "in", b0[2] + dx, b0[3] + dy, smooth[1])
 
     def _pen_handle_to(self, m, n, mods):
         """The offset from node n of the handle dragged to canvas point m: Shift keeps a 45° step, else it settles on the lines
@@ -846,6 +877,14 @@ class PenMixin:
         d, pen["drag"] = pen["drag"], None
         self.guides = []
         pen["others"] = None
+        if d is not None and d["kind"] == "seg" and not d["moved"]:      # a click on a segment: a point there
+            sub = pen["paths"][d["p"]]
+            sub["nodes"], at = split(sub["nodes"], sub["closed"], d["seg"], d["t"])
+            pen["sel"] = {(d["p"], at)}
+            pen["hover_seg"] = None
+            self._pen_commit()
+            self.update()
+            return
         if d is not None and d["kind"] == "close":
             pen["paths"][d["p"]]["closed"] = True
             self._pen_finish()
@@ -1075,6 +1114,22 @@ class PenMixin:
             if len(cur) >= 3 and self._near(QPointF(cur[0][0], cur[0][1]), hover, k):
                 p.setPen(QPen(QColor("#ffffff"), 1.5 * k))
                 p.drawEllipse(QPointF(cur[0][0], cur[0][1]), 8 * k, 8 * k)
+        hs = pen.get("hover_seg") if pen["drag"] is None else None
+        if hs is not None and hs[0] < len(pen["paths"]):             # a click there puts a point on it
+            sub = pen["paths"][hs[0]]
+            pr = pairs(sub["nodes"], sub["closed"])
+            if hs[1] < len(pr):
+                i, j = pr[hs[1]]
+                a, b = sub["nodes"][i], sub["nodes"][j]
+                q = QPainterPath(QPointF(a[0], a[1]))
+                q.cubicTo(a[0] + a[4], a[1] + a[5], b[0] + b[2], b[1] + b[3], b[0], b[1])
+                p.setPen(QPen(QColor("#ffffff"), 2.5 * k))
+                p.drawPath(q)
+                pt = QPointF(*assets.bezier_points(a, b, 64)[round(hs[2] * 64)])
+                p.setBrush(QColor(PEN_COLOR))
+                p.setPen(QPen(QColor("#111114"), 1 * k))
+                p.drawEllipse(pt, 4 * k, 4 * k)
+                p.setBrush(Qt.NoBrush)
         s = 4 * k
         for pi, sub in enumerate(pen["paths"]):
             for ni, n in enumerate(sub["nodes"]):
