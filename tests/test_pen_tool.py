@@ -293,6 +293,18 @@ class MultiSelect(unittest.TestCase):
         mouse(pv, "release", (50, 50))
         self.assertIsNone(pv.pen)
 
+    def test_delete_keys_take_the_points_out_x_too(self):
+        """X is 刪除 as Delete and Backspace are: with points picked it takes them out, not the whole path clip."""
+        import copy
+        pv = self.pv
+        start = copy.deepcopy(pv.pen["paths"])
+        for k in (Qt.Key_X, Qt.Key_Delete, Qt.Key_Backspace):
+            with self.subTest(key=k):
+                pv.pen["paths"] = copy.deepcopy(start)
+                pv.pen["sel"] = {(0, 0)}
+                self.key(k)
+                self.assertEqual(len(pv.pen["paths"][0]["nodes"]), len(start[0]["nodes"]) - 1)
+
     def test_continue_from_an_end_and_shift_click_starts_a_part(self):
         pv = self.pv
         mouse(pv, "press", (400, 600), mods=Qt.ControlModifier)

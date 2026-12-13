@@ -994,8 +994,8 @@ class PenMixin:
             if pen["cur"] is not None:
                 return self._pen_finish
             return self._pen_clear_or_end
-        if k in (Qt.Key_Backspace, Qt.Key_Delete):
-            if editing and pen["sel"]:
+        if k in (Qt.Key_Backspace, Qt.Key_Delete) or shortcuts.matches("edit.delete", k, mods) or shortcuts.matches("design.delete", k, mods):
+            if editing and pen["sel"]:                          # (the delete keys the user has - X too: the points, not the whole path clip)
                 return self._pen_delete_selected
             return None
         if k == Qt.Key_A and mods == Qt.ControlModifier and editing and pen["cur"] is None:
