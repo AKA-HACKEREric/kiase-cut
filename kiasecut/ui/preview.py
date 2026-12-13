@@ -418,7 +418,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         self.guide_live = None                           # ([x], [y]) while a reference line is dragged
         self.show_guides = True                          # 輔助線: the frame, handles and notes drawn over the picture (off: just the picture)
         self.whole_px = False                            # (KiaseDesign's) a drag ends on whole px - moved to them, sized to them; Ctrl: free
-        self.grab_keys = True                            # G / R / S grab (KiaseDesign: off - its tool keys are those)
+        self.grab_keys = True                            # G / R / S grab (or grab_keys(kind): whether that one - KiaseDesign's)
         self.mask_mode = False
         self.gizmo_node = None                  # the node of that node effect whose handles they are
         self.gizmo = None                       # id of the effect whose handles (gizmos.py) are on the canvas (編輯控制點)
@@ -1013,7 +1013,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             return lambda: self.zoom_to(self.zoom * (ZOOM_STEP if k == Qt.Key_Plus else 1 / ZOOM_STEP))
         grab = next((g for cid, g in (("preview.grab_move", "move"), ("preview.grab_rotate", "rotate"),
                                       ("preview.grab_scale", "gscale")) if hit(cid)), None)
-        if grab and not pad and self.grab_keys and self._can_grab(grab):
+        if grab and not pad and (self.grab_keys(grab) if callable(self.grab_keys) else self.grab_keys) and self._can_grab(grab):
             return lambda: self._grab_begin(grab)
         if hit("preview.box_zoom"):
             return self._arm_box_zoom

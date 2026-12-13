@@ -166,6 +166,7 @@ class TopBar(QWidget):
         m.addSeparator()
         self.act(m, tr("隱藏 / 顯示"), lambda: w.toggle_layers("hidden"), "design.hide")
         self.act(m, tr("鎖定 / 解鎖"), lambda: w.toggle_layers("locked"), "design.lock")
+        self.act(m, tr("重新命名"), w.rename_selected, "design.rename")
         m.addSeparator()
         sub = m.addMenu(tr("布林運算"))
         from kiasecut.ui import pentool

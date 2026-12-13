@@ -342,7 +342,7 @@ class DesignWindow(QMainWindow):
         pv.surround = self._surround()
         pv.pixel_grid = PIXEL_GRID if self.pixel_grid_on() else 0.0
         pv.whole_px = True                               # (a drag ends on whole px; Ctrl: free, with the fractions shown)
-        pv.grab_keys = False                             # (R, S... are tools here, whatever is selected: never a grab)
+        pv.grab_keys = self._grab_free                   # (G / S grab as in KiaseCut; R is 矩形 here: never a key a KiaseDesign command has)
         pv.penFinished.connect(self.on_pen_finished)
         doc.canvas.componentDropped.connect(lambda kid, x, y, d=doc: d is self.doc and self.place_component(kid, (x, y)))
         pv.regionChanged.connect(lambda _r, d=doc: d is self.doc and self.place_label())          # (the view moved or zoomed)
@@ -1216,6 +1216,26 @@ class DesignWindow(QMainWindow):
         if ids:
             s.root_edit("移動圖層", fn)
         self.refresh()
+
+    GRABS = {"move": "preview.grab_move", "rotate": "preview.grab_rotate", "gscale": "preview.grab_scale"}
+
+    def _grab_free(self, grab):
+        """Whether the grab's key (KiaseCut's: G move, R rotate, S scale) starts it here: not when a KiaseDesign command has
+        that key too (R: 矩形工具) - its command wins, as Lunacy's keys do (prefs.COMMANDS)."""
+        mine = set(shortcuts.keys(self.GRABS[grab]))
+        return bool(mine) and not any(mine & set(shortcuts.keys(cid)) for cid, _l, _k in prefs.COMMANDS)
+
+    def rename_selected(self):
+        """重新命名 (F2): the one picked layer's name typed in over its row (or the picked artboard's)."""
+        s = self.session
+        if s.artboard_selected and not s.selected_ids:
+            self.open_rail("layers")
+            return self.rename_row(AB + s.kid)
+        ids = list(s.selected_ids)
+        if len(ids) != 1:
+            return None
+        self.open_rail("layers")                         # (the name is typed in over its row)
+        return self.rename_row(ids[0])
 
     def rename_row(self, cid):
         """A row double-clicked (F2): its name typed in over it - an artboard's, a layer's."""
