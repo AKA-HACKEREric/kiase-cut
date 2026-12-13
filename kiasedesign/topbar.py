@@ -69,7 +69,9 @@ class TopBar(QWidget):
         self.zoom.setText("100%")
         self.zoom.setAutoRaise(True)
         self.zoom.setPopupMode(QToolButton.InstantPopup)
-        self.zoom.setMinimumWidth(64)
+        # (a fixed size: a new % no longer asks the window to lay itself out again, which repainted all of it - the layer
+        # panel's rows, every card - each notch of the wheel, 40 ms)
+        self.zoom.setFixedSize(max(64, self.zoom.fontMetrics().horizontalAdvance("25600%") + 30), self.zoom.sizeHint().height())
         lay.addWidget(self.zoom)
         self._build_menus()
 
@@ -164,6 +166,7 @@ class TopBar(QWidget):
         m.addSeparator()
         self.act(m, tr("隱藏 / 顯示"), lambda: w.toggle_layers("hidden"), "design.hide")
         self.act(m, tr("鎖定 / 解鎖"), lambda: w.toggle_layers("locked"), "design.lock")
+        self.act(m, tr("重新命名"), w.rename_selected, "design.rename")
         m.addSeparator()
         sub = m.addMenu(tr("布林運算"))
         from kiasecut.ui import pentool

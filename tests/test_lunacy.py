@@ -468,15 +468,16 @@ class StressTest(unittest.TestCase):
         self.assertEqual(im.getpixel((150, 50))[:3], (0, 0, 0))             # (the hidden one not drawn)
 
     def test_linear_gradient_is_native(self):
-        """A linear gradient: KiaseCut's own at the angle from Lunacy's start to its end, the stops moved to where those fall
-        across the box (past the last one: its colour)."""
+        """A linear gradient: KiaseCut's own, with Lunacy's start and end as its own ends (fill_ggeo), the stops as they are
+        (past the end: the last colour)."""
         ramp = {"type": 1, "gradient": {"from": [0, 0.5], "to": [0.5, 0.5], "stops": [{"color": "F00"}, {"pos": 1, "color": "00F"}]}}
         root, kid = self.build([{"_t": "RECT", "id": "r", "transform": [50, 0], "size": [100, 100], "fills": [ramp]}])
         (_bg, c) = layers(root, kid)
         a = c["asset"]
         self.assertEqual((a["fill_type"], a["fill_gtype"], a["fill_angle"]), ("gradient", "linear", 0))
         self.assertEqual([(round(x, 6), col) for x, col in a["fill_stops"]],
-                         [(0, [1, 0, 0, 1]), (0.5, [0, 0, 1, 1])])
+                         [(0, [1, 0, 0, 1]), (1, [0, 0, 1, 1])])
+        self.assertEqual([round(v, 6) for v in a["fill_ggeo"][:4]], [0, 0.5, 0.5, 0.5])
         im = self.draw(root, kid)
         self.assertEqual(im.getpixel((140, 50))[:3], (0, 0, 255))
         r, _g, b, _a = im.getpixel((75, 50))
@@ -507,10 +508,18 @@ class StressTest(unittest.TestCase):
         self.assertGreater(im.getpixel((10, 2))[0], 240)
         self.assertLess(im.getpixel((10, 97))[0], 15)
 
-    def test_stops_held_to_the_box(self):
-        red, blue = [1, 0, 0, 1], [0, 0, 1, 1]
-        self.assertEqual(lunacy._in_range([(-1, red), (1, blue)]), [[0.0, [0.5, 0, 0.5, 1]], [1, blue]])
-        self.assertEqual(lunacy._in_range([(1.5, red), (2, blue)]), [[0.0, red], [1.0, red]])
+    def test_angular_and_diamond_gradients_are_native(self):
+        """Lunacy's gradient types 2 and 3: KiaseCut's angular and diamond ones, round Lunacy's centre."""
+        for t, kind in ((2, "angular"), (3, "diamond")):
+            g = {"type": 1, "gradient": {"type": t, "from": [0.5, 0.5], "to": [1, 0.5], "side": [0.5, 1],
+                                         "stops": [{"color": "F00"}, {"pos": 1, "color": "00F"}]}}
+            root, kid = self.build([{"_t": "RECT", "id": "r", "transform": [50, 0], "size": [100, 100], "fills": [g]}])
+            (_bg, c) = layers(root, kid)
+            self.assertEqual((c["asset"]["fill_gtype"], c["asset"]["fill_ggeo"]), (kind, [0.5, 0.5, 1, 0.5, 0.5, 1]))
+            im = self.draw(root, kid)
+            at = (140, 52) if kind == "angular" else (100, 50)               # (just past its start / its centre: the first colour)
+            self.assertGreater(im.getpixel(at)[0], 200)
+            self.assertGreater(im.getpixel((140, 47) if kind == "angular" else (148, 50))[2], 200)     # (its end: the last)
 
 
 if __name__ == "__main__":

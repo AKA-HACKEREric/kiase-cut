@@ -9,6 +9,9 @@ A zip container:
                        "pages": [{"id", "name",
                                   "artboards": [{"id", "name", "x", "y", "width", "height",
                                                  "fill": "#rrggbb" or null (transparent), "clip": true,
+                                                 "paint": {the rest of its paint as a 矩形's: gradient / picture fill,
+                                                           stroke..., radius}, "opacity": 0 - 1, "blend": mode,
+                                                 "effects": [its effects, as a layer's],      (each only when it has one)
                                                  "layers": [...]}],
                                   "pasteboard": {the same, without x / y / fill / clip}}],    (only when it holds something)
                        "variables": [...],                          the colour variables (KiaseCut's 全局參數架)
@@ -55,6 +58,7 @@ ASSET_NAME = re.compile(r"^assets/([0-9a-f]{64})(\.[A-Za-z0-9]{1,10})?$")
 KINDS = {"image": (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".tif", ".tiff", ".avif", ".heic", ".exr"),
          "video": (".mp4", ".mov", ".mkv", ".webm", ".avi"), "font": (".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2")}
 ARTBOARD_KEYS = {"design_fill": None, "design_fill_on": None, "design_clip": None, "static": None, "tracks": None}
+BOARD_OWN = {"design_paint": "paint", "design_opacity": "opacity", "design_blend": "blend", "design_effects": "effects"}
 
 
 class Damaged(ValueError):
@@ -106,8 +110,11 @@ def _artboard_out(kid, comp, place=None):
     out = {"id": kid}
     if place is not None:
         out.update({k: v for k, v in place.items() if k != "kid"})          # x, y (and what a newer program put there)
-    out.update({k: v for k, v in comp.items() if k not in ARTBOARD_KEYS})
+    out.update({k: v for k, v in comp.items() if k not in ARTBOARD_KEYS and k not in BOARD_OWN})
     if place is not None:
+        for k, name in BOARD_OWN.items():
+            if comp.get(k) not in (None, {}, []):
+                out[name] = comp[k]
         on = comp.get("design_fill_on", True)
         out["fill"] = comp.get("design_fill", document.ARTBOARD_FILL) if on else None
         if not on and comp.get("design_fill"):
@@ -183,6 +190,7 @@ def write(path, root, kept=None, preview=True, embed=True, missing=None):
 
     data = json.loads(project.dumps(root))      # (a copy, as stored: the open document keeps its own paths)
     library.map_paths(data, into)
+    document.map_board_paths(data, into)
     doc = _stored(data, kept, document.frame(root))
     picture = preview
     if preview is True:
@@ -342,6 +350,9 @@ def _artboard_in(ab, comps, where):
     if fill is not None or last:
         comp["design_fill"] = fill if fill is not None else last
     comp["design_clip"] = bool(comp.pop("clip", True))
+    for k, name in BOARD_OWN.items():
+        if name in comp:
+            comp[k] = comp.pop(name)
     comps[kid] = comp
     return place, kid
 
@@ -417,7 +428,9 @@ def read(path):
             os.remove(tmp)
         except OSError:
             pass
-    library.map_paths(root, lambda p, _role, _clip: _slash(os.path.join(cache, p)) if ASSET_NAME.match(p) else p)   # (a shape's own pictures)
+    back = lambda p, _role, _clip: _slash(os.path.join(cache, p)) if ASSET_NAME.match(p) else p      # noqa: E731
+    library.map_paths(root, back)                                   # (a shape's own pictures)
+    document.map_board_paths(root, back)
     project.shown_name = name_of(path)
     document.set_frame(root, frame if isinstance(frame, int) else 0)
     return root, Kept(manifest, doc, members, path)

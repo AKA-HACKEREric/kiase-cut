@@ -35,6 +35,7 @@ reference and the fallback.
 import json
 import math
 import os
+import pickle
 
 import numpy as np
 from PIL.ImageQt import ImageQt
@@ -198,6 +199,9 @@ class Renderer:
         self.names = {}             # the names expressions read besides their own (the parameter rack)
         self.cache_dir = None       # the project's cache: where the sound a visualizer looks at is decoded to
         self._probe = None
+        self.draft = False          # a layer is being dragged: 套用至背景 with a big reach worked out smaller (draft_factor)
+        self.backdrops = {}         # clip id -> (what its 套用至背景 was run with, the picture under it, what came out): the same
+                                    # picture under it again (a layer dragged elsewhere) is not run through its effects again
 
     # -- assets -----------------------------------------------------------------------------------
     def video_image(self, path, us, w, h):
@@ -1358,11 +1362,7 @@ class Renderer:
             # shown mask object), so their blend modes mix with it, and kept where the mask object
             # is (inverted: where it is not)
             above = layer(tracks[1:], under, moved=True)
-            a = image_to_array(cut)[..., 3:4].astype(np.float32) / 255
-            if matte.get("invert"):
-                a = 1 - a
-            b0, b1 = image_to_array(under).astype(np.float32), image_to_array(above).astype(np.float32)
-            out = array_to_image(np.ascontiguousarray((b0 + (b1 - b0) * a).round().astype(np.uint8)))
+            out = lerp_images(under, above, cut, invert=bool(matte.get("invert")))
         p.save()
         p.resetTransform()
         if through:
@@ -1387,17 +1387,16 @@ class Renderer:
         p.restore()
         if not fade:
             return
-        a = np.full((dev.height(), dev.width(), 1), opacity, np.float32)
+        a = opacity
         if mask is not None:
-            a *= self.mask_coverage(mask, t, disp, world, dev.width(), dev.height(), fps)[..., None]
+            a = opacity * self.mask_coverage(mask, t, disp, world, dev.width(), dev.height(), fps)
         now = dev.copy().convertToFormat(QImage.Format_ARGB32_Premultiplied)
-        b0, b1 = image_to_array(before).astype(np.float32), image_to_array(now).astype(np.float32)
         p.save()
         p.resetTransform()
         p.setClipping(False)
         p.setOpacity(1.0)
         p.setCompositionMode(QPainter.CompositionMode_Source)
-        p.drawImage(0, 0, array_to_image(np.ascontiguousarray((b0 + (b1 - b0) * a).round().astype(np.uint8))))
+        p.drawImage(0, 0, lerp_images(before, now, a))
         p.restore()
 
     def seen(self, p, img):
@@ -1745,27 +1744,62 @@ class Renderer:
         edges = edge_box(world, box, dw, dh)
         if edges is None:                                  # (not on the picture: nothing to show)
             return
-        cov = QImage(dw, dh, QImage.Format_ARGB32_Premultiplied)
+        # only round the clip's box, as far as its effects reach (what lies further is its edge pixels repeated, which the
+        # effects cannot tell from the box's own edge): a 毛玻璃 (a blur) on a small layer blurred the whole picture
+        outer = bool(self.outer and self.outer[0] is p)
+        reach = None if outer else backdrop_reach(c["effects"], unit, H, t)
+        crop = backdrop_crop(reach, edges, dw, dh)
+        f = draft_factor(reach) if self.draft else 1
+        ox, oy = (crop[0], crop[1]) if crop else (0, 0)
+        cw, ch = (crop[2] - crop[0], crop[3] - crop[1]) if crop else (dw, dh)
+        shift = QTransform.fromTranslate(-ox, -oy)
+        cov = QImage(cw, ch, QImage.Format_ARGB32_Premultiplied)
         cov.fill(Qt.transparent)
         cp = QPainter(cov)
         try:
             cp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-            cp.setTransform(p.worldTransform())
+            cp.setTransform(p.worldTransform() * shift)
             body(cp)
         finally:
             cp.end()
-        base = dev.copy().convertToFormat(QImage.Format_ARGB32_Premultiplied)
-        out = self.run_effects(c["effects"], repeat_edges(self.seen(p, base), edges), t, c["duration_us"], fps,
-                               world, disp, unit, c["start_us"])
-        a = image_to_array(cov)[..., 3:4].astype(np.float32) / 255
-        b0, b1 = image_to_array(base).astype(np.float32), image_to_array(out).astype(np.float32)
-        res = np.ascontiguousarray((b0 + (b1 - b0) * a).round().astype(np.uint8))
+        base = (dev.copy(ox, oy, cw, ch) if crop else dev.copy()).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        edges = (edges[0] - ox, edges[1] - oy, edges[2] - ox, edges[3] - oy)
+        wt = world * shift
+        try:
+            key = None if outer or any(e.get("sources") for e in c["effects"]) else pickle.dumps(
+                (c["effects"], f, t, c["duration_us"], fps, disp, unit, c["start_us"], edges, cw, ch,
+                 tuple(round(v, 6) for v in (wt.m11(), wt.m12(), wt.m21(), wt.m22(), wt.dx(), wt.dy()))), pickle.HIGHEST_PROTOCOL)
+        except (pickle.PicklingError, TypeError, ValueError, RecursionError):
+            key = None
+        got = self.backdrops.get(c.get("id")) if key is not None else None
+        if got is not None and got[0] == key and got[1] == base:
+            out = got[2]
+        else:
+            errors = len(self.errors)
+            if f > 1:                                       # (dragging: a smaller picture, scaled back up)
+                sw, sh = max(1, -(-cw // f)), max(1, -(-ch // f))
+                small = base.scaled(sw, sh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                kx, ky = sw / cw, sh / ch
+                se = (min(sw - 1, int(edges[0] * kx)), min(sh - 1, int(edges[1] * ky)),
+                      min(sw - 1, int(edges[2] * kx)), min(sh - 1, int(edges[3] * ky)))
+                out = self.run_effects(c["effects"], repeat_edges(small, se), t, c["duration_us"], fps,
+                                       wt * QTransform.fromScale(kx, ky), disp, unit * kx, c["start_us"])
+                out = out.scaled(cw, ch, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            else:
+                out = self.run_effects(c["effects"], repeat_edges(self.seen(p, base), edges), t, c["duration_us"], fps,
+                                       wt, disp, unit, c["start_us"])
+            self.backdrops.pop(c.get("id"), None)
+            if key is not None and len(self.errors) == errors:
+                self.backdrops[c.get("id")] = (key, base, out)
+                while sum(g[1].sizeInBytes() + g[2].sizeInBytes() for g in self.backdrops.values()) > BACKDROP_MEMO_BYTES:
+                    self.backdrops.pop(next(iter(self.backdrops)))
+        res = lerp_images(base, out, cov)
         p.save()
         p.resetTransform()
         p.setClipping(False)
         p.setOpacity(1.0)
         p.setCompositionMode(QPainter.CompositionMode_Source)
-        p.drawImage(0, 0, array_to_image(res))
+        p.drawImage(ox, oy, res)
         p.restore()
 
     def draw_soft(self, p, mask, t, disp, draw, fps):
@@ -1992,18 +2026,17 @@ class Renderer:
             t = held
         out = self.run_effects(c["effects"], self.seen(p, under), t, c["duration_us"], fps, wt, (W, H), px_per_unit,
                                c["start_us"])
-        cov = np.full((h, w), strength, np.float32)
+        cov = strength
         mk = self.clip_mask(c, t)
         if mk:
-            cov = cov * self.mask_coverage(mk, t, (W, H), wt, w, h, fps)
-        a, b = image_to_array(base).astype(np.float32), image_to_array(out).astype(np.float32)
-        res = np.ascontiguousarray((a + (b - a) * cov[..., None]).round().astype(np.uint8))
+            cov = strength * self.mask_coverage(mk, t, (W, H), wt, w, h, fps)
+        res = lerp_images(base, out, cov)
         p.save()
         p.resetTransform()
         p.setClipping(False)
         p.setOpacity(1.0)
         p.setCompositionMode(QPainter.CompositionMode_Source)
-        p.drawImage(0, 0, array_to_image(res))
+        p.drawImage(0, 0, res)
         p.restore()
 
 
@@ -2075,6 +2108,56 @@ def edge_box(world, box, w, h):
     return (x0, y0, x1, y1) if x0 <= x1 and y0 <= y1 else None
 
 
+# 套用至背景 effects that work the same on a picture cut round the clip: what each reads as far as its px parameters times
+# this (+ BACKDROP_PAD px); per-pixel ones (0) read only their own pixel. Others (a centre, the picture's size, noise by
+# position, a node graph) are given the whole picture, as ever.
+BACKDROP_REACH = {"builtin:blur": 2.0, "builtin:glow": 3.0, "builtin:sharpen": 3.0, "builtin:lens_blur": 2.0,
+                  **{f"builtin:{k}": 0.0 for k in ("color_adjust", "color_pop", "duotone", "exposure", "grayscale", "invert",
+                                                   "posterize", "sepia", "split_tone", "temperature", "thermal")}}
+BACKDROP_PAD = 8
+DRAFT_REACH = 48            # device px: 套用至背景 reading this far round each pixel is worked out at half size while dragging (4x: a quarter)
+BACKDROP_MEMO_BYTES = 96 << 20      # Renderer.backdrops: past it the oldest go
+
+
+def backdrop_reach(effects, unit, H, t):
+    """How far (device px) 套用至背景's effects read round a pixel (BACKDROP_REACH; unit: device px per canvas px, H: the
+    canvas's height); None: not known (an effect not known to work on a part of the picture)."""
+    reach = 0.0
+    for e in effects:
+        if e.get("disabled") or e.get("filter") in project.PLACE_FILTERS:
+            continue
+        k = BACKDROP_REACH.get(e.get("filter"))
+        d = fx.get(e["filter"]) if k is not None else None
+        if d is None:
+            return None
+        for prm in d.params:
+            if not prm.px:
+                continue
+            v = curves.value((e.get("params") or {}).get(prm.name, prm.default), t)
+            v = max((abs(float(x)) for x in v), default=0.0) if isinstance(v, (list, tuple)) else abs(float(v or 0.0))
+            reach += k * v * unit * (H / 1080 if prm.px == "1080" else 1.0)
+    return reach
+
+
+def backdrop_crop(reach, edges, w, h):
+    """(x0, y0, x1, y1) the device px (end exclusive) of a w x h picture that 套用至背景's effects need round the pixel box
+    edges (edge_box), reading reach px round each (backdrop_reach); None: the whole picture."""
+    if reach is None:
+        return None
+    pad = math.ceil(reach) + BACKDROP_PAD
+    x0, y0, x1, y1 = edges
+    out = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + 1 + pad), min(h, y1 + 1 + pad)
+    return None if out == (0, 0, w, h) else out
+
+
+def draft_factor(reach):
+    """How much smaller 套用至背景 is worked out while a layer is dragged (Renderer.draft): its effects reading far round
+    each pixel (a big blur) look the same from a smaller picture, scaled back up; 1: at full size."""
+    if reach is None or reach < DRAFT_REACH:
+        return 1
+    return 4 if reach >= 4 * DRAFT_REACH else 2
+
+
 def repeat_edges(img, edges):
     """img with what lies outside pixel box edges (edge_box) made of the box's edge pixels, repeated (Repeat Edge Pixels)."""
     x0, y0, x1, y1 = edges
@@ -2116,6 +2199,44 @@ def array_to_image(arr):
     h, w = arr.shape[:2]
     im = QImage(np.ascontiguousarray(arr).data, w, h, w * 4, QImage.Format_RGBA8888_Premultiplied).copy()
     return im.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+
+
+def _weight_image(weight, w, h):
+    """An H x W weight (0..1, floats) as a picture whose alpha is it (premultiplied black)."""
+    a = np.clip(np.asarray(weight, np.float32) * 255 + 0.5, 0, 255).astype(np.uint32)
+    arr = np.ascontiguousarray(np.broadcast_to(a.reshape(h, w) << 24, (h, w)))
+    return QImage(arr.data, w, h, w * 4, QImage.Format_ARGB32_Premultiplied).copy()
+
+
+def lerp_images(under, over, weight, invert=False):
+    """under where weight is 0, over where it is 1, in between between them (premultiplied, every channel) - as numpy's
+    round(under + (over - under) * weight), within a level or two, by Qt's raster: 10x and more as fast. weight: a number,
+    an H x W array of them, or a picture (its alpha); invert: 1 - weight. The same size, all three."""
+    src = QImage.Format_ARGB32_Premultiplied
+    if isinstance(weight, (int, float, np.floating)):
+        w = 1.0 - float(weight) if invert else float(weight)
+        out = under.convertToFormat(src) if under.format() != src else under.copy()
+        q = QPainter(out)
+        q.setCompositionMode(QPainter.CompositionMode_Source)          # (with an opacity: dest + (src - dest) * opacity)
+        q.setOpacity(max(0.0, min(1.0, w)))
+        q.drawImage(0, 0, over)
+        q.end()
+        return out
+    if isinstance(weight, np.ndarray):
+        weight = _weight_image(weight, under.width(), under.height())
+    keep = over.convertToFormat(src) if over.format() != src else over.copy()
+    q = QPainter(keep)
+    q.setCompositionMode(QPainter.CompositionMode_DestinationOut if invert else QPainter.CompositionMode_DestinationIn)
+    q.drawImage(0, 0, weight)
+    q.end()
+    out = under.convertToFormat(src) if under.format() != src else under.copy()
+    q = QPainter(out)
+    q.setCompositionMode(QPainter.CompositionMode_DestinationIn if invert else QPainter.CompositionMode_DestinationOut)
+    q.drawImage(0, 0, weight)
+    q.setCompositionMode(QPainter.CompositionMode_Plus)
+    q.drawImage(0, 0, keep)
+    q.end()
+    return out
 
 
 def rounded_path(disp, radii):

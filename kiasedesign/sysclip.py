@@ -25,7 +25,7 @@ import atexit
 import json
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMimeData, QRectF
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtGui import QGuiApplication
 
 from kiasecut import edit
 
@@ -71,7 +71,7 @@ def from_json(data):
 # -- what is copied as pictures ----------------------------------------------------------------------------------------------
 def scene(payload):
     """(root, level id, crop, fill) - a document of its own holding what payload holds, as it looked: the first artboard
-    copied (crop None, fill: its colour or None), or the copied layers on a level as big as theirs (crop: the box round
+    copied (crop None, fill: the artboard - its own paint, vectorout.Plan's fill), or the copied layers on a level as big as theirs (crop: the box round
     them, QRectF; None when they have none)."""
     if payload["kind"] == "artboards":
         b = payload["boards"][0]
@@ -85,8 +85,7 @@ def scene(payload):
             document.fill_level(root, lvl, b)
         finally:
             edit.ROOTS.pop()
-        fill = QColor(lvl.get("design_fill", document.ARTBOARD_FILL)) if lvl.get("design_fill_on", True) else None
-        return root, kid, None, fill
+        return root, kid, None, lvl
     root, kid = document.new(tuple(payload["size"]))
     edit.ROOTS.append(root)
     try:
@@ -310,11 +309,16 @@ def into_kiasecut(root, container, payload, at_us, media_dir):
             made = edit.paste_clips(root, comp, p, 0)
             edit.flatten_static(comp, root["fps"])
             edit.set_layer_order(comp, [c["id"] for c in made])
-        if fill is not None:                             # (an artboard's fill is KiaseDesign's own: here a layer under the others)
-            a = assets.make(assets.get("solid.custom"), fill.name(), None, lvl["width"], lvl["height"])
-            c = library.clip_from(assets.item(a, assets.store(media_dir, a)), 0)
-            c.update(asset=a, id=edit.new_clip_id(), name="背景")
-            comp["tracks"].insert(0, {"id": edit.new_track_id(comp), "kind": "video", "name": "背景", "clips": [c]})
+        if fill is not None:                             # (an artboard's fill and outline are KiaseDesign's own: here layers)
+            from kiasecut.importers.kdesign import board_assets
+            under, over = board_assets(fill)
+            for a, top, layer in ((under, False, "背景"), (over, True, "邊框")):
+                if a is None:
+                    continue
+                c = library.clip_from(assets.item(a, assets.store(media_dir, a)), 0)
+                c.update(asset=a, id=edit.new_clip_id(), name=layer)
+                tr_ = {"id": edit.new_track_id(comp), "kind": "video", "name": layer, "clips": [c]}
+                comp["tracks"].insert(len(comp["tracks"]) if top else 0, tr_)
             edit.flatten_static(comp, root["fps"])
         project.link(root)
         new = {k: comps[k] for k in set(comps) - before}

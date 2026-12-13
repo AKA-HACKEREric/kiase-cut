@@ -12,6 +12,7 @@ told (Plan.rasters: [(layer id, name, why, kind)]) so the export can say so firs
 dashes, gradients: their SVG), paths, texts (as outlines: they cannot be selected in the file), boolean groups, opacity.
 Not kept (pictures): effects, masks, blend modes, 邊緣淡出, 3D, a text with a shadow, anything else."""
 import base64
+import math
 import re
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMarginsF, QRectF, QSizeF, Qt
@@ -28,7 +29,8 @@ PICTURE_PX = 64_000_000         # what such a picture may be at most (pixels, ma
 
 class Plan:
     def __init__(self, width, height, fill=None):
-        self.width, self.height, self.fill = width, height, fill    # fill: the artboard's colour (a QColor) or None
+        self.width, self.height, self.fill = width, height, fill    # fill: the artboard's colour (a QColor), the artboard
+        #                                                           itself (its compound: its own paint - boardpaint) or None
         self.items = []
         self.rasters = []        # [(layer id, its name, why, "group" / "text" / its type)] of the layers that become pictures
         #                          (a photo is no news)
@@ -86,12 +88,36 @@ def _opacity(c, t):
 def plan(root, level, clips=None, t_us=0, fill=None, dpi=144, draw=True):
     """The plan of level (a compound: an artboard, a component) - or of only those of its own layers - at time t_us. draw
     False: only what would become pictures is found (Plan.rasters), nothing is drawn."""
+    from . import document
+    if isinstance(fill, dict) and document.board_fx(fill) and clips is None:      # (an artboard with effects: one picture)
+        return _board_picture(root, level, t_us, dpi, draw)
     out = Plan(level["width"], level["height"], fill)
     tracks = level["tracks"]
     if clips is not None:
         ids = {c["id"] for c in clips}
         tracks = [dict(tr_, clips=[c for c in tr_["clips"] if c["id"] in ids]) for tr_ in tracks]
     _walk(root, out, tracks, level["width"], level["height"], t_us, QTransform(), 1.0, dpi if draw else 0, top=level)
+    return out
+
+
+def _board_picture(root, level, t_us, dpi, draw):
+    """The plan of an artboard with effects of its own: all of it one picture (document.board_view) at dpi."""
+    from . import boardpaint, document
+    out = Plan(level["width"], level["height"], None)
+    kid = next((k for k, v in root["compounds"].items() if v is level), None)
+    out.rasters.append((None, level.get("name") or "", tr("畫板的效果"), "artboard"))
+    if not draw or kid is None:
+        return out
+    W, H = level["width"], level["height"]
+    k = min(dpi / 96.0, math.sqrt(PICTURE_PX / max(1.0, W * H)))
+    was = gpu.enabled
+    gpu.enabled = False
+    try:
+        img = render.Renderer().render(document.board_view(root, kid), round(t_us * root.get("fps", 30) / 1_000_000),
+                                       max(1, round(W * k)), max(1, round(H * k)), alpha=True)
+    finally:
+        gpu.enabled = was
+    out.items.append(("image", img, QRectF(0, 0, W, H), QTransform(), boardpaint.opacity(level)))
     return out
 
 
@@ -221,9 +247,17 @@ def _ink_box(img):
 # -- writing it --------------------------------------------------------------------------------------------------------
 def _paint(p, plan, page):
     """Draw plan with painter p, page: canvas px -> the painter's."""
-    if plan.fill is not None:
+    board = plan.fill if isinstance(plan.fill, dict) else None
+    whole = QRectF(0, 0, plan.width, plan.height)
+    if board is not None:
+        from . import boardpaint
         p.setTransform(page)
-        p.fillRect(QRectF(0, 0, plan.width, plan.height), plan.fill)
+        boardpaint.draw_fill(p, whole, board)
+        if boardpaint.radius(board) > 0 and board.get("design_clip", True):
+            p.setClipPath(page.map(boardpaint.clip_path(whole, board)))
+    elif plan.fill is not None:
+        p.setTransform(page)
+        p.fillRect(whole, plan.fill)
     for item in plan.items:
         kind = item[0]
         if kind == "svg":
@@ -242,6 +276,10 @@ def _paint(p, plan, page):
             p.setOpacity(op)
             p.drawImage(rect, img)
     p.setOpacity(1.0)
+    if board is not None:
+        p.setClipping(False)
+        p.setTransform(page)
+        boardpaint.draw_stroke(p, whole, board)
 
 
 def write_pdf(path, plan, crop=None):
@@ -346,7 +384,22 @@ def svg_text(plan, crop=None):
     w, h = crop.width(), crop.height()
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{_num(w)}" '
              f'height="{_num(h)}" viewBox="{_num(crop.x())} {_num(crop.y())} {_num(w)} {_num(h)}">']
-    if plan.fill is not None:
+    board = plan.fill if isinstance(plan.fill, dict) else None
+    tail = []
+    if board is not None:
+        from . import boardpaint
+        q = boardpaint.params(board)
+        whole = QRectF(0, 0, plan.width, plan.height)
+        if board.get("design_fill_on", True):
+            parts.append(_inner_svg(assets.svg(dict(q, stroke_on=False), part="fill"), whole, "fill"))
+        if boardpaint.radius(board) > 0 and board.get("design_clip", True):
+            parts.append(f'<clipPath id="kboard"><path d="{path_d(boardpaint.clip_path(whole, board))}"/></clipPath>'
+                         '<g clip-path="url(#kboard)">')
+            tail.append("</g>")
+        if board.get("design_paint", {}).get("stroke_on"):
+            pad = assets.overflow(q)
+            tail.append(_inner_svg(assets.svg(q, part="stroke"), whole.adjusted(-pad, -pad, pad, pad), "stroke"))
+    elif plan.fill is not None:
         parts.append(f'<rect width="{_num(plan.width)}" height="{_num(plan.height)}" fill="{plan.fill.name()}"/>')
     for n, item in enumerate(plan.items):
         kind = item[0]
@@ -366,6 +419,7 @@ def svg_text(plan, crop=None):
                          f'<image x="{_num(rect.x())}" y="{_num(rect.y())}" width="{_num(rect.width())}" '
                          f'height="{_num(rect.height())}" preserveAspectRatio="none" '
                          f'xlink:href="data:image/png;base64,{_png(img)}"/></g>')
+    parts += tail
     parts.append("</svg>\n")
     return "\n".join(parts)
 

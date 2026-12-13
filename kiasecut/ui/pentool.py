@@ -1,8 +1,10 @@
 """The pen tool (鋼筆工具): draw and edit Bézier paths on the preview.
 
 P with the mouse over the preview (or the 鋼筆 button) starts a new path: a click puts a corner point, a click and drag a smooth
-one (the drag pulls its out handle, the in handle mirrors it; Alt: only the out one), Shift keeps the next point to a 45° step
-from the last, a click on the first point closes the path (a fill), Enter / double click / the right button ends an open one (a
+one (the drag pulls its out handle, the in handle mirrors it; Alt: only the out one; Space held: the point itself follows the
+mouse), Shift keeps the next point to a 45° step from the last, points and handles settle on the other clips' edges and centres,
+the canvas, reference lines, the grid and whole px (Ctrl: freely), Ctrl+Z / Backspace take the last point back (Ctrl+Y / Ctrl+Shift+Z
+put it again), a click on the first point closes the path on release (a drag there pulls its handle; a fill), Enter / double click / the right button ends an open one (a
 line), a double click on a point already there toggles it (corner / smooth) and the drawing goes on, Backspace takes the last point
 back, Enter or Esc ends it and keeps it. It becomes a "path" built-in asset clip (assets.path_params) at the
 playhead, which has the usual fill / outline / colour parameters.
@@ -10,9 +12,9 @@ playhead, which has the usual fill / outline / colour parameters.
 A path clip is edited with a double click on it (or Enter with it selected). A clip has one or more paths (parts, holes show
 where they overlap). Points: click selects one (Shift+click adds or takes out), a drag from empty space boxes some in (Shift: added - Shift+click without a drag starts a new part),
 dragging a selected point moves all selected ones, arrow keys move them by a pixel (Shift: ten), Delete takes them out, Ctrl+A
-selects all. Handles: drag one (a smooth point keeps its handles in line, Alt breaks that). A click on a segment adds a point,
+selects all. Handles: drag one (a smooth point keeps its handles in line, Alt breaks that). A click on a segment (lit as the mouse is over it) adds a point, a drag on it bends it,
 Alt+click or a double click on a point toggles corner / smooth (all selected ones). Ctrl+click on the end of an open path goes on drawing from it
-(a click on the first point closes it, on the end of another open path joins the two), Shift+click on empty space starts a
+(a click on the first point closes it, on the end of another open path joins the two); a plain click on an end of an open path goes on drawing from it too (from its first point the new points come in front), Shift+click on empty space starts a
 new part. Enter / Esc end the drawing, then the tool; a click on another clip ends it and picks that clip. Every change is one
 edit (paramsCommitted, group "multi": the paths, the frame they fill and where it sits); a drag shows live (paramsLive).
 
@@ -303,6 +305,7 @@ class PenMixin:
         if not self.interactive or not self.view or self.pen is not None or self.drag is not None or (self.mask_mode and not mask_for):
             return False
         self.shape_end()
+        self.pencil_end()
         self.pen = {"paths": [{"nodes": [], "closed": False}], "cur": 0, "edit": None, "box": None, "sel": set(), "drag": None,
                     "hover": None, "mask_for": mask_for, "into": None if mask_for else self._pen_into()}
         self.setCursor(Qt.CrossCursor)
@@ -460,6 +463,7 @@ class PenMixin:
         pen = self.pen
         if pen["edit"] is not None:
             if pen["cur"] is not None:
+                self._pen_unflip()
                 pen["cur"] = None
                 pen["paths"] = self._pen_tidy() or pen["paths"]
                 self._pen_commit()
@@ -508,33 +512,70 @@ class PenMixin:
 
     # -- snapping -------------------------------------------------------------------------------------------------------
     def _pen_snap(self, pt, mods, skip=()):
-        """pt (canvas px) settled on the canvas centre / edges, reference lines, the grid and the other points' lines (Ctrl:
-        freely; Shift with a point before it: a 45° step from it)."""
+        """pt (canvas px) settled on the canvas centre / edges, the other clips' centres and edges, reference lines, the grid and
+        the other points' lines, on whole px where whole_px is on (Ctrl: freely; Shift with a point before it: a 45° step
+        from it)."""
         self.guides = []
         pen = self.pen
-        x, y = pt.x(), pt.y()
         cur = pen["paths"][pen["cur"]]["nodes"] if pen["cur"] is not None else []
         last = cur[-1] if cur else None
         if mods & Qt.ShiftModifier and last is not None:
-            dx, dy = x - last[0], y - last[1]
-            ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
-            r = math.hypot(dx, dy)
-            return QPointF(last[0] + r * math.cos(ang), last[1] + r * math.sin(ang))
+            return self._pen_whole(self._pen_step(pt, last[0], last[1]), mods)
+        return self._pen_settle(pt, mods, skip)
+
+    @staticmethod
+    def _pen_step(pt, ox, oy):
+        """pt at the nearest 45° step round (ox, oy)."""
+        dx, dy = pt.x() - ox, pt.y() - oy
+        ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
+        r = math.hypot(dx, dy)
+        return QPointF(ox + r * math.cos(ang), oy + r * math.sin(ang))
+
+    def _pen_whole(self, pt, mods):
+        if self.whole_px and not mods & Qt.ControlModifier:
+            return QPointF(round(pt.x()), round(pt.y()))
+        return pt
+
+    def _pen_settle(self, pt, mods, skip=()):
+        """pt on the lines near it (see _pen_snap), no 45° step."""
         if mods & Qt.ControlModifier:
-            return QPointF(x, y)
-        tol = 7 * self._k()
+            return QPointF(pt)
+        from .preview import SNAP_PX, _best_ordered, _ordered
+        pen = self.pen
+        if pen.get("others") is None:                   # (the other clips' extents, measured once: _snap_targets keeps their lines)
+            mine = pen["edit"]
+            pen["others"] = [b.extents() for b in self.visible_boxes() if b.clip["id"] != mine]
+        others = pen["others"]
         ex, ey = self._extra_targets()
-        others = [n for pi, sub in enumerate(pen["paths"]) for ni, n in enumerate(sub["nodes"]) if (pi, ni) not in skip]
-        tx = [self.W / 2, 0, self.W] + ex + [n[0] for n in others]
-        ty = [self.H / 2, 0, self.H] + ey + [n[1] for n in others]
-        hx, hy = self._best([x], tx, tol), self._best([y], ty, tol)
-        if hx:
-            x = hx[1]
-            self.guides.append(("x", x))
-        if hy:
-            y = hy[1]
-            self.guides.append(("y", y))
-        return QPointF(x, y)
+
+        def make():
+            tx = [self.W / 2, 0, self.W] + [v for o in others for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
+            ty = [self.H / 2, 0, self.H] + [v for o in others for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
+            return _ordered(tx), _ordered(ty)
+        tx, ty = self._snap_targets("pen", others, (self.W, self.H, tuple(ex), tuple(ey)), make)
+        tol = SNAP_PX * self._k()
+        x, y = pt.x(), pt.y()
+        mine = [n for pi, sub in enumerate(pen["paths"]) for ni, n in enumerate(sub["nodes"]) if (pi, ni) not in skip]
+        for axis, v, ordered, own in (("x", x, tx, [n[0] for n in mine]), ("y", y, ty, [n[1] for n in mine])):
+            hit = _best_ordered([v], ordered, tol)
+            hit2 = self._best([v], own, tol)
+            if hit2 and (not hit or abs(hit2[0]) < abs(hit[0])):
+                hit = hit2
+            if hit:
+                v = hit[1]
+                self.guides.append((axis, v))
+            if axis == "x":
+                x = v
+            else:
+                y = v
+        return self._pen_whole_free_axis(QPointF(x, y), mods)
+
+    def _pen_whole_free_axis(self, pt, mods):
+        """pt with the axis that has not settled on a line rounded to a whole px."""
+        if not self.whole_px or mods & Qt.ControlModifier:
+            return pt
+        on = {g[0] for g in self.guides}
+        return QPointF(pt.x() if "x" in on else round(pt.x()), pt.y() if "y" in on else round(pt.y()))
 
     # -- events ---------------------------------------------------------------------------------------------------------
     def _pen_hit(self, m, k):
@@ -583,10 +624,21 @@ class PenMixin:
         """Go on drawing from the end of open path pi (its first point: the path is turned round first)."""
         pen = self.pen
         sub = pen["paths"][pi]
+        pen["flip"] = None
         if ni == 0 and len(sub["nodes"]) > 1:
-            pen["paths"][pi] = reversed_path(sub)
+            pen["paths"][pi] = reversed_path(sub)                   # (drawn on from its end; turned back when the drawing stops)
+            pen["flip"] = pi
         pen["cur"] = pi
+        pen["floor"] = len(pen["paths"][pi]["nodes"])               # (Ctrl+Z only takes back what was added since)
         pen["sel"] = set()
+
+    def _pen_unflip(self):
+        """A path continued from its first point is turned back to the way it ran (its new points come in front)."""
+        pen = self.pen
+        pi = pen.get("flip")
+        pen["flip"] = None
+        if pi is not None and pi < len(pen["paths"]):
+            pen["paths"][pi] = reversed_path(pen["paths"][pi])
 
     def pen_press(self, e):
         pen = self.pen
@@ -611,8 +663,8 @@ class PenMixin:
             sub = paths[pen["cur"]]
             nodes = sub["nodes"]
             if len(nodes) >= 3 and self._near(QPointF(nodes[0][0], nodes[0][1]), m, k * CLOSE_PICK_PX / 9):
-                sub["closed"] = True
-                self._pen_finish()
+                pen["drag"] = {"kind": "close", "p": pen["cur"], "i": 0, "m0": m, "moved": False}     # (closed on release: a drag pulls the start's handle)
+                self.update()
                 return
             if pen["edit"] is not None and nodes:                   # the end of another open path: the two are joined
                 for pi, other in enumerate(paths):
@@ -622,6 +674,7 @@ class PenMixin:
                         n = other["nodes"][ni]
                         if self._near(QPointF(n[0], n[1]), m, k):
                             ends = ("first" if ni == 0 else "last")
+                            pen["flip"] = None
                             paths[pen["cur"]] = joined(sub, other, "last", ends)
                             del paths[pi]
                             pen["cur"] = None
@@ -632,6 +685,7 @@ class PenMixin:
             pen["first"] = ("added", pen["cur"], len(nodes), under)
             p = self._pen_snap(m, mods)
             nodes.append([p.x(), p.y(), 0.0, 0.0, 0.0, 0.0])
+            pen["redo"] = []
             pen["drag"] = {"kind": "new", "p": pen["cur"], "i": len(nodes) - 1, "m0": m, "moved": False}
             pen["sel"] = {(pen["cur"], len(nodes) - 1)}
             self.update()
@@ -670,13 +724,13 @@ class PenMixin:
                 if (pi, ni) not in pen["sel"]:
                     pen["sel"] = {(pi, ni)}
                 pen["drag"] = {"kind": "node", "p": pi, "i": ni, "m0": m, "moved": False,
+                               "cont": self._is_end(sub, ni) and pen["sel"] == {(pi, ni)},     # (a click on an end goes on from it)
                                "p0": {s: (paths[s[0]]["nodes"][s[1]][0], paths[s[0]]["nodes"][s[1]][1]) for s in pen["sel"]}}
         else:
-            _, pi, seg, t = hit
-            sub = paths[pi]
-            sub["nodes"], at = split(sub["nodes"], sub["closed"], seg, t)
-            pen["sel"] = {(pi, at)}
-            self._pen_commit()
+            _, pi, seg, t = hit                                     # (a click adds a point there, a drag bends the segment)
+            i, j = pairs(paths[pi]["nodes"], paths[pi]["closed"])[seg]
+            pen["drag"] = {"kind": "seg", "p": pi, "i": i, "j": j, "seg": seg, "t": t, "m0": m, "moved": False,
+                           "orig": [list(paths[pi]["nodes"][i]), list(paths[pi]["nodes"][j])]}
         self.update()
 
     def pen_move(self, e):
@@ -687,7 +741,13 @@ class PenMixin:
         if d is None:
             pen["hover"] = self._pen_snap(m, e.modifiers()) if pen["cur"] is not None else m
             if pen["cur"] is None:
-                self.setCursor(Qt.PointingHandCursor if self._pen_hit(m, k) else Qt.ArrowCursor)
+                hit = self._pen_hit(m, k)
+                self.setCursor(Qt.PointingHandCursor if hit else Qt.ArrowCursor)
+                seg = ((hit[1], hit[2], hit[3]) if hit and hit[0] == "seg" else None)
+                if seg != pen.get("hover_seg"):
+                    pen["hover_seg"] = seg
+                self.update()
+                return
             self.update()
             return
         if not d["moved"] and math.hypot(m.x() - d["m0"].x(), m.y() - d["m0"].y()) < 3 * k:
@@ -700,14 +760,29 @@ class PenMixin:
         paths = pen["paths"]
         n = paths[d["p"]]["nodes"][d["i"]]
         alt = bool(e.modifiers() & Qt.AltModifier)
+        if d["kind"] == "seg":
+            self._pen_bend(d, m)
+            if pen["edit"] is not None:
+                self._pen_live()
+            self.update()
+            return
+        if d["kind"] == "new" and d.get("space"):                   # (Space: the point moves, its handles with it)
+            sm = d["space_m"]
+            n[0] += m.x() - sm.x()
+            n[1] += m.y() - sm.y()
+            d["space_m"] = m
+            self.update()
+            return
         if d["kind"] == "new":                                      # pulling a smooth point's handles out of the click
-            dx, dy = m.x() - n[0], m.y() - n[1]
-            if e.modifiers() & Qt.ShiftModifier:
-                ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
-                r = math.hypot(dx, dy)
-                dx, dy = r * math.cos(ang), r * math.sin(ang)
+            dx, dy = self._pen_handle_to(m, n, e.modifiers())
             n[4], n[5] = dx, dy
             n[2], n[3] = (0.0, 0.0) if alt else (-dx, -dy)
+        elif d["kind"] == "close":                                  # closing on the first point, pulling its handle
+            paths[d["p"]]["closed"] = True
+            dx, dy = self._pen_handle_to(m, n, e.modifiers())
+            n[2], n[3] = (-dx, -dy)
+            if len(n) > 6:
+                del n[6:]
         elif d["kind"] == "node":                                   # every selected point moves with the one dragged
             x0, y0 = d["p0"][(d["p"], d["i"])]
             p = self._pen_snap(QPointF(m.x() + x0 - d["m0"].x(), m.y() + y0 - d["m0"].y()), e.modifiers(), skip=set(d["p0"]))
@@ -716,15 +791,39 @@ class PenMixin:
                 node = paths[sp]["nodes"][sn]
                 node[0], node[1] = x0 + dx, y0 + dy
         else:
-            dx, dy = m.x() - n[0], m.y() - n[1]
-            if e.modifiers() & Qt.ShiftModifier:
-                ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
-                r = math.hypot(dx, dy)
-                dx, dy = r * math.cos(ang), r * math.sin(ang)
+            dx, dy = self._pen_handle_to(m, n, e.modifiers())
             set_handle(n, d["which"], dx, dy, d["mirror"] and not alt)
         if pen["edit"] is not None:                                 # the clip is drawn as it will be (not an edit yet)
             self._pen_live()
         self.update()
+
+    def _pen_bend(self, d, m):
+        """Segment d["seg"] pulled so that it passes through canvas point m at d["t"]: both handles take the same share of the
+        move (a straight segment gets handles first), a smooth end keeps its handles in line."""
+        nodes = self.pen["paths"][d["p"]]["nodes"]
+        a, b = nodes[d["i"]], nodes[d["j"]]
+        a0, b0 = d["orig"]
+        smooth = (is_smooth(a0), is_smooth(b0))
+        if not (a0[4] or a0[5] or b0[2] or b0[3]):
+            a0, b0 = list(a0), list(b0)
+            a0[4], a0[5] = (b0[0] - a0[0]) / 3, (b0[1] - a0[1]) / 3
+            b0[2], b0[3] = (a0[0] - b0[0]) / 3, (a0[1] - b0[1]) / 3
+        t = d["t"]
+        w = 1 / (3 * max(0.1, min(0.9, t)) * (1 - max(0.1, min(0.9, t))))
+        dx, dy = (m.x() - d["m0"].x()) * w, (m.y() - d["m0"].y()) * w
+        a[2:6], b[2:6] = a0[2:6], b0[2:6]
+        set_handle(a, "out", a0[4] + dx, a0[5] + dy, smooth[0])
+        set_handle(b, "in", b0[2] + dx, b0[3] + dy, smooth[1])
+
+    def _pen_handle_to(self, m, n, mods):
+        """The offset from node n of the handle dragged to canvas point m: Shift keeps a 45° step, else it settles on the lines
+        near it and on whole px as a point does (Ctrl: freely)."""
+        self.guides = []
+        if mods & Qt.ShiftModifier:
+            p = self._pen_whole(self._pen_step(m, n[0], n[1]), mods)
+        else:
+            p = self._pen_settle(m, mods)
+        return p.x() - n[0], p.y() - n[1]
 
     # (the points and their outline are drawn by the tool at every move; the clip itself follows at most every LIVE_MS:
     # with hundreds of points - a text made a path - working the clip out and drawing it at each move lagged the drag)
@@ -792,6 +891,25 @@ class PenMixin:
         self._pen_live_stop()
         d, pen["drag"] = pen["drag"], None
         self.guides = []
+        pen["others"] = None
+        if d is not None and d["kind"] == "node" and d.get("cont") and not d["moved"]:
+            self._pen_continue(d["p"], d["i"])
+            sub = pen["paths"][d["p"]]
+            pen["first"] = ("continued", d["p"], len(sub["nodes"]) - 1)
+            self.update()
+            return
+        if d is not None and d["kind"] == "seg" and not d["moved"]:      # a click on a segment: a point there
+            sub = pen["paths"][d["p"]]
+            sub["nodes"], at = split(sub["nodes"], sub["closed"], d["seg"], d["t"])
+            pen["sel"] = {(d["p"], at)}
+            pen["hover_seg"] = None
+            self._pen_commit()
+            self.update()
+            return
+        if d is not None and d["kind"] == "close":
+            pen["paths"][d["p"]]["closed"] = True
+            self._pen_finish()
+            return
         if d is not None and d["kind"] == "marquee":
             if d["moved"]:
                 r = d["rect"]
@@ -801,6 +919,7 @@ class PenMixin:
                 p = self._pen_snap(d["m0"], Qt.NoModifier)
                 pen["paths"].append({"nodes": [[p.x(), p.y(), 0.0, 0.0, 0.0, 0.0]], "closed": False})
                 pen["cur"] = len(pen["paths"]) - 1
+                pen["floor"] = 0
                 pen["sel"] = set()
             else:
                 if d["had"]:
@@ -833,6 +952,12 @@ class PenMixin:
                 self._pen_toggle(*first[1:])
                 self._pen_commit()
                 self.update()
+        elif plain and first and first[0] == "continued":      # a double click on an end: its handles off / on, no drawing on
+            self._pen_toggle(first[1], first[2])
+            self._pen_unflip()
+            pen["cur"] = None
+            self._pen_commit()
+            self.update()
         elif plain and first and first[0] == "added" and first[3] is not None:
             _, p, added, under = first
             del pen["paths"][p]["nodes"][added]                     # the point the first click put on top of it
@@ -854,6 +979,13 @@ class PenMixin:
         if (shortcuts.matches("preview.grab_move", k, mods) and editing and pen["sel"] and pen["cur"] is None
                 and pen["drag"] is None):
             return self._pen_grab_begin
+        if k == Qt.Key_Space and not mods and pen["drag"] is not None and pen["drag"]["kind"] == "new":
+            return lambda: self._pen_space(True)
+        if pen["cur"] is not None and pen["drag"] is None:      # one point back / forward at a time
+            if shortcuts.matches("edit.undo", k, mods) or (k == Qt.Key_Backspace and not mods):
+                return self._pen_back
+            if shortcuts.matches("edit.redo", k, mods):
+                return self._pen_forward
         if k in (Qt.Key_Return, Qt.Key_Enter):
             return self._pen_finish if pen["cur"] is not None else (self.pen_end if editing else self._pen_finish)
         if k == Qt.Key_Escape:
@@ -863,16 +995,6 @@ class PenMixin:
                 return self._pen_finish
             return self._pen_clear_or_end
         if k in (Qt.Key_Backspace, Qt.Key_Delete):
-            if pen["cur"] is not None and k == Qt.Key_Backspace:
-                def back():
-                    nodes = pen["paths"][pen["cur"]]["nodes"]
-                    if nodes:
-                        nodes.pop()
-                    if not nodes and editing:
-                        del pen["paths"][pen["cur"]]
-                        pen["cur"] = None
-                    self.update()
-                return back
             if editing and pen["sel"]:
                 return self._pen_delete_selected
             return None
@@ -891,6 +1013,38 @@ class PenMixin:
         if k == Qt.Key_P and not mods:
             return self.pen_end if not editing and not pen["paths"][0]["nodes"] else None
         return None
+
+    def _pen_back(self):
+        """Ctrl+Z / Backspace while drawing: the last point taken back (kept for a redo); in an edited path the one the drawing
+        began with goes the path with it."""
+        pen = self.pen
+        nodes = pen["paths"][pen["cur"]]["nodes"]
+        if len(nodes) > pen.get("floor", 0):
+            pen.setdefault("redo", []).append((pen["cur"], nodes.pop()))
+            pen["sel"] = {(pen["cur"], len(nodes) - 1)} if nodes else set()
+        if not nodes and pen["edit"] is not None:
+            del pen["paths"][pen["cur"]]
+            pen["cur"] = None
+        self.update()
+
+    def _pen_forward(self):
+        """Ctrl+Shift+Z while drawing: the point taken back, put again."""
+        pen = self.pen
+        redo = pen.get("redo")
+        if redo and redo[-1][0] == pen["cur"]:
+            nodes = pen["paths"][pen["cur"]]["nodes"]
+            nodes.append(redo.pop()[1])
+            pen["sel"] = {(pen["cur"], len(nodes) - 1)}
+            self.update()
+
+    def _pen_space(self, on):
+        """Space held in the middle of putting a point (the mouse down): the point itself follows the mouse, the handles stay."""
+        d = self.pen["drag"] if self.pen is not None else None
+        if d is None or d["kind"] != "new":
+            return
+        d["space"] = on
+        if on:
+            d["space_m"] = QPointF(*self._to_canvas(QPointF(self.mapFromGlobal(QCursor.pos()))))
 
     def pen_set_type(self, kind):
         """The toolbar's point types: the selected points (while drawing: the last one) become that kind."""
@@ -988,6 +1142,22 @@ class PenMixin:
             if len(cur) >= 3 and self._near(QPointF(cur[0][0], cur[0][1]), hover, k):
                 p.setPen(QPen(QColor("#ffffff"), 1.5 * k))
                 p.drawEllipse(QPointF(cur[0][0], cur[0][1]), 8 * k, 8 * k)
+        hs = pen.get("hover_seg") if pen["drag"] is None else None
+        if hs is not None and hs[0] < len(pen["paths"]):             # a click there puts a point on it
+            sub = pen["paths"][hs[0]]
+            pr = pairs(sub["nodes"], sub["closed"])
+            if hs[1] < len(pr):
+                i, j = pr[hs[1]]
+                a, b = sub["nodes"][i], sub["nodes"][j]
+                q = QPainterPath(QPointF(a[0], a[1]))
+                q.cubicTo(a[0] + a[4], a[1] + a[5], b[0] + b[2], b[1] + b[3], b[0], b[1])
+                p.setPen(QPen(QColor("#ffffff"), 2.5 * k))
+                p.drawPath(q)
+                pt = QPointF(*assets.bezier_points(a, b, 64)[round(hs[2] * 64)])
+                p.setBrush(QColor(PEN_COLOR))
+                p.setPen(QPen(QColor("#111114"), 1 * k))
+                p.drawEllipse(pt, 4 * k, 4 * k)
+                p.setBrush(Qt.NoBrush)
         s = 4 * k
         for pi, sub in enumerate(pen["paths"]):
             for ni, n in enumerate(sub["nodes"]):

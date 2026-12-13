@@ -22,20 +22,24 @@ from kiasecut.i18n import N_
 GROUP = N_("KiaseDesign")
 SCOPE = "design"           # (its own place: a key of KiaseCut's window is no clash - the two never take keys in one window)
 EDITOR_SCOPES = (SCOPE, "preview", "node")      # (the places KiaseDesign has: what its 快速鍵 page shows)
-# (id, label, keys) - Lunacy's keys
+# (id, label, keys) - Lunacy's keys, and after them KiaseCut's for the same thing where they mean nothing else here (the
+# user's habits from editing: X deletes, Shift+D / Alt+D / Ctrl+Shift+C make a copy, Ctrl+Up / Down move a layer, H hides,
+# Alt+L locks, F2 renames). Where the two differ (Ctrl+D: a copy here, 取消選取 there; R: 矩形 here, rotate there;
+# Ctrl+Shift+X: 排除 here) Lunacy's stays.
 COMMANDS = (
     ("design.tool.select", N_("選取工具"), ("V",)), ("design.tool.zoom", N_("縮放工具"), ("K",)),
     ("design.tool.eyedropper", N_("滴管"), ("I",)), ("design.tool.artboard", N_("畫板工具"), ("A",)),
     ("design.tool.slice", N_("切圖工具"), ("E",)), ("design.tool.rect", N_("矩形工具"), ("R",)),
     ("design.tool.line", N_("直線工具"), ("L",)), ("design.tool.ellipse", N_("橢圓工具"), ("O",)),
     ("design.tool.text", N_("文字工具"), ("T",)), ("design.tool.pen", N_("鋼筆工具"), ("P",)),
+    ("design.tool.pencil", N_("鉛筆工具"), ("Shift+P",)),
     ("design.tool.image", N_("圖片工具"), ("M",)),
     ("design.panel.layers", N_("圖層面板"), ("Alt+1",)), ("design.panel.components", N_("元件面板"), ("Alt+2",)),
     ("design.panel.styles", N_("樣式／變數面板"), ("Alt+3",)),
     ("design.bool.union", N_("聯集"), ("Ctrl+Shift+U",)), ("design.bool.subtract", N_("差集"), ("Ctrl+Shift+P",)),
     ("design.bool.intersect", N_("交集"), ("Ctrl+Shift+I",)), ("design.bool.xor", N_("排除"), ("Ctrl+Shift+X",)),
     ("design.undo", N_("復原（設計）"), ("Ctrl+Z",)), ("design.redo", N_("重做（設計）"), ("Ctrl+Shift+Z", "Ctrl+Y")),
-    ("design.delete", N_("刪除圖層"), ("Delete", "Backspace")), ("design.duplicate", N_("複製圖層 / 畫板"), ("Ctrl+D",)),
+    ("design.delete", N_("刪除圖層"), ("Delete", "Backspace", "X")), ("design.duplicate", N_("複製圖層 / 畫板"), ("Ctrl+D", "Shift+D", "Alt+D", "Ctrl+Shift+C")),
     ("design.copy", N_("複製（設計）"), ("Ctrl+C",)), ("design.cut", N_("剪下（設計）"), ("Ctrl+X",)),
     ("design.paste", N_("貼上（設計）"), ("Ctrl+V",)), ("design.select_all", N_("全選（設計）"), ("Ctrl+A",)),
     ("design.paste_here", N_("貼在滑鼠位置"), ("Ctrl+Shift+V",)),
@@ -44,10 +48,11 @@ COMMANDS = (
     ("design.copy_css", N_("複製為 CSS"), ()), ("design.copy_svg", N_("複製為 SVG"), ()),
     ("design.ungroup", N_("解散群組（設計）"), ("Ctrl+Shift+G",)), ("design.flatten", N_("扁平化"), ("Ctrl+Shift+F",)),
     ("design.front", N_("移到最上層"), ("Ctrl+Shift+]",)), ("design.back", N_("移到最下層"), ("Ctrl+Shift+[",)),
-    ("design.hide", N_("隱藏 / 顯示圖層"), ("Ctrl+Shift+H",)), ("design.lock", N_("鎖定 / 解鎖圖層"), ("Ctrl+Shift+L",)),
+    ("design.hide", N_("隱藏 / 顯示圖層"), ("Ctrl+Shift+H", "H")), ("design.lock", N_("鎖定 / 解鎖圖層"), ("Ctrl+Shift+L", "Alt+L")),
     ("design.component", N_("建立元件"), ("Ctrl+Alt+K",)), ("design.autolayout", N_("加入自動排版"), ("Shift+A",)),
     ("design.new_artboard", N_("新增畫板"), ()), ("design.group", N_("群組（設計）"), ("Ctrl+G",)),
-    ("design.up", N_("上移一層"), ("Ctrl+]",)), ("design.down", N_("下移一層"), ("Ctrl+[",)),
+    ("design.up", N_("上移一層"), ("Ctrl+]", "Ctrl+Up")), ("design.down", N_("下移一層"), ("Ctrl+[", "Ctrl+Down")),
+    ("design.rename", N_("重新命名圖層"), ("F2",)),
     ("design.zoom100", N_("100%"), ("Ctrl+0",)), ("design.fit_all", N_("全部顯示"), ("Ctrl+1",)),
     ("design.fit_selection", N_("顯示選取"), ("Ctrl+2",)), ("design.fit_width", N_("符合寬度"), ("Ctrl+3",)),
     ("design.fit_height", N_("符合高度"), ("Ctrl+4",)), ("design.zoom_in", N_("放大（設計）"), ("Ctrl+=", "Ctrl++")),

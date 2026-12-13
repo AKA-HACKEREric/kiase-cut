@@ -527,6 +527,9 @@ class MainWindow(QMainWindow):
         self.preview.maskPathDrawn.connect(lambda cid, paths: self.apply("畫遮罩路徑", lambda lvl: edit.set_mask_path(lvl, cid, paths)))
         self.preview.contextRequested.connect(self.preview_menu)
         self.preview.penToggled.connect(self.on_pen_toggled)
+        self.preview.pencilToggled.connect(self.on_pencil_toggled)
+        self.preview.pencilFinished.connect(lambda paths: self.add_path_clip(paths, "鉛筆路徑"))
+        self.preview.pencilFinishedIn.connect(lambda paths, gid: self.add_path_clip(paths, "鉛筆路徑", into=gid))
         self.preview.shapeDrawn.connect(self.on_shape_drawn)
         self.preview.movesLive.connect(self.live_moves)
         self.preview.dupLive.connect(self.live_dup)
@@ -805,6 +808,7 @@ class MainWindow(QMainWindow):
         self.guides_btn.setChecked(str(self.settings().value("show_guides", "true")).lower() not in ("false", "0"))
         self.preview.set_show_guides(self.guides_btn.isChecked())
         self.pen_btn = tool("pen", tr("鋼筆工具（P，滑鼠在預覽上）：畫貝茲曲線路徑，變成一個可以改填色 / 外框的片段；雙擊路徑片段編輯節點"), self.toggle_pen, True)
+        self.pencil_btn = tool("pencil", tr("鉛筆工具（Shift+P，滑鼠在預覽上）：按住拖曳手繪，放開變成平滑的路徑片段；終點靠近起點會封閉（放開時按住 Alt 不封閉）；Esc 結束"), self.toggle_pencil, True)
         self.view3d_btn = QPushButton("3D")
         self.view3d_btn.setObjectName("tool")
         self.view3d_btn.setCheckable(True)
@@ -912,7 +916,7 @@ class MainWindow(QMainWindow):
         self.preview.penbar.hide()
         head.addWidget(self.preview.penbar)
         head.addSpacing(10)
-        for b in (self.pen_btn, self.view3d_btn, self.guides_btn, self.overflow_btn, full_btn):
+        for b in (self.pen_btn, self.pencil_btn, self.view3d_btn, self.guides_btn, self.overflow_btn, full_btn):
             head.addWidget(b)
         head.addSpacing(10)
         head.addWidget(self.time_lbl)
@@ -1142,6 +1146,9 @@ class MainWindow(QMainWindow):
         lp.mediaDropped.connect(lambda ids, paths, above, g: self.layer_drop(ids, paths, above, None, g or None))
         lp.movedInto.connect(self.layers_into_group)
         lp.movedOut.connect(self.layers_out_of_group)
+        lp.list.nested = True                    # (Lunacy's / Figma's drop: a line where the rows go, left = an outer level)
+        lp.list.setDropIndicatorShown(False)     # (Qt's line knows nothing of groups: the list draws its own)
+        lp.dropped.connect(self.layers_dropped)
         lp.fxDropped.connect(self.layer_fx_drop)
         lp.replaceDropped.connect(self.replace_source)
         lp.renameRequested.connect(lambda cid: self.on_clip_action("rename", cid))
@@ -4579,6 +4586,7 @@ class MainWindow(QMainWindow):
         if self.pen_btn.isChecked():
             self.pen_btn.setChecked(False)
             self.toggle_pen()
+        self.preview.pencil_end()
         if self.mask_panel.mask_edit:
             self.mask_panel.set_mask_edit(False)
         if getattr(self, "tool_strip", None) is not None:
@@ -4592,6 +4600,23 @@ class MainWindow(QMainWindow):
                     self.pen_btn.setChecked(False)
         elif self.preview.pen is not None:
             self.preview._pen_finish() if self.preview.pen["edit"] is None else self.preview.pen_end()
+
+    def toggle_pencil(self):
+        """The 鉛筆 button: start the pencil, or end the tool."""
+        if self.pencil_btn.isChecked():
+            if not self.preview.pencil_begin():
+                self.pencil_btn.setChecked(False)
+        else:
+            self.preview.pencil_end()
+
+    def on_pencil_toggled(self, on):
+        """The pencil started or ended (a key, a button, another tool): its button and the tool strip follow."""
+        self.pencil_btn.setChecked(on)
+        if on and not self.guides_btn.isChecked():
+            self.guides_btn.setChecked(True)
+            self.toggle_guides()
+        if getattr(self, "tool_strip", None) is not None:
+            self.tool_strip.sync()
 
     def on_shape_drawn(self, key, rect):
         """A shape dragged out on the picture (形狀工具): a new shape clip of that size, where it was drawn, at the playhead."""
@@ -5552,6 +5577,37 @@ class MainWindow(QMainWindow):
                 edit.set_layer_order(level, want)
             return out
         self.apply_root("移出群組", fn)
+        self._update_layers()                            # (refused: the list as it was)
+
+    def layers_dropped(self, ids, parent, order):
+        """Layers dragged in the layer list and dropped where its line showed: into group parent ("": the level), out of
+        their own groups as they must to get there, then stacked as order (parent's layers, top first) - one undo step."""
+        if not self.proj:
+            return
+        gid = parent or None
+
+        def fn(root):
+            level = self.container(root)
+            out = [cid for cid in ids if gid is None and edit.layer_parent(level, cid) is not None]
+            if out:
+                edit.move_out_of_group(root, level, out)
+            need = [cid for cid in ids if gid is not None and edit.layer_parent(level, cid) != gid]
+            if need:
+                edit.move_into_group(root, level, need, gid)
+            holder = edit.find(level, gid)[1] if gid else level
+            have = [c["id"] for c in edit.layers(holder)]
+            want = [i for i in order if i in have]
+            want += [i for i in have if i not in want]
+            if want != have:
+                edit.set_layer_order(level, want, gid)
+            return True
+        now = self.container(self.proj)
+        was = {cid: edit.layer_parent(now, cid) for cid in ids}
+        label = ("移入群組" if gid and any(p != gid for p in was.values()) else
+                 "移出群組" if any(p != gid for p in was.values()) else "圖層順序")
+        if self.apply_root(label, fn) is not None and gid:
+            self.layers.opened.add(gid)
+            self.timeline.open_groups.add(gid)
         self._update_layers()                            # (refused: the list as it was)
 
     def move_into_group(self, ids, gid, track_id=None, start_us=None):

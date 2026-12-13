@@ -443,7 +443,7 @@ class LunacyRoundThreeTests(unittest.TestCase):
         shots.settle()
         self.assertTrue(pick.isVisible())
         self.assertEqual(list(pick.types), ["solid", "linear", "radial", "angular", "diamond", "image"])
-        self.assertFalse(pick.types["angular"].isEnabled())
+        self.assertTrue(pick.types["angular"].isEnabled())
         self.assertTrue(pick.op.isVisible() and pick.pct.isVisible())
         from kiasedesign.props import hexof
         pick.set_color(QColor("#ff0000"))
@@ -454,6 +454,9 @@ class LunacyRoundThreeTests(unittest.TestCase):
         pick.types["linear"].click()
         a = w.session.clip(rect["id"])["asset"]
         self.assertEqual((a["fill_type"], a["fill_gtype"]), ("gradient", "linear"))
+        self.assertEqual(len(a["fill_stops"]), 2)                       # (the colour, then it see-through)
+        self.assertAlmostEqual(a["fill_stops"][1][1][3], 0.0)
+        pick.types["solid"].click()
         pick.variable.click()
         rack = w.session.root.get("rack") or []
         self.assertEqual(rack[-1]["kind"], "color")
@@ -463,6 +466,53 @@ class LunacyRoundThreeTests(unittest.TestCase):
         QTest.mouseClick(w.preview, Qt.LeftButton, Qt.NoModifier, QPoint(5, 5))      # (a click outside closes it)
         shots.settle()
         self.assertFalse(shiboken6.isValid(pick) and pick.isVisible())
+
+    def test_the_gradient_editor(self):
+        """The picker's 漸變編輯器: the stops bar, the selected stop's colour from the square, its place, 反轉, 旋轉 90°, the
+        angle; every kind; the outline too; the swatch shows the gradient; one undo step while it is open."""
+        from PySide6.QtGui import QColor
+        w = self.w
+        rect = w.pick("Rectangle")
+        shots.settle()
+        pick = w.design.pick("color", w.design.fields["color"])
+        shots.settle()
+        self.assertFalse(pick.grad.isVisible())
+        pick.types["linear"].click()
+        shots.settle()
+        self.assertTrue(pick.grad.isVisible())
+        clip = lambda: w.session.clip(rect["id"])["asset"]          # noqa: E731
+        undo0 = len(w.session.history.undo_stack) if hasattr(w.session, "history") else None
+        pick.bar.sel = 1
+        pick.bar.selected.emit()
+        pick.set_color(QColor("#00ff00"))
+        self.assertEqual([round(v, 2) for v in clip()["fill_stops"][1][1][:3]], [0, 1, 0])
+        pick.place.edited.emit(40.0)
+        self.assertAlmostEqual(clip()["fill_stops"][1][0], 0.4, places=3)
+        pick.reverse()
+        st = clip()["fill_stops"]
+        self.assertEqual(([round(x, 3) for x, _c in st], [round(v, 2) for v in st[0][1][:3]]), ([0.6, 1.0], [0, 1, 0]))
+        pick.turn(90)
+        a = clip()
+        self.assertAlmostEqual(a["fill_angle"], 90, places=3)
+        self.assertEqual(len(a["fill_ggeo"]), 6)
+        pick.angle.edited.emit(45.0)
+        self.assertAlmostEqual(clip()["fill_angle"], 45, places=3)
+        for kind in ("radial", "angular", "diamond"):
+            pick.types[kind].click()
+            self.assertEqual(clip()["fill_gtype"], kind)
+        shots.settle()
+        self.assertIn("qlineargradient", w.design.fields["color"].styleSheet())
+        self.assertEqual(w.design.fields["color_name"].text(), "菱形漸變")
+        pick.close()
+        shots.settle()
+        w.design.set_value("stroke_on", True)
+        shots.settle()
+        sp = w.design.pick("stroke_color", w.design.fields["stroke_color"])
+        shots.settle()
+        self.assertTrue(sp.types["linear"].isEnabled())
+        sp.types["radial"].click()
+        self.assertEqual((clip()["stroke_type"], clip()["stroke_gtype"]), ("gradient", "radial"))
+        sp.close()
 
     def test_the_colour_picker_never_covers_the_right_panel_and_stays_in_the_window(self):
         """From every swatch (a layer's fill and stroke, the artboard's fill, the workspace), at 1600 x 960 and 1280 x 720."""

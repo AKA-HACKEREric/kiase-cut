@@ -1534,6 +1534,11 @@ def set_param(proj, clip_id, group, key, value, t=None):
         if not _valid_key(c, group, key):
             raise EditError(f"unknown asset field {key}")
         value = assets.clean(key, value)
+        pre = key[:-len("_angle")] if key in ("fill_angle", "stroke_angle") else None
+        geo = h.get(pre + "_ggeo") if pre else None
+        if geo and not any(curves.is_animated(h.get(k)) for k in (pre + "_ggeo", "w", "h")):
+            gt = h.get(pre + "_gtype", "linear")      # (a gradient with its own shape: the angle turns that shape)
+            h[pre + "_ggeo"] = assets.turn_geo(geo, float(value), h.get("w", 1), h.get("h", 1), gt if isinstance(gt, str) else "linear")
     if group == "params" and key == components.VARIANT:      # (which variant of its set it shows: a compound id)
         if str(value) not in dict((k, n) for n, k in components.variant_choices(c)):
             raise EditError(tr("沒有這個變體"))

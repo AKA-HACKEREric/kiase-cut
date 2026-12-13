@@ -29,9 +29,9 @@ How each kind arrives:
   a picture fill     an image clip (covering, fitted or stretched) cut to the layer's outline by a 路徑 mask
   a blur             a 模糊 effect: a layer's on it, a background blur on what is under it (套用至背景)
   SHAPE of a TEXT    the text; with other layers, combined by their boolOp (text as outlines: vector.text_layers)
-  a gradient        a linear or radial gradient fill / border (the only one): KiaseCut's own (assets: a linear one at an angle, its
-                     stops moved to Lunacy's ends; a radial one with its own ellipse, fill_ggeo)
-What cannot be a layer of KiaseCut's (gradients over other fills, an angular gradient, a border not plain, a hue / colour blend...) is drawn as one SVG picture
+  a gradient        a linear, radial, angular or diamond gradient fill / border (the only one): KiaseCut's own (assets), with
+                     Lunacy's ends / ellipse as its own shape (fill_ggeo)
+What cannot be a layer of KiaseCut's (gradients over other fills, a border not plain, a hue / colour blend...) is drawn as one SVG picture
 (the group it is in, written to the project's Media/Lunacy folder); what even the SVG cannot draw stops the frame
 (Unsupported), and the 剪映 import then keeps the exported picture.
 
@@ -124,52 +124,29 @@ def rgba(text):
 
 
 # -- gradients ------------------------------------------------------------------------------------------------------
+GRADIENT_KINDS = {0: "linear", 1: "radial", 2: "angular", 3: "diamond"}     # (Lunacy's gradient "type"; 2 and 3 as Sketch numbers them)
 def gradient_params(pre, g, lw, lh, frac, w, h):
     """The fill ("fill") / outline ("stroke") parameters of an asset w x h px painted with Lunacy gradient g (Builder.gradient: in
-    the layer's lw x lh box; frac(x, y) a point of that box as fractions of the asset's). A linear one is KiaseCut's own at an
-    angle, its stops moved to where Lunacy's ends fall on it (still editable as any); a radial one keeps its own shape (*_ggeo)."""
+    the layer's lw x lh box; frac(x, y) a point of that box as fractions of the asset's), its ends / ellipse kept as its own
+    shape (*_ggeo)."""
     (fx, fy), (tx, ty) = frac(g["from"][0] * lw, g["from"][1] * lh), frac(g["to"][0] * lw, g["to"][1] * lh)
     stops = g["stops"]
     out = {pre + "_type": "gradient", ("color" if pre == "fill" else "stroke_color"): stops[0][1]}
     if g["radial"]:
+        kind = g.get("kind", "radial")
         if g["side"] is not None:
             sx, sy = frac(g["side"][0] * lw, g["side"][1] * lh)
         else:                            # (a circle: the second axis as long as the first, square to it in px)
             ax, ay = (g["to"][0] - g["from"][0]) * lw, (g["to"][1] - g["from"][1]) * lh
             sx, sy = frac(g["from"][0] * lw - ay, g["from"][1] * lh + ax)
-        out.update({pre + "_gtype": "radial", pre + "_ggeo": [fx, fy, tx, ty, sx, sy],
+        out.update({pre + "_gtype": kind, pre + "_ggeo": [fx, fy, tx, ty, sx, sy],
                     pre + "_stops": [[x, c] for x, c in stops]})
         return out
     dx, dy = (tx - fx) * w, (ty - fy) * h
-    length = math.hypot(dx, dy)
-    if length < 1e-9:                    # (no length: the last colour everywhere)
+    if math.hypot(dx, dy) < 1e-9:        # (no length: the last colour everywhere)
         return {pre + "_type": "solid", ("color" if pre == "fill" else "stroke_color"): stops[-1][1]}
-    ux, uy = dx / length, dy / length
-    half = (abs(ux) * w + abs(uy) * h) / 2               # (assets._grad_def: the gradient spans the box along its angle)
-    base = (fx * w - (w / 2 - ux * half)) * ux + (fy * h - (h / 2 - uy * half)) * uy
-    out.update({pre + "_gtype": "linear", pre + "_angle": math.degrees(math.atan2(dy, dx)),
-                pre + "_stops": _in_range([((base + x * length) / (2 * half), c) for x, c in stops])})
-    return out
-
-
-def _in_range(stops):
-    """Stops [(position, colour)] in order held to 0 - 1 as the gradient looks: past an end, the colour there takes its place."""
-    def at(u):
-        if u <= stops[0][0]:
-            return list(stops[0][1])
-        for (a, ca), (b, cb) in zip(stops, stops[1:]):
-            if u <= b:
-                k = (u - a) / (b - a) if b > a else 1.0
-                return [p + (q - p) * k for p, q in zip(ca, cb)]
-        return list(stops[-1][1])
-    out = [[x, list(c)] for x, c in stops if 0.0 <= x <= 1.0]
-    if stops[0][0] < 0.0:
-        out.insert(0, [0.0, at(0.0)])
-    if stops[-1][0] > 1.0:
-        out.append([1.0, at(1.0)])
-    if len(out) < 2:                     # (all of it past one end)
-        c = out[0][1] if out else at(0.0 if stops[0][0] > 1.0 else 1.0)
-        out = [[0.0, c], [1.0, list(c)]]
+    out.update({pre + "_gtype": "linear", pre + "_angle": math.degrees(math.atan2(dy, dx)),     # (its own ends: *_ggeo)
+                pre + "_ggeo": [fx, fy, tx, ty, fx - dy / w, fy + dx / h], pre + "_stops": [[x, c] for x, c in stops]})
     return out
 
 
@@ -462,36 +439,49 @@ def _rounded(nodes, radii, closed):
 
 # -- fonts ------------------------------------------------------------------------------------------------------------
 def _ps_names(path):
-    """The PostScript names (name ID 6) of the faces of a font file, {name: face index}."""
+    """The PostScript names (name ID 6) of the faces of a font file, {name: face index}. Only the table directories and the
+    name tables are read (the whole files were: 1.4 s for a thousand fonts, the first .free opened)."""
     out = {}
     try:
-        with open(path, "rb") as fh:
-            data = fh.read()
+        fh = open(path, "rb")
     except OSError:
         return out
-    offsets = [0]
-    if data[:4] == b"ttcf":
-        n = struct.unpack_from(">I", data, 8)[0]
-        offsets = list(struct.unpack_from(f">{n}I", data, 12))
-    for face, off in enumerate(offsets):
+    with fh:
+        def at(off, n):
+            fh.seek(off)
+            got = fh.read(n)
+            if len(got) < n:
+                raise struct.error("short")
+            return got
         try:
-            num = struct.unpack_from(">H", data, off + 4)[0]
-            for i in range(num):
-                tag, _sum, toff, _len = struct.unpack_from(">4sIII", data, off + 12 + 16 * i)
-                if tag != b"name":
-                    continue
-                _fmt, count, strings = struct.unpack_from(">HHH", data, toff)
-                for r in range(count):
-                    pid, eid, _lang, nid, length, soff = struct.unpack_from(">HHHHHH", data, toff + 6 + 12 * r)
-                    if nid != 6:
+            head = at(0, 12)
+            offsets = [0]
+            if head[:4] == b"ttcf":
+                n = struct.unpack_from(">I", head, 8)[0]
+                offsets = list(struct.unpack(f">{n}I", at(12, 4 * n)))
+        except (struct.error, OSError):
+            return out
+        for face, off in enumerate(offsets):
+            try:
+                num = struct.unpack(">H", at(off + 4, 2))[0]
+                dirs = at(off + 12, 16 * num)
+                for i in range(num):
+                    tag, _sum, toff, tlen = struct.unpack_from(">4sIII", dirs, 16 * i)
+                    if tag != b"name":
                         continue
-                    raw = data[toff + strings + soff:toff + strings + soff + length]
-                    name = raw.decode("utf-16-be", "ignore") if pid in (0, 3) or (pid == 2 and eid == 1) else \
-                        raw.decode("latin-1", "ignore")
-                    if name:
-                        out.setdefault(name, face)
-        except struct.error:
-            continue
+                    data = at(toff, tlen)
+                    _fmt, count, strings = struct.unpack_from(">HHH", data, 0)
+                    for r in range(count):
+                        pid, eid, _lang, nid, length, soff = struct.unpack_from(">HHHHHH", data, 6 + 12 * r)
+                        if nid != 6:
+                            continue
+                        raw = data[strings + soff:strings + soff + length]
+                        name = raw.decode("utf-16-be", "ignore") if pid in (0, 3) or (pid == 2 and eid == 1) else \
+                            raw.decode("latin-1", "ignore")
+                        if name:
+                            out.setdefault(name, face)
+            except (struct.error, OSError):
+                continue
     return out
 
 
@@ -561,7 +551,7 @@ class Builder:
         """Fill / border f's linear or radial gradient: {"radial": bool, "from", "to", "side" (fractions of the layer's box; side
         None: a circle), "stops": [(position, colour)]} - a colour when it has one stop."""
         g = f["gradient"]
-        if g.get("type", 0) not in (0, 1):
+        if g.get("type", 0) not in GRADIENT_KINDS:
             raise Unsupported("gradient")
         a = float(f["opacity"]) if f.get("opacity") is not None else 1.0
         stops = []
@@ -575,7 +565,8 @@ class Builder:
         if len(stops) == 1:
             return stops[0][1]
         pt = lambda v, d: (float(v[0]), float(v[1])) if isinstance(v, list) and len(v) == 2 else d
-        return {"radial": g.get("type", 0) == 1, "from": pt(g.get("from"), (0.5, 0.0)), "to": pt(g.get("to"), (0.5, 1.0)),
+        kind = GRADIENT_KINDS[g.get("type", 0)]
+        return {"radial": kind != "linear", "kind": kind, "from": pt(g.get("from"), (0.5, 0.0)), "to": pt(g.get("to"), (0.5, 1.0)),
                 "side": pt(g.get("side"), None), "stops": stops}
 
     def painted(self, p, lw, lh, frac):
@@ -1029,6 +1020,15 @@ class Builder:
             spec["styles"] = [{"range": _range(s.get("range"), spec["content"]), "size": float(s.get("size") or s.get("fontSize") or px) * abs(sx) / unit,
                                "color": self.text_colour(s, {"fills": [{"color": assets.hex_of(col)}]})[:3],
                                "font_path": font_path(s.get("font") or font)} for s in inl]
+        fl = [f for f in fills_of(l) if f.get("enabled", True) is not False]
+        if len(fl) == 1 and "gradient" in fl[0] and not inl:     # (a gradient across the text's box)
+            try:
+                g = self.gradient(fl[0])
+            except Unsupported:
+                g = None
+            if isinstance(g, dict) and w and h:
+                p = gradient_params("fill", g, w, h, lambda x, y: (x / w, y / h), w, h)
+                spec.update({k: v for k, v in p.items() if k != "color"})
         sh = next((s for s in l.get("shadows") or [] if float(s.get("opacity", 1)) > 0 and s.get("enabled", True)), None)
         if sh:
             c = self.colour(sh)

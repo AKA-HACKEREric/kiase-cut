@@ -15,20 +15,21 @@ KiaseCut's Inspector cannot be shaped like this (WALLS.md #5): this is a thin pa
 inspector.SpinBox (number fields you drag), canvasgeo.Box (X / Y / W / H), fx / edit, and the whole of KiaseCut's 效果 panel
 (ui/effects_panel.py EffectsPanel: every built-in effect, node effects, 套用至背景 / 隱藏本體) inside the 效果 card.
 """
+import json
 import os
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QMenu, QScrollArea, QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget)
 
-from kiasecut import components, edit, project, theme
+from kiasecut import assets, components, edit, project, theme
 from kiasecut.i18n import N_, tr
 from kiasecut.ui.effects_panel import EffectsPanel
 from kiasecut.ui.inspector import SpinBox
 from kiasecut.canvasgeo import Box
 
-from . import document, fontlist
+from . import boardpaint, document, fontlist
 from .cards import GAP, Card, drawn_icon
 
 BLENDS = [(m, m.replace("_", " ").title()) for m in edit.BLEND_MODES]
@@ -43,6 +44,9 @@ EXPORT_FORMATS = ("PNG", "JPG", "WEBP", "SVG", "PDF")
 SLICES = ((1.0, ""), (2.0, "@2x"), (3.0, "@3x"))        # 1x 2x 3x: the three sizes a screen design is handed over in
 COLOR_FORMATS = ("HEX", "RGB", "HSL")
 ARTBOARD = "@artboard"                          # (the selection when the artboard itself is picked)
+PAINT_NAMES = {"linear": N_("線性漸變"), "radial": N_("放射漸變"), "angular": N_("角度漸變"), "diamond": N_("菱形漸變"),
+               "image": N_("圖片")}
+COLOUR_PRE = {"color": "fill", "stroke_color": "stroke"}       # (a paint row's colour key -> its asset prefix)
 
 
 def hexof(v):
@@ -140,6 +144,44 @@ class Section(Card):
         self.head = head
 
 
+def board_clip(lvl):
+    """An artboard as a clip of its own effects (design_effects), what the 效果 panel and edit's effect functions work on."""
+    return {"id": ARTBOARD, "type": "compound", "name": lvl.get("name") or "", "start_us": 0,
+            "duration_us": int(lvl.get("duration_us") or 1), "source_start_us": 0, "transform": {},
+            "effects": lvl.get("design_effects") or []}
+
+
+def on_board(level, fn):
+    """fn(a level holding only the artboard as a clip - board_clip -, ARTBOARD): an edit of KiaseCut's that finds a clip in a
+    level, done to the artboard's own effects; they are written back to it (design_effects)."""
+    c = board_clip(level)
+    c["effects"] = json.loads(json.dumps(c["effects"]))
+    fake = {"width": level["width"], "height": level["height"], "duration_us": c["duration_us"], "static": True,
+            "tracks": [{"id": "t", "kind": "video", "name": "", "clips": [c]}]}
+    out = fn(fake, ARTBOARD)
+    if c.get("effects"):
+        level["design_effects"] = c["effects"]
+    else:
+        level.pop("design_effects", None)
+    return out
+
+
+def set_board_paint(level, changes):
+    """{asset key: value} on an artboard's own paint (boardpaint): its colour and fill switch as ever (design_fill,
+    design_fill_on), the rest in design_paint - each value as a 矩形 keeps it (assets.clean)."""
+    paint = dict(level.get("design_paint") or {})
+    for k, v in changes.items():
+        if k == "color":
+            level["design_fill"] = assets.hex_of(assets.to_rgba(v))
+        elif k == "fill":
+            level["design_fill_on"] = bool(v)
+        elif k in boardpaint.KEYS:
+            paint[k] = assets.clean(k, v)
+        else:
+            raise edit.EditError(f"an artboard has no {k}")
+    level["design_paint"] = paint
+
+
 class Swatch(QPushButton):
     """A colour square: a click opens the colour picker (DesignPanel.pick)."""
 
@@ -152,6 +194,15 @@ class Swatch(QPushButton):
         self.colour = colour
         c = qcolour(colour)
         self.setStyleSheet(f"background: rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha()}); border: 1px solid #555;")
+
+    def set_gradient(self, stops):
+        """The swatch showing a gradient's stops [(position, colour)] from left to right."""
+        self.colour = assets.hex_of(stops[0][1])
+        parts = []
+        for x, col in stops:
+            r, g, b, a = (round(min(1.0, max(0.0, v)) * 255) for v in assets.to_rgba(col))
+            parts.append(f"stop:{min(1.0, max(0.0, float(x))):.4f} rgba({r}, {g}, {b}, {a})")
+        self.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, " + ", ".join(parts) + "); border: 1px solid #555;")
 
 
 class DesignPanel(QWidget):
@@ -210,7 +261,9 @@ class DesignPanel(QWidget):
         """base, or wider while the 效果 card holds effects: KiaseCut's effect form needs ~350 px (its labels, number fields,
         ◆ and 使用遮罩 in one row) and clips its fields when squeezed (WALLS.md #5)."""
         clips = self.win.session.selected_clips()
-        if self.tabs.currentIndex() != 0 or self.kind != "layer" or not any(c.get("effects") for c in clips):
+        if self.kind == "artboard":
+            clips = [self.board_clip()]
+        if self.tabs.currentIndex() != 0 or self.kind not in ("layer", "artboard") or not any(c.get("effects") for c in clips):
             return base
         bar = self.scroll.verticalScrollBar().sizeHint().width()
         return max(base, self.effects.minimumSizeHint().width() + 20 + bar)
@@ -249,6 +302,8 @@ class DesignPanel(QWidget):
         self._fill()
         if self.kind == "layer" and self.tabs.currentIndex() == 0:
             self.effects.show_clips(clips, s.frame_us, s.root["fps"])
+        elif self.kind == "artboard" and self.tabs.currentIndex() == 0:
+            self.effects.show_clips([self.board_clip()], s.frame_us, s.root["fps"])
         QTimer.singleShot(0, self.heightChanged.emit)          # (measured again once the cards have laid out)
 
     def _rebuild(self):
@@ -413,7 +468,7 @@ class DesignPanel(QWidget):
         self.fields["aspect"] = lock
         g.addWidget(lock, 1, 2)
         g.addWidget(self.number("rotation", "∠", -3600, 3600, 1, 1, "°", enabled=not art), 2, 0)
-        g.addWidget(self.number("radius", "◜", 0, 8192, enabled="radius" in a), 2, 1)
+        g.addWidget(self.number("radius", "◜", 0, 8192, enabled=art or "radius" in a), 2, 1)
         corners = QHBoxLayout()
         corners.setSpacing(0)
         corners.addWidget(icon_button("corners", tr("個別圓角（KiaseCut 的形狀只有一個圓角）"), enabled=False))
@@ -431,13 +486,12 @@ class DesignPanel(QWidget):
             sec = self.add(Section(tr("約束條件"), folded=True))
             sec.form.addWidget(self._note(tr("KiaseCut 的模型沒有約束條件（WALLS.md #10）")))
         self._build_layout()
-        opacity = self.number("opacity", "", 0, 100, 1, 0, "%", enabled=not art)
+        opacity = self.number("opacity", "", 0, 100, 1, 0, "%")
         opacity.setFixedWidth(64)
         blend = QComboBox()
         for m, name in BLENDS:
             blend.addItem(name, m)
         blend.activated.connect(lambda i: self.set_value("blend", blend.itemData(i)))
-        blend.setEnabled(not art)
         self.fields["blend"] = blend
         self.add(Section(tr("圖層"), [opacity, blend]))
         if not art and clips and all(k.get("text") for k in clips):
@@ -451,8 +505,8 @@ class DesignPanel(QWidget):
         else:
             fill.form.addWidget(self._note(tr("群組沒有自己的填色：選它裡面的圖層（KiaseCut 的群組只是容器）")))
         stroke = self.add(Section(tr("邊框"), [icon_button("plus", tr("加入邊框"), lambda: self.set_value("stroke_on", True),
-                                                           enabled=paint and not art)]))
-        if not art and paint:
+                                                           enabled=paint)]))
+        if paint:
             row = self._paint_row("stroke_color", "stroke_on", paint)
             row.insertWidget(2, self.number("stroke", "", 0, 1000, 1, 1))
             stroke.form.addLayout(row)
@@ -469,14 +523,11 @@ class DesignPanel(QWidget):
         ef.add_btn.setIcon(drawn_icon("plus"))
         ef.add_btn.setAutoRaise(True)
         ef.add_btn.setToolTip(tr("新增效果（KiaseCut 的全部內建效果、節點效果、路徑效果）"))
-        ef.add_btn.setEnabled(not art)
+        ef.add_btn.setEnabled(True)
         fx = self.add(Section(tr("效果"), [ef.add_btn]))
-        if art:
-            fx.form.addWidget(self._note(tr("畫板（KiaseCut 的層級）不能有效果：效果在圖層上（WALLS.md #10）")))
-        else:
-            fx.form.addWidget(ef.cat_bar)                      # (視覺 / 路徑: shown by EffectsPanel for an outline)
-            fx.form.addWidget(ef)
-            ef.show()
+        fx.form.addWidget(ef.cat_bar)                          # (視覺 / 路徑: shown by EffectsPanel for an outline)
+        fx.form.addWidget(ef)
+        ef.show()
         self.add(Section(tr("佈局指南"), [icon_button("plus", tr("佈局指南（尚未實作）"), enabled=False)]))
 
     # -- 文字: the font and its 樣式, size, spacing, alignment, how the box is sized, OpenType; 段落樣式 --------------------
@@ -994,8 +1045,10 @@ class DesignPanel(QWidget):
             return
         if self.kind == "artboard":
             ox, oy = s.origin()
-            vals = {"X": ox, "Y": oy, "W": lvl["width"], "H": lvl["height"], "rotation": 0, "radius": 0, "opacity": 100}
-            paint = {"fill": lvl.get("design_fill_on", True), "color": lvl.get("design_fill", "#ffffff")}
+            paint = boardpaint.params(lvl)
+            vals = {"X": ox, "Y": oy, "W": lvl["width"], "H": lvl["height"], "rotation": 0, "radius": paint.get("radius", 0),
+                    "opacity": 100 * boardpaint.opacity(lvl)}
+            f["blend"].setCurrentIndex(max(0, f["blend"].findData(lvl.get("design_blend", "normal"))))
             f["clip_content"].setChecked(lvl.get("design_clip", True))
             sizes = (lvl["width"], lvl["height"])           # (findData does not find a tuple: Qt hands it back as a list)
             box = f["preset"]
@@ -1017,15 +1070,26 @@ class DesignPanel(QWidget):
         if "layout_section" in f:
             self._fill_layout()
         if "radius" in f:
-            f["radius"].setEnabled(self.kind != "artboard" and "radius" in (clips[0].get("asset") or {}))
+            f["radius"].setEnabled(self.kind == "artboard" or "radius" in (clips[0].get("asset") or {}))
         for k, v in vals.items():
             if k in f and not f[k].hasFocus() and not isinstance(v, (list, dict)):
                 f[k].show_value(round(float(v), 2))
         for colour_key, on_key in (("color", "fill"), ("stroke_color", "stroke_on")):
             if colour_key in f:
                 col = hexof(paint.get(colour_key, "#ffffff"))
-                f[colour_key].set(col)
-                f[colour_key + "_name"].setText(col.upper())
+                pre = COLOUR_PRE[colour_key]
+                kind = paint.get(pre + "_type", "solid")
+                q, size = self.paint_params() if kind == "gradient" else (None, None)
+                if q is not None:
+                    _g, _geo, stops = assets.gradient_geo(q, pre, *size)
+                    f[colour_key].set_gradient(stops)
+                    f[colour_key + "_name"].setText(tr(PAINT_NAMES.get(q.get(pre + "_gtype"), PAINT_NAMES["linear"])))
+                elif kind == "image":
+                    f[colour_key].set(col)
+                    f[colour_key + "_name"].setText(tr(PAINT_NAMES["image"]))
+                else:
+                    f[colour_key].set(col)
+                    f[colour_key + "_name"].setText(col.upper())
                 on = bool(paint.get(on_key, on_key == "fill"))
                 eye = f[on_key]
                 eye.blockSignals(True)
@@ -1053,6 +1117,7 @@ class DesignPanel(QWidget):
             sec.form.addLayout(row)
         f["used_more"].setVisible(len(used) > 3)
         self.fields["used_count"] = len(shown)
+        self._sync_picker()
 
     def _fill_export(self, clips, lvl):
         f = self.fields
@@ -1162,18 +1227,6 @@ class DesignPanel(QWidget):
         elif key in ("color", "stroke_color"):
             val = v if a else [round(x, 4) for x in qcolour(v).getRgbF()[:3]]
             changes.append(("asset" if a else "text", key, val))
-        elif key == "fill_type" and v == "image":
-            from PySide6.QtWidgets import QFileDialog
-            path, _ = QFileDialog.getOpenFileName(self, tr("填充圖片"), "", tr("圖片 (*.png *.jpg *.jpeg *.webp *.bmp)"))
-            if not path:
-                return
-            changes += [("asset", "fill_type", "image"), ("asset", "fill_image", path)]
-        elif key == "fill_type":
-            kind, gtype = {"solid": ("solid", None), "linear": ("gradient", "linear"), "radial": ("gradient", "radial"),
-                           "image": ("image", None)}[v]
-            changes.append(("asset", "fill_type", kind))
-            if gtype:
-                changes.append(("asset", "fill_gtype", gtype))
         if not changes:
             return
         ids = [k["id"] for k in clips] if key in ("opacity", "blend", "fill", "stroke_on") else [cid]
@@ -1202,12 +1255,15 @@ class DesignPanel(QWidget):
             size = v
         elif key == "portrait" and w > h or key == "landscape" and h > w:
             size = (h, w)
-        elif key == "fill":
-            new = {"design_fill_on": bool(v)}
-        elif key == "color":
-            new = {"design_fill": v}
+        elif key in ("fill", "color", "stroke_on", "stroke", "stroke_color", "radius"):
+            self.apply_paint("stroke" if key.startswith("stroke") else "fill", {key: v}, tr("畫板"))
+            return
         elif key == "clip_content":
             new = {"design_clip": bool(v)}
+        elif key == "opacity":
+            new = {"design_opacity": round(min(100.0, max(0.0, float(v))) / 100, 4)}
+        elif key == "blend":
+            new = {"design_blend": v if v in edit.BLEND_MODES else "normal"}
         if size:
             s.resize_artboard(s.kid, size, merge=("artboard", s.kid, key))
         elif new:
@@ -1227,15 +1283,156 @@ class DesignPanel(QWidget):
             pick.changed.connect(lambda col: self.win.set_workspace(col.name(), self.win.workspace[1]))
             self.picker = pick
             return pick
-        clips = s.selected_clips()
-        a = (clips[0].get("asset") or {}) if clips else {}
-        fill_type = {"gradient": a.get("fill_gtype", "linear")}.get(a.get("fill_type"), a.get("fill_type", "solid"))
-        pick = popup(button, qcolour(button.colour), beside=self, alpha=bool(a), fill_type=fill_type, types=bool(a) and key == "color")
+        pre = COLOUR_PRE.get(key)
+        paint, size = self.paint_params()
+        from .colorpicker import fill_type_of
+        kw = {}
+        if paint is not None and pre:
+            kw = dict(paint=paint, pre=pre, size=size, fill_type=fill_type_of(paint, pre))
+        pick = popup(button, qcolour(button.colour), beside=self, alpha=paint is not None, types=paint is not None and bool(pre), **kw)
+        if paint is not None and "family" not in paint:
+            pick.types["image"].setEnabled(False)      # (a text's letters: a colour or a gradient)
         pick.changed.connect(lambda col, k=key: self.set_value(k, rgba_hex(col)))
-        pick.typeChosen.connect(lambda t: self.set_value("fill_type", t))
+        pick.typeChosen.connect(lambda t, p=pre: self.paint_type(p, t))
+        pick.paintEdited.connect(lambda ch, p=pre: self.apply_paint(p, ch))
         pick.variableRequested.connect(self.win.add_colour_variable)
+        pv = self.win.preview                            # (the canvas's gradient handles come and go with it; a click on one keeps it)
+        handles = getattr(self.win.canvas, "gradient", None)
+        if handles is not None:
+            pick.keep = lambda at, h=handles, v=pv: v.isVisible() and h.hit(QPointF(v.mapFromGlobal(at))) is not None
+        for sig in (pick.closed, pick.typeChosen, pick.bar.selected):
+            sig.connect(lambda *_a, v=pv: v.update())
         self.picker = pick
+        pv.update()
         return pick
+
+    # -- paint: the fill / outline of what is picked (a shape's built-in asset parameters) -------------------------------
+    def board_clip(self):
+        """The open artboard as a clip for KiaseCut's 效果 panel: id ARTBOARD, its effects (design_effects)."""
+        lvl = self.win.session.level()
+        return board_clip(lvl)
+
+    def paint_ids(self):
+        """The picked layers whose fill / outline the paint rows edit (built-in assets); [ARTBOARD] for the artboard."""
+        if self.kind == "artboard":
+            return [ARTBOARD]
+        return [c["id"] for c in self.win.session.selected_clips() if c.get("asset") or c.get("text")]
+
+    def paint_params(self):
+        """(parameters of the first picked paint target as assets.at gives them, (w, h) of its box), or (None, None). The
+        artboard's: as one 矩形 its size (boardpaint.params)."""
+        s = self.win.session
+        if self.kind == "artboard":
+            lvl = s.level()
+            return boardpaint.params(lvl), (lvl["width"], lvl["height"])
+        for c in s.selected_clips():
+            if c.get("asset"):
+                q = assets.at(c["asset"], 0)
+                return q, (q.get("w", 100), q.get("h", 100))
+            if c.get("text"):                            # (a text's: its letters' fill / outline across its frame)
+                from kiasecut import render, textlayout, textvars
+                spec = textvars.spec_at(c["text"], 0, render.TEXT_FIELDS)
+                q = dict(textlayout.gradient_params(spec, "fill"), **textlayout.gradient_params(spec, "stroke"))
+                q.update(fill=spec.get("fill", True), stroke_on=spec.get("stroke_on", False), stroke=spec.get("stroke", 2.0))
+                q["color"], q["stroke_color"] = assets.hex_of(q["color"]), assets.hex_of(q["stroke_color"])
+                b = self.box_of(c)
+                return q, (max(1.0, b.bw), max(1.0, b.bh))
+        return None, None
+
+    def apply_paint(self, pre, changes, label=None):
+        """{asset key: value} on every picked paint target: one undo step while the picker is open."""
+        ids = self.paint_ids()
+        if not ids or not changes:
+            return
+
+        clips = {c["id"]: c for c in self.win.session.selected_clips()}
+
+        def fn(level):
+            if ids == [ARTBOARD]:
+                set_board_paint(level, changes)
+                return
+            for i in ids:
+                text = not (clips.get(i) or {}).get("asset")
+                for k, v in changes.items():
+                    if text:                             # (a text's colours are [r, g, b]; its shape a list)
+                        v = assets.to_rgba(v)[:3] if k in ("color", "stroke_color") else v if v is not None else []
+                    edit.set_param(level, i, "text" if text else "asset", k, v, 0)
+        self.win.session.apply(label or tr("調整"), fn, merge=("paint", tuple(ids), pre))
+
+    def paint_type(self, pre, kind):
+        """The picker's type: solid, a gradient (its stops written out the first time: the colour, then it see-through) or a
+        picture (a file asked for)."""
+        paint, _size = self.paint_params()
+        if paint is None or pre is None:
+            return
+        col = "color" if pre == "fill" else "stroke_color"
+        if kind == "image":
+            from PySide6.QtWidgets import QFileDialog
+            path, _ = QFileDialog.getOpenFileName(self, tr("填充圖片"), "", tr("圖片 (*.png *.jpg *.jpeg *.webp *.bmp)"))
+            if not path:
+                return
+            changes = {pre + "_type": "image", pre + "_image": path}
+        elif kind == "solid":
+            changes = {pre + "_type": "solid"}
+        else:
+            changes = {pre + "_type": "gradient", pre + "_gtype": kind}
+            if paint.get(pre + "_type") != "gradient" and not paint.get(pre + "_stops"):
+                c = assets.to_rgba(paint.get(col, "#000000"))
+                changes[pre + "_stops"] = [[0.0, c], [1.0, c[:3] + [0.0]]]
+        self.apply_paint(pre, changes, tr("填色類型"))
+
+    def gradient_target(self):
+        """What the canvas's gradient handles edit (gradienthandles): the open picker's gradient on the first picked paint
+        target, or None."""
+        pick = getattr(self, "picker", None)
+        try:
+            if pick is None or not hasattr(pick, "gradient_on") or not pick.isVisible() or not pick.gradient_on():
+                return None
+        except RuntimeError:                              # (the picker was closed and deleted)
+            return None
+        paint, size = self.paint_params()
+        if paint is None or paint.get(pick.pre + "_type") != "gradient":
+            return None
+        xf = self.paint_frame()
+        if xf is None:
+            return None
+
+        def select(i):
+            pick.bar.sel = max(0, min(i, len(pick.bar.stops) - 1))
+            pick.bar.selected.emit()
+            pick.bar.update()
+        return {"pre": pick.pre, "paint": paint, "size": size, "xf": xf, "selected": pick.bar.sel, "select": select,
+                "apply": lambda ch, p=pick.pre: self.apply_paint(p, ch)}
+
+    def paint_frame(self):
+        """QTransform: the first picked paint target's box, as 0 - 1 fractions -> the canvas widget's px."""
+        from PySide6.QtGui import QTransform
+        s = self.win.session
+        if self.kind == "artboard":
+            r = self.win.canvas.board_rect(s.kid)
+            return QTransform(r.width(), 0, 0, r.height(), r.x(), r.y())
+        c = next((k for k in s.selected_clips() if k.get("asset") or k.get("text")), None)
+        if c is None:
+            return None
+        pv = self.win.preview
+        b = self.box_of(c)
+        lvl = s.level()
+        r = pv.canvas_rect()
+        frac = QTransform(b.bw, 0, 0, b.bh, -b.bw / 2, -b.bh / 2)
+        view = QTransform(r.width() / lvl["width"], 0, 0, r.height() / lvl["height"], r.x(), r.y())
+        return frac * b.cxf() * view
+
+    def _sync_picker(self):
+        """An open picker of a paint row follows what the target is now (an undo, the canvas's handles)."""
+        pick = getattr(self, "picker", None)
+        if pick is None or not hasattr(pick, "sync") or not pick.isVisible() or getattr(pick, "_picking", False):
+            return
+        paint, size = self.paint_params()
+        if paint is None:
+            return
+        from .colorpicker import fill_type_of
+        pick.box = size
+        pick.sync(paint, fill_type_of(paint, pick.pre))
 
     def sizeHint(self):
         return QSize(300, self.content_height())

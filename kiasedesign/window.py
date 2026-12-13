@@ -25,7 +25,7 @@ import uuid
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QStackedWidget, QTextEdit, QWidget)
 
 from kiasecut import assets, edit, fonts, fx, gpu, library, project, shortcuts, theme
@@ -242,6 +242,10 @@ class DesignWindow(QMainWindow):
         lp.orderChanged.connect(self.restack)
         lp.movedInto.connect(self.layers_moved_into)
         lp.movedOut.connect(self.layers_moved_out)
+        lp.list.nested = True                                    # (Lunacy's drop: a line where the rows go, left = an outer level)
+        lp.list.top_only = lambda cid: cid.startswith(AB)        # (an artboard's row stays among the artboards)
+        lp.list.setDropIndicatorShown(False)                     # (Qt's line knows nothing of groups: the list draws its own)
+        lp.dropped.connect(self.layers_dropped)
         lp.flagToggled.connect(lambda tid, flag, on: self.set_flags([tid], flag, on))
         lp.flagsToggled.connect(self.set_flags)
         lp.actionRequested.connect(self.layer_action)
@@ -308,6 +312,8 @@ class DesignWindow(QMainWindow):
         self.command("design.next_tab", lambda: self.cycle_tab(1), doc=False)
         self.command("design.prev_tab", lambda: self.cycle_tab(-1), doc=False)
         QApplication.instance().installEventFilter(self)          # (Space held: the hand)
+        for b in self.findChildren(QAbstractButton):               # (no button keeps the keyboard: Space is the hand's, the pen's)
+            b.setFocusPolicy(Qt.NoFocus)
         self.toggle_rail("layers")                                 # (the layer list open to begin with)
         self.switch(0) if self.docs else self.show_home()
 
@@ -342,12 +348,17 @@ class DesignWindow(QMainWindow):
         pv.surround = self._surround()
         pv.pixel_grid = PIXEL_GRID if self.pixel_grid_on() else 0.0
         pv.whole_px = True                               # (a drag ends on whole px; Ctrl: free, with the fractions shown)
-        pv.grab_keys = False                             # (R, S... are tools here, whatever is selected: never a grab)
+        pv.grab_keys = self._grab_free                   # (G / S grab as in KiaseCut; R is 矩形 here: never a key a KiaseDesign command has)
         pv.penFinished.connect(self.on_pen_finished)
+        pv.pencilFinished.connect(lambda parts: self.on_pen_finished(parts, "鉛筆"))
+        pv.penFinishedIn.connect(lambda parts, gid: self.on_pen_finished_in(parts, gid))
+        pv.pencilFinishedIn.connect(lambda parts, gid: self.on_pen_finished_in(parts, gid, "鉛筆"))
         doc.canvas.componentDropped.connect(lambda kid, x, y, d=doc: d is self.doc and self.place_component(kid, (x, y)))
         pv.regionChanged.connect(lambda _r, d=doc: d is self.doc and self.place_label())          # (the view moved or zoomed)
         doc.canvas.tools = self.canvas_tools
         doc.canvas.pageShown.connect(lambda d=doc: d is self.doc and self.fit_all())
+        from .gradienthandles import GradientHandles
+        doc.canvas.gradient = GradientHandles(doc.canvas, lambda d=doc: self.design.gradient_target() if d is self.doc else None)
 
     @property
     def doc(self):
@@ -1217,6 +1228,78 @@ class DesignWindow(QMainWindow):
             s.root_edit("移動圖層", fn)
         self.refresh()
 
+    def layers_dropped(self, ids, parent, order):
+        """Rows dragged in the list and dropped where its line showed: parent is an artboard's row (AB + its id), a group
+        or "" (the list's own level: the artboards' order, and the pasteboard's layers); order is parent's rows then, top
+        first. A layer goes out of its group, to another artboard (in place on the page), into a group, as it must to get
+        there, then takes its place in order - one undo step. Artboards' rows only go among the artboards."""
+        s = self.session
+        if any(i.startswith(AB) for i in ids):
+            if not parent:
+                self.restack({"": order})
+            else:
+                self.refresh()
+            return
+        pid = s.page["id"]
+
+        def fn(root):
+            pg = next(g for g in document.pages(root) if g["id"] == pid)
+            comps = root["compounds"]
+            if not parent:
+                dst, gid = document.pasteboard(root, pg), None
+            elif parent.startswith(AB):
+                dst, gid = parent[len(AB):], None
+            else:
+                dst, gid = document.level_of(root, pg, parent), parent
+            if dst is None:
+                raise edit.EditError("no level")
+            for cid in ids:
+                src = document.level_of(root, pg, cid)
+                if src is None:
+                    continue
+                was = edit.layer_parent(comps[src], cid)
+                if was is not None and was != gid and (src != dst or gid is None):
+                    edit.move_out_of_group(root, comps[src], [cid])
+                    edit.flatten_static(comps[src], root["fps"])
+                if src != dst:
+                    document.move_layers(root, pg, src, [cid], dst)
+            lvl = comps[dst]
+            if gid is not None:
+                need = [cid for cid in ids if edit.layer_parent(lvl, cid) != gid]
+                if need:
+                    edit.move_into_group(root, lvl, need, gid)
+            holder = edit.find(lvl, gid)[1] if gid else lvl
+            have = [c["id"] for c in edit.layers(holder)]
+            want = [i for i in order if i in have]
+            want += [i for i in have if i not in want]
+            if want != have:
+                edit.set_layer_order(lvl, want, gid)
+            edit.flatten_static(lvl, root["fps"])
+            if dst != s.kid:
+                s._moved_to = dst
+        s.root_edit("移動圖層", fn)
+        self.refresh()                                           # (refused: the list back as the document is)
+
+    GRABS = {"move": "preview.grab_move", "rotate": "preview.grab_rotate", "gscale": "preview.grab_scale"}
+
+    def _grab_free(self, grab):
+        """Whether the grab's key (KiaseCut's: G move, R rotate, S scale) starts it here: not when a KiaseDesign command has
+        that key too (R: 矩形工具) - its command wins, as Lunacy's keys do (prefs.COMMANDS)."""
+        mine = set(shortcuts.keys(self.GRABS[grab]))
+        return bool(mine) and not any(mine & set(shortcuts.keys(cid)) for cid, _l, _k in prefs.COMMANDS)
+
+    def rename_selected(self):
+        """重新命名 (F2): the one picked layer's name typed in over its row (or the picked artboard's)."""
+        s = self.session
+        if s.artboard_selected and not s.selected_ids:
+            self.open_rail("layers")
+            return self.rename_row(AB + s.kid)
+        ids = list(s.selected_ids)
+        if len(ids) != 1:
+            return None
+        self.open_rail("layers")                         # (the name is typed in over its row)
+        return self.rename_row(ids[0])
+
     def rename_row(self, cid):
         """A row double-clicked (F2): its name typed in over it - an artboard's, a layer's."""
         from kiasecut.ui.layers import ROLE
@@ -1497,6 +1580,8 @@ class DesignWindow(QMainWindow):
             if not isinstance(f, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit)):
                 self.nav.space = t == QEvent.KeyPress
                 self.preview.setCursor(Qt.OpenHandCursor) if self.nav.space else self.preview.unsetCursor()
+                if isinstance(f, QAbstractButton):            # (a button that kept the focus must not take it: 首頁 pressed by the hand)
+                    return True
         return False
 
     # -- edits ---------------------------------------------------------------------------------------
@@ -2377,7 +2462,7 @@ class DesignWindow(QMainWindow):
         if not self.preview.pen_edit():
             self.toast(tr("編輯路徑：這個形狀還不能直接改點（要先轉成路徑）"))
 
-    def on_pen_finished(self, parts):
+    def on_pen_finished(self, parts, name="鋼筆"):
         """A path drawn with the pen: a 路徑 layer (MainWindow.add_path_clips, copied), on the artboard its middle is on."""
         p, (cx, cy) = assets.path_params(parts, "#7a7aff")
 
@@ -2387,7 +2472,23 @@ class DesignWindow(QMainWindow):
             c["asset"] = p
             c["transform"]["x"], c["transform"]["y"] = (x - W / 2) / (W / 2), (H / 2 - y) / (H / 2)
             return c
-        return self.add_layer("鋼筆", self.on_page(cx, cy), make)
+        return self.add_layer(name, self.on_page(cx, cy), make)
+
+    def on_pen_finished_in(self, parts, gid, name="鋼筆"):
+        """A path drawn in an entered group (the pen's or the pencil's): a 路徑 layer in that group, its parts in the group's canvas."""
+        p, (cx, cy) = assets.path_params(parts, "#7a7aff")
+
+        def make(level, _x, _y):
+            W, H = level["width"], level["height"]
+            try:
+                holder = edit.find(level, gid)[1]
+            except edit.EditError:
+                return None
+            c = library.place_item(holder, assets.item(p, assets.store(document.media_dir(), p)), None, 0)
+            c["asset"] = p
+            c["transform"]["x"], c["transform"]["y"] = round((cx - W / 2) / (W / 2), 5), round((H / 2 - cy) / (H / 2), 5)
+            return c
+        return self.add_layer(name, None, make)
 
     def export_png(self, path, k=1):
         v = self.session.view()
@@ -2403,11 +2504,13 @@ class DesignWindow(QMainWindow):
     def _wire_effects(self, ef):
         s = lambda: self.session                                   # noqa: E731  (the tab in front)
 
+        from .props import ARTBOARD, on_board
+
         def each(label, ids, fn):
             def run(lvl):
                 for cid in ids:
                     try:
-                        fn(lvl, cid)
+                        on_board(lvl, fn) if cid == ARTBOARD else fn(lvl, cid)     # (the artboard's own effects)
                     except edit.EditError:
                         pass                                  # (a clip of the selection without that effect)
             s().apply(label, run)
@@ -2427,7 +2530,7 @@ class DesignWindow(QMainWindow):
         ef.paramEdited.connect(lambda ids, group, key, value: each("調整效果", ids,
                                                                    lambda lvl, cid: edit.set_param(lvl, cid, group, key, value, 0)))
         ef.keyToggled.connect(lambda *_a: self.toast(tr("KiaseDesign 是靜態的：沒有關鍵幀")))
-        ef.liveEdited.connect(lambda ids, group, key, value: ids and s().set_live((ids[0], group, {key: value})))
+        ef.liveEdited.connect(lambda ids, group, key, value: ids and ids[0] != ARTBOARD and s().set_live((ids[0], group, {key: value})))
         ef.liveCancelled.connect(lambda: s().set_live(None))
         ef.backdropChosen.connect(self.on_backdrop)
         ef.nodesRequested.connect(self.open_nodes)
@@ -2479,8 +2582,7 @@ class DesignWindow(QMainWindow):
         from . import vectorout
         s = self.session
         if board is not None:
-            fill = QColor(board.get("design_fill", "#ffffff")) if board.get("design_fill_on", True) else None
-            return vectorout.plan(s.root, board, None, s.frame_us, fill, dpi, draw), None
+            return vectorout.plan(s.root, board, None, s.frame_us, board, dpi, draw), None
         lvl = s.level()
         return vectorout.plan(s.root, dict(lvl, tracks=_alone(lvl["tracks"], c) or []), None, s.frame_us, None, dpi, draw), None
 
@@ -2567,11 +2669,13 @@ class DesignWindow(QMainWindow):
                 img = render.Renderer().render(view, 0, round(view["width"] * k), round(view["height"] * k), alpha=True)
             finally:
                 gpu.enabled = was
-            if board is not None or fmt == "jpg":
+            if board is not None:
+                from . import boardpaint
+                img = boardpaint.picture(board, img)
+            if fmt == "jpg":
                 from PySide6.QtGui import QImage
                 under = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
-                fill = QColor(board.get("design_fill", "#ffffff")) if board is not None and board.get("design_fill_on", True) else None
-                under.fill(fill if fill is not None else Qt.white if fmt == "jpg" else Qt.transparent)
+                under.fill(Qt.white)
                 p = QPainter(under)
                 p.drawImage(0, 0, img)
                 p.end()

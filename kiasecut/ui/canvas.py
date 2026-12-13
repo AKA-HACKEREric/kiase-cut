@@ -349,7 +349,7 @@ class StaticFrameSource(FrameSource):
 class Tools(QObject):
     """The tool in use on the canvas. preview() gives the Preview it works on (an app with tabs: the one in front).
     shapes: {tool: shape preset key} (assets: "shape.rect", ...), the tools that drag out a shape; "pen" draws a path;
-    "hand", "zoom" and "text" are Navigation's; "select" is the Preview's own. groups: [[tool, ...]] in the order a
+    "pencil" draws freehand; "hand", "zoom" and "text" are Navigation's; "select" is the Preview's own. groups: [[tool, ...]] in the order a
     tool's key pressed again goes round them; works(tool) says whether a tool can be used yet."""
     changed = Signal(str)                    # the tool now in use
     CURSORS = {"hand": Qt.OpenHandCursor, "zoom": Qt.CrossCursor, "text": Qt.IBeamCursor}
@@ -367,6 +367,7 @@ class Tools(QObject):
         """A Preview whose shape tool / pen ending brings the select tool back (and V over it: select)."""
         pv.shapeToolToggled.connect(lambda on: on or self._ended())
         pv.penToggled.connect(lambda on: on or self._ended())
+        pv.pencilToggled.connect(lambda on: on or self._ended())
         pv.selectToolRequested.connect(lambda: self.set("select"))
 
     def next_in_group(self, tool):
@@ -387,6 +388,7 @@ class Tools(QObject):
         self._switching = True
         try:
             pv.shape_end()
+            pv.pencil_end()
             if pv.pen is not None:
                 pv._pen_finish() if pv.pen["edit"] is None else pv.pen_end()
             self.tool = tool
@@ -394,6 +396,8 @@ class Tools(QObject):
                 pv.shape_begin(self.shapes[tool])
             elif tool == "pen":
                 pv.pen_begin()
+            elif tool == "pencil":
+                pv.pencil_begin()
         finally:
             self._switching = False
         if tool in self.CURSORS:
@@ -405,7 +409,7 @@ class Tools(QObject):
 
     def _ended(self):
         pv = self.preview()
-        if not self._switching and pv.shape_tool is None and pv.pen is None and (self.tool in self.shapes or self.tool == "pen"):
+        if not self._switching and pv.shape_tool is None and pv.pen is None and pv.pencil is None and (self.tool in self.shapes or self.tool in ("pen", "pencil")):
             self.tool = "select"
             self.changed.emit("select")
 

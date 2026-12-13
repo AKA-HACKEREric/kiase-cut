@@ -38,7 +38,8 @@ to keep it (doomed lists them): it then stays as an ordinary clip (its mark take
 deleted here stays deleted. A layer moved to another group, or the layers' order changed in the file, is followed while
 they are here as they were brought in. A group's content is merged the same way (it is a compound of the file).
 
-The artboard's fill is a 純色 layer of its own under the others (layer id FILL_ID); its 剪輯內容 switch and the frozen
+The artboard's fill is a layer of its own under the others (layer id FILL_ID: a 純色, or a 矩形 painted as the artboard is - a
+gradient, a picture, rounded corners: board_assets), its outline (邊框) one over them (STROKE_ID); its 剪輯內容 switch and the frozen
 frame are carried as data (design_clip, link["frame"]): a compound always cuts at its canvas and a static one draws
 frame 0, which is what KiaseDesign draws today too. The pasteboard is never read. The file's colour variables are not
 brought in: a layer's link to one (clip["links"], by name) is carried as it is and the layer shows its own value.
@@ -63,6 +64,29 @@ KEY = "kdesign"                        # on a compound: the link
 MARK = "design"                        # on a clip: {"id": the layer's id in the file}
 FOLDER = "KiaseDesign"                 # in the project's Media folder: the pictures the layers use
 FILL_ID = "@fill"                      # the layer id of an artboard's fill
+STROKE_ID = "@stroke"                  # ... and of its outline
+BOARD_PAINT = ("fill_type", "fill_color2", "fill_stops", "fill_gtype", "fill_angle", "fill_ggeo", "fill_image", "fill_scale", "fill_seed",
+               "fill_z", "stroke_on", "stroke_type", "stroke_color", "stroke_color2", "stroke_stops", "stroke_gtype", "stroke_angle",
+               "stroke_ggeo", "stroke_image", "stroke_scale", "stroke_seed", "stroke_z", "stroke", "stroke_align", "stroke_dash",
+               "stroke_dash_len", "stroke_dash_gap", "stroke_dash_offset", "stroke_cap", "join", "radius")
+
+
+def board_assets(comp):
+    """(fill, outline) of a KiaseDesign artboard as built-in asset parameters its size (assets.normalize), each None when it has
+    none: a 純色 when its paint is only a colour (design_fill), else a 矩形 painted as its design_paint says - the fill without
+    the outline, the outline without the fill."""
+    w, h = comp.get("width") or 1920, comp.get("height") or 1080
+    d = {k: v for k, v in (comp.get("design_paint") or {}).items() if k in BOARD_PAINT}
+    on = comp.get("design_fill_on", True)
+    colour = comp.get("design_fill") or "#ffffff"
+    if d.get("fill_type", "solid") == "solid" and not float(d.get("radius", 0) or 0):
+        fill = assets.make(assets.get("solid.custom"), colour, None, w, h) if on else None
+    else:
+        fill = assets.normalize(dict(d, key="shape.rect", family="rect", w=w, h=h, color=colour, fill=True, stroke_on=False)) if on else None
+    outline = None
+    if d.get("stroke_on") and float(d.get("stroke", 0) or 0) > 0:
+        outline = assets.normalize(dict(d, key="shape.rect", family="rect", w=w, h=h, color=colour, fill=False))
+    return fill, outline
 US = 1_000_000
 OWN = ("id", MARK)                                                       # a clip's own here: never compared, never taken
 TIMING = ("start_us", "duration_us", "source_start_us", "fade_in_us", "fade_out_us")    # merged like any value, but not "made here" (made_here)
@@ -264,7 +288,8 @@ def layer_ids(doc, artboard):
     comps = doc.root.get("compounds") or {}
     if artboard not in {a["id"] for a in artboards(doc)}:
         return None
-    out = {FILL_ID} if comps[artboard].get("design_fill_on", True) else set()
+    fill, outline = board_assets(comps[artboard])
+    out = ({FILL_ID} if fill else set()) | ({STROKE_ID} if outline else set())
     for k in _deps(comps, artboard):
         out.update(c["id"] for t in comps[k]["tracks"] for c in t["clips"])
     return out
@@ -276,11 +301,13 @@ class _Incoming:
     "track", "in"}}, order {the file's compound id: [layer ids, the bottom first]}."""
 
 
-def _fill_clip(comp, media_dir):
-    p = assets.make(assets.get("solid.custom"), comp.get("design_fill") or "#ffffff", None, comp.get("width") or 1920, comp.get("height") or 1080)
+def _fill_clip(comp, media_dir, p=None, cid=FILL_ID):
+    """The clip of the artboard's fill (or, p and cid given, of its outline)."""
+    if p is None:
+        p = board_assets(comp)[0]
     c = library.clip_from(assets.item(p, assets.store(media_dir, p)), 0)
     c["asset"] = p
-    c["id"] = FILL_ID
+    c["id"] = cid
     c["duration_us"] = comp.get("duration_us") or c["duration_us"]     # (it lasts the artboard's time, whatever a new picture lasts here)
     return c
 
@@ -303,8 +330,11 @@ def _incoming(root, kid, doc, media_dir, mine):
     inc = _Incoming()
     inc.comps = {dk: stored[dk] for dk in _deps(stored, board)}
     top = inc.comps[board]
-    if top.get("design_fill_on", True):
-        top["tracks"].insert(0, {"id": "fill", "kind": "video", "name": "", "clips": [_fill_clip(top, media_dir)]})
+    fill, outline = board_assets(top)
+    if fill:
+        top["tracks"].insert(0, {"id": "fill", "kind": "video", "name": "", "clips": [_fill_clip(top, media_dir, fill)]})
+    if outline:
+        top["tracks"].append({"id": "stroke", "kind": "video", "name": "", "clips": [_fill_clip(top, media_dir, outline, STROKE_ID)]})
     for comp in inc.comps.values():
         comp["tracks"] = [t for t in comp["tracks"] if t.get("clips")]          # (an empty track is no layer)
 
@@ -684,7 +714,7 @@ def import_artboards(root, doc, ids, media_dir, folder=None):
                 "name": src.get("name") or tr("畫板"), "width": src.get("width") or 1920, "height": src.get("height") or 1080,
                 "duration_us": src.get("duration_us") or max(1, round(US / float(root.get("fps") or 30.0))), "tracks": [], "static": True,
                 KEY: {"file": stored_path(doc.path, folder), "artboard": board, "layers": {}, "comps": {}}}
-            for k in ("design_fill", "design_fill_on", "design_clip"):
+            for k in ("design_fill", "design_fill_on", "design_clip", "design_paint"):
                 if k in src:
                     root["compounds"][kid][k] = copy.deepcopy(src[k])
             merge(root, kid, doc, media_dir)

@@ -836,6 +836,7 @@ TEXTS = {
     "形狀控制點": "Shape handles",
     "移動位置": "Move",
     "鋼筆路徑": "Pen path",
+    "鉛筆路徑": "Pencil path",
     "格線間距": "Grid spacing",
     "格線間距（畫布像素）：": "Grid spacing (canvas pixels): ",
     "參考線": "Guides",

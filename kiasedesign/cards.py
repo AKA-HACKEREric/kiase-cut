@@ -22,6 +22,9 @@ class Card(QWidget):
         self.setObjectName("card_" + name)
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.setAutoFillBackground(False)
+        # (it paints every pixel of itself: Qt then leaves it out of what the canvas under it dirties - a pan, a zoom,
+        # a drag step no longer repaints the layer panel's rows and every button on the cards, 20 ms a step)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
 
     def paintEvent(self, e):
         p = QPainter(self)
@@ -281,6 +284,7 @@ class Floating(QFrame):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setStyleSheet(theme.sheet(f"QFrame#{name} {{ background: @raised; border: 1px solid @border; }}"))
         self.anchor = anchor
+        self.keep = None                # fn(global point) -> True: a click there does not close it (the gradient's handles)
         QApplication.instance().installEventFilter(self)
 
     def place(self, at_global):
@@ -312,7 +316,10 @@ class Floating(QFrame):
     def eventFilter(self, obj, e):
         t = e.type()
         if t == QEvent.MouseButtonPress and self.isVisible() and not getattr(self, "_paused", False):
-            if not QRect(self.mapToGlobal(QPoint(0, 0)), self.size()).contains(e.globalPosition().toPoint()):
+            at = e.globalPosition().toPoint()
+            if not QRect(self.mapToGlobal(QPoint(0, 0)), self.size()).contains(at):
+                if self.keep is not None and self.keep(at):
+                    return False
                 self.close()
                 return True
         if t == QEvent.KeyPress and e.key() == Qt.Key_Escape and self.isVisible():

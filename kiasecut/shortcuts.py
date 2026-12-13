@@ -149,6 +149,7 @@ _ROWS = (
 _WIDGET_ROWS = (
     # the keys a widget handles itself (scope: which one); (id, label, group, default keys, scope)
     ("preview.pen", N_("鋼筆（畫路徑）"), PREVIEW, ("P",), "preview"),
+    ("preview.pencil", N_("鉛筆（手繪路徑）"), PREVIEW, ("Shift+P",), "preview"),
     ("preview.select", N_("選取工具（結束鋼筆、形狀和遮罩編輯）"), PREVIEW, ("V",), "preview"),
     ("preview.fit", N_("畫面適合視窗"), PREVIEW, ("Home",), "preview"),
     ("preview.grab_move", N_("移動（抓取）"), PREVIEW, ("G",), "preview"),

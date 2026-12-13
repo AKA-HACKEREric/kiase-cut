@@ -289,6 +289,43 @@ class ThroughTests(unittest.TestCase):
             self.assertEqual(rgb(img, 56, 18), (255, 0, 0), name)            # outside it: as it was
             self.assertEqual(rgb(img, 4, 18), (0, 0, 255), name)
 
+    def test_blur_on_a_part(self):
+        """A blur behind a small layer works on the picture cut round it - the same picture as from the whole one -, is not
+        run again for the same picture under it, and while dragging (draft) a big one is worked out smaller."""
+        if not self.fx:
+            self.skipTest("no OpenGL for the effects")
+        import numpy as np
+        v = BackdropTests.view(self)
+        blue = clip("blue", 0, 2 * S)                                # (something to blur: a blue picture half under it)
+        blue["media"] = {"path": self.s.blue, "width": 160, "height": 90}
+        blue["transform"].update(scale=0.3, x=0.12, y=0.05)
+        v["tracks"].insert(1, {"id": "tb", "kind": "video", "name": "v", "clips": [blue]})
+        top = v["tracks"][2]["clips"][0]
+        top["asset"].update(w=320, h=240)
+        top["effects"] = [{"id": "e1", "filter": "builtin:blur", "params": {"radius": 30, "radius_y": 30}}]
+        real = render.backdrop_crop
+        r = render.Renderer()
+        try:
+            render.backdrop_crop = lambda *a: None
+            whole = render.image_to_array(r.render(v, 0, 960, 540, alpha=True)).astype(int)
+        finally:
+            render.backdrop_crop = real
+        r = render.Renderer()
+        self.assertIsNotNone(render.backdrop_crop(render.backdrop_reach(top["effects"], 0.5, 1080, 0), (300, 200, 600, 300), 960, 540))
+        part = render.image_to_array(r.render(v, 0, 960, 540, alpha=True)).astype(int)
+        self.assertLessEqual(int(np.abs(whole - part).max()), 1)
+        runs = []
+        was = r.run_effects
+        r.run_effects = lambda *a, **k: runs.append(1) or was(*a, **k)
+        r.render(v, 0, 960, 540, alpha=True)
+        self.assertEqual(runs, [])                                   # (the same picture under it: kept)
+        r.draft = True
+        r.backdrops.clear()
+        drafted = render.image_to_array(r.render(v, 0, 960, 540, alpha=True)).astype(int)
+        self.assertEqual(len(runs), 1)
+        self.assertLessEqual(float(np.abs(whole - drafted).mean()), 1.0)
+        self.assertIsNone(render.backdrop_reach([{"filter": "builtin:zoom_blur", "params": {}}], 1.0, 1080, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,10 +26,10 @@ import math
 import pickle
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetricsF, QPainter, QPen, QRegion
+from PySide6.QtGui import QColor, QFontMetricsF, QImage, QPainter, QPen, QRegion
 from PySide6.QtWidgets import QLineEdit
 
-from kiasecut import edit, fonts, fx, gpu, theme
+from kiasecut import edit, fonts, fx, gpu, render, theme
 from kiasecut.ui import preview as pvmod
 
 from . import comppanel
@@ -37,7 +37,7 @@ from kiasecut.ui.canvas import SETTLE_MS, Navigation, SessionCanvas, StaticFrame
 from kiasecut.ui.layerpictures import Layered
 from kiasecut.ui.preview import Preview
 
-from . import document
+from . import boardpaint, document
 
 ARTBOARD_FILL = "#ffffff"
 MARGIN = 0.25            # how much of what lies round a clipped artboard is drawn (a fraction of it on every side)
@@ -108,10 +108,19 @@ class LevelSource(StaticFrameSource):
         self._small = False                             # the picture being drawn is the small whole one under a part (back())
         self._mine = None                               # (what it was drawn from, the last picture given): picture()
         self._going_on = False                          # the timer is running only to draw the layers still to draw
+        self._whole = False                             # (_finish: what is dragged out of the artboard, drawn where it is)
+        self._margin = None                             # (_cut: the margin drawn with, for a while)
+
+    def fx(self):
+        """Whether the open level is an artboard with effects of its own (document.board_fx): drawn whole, as one object."""
+        s = self.canvas.session
+        return not s.on_pasteboard() and document.board_fx(s.level())
 
     def layers(self, v, geo, t_us, budget=None, reuse=False):
         """The view drawn layer by layer (layerpictures.Layered) as _render draws it, or None when its layers do not
         stay apart. reuse: from the pictures the layers have at any size (a small picture: Layered.render)."""
+        if self.fx():
+            return None
         width, part, height = geo if isinstance(geo, tuple) else (geo, None, None)
         h = height if part else max(36, round(width * v["height"] / v["width"]))
         r = self.renderer
@@ -139,13 +148,105 @@ class LevelSource(StaticFrameSource):
             r.sharp = r.square = False
 
     def _render(self, v, geo, t_us):
-        img = self.layers(v, geo, t_us, self.budget if self._budgeted else None, reuse=self._small)
-        return img if img is not None else super()._render(v, geo, t_us)
+        return self._in_cut(v, geo, lambda g: self._render_as(v, g, t_us))
+
+    def _in_cut(self, v, geo, draw, box=None):
+        """draw(geo) - a picture, or None - as _cut says: only the artboard and round it (box: only that), laid in a clear
+        picture of geo."""
+        cut = self._cut(v, geo, box) if box is not None else None if self._whole else self._cut(v, geo)
+        if cut is None:
+            return draw(geo)
+        inner, size, at, rect = cut
+        img = None
+        if inner is not None:
+            was, self._margin = self._margin, (MARGIN if not isinstance(inner, tuple) else None)
+            try:
+                img = draw(inner)
+            finally:
+                self._margin = was
+            if img is None:
+                return None
+        out = QImage(*size, QImage.Format_ARGB32_Premultiplied)
+        out.fill(Qt.transparent)
+        if img is not None:
+            p = QPainter(out)
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.drawImage(*at, img)
+            p.end()
+        if rect is not None:
+            out.setText("rect", repr(rect))
+        return out
+
+    def _render_as(self, v, geo, t_us):
+        if self.fx():                                   # (its fill, layers and outline as one clip with its effects)
+            s = self.canvas.session
+            v = document.board_view(s.root, s.kid, v)
+        r = self.renderer
+        was, r.draft = r.draft, bool(self.canvas.session.live)     # (dragging: a big 毛玻璃 worked out smaller - render.draft_factor)
+        try:
+            img = self.layers(v, geo, t_us, self.budget if self._budgeted else None, reuse=self._small)
+            return img if img is not None else super()._render(v, geo, t_us)
+        finally:
+            r.draft = was
+
+    def _cut(self, v, geo, box=None):
+        """An artboard that cuts its content, drawn further round itself than MARGIN (while something is dragged its
+        picture reaches over the whole page, so the dragged layer stays in sight off it - _finish): only the artboard and
+        MARGIN round it are drawn, the rest is left clear - the artboard cuts it all the same (_under). A drag in an
+        artboard of masks drew 2048 x 1144 px a step for 320 x 180 of them (example-filter, 25 %).
+        box: (left, top, right, bottom) of the level (fractions of it) to draw instead, of a part.
+        None: drawn as asked; else (what is drawn: geo, or None for nothing; the picture's size; where that goes in it,
+        whole px; its "rect" text or None)."""
+        s = self.canvas.session
+        if box is None and (s.on_pasteboard() or not s.level().get("design_clip", True) or self.fx()):
+            return None
+        bx0, by0, bx1, by1 = box or (-MARGIN, -MARGIN, 1 + MARGIN, 1 + MARGIN)
+        width, part, height = geo if isinstance(geo, tuple) else (geo, None, None)
+        h = height if part else max(36, round(width * v["height"] / v["width"]))
+        if part:
+            x0, y0, x1, y1 = part
+            fw, fh, _tx, _ty, rect = render.frame_geometry(width, h, region=part)
+
+            def snap(lo, hi, size, b0, b1):               # (the part of [lo, hi] within [b0, b1], on whole px of the picture)
+                a = lo + math.floor(max(0.0, b0 - lo) * size) / size
+                b = lo + math.ceil((min(hi, b1) - lo) * size) / size
+                return a, min(b, hi)
+            sx0, sx1 = snap(x0, x1, width, bx0, bx1)
+            sy0, sy1 = snap(y0, y1, h, by0, by1)
+            if (sx0, sy0, sx1, sy1) == (x0, y0, x1, y1):
+                return None
+            at = (round((sx0 - x0) * width), round((sy0 - y0) * h))
+            if sx1 - sx0 <= 0 or sy1 - sy0 <= 0:
+                return None, (fw, fh), at, rect
+            return (width, (sx0, sy0, sx1, sy1), height), (fw, fh), at, rect
+        m = self.margin
+        if m <= MARGIN or box is not None:
+            return None
+        fw, fh, mx, my, _rect = render.frame_geometry(width, h, m)
+        _sw, _sh, sx, sy, _r = render.frame_geometry(width, h, MARGIN)
+        return width, (fw, fh), (mx - sx, my - sy), None
+
+    def _loose_box(self, v, held):
+        """Where the layers of tracks held (being dragged) are, with room for what an effect spreads round them (fractions
+        of the level, as _cut's box); "inside": all within the artboard, nothing of them to draw off it; None: not known."""
+        try:
+            ext = document.extents(document.boxes(dict(v, tracks=held)))
+        except Exception:
+            return None
+        if ext is None:
+            return "inside"
+        W, H = v["width"], v["height"]
+        if ext[0] >= 0 and ext[1] >= 0 and ext[2] <= W and ext[3] <= H:
+            return "inside"
+        grow = 0.25 * max(ext[2] - ext[0], ext[3] - ext[1]) + 8         # (as LevelPictures.reach: an effect's glow)
+        return (ext[0] - grow) / W, (ext[1] - grow) / H, (ext[2] + grow) / W, (ext[3] + grow) / H
 
     def _split(self, v, geo, t_us, ids):
         """(what is dragged: only its layers are drawn again and the last picture mended - Layered - where the layers
         stay apart; else the library's below / between / above)"""
-        img = self.layers(v, geo, t_us, self.budget if self._budgeted else None)
+        if self.fx():
+            return None
+        img = self._in_cut(v, geo, lambda g: self.layers(v, g, t_us, self.budget if self._budgeted else None))
         return img if img is not None else super()._split(v, geo, t_us, ids)
 
     def picture(self, width, part=None, height=None):
@@ -163,7 +264,7 @@ class LevelSource(StaticFrameSource):
             return super().picture(width, part, height)
         lvl = self.canvas.session.level()
         key = (geo, self.margin, t, self.canvas.stamp, bool(self.canvas.session.live_ids()), lvl.get("design_fill_on", True),
-               lvl.get("design_fill"), lvl.get("design_clip", True))
+               lvl.get("design_fill"), lvl.get("design_clip", True), digest(lvl.get("design_paint"), lvl.get("design_effects")))
         if self.layered.same and self._mine is not None and self._mine[0] == key:
             return self._mine[1]                        # (nothing changed: the picture it gave)
         img = self._finish(img, geo)
@@ -196,7 +297,7 @@ class LevelSource(StaticFrameSource):
 
     @property
     def margin(self):
-        return self.canvas.margin()
+        return self.canvas.margin() if self._margin is None else self._margin
 
     @margin.setter
     def margin(self, _value):
@@ -217,17 +318,19 @@ class LevelSource(StaticFrameSource):
         s = self.canvas.session
         ids = s.live_ids()
         lvl = s.level()
-        if not ids or s.on_pasteboard() or not lvl.get("design_clip", True):
+        if not ids or s.on_pasteboard() or not lvl.get("design_clip", True) or self.fx():
             return out
         v = self.view()
         held = [t for t in v["tracks"] if any(c["id"] in ids for c in t["clips"])]
-        if not held:
+        box = self._loose_box(v, held) if held else "inside"
+        if box == "inside":
             return out
-        was, self._budgeted = self._budgeted, False
+        was, self._budgeted, self._whole = self._budgeted, False, True
         try:
-            loose = self._render(dict(v, tracks=held), geo, self.t_us())
+            lv = dict(v, tracks=held)
+            loose = self._in_cut(lv, geo, lambda g: self._render_as(lv, g, self.t_us()), box) if box else self._render(lv, geo, self.t_us())
         finally:
-            self._budgeted = was
+            self._budgeted, self._whole = was, False
         texts = {k: out.text(k) for k in ("rect", "margin", "screen") if out.text(k)}
         if isinstance(geo, tuple):
             width, (x0, y0, _x1, _y1), height = geo
@@ -264,7 +367,12 @@ class LevelPictures:
     # -- what is in view -----------------------------------------------------------------------------
     def clipped(self, kid):
         cv = self.canvas
-        return not document.is_pasteboard(cv.root, kid) and bool(cv.root["compounds"][kid].get("design_clip", True))
+        lvl = cv.root["compounds"][kid]
+        return not document.is_pasteboard(cv.root, kid) and bool(lvl.get("design_clip", True)) and not document.board_fx(lvl)
+
+    def fx(self, kid):
+        cv = self.canvas
+        return not document.is_pasteboard(cv.root, kid) and document.board_fx(cv.root["compounds"][kid])
 
     def reach(self, kid):
         """The widget rectangle level kid's picture may show in: the artboard, or - not clipped - round its layers."""
@@ -272,6 +380,9 @@ class LevelPictures:
         r = cv.board_rect(kid)
         if self.clipped(kid):
             return r
+        if self.fx(kid):                                # (its effects reach round it: a shadow, a glow)
+            g = MARGIN * max(r.width(), r.height())
+            return r.adjusted(-g, -g, g, g)
         ext = cv.extents(kid)
         board = not document.is_pasteboard(cv.root, kid)
         if ext is None:
@@ -303,7 +414,10 @@ class LevelPictures:
         if got is None or got[0] != self.generation:
             cv = self.canvas
             lvl = cv.root["compounds"][kid]
-            got = self._sigs[kid] = (self.generation, digest(lvl["tracks"], lvl["width"], lvl["height"], cv.root.get("rack")))
+            got = self._sigs[kid] = (self.generation, digest(lvl["tracks"], lvl["width"], lvl["height"], cv.root.get("rack"),
+                                                             lvl.get("design_effects") or None,
+                                                             (lvl.get("design_paint"), lvl.get("design_fill"), lvl.get("design_fill_on"),
+                                                              lvl.get("design_clip")) if self.fx(kid) else None))
         return got[1]
 
     def key(self, kid, plan):
@@ -329,7 +443,8 @@ class LevelPictures:
         got = self.pics.get(kid)
         if got is not None and key is not None and got["key"] == key:
             return got["img"]
-        view = document.artboard_view(cv.root, kid)
+        fx_on = self.fx(kid)
+        view = document.board_view(cv.root, kid) if fx_on else document.artboard_view(cv.root, kid)
         r = cv.source.renderer
         whole = plan["region"] == (0.0, 0.0, 1.0, 1.0)
         size, region = (plan["size"], None) if whole else (plan["full"], plan["region"])
@@ -337,7 +452,7 @@ class LevelPictures:
         gpu.enabled = False
         r.sharp, r.square = True, True
         try:
-            img = cv.source.layered.render(view, 0, *size, region=region)      # (layer by layer, each layer's picture kept)
+            img = None if fx_on else cv.source.layered.render(view, 0, *size, region=region)   # (layer by layer, each kept)
             if img is None:
                 r.sharp = not whole
                 img = r.render(view, 0, *size, alpha=True, region=region)
@@ -356,10 +471,31 @@ class LevelPictures:
         lvl = cv.root["compounds"][kid]
         r = cv.board_rect(kid)
         board = not document.is_pasteboard(cv.root, kid)
-        if not self.reach(kid).intersects(QRectF(cv.preview.rect())):
+        seen = self.reach(kid)
+        if not seen.intersects(QRectF(cv.preview.rect())):
             return
-        if board and lvl.get("design_fill_on", True):
-            p.fillRect(r, QColor(lvl.get("design_fill", ARTBOARD_FILL)))
+        if board and (boardpaint.opacity(lvl) < 1.0 or lvl.get("design_blend", "normal") not in ("normal", "pass_through")):
+            laid_on(p, seen.intersected(QRectF(cv.preview.rect())), lvl, cv.preview.devicePixelRatioF(), lambda q: self._paint(q, kid))
+        else:
+            self._paint(p, kid)
+        if board:
+            p.setPen(QPen(QColor(pvmod.CANVAS_EDGE), 1))
+            p.setBrush(Qt.NoBrush)
+            if boardpaint.radius(lvl) > 0:
+                p.save()
+                p.setRenderHint(QPainter.Antialiasing)
+                p.drawPath(boardpaint.clip_path(r.adjusted(-0.5, -0.5, 0.5, 0.5), lvl))
+                p.restore()
+            else:
+                p.drawRect(r.adjusted(-0.5, -0.5, 0.5, 0.5))
+
+    def _paint(self, p, kid):
+        cv = self.canvas
+        lvl = cv.root["compounds"][kid]
+        r = cv.board_rect(kid)
+        board = not document.is_pasteboard(cv.root, kid) and not self.fx(kid)    # (an artboard with effects: all in its picture)
+        if board:
+            boardpaint.draw_fill(p, r, lvl)
         got = self.pics.get(kid)
         if got is not None:
             x0, y0, x1, y1 = got["region"]
@@ -368,7 +504,10 @@ class LevelPictures:
             dpr = cv.preview.devicePixelRatioF()
             p.save()
             if self.clipped(kid):
-                p.setClipRect(r, Qt.IntersectClip)
+                if boardpaint.radius(lvl) > 0:
+                    p.setClipPath(boardpaint.clip_path(r, lvl), Qt.IntersectClip)
+                else:
+                    p.setClipRect(r, Qt.IntersectClip)
             if abs(img.width() - dest.width() * dpr) < 1.0 and abs(img.height() - dest.height() * dpr) < 1.0:
                 if img.devicePixelRatio() != dpr:
                     img.setDevicePixelRatio(dpr)
@@ -380,9 +519,7 @@ class LevelPictures:
                 p.drawImage(dest, img)
             p.restore()
         if board:
-            p.setPen(QPen(QColor(pvmod.CANVAS_EDGE), 1))
-            p.setBrush(Qt.NoBrush)
-            p.drawRect(r.adjusted(-0.5, -0.5, 0.5, 0.5))
+            boardpaint.draw_stroke(p, r, lvl)
 
     def forget(self, keep):
         """Pictures of levels that are gone go; past PICTURES_BYTES so do those of levels out of view."""
@@ -392,6 +529,26 @@ class LevelPictures:
         if sum(g["img"].sizeInBytes() for g in self.pics.values()) > PICTURES_BYTES:
             for kid in [k for k in self.pics if self.plan(k) is None]:
                 del self.pics[kid]
+
+
+def laid_on(p, rect, lvl, dpr, draw):
+    """draw(painter) - what an artboard paints inside widget rect - drawn on a picture of its own first, then laid with
+    painter p at the artboard's opacity and in its blend mode (how a layer is laid: all of it at once)."""
+    rect = rect.toAlignedRect()
+    if rect.isEmpty():
+        return
+    img = QImage(max(1, round(rect.width() * dpr)), max(1, round(rect.height() * dpr)), QImage.Format_ARGB32_Premultiplied)
+    img.setDevicePixelRatio(dpr)
+    img.fill(Qt.transparent)
+    q = QPainter(img)
+    q.translate(-rect.x(), -rect.y())
+    draw(q)
+    q.end()
+    p.save()
+    p.setOpacity(p.opacity() * boardpaint.opacity(lvl))
+    p.setCompositionMode(render.BLEND_OPS.get(lvl.get("design_blend", "normal"), QPainter.CompositionMode_SourceOver))
+    p.drawImage(rect.topLeft(), img)
+    p.restore()
 
 
 class _EscKey(QObject):
@@ -499,12 +656,14 @@ class Canvas(SessionCanvas):
         if s.on_pasteboard():
             return
         lvl = s.level()
-        if lvl.get("design_fill_on", True):
-            p.fillRect(board, QColor(lvl.get("design_fill", ARTBOARD_FILL)))
-        elif s.editing():                                  # (a component: see-through, shown on a light chequer while edited)
-            p.fillRect(board, checker())
+        if document.board_fx(lvl):                         # (its fill, outline and corners are in its picture, with its effects)
+            return
+        boardpaint.draw_fill(p, board, lvl, checker() if s.editing() else None)   # (a component: see-through, on a light chequer)
         if lvl.get("design_clip", True):
-            p.setClipRect(board)
+            if boardpaint.radius(lvl) > 0:
+                p.setClipPath(boardpaint.clip_path(board, lvl))
+            else:
+                p.setClipRect(board)
 
     # -- geometry: the page on the widget --------------------------------------------------------------
     def _shown_now(self):
@@ -710,6 +869,11 @@ class Canvas(SessionCanvas):
             return
         if self._shown is not None and self._shown == self._shown_now():
             self._read_view()
+        s = self.session                                   # (the open artboard laid on the others as a layer: its opacity, blend mode)
+        lvl = None if s.on_pasteboard() else s.level()
+        blend = (lvl or {}).get("design_blend", "normal")
+        self.preview.picture_opacity = boardpaint.opacity(lvl) if lvl else 1.0
+        self.preview.picture_mode = render.BLEND_OPS.get(blend) if blend not in ("normal", "pass_through") else None
         for kid in self.others()[0]:
             self.pictures.paint(p, kid)
 
@@ -717,6 +881,11 @@ class Canvas(SessionCanvas):
         if self.preview is None:
             return
         s = self.session
+        if not s.on_pasteboard() and not document.board_fx(s.level()):    # (the open artboard's outline: over its layers,
+            p.save()                                                         #  under the levels above)
+            p.setOpacity(boardpaint.opacity(s.level()))
+            boardpaint.draw_stroke(p, self.board_rect(s.kid), s.level())
+            p.restore()
         for kid in self.others()[1]:
             self.pictures.paint(p, kid)
         p.setRenderHint(QPainter.Antialiasing, False)
@@ -798,7 +967,7 @@ class Canvas(SessionCanvas):
             x, y = self.to_page(pos)
             self.drag = {"kind": "new", "from": (x, y), "at": pos, "moved": False, "rect": None}
             return True
-        if self.tool() != "select" or pv.shape_tool is not None or pv.pen is not None or pv.text_box is not None \
+        if self.tool() != "select" or pv.shape_tool is not None or pv.pen is not None or pv.pencil is not None or pv.text_box is not None \
                 or (pv.drag and pv.drag.get("modal")):
             return False
         side = self.handle_at(pos)
@@ -851,7 +1020,7 @@ class Canvas(SessionCanvas):
         pos = e.position()
         d = self.drag
         if d is None:
-            if e.buttons() != Qt.NoButton or self.tool() != "select" or pv.shape_tool is not None or pv.pen is not None:
+            if e.buttons() != Qt.NoButton or self.tool() != "select" or pv.shape_tool is not None or pv.pen is not None or pv.pencil is not None:
                 return False
             side = self.handle_at(pos)
             if side is not None:
