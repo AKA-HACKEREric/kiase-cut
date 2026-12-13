@@ -50,6 +50,16 @@ def media(folder):
     return out
 
 
+YUV = [True]
+
+
+def new_readers():
+    """The preview's readers: the card's decoder where it helps, and pictures sent as YUV (as to the GL renderer) unless --rgba."""
+    r = videoreader.Readers(preview=True)
+    r.yuv = YUV[0]
+    return r
+
+
 def ms(t0):
     return (time.perf_counter() - t0) * 1000
 
@@ -60,7 +70,7 @@ def first_picture(path, seconds, repeats=5):
     w, h = inf["w"] // 2, inf["h"] // 2
     times = []
     for _ in range(repeats + 1):
-        readers = videoreader.Readers(preview=True)
+        readers = new_readers()
         t0 = time.perf_counter()
         img = readers.get(path, round(seconds * US), w, h)
         times.append(ms(t0))
@@ -74,7 +84,7 @@ def play(path, streams, frames=120):
     """ms a frame, reading `streams` streams of the file at once, front to back (median, slowest)."""
     inf = videoreader.info(path)
     w, h = inf["w"] // 2, inf["h"] // 2
-    readers = videoreader.Readers(preview=True)
+    readers = new_readers()
     step = US / inf["fps"]
     starts = [round(k * 1.0 * US) for k in range(streams)]
     for s in starts:
@@ -94,7 +104,7 @@ def scrub(path, seconds=3.0, rate=30, span=8.0):
     """Dragging the playhead over `span` seconds of the file for `seconds`, forwards then back: ms until each picture."""
     inf = videoreader.info(path)
     w, h = inf["w"] // 2, inf["h"] // 2
-    readers = videoreader.Readers(preview=True)
+    readers = new_readers()
     scrubber = getattr(readers, "scrub", None)        # (a later stage's quick picture while dragging)
     n = round(seconds * rate)
     times = []
@@ -131,7 +141,7 @@ def proxy(path):
 
         th = threading.Thread(target=wait)
         th.start()
-        readers = videoreader.Readers(preview=True)
+        readers = new_readers()
         readers.get(path, 0, w, h)
         step, times, i = US / inf["fps"], [], 1
         while not done and i < 600:
@@ -159,10 +169,12 @@ def main():
     ap.add_argument("--no-gpu", action="store_true", help="with the 設定 switch GPU 加速 off")
     ap.add_argument("--max-streams", type=int, default=0, help="keep at most this many ffmpeg streams open (a software 4K HEVC "
                     "decoder holds ~0.9 GB: 3 fit under a 3.5 GB memory limit); play with more streams than this is left out")
+    ap.add_argument("--rgba", action="store_true", help="pictures as RGBA (an export's, the CPU renderer's), not the preview's YUV")
     ap.add_argument("--json")
     ap.add_argument("--compare")
     a = ap.parse_args()
     gpu.enabled = not a.no_gpu
+    YUV[0] = not a.rgba
     videoreader.ENGINE = False                       # (no engine here: a jump starts a stream)
     if a.max_streams:
         videoreader.MAX_STREAMS = a.max_streams

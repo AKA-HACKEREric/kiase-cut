@@ -22,7 +22,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QImage, QTransform
 
-from . import assets, camera, components, curves, fx, gpusync, lights, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions
+from . import assets, camera, components, curves, fx, gpusync, lights, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, videoreader
 from .i18n import tr
 from .render import TEXT_FIELDS, US, quantize
 
@@ -171,6 +171,21 @@ out vec4 frag;
 void main() { frag = texelFetch(src, clamp(ivec2(gl_FragCoord.xy), box.xy, box.zw), 0); }
 """
 
+YUV_RGB = """#version 330
+uniform sampler2D y_tex;     // a video picture as it was decoded (videoreader.YuvImage): its Y values,
+uniform sampler2D c_tex;     // and its U, V pairs, one for 2 x 2 pixels
+uniform mat3 to_rgb;         // videoreader.yuv_to_rgb
+uniform vec3 offsets;
+out vec4 frag;
+void main() {
+    // as ffmpeg makes RGBA of a 4:2:0 picture, which is what the same frame read as RGBA shows (an export, a jump's picture):
+    // a colour value for each of its 2 x 2 pixels, and the result cut to a whole value, not rounded - within 2 of 255 of it
+    ivec2 at = ivec2(gl_FragCoord.xy);
+    vec3 yuv = vec3(texelFetch(y_tex, at, 0).r, texelFetch(c_tex, at / 2, 0).rg) + offsets;
+    frag = vec4(floor(clamp(to_rgb * yuv, 0.0, 1.0) * 255.0 + 0.001) / 255.0, 1.0);
+}
+"""
+
 MIX_COVER = """#version 330
 uniform vec2 size;
 uniform sampler2D a_tex;     // before
@@ -250,9 +265,10 @@ class GL:
         self.mixer = ctx.program(vertex_shader=VERTEX, fragment_shader=MIX)
         self.coverer = ctx.program(vertex_shader=VERTEX, fragment_shader=MIX_COVER)
         self.edger = ctx.program(vertex_shader=VERTEX, fragment_shader=EDGE_BOX)
+        self.yuv = None if fx.use_gles() else ctx.program(vertex_shader=VERTEX, fragment_shader=YUV_RGB)    # (None: YuvImages are turned into QImages)
         self.vbo = ctx.buffer(reserve=4 * 2 * 4, dynamic=True)
         self.vao = {id(p): ctx.vertex_array(p, [(self.vbo, "2f", "pos")])
-                    for p in (self.composite, self.mixer, self.coverer, self.edger)}
+                    for p in (self.composite, self.mixer, self.coverer, self.edger, self.yuv) if p is not None}
         self.fx = fx.Engine(mgl, ctx)
         self.solids = None              # mesh3d.Drawer, made when a 立體 object is first drawn
         self.shadows = None             # shadows.Maps, made when a light first casts shadows
@@ -262,6 +278,7 @@ class GL:
         self.frame_no = 0
         self.moving = {}                # (w, h) -> [texture], reused every frame (video frames)
         self.moving_used = {}
+        self.moving_yuv = {}            # (w, h, "yuv") -> [(Y texture, UV texture, the RGBA Layer they are drawn into)], reused as moving
         self.free = {}                  # (w, h) -> [Layer], the sizes least recently given back first
         self.free_bytes = 0             # what they hold
         self.frame_keys = set()         # the layer sizes asked for while this frame is drawn
@@ -316,6 +333,11 @@ class GL:
     def frame_texture(self, img):
         """(texture, straight alpha) for a picture used once (a video frame): textures of each
         size are reused from frame to frame."""
+        if isinstance(img, videoreader.YuvImage):
+            if self.yuv is None:
+                img = img.toImage()
+            else:
+                return self._yuv_texture(img), True
         size = (img.width(), img.height())
         pool = self.moving.setdefault(size, [])
         n = self.moving_used.get(size, 0)
@@ -327,6 +349,41 @@ class GL:
         self.moving_used[size] = n + 1
         tex = pool[n]
         return tex, self._upload(tex, img)
+
+    def _yuv_texture(self, img):
+        """The RGBA texture of a video picture sent as YUV (videoreader.YuvImage): its two planes are uploaded as they are (3 MB
+        of a 1080p picture where RGBA is 8) and the shader makes the colours. What is being drawn into stays as it was."""
+        key = (img.w, img.h, "yuv")
+        pool = self.moving_yuv.setdefault(key, [])
+        n = self.moving_used.get(key, 0)
+        if n >= len(pool):
+            y, c = self.ctx.texture((img.w, img.h), 1), self.ctx.texture((img.w // 2, img.h // 2), 2)
+            for tex in (y, c):
+                tex.filter = (self.mgl.NEAREST, self.mgl.NEAREST)
+                tex.repeat_x = tex.repeat_y = False
+            pool.append((y, c, Layer(self, img.w, img.h)))
+        self.moving_used[key] = n + 1
+        y, c, lay = pool[n]
+        ys, cs = img.planes()
+        y.write(ys)
+        c.write(cs)
+        was, view = self.ctx.fbo, self.ctx.viewport
+        prog = self.yuv
+        self._quad(lay, [QPointF(0, 0), QPointF(lay.w, 0), QPointF(0, lay.h), QPointF(lay.w, lay.h)])
+        if "size" in prog:
+            prog["size"].value = (lay.w, lay.h)
+        m, off = videoreader.yuv_to_rgb(img.matrix, img.full)
+        prog["to_rgb"].value = (m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8])      # (column first)
+        prog["offsets"].value = off
+        y.use(0)
+        c.use(1)
+        prog["y_tex"].value, prog["c_tex"].value = 0, 1
+        self.ctx.disable(self.mgl.BLEND)
+        self.vao[id(prog)].render(self.mgl.TRIANGLE_STRIP)
+        if was is not None:
+            was.use()
+            self.ctx.viewport = view
+        return lay.tex
 
     def new_frame(self):
         self.moving_used.clear()
@@ -1003,6 +1060,9 @@ class GLRenderer(render.Renderer):
             pic = self.video_frame(path, int(t % long_) if long_ > 0 else int(t), *size) if self.video_frame else None
             if pic is None or pic.isNull():
                 return None
+            if isinstance(pic, videoreader.YuvImage):          # (its colours are made now: the solid asks for the texture in the middle of drawing)
+                held = self.gl.frame_texture(pic)
+                return (lambda: held), pic.width() / max(pic.height(), 1)
             return (lambda: self.gl.frame_texture(pic)), pic.width() / max(pic.height(), 1)
         try:
             pic = self.image(path, *size)
@@ -1673,6 +1733,12 @@ def alone_card():
         return ctx.info.get("GL_RENDERER", "")
     finally:
         ctx.release()
+
+
+def draws_yuv(renderer):
+    """Whether the renderer draws video pictures sent as they were decoded (videoreader.YuvImage) without turning them into
+    QImages first: the GL one on desktop OpenGL."""
+    return isinstance(renderer, GLRenderer) and renderer.gl.yuv is not None
 
 
 def make(video_frame=None, shared=False):

@@ -405,6 +405,7 @@ def main():
     ap.add_argument("--frames", type=int, default=120)
     ap.add_argument("--width", type=int, default=1920, help="the width frames are drawn at (the preview's size; the project stays 1920 x 1080)")
     ap.add_argument("--flat", action="store_true")
+    ap.add_argument("--rgba", action="store_true", help="video pictures as RGBA, as an export reads them (not the preview's YUV)")
     ap.add_argument("--breakdown", action="store_true")
     ap.add_argument("--media", default=os.path.join(tempfile.gettempdir() if os.name == "nt" else
                                                     os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "kiasecut-bench"))
@@ -419,6 +420,7 @@ def main():
     videoreader.ENGINE = False                       # (no engine here: a jump starts a stream)
     readers = videoreader.Readers(preview=True)
     r = glrender.make(lambda path, us, w, h: readers.get(path, us, w, h))
+    readers.yuv = glrender.draws_yuv(r) and not a.rgba
     card = r.gl.ctx.info.get("GL_RENDERER", "?") if hasattr(r, "gl") else "CPU (QPainter)"
     budget = 1000.0 / FPS
     pw, ph = a.width, round(a.width * 9 / 16)
