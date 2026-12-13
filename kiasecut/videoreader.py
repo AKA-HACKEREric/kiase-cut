@@ -25,6 +25,16 @@ Seek prefetch (Readers.prefetch): when the playhead stops after a jump, the play
 streams it will need right there and decodes the next half second into memory, so pressing
 play does not wait for ffmpeg to start (the first play after a jump stuttered).
 
+YUV pictures (Readers.yuv, the preview on the GL renderer): ffmpeg turning every picture into RGBA and sending 4 bytes a pixel
+was most of what a stream cost (a 1080p picture: 8 MB). A 4:2:0 file's pictures are sent as they are decoded instead - NV12,
+1.5 bytes a pixel - as a YuvImage, and the renderer's shader makes the colours (glrender.py). A 10-bit file's too, made 8-bit
+where they are decoded, as its RGBA pictures are (sent as P010, 16 bits a value, a 4K HEVC picture took 10.5 ms where RGBA takes
+10.9 and NV12 6.8, for a difference of 1 in 255 on layers that are 8-bit anyway). At the file's own size an 8-bit file's picture
+is the one RGBA gives (within 2 of 255); read smaller, and for a 10-bit file, colour has half the picture's detail, as in a
+preview proxy, and coloured edges are a little softer.
+Exports, the CPU renderer, files that are not 4:2:0 (a 4:4:4 screen recording would lose colour detail) and transparent ones
+get RGBA pictures as before.
+
 Readers belong to one thread (the player's worker, or an export): each makes its own.
 """
 import collections
@@ -55,8 +65,9 @@ _info_lock = threading.Lock()
 
 
 def info(path):
-    """{w, h, fps, codec, pix, matrix, alpha} of a video file's first picture stream (cached), or None. pix: ffmpeg's name of
-    its pixel format ("yuv420p", "yuv420p10le", ...).
+    """{w, h, fps, codec, pix, matrix, space, full, alpha} of a video file's first picture stream (cached), or None. pix: ffmpeg's
+    name of its pixel format ("yuv420p", "yuv420p10le", ...); space: the file's own colour matrix tag ("" without one); full: its
+    values use the whole range (0-255) instead of video levels (16-235).
     matrix is the YUV -> RGB matrix: the file's own, or for an untagged file BT.709 from 720
     lines up and BT.601 below, as MLT (the engine and the export) decides. alpha: a WebM
     stream carries transparency (its alpha_mode tag)."""
@@ -67,7 +78,7 @@ def info(path):
     res = None
     try:
         r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space:stream_tags=alpha_mode",
+                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range:stream_tags=alpha_mode",
                             "-of", "json", path],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
         s = json.loads(r.stdout)["streams"][0]
@@ -80,7 +91,8 @@ def info(path):
         tagged = s.get("color_space") not in (None, "", "unknown", "reserved")
         matrix = "auto" if tagged else ("bt709" if int(s["height"]) >= 720 else "bt601")
         res = {"w": int(s["width"]), "h": int(s["height"]), "fps": fps, "codec": s.get("codec_name", ""),
-               "pix": s.get("pix_fmt", ""), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1"}
+               "pix": s.get("pix_fmt", ""), "space": s.get("color_space") if tagged else "",
+               "full": s.get("color_range") == "pc" or str(s.get("pix_fmt", "")).startswith("yuvj"), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1"}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
         res = None
     with _info_lock:
@@ -102,6 +114,76 @@ def alpha_decoder(inf):
     if inf.get("alpha"):
         return {"vp8": "libvpx", "vp9": "libvpx-vp9"}.get(inf["codec"])
     return None
+
+
+YUV_SPACES = {"bt709": "bt709", "smpte170m": "bt601", "bt470bg": "bt601", "bt2020nc": "bt2020"}     # a file's tag -> the matrix
+YUV_COEFFS = {"bt601": (0.299, 0.114), "bt709": (0.2126, 0.0722), "bt2020": (0.2627, 0.0593)}        # Kr, Kb
+
+
+def yuv_format(inf):
+    """How the file's pictures are sent without turning them into RGBA: {matrix: "bt601" / "bt709" / "bt2020", full: whole-range
+    values} - as NV12 - or None for a file that is sent as RGBA (not 4:2:0 at 8 or 10 bits, transparent, or with a colour matrix
+    the shader does not know)."""
+    matrix = inf["matrix"] if inf["matrix"] != "auto" else YUV_SPACES.get(inf.get("space"))
+    if inf.get("pix") not in gpu.HW_PIXELS or inf.get("alpha") or matrix not in YUV_COEFFS:
+        return None
+    return {"matrix": matrix, "full": bool(inf.get("full"))}
+
+
+def yuv_to_rgb(matrix, full):
+    """(a 3 x 3 matrix as 9 numbers, row by row, and 3 offsets): rgb = M (yuv + offsets), yuv being the picture's three 8-bit
+    values as a texture gives them (0-1)."""
+    kr, kb = YUV_COEFFS[matrix]
+    kg = 1 - kr - kb
+    ys, cs, y0 = (1.0, 1.0, 0.0) if full else (255 / 219, 255 / 224, 16 / 255)
+    c0 = 128 / 255
+    rows = ((ys, 0.0, 2 * (1 - kr) * cs), (ys, -2 * kb * (1 - kb) / kg * cs, -2 * kr * (1 - kr) / kg * cs), (ys, 2 * (1 - kb) * cs, 0.0))
+    return tuple(v for row in rows for v in row), (-y0, -c0, -c0)
+
+
+class YuvImage:
+    """A video picture as ffmpeg decoded it (NV12): `data` holds w x h bytes of Y, then (w / 2) x (h / 2) pairs of U, V; w and h
+    even. matrix, full: yuv_format's. It answers width(), height() and isNull() as a QImage does; the GL renderer draws it
+    (GL.frame_texture), toImage() is the QImage of it."""
+    __slots__ = ("w", "h", "matrix", "full", "data")
+
+    def __init__(self, w, h, matrix, full, data=None):
+        self.w, self.h, self.matrix, self.full = w, h, matrix, full
+        self.data = bytearray(self.size(w, h)) if data is None else data
+
+    @staticmethod
+    def size(w, h):
+        return w * h * 3 // 2
+
+    def width(self):
+        return self.w
+
+    def height(self):
+        return self.h
+
+    def isNull(self):
+        return False
+
+    def planes(self):
+        """(the Y values, the U, V pairs) as parts of data."""
+        view = memoryview(self.data)
+        return view[:self.w * self.h], view[self.w * self.h:]
+
+    def toImage(self):
+        """The picture as an RGBA QImage (worked out here, as the shader does: for what cannot draw YUV)."""
+        import numpy as np
+        w, h = self.w, self.h
+        a = np.frombuffer(self.data, np.uint8).astype(np.float32) / 255.0
+        yuv = np.empty((h, w, 3), np.float32)
+        yuv[..., 0] = a[:w * h].reshape(h, w)
+        yuv[..., 1:] = a[w * h:].reshape(h // 2, w // 2, 2).repeat(2, 0).repeat(2, 1)
+        m, off = yuv_to_rgb(self.matrix, self.full)
+        rgb = (yuv + np.array(off, np.float32)) @ np.array(m, np.float32).reshape(3, 3).T
+        img = QImage(w, h, QImage.Format_RGBA8888)
+        out = np.frombuffer(img.bits(), np.uint8).reshape(h, w, 4)
+        out[..., :3] = np.clip(rgb * 255.0 + 0.001, 0, 255)
+        out[..., 3] = 255
+        return img
 
 
 def _spawn(cmd, frame_bytes):
@@ -137,13 +219,15 @@ class Stream:
     """One ffmpeg process sending frames of `path` from start_us on, at w x h; decoder: the
     one to use instead of ffmpeg's choice (alpha_decoder). hw: how the card decodes and scales it
     (gpu.decode_on_gpu: "cuda", "vaapi", "d3d11va", "qsv"; True is "cuda"), or nothing for the CPU; codec: the file's, which
-    Quick Sync wants named.
+    Quick Sync wants named. yuv: yuv_format's answer - the frames are YuvImages, not turned into RGBA - or None for RGBA QImages.
 
     A thread of its own reads the frames as ffmpeg sends them, straight into new pictures, and keeps up to
     `depth` of them waiting (PUMP_AHEAD; fill() asks for more): the renderer's thread only takes them. Read
     and copied there, a 1080p frame cost it ~7 ms of the frame's time."""
 
-    def __init__(self, path, start_us, w, h, fps, hw, matrix="auto", decoder=None, codec="h264"):
+    def __init__(self, path, start_us, w, h, fps, hw, matrix="auto", decoder=None, codec="h264", yuv=None):
+        self.yuv = yuv
+        self.frame_bytes = YuvImage.size(w, h) if yuv else w * h * 4
         self.path, self.start_us, self.w, self.h, self.fps, self.hw = path, start_us, w, h, fps, "cuda" if hw is True else (hw or None)
         self.index = -1                      # frame last read (frame i is at start_us + i / fps)
         self.image = None
@@ -154,14 +238,16 @@ class Stream:
         self.depth = PUMP_AHEAD              # how many the thread keeps waiting
         self.cv = threading.Condition()
         self.closed = False
-        cmd = self.command(path, start_us, w, h, fps, hw, matrix, decoder, codec)
-        self.proc, self.out = _spawn(cmd, w * h * 4)
+        cmd = self.command(path, start_us, w, h, fps, hw, matrix, decoder, codec, yuv)
+        self.proc, self.out = _spawn(cmd, self.frame_bytes)
         self.thread = threading.Thread(target=self._pump, name="video-stream", daemon=True)
         self.thread.start()
 
     @staticmethod
-    def command(path, start_us, w, h, fps, hw=None, matrix="auto", decoder=None, codec="h264"):
-        """The ffmpeg command sending the RGBA frames of `path` from start_us on, at w x h."""
+    def command(path, start_us, w, h, fps, hw=None, matrix="auto", decoder=None, codec="h264", yuv=None):
+        """The ffmpeg command sending the frames of `path` from start_us on, at w x h: RGBA, or with yuv (yuv_format) as they
+        are decoded - NV12, scaled (and made 8-bit) but with their values untouched (the range is named on both sides: an older ffmpeg
+        squeezed a whole-range picture into video levels on its own)."""
         hw = "cuda" if hw is True else (hw or None)
         cmd = [find_ffmpeg(), "-v", "error", "-nostdin"]
         if hw == "cuda":
@@ -171,6 +257,12 @@ class Stream:
         if decoder:
             cmd += ["-c:v", decoder]
         cmd += ["-ss", f"{max(0, start_us) / US:.6f}", "-i", path, "-an", "-sn", "-dn"]
+        if yuv:
+            rng = "pc" if yuv["full"] else "tv"
+            vf = (f"scale_cuda=w={w}:h={h}:format=nv12,hwdownload,format=nv12" if hw == "cuda"
+                  else gpu.hw_scale(hw, w, h) if hw
+                  else f"scale={w}:{h}:flags=bicubic:in_range={rng}:out_range={rng},format=nv12")
+            return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "nv12", "-"]
         to_rgb = f"in_color_matrix={matrix},format=rgba"
         vf = (f"scale_cuda=w={w}:h={h}:format=nv12,hwdownload,format=nv12,scale={to_rgb}" if hw == "cuda"
               else f"{gpu.hw_scale(hw, w, h)},scale={to_rgb}" if hw
@@ -179,11 +271,15 @@ class Stream:
 
     def _read_picture(self):
         """The next frame from ffmpeg as a new picture (read into its own memory), or None at the end."""
-        img = QImage(self.w, self.h, QImage.Format_RGBA8888)
-        if img.isNull():
-            return None
-        buf = img.bits()
-        got, size, raw = 0, self.w * self.h * 4, self.out
+        if self.yuv:
+            img = YuvImage(self.w, self.h, self.yuv["matrix"], self.yuv["full"])
+            buf = memoryview(img.data)
+        else:
+            img = QImage(self.w, self.h, QImage.Format_RGBA8888)
+            if img.isNull():
+                return None
+            buf = img.bits()
+        got, size, raw = 0, self.frame_bytes, self.out
         while got < size:
             n = raw.readinto(buf[got:size])           # (without the GIL)
             if not n:
@@ -263,6 +359,7 @@ class Stream:
 class Readers:
     def __init__(self, proxy_dir=None, preview=False):
         self.preview = preview               # the preview's: pictures read smaller than the file may be scaled by the card's decoder
+        self.yuv = False                     # the renderer draws YuvImages (the GL one; set by who makes it): 4:2:0 files are not turned into RGBA
         self.proxy_dir = proxy_dir           # where preview proxies live (proxies.py); None: the files themselves (exports)
         self.proxied = {}                    # path -> (proxy path, its size) once it is made
         self.streams = []
@@ -303,10 +400,11 @@ class Readers:
         recent.append(us)
         del recent[:-4]
         sw, sh = stream_size(inf["w"], inf["h"], w, h)
+        yuv = yuv_format(inf) if self.yuv else None
         self.clock += 1
         best = None
         for s in self.streams:
-            if s.path == path and (s.w, s.h) == (sw, sh):
+            if s.path == path and (s.w, s.h) == (sw, sh) and s.yuv == yuv:
                 i = s.index_of(us)
                 if self.frame and s.read_in == self.frame and i > s.index:
                     continue                         # (another clip's, this frame)
@@ -322,7 +420,7 @@ class Readers:
                 return img
         if not follows and ENGINE and not proxy:     # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
             return None
-        return self._start(path, us, sw, sh, inf)
+        return self._start(path, us, sw, sh, inf, yuv)
 
     def prefetch(self, path, us, w, h, seconds=0.5, stop=lambda: False):
         """Have a stream of path at source time us (started now unless one is there) with the
@@ -332,16 +430,17 @@ class Readers:
         if inf is None or not find_ffmpeg() or stop():
             return
         sw, sh = stream_size(inf["w"], inf["h"], w, h)
-        s = next((s for s in self.streams if s.path == path and (s.w, s.h) == (sw, sh)
+        yuv = yuv_format(inf) if self.yuv else None
+        s = next((s for s in self.streams if s.path == path and (s.w, s.h) == (sw, sh) and s.yuv == yuv
                   and s.index <= s.index_of(us) <= s.index + len(s.ahead)), None)
         if s is None:
-            if self._start(path, us, sw, sh, inf) is None:
+            if self._start(path, us, sw, sh, inf, yuv) is None:
                 return
             s = self.streams[-1]
         self.recent.setdefault(path, []).append(us)
         s.fill(math.ceil(seconds * s.fps) + 1, stop)
 
-    def _start(self, path, us, w, h, inf):
+    def _start(self, path, us, w, h, inf, yuv=None):
         decoder = alpha_decoder(inf)
         hw = (not decoder and path not in self.no_gpu
               and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
@@ -349,13 +448,13 @@ class Readers:
             old = min(self.streams, key=lambda s: s.used)
             old.close()
             self.streams.remove(old)
-        s = Stream(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"])
+        s = Stream(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"], yuv)
         img = s.read_to(0)
         if img is None:
             s.close()
             if hw:                               # the card could not: the CPU does it from now on
                 self.no_gpu.add(path)
-                return self._start(path, us, w, h, inf)
+                return self._start(path, us, w, h, inf, yuv)
             return None
         s.used = self.clock
         s.read_in = self.frame

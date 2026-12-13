@@ -392,6 +392,7 @@ class Worker(QObject):
         engine for a single jump."""
         if not self.playing:
             self.asked.append((path, us, w, h))
+        self.readers.yuv = glrender.draws_yuv(self.renderer)
         img = self.readers.get(path, us, w, h)
         if img is not None:
             return img

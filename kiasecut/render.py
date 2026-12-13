@@ -217,6 +217,12 @@ class Renderer:
         self._probe = None
 
     # -- assets -----------------------------------------------------------------------------------
+    def video_image(self, path, us, w, h):
+        """video_frame's picture as a QImage, or None (the preview's readers send the GL renderer pictures as they were decoded,
+        videoreader.YuvImage: what is painted here gets the QImage of one)."""
+        pic = self.video_frame(path, us, w, h) if self.video_frame else None
+        return pic.toImage() if hasattr(pic, "toImage") else pic
+
     def asset(self, p, w, h):
         """A built-in asset with parameters p (assets.at) drawn for about w x h px: at the next
         power of two at or above it, so it stays sharp (as SVG files are)."""
@@ -1199,8 +1205,7 @@ class Renderer:
                                       comp["feather"])
         if comp.get("video"):
             w, h = max(1, round(comp["width"] * k)), max(1, round(comp["height"] * k))
-            pic = self.video_frame(comp["video"], matte_time(comp, t + mask.get("t_off", 0), fps), w, h) \
-                if self.video_frame else None
+            pic = self.video_image(comp["video"], matte_time(comp, t + mask.get("t_off", 0), fps), w, h)
             if pic is None:
                 pic = QImage(1, 1, QImage.Format_ARGB32_Premultiplied)
                 pic.fill(QColor("white"))
@@ -1609,8 +1614,7 @@ class Renderer:
                     if got:
                         pic, rect = got
             else:
-                pic = self.video_frame(m["path"], project.source_time(c, t),
-                                       max(1, round(tw)), max(1, round(th))) if self.video_frame else None
+                pic = self.video_image(m["path"], project.source_time(c, t), max(1, round(tw)), max(1, round(th)))
                 if pic is None:
                     return
             rect = placed(rect, c.get("place"), bw, bh)
