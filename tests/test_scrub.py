@@ -202,6 +202,38 @@ class ScrubTests(unittest.TestCase):
         self.assertEqual(r.kept.bytes, 0)
 
 
+    def test_a_card_that_gives_up_part_way_hands_the_file_to_the_processor(self):
+        r = videoreader.Readers()
+        inf = videoreader.info(self.path)
+        sw, sh = videoreader.stream_size(inf["w"], inf["h"], 640, 360)
+        old = QImage(sw, sh, QImage.Format_RGBA8888)
+
+        class Dead:
+            path, w, h, yuv, fps, hw, index, read_in, used, image = self.path, sw, sh, None, 30.0, "vaapi", 5, -1, 0, old
+            closed = False
+
+            def index_of(self, us):
+                return round(us * self.fps / S)
+
+            def read_to(self, i):
+                return self.image                        # (nothing more came: it stopped)
+
+            def died(self):
+                return True
+
+            def close(self):
+                self.closed = True
+        dead = Dead()
+        r.streams.append(dead)
+        r.recent[self.path] = [5 * S // 30]
+        img = r.get(self.path, 20 * S // 30, 640, 360)
+        self.assertTrue(dead.closed)
+        self.assertIn(self.path, r.no_gpu)              # (the processor for this file from now on)
+        self.assertIsNot(img, old)
+        self.assertAlmostEqual(self.frame_of(img), 20, delta=1)
+        r.close()
+
+
 class PlayerVideoTests(unittest.TestCase):
     """Where the player's worker takes a video picture from: a drag's pictures at once, the frame itself otherwise."""
 
@@ -262,12 +294,39 @@ class PlayerVideoTests(unittest.TestCase):
         w.readers.keep.assert_not_called()
 
 
+    def test_holding_a_key_steps_frame_by_frame_and_a_jump_is_a_drag(self):
+        from types import SimpleNamespace
+        from kiasecut.ui import player
+        w = SimpleNamespace(pos=40, last_still=time.monotonic(), last_still_pos=41, quality=0, still_took=0.0, rough=False,
+                            approx=False, in_still=False, dragging=None)
+        seen = []
+        w._show = lambda pos: seen.append(w.dragging)
+        player.Worker._show_still(w)                     # (← held: one frame back, 0.1 s later)
+        w.pos = 20
+        player.Worker._show_still(w)                     # (dragged: twenty frames at once)
+        self.assertEqual(seen, [False, True])
+
+
 class PlayerShareTests(unittest.TestCase):
     def test_the_kept_pictures_come_out_of_the_ram_previews_share(self):
         from kiasecut.ui import player
         self.assertEqual(player.kept_share(1000), 200)
+        self.assertEqual(player.kept_share(100 << 30, on=False), player.KEPT_OFF)     # (RAM 預覽 off: a little only)
         self.assertEqual(player.kept_share(100 << 30), player.KEPT_MOST)
         self.assertLess(player.kept_share(player.cache_limit()), player.cache_limit())
+
+    def test_short_of_memory_half_of_them_go(self):
+        k = scrub.Kept(10 ** 6)
+        short = [False]
+        k.low_memory = lambda: short[0]
+        img = QImage(10, 10, QImage.Format_RGBA8888)
+        for n in range(16):
+            k.put("g", n, img)
+        self.assertEqual(len(k.pictures), 16)
+        short[0] = True
+        for n in range(16, 32):
+            k.put("g", n, img)
+        self.assertLessEqual(len(k.pictures), 16)
 
 
 if __name__ == "__main__":

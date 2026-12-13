@@ -77,6 +77,52 @@ class VariantKeyTests(unittest.TestCase):
             edit.set_keys(lvl, plain["id"], "params", V, [[0, a, 0, 0, 0, 0]])
         edit.set_param(lvl, c["id"], "params", V, a)
 
+    def test_both_halves_of_a_split_instance_pick_from_the_set(self):
+        root, kid, a, b, c = setup()
+        lvl = root["compounds"][kid]
+        edit.set_keys(lvl, c["id"], "params", V, [[0, a, 0, 0, 0, 0], [c["duration_us"] - 1000, b, 0, 0, 0, 0]])
+        edit.ROOTS.append(root)
+        try:
+            right = edit.split(lvl, c["id"], c["start_us"] + c["duration_us"] // 2)
+        finally:
+            edit.ROOTS.pop()
+        self.assertEqual([k for _n, k in components.variant_choices(right)], [a, b])
+        self.assertIs(components._variant(right, right["duration_us"] - 1)["compound"], root["compounds"][b])   # (its key)
+
+    def test_a_variant_holding_the_instance_s_own_component_is_refused(self):
+        root, kid, a, b, c = setup()
+        comps = root["compounds"]
+        edit.ROOTS.append(root)
+        try:                                                           # (an instance of a, inside b; then it is keyed to b)
+            edit.place_compound(root, comps[b], a, None, 0)
+            edit.flatten_static(comps[b], root["fps"])
+            project.link(root)
+            k = next(x for x in project.walk_clips(comps[b]["tracks"]) if x.get("compound_id") == a)
+            with self.assertRaises(edit.EditError):
+                edit.set_param(comps[b], k["id"], "params", V, b)     # (b would draw itself)
+            edit.set_param(comps[kid], c["id"], "params", V, b)       # (on the artboard: fine)
+        finally:
+            edit.ROOTS.pop()
+
+    def test_an_instance_is_outlined_as_big_as_the_variant_it_shows(self):
+        from kiasecut import canvasgeo
+        root, kid, a, b, c = setup()
+        lvl = root["compounds"][kid]
+        edit.ROOTS.append(root)
+        try:
+            edit.resize_compound(root, b, (root["compounds"][a]["width"] * 2, root["compounds"][a]["height"]), scale=1.0)
+        finally:
+            edit.ROOTS.pop()
+        project.link(root)
+        c = edit.find(lvl, c["id"])[1]
+        before = canvasgeo.base_size(c, lvl["width"], lvl["height"], 0)
+        edit.set_param(lvl, c["id"], "params", V, b)
+        after = canvasgeo.base_size(c, lvl["width"], lvl["height"], 0)
+        drawn = components.content(c, 0)
+        self.assertEqual((drawn["width"], drawn["height"]), (root["compounds"][b]["width"], root["compounds"][b]["height"]))
+        self.assertAlmostEqual(after[0] / after[1], drawn["width"] / drawn["height"], 3)
+        self.assertNotAlmostEqual(after[0] / after[1], before[0] / before[1], 2)
+
     def test_the_importer_brings_the_others_along(self):
         from kiasecut.importers import kdesign as importer
         root, kid, a, b, _c = setup()

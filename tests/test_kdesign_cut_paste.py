@@ -60,6 +60,7 @@ class Base(unittest.TestCase):
         workspace.ensure_info(p, self.file)
         workspace.save(p, self.file, backup=False)
         self.cut = MainWindow()
+        self.addCleanup(self.cut.player.shutdown)                      # (after close: with a project open it stops nothing)
         self.addCleanup(self.cut.close)
         self.addCleanup(lambda: setattr(self.cut, "dirty", False))
         self.assertTrue(self.cut.open_path(self.file))
@@ -151,6 +152,18 @@ class DesignToCut(Base):
         self.assertEqual(len(mine), 1)                                 # (the second paste shows the project's own)
         shown = [k["compound_id"] for c in self.clips() for k in edit.layers(comps[c["compound_id"]])]
         self.assertEqual(shown, mine * 2)
+
+
+    def test_a_style_copied_there_is_not_pasted_as_the_clips_copied_before(self):
+        self.cut.apply("t", edit.add_text, 0, "one")
+        (c,) = self.clips()
+        self.cut.timeline.set_selection({c["id"]}, c["id"])
+        self.cut.do_copy()
+        w, s = self.design()
+        self.pick(s, "Rectangle")
+        w.copy_style()
+        self.cut.do_paste()
+        self.assertEqual(len(self.clips()), 1)                         # (nothing: not the text copied before)
 
 
 class CutToDesign(Base):

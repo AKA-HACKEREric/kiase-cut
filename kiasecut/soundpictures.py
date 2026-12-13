@@ -169,11 +169,12 @@ def paint(kind, values, sound, level_us, w, h, unit, name=None):
     img = QImage(max(1, int(w)), max(1, int(h)), QImage.Format_ARGB32_Premultiplied)
     img.fill(QColor(0, 0, 0, 0))
     p = QPainter(img)
-    p.setRenderHints(QPainter.Antialiasing)
-
-    if kind == "waveform":
-        _waveform(p, values, sound, level_us, img.width(), img.height(), unit)
-    else:
-        _spectrum(p, values, sound, level_us, img.width(), img.height(), unit, memo)
-    p.end()
+    try:  # (an error with a painter still on its picture: Qt crashes when the picture goes)
+        p.setRenderHints(QPainter.Antialiasing)
+        if kind == "waveform":
+            _waveform(p, values, sound, level_us, img.width(), img.height(), unit)
+        else:
+            _spectrum(p, values, sound, level_us, img.width(), img.height(), unit, memo)
+    finally:
+        p.end()
     return img

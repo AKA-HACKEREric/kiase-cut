@@ -113,7 +113,7 @@ class CopyTests(Base):
         ext = document.extents(document.boxes(s.level(), 0, only=set(ids)))
         w.copy_layers()
         md = QGuiApplication.clipboard().mimeData()
-        self.assertEqual(set(md.formats()), {sysclip.MIME, "image/png", "image/svg+xml"})
+        self.assertEqual(set(md.formats()), {sysclip.MIME, "image/png", "image/svg+xml", sysclip.QT_IMAGE})
         self.assertEqual(md._made, {})                                 # (nothing drawn by the copy itself)
         got = sysclip.from_json(md.data(sysclip.MIME))
         self.assertEqual((got["kind"], got["source"], len(got["clips"]["items"])), ("layers", "KiaseDesign", 2))
@@ -186,7 +186,92 @@ class CopyTests(Base):
         self.assertEqual(named(s.level(), "Ellipse")["asset"]["color"], named(s.level(), "Rectangle")["asset"]["color"])
 
 
+class KeptTests(Base):
+    def test_programs_reading_only_the_system_s_picture_get_it(self):
+        w, s = self.demo()
+        self.pick(s, "Rectangle")
+        w.copy_layers()
+        md = QGuiApplication.clipboard().mimeData()
+        self.assertTrue(md.hasImage())                                 # (Windows: the system's bitmap is made of it)
+        img = md.imageData()
+        png = QImage.fromData(md.data("image/png"), "PNG")
+        self.assertEqual((img.width(), img.height()), (png.width(), png.height()))
+
+    def test_the_picture_is_never_huge(self):
+        w, s = self.demo()
+        self.pick(s, "Rectangle", "Ellipse")
+        w.copy_layers()
+        old, sysclip.PICTURE_MAX = sysclip.PICTURE_MAX, 64
+        try:
+            png = QImage.fromData(QGuiApplication.clipboard().mimeData().data("image/png"), "PNG")
+        finally:
+            sysclip.PICTURE_MAX = old
+        self.assertEqual(max(png.width(), png.height()), 64)
+
+    def test_what_was_copied_stays_when_the_window_goes(self):
+        w, s = self.demo()
+        self.pick(s, "Rectangle")
+        w.copy_layers()
+        md = QGuiApplication.clipboard().mimeData()
+        md.data("image/png")                                           # (a clipboard manager asked for the picture)
+        w.shutdown()
+        md = QGuiApplication.clipboard().mimeData()
+        self.assertIsNotNone(sysclip.get(md))                          # (still there: KiaseCut, another KiaseDesign paste it)
+        self.assertEqual(set(md.formats()), {sysclip.MIME, "image/png", sysclip.QT_IMAGE})    # (only what was drawn)
+        self.assertTrue(len(md.data("image/png")))
+        self.assertEqual(len(md.data("image/svg+xml")), 0)            # (nothing drawn any more)
+
+    def test_kiasecut_s_clips_come_in_layer_order(self):
+        clip = lambda n, t: {"id": n, "type": "text", "name": n, "start_us": t, "duration_us": 1, "text": {"content": n}}  # noqa: E731
+        p = {"anchor_us": 0, "items": [{"track": "low", "kind": "video", "clip": clip("下", 0)},
+                                        {"track": "high", "kind": "video", "clip": clip("上", 2_000_000)}],
+             "compounds": {}, "live": {}}
+        got = sysclip.from_json(sysclip.from_kiasecut(p, (640, 360), tracks=["low", "high"]))
+        self.assertEqual([it["clip"]["name"] for it in got["clips"]["items"]], ["上", "下"])     # (the top track's first)
+        self.assertEqual([it["clip"]["name"] for it in p["items"]], ["下", "上"])               # (KiaseCut's own: as it was)
+
+    def test_sounds_and_videos_inside_kiasecut_s_groups_are_left_out(self):
+        clip = lambda n, kind: {"id": n, "type": kind, "name": n, "start_us": 0, "duration_us": 1}  # noqa: E731
+        p = {"kind": "layers", "source": sysclip.KIASECUT, "clips": {
+            "items": [{"track": "t", "kind": "video", "clip": dict(clip("g", "group"), compound_id="k1")}],
+            "compounds": {"k1": {"tracks": [{"id": "a", "kind": "video", "clips": [clip("v", "video"), clip("x", "text")]},
+                                            {"id": "b", "kind": "audio", "clips": [clip("s", "audio")]}]}}}}
+        got, left = sysclip.for_design(p)
+        self.assertEqual(left, 2)
+        self.assertEqual([c["id"] for t in got["clips"]["compounds"]["k1"]["tracks"] for c in t["clips"]], ["x"])
+        self.assertEqual(len(p["clips"]["compounds"]["k1"]["tracks"][0]["clips"]), 2)        # (what was given: untouched)
+
+
 class PasteInTests(Base):
+    def test_an_svg_painted_by_css_or_dashed_stays_as_it_looks(self):
+        w, s = self.demo()
+        css = ('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><style>.a{fill:#ff0000}</style>'
+               '<rect class="a" width="20" height="20"/><rect x="20" width="20" height="20" fill="#00ff00"/></svg>')
+        self.offer(svg=css)
+        (c,) = w.paste_layers()
+        self.assertEqual(c["type"], "image")                           # (one picture: CSS may paint any part of it)
+        dashed = ('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="20" height="20" fill="#00f"/>'
+                  '<line x1="20" y1="10" x2="40" y2="10" stroke="#000" stroke-dasharray="2 2"/></svg>')
+        shapes, rest, _t = pastein.split_svg(dashed)
+        self.assertEqual([el.tag.rpartition("}")[2] for el in rest.iter()][1:], ["line"])    # (the dashed line: a picture)
+
+    def test_a_file_that_cannot_be_pasted_leaves_the_others(self):
+        w, s = self.demo()
+        good = os.path.join(self.dir, "good.png")
+        img = QImage(20, 10, QImage.Format_ARGB32)
+        img.fill(QColor("#ff0000"))
+        img.save(good)
+        bad = os.path.join(self.dir, "bad.png")
+        with open(bad, "wb") as fh:
+            fh.write(b"not a picture")
+        said = []
+        w.toast = said.append
+        self.offer(urls=[bad, good])
+        made = w.paste_layers()
+        self.assertEqual([c["type"] for c in made], ["image"])
+        self.assertEqual(said, ["略過 1 個不能貼上的檔案"])
+
+
     def test_a_picture(self):
         w, s = self.demo()
         img = QImage(40, 30, QImage.Format_ARGB32)

@@ -535,6 +535,7 @@ class Builder:
         self.clips, self.warnings = [], []
         self.tag = False                    # (KiaseDesign's .free: each clip told the layer it was made of - free_id - and
         self._src, self.at = [], {}         # where each layer was: at[layer id] = its matrix, layer px -> canvas px)
+        self._plain = 0                     # (inside an INSTANCE: its component's layers are not this frame's - not told apart)
 
     # colours and paints
     def colour(self, f):
@@ -665,7 +666,7 @@ class Builder:
     def layer(self, l, parent, as_group=False):
         """Clips of layer l, whose parent's matrix (frame px -> canvas px) is parent. as_group: a group-like layer becomes a
         group clip even when it needs none (it gets an effect)."""
-        if not self.tag or not l.get("id") or (self._src and self._src[-1] == l["id"]):
+        if not self.tag or self._plain or not l.get("id") or (self._src and self._src[-1] == l["id"]):
             return self._layer(l, parent, as_group)
         self.at.setdefault(l["id"], mul(parent, matrix(l)))
         self._src.append(l["id"])
@@ -753,22 +754,27 @@ class Builder:
         frame = kind in ("FRAME", "COMPONENT")
         cut = frame and l.get("clipContent")
         n = len(self.clips)
-        if cut:                                             # (the frame's own box cuts what is in it, and shows its fill)
-            box = {"_t": "RECT", "size": l.get("size"), "radius": l.get("radius"), "fills": fills_of(l), "borders": borders_of(l)}
-            self.masked(box, kids, m, name)
-        else:
-            if frame and (fills_of(l) or borders_of(l)):
-                self.box(dict(l, _t="RECT"), m, name)
-            i = 0
-            while i < len(kids):
-                if kids[i].get("mask") and not hidden(kids[i]):     # (a hidden mask cuts nothing)
-                    j = next((j for j in range(i + 1, len(kids)) if kids[j].get("breakMask") or kids[j].get("mask") and not hidden(kids[j])),
-                             len(kids))
-                    self.masked(kids[i], kids[i + 1:j], m, layer_name(kids[i]))
-                    i = j
-                else:
-                    self.layer(kids[i], m)
-                    i += 1
+        inside = kind == "INSTANCE" and self.tag            # (what it shows is its component's: made of the instance, not of
+        self._plain += inside                               # the component's layers - those are written where they are)
+        try:
+            if cut:                                         # (the frame's own box cuts what is in it, and shows its fill)
+                box = {"_t": "RECT", "size": l.get("size"), "radius": l.get("radius"), "fills": fills_of(l), "borders": borders_of(l)}
+                self.masked(box, kids, m, name)
+            else:
+                if frame and (fills_of(l) or borders_of(l)):
+                    self.box(dict(l, _t="RECT"), m, name)
+                i = 0
+                while i < len(kids):
+                    if kids[i].get("mask") and not hidden(kids[i]):     # (a hidden mask cuts nothing)
+                        j = next((j for j in range(i + 1, len(kids)) if kids[j].get("breakMask") or kids[j].get("mask") and not hidden(kids[j])),
+                                 len(kids))
+                        self.masked(kids[i], kids[i + 1:j], m, layer_name(kids[i]))
+                        i = j
+                    else:
+                        self.layer(kids[i], m)
+                        i += 1
+        finally:
+            self._plain -= inside
         g = self.grouped(n, name, opacity=opacity, force=True)          # (the layers' tree kept as it is in Lunacy)
         if g is not None and not (as_group or opacity < 1 or cut):    # (a plain group: 穿透, as Lunacy's are - what is in it
             g["blend"] = "pass_through"                                 # draws straight on what is under it, so a 背景模糊 sees it)
@@ -791,7 +797,7 @@ class Builder:
         g = self.grouped(n, name, force=True)
         g["matte"] = {"on": True, "show": False, "invert": False, "body": True}
         g["blend"] = "pass_through"                         # (as Lunacy: a 背景模糊 in it sees what is under the group)
-        if self.tag and mask.get("id") and all(ch.get("id") for ch in kids):
+        if self.tag and not self._plain and mask.get("id") and all(ch.get("id") for ch in kids):
             g["free_id"] = "+".join([mask["id"]] + [ch["id"] for ch in kids])     # (no layer of its own: these, side by side)
 
     def _shows(self, f):

@@ -1745,5 +1745,6 @@ TEXTS = {
     "已匯出：{path}": "Exported: {path}",
     "變體": "Variant",
     "沒有這個變體": "No such variant",
+    "這個變體裡面有這個實例所在的元件，不能切換成它": "This variant holds the component this instance is in: it cannot switch to it",
     "回到片段本身的元件（不再切換變體）": "Back to the clip's own component (no more variant switching)",
 }

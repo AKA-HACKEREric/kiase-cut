@@ -150,7 +150,8 @@ def picture_of(path, size=CARD):
             if s.isValid() and s.width() > 2 * size.width() and s.height() > 2 * size.height():
                 f = max(2 * size.width() / s.width(), 2 * size.height() / s.height())
                 r.setScaledSize(QSize(max(1, round(s.width() * f)), max(1, round(s.height() * f))))
-            img = r.read()
+            from ..srgb import to_srgb
+            img = to_srgb(r.read())
         elif k == "video":
             img = _video_frame(path, size)
         elif k == "project":

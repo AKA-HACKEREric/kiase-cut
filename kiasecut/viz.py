@@ -374,10 +374,12 @@ def paint(spec, probe, c, t_us, w, h, design_h, compounds=None, tracks=None):
             return make()
         return probe.cached((name, sig, tt, extra), make)
 
-    {"bars": _bars, "wave": _wave, "scope": _scope, "vector": _vector,
-     "oscilloscope": _oscilloscope, "spectrogram": _spectrogram}[spec["kind"]](
-        p, spec, w, h, u, t_us, window, memo)
-    p.end()
+    try:  # (an error with a painter still on its picture: Qt crashes when the picture goes)
+        {"bars": _bars, "wave": _wave, "scope": _scope, "vector": _vector,
+         "oscilloscope": _oscilloscope, "spectrogram": _spectrogram}[spec["kind"]](
+            p, spec, w, h, u, t_us, window, memo)
+    finally:
+        p.end()
     return img
 
 

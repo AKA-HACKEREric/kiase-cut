@@ -36,7 +36,7 @@ from kiasecut.ui.dockmodel import Group, Split
 from kiasecut.ui.layers import THUMB_H
 from kiasecut.ui.node_editor import NodeEditor
 
-from . import clipboard, document, freefile, kdesign, pastein, prefs, sysclip
+from . import autosave, clipboard, document, freefile, kdesign, pastein, prefs, sysclip
 from kiasecut.ui.canvas import Navigation, Tools
 
 from .canvas import PIXEL_GRID, Canvas
@@ -69,6 +69,30 @@ ABT = "@abt:"              # ... on a track of its own, ABT + its compound id
 FRAME_US = 10 ** 9
 
 
+EXPORT_PX = 200_000_000          # a PNG / JPG / WEBP export bigger than this (pixels) is not made (told: 太大)
+
+
+def _file_name(name):
+    """name fit for a file's name on every system: no folder in it, nothing Windows refuses."""
+    out = "".join("_" if ch in '\\/:*?"<>|' or ord(ch) < 32 else ch for ch in str(name)).strip().rstrip(".")
+    return out or "untitled"
+
+
+def _alone(tracks, c):
+    """tracks with clip c alone shown - in the groups it is in, as it is placed - and every other track hidden (copies of what
+    changes); None when c is not there."""
+    for tr_ in tracks:
+        for k in tr_.get("clips") or []:
+            if k is c or k.get("id") == c.get("id"):
+                got = [k]
+            elif project.is_group(k) and (inner := _alone(k.get("tracks") or [], c)) is not None:
+                got = [dict(k, tracks=inner)]
+            else:
+                continue
+            return [dict(t, clips=got) if t is tr_ else dict(t, hidden=True) for t in tracks]
+    return None
+
+
 UNSAVED = " ●"             # after a tab's name: the document has changes its file does not
 
 
@@ -85,11 +109,17 @@ class Document:
         self.losses_seen = None         # (what saving it as a .free loses, as the user last agreed to)
         self.uid = uuid.uuid4().hex     # (tells this document from another: what was copied here, pasted here)
         self.dup = None                 # (再製 last made: DesignWindow._dup_offset)
+        self.autosaved = None           # (the history when it was last autosaved, and that file: DesignWindow.autosave_now)
         self.mark_saved()
 
     @property
     def title(self):
         return kdesign.name_of(self.path) if self.path else self.untitled
+
+    def mark_unsaved(self):
+        """The document is not what its file holds (brought back from an autosave)."""
+        self._saved = (-1, None, None)
+        self._dirty = None
 
     def mark_saved(self):
         """The document as it is now is what its file holds (or, never saved, what it began as)."""
@@ -152,6 +182,7 @@ class DesignWindow(QMainWindow):
         self.doc_actions = []                              # the actions that need a document in front (off on the home tab)
         self._untitled = 0
         self._going = False                                # shutdown() was called: closing asks nothing more
+        self.autosave_dir = None                           # (start_autosave: where the unsaved tabs are written)
         self.style_clipboard = None                        # the style last copied here (the system clipboard may hold other things since)
         self._thumbs = collections.OrderedDict()           # the layers' small pictures (layer_thumb), the least recently used going first
         self._boards_due = set()                           # artboard rows whose picture is to be drawn again (_board_thumb)
@@ -311,6 +342,7 @@ class DesignWindow(QMainWindow):
         pv.surround = self._surround()
         pv.pixel_grid = PIXEL_GRID if self.pixel_grid_on() else 0.0
         pv.whole_px = True                               # (a drag ends on whole px; Ctrl: free, with the fractions shown)
+        pv.grab_keys = False                             # (R, S... are tools here, whatever is selected: never a grab)
         pv.penFinished.connect(self.on_pen_finished)
         doc.canvas.componentDropped.connect(lambda kid, x, y, d=doc: d is self.doc and self.place_component(kid, (x, y)))
         pv.regionChanged.connect(lambda _r, d=doc: d is self.doc and self.place_label())          # (the view moved or zoomed)
@@ -372,6 +404,9 @@ class DesignWindow(QMainWindow):
         except OSError as exc:
             self.warn(tr("無法開啟「{name}」：{why}").format(name=name, why=exc.strerror or exc))
             return None
+        except Exception as exc:                             # (a file no rule above foresaw: told, never a crash)
+            self.failed(tr("無法開啟「{name}」").format(name=name), exc)
+            return None
         kid = document.first_artboard(root)
         if kid is None:                                      # (a file without one artboard: the window shows artboards)
             edit.ROOTS.append(root)
@@ -389,6 +424,9 @@ class DesignWindow(QMainWindow):
             root, src = freefile.read(path)
         except freefile.Damaged as exc:
             self.warn(tr("無法開啟「{name}」：檔案已損壞，或不是 Lunacy 檔案。").format(name=name), str(exc))
+            return None
+        except Exception as exc:
+            self.failed(tr("無法開啟「{name}」").format(name=name), exc)
             return None
         kid = document.first_artboard(root)
         prefs.add_recent(path)
@@ -424,10 +462,15 @@ class DesignWindow(QMainWindow):
         if not path:
             return False
         path = os.path.abspath(path).replace("\\", "/")
+        if not freefile.is_free(path) and not path.lower().endswith(kdesign.EXT):
+            path += kdesign.EXT
+        other = next((d for d in self.docs if d is not doc and d.path
+                      and os.path.normcase(os.path.realpath(d.path)) == os.path.normcase(os.path.realpath(path))), None)
+        if other is not None:
+            self.warn(tr("「{name}」已經在另一個分頁開著，不能存成它。").format(name=os.path.basename(path)))
+            return False
         if freefile.is_free(path):
             return self._write_free(doc, path)
-        if not path.lower().endswith(kdesign.EXT):
-            path += kdesign.EXT
         if doc.path and freefile.is_free(doc.path):
             doc.save_kind = "kdesign"
         return self._write(doc, path)
@@ -448,21 +491,35 @@ class DesignWindow(QMainWindow):
         except OSError as exc:
             self.warn(tr("無法儲存「{name}」：{why}").format(name=os.path.basename(path), why=exc.strerror or exc))
             return False
+        except Exception as exc:
+            self.failed(tr("無法儲存「{name}」").format(name=os.path.basename(path)), exc)
+            return False
         doc.losses_seen = w.losses
         doc.save_kind = "free"
         doc.path = path
+        if doc is self.doc:
+            project.shown_name = doc.title
         doc.mark_saved()
         prefs.add_recent(path)
         self.update_tab(doc)
         return True
 
     def _write(self, doc, path):
+        missing = []
         try:
-            kdesign.write(path, doc.session.root, doc.kept)
+            kdesign.write(path, doc.session.root, doc.kept, missing=missing)
         except OSError as exc:
             self.warn(tr("無法儲存「{name}」：{why}").format(name=os.path.basename(path), why=exc.strerror or exc))
             return False
+        except Exception as exc:
+            self.failed(tr("無法儲存「{name}」").format(name=os.path.basename(path)), exc)
+            return False
+        if missing:
+            self.warn(tr("「{name}」已儲存，但有 {n} 張圖片找不到，沒有存進檔案。").format(name=os.path.basename(path), n=len(missing)),
+                      "\n".join(missing))
         doc.path = path
+        if doc is self.doc:
+            project.shown_name = doc.title
         doc.mark_saved()
         prefs.add_recent(path)
         self.update_tab(doc)
@@ -526,6 +583,14 @@ class DesignWindow(QMainWindow):
         box.setStyleSheet("QPushButton { border-radius: 0; }")
         box.exec()
         return buttons.get(box.clickedButton(), "cancel")
+
+    def failed(self, text, exc):
+        """Something that should not have failed did: told (its kind and message, the stack as the details), and kept as a
+        crash report (crashreport.py: when one is being kept)."""
+        import traceback
+        from kiasecut import crashreport
+        crashreport.write_exception(text, type(exc), exc, exc.__traceback__)
+        self.warn(f"{text}：{type(exc).__name__}: {exc}", "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
 
     def warn(self, text, detail=""):
         box = QMessageBox(QMessageBox.Warning, "KiaseDesign", text, QMessageBox.Ok, self)
@@ -629,6 +694,7 @@ class DesignWindow(QMainWindow):
         self.current = i
         self.at_home = False
         self.home.hide()
+        project.shown_name = self.doc.title               # (名稱 nodes: the file in front)
         if self.topbar is not None and self.topbar.tabs.currentIndex() != i:
             self.topbar.tabs.setCurrentIndex(i)
         self.stage.canvases.setCurrentWidget(self.preview)
@@ -720,7 +786,12 @@ class DesignWindow(QMainWindow):
 
     def closeEvent(self, e):
         for doc in [] if self._going else list(self.docs):   # (every document with unsaved changes is asked about)
-            if not self.may_close(doc):
+            try:
+                stays = not self.may_close(doc)
+            except Exception:                                # (it stays open: nothing unsaved goes with it)
+                e.ignore()
+                raise
+            if stays:
                 e.ignore()
                 return
         if not self._going:                                  # (the tabs open now: open again next time)
@@ -728,7 +799,101 @@ class DesignWindow(QMainWindow):
             cur = saved.index(self.doc) if self.doc in saved and not self.at_home else -1
             prefs.set_open_tabs([d.path for d in saved], cur)
         self.shutdown()
+        if self.autosave_dir:                                # (closed as it should: nothing to bring back)
+            autosave.end(self.autosave_dir)
+            self.autosave_dir = None
         super().closeEvent(e)
+
+    # -- autosave (autosave.py) ---------------------------------------------------------------------
+    def start_autosave(self, where=None):
+        """This program's session in the autosave folder (where: autosave.folder()), its crash report, and the timer that
+        writes the tabs with unsaved changes there every few minutes."""
+        try:
+            where = where or autosave.folder()
+            autosave.begin(where)
+        except OSError:
+            return
+        self.autosave_dir = where
+        self._autosave_timer = QTimer(self, interval=autosave.minutes() * 60 * 1000)
+        self._autosave_timer.timeout.connect(self.autosave_now)
+        self._autosave_timer.start()
+
+    def autosave_now(self):
+        """The tabs with unsaved changes written to the autosave folder (each once per change: what it was last written as
+        stays), listed in the session file; the older files past the limit removed."""
+        if not self.autosave_dir:
+            return
+        tabs = []
+        for doc in self.docs:
+            if not doc.dirty():
+                doc.autosaved = None
+                continue
+            h = doc.session.history
+            mark = (len(h.undo_stack), h.undo_stack[-1] if h.undo_stack else None, len(h.redo_stack), doc.canvas.stamp)
+            if doc.autosaved is None or doc.autosaved[0] != mark or not os.path.isfile(doc.autosaved[1]):
+                try:
+                    path = autosave.write(self.autosave_dir, doc)
+                except Exception as exc:                     # (an autosave that fails is told, never in the way)
+                    self.toast(tr("自動存檔失敗：{why}").format(why=exc))
+                    continue
+                old = doc.autosaved[1] if doc.autosaved else None
+                doc.autosaved = (mark, path)
+                if old and old != path:
+                    try:
+                        os.remove(old)
+                    except OSError:
+                        pass
+            tabs.append({"title": doc.title, "path": doc.path, "free": doc.free is not None, "autosave": doc.autosaved[1]})
+        try:
+            autosave.note(self.autosave_dir, tabs)
+            autosave.prune(self.autosave_dir, autosave.limit())
+        except OSError:
+            pass
+
+    def offer_recovery(self):
+        """At start: a KiaseDesign that ended unexpectedly left tabs with unsaved changes; offered back (each in a tab, with
+        its unsaved changes: its file is not touched until it is saved). Whether they were opened."""
+        if not self.autosave_dir:
+            return False
+        found = autosave.crashed(self.autosave_dir)
+        if not found:
+            return False
+        session, tabs = found[0]                             # (others are offered at the next start)
+        answer = self.ask_recover(tabs)
+        from kiasecut import recovery
+        recovery.forget(session)
+        if not answer:
+            return False                                     # (the files stay in the folder, within the limit)
+        for t in tabs:
+            try:
+                root, kept = kdesign.read(t["autosave"])
+            except Exception as exc:
+                self.failed(tr("無法開啟自動存檔「{name}」").format(name=os.path.basename(t["autosave"])), exc)
+                continue
+            path = t.get("path") if not t.get("free") else None      # (a Lunacy file's: what it kept of the file is gone)
+            if path and any(d.path and os.path.normcase(d.path) == os.path.normcase(path) for d in self.docs):
+                path = None                                          # (open already, as saved: this one beside it)
+            title = t.get("title") or tr("未命名")
+            kid = document.first_artboard(root)
+            doc = Document(root, kid, untitled=title if path else tr("{name}（復原）").format(name=title), path=path,
+                           kept=kept if path else None)
+            doc.mark_unsaved()
+            self._show_new(doc)
+        return True
+
+    def ask_recover(self, tabs):
+        """Whether the tabs a KiaseDesign that ended unexpectedly left are opened again."""
+        names = "\n".join("・" + (t.get("title") or tr("未命名")) for t in tabs)
+        box = QMessageBox(QMessageBox.Warning, tr("回復自動存檔"),
+                          tr("KiaseDesign 上次沒有正常結束，留下了尚未儲存的修改：\n\n{names}\n\n要打開自動存檔的內容嗎？打開後記得儲存（Ctrl+S）。").format(
+                              names=names), parent=self)
+        box.setObjectName("ask_recover")
+        yes = box.addButton(tr("回復"), QMessageBox.AcceptRole)
+        box.addButton(tr("不要"), QMessageBox.RejectRole)
+        box.setDefaultButton(yes)
+        box.setStyleSheet("QPushButton { border-radius: 0; }")
+        box.exec()
+        return box.clickedButton() is yes
 
     def shutdown(self):
         """Before the window goes: the docks' visibility signals must not reach Panels while Qt takes them apart (WALLS.md #13).
@@ -748,7 +913,10 @@ class DesignWindow(QMainWindow):
         opened = []
         for p in paths:
             if os.path.isfile(p):
-                d = self.open_file(p)
+                try:
+                    d = self.open_file(p)
+                except Exception:                            # (open_file tells; a tab never stops the start)
+                    d = None
                 if d is not None:
                     opened.append(d)
             else:
@@ -1449,12 +1617,15 @@ class DesignWindow(QMainWindow):
         md = QGuiApplication.clipboard().mimeData()
         clip = sysclip.get(md)
         outside = clip is None                           # (another program's: a picture, an SVG, words, files - pastein.py)
-        left = 0
+        left, skipped = 0, []
         if clip is not None and clip.get("source") == sysclip.KIASECUT and clip["kind"] == "layers":
             clip, left = sysclip.for_design(clip)        # (KiaseCut's clips: a still picture has no use for videos and sounds)
-        clips = pastein.read(md) if outside else [clip] if clip is not None and clip["kind"] != "style" else []
+        clips = pastein.read(md, skipped) if outside else [clip] if clip is not None and clip["kind"] != "style" else []
+        if skipped:
+            left = len(skipped)                          # (told the same way: so many were left out)
         if not clips:
-            self.toast(tr("略過 {n} 個 KiaseDesign 用不到的片段").format(n=left) if left else tr("沒有複製的圖層"))
+            self.toast(tr("略過 {n} 個不能貼上的檔案").format(n=left) if skipped else
+                       tr("略過 {n} 個 KiaseDesign 用不到的片段").format(n=left) if left else tr("沒有複製的圖層"))
             return None
         s = self.session
         if clips[0]["kind"] == "artboards":
@@ -1487,7 +1658,8 @@ class DesignWindow(QMainWindow):
         if made:
             s.select({c["id"] for c in made}, made[0]["id"])
             if left:
-                self.toast(tr("略過 {n} 個 KiaseDesign 用不到的片段").format(n=left))
+                self.toast(tr("略過 {n} 個不能貼上的檔案").format(n=left) if skipped else
+                           tr("略過 {n} 個 KiaseDesign 用不到的片段").format(n=left))
         else:
             self.toast(tr("沒辦法貼在這裡"))
         return made
@@ -2289,6 +2461,9 @@ class DesignWindow(QMainWindow):
         lvl = s.level()
         base = {"width": lvl["width"], "height": lvl["height"], "fps": root["fps"], "duration_us": 1, "compounds": comps}
         for c in clips:
+            tracks = _alone(lvl["tracks"], c)                    # (in its groups, as it is placed: the rest hidden)
+            if tracks is None:
+                continue
             b = self.design.box_of(c)
             pts = b.corners() if hasattr(b, "corners") else []
             if pts:
@@ -2296,7 +2471,7 @@ class DesignWindow(QMainWindow):
                 crop = QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
             else:
                 crop = QRectF(b.cx - b.w / 2, b.cy - b.h / 2, b.w, b.h)
-            out.append((named(c.get("name") or c["id"]), dict(base, tracks=[{"id": "_", "kind": "video", "clips": [c]}]), crop, c, None))
+            out.append((named(c.get("name") or c["id"]), dict(base, tracks=tracks), crop, c, None))
         return out
 
     def _vector_plan(self, c, board, dpi, draw=True):
@@ -2306,7 +2481,8 @@ class DesignWindow(QMainWindow):
         if board is not None:
             fill = QColor(board.get("design_fill", "#ffffff")) if board.get("design_fill_on", True) else None
             return vectorout.plan(s.root, board, None, s.frame_us, fill, dpi, draw), None
-        return vectorout.plan(s.root, s.level(), [c], s.frame_us, None, dpi, draw), None
+        lvl = s.level()
+        return vectorout.plan(s.root, dict(lvl, tracks=_alone(lvl["tracks"], c) or []), None, s.frame_us, None, dpi, draw), None
 
     def ask_rasters(self, rasters):
         """SVG / PDF with layers that cannot stay vectors: they are listed (a double-click picks one and stops), with the dpi
@@ -2324,15 +2500,43 @@ class DesignWindow(QMainWindow):
             s.set_level(kid)
             s.select({cid}, cid)
 
-    def export_files(self, folder, rows, every=False):
+    def ask_overwrite(self, paths):
+        """Whether files that are there already (paths) are replaced by the export."""
+        names = "\n".join("・" + os.path.basename(p) for p in paths[:8]) + ("\n…" if len(paths) > 8 else "")
+        box = QMessageBox(QMessageBox.Question, "KiaseDesign", tr("這些檔案已經存在，要取代嗎？") + "\n\n" + names, parent=self)
+        yes = box.addButton(tr("取代"), QMessageBox.AcceptRole)
+        box.addButton(tr("取消"), QMessageBox.RejectRole)
+        box.setDefaultButton(yes)
+        box.setStyleSheet("QPushButton { border-radius: 0; }")
+        box.exec()
+        return box.clickedButton() is yes
+
+    def export_files(self, folder, rows, every=False, failed=None):
         """Every target (export_targets) in every row's scale / suffix / format into folder; the paths written. SVG and PDF
         stay vectors (vectorout: the layers that cannot are pictures - asked about first, ask_rasters: None stops it). An
-        artboard is on its own fill; a see-through one is a see-through PNG / WEBP (a JPG has no see-through: white)."""
+        artboard is on its own fill; a see-through one is a see-through PNG / WEBP (a JPG has no see-through: white).
+        Names a file cannot have (a "/" in a layer's name...) are made fit; two rows making one file get -2, -3...; files
+        there already are asked about first (ask_overwrite: no stops it). failed: a list given what could not be written
+        (its name and why) - the others are written all the same."""
         from kiasecut import render
 
         from . import vectorout
         written = []
+        failed = [] if failed is None else failed
         targets = self.export_targets(every)
+        jobs, taken = [], set()
+        for target in targets:
+            for r in rows:
+                fmt = r["format"].lower()
+                stem = _file_name(f"{target[0]}{r['suffix']}")
+                path, n = os.path.join(folder, f"{stem}.{fmt}"), 2
+                while os.path.normcase(path) in taken:
+                    path, n = os.path.join(folder, f"{stem}-{n}.{fmt}"), n + 1
+                taken.add(os.path.normcase(path))
+                jobs.append((target, r, fmt, path))
+        there = [p for *_x, p in jobs if os.path.exists(p)]
+        if there and not self.ask_overwrite(there):
+            return written
         dpi = 144
         if any(r["format"].lower() in ("svg", "pdf") for r in rows):
             rasters = [x for _n, _v, _crop, c, board in targets for x in self._vector_plan(c, board, 0, draw=False)[0].rasters]
@@ -2341,46 +2545,57 @@ class DesignWindow(QMainWindow):
                 if dpi is None:
                     return written
         plans = {}
-        for name, view, crop, c, board in targets:
-            for r in rows:
-                fmt = r["format"].lower()
-                path = os.path.join(folder, f"{name}{r['suffix']}.{fmt}")
-                if fmt in ("svg", "pdf"):
-                    key = id(c) if board is None else id(board)
+        for (name, view, crop, c, board), r, fmt, path in jobs:
+            if fmt in ("svg", "pdf"):
+                key = id(c) if board is None else id(board)
+                try:
                     if key not in plans:
                         plans[key] = self._vector_plan(c, board, dpi)[0]
                     (vectorout.write_svg if fmt == "svg" else vectorout.write_pdf)(path, plans[key], crop)
-                    written.append(path)
+                except OSError as exc:
+                    failed.append((os.path.basename(path), exc.strerror or str(exc)))
                     continue
-                k = float(r["scale"])
-                was = gpu.enabled
-                gpu.enabled = False
-                try:
-                    img = render.Renderer().render(view, 0, round(view["width"] * k), round(view["height"] * k), alpha=True)
-                finally:
-                    gpu.enabled = was
-                if board is not None or fmt == "jpg":
-                    from PySide6.QtGui import QImage
-                    under = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
-                    fill = QColor(board.get("design_fill", "#ffffff")) if board is not None and board.get("design_fill_on", True) else None
-                    under.fill(fill if fill is not None else Qt.white if fmt == "jpg" else Qt.transparent)
-                    p = QPainter(under)
-                    p.drawImage(0, 0, img)
-                    p.end()
-                    img = under
-                if crop is not None:
-                    img = img.copy(round(crop.x() * k), round(crop.y() * k), max(1, round(crop.width() * k)),
-                                   max(1, round(crop.height() * k)))
-                if img.save(path):
-                    written.append(path)
+                written.append(path)
+                continue
+            k = float(r["scale"])
+            if view["width"] * k * view["height"] * k > EXPORT_PX or max(view["width"], view["height"]) * k > 16384:
+                failed.append((os.path.basename(path), tr("太大")))
+                continue
+            was = gpu.enabled
+            gpu.enabled = False
+            try:
+                img = render.Renderer().render(view, 0, round(view["width"] * k), round(view["height"] * k), alpha=True)
+            finally:
+                gpu.enabled = was
+            if board is not None or fmt == "jpg":
+                from PySide6.QtGui import QImage
+                under = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
+                fill = QColor(board.get("design_fill", "#ffffff")) if board is not None and board.get("design_fill_on", True) else None
+                under.fill(fill if fill is not None else Qt.white if fmt == "jpg" else Qt.transparent)
+                p = QPainter(under)
+                p.drawImage(0, 0, img)
+                p.end()
+                img = under
+            if crop is not None:
+                img = img.copy(round(crop.x() * k), round(crop.y() * k), max(1, round(crop.width() * k)),
+                               max(1, round(crop.height() * k)))
+            if img.save(path):
+                written.append(path)
+            else:
+                failed.append((os.path.basename(path), tr("無法寫入")))
         return written
 
     def export_selected(self, rows, every=False):
         from PySide6.QtWidgets import QFileDialog
         folder = QFileDialog.getExistingDirectory(self, tr("匯出到"))
         if folder:
-            done = self.export_files(folder, rows, every)
-            self.toast(tr("已匯出 {n} 個檔案").format(n=len(done)))
+            failed = []
+            done = self.export_files(folder, rows, every, failed)
+            if failed:
+                self.warn(tr("已匯出 {n} 個檔案，{m} 個沒有匯出。").format(n=len(done), m=len(failed)),
+                          "\n".join(f"{name}：{why}" for name, why in failed))
+            else:
+                self.toast(tr("已匯出 {n} 個檔案").format(n=len(done)))
 
     def add_colour_variable(self, col):
         """建立顏色變數: a colour of the 全局參數架 (KiaseCut's global parameters, the nearest thing to Lunacy's variables). Its

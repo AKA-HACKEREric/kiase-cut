@@ -744,7 +744,8 @@ def _picture(path):
             except ValueError:
                 im = QImage()
         else:
-            im = QImage(path)
+            from .srgb import to_srgb
+            im = to_srgb(QImage(path))
         if not im.isNull() and max(im.width(), im.height()) > PICTURE_PX:
             im = im.scaled(PICTURE_PX, PICTURE_PX, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         uri = ""

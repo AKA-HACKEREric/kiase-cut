@@ -42,7 +42,8 @@ def thumb_image(path):
         if s.isValid() and s.width() > 2 * tw and s.height() > 2 * th:       # (twice: for the smooth scaling)
             k = max(2 * tw / s.width(), 2 * th / s.height())
             r.setScaledSize(QSize(max(1, round(s.width() * k)), max(1, round(s.height() * k))))
-        im = r.read()
+        from ..srgb import to_srgb
+        im = to_srgb(r.read())
     return im if im.isNull() else im.scaled(tw, th, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 

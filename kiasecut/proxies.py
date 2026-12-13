@@ -99,14 +99,17 @@ def key_frame_gap(path, seconds=30):
 
 
 def duration(path):
-    """The file's length in seconds (None: unknown)."""
-    try:
-        r = subprocess.run([_ffprobe(), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
-        d = float(r.stdout.strip().split()[0])
-        return d if d > 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-        return None
+    """The length of the file's pictures in seconds - its video stream's, which a sound longer than them does not stretch
+    (else the file's: a container that does not say) - None: unknown."""
+    def probe(*what):
+        try:
+            r = subprocess.run([_ffprobe(), "-v", "error", *what, "-of", "csv=p=0", path], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
+            d = float(r.stdout.strip().split()[0].rstrip(","))
+            return d if d > 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+            return None
+    return probe("-select_streams", "v:0", "-show_entries", "stream=duration") or probe("-show_entries", "format=duration")
 
 
 def worth(inf, path):
@@ -308,8 +311,18 @@ def _suspend(proc, stop):
         return False
 
 
+_held = [False]                  # a video is being exported: nothing is encoded till it is over (hold())
+
+
 def _resting():
-    return time.monotonic() - _active[0] >= REST_S
+    return not _held[0] and time.monotonic() - _active[0] >= REST_S
+
+
+def hold(on):
+    """A video is being exported (on) or is over: no proxy is encoded meanwhile - one being made is stopped as when the
+    preview plays."""
+    _held[0] = bool(on)
+    activity()
 
 
 def _run(cmd, watch=None):

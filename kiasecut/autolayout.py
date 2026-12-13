@@ -232,7 +232,8 @@ def relayout(level, t_us=0, fps=30.0, _depth=0):
         s = settings(level)
         hug = [m == "hug" for m in (list(s["size"]) + ["fixed", "fixed"])[:2]] if level.get("component") else [False, False]
         s.update(x=0.0, y=0.0, w=W, h=H, size=["hug" if h else "fixed" for h in hug])
-        frame = {}
+        frame = {"x": 0.0, "y": 0.0, "w": own.get("w", W) if hug[0] else W, "h": own.get("h", H) if hug[1] else H}   # (as it
+        #                                                  is: a frame the same as before is no change)
         changed |= _apply(level["tracks"], s, W, H, t_us, fps, frame)
         if any(hug):                                     # (a component that hugs: the size it wants - frame_of)
             own["w"], own["h"] = frame.get("w", W), frame.get("h", H)
@@ -266,25 +267,12 @@ def laid_out(comp, tracks, t_us, fps=30.0):
     size = frame_of(level)
     if size is not None and abs(size[0] - W) < EPS and abs(size[1] - H) < EPS:
         size = None
-    if size is not None:                                 # (laid out again on a canvas of that size: the middle stays)
-        dx, dy = (size[0] - W) / 2, (size[1] - H) / 2
-        _shift(work, -dx, -dy, W, H, size)
+    if size is not None:                                 # (laid out again on a canvas of that size: the middle stays, every
+        from . import edit                               #  layer as big as it was in px - texts, pictures... - as KiaseDesign's)
+        edit.rescale_tracks(work, {}, (W, H), size, 1.0)
         level.update(width=size[0], height=size[1])
         relayout(level, t_us, fps)
     return work, size
-
-
-def _shift(tracks, dx, dy, W, H, size):
-    """(laid_out) layers' positions moved by (dx, dy) px and given in half-canvases of size instead of W x H."""
-    w2, h2 = size
-    for tr in tracks:
-        for c in tr["clips"]:
-            tf = c.get("transform")
-            if tf is None or curves.is_animated(tf.get("x")) or curves.is_animated(tf.get("y")):
-                continue
-            px = W / 2 + float(tf.get("x", 0.0)) * W / 2 + dx
-            py = H / 2 - float(tf.get("y", 0.0)) * H / 2 + dy
-            tf["x"], tf["y"] = (px - w2 / 2) / (w2 / 2), (h2 / 2 - py) / (h2 / 2)
 
 
 def _copy(tracks):

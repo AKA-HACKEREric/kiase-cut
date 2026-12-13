@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLa
                                QPushButton, QSplitter, QVBoxLayout, QWidget)
 
 from .. import theme
-from .. import assets, components, edit, fonts, project
+from .. import assets, components, edit, fonts, project, shortcuts
 from ..i18n import tr
 from .params import ParamList, bound_tip, clip_name, param_menu
 from .timeline import FX_MIME, MEDIA_MIME, group_menu
@@ -80,15 +80,20 @@ class LayerList(QListWidget):
         self.setDefaultDropAction(Qt.MoveAction)
         self.setSpacing(1)
 
+    deselect = "edit.deselect"                   # (its keys clear this list's selection while it has the focus - the window's
+    #                                              would clear the clips; None: the window's keys reach the window)
+
+    def _deselects(self, e):
+        return self.deselect is not None and shortcuts.matches(self.deselect, e.key(), e.modifiers())
+
     def event(self, e):
-        # Ctrl+D (nothing selected) is this list's own while it has the focus: the window's would clear the clips
-        if e.type() == QEvent.ShortcutOverride and e.key() == Qt.Key_D and e.modifiers() == Qt.ControlModifier:
+        if e.type() == QEvent.ShortcutOverride and self._deselects(e):
             e.accept()
             return True
         return super().event(e)
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key_D and e.modifiers() == Qt.ControlModifier:
+        if self._deselects(e):
             self.clearSelection()
             e.accept()
         else:

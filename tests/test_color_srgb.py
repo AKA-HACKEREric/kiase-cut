@@ -53,6 +53,19 @@ class SrgbTests(unittest.TestCase):
             got = self.colour(picture(os.path.join(self.dir, name), space))
             self.assertEqual(got, COLOUR.getRgb()[:3], name)
 
+    def test_a_shape_s_picture_fill_and_the_thumbnails_are_converted_too(self):
+        from kiasecut import vector
+        from kiasecut.ui import filepicker, library
+        p3 = picture(os.path.join(self.dir, "p3.png"), QColorSpace.DisplayP3)
+        want = self.colour(p3)
+        brush = vector.paint_of({"fill_type": "image", "fill_image": p3, "color": "#ffffff"}, "fill", 80, 60)
+        img = brush.textureImage()
+        for got in (img.pixelColor(img.width() // 2, img.height() // 2).getRgb()[:3],
+                    (lambda im: im.pixelColor(im.width() // 2, im.height() // 2).getRgb()[:3])(library.thumb_image(p3)),
+                    (lambda im: im.pixelColor(im.width() // 2, im.height() // 2).getRgb()[:3])(filepicker.picture_of(p3))):
+            for a, b in zip(got, want):
+                self.assertLessEqual(abs(a - b), 2)
+
     def test_a_smaller_level_read_straight_is_converted_too(self):
         p3 = picture(os.path.join(self.dir, "p3.jpg"), QColorSpace.DisplayP3, size=(1024, 768))
         whole, small = self.colour(p3, 1024, 768), self.colour(p3, 100, 80)

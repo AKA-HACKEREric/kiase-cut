@@ -140,6 +140,8 @@ class Kept:
 
     def __init__(self, limit=0):
         self.limit = limit
+        self.low_memory = None                        # () -> whether the system is short of memory: half of it goes then
+        self.puts = 0
         self.bytes = 0
         self.pictures = collections.OrderedDict()     # (group, frame) -> (picture, its bytes)
         self.frames = {}                              # group -> the frames kept of it, in order
@@ -153,8 +155,9 @@ class Kept:
         self.limit = max(0, int(limit))
         self._trim()
 
-    def _trim(self):
-        while self.pictures and self.bytes > self.limit:
+    def _trim(self, to=None):
+        to = self.limit if to is None else to
+        while self.pictures and self.bytes > to:
             (group, frame), (_img, size) = self.pictures.popitem(last=False)
             self.bytes -= size
             frames = self.frames.get(group)
@@ -178,6 +181,9 @@ class Kept:
         self.pictures[key] = (img, size)
         self.bytes += size
         self._trim()
+        self.puts += 1
+        if self.low_memory is not None and self.puts % 16 == 0 and self.low_memory():
+            self._trim(self.bytes // 2)                   # (as the RAM preview does: framecache.FrameCache.put)
 
     def get(self, group, frame):
         hit = self.pictures.get((group, frame))

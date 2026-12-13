@@ -61,6 +61,8 @@ ROUGH_OVER_S = 0.05         # ... and are drawn smaller too when one at its size
 RATES = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0)     # 播放速度 choices
 PREFETCH_REST_S = 0.15      # the playhead rests this long after a jump: its video streams start ahead
 PREFETCH_S = 0.5            # and decode this much of it into memory
+KEPT_OFF = 64 << 20          # ... with the RAM preview off
+SCRUB_STEP = 2              # a stopped picture this many frames or fewer from the last is no drag (←/→ held): the frame itself
 KEPT_MOST = 1 << 30         # the source pictures kept for dragging take at most this much (and a fifth of the RAM preview's share)
 HEARD_AHEAD_S = 0.5         # the sound displays' clock runs on from the last picture at most this long (a picture that hangs)
 CACHE_SHARE = 0.25          # RAM 預覽快取: the share of the system's memory its frames may take (設定)
@@ -91,9 +93,10 @@ def video_ranges(view):
     return out
 
 
-def kept_share(limit):
-    """The part of the RAM preview's memory that goes to the source pictures kept for dragging (scrub.Kept)."""
-    return min(limit // 5, KEPT_MOST)
+def kept_share(limit, on=True):
+    """The part of the RAM preview's memory that goes to the source pictures kept for dragging (scrub.Kept); with the RAM
+    preview off, a little only (on: whether it is on)."""
+    return min(limit // 5, KEPT_MOST if on else KEPT_OFF)
 
 
 def cache_limit(share=CACHE_SHARE):
@@ -177,6 +180,7 @@ class Worker(QObject):
         self.dragging = False       # the stopped picture being drawn follows another closely (SCRUB_S)
         self.in_still = False       # a stopped picture is being drawn (not one played or drawn ahead)
         self.last_still = 0.0       # when the last stopped picture was asked for
+        self.last_still_pos = 0     # and the frame it was at
         self.still_took = 0.0       # seconds the last stopped picture drawn at its size took
         self.asked = []             # video pictures the last stopped picture needed (path, us, w, h)
         self.prefetch = None        # those, to stream ahead once the playhead rests (seek prefetch)
@@ -324,6 +328,7 @@ class Worker(QObject):
             if on == self.exporting:
                 return
             self.exporting = bool(on)
+            proxies.hold(on)                            # (the export has the card and the processor: no proxy meanwhile)
             if on:
                 self.drop_request, self.stat = "all", None
             else:
@@ -476,9 +481,11 @@ class Worker(QObject):
                 playing = self.playing
             if playing or want is not None:
                 proxies.activity()                      # (no proxy is encoded while the preview plays or the playhead moves)
+            if playing:
+                self.approx = False                     # (played frames are the frames: a drag's key frames are over)
             if cfg is not None:
                 self.cache_on, self.cache_idle = cfg[0], cfg[1]
-                self.kept_limit = kept_share(cache_limit(cfg[2]))
+                self.kept_limit = kept_share(cache_limit(cfg[2]), cfg[0])
                 self.readers.kept.set_limit(self.kept_limit)
                 self.cache.set_limit(cache_limit(cfg[2]) - self.kept_limit if cfg[0] else 0)
                 self.fill_pending = True
@@ -628,6 +635,7 @@ class Worker(QObject):
     def _readers(self):
         r = videoreader.Readers(preview=True)
         r.kept.set_limit(self.kept_limit)
+        r.kept.low_memory = self._low_memory            # (short of memory: half of what it keeps goes, as the RAM preview's)
         return r
 
     def _renderer(self):
@@ -886,8 +894,9 @@ class Worker(QObject):
         began = time.monotonic()
         self.rough = (not sharp and len(PLAY_SCALES) > 1 and not self.quality and began - self.last_still < SCRUB_S
                       and self.still_took > ROUGH_OVER_S)
-        self.dragging = not sharp and began - self.last_still < SCRUB_S
-        self.last_still = began
+        self.dragging = (not sharp and began - self.last_still < SCRUB_S
+                         and abs(self.pos - self.last_still_pos) > SCRUB_STEP)       # (a frame or two: ←/→ held - the frame itself)
+        self.last_still, self.last_still_pos = began, self.pos
         self.approx, self.in_still = False, True
         try:
             self._show(self.pos)
