@@ -69,6 +69,30 @@ ABT = "@abt:"              # ... on a track of its own, ABT + its compound id
 FRAME_US = 10 ** 9
 
 
+EXPORT_PX = 200_000_000          # a PNG / JPG / WEBP export bigger than this (pixels) is not made (told: 太大)
+
+
+def _file_name(name):
+    """name fit for a file's name on every system: no folder in it, nothing Windows refuses."""
+    out = "".join("_" if ch in '\\/:*?"<>|' or ord(ch) < 32 else ch for ch in str(name)).strip().rstrip(".")
+    return out or "untitled"
+
+
+def _alone(tracks, c):
+    """tracks with clip c alone shown - in the groups it is in, as it is placed - and every other track hidden (copies of what
+    changes); None when c is not there."""
+    for tr_ in tracks:
+        for k in tr_.get("clips") or []:
+            if k is c or k.get("id") == c.get("id"):
+                got = [k]
+            elif project.is_group(k) and (inner := _alone(k.get("tracks") or [], c)) is not None:
+                got = [dict(k, tracks=inner)]
+            else:
+                continue
+            return [dict(t, clips=got) if t is tr_ else dict(t, hidden=True) for t in tracks]
+    return None
+
+
 UNSAVED = " ●"             # after a tab's name: the document has changes its file does not
 
 
@@ -2437,6 +2461,9 @@ class DesignWindow(QMainWindow):
         lvl = s.level()
         base = {"width": lvl["width"], "height": lvl["height"], "fps": root["fps"], "duration_us": 1, "compounds": comps}
         for c in clips:
+            tracks = _alone(lvl["tracks"], c)                    # (in its groups, as it is placed: the rest hidden)
+            if tracks is None:
+                continue
             b = self.design.box_of(c)
             pts = b.corners() if hasattr(b, "corners") else []
             if pts:
@@ -2444,7 +2471,7 @@ class DesignWindow(QMainWindow):
                 crop = QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
             else:
                 crop = QRectF(b.cx - b.w / 2, b.cy - b.h / 2, b.w, b.h)
-            out.append((named(c.get("name") or c["id"]), dict(base, tracks=[{"id": "_", "kind": "video", "clips": [c]}]), crop, c, None))
+            out.append((named(c.get("name") or c["id"]), dict(base, tracks=tracks), crop, c, None))
         return out
 
     def _vector_plan(self, c, board, dpi, draw=True):
@@ -2454,7 +2481,8 @@ class DesignWindow(QMainWindow):
         if board is not None:
             fill = QColor(board.get("design_fill", "#ffffff")) if board.get("design_fill_on", True) else None
             return vectorout.plan(s.root, board, None, s.frame_us, fill, dpi, draw), None
-        return vectorout.plan(s.root, s.level(), [c], s.frame_us, None, dpi, draw), None
+        lvl = s.level()
+        return vectorout.plan(s.root, dict(lvl, tracks=_alone(lvl["tracks"], c) or []), None, s.frame_us, None, dpi, draw), None
 
     def ask_rasters(self, rasters):
         """SVG / PDF with layers that cannot stay vectors: they are listed (a double-click picks one and stops), with the dpi
@@ -2472,15 +2500,43 @@ class DesignWindow(QMainWindow):
             s.set_level(kid)
             s.select({cid}, cid)
 
-    def export_files(self, folder, rows, every=False):
+    def ask_overwrite(self, paths):
+        """Whether files that are there already (paths) are replaced by the export."""
+        names = "\n".join("・" + os.path.basename(p) for p in paths[:8]) + ("\n…" if len(paths) > 8 else "")
+        box = QMessageBox(QMessageBox.Question, "KiaseDesign", tr("這些檔案已經存在，要取代嗎？") + "\n\n" + names, parent=self)
+        yes = box.addButton(tr("取代"), QMessageBox.AcceptRole)
+        box.addButton(tr("取消"), QMessageBox.RejectRole)
+        box.setDefaultButton(yes)
+        box.setStyleSheet("QPushButton { border-radius: 0; }")
+        box.exec()
+        return box.clickedButton() is yes
+
+    def export_files(self, folder, rows, every=False, failed=None):
         """Every target (export_targets) in every row's scale / suffix / format into folder; the paths written. SVG and PDF
         stay vectors (vectorout: the layers that cannot are pictures - asked about first, ask_rasters: None stops it). An
-        artboard is on its own fill; a see-through one is a see-through PNG / WEBP (a JPG has no see-through: white)."""
+        artboard is on its own fill; a see-through one is a see-through PNG / WEBP (a JPG has no see-through: white).
+        Names a file cannot have (a "/" in a layer's name...) are made fit; two rows making one file get -2, -3...; files
+        there already are asked about first (ask_overwrite: no stops it). failed: a list given what could not be written
+        (its name and why) - the others are written all the same."""
         from kiasecut import render
 
         from . import vectorout
         written = []
+        failed = [] if failed is None else failed
         targets = self.export_targets(every)
+        jobs, taken = [], set()
+        for target in targets:
+            for r in rows:
+                fmt = r["format"].lower()
+                stem = _file_name(f"{target[0]}{r['suffix']}")
+                path, n = os.path.join(folder, f"{stem}.{fmt}"), 2
+                while os.path.normcase(path) in taken:
+                    path, n = os.path.join(folder, f"{stem}-{n}.{fmt}"), n + 1
+                taken.add(os.path.normcase(path))
+                jobs.append((target, r, fmt, path))
+        there = [p for *_x, p in jobs if os.path.exists(p)]
+        if there and not self.ask_overwrite(there):
+            return written
         dpi = 144
         if any(r["format"].lower() in ("svg", "pdf") for r in rows):
             rasters = [x for _n, _v, _crop, c, board in targets for x in self._vector_plan(c, board, 0, draw=False)[0].rasters]
@@ -2489,46 +2545,57 @@ class DesignWindow(QMainWindow):
                 if dpi is None:
                     return written
         plans = {}
-        for name, view, crop, c, board in targets:
-            for r in rows:
-                fmt = r["format"].lower()
-                path = os.path.join(folder, f"{name}{r['suffix']}.{fmt}")
-                if fmt in ("svg", "pdf"):
-                    key = id(c) if board is None else id(board)
+        for (name, view, crop, c, board), r, fmt, path in jobs:
+            if fmt in ("svg", "pdf"):
+                key = id(c) if board is None else id(board)
+                try:
                     if key not in plans:
                         plans[key] = self._vector_plan(c, board, dpi)[0]
                     (vectorout.write_svg if fmt == "svg" else vectorout.write_pdf)(path, plans[key], crop)
-                    written.append(path)
+                except OSError as exc:
+                    failed.append((os.path.basename(path), exc.strerror or str(exc)))
                     continue
-                k = float(r["scale"])
-                was = gpu.enabled
-                gpu.enabled = False
-                try:
-                    img = render.Renderer().render(view, 0, round(view["width"] * k), round(view["height"] * k), alpha=True)
-                finally:
-                    gpu.enabled = was
-                if board is not None or fmt == "jpg":
-                    from PySide6.QtGui import QImage
-                    under = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
-                    fill = QColor(board.get("design_fill", "#ffffff")) if board is not None and board.get("design_fill_on", True) else None
-                    under.fill(fill if fill is not None else Qt.white if fmt == "jpg" else Qt.transparent)
-                    p = QPainter(under)
-                    p.drawImage(0, 0, img)
-                    p.end()
-                    img = under
-                if crop is not None:
-                    img = img.copy(round(crop.x() * k), round(crop.y() * k), max(1, round(crop.width() * k)),
-                                   max(1, round(crop.height() * k)))
-                if img.save(path):
-                    written.append(path)
+                written.append(path)
+                continue
+            k = float(r["scale"])
+            if view["width"] * k * view["height"] * k > EXPORT_PX or max(view["width"], view["height"]) * k > 16384:
+                failed.append((os.path.basename(path), tr("太大")))
+                continue
+            was = gpu.enabled
+            gpu.enabled = False
+            try:
+                img = render.Renderer().render(view, 0, round(view["width"] * k), round(view["height"] * k), alpha=True)
+            finally:
+                gpu.enabled = was
+            if board is not None or fmt == "jpg":
+                from PySide6.QtGui import QImage
+                under = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
+                fill = QColor(board.get("design_fill", "#ffffff")) if board is not None and board.get("design_fill_on", True) else None
+                under.fill(fill if fill is not None else Qt.white if fmt == "jpg" else Qt.transparent)
+                p = QPainter(under)
+                p.drawImage(0, 0, img)
+                p.end()
+                img = under
+            if crop is not None:
+                img = img.copy(round(crop.x() * k), round(crop.y() * k), max(1, round(crop.width() * k)),
+                               max(1, round(crop.height() * k)))
+            if img.save(path):
+                written.append(path)
+            else:
+                failed.append((os.path.basename(path), tr("無法寫入")))
         return written
 
     def export_selected(self, rows, every=False):
         from PySide6.QtWidgets import QFileDialog
         folder = QFileDialog.getExistingDirectory(self, tr("匯出到"))
         if folder:
-            done = self.export_files(folder, rows, every)
-            self.toast(tr("已匯出 {n} 個檔案").format(n=len(done)))
+            failed = []
+            done = self.export_files(folder, rows, every, failed)
+            if failed:
+                self.warn(tr("已匯出 {n} 個檔案，{m} 個沒有匯出。").format(n=len(done), m=len(failed)),
+                          "\n".join(f"{name}：{why}" for name, why in failed))
+            else:
+                self.toast(tr("已匯出 {n} 個檔案").format(n=len(done)))
 
     def add_colour_variable(self, col):
         """建立顏色變數: a colour of the 全局參數架 (KiaseCut's global parameters, the nearest thing to Lunacy's variables). Its

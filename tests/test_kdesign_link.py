@@ -1248,6 +1248,25 @@ class ExportFromKiaseCutTests(Base):
         self.assertTrue(os.path.isfile(photo["media"]["path"]))
         self.assertIn(photo["media"]["path"].replace("\\", "/"), kept.manifest["linked"])
 
+    def test_components_their_variants_and_styles_go_out_with_it(self):
+        root, kid = document.demo()
+        lvl = root["compounds"][kid]
+        edit.ROOTS.append(root)
+        try:
+            rect = next(c for c in project.walk_clips(lvl["tracks"]) if project.clip_name(c) == "Rectangle")
+            a, _inst = document.make_component(root, kid, [rect["id"]])
+            b = document.add_variant(root, a)
+        finally:
+            edit.ROOTS.pop()
+        root["text_styles"] = {"s1": {"name": "標題", "size": 40}}
+        project.link(root)
+        out = self.dir + "/comps.kdesign"
+        link.export(root, [kid], out)
+        back, _kept = kdesign.read(out)
+        self.assertEqual(set(document.components(back)), {a, b})           # (listed in 元件, each on its page)
+        self.assertEqual(set(back.get("component_sets") or {}), set(root["component_sets"]))
+        self.assertEqual(back.get("text_styles"), root["text_styles"])
+
     def test_only_a_static_compound(self):
         p = project.new(1920, 1080, 30)
         kid = edit.add_compound(p)

@@ -748,6 +748,17 @@ def export(proj, kids, path, embed=True):
                 root["compounds"][dk] = stored
         page["artboards"].append({"kid": kid, "x": x, "y": 0})
         x += comps[kid]["width"] + document.ARTBOARD_GAP
+    from kiasecut import components
+    for dk in list(root["compounds"]):                # (a component it shows: on a page of its own, as KiaseDesign keeps them -
+        comp = root["compounds"][dk]                  #  listed in 元件, opened to be edited)
+        if components.is_component(comp) and dk not in kids:
+            document.pages(root).append({"id": document._new_page_id(), "name": comp.get("name") or dk, "component": dk,
+                                         "artboards": [{"kid": dk, "x": 0, "y": 0}]})
+    sets = {(k.get("variant") or {}).get("set") for k in root["compounds"].values()} - {None}
+    if sets and proj.get("component_sets"):           # (its variants' sets: their names, the 變體 picker)
+        root["component_sets"] = {k: copy.deepcopy(v) for k, v in proj["component_sets"].items() if k in sets}
+    if proj.get("text_styles"):
+        root["text_styles"] = copy.deepcopy(proj["text_styles"])
     for c in project.all_clips(root):
         c.pop(MARK, None)                        # (which layer of another file it was: that file's business, not this one's)
     project.link(root)

@@ -87,11 +87,38 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([r[1] for r in pl.rasters], ["Group"])
 
 
+    def test_what_svg_cannot_show_as_it_is_drawn_becomes_a_picture(self):
+        lvl = self.level
+        edit.ROOTS.append(self.root)
+        try:
+            g = edit.make_group(self.root, lvl, [named(lvl, "Rectangle")["id"], named(lvl, "Ellipse")["id"]])
+            edit.set_param(lvl, g["id"], "transform", "opacity", 0.5)
+            t = named(lvl, "Title")
+            edit.set_text(lvl, t["id"], underline=True)
+        finally:
+            edit.ROOTS.pop()
+        project.link(self.root)
+        why = {r[1]: r[2] for r in vectorout.plan(self.root, lvl, draw=False).rasters}
+        self.assertEqual(why[project.clip_name(g)], "群組透明度")        # (the two would show through each other)
+        self.assertEqual(why["Title"], "文字效果")                       # (底線: not in the outlines)
+        edit.set_param(lvl, g["id"], "transform", "opacity", 1.0)
+        edit.set_group_matte(lvl, g["id"], on=True)
+        why = {r[1]: r[2] for r in vectorout.plan(self.root, lvl, draw=False).rasters}
+        self.assertEqual(why[project.clip_name(g)], "遮罩")
+
+    def test_a_picture_in_it_is_never_huge(self):
+        pl = vectorout.plan(self.root, self.level, dpi=20000)            # (the group with an effect: a picture)
+        img = next(i[1] for i in pl.items if i[0] == "image")
+        self.assertLessEqual(img.width() * img.height(), vectorout.PICTURE_PX)
+
+
 class WindowTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="kdesign-export-", dir=os.environ.get("TMPDIR") or None)
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
         self.w = DesignWindow(*document.demo())
+        self.w.ask_rasters = lambda rasters: 96                          # (no dialog no one answers)
+        self.w.warn = lambda text, detail="": None
         self.w.resize(1400, 900)
         self.w.show()
         shots.settle(5)
@@ -117,6 +144,59 @@ class WindowTests(unittest.TestCase):
             head = fh.read(400)
         self.assertIn('width="300"', head)
         self.assertIn('height="180"', head)
+
+    def test_a_layer_in_a_moved_group_is_exported_where_it_is(self):
+        s, w = self.w.session, self.w
+        lvl = s.level()
+        rect, ell = named(lvl, "Rectangle"), named(lvl, "Ellipse")
+        g = s.apply("g", lambda l: edit.make_group(s.root, l, [rect["id"], ell["id"]]))
+        s.apply("m", lambda l: edit.set_param(l, g["id"], "transform", "x", g["transform"].get("x", 0) + 0.2))
+        rect = named(s.level(), "Rectangle")
+        s.select({rect["id"]}, rect["id"])
+        done = w.export_files(self.dir, [{"scale": 1.0, "suffix": "", "format": "SVG"},
+                                         {"scale": 1.0, "suffix": "", "format": "PNG"}])
+        self.assertEqual(len(done), 2)
+        pl, _crop = w._vector_plan(rect, None, 96)
+        self.assertEqual([i[0] for i in pl.items], ["svg"])               # (the rectangle: not nothing)
+        png = QImage(next(p for p in done if p.endswith(".png")))
+        self.assertEqual((png.width(), png.height()), (300, 180))
+        self.assertEqual(png.pixelColor(png.width() // 2, png.height() // 2).name(), "#3d7bd9")   # (all of it there)
+
+    def test_names_files_cannot_have_two_of_a_name_and_files_there(self):
+        s, w = self.w.session, self.w
+        rect = named(s.level(), "Rectangle")
+        s.apply("n", lambda l: edit.rename_clip(l, rect["id"], 'Icon/Home:"1"'))
+        s.select({rect["id"]}, rect["id"])
+        rows = [{"scale": 1.0, "suffix": "", "format": "SVG"}, {"scale": 1.0, "suffix": "", "format": "SVG"}]
+        asked = []
+        w.ask_overwrite = lambda paths: asked.append(paths) or False
+        done = w.export_files(self.dir, rows)
+        self.assertEqual(sorted(os.path.basename(p) for p in done), ["Icon_Home__1_-2.svg", "Icon_Home__1_.svg"])
+        self.assertEqual(asked, [])
+        self.assertEqual(w.export_files(self.dir, rows), [])             # (there already: asked, said no)
+        self.assertEqual(len(asked[0]), 2)
+        w.ask_overwrite = lambda paths: True
+        self.assertEqual(len(w.export_files(self.dir, rows)), 2)
+
+    def test_what_cannot_be_written_is_told_and_the_rest_written(self):
+        s, w = self.w.session, self.w
+        failed = []
+        rows = [{"scale": 1.0, "suffix": "", "format": "PNG"}, {"scale": 200.0, "suffix": "@big", "format": "PNG"}]
+        done = w.export_files(self.dir, rows, failed=failed)
+        self.assertEqual(len(done), 1)
+        self.assertEqual([why for _n, why in failed], ["太大"])
+        ro = os.path.join(self.dir, "ro")
+        os.makedirs(ro)
+        os.chmod(ro, 0o500)
+        self.addCleanup(os.chmod, ro, 0o700)
+        if os.access(ro, os.W_OK):
+            self.skipTest("this user writes into read-only folders")
+        failed.clear()
+        self.assertEqual(w.export_files(ro, [{"scale": 1.0, "suffix": "", "format": "SVG"},
+                                             {"scale": 1.0, "suffix": "", "format": "PDF"},
+                                             {"scale": 1.0, "suffix": "", "format": "PNG"}], failed=failed), [])
+        self.assertEqual(len(failed), 3)
+        self.assertEqual(os.listdir(ro), [])                             # (no half files)
 
     def test_slices_make_the_three_rows(self):
         d = self.w.design

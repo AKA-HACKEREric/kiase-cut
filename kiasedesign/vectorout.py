@@ -22,6 +22,8 @@ from kiasecut import assets, components, curves, gpu, project, render, textvars,
 from kiasecut.i18n import tr
 
 PICTURE_MARGIN = 0.5            # a layer drawn as a picture: this much of the canvas round it too (an effect reaching out)
+PICTURE_PX = 64_000_000         # what such a picture may be at most (pixels, margin included): a high dpi on a big artboard is
+#                                 drawn finer only as far as that (64 M px: 256 MB)
 
 
 class Plan:
@@ -51,12 +53,26 @@ def _why_not_vector(c):
         return ""
     if c["type"] == "text":
         t = c.get("text") or {}
-        if t.get("shadow_on") or t.get("fill_type", "solid") != "solid" or t.get("animators"):
-            return tr("文字效果")
+        if t.get("shadow_on") or t.get("fill_type", "solid") != "solid" or t.get("animators") or t.get("bg_on") \
+                or t.get("underline") or t.get("strike") or t.get("stroke_below") \
+                or t.get("stroke_on") and t.get("stroke_dash", "solid") != "solid" \
+                or any(s.get("color") and s.get("color") != t.get("color") for s in t.get("styles") or [] if isinstance(s, dict)):
+            return tr("文字效果")                        # (the outlines are one colour, the plain letters: vector.text_layers)
         if t.get("ot_features"):
             return tr("OpenType 特性")                  # (the outlines are the plain letters: vector.text_layers)
         return ""
-    if project.is_group(c) or c["type"] == "compound":
+    if project.is_group(c):
+        m = c.get("matte") or {}
+        if m.get("on") and not m.get("boolean"):
+            return tr("遮罩")
+        if project.group_anchor(c):
+            return tr("中心點跟隨最下層物件")
+        tf = c.get("transform") or {}
+        if (curves.is_animated(tf.get("opacity")) or float(tf.get("opacity", 1.0)) < 1) and not m.get("boolean") \
+                and sum(len(t.get("clips") or []) for t in c.get("tracks") or [] if not t.get("hidden")) > 1:
+            return tr("群組透明度")                      # (each of them see-through on its own would show the others through)
+        return ""
+    if c["type"] == "compound":
         return ""
     if c["type"] == "image" and not c.get("asset"):
         return None
@@ -164,11 +180,11 @@ def _picture(root, out, c, track, W, H, t_us, xf, opacity, dpi, top):
     nothing drawn)."""
     if not dpi:
         return
-    k = dpi / 96.0
+    m = PICTURE_MARGIN
+    k = min(dpi / 96.0, (PICTURE_PX / (W * H * (1 + 2 * m) ** 2)) ** 0.5)
     view = {"width": W, "height": H, "fps": root.get("fps", 30), "duration_us": max(1, c["start_us"] + c["duration_us"]),
             "compounds": root.get("compounds", {}), "rack": root.get("rack") or [],
             "tracks": [dict({x: v for x, v in track.items() if x != "clips"}, clips=[c])]}
-    m = PICTURE_MARGIN
     was = gpu.enabled
     gpu.enabled = False
     try:
@@ -230,16 +246,31 @@ def _paint(p, plan, page):
 
 def write_pdf(path, plan, crop=None):
     """plan as a one-page PDF as big as its canvas (or crop of it: a QRectF in canvas px), 1 canvas px = 1 CSS px."""
+    import os
     crop = crop or QRectF(0, 0, plan.width, plan.height)
-    w = QPdfWriter(path)
+    tmp = f"{path}.{os.getpid()}.tmp"               # (whole or not at all)
+    w = QPdfWriter(tmp)
     w.setPageSize(QPageSize(QSizeF(crop.width() * 0.75, crop.height() * 0.75), QPageSize.Point, "", QPageSize.ExactMatch))
     w.setPageMargins(QMarginsF(0, 0, 0, 0))
     w.setCreator("KiaseDesign")
-    p = QPainter(w)
-    p.setRenderHint(QPainter.Antialiasing)
-    s = w.width() / crop.width()
-    _paint(p, plan, QTransform().translate(-crop.x(), -crop.y()) * QTransform().scale(s, s))
-    p.end()
+    p = QPainter()
+    if not p.begin(w):
+        raise OSError(tr("無法寫入 PDF：{path}").format(path=path))
+    try:
+        try:
+            p.setRenderHint(QPainter.Antialiasing)
+            s = w.width() / crop.width()
+            _paint(p, plan, QTransform().translate(-crop.x(), -crop.y()) * QTransform().scale(s, s))
+        finally:
+            p.end()
+        del w
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
     return True
 
 
@@ -292,9 +323,20 @@ def _inner_svg(text, rect, n):
 
 
 def write_svg(path, plan, crop=None):
-    """plan as an SVG file as big as its canvas (or crop of it)."""
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(svg_text(plan, crop))
+    """plan as an SVG file as big as its canvas (or crop of it) - written whole or not at all."""
+    import os
+    text = svg_text(plan, crop)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
     return True
 
 
