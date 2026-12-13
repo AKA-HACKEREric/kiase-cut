@@ -408,7 +408,7 @@ class Worker(QObject):
     @Slot()
     def run(self):
         self.view, self.renderer, self.mixer = None, self._renderer(), None
-        self.readers = videoreader.Readers()
+        self.readers = videoreader.Readers(preview=True)
         sink = out = None
         was_playing = False
         while True:
@@ -466,7 +466,7 @@ class Worker(QObject):
                     self.view = self.mixer = None
                     self.cache.clear()
                     self.readers.close()
-                    self.readers = videoreader.Readers()
+                    self.readers = videoreader.Readers(preview=True)
                     self.length = self.pos = 0
                     self.stat = self.recent = self.real_fps = self.filling = None
                     self.asked, self.prefetch, self.rough, self.fill_pending = [], None, False, False

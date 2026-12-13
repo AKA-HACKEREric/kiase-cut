@@ -270,6 +270,7 @@ TEXTS = {
     "GPU 加速已關閉（設定）": "GPU acceleration is off (Settings)",
     "HEVC / AV1 / VP9 解碼": "HEVC / AV1 / VP9 decoding",
     "匯出編碼 NVENC": "NVENC export encoding",
+    "預覽影片解碼 {kind}": "{kind} preview video decoding",
     "沒有可用的 NVIDIA GPU：使用 CPU": "No usable NVIDIA GPU: using the CPU",
     "CPU（QPainter，沒有用 GPU 繪圖）": "CPU (QPainter, not drawn on the GPU)",
     "ffmpeg 硬體編碼": "ffmpeg hardware encoders",

@@ -1,0 +1,220 @@
+"""Measure reading video files: starting a stream, jumping, playing, scrubbing, making a proxy.
+
+    python tools/videobench.py [--media FOLDER] [--only start jump play scrub proxy] [--json OUT] [--compare OLD.json]
+
+The files are long-GOP ones like a camera's or a phone's (tools/bench.py's own video has short GOPs and hides what a
+jump costs): an H.264 1080p60 with a key frame every 5 s and an HEVC 4K60 10-bit with one every 4.2 s, read from
+--media (default /mnt/data/vidtest, else the cache folder) and made there with ffmpeg when missing.
+
+What is timed, per file, at half the file's size (the 預覽畫質 1/2x):
+  start   a stream from 0 s: until its first picture
+  jump    a stream from 3.7 s (the middle of a GOP): until its first picture
+  play    the pictures after that, one by one (ms a picture), 1 stream and 4 streams of the file at once
+  scrub   3 s of dragging over the file, 30 positions a second, one after the other: ms until each picture
+  proxy   making the preview proxy, and the ms a picture of a stream playing meanwhile
+"""
+import argparse
+import json
+import os
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from kiasecut import gpu, proxies, videoreader  # noqa: E402
+from kiasecut.build import find_ffmpeg  # noqa: E402
+
+US = 1_000_000
+FILES = {
+    "h264_1080": ["-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=60,noise=alls=12:allf=t", "-t", "20", "-c:v", "libx264",
+                  "-preset", "veryfast", "-g", "300", "-b:v", "20M"],
+    "hevc4k": ["-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=60,noise=alls=12:allf=t", "-t", "12", "-c:v", "libx265",
+               "-preset", "ultrafast", "-x265-params", "keyint=250", "-pix_fmt", "yuv420p10le", "-b:v", "40M"],
+}
+JUMP_S = 3.7
+
+
+def media(folder):
+    os.makedirs(folder, exist_ok=True)
+    out = {}
+    for name, args in FILES.items():
+        path = os.path.join(folder, name + ".mp4")
+        if not os.path.exists(path):
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", *args, path], check=True, timeout=1800)
+        out[name] = path
+    return out
+
+
+def ms(t0):
+    return (time.perf_counter() - t0) * 1000
+
+
+def first_picture(path, seconds, repeats=5):
+    """ms until the first picture of a new stream at `seconds` (the median of `repeats`; the first run warms the file cache)."""
+    inf = videoreader.info(path)
+    w, h = inf["w"] // 2, inf["h"] // 2
+    times = []
+    for _ in range(repeats + 1):
+        readers = videoreader.Readers(preview=True)
+        t0 = time.perf_counter()
+        img = readers.get(path, round(seconds * US), w, h)
+        times.append(ms(t0))
+        readers.close()
+        if img is None:
+            return None
+    return statistics.median(times[1:])
+
+
+def play(path, streams, frames=120):
+    """ms a frame, reading `streams` streams of the file at once, front to back (median, slowest)."""
+    inf = videoreader.info(path)
+    w, h = inf["w"] // 2, inf["h"] // 2
+    readers = videoreader.Readers(preview=True)
+    step = US / inf["fps"]
+    starts = [round(k * 1.0 * US) for k in range(streams)]
+    for s in starts:
+        readers.get(path, s, w, h)
+    times = []
+    for i in range(1, frames):
+        t0 = time.perf_counter()
+        readers.next_frame()
+        for s in starts:
+            readers.get(path, round(s + i * step), w, h)
+        times.append(ms(t0))
+    readers.close()
+    return statistics.median(times), max(times)
+
+
+def scrub(path, seconds=3.0, rate=30, span=8.0):
+    """Dragging the playhead over `span` seconds of the file for `seconds`, forwards then back: ms until each picture."""
+    inf = videoreader.info(path)
+    w, h = inf["w"] // 2, inf["h"] // 2
+    readers = videoreader.Readers(preview=True)
+    scrubber = getattr(readers, "scrub", None)        # (a later stage's quick picture while dragging)
+    n = round(seconds * rate)
+    times = []
+    for i in range(n):
+        f = i / (n - 1)
+        at = span * (2 * f if f < 0.5 else 2 - 2 * f) + 0.31
+        t0 = time.perf_counter()
+        if scrubber:
+            scrubber(path, round(at * US), w, h)
+        else:
+            readers.recent.clear()                   # (every position is a jump)
+            readers.get(path, round(at * US), w, h)
+        times.append(ms(t0))
+    readers.close()
+    return statistics.median(times), max(times)
+
+
+def proxy(path):
+    """(seconds making the proxy, ms a picture of a stream playing meanwhile [median, slowest], the same with nothing else running)."""
+    inf = videoreader.info(path)
+    w, h = inf["w"] // 2, inf["h"] // 2
+    alone = play(path, 1, 240)
+    folder = tempfile.mkdtemp(prefix="videobench-proxy-", dir=os.path.dirname(path))
+    done = []
+    try:
+        proxies._wanted.pop(path, None)
+        t0 = time.perf_counter()
+        proxies.request(folder, path, inf)
+
+        def wait():
+            while proxies.busy():
+                time.sleep(0.02)
+            done.append(time.perf_counter() - t0)
+
+        th = threading.Thread(target=wait)
+        th.start()
+        readers = videoreader.Readers(preview=True)
+        readers.get(path, 0, w, h)
+        step, times, i = US / inf["fps"], [], 1
+        while not done and i < 600:
+            t1 = time.perf_counter()
+            readers.get(path, round(i * step), w, h)
+            times.append(ms(t1))
+            i += 1
+            time.sleep(max(0.0, 1 / inf["fps"] - (time.perf_counter() - t1)))      # (at the file's pace, as playing does)
+        readers.close()
+        th.join()
+        made = any(n.endswith(".mp4") for n in os.listdir(folder))
+        return (done[0] if made else None), ((statistics.median(times), max(times)) if times else None), alone
+    finally:
+        for n in os.listdir(folder):
+            os.remove(os.path.join(folder, n))
+        os.rmdir(folder)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    default = "/mnt/data/vidtest" if os.path.isdir("/mnt/data/vidtest") else os.path.join(
+        tempfile.gettempdir() if os.name == "nt" else os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "kiasecut-bench")
+    ap.add_argument("--media", default=default)
+    ap.add_argument("--only", nargs="*", default=[])
+    ap.add_argument("--no-gpu", action="store_true", help="with the 設定 switch GPU 加速 off")
+    ap.add_argument("--max-streams", type=int, default=0, help="keep at most this many ffmpeg streams open (a software 4K HEVC "
+                    "decoder holds ~0.9 GB: 3 fit under a 3.5 GB memory limit); play with more streams than this is left out")
+    ap.add_argument("--json")
+    ap.add_argument("--compare")
+    a = ap.parse_args()
+    gpu.enabled = not a.no_gpu
+    videoreader.ENGINE = False                       # (no engine here: a jump starts a stream)
+    if a.max_streams:
+        videoreader.MAX_STREAMS = a.max_streams
+    files = media(a.media)
+    old = json.load(open(a.compare, encoding="utf-8")) if a.compare else {}
+    res = {}
+
+    def want(name):
+        return not a.only or name in a.only
+
+    def show(name, label, value, unit="ms"):
+        res[f"{name}.{label}"] = value
+        text = "失敗" if value is None else f"{value:8.1f} {unit}"
+        was = old.get(f"{name}.{label}")
+        if value is not None and isinstance(was, (int, float)) and was:
+            text += f"   之前 {was:.1f}（{(value - was) / was * 100:+.0f}%）"
+        print(f"  {label:30s} {text}", flush=True)
+
+    print(gpu.describe())
+    for name, path in files.items():
+        inf = videoreader.info(path)
+        print(f"{name}: {inf['w']} x {inf['h']} {inf['fps']:g} fps {inf['codec']}，以 {inf['w'] // 2} x {inf['h'] // 2} 讀取")
+        if want("start"):
+            show(name, "從 0 秒開串流到第一幀", first_picture(path, 0.0))
+        if want("jump"):
+            show(name, f"跳到 {JUMP_S} 秒到第一幀", first_picture(path, JUMP_S))
+        if want("play"):
+            for n in (1, 4):
+                if a.max_streams and n > a.max_streams and inf["w"] > 1920:
+                    print(f"  播放 {n} 個串流：略過（--max-streams {a.max_streams}）")
+                    continue
+                med, worst = play(path, n)
+                show(name, f"播放 {n} 個串流 每幀中位數", med)
+                show(name, f"播放 {n} 個串流 每幀最慢", worst)
+        if want("scrub"):
+            med, worst = scrub(path)
+            show(name, "拖曳 3 秒 每次中位數", med)
+            show(name, "拖曳 3 秒 每次最慢", worst)
+        if want("proxy"):
+            secs, during, alone = proxy(path)
+            show(name, "做代理檔", secs, "s")
+            show(name, "單獨播放 每幀中位數", alone[0])
+            show(name, "單獨播放 每幀最慢", alone[1])
+            if during:
+                show(name, "做代理時播放 每幀中位數", during[0])
+                show(name, "做代理時播放 每幀最慢", during[1])
+    if a.json:
+        with open(a.json, "w", encoding="utf-8") as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1)
+
+
+if __name__ == "__main__":
+    main()
+    sys.stdout.flush()
+    os._exit(0)

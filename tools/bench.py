@@ -417,7 +417,7 @@ def main():
         return
     media = make_media(a.media)
     videoreader.ENGINE = False                       # (no engine here: a jump starts a stream)
-    readers = videoreader.Readers()
+    readers = videoreader.Readers(preview=True)
     r = glrender.make(lambda path, us, w, h: readers.get(path, us, w, h))
     card = r.gl.ctx.info.get("GL_RENDERER", "?") if hasattr(r, "gl") else "CPU (QPainter)"
     budget = 1000.0 / FPS

@@ -39,6 +39,17 @@ jobs:
           # (where build_exec.bat looks: KIASECUT_MLT first)
           "KIASECUT_MLT=$(Split-Path (Split-Path $found.FullName))" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: What the ffmpeg built in can do on a graphics card (decoders, scalers, encoders - kiasecut/gpu.py tries them where it runs)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ff = Join-Path $env:KIASECUT_MLT "bin\ffmpeg.exe"
+          & $ff -hide_banner -version | Select-Object -First 1
+          & $ff -hide_banner -hwaccels
+          & $ff -hide_banner -filters | Select-String "scale_d3d11|scale_qsv|vpp_qsv|scale_cuda|hwdownload"
+          & $ff -hide_banner -decoders | Select-String "_qsv|_cuvid"
+          & $ff -hide_banner -encoders | Select-String "nvenc|_qsv|_amf|_mf|libx264"
+
       - name: Build the installer
         shell: cmd
         run: build_installer.bat
