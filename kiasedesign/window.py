@@ -184,6 +184,9 @@ class DesignWindow(QMainWindow):
         self.context.hide()
         self.design = DesignPanel(self, st)
         self.design.heightChanged.connect(self.relayout)
+        from . import fontlist
+        fontlist.get().changed.connect(lambda: self.doc is not None and self.design.refresh())     # (the 文字 card's fonts)
+        fontlist.get().start()
         self._wire_effects(self.design.effects)
         self.toast_label = QLabel(st)
         self.toast_label.setStyleSheet(theme.sheet("background: @raised; border: 1px solid @border; border-radius: 0; padding: 4px 10px;"))
@@ -1430,6 +1433,81 @@ class DesignWindow(QMainWindow):
                 return c
             return edit.set_param(lvl, cid, "params", pid, value)
         self.session.apply("元件參數", fn, merge=f"inst:{cid}:{pid}")     # (a colour picked, a number spun: one step)
+
+    # -- 文字 card and 段落樣式 ------------------------------------------------------------------------------------------
+    def set_text(self, key, v):
+        """A 文字 card field changed (props._build_text): every text picked, one undo step (a number spun: one)."""
+        from kiasecut import curves, textlayout
+        s = self.session
+        ids = [c["id"] for c in s.selected_clips() if c.get("text")]
+        if not ids:
+            return
+        H = s.level()["height"]
+
+        def changes(spec):
+            """[(text key, value)] for one text."""
+            if key == "size_px":
+                return [("size", max(0.01, float(v)) / (11.13 * H / 1080))]
+            if key in ("line_spacing", "letter_spacing"):
+                return [(key, float(v) / 100)]
+            if key == "space_after":
+                return [(key, max(0.0, float(v)) * 1080 / H)]
+            if key == "sizing":
+                w, h = textlayout.box_size({k: curves.value(x, 0) for k, x in spec.items()}, H)
+                bw, bh = round(w * 1080 / H, 2), round(h * 1080 / H, 2)
+                return [("box_w", 0.0 if v == "auto" else bw), ("box_h", bh if v == "fixed" else 0.0)]
+            if key in ("feature", "set"):
+                feats = [x for x in spec.get("ot_features") or ()]
+                if key == "feature":
+                    tag, on = v
+                    feats = [x for x in feats if x != tag] + ([tag] if on else [])
+                else:
+                    feats = [x for x in feats if not x.startswith("ss")] + ([v] if v else [])
+                return [("ot_features", feats)]
+            return [(key, v)]
+
+        def fn(lvl):
+            for cid in ids:
+                spec = edit.find(lvl, cid)[1]["text"]
+                for k, val in changes(spec):
+                    edit.set_param(lvl, cid, "text", k, val, 0)
+        s.apply("文字", fn, merge=f"text:{key}:{','.join(ids)}")
+
+    def text_style(self, action, sid=None):
+        """段落樣式: "apply" sid, "create", "update", "reset", "detach", "rename", "delete" - for the texts picked."""
+        from kiasecut.ui import inplace
+
+        from . import textstyles
+        s = self.session
+        ids = [c["id"] for c in s.selected_clips() if c.get("text")]
+        if not ids:
+            return None
+        first = s.selected_clips()[0]["text"]
+        if action == "create":
+            name, ok = inplace.ask_name(self, tr("樣式 {n}").format(n=len(textstyles.styles(s.root)) + 1))
+            if not ok:
+                return None
+
+            def fn(root, lvl):
+                made = textstyles.create(root, name, edit.find(lvl, ids[0])[1]["text"])
+                for cid in ids[1:]:
+                    textstyles.apply(root, edit.find(lvl, cid)[1]["text"], made)
+                return made
+            return s.apply_root("建立樣式", fn)
+        if action in ("rename", "delete"):
+            sid = sid or first.get("style_id")
+            if not sid:
+                return None
+            if action == "rename":
+                name, ok = inplace.ask_name(self, textstyles.styles(s.root)[sid]["name"])
+                return s.apply_root("重新命名樣式", lambda root, _l: textstyles.rename(root, sid, name) or True) if ok else None
+            return s.apply_root("刪除樣式", lambda root, _l: textstyles.delete(root, sid) or True)
+        if action == "update":
+            return s.apply_root("更新樣式", lambda root, lvl: textstyles.update(root, edit.find(lvl, ids[0])[1]["text"]) + 1)
+        each = {"apply": lambda root, t: textstyles.apply(root, t, sid), "reset": textstyles.reset,
+                "detach": lambda _root, t: textstyles.detach(t)}[action]
+        label = {"apply": "套用樣式", "reset": "還原成樣式", "detach": "解除樣式"}[action]
+        return s.apply_root(label, lambda root, lvl: [each(root, edit.find(lvl, cid)[1]["text"]) for cid in ids] or True)
 
     # -- 扁平化: shapes, texts and boolean groups become paths (MainWindow.to_path / flatten_booleans, copied) -----------------
     def _outline_of(self, box):
