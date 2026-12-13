@@ -282,5 +282,33 @@ class PasteInTests(Base):
         self.assertEqual(edit.layer_parent(s.level(), c["id"]), gid)
 
 
+class CodeTests(Base):
+    def test_css_as_the_card_says(self):
+        w, s = self.demo()
+        self.pick(s, "Rectangle")
+        w.design.tabs.setCurrentIndex(1)
+        shots.settle(2)
+        card = w.design.fields["css"].toPlainText()
+        self.assertIn("width: 300px;", card)
+        self.assertEqual(w.copy_as("css"), card)
+        self.assertEqual(QGuiApplication.clipboard().text(), card)
+        self.pick(s, "Rectangle", "Ellipse")
+        text = w.copy_as("css")
+        self.assertEqual(text.count("/* "), 2)
+        self.assertIn("/* Rectangle */\n" + card, text)
+        self.assertIn("/* Ellipse */\nwidth: 220px;", text)
+
+    def test_svg_source(self):
+        w, s = self.demo()
+        self.pick(s, "Rectangle", "Ellipse")
+        text = w.copy_as("svg")
+        self.assertEqual(QGuiApplication.clipboard().text(), text)
+        self.assertTrue(text.lstrip().startswith("<svg"))
+        self.assertTrue(QSvgRenderer(QByteArray(text.encode("utf-8"))).isValid())
+        w.copy_layers()
+        self.assertEqual(bytes(QGuiApplication.clipboard().mimeData().data("image/svg+xml")).decode("utf-8"), text)
+        self.assertIn("複製為 CSS", [c[1] for c in __import__("kiasedesign.prefs", fromlist=["x"]).COMMANDS])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1519,6 +1519,22 @@ class DesignWindow(QMainWindow):
             return
         s.apply_root("貼上樣式", lambda root, lvl: [clipboard.paste_style(root, lvl, cid, st) for cid in ids])
 
+    # -- 複製為 CSS / SVG: words on the clipboard ------------------------------------------------------------------------------
+    def copy_as(self, what):
+        """複製為 ▸ CSS: what the 匯出 tab's CSS card says of the layers picked (of the artboard with none); SVG: their SVG
+        source - the document Ctrl+C offers other programs as image/svg+xml."""
+        s = self.session
+        if what == "css":
+            text = self.design.css_text(s.selected_clips())
+        else:
+            ids = [c["id"] for c in s.selected_clips()]
+            boards = s.boards()
+            payload = clipboard.copy_layers(s.root, s.kid, ids) if ids else \
+                clipboard.copy_artboards(s.root, [s.kid if s.kid in boards else boards[0]])
+            text = sysclip.svg(payload)
+        sysclip.put_text(text)
+        return text
+
     # -- 再製 (Ctrl+D), Figma's: a copy moved, then 再製 again, puts the next one as far again -------------------------------
     DUP_MOVES = ("移動位置", "移動畫板")
 
