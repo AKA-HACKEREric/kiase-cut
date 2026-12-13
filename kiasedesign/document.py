@@ -351,6 +351,33 @@ def drop_unused(root, before):
             new.discard(k)
 
 
+def duplicate_page(root, page_id):
+    """複製頁面: a copy of page page_id - its artboards where they are, with their names, and its pasteboard, every layer a
+    copy with an id of its own - named 複本, right after it in the list. The new page."""
+    pgs = pages(root)
+    src = next((g for g in pgs if g["id"] == page_id), None)
+    if src is None or is_component_page(src):
+        raise edit.EditError("no such page")
+    comps = root["compounds"]
+    new = {k: json_copy(v) for k, v in src.items() if k not in ("id", "name", "artboards", "pasteboard")}
+    new.update(id=_new_page_id(), name=COPY_NAME.format(name=src.get("name") or ""), artboards=[])
+    pgs.insert(pgs.index(src) + 1, new)
+    for a in list(src.get("artboards") or ()):
+        if a["kid"] in comps:
+            data = board_data(root, a["kid"])
+            kid = add_artboard(root, new, data["size"], data["name"], (data["x"], data["y"]))
+            fill_level(root, comps[kid], data)
+    pb = pasteboard(root, src, make=False)
+    if pb:
+        data = board_data(root, pb)
+        kid = edit.add_compound(root, static=True, size=tuple(data["size"]))
+        comps[kid]["name"] = data["name"]
+        new["pasteboard"] = kid
+        fill_level(root, comps[kid], data)
+    project.link(root)
+    return new
+
+
 def json_copy(v):
     import json
     return json.loads(json.dumps(v))

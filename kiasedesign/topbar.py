@@ -145,6 +145,8 @@ class TopBar(QWidget):
         self.act(m, tr("再製"), lambda: w.layer_action("copy"), "design.duplicate")
         self.act(m, tr("刪除"), lambda: w.layer_action("delete"), "design.delete")
         m.addSeparator()
+        self.act(m, tr("複製頁面"), lambda: w.session.duplicate_page(), "design.duplicate_page")
+        m.addSeparator()
         self.act(m, tr("全選"), w.select_all, "design.select_all")
         m = self.menus.addMenu(tr("圖層"))
         self.act(m, tr("新增畫板"), lambda: w.new_artboard((w.session.level()["width"], w.session.level()["height"])), "design.new_artboard")

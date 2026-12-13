@@ -229,6 +229,7 @@ class DesignWindow(QMainWindow):
         cp.in_set = lambda kid: self.doc is not None and document.set_of(self.session.root, kid) is not None
         self.layers_page.pageChosen.connect(lambda pid: self.session.set_page(pid))
         self.layers_page.pageAdded.connect(lambda: self.session.add_page())
+        self.layers_page.pageDuplicated.connect(lambda: self.session.duplicate_page())
 
         # -- node editor (KiaseCut's; its own window, dockable back) ------------------------------------
         self.nodes = nd = NodeEditor()

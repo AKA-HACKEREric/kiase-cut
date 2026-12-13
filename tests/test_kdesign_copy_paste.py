@@ -152,6 +152,40 @@ class ArtboardTests(Base):
         made = w.paste_layers()
         self.assertEqual(len(made), 1)
 
+    def test_a_page_is_copied_whole(self):
+        w, s = self.demo()
+        a = s.kid
+        s.add_artboard((300, 200), (1500, 50))
+        s.set_level(a)
+        w.add_text((-200, 100))                                        # (outside the artboards: on the pasteboard)
+        pg = s.page
+        pb = pg["pasteboard"]
+        self.assertTrue(edit.layers(s.root["compounds"][pb]))
+        before = {k: stored(s.root, k) for k in document.levels(s.root, pg)}
+        ids = {c["id"] for k in document.levels(s.root, pg) for c in project.walk_clips(s.root["compounds"][k]["tracks"])}
+        n = len(s.history.undo_stack)
+        w.layers_page.dup_page.click()
+        self.assertEqual(len(s.history.undo_stack), n + 1)
+        new = s.page
+        self.assertIsNot(new, pg)
+        pgs = [g for g in document.pages(s.root) if not g.get("component")]
+        self.assertEqual(pgs.index(new), pgs.index(pg) + 1)
+        self.assertEqual(new["name"], pg["name"] + " 複本")
+        self.assertEqual([(x["x"], x["y"]) for x in new["artboards"]], [(x["x"], x["y"]) for x in pg["artboards"]])
+        comps = s.root["compounds"]
+        self.assertEqual([comps[x["kid"]]["name"] for x in new["artboards"]], [comps[x["kid"]]["name"] for x in pg["artboards"]])
+        self.assertFalse({x["kid"] for x in new["artboards"]} & {x["kid"] for x in pg["artboards"]})
+        self.assertNotEqual(new["pasteboard"], pb)
+        mine = {c["id"] for k in document.levels(s.root, new) for c in project.walk_clips(comps[k]["tracks"])}
+        self.assertEqual(len(mine), len(ids))
+        self.assertFalse(mine & ids)                                   # (every layer an id of its own)
+        self.assertEqual({k: stored(s.root, k) for k in document.levels(s.root, pg)}, before)      # (the page copied: as it was)
+        self.assertEqual(box(comps[new["pasteboard"]], edit.layers(comps[new["pasteboard"]])[0]["id"]),
+                         box(comps[pb], edit.layers(comps[pb])[0]["id"]))
+        s.undo()
+        self.assertIs(s.page, next(g for g in document.pages(s.root) if g["id"] == pg["id"]))
+        self.assertEqual(len([g for g in document.pages(s.root) if not g.get("component")]), 1)
+
 
 class PlaceTests(Base):
     def test_in_its_own_artboard_where_it_was(self):
