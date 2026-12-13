@@ -137,6 +137,16 @@ class FreeTests(unittest.TestCase):
         b = document.picture(back, document.first_artboard(back), 640)
         self.assertLess(diff(a, b), 2.0)
 
+    def test_a_boolean_group_comes_back_as_one(self):
+        root, kid = document.demo()
+        got = self.out("bool.free")
+        freefile.write(got, root)
+        back, _src = freefile.read(got)
+        lvl = back["compounds"][document.first_artboard(back)]
+        g = next(c for c in project.walk_clips(lvl["tracks"]) if project.is_group(c) and (c.get("matte") or {}).get("boolean"))
+        self.assertEqual(g["matte"]["boolean"], "subtract")
+        self.assertEqual([project.clip_name(c) for c in project.walk_clips(g["tracks"])], ["Square", "Hole"])
+
     def test_paths_and_pictures(self):
         root, kid = document.new((400, 300))
         lvl = root["compounds"][kid]

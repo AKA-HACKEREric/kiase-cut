@@ -26,6 +26,7 @@ class DesignSession(Session):
         super().__init__(root, [OPEN_PREFIX + kid])
         self.selection.changed.connect(self.selectionChanged)
         self.artboard_selected = False       # the artboard itself picked (its label): the right panel shows its values
+        self.more_boards = []                # other artboards of the page picked with it (Shift / Ctrl + click), in order
         self._page_id = (self.page or {}).get("id")     # the page shown (found again by it when an undo takes the open level away)
         self._moved_to = None                # (rehome: the level an edit moved the selection to)
         self.frame_us = 0                    # the time drawn (KiaseDesign is static). Only 0 works today: a static compound's
@@ -99,6 +100,7 @@ class DesignSession(Session):
             return False
         self._path_ids = [OPEN_PREFIX + kid]              # (one `changed` below, not levelChanged and it)
         self.live = None
+        self.more_boards = []
         self.artboard_selected = bool(artboard) and not document.is_pasteboard(self.root, kid)
         self._page_id = (self.page or {}).get("id")
         self.selection.blockSignals(True)
@@ -186,6 +188,45 @@ class DesignSession(Session):
 
     def move_artboard(self, kid, x, y, merge=None):
         return self.root_edit("移動畫板", lambda root: document.move_artboard(root, kid, x, y) or True, merge) is not None
+
+    def move_artboards(self, places):
+        """Several artboards moved in one edit: places [(kid, x, y)]."""
+        def fn(root):
+            for kid, x, y in places:
+                document.move_artboard(root, kid, x, y)
+            return True
+        return self.root_edit("移動畫板", fn) is not None
+
+    def delete_artboards(self, kids):
+        """The artboards kids (one edit); the page keeps one at least: then the last of them stays. Whether any went."""
+        boards = self.boards()
+        kids = [k for k in kids if k in boards]
+        if len(kids) >= len(boards):
+            kids = kids[:len(boards) - 1]
+        if not kids:
+            return False
+        left = [k for k in boards if k not in kids]
+        self._path_ids = [OPEN_PREFIX + left[-1]]
+        self.artboard_selected = False
+        self.more_boards = []
+        self.selection.clear()
+
+        def fn(root):
+            for kid in kids:
+                document.delete_artboard(root, kid)
+            return True
+        return self.root_edit("刪除畫板", fn) is not None
+
+    def duplicate_artboards(self, kids):
+        """Copies of the artboards kids (one edit), picked."""
+        if self.editing():
+            return []
+        boards = self.boards()
+        kids = [k for k in kids if k in boards]
+        made = self.root_edit("複製畫板", lambda root: [document.duplicate_artboard(root, k) for k in kids] or None)
+        if made:
+            self.pick_boards(made, made[0])
+        return made or []
 
     def resize_artboard(self, kid, size, at=None, merge=None):
         return self.root_edit("畫板", lambda root: document.resize_artboard(root, kid, size, at) and True, merge) is not None
@@ -340,11 +381,23 @@ class DesignSession(Session):
     def select(self, ids, primary=None):
         was = self.artboard_selected
         self.artboard_selected = False
+        self.more_boards = []
         if not self.selection.set(ids, primary) and was:
             self.selectionChanged.emit()
 
-    def select_artboard(self, kid=None):
-        """The artboard itself (Lunacy: a click on its name above it): the open one, or artboard kid, opened."""
+    def select_artboard(self, kid=None, add=False):
+        """The artboard itself (Lunacy: a click on its name above it): the open one, or artboard kid, opened. add (Shift or
+        Ctrl + click): kid picked with the artboards picked already - or, picked already, not any more."""
+        if add and self.artboard_selected and kid is not None:
+            picked = self.picked_boards()
+            if kid in picked:
+                if len(picked) < 2:
+                    return
+                picked.remove(kid)
+            else:
+                picked.append(kid)
+            return self.pick_boards(picked, kid if kid in picked else (self.kid if self.kid in picked else picked[-1]))
+        self.more_boards = []
         if kid is not None and kid != self.kid:
             self.set_level(kid, artboard=True)
             return
@@ -353,6 +406,24 @@ class DesignSession(Session):
         self.artboard_selected = True
         if not self.selection.clear():
             self.selectionChanged.emit()
+
+    def picked_boards(self):
+        """The artboards picked: the open one first, then the others picked with it; [] when no artboard is."""
+        if not self.artboard_selected or self.on_pasteboard():
+            return []
+        boards = self.boards()
+        return [self.kid] + [k for k in self.more_boards if k in boards and k != self.kid]
+
+    def pick_boards(self, kids, primary=None):
+        """These artboards of the page picked (primary: the one open, whose values the panel shows)."""
+        boards = self.boards()
+        kids = [k for k in dict.fromkeys(kids) if k in boards]
+        if not kids:
+            return
+        primary = primary if primary in kids else kids[0]
+        self.select_artboard(primary)
+        self.more_boards = [k for k in kids if k != primary]
+        self.selectionChanged.emit()
 
     def shown_view(self, t_us=None):
         """Session.shown_view at the frozen frame."""

@@ -282,11 +282,13 @@ class Renderer:
         layer = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
         layer.fill(Qt.transparent)
         lp = QPainter(layer)
-        lp.setRenderHint(QPainter.Antialiasing)
-        lp.setRenderHint(QPainter.SmoothPixmapTransform, smooth)
-        lp.setTransform(wt * QTransform.fromTranslate(-x0, -y0))
-        paint(lp, rect)
-        lp.end()
+        try:                                     # (an error with a painter still on its picture: Qt crashes when the picture goes)
+            lp.setRenderHint(QPainter.Antialiasing)
+            lp.setRenderHint(QPainter.SmoothPixmapTransform, smooth)
+            lp.setTransform(wt * QTransform.fromTranslate(-x0, -y0))
+            paint(lp, rect)
+        finally:
+            lp.end()
         q.save()
         q.resetTransform()
         q.drawImage(x0, y0, layer)
@@ -1081,10 +1083,12 @@ class Renderer:
             im = QImage(max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)), QImage.Format_ARGB32_Premultiplied)
             im.fill(Qt.transparent)
             lp = QPainter(im)
-            lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-            lp.scale(k, k)
-            self.draw_tracks(lp, comp["tracks"], cw, ch, fps, 0, k)
-            lp.end()
+            try:
+                lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+                lp.scale(k, k)
+                self.draw_tracks(lp, comp["tracks"], cw, ch, fps, 0, k)
+            finally:
+                lp.end()
             if len(self.stills) >= 24:
                 self.stills.pop(next(iter(self.stills)))
             self.stills[key] = im
@@ -1341,12 +1345,14 @@ class Renderer:
             else:
                 im = under.copy()
             lp = QPainter(im)
-            lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-            lp.setTransform(p.worldTransform())
-            if moved:
-                lp.translate(*shift)
-            self.draw_tracks(lp, trs, W, H, fps, t_us, px_per_unit)
-            lp.end()
+            try:
+                lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+                lp.setTransform(p.worldTransform())
+                if moved:
+                    lp.translate(*shift)
+                self.draw_tracks(lp, trs, W, H, fps, t_us, px_per_unit)
+            finally:
+                lp.end()
             return im
         cut = layer(tracks[:1])
         under = dev.copy().convertToFormat(QImage.Format_ARGB32_Premultiplied) if through else None
@@ -1685,7 +1691,7 @@ class Renderer:
                                       else project.source_time(c, t), k)
                 finally:
                     self.outer, self.clip_dur = outer, outer_dur
-                lp.end()
+                    lp.end()                           # (also after an error: a painter left on `layer` crashes Qt as it goes)
                 q.drawImage(QRectF(vis.left(), vis.top(), layer.width() / k * fit, layer.height() / k * fit), layer)
             draw = draw or draw_live
             disp = (bw, bh)
@@ -1755,10 +1761,12 @@ class Renderer:
         cov = QImage(dw, dh, QImage.Format_ARGB32_Premultiplied)
         cov.fill(Qt.transparent)
         cp = QPainter(cov)
-        cp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        cp.setTransform(p.worldTransform())
-        body(cp)
-        cp.end()
+        try:
+            cp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+            cp.setTransform(p.worldTransform())
+            body(cp)
+        finally:
+            cp.end()
         base = dev.copy().convertToFormat(QImage.Format_ARGB32_Premultiplied)
         out = self.run_effects(c["effects"], repeat_edges(self.seen(p, base), edges), t, c["duration_us"], fps,
                                world, disp, unit, c["start_us"])
@@ -1784,10 +1792,12 @@ class Renderer:
         layer = QImage(W, H, QImage.Format_ARGB32_Premultiplied)
         layer.fill(Qt.transparent)
         lp = QPainter(layer)
-        lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        lp.setTransform(wt)
-        draw(lp)
-        lp.end()
+        try:
+            lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+            lp.setTransform(wt)
+            draw(lp)
+        finally:
+            lp.end()
         m8 = (self.mask_coverage(mask, t, disp, wt, W, H, fps) * 255 + 0.5).astype(np.uint16)
         px = np.ndarray((H, W, 4), np.uint8, buffer=layer.bits(), strides=(layer.bytesPerLine(), 4, 1))
         px[...] = ((px.astype(np.uint16) * m8[..., None] + 127) // 255).astype(np.uint8)
@@ -1942,10 +1952,12 @@ class Renderer:
         layer = QImage(W, H, QImage.Format_ARGB32_Premultiplied)
         layer.fill(Qt.transparent)
         lp = QPainter(layer)
-        lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-        lp.setTransform(wt)
-        plain(lp)
-        lp.end()
+        try:
+            lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+            lp.setTransform(wt)
+            plain(lp)
+        finally:
+            lp.end()
         layer = self.run_effects(project.visual_effects(c, True), layer, t, c["duration_us"], fps, wt, disp, unit,
                                  c["start_us"])
         q.save()
@@ -1984,10 +1996,12 @@ class Renderer:
             under = QImage(base.size(), QImage.Format_ARGB32_Premultiplied)
             under.fill(Qt.transparent)
             hp = QPainter(under)
-            hp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-            hp.setTransform(p.worldTransform())
-            self.draw_tracks(hp, below, W, H, fps, c["start_us"] + held, px_per_unit)
-            hp.end()
+            try:
+                hp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+                hp.setTransform(p.worldTransform())
+                self.draw_tracks(hp, below, W, H, fps, c["start_us"] + held, px_per_unit)
+            finally:
+                hp.end()
             t = held
         out = self.run_effects(c["effects"], self.seen(p, under), t, c["duration_us"], fps, wt, (W, H), px_per_unit,
                                c["start_us"])

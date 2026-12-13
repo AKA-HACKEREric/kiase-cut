@@ -519,7 +519,7 @@ class ArtboardTests(Base):
     def test_renamed_on_the_canvas_and_in_the_layer_list(self):
         s, w = self.s, self.w
         pv = w.preview
-        w.toggle_rail("layers")
+        w.open_rail("layers")
         shots.settle()
         label = w.canvas.label_rect(self.b).center()
         for kind in ("press", "release", "double", "release"):
@@ -584,10 +584,59 @@ class ArtboardTests(Base):
         self.assertEqual(s.boards(), [self.a])
 
 
+class ManyArtboardsTests(Base):
+    def test_shift_and_ctrl_click_pick_several_which_move_copy_and_delete_together(self):
+        s, w = self.s, self.w
+        pv = w.preview
+        click(pv, w.canvas.label_rect(self.a).center())
+        click(pv, w.canvas.label_rect(self.b).center(), Qt.ShiftModifier)
+        click(pv, w.canvas.label_rect(self.c).center(), Qt.ControlModifier)
+        shots.settle()
+        self.assertEqual(sorted(s.picked_boards()), sorted([self.a, self.b, self.c]))
+        self.assertEqual(w.canvas.handles(), [])                          # (no size handles while several are picked)
+        click(pv, w.canvas.label_rect(self.c).center(), Qt.ShiftModifier)          # (picked already: not any more)
+        self.assertEqual(sorted(s.picked_boards()), sorted([self.a, self.b]))
+        was = {k: document.rect_of(self.root, k) for k in (self.a, self.b, self.c)}
+        k = w.canvas.scale()
+        a = w.canvas.label_rect(self.b).center()
+        drag(pv, a, a + QPointF(100 * k, 50 * k))
+        shots.settle()
+        for kid in (self.a, self.b):
+            x, y = document.rect_of(self.root, kid)[:2]
+            self.assertEqual((x - was[kid][0], y - was[kid][1]), (100, 50))
+        self.assertEqual(document.rect_of(self.root, self.c), was[self.c])
+        s.undo()                                                           # (one step)
+        self.assertEqual(document.rect_of(self.root, self.a), was[self.a])
+        s.pick_boards([self.a, self.b], self.a)
+        n = len(s.boards())
+        w.artboard_action("copy")
+        self.assertEqual(len(s.boards()), n + 2)
+        self.assertEqual(len(s.picked_boards()), 2)
+        w.artboard_action("delete")
+        self.assertEqual(len(s.boards()), n)
+        s.pick_boards(s.boards())
+        w.artboard_action("delete")                                        # (a page keeps one)
+        self.assertEqual(len(s.boards()), 1)
+
+    def test_a_click_on_one_of_several_picks_it_alone(self):
+        s, w = self.s, self.w
+        pv = w.preview
+        s.pick_boards([self.a, self.b, self.c], self.a)
+        click(pv, w.canvas.label_rect(self.b).center())
+        self.assertEqual(s.picked_boards(), [self.b])
+
+    def test_rows_of_the_list_pick_several(self):
+        s, w = self.s, self.w
+        w.layers_picked({AB + self.b, AB + self.c}, AB + self.c)
+        self.assertEqual((s.kid, sorted(s.picked_boards())), (self.c, sorted([self.b, self.c])))
+        s.select(())
+        self.assertEqual(s.picked_boards(), [])
+
+
 class LayerListTests(Base):
     def setUp(self):
         super().setUp()
-        self.w.toggle_rail("layers")
+        self.w.open_rail("layers")
         shots.settle()
 
     def test_the_artboards_are_the_top_level_with_their_layers_under_them(self):
@@ -738,6 +787,7 @@ class ExportAndFileTests(Base):
         where = on_page(self.root, s.page["pasteboard"], ell)
         s.order_artboards([self.b, self.c, self.a])                       # (top first: 畫板 1 is the first of the page)
         w.fit_all()
+        s.select(())                                                       # (nothing outlined: the file keeps no selection)
         before = self.shot()
         path = os.path.join(self.dir, "three.kdesign")
         self.assertTrue(w.save_as(path=path))

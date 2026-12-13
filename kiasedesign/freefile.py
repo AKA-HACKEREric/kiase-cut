@@ -162,6 +162,31 @@ class _Builder(lunacy.Builder):
         if col and col[3] > 0:
             self.fill_hex = assets.hex_of(col)
 
+    BOOL_OPS = {0: "union", 1: "subtract", 2: "intersect", 3: "xor"}
+
+    def _layer(self, l, parent, as_group=False):
+        """A SHAPE whose parts are each combined one way, said outright (boolOp on every one after the first: Lunacy's boolean
+        shape, KiaseDesign's own written back) is a boolean group of them, still editable; any other layer as the importer
+        makes it (outlines without a boolOp are filled even-odd: a letter's holes)."""
+        kids = [ch for ch in l.get("layers") or [] if not lunacy.hidden(ch)]
+        ops = {int(ch.get("boolOp", 0) or 0) for ch in kids[1:]}
+        plain = not any(k in l for k in ("blur", "shadows", "mask", "blendMode")) and float(l.get("opacity", 1.0)) >= 1
+        if l.get("_t") != "SHAPE" or len(kids) < 2 or len(ops) != 1 or ops.pop() not in self.BOOL_OPS or not plain \
+                or any("boolOp" not in ch for ch in kids[1:]) or not lunacy.fills_of(l) or lunacy.borders_of(l) \
+                or any(ch.get("_t") not in lunacy.PATH_KINDS + ("SHAPE",) or ch.get("blur") or ch.get("mask") for ch in kids):
+            return super()._layer(l, parent, as_group)
+        op = self.BOOL_OPS[int(kids[1].get("boolOp", 0) or 0)]
+        fills = lunacy.fills_of(l)                          # (filled as the shape is: a boolean group is painted as its first part)
+        m = lunacy.mul(parent, lunacy.matrix(l))
+        n = len(self.clips)
+        for ch in kids:
+            self.layer(dict({k: v for k, v in ch.items() if k not in ("fill", "fillId", "fills", "border", "borders")},
+                            fills=fills), m)
+        g = self.grouped(n, lunacy.layer_name(l), force=True)
+        if g is None:
+            return
+        g["matte"] = dict(project.GROUP_MATTE_DEFAULT, boolean=op)
+
     def build(self):
         """The frame's layers; one that cannot be made (lunacy.Unsupported) an empty layer in its place that keeps it: written
         back as the file had it while it is left alone."""

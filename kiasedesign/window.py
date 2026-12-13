@@ -161,7 +161,8 @@ class DesignWindow(QMainWindow):
         # the tool in use and the way round the canvas: the library's canvas interaction layer (WALLS.md #8)
         self.canvas_tools = Tools(lambda: self.preview, SHAPE_KEYS, [[t[0] for t in tools] for _g, tools in GROUPS],
                                   works=lambda tool: TOOLS[tool][4], parent=self)
-        self.rail_page = None                              # the side panel shown (None: closed, as it opens)
+        self.rail_page = None                              # the side panel shown (None: closed; 圖層 to begin with)
+        self.previewing = False                            # 預覽 (▷): only the picture, nothing to edit
         self.side_w = SIDE_W
         self.platform = "網頁"
         self.workspace = (theme.hex("pv_surround"), 100.0)
@@ -246,7 +247,7 @@ class DesignWindow(QMainWindow):
         self.topbar = TopBar(self)
         self.setMenuWidget(self.topbar)
         for d in self.docs:
-            self.topbar.tabs.addTab(d.title)
+            self.topbar.add_tab(d.title)
         self.topbar.tabChosen.connect(self.switch)
         self.topbar.tabs.tabBarClicked.connect(self.switch)       # (the tab in front clicked while the home tab shows)
         self.topbar.tabs.tabMoved.connect(self._tab_moved)
@@ -256,8 +257,9 @@ class DesignWindow(QMainWindow):
         self.resize(1600, 960)
         self.panels = Panels(self, {"canvas": self.stage, "nodes": nd}, DESIGN)
         self.panels.arrange("design")
-        self.panels.float_dock(self.panels["nodes"])            # the node editor floats by default (the user's preference)
         self.panels.set_usable("nodes", False)
+        self.panels.close("nodes")                              # (no window till a layer with a node effect is picked: _nodes_follow;
+        self._nodes_for = None                                  #  a hidden window of its own still took the mouse on Windows)
         self.panels.changed.connect(self._canvas_title)
         self._canvas_title()
         self._place_floats()
@@ -271,6 +273,7 @@ class DesignWindow(QMainWindow):
         self.command("design.next_tab", lambda: self.cycle_tab(1), doc=False)
         self.command("design.prev_tab", lambda: self.cycle_tab(-1), doc=False)
         QApplication.instance().installEventFilter(self)          # (Space held: the hand)
+        self.toggle_rail("layers")                                 # (the layer list open to begin with)
         self.switch(0) if self.docs else self.show_home()
 
     def command(self, cid, slot, doc=True):
@@ -303,6 +306,7 @@ class DesignWindow(QMainWindow):
         self.canvas_tools.watch(pv)                      # (a shape / a path done, V over the canvas: back to 選取)
         pv.surround = self._surround()
         pv.pixel_grid = PIXEL_GRID if self.pixel_grid_on() else 0.0
+        pv.whole_px = True                               # (a drag ends on whole px; Ctrl: free, with the fractions shown)
         pv.penFinished.connect(self.on_pen_finished)
         doc.canvas.componentDropped.connect(lambda kid, x, y, d=doc: d is self.doc and self.place_component(kid, (x, y)))
         pv.regionChanged.connect(lambda _r, d=doc: d is self.doc and self.place_label())          # (the view moved or zoomed)
@@ -332,7 +336,7 @@ class DesignWindow(QMainWindow):
 
     def _show_new(self, doc):
         self._add_doc(doc)
-        i = self.topbar.tabs.addTab(doc.title)
+        i = self.topbar.add_tab(doc.title)
         self.topbar.tabs.setCurrentIndex(i)
         self.switch(i)                                       # (the first tab is in front already: no currentChanged)
         self.update_tab(doc)
@@ -603,8 +607,11 @@ class DesignWindow(QMainWindow):
 
     def _sync_home(self):
         """What follows the home tab being in front or not: the actions that need a document, the top bar."""
+        if self.at_home and self.previewing:
+            self.set_previewing(False)
+        view = set(a for a in (self.topbar.zoom_actions if self.topbar is not None else []) if a is not None)
         for a in self.doc_actions:
-            a.setEnabled(not self.at_home)
+            a.setEnabled(not self.at_home and (not self.previewing or a in view))
         if self.topbar is not None:
             self.topbar.sync_home(self.at_home)
         self._window_title()
@@ -647,6 +654,7 @@ class DesignWindow(QMainWindow):
 
     def dock_nodes(self):
         """The node editor back into the window (what dragging its window onto the window does)."""
+        self._nodes_up()
         g = self.panels.layout.group_of("nodes")
         if g is not None and self.panels.layout.float_of(g) is not None:
             self.panels.dock_back(g)
@@ -661,16 +669,60 @@ class DesignWindow(QMainWindow):
         clips = self.session.selected_clips()
         if clips:
             self.nodes.show_clip(clips[0], want=eid)
-        self.panels.show("nodes")
-        for w in self.panels.windows.values():
+        self._nodes_up()
+        for w in self._node_windows():
             w.show()
             w.raise_()
+
+    def _node_windows(self):
+        return [w for f, w in self.panels.windows.items() if "nodes" in (f.group.panels if f.group is not None else ())]
+
+    def _nodes_up(self):
+        """The node editor open: back in a window of its own when it was closed (as it starts)."""
+        lay = self.panels.layout
+        if lay.group_of("nodes") is not None:
+            return
+        self.panels.show("nodes")
+        g = lay.group_of("nodes")
+        if g is not None and lay.float_of(g) is None:
+            self.panels.float_dock(self.panels["nodes"])
+            geom = getattr(self, "_nodes_geom", None)             # (where the user last had it)
+            for f, w in self.panels.windows.items():
+                if "nodes" in f.group.panels:
+                    if geom is not None:
+                        w.setGeometry(geom)
+                        f.geom = [geom.x(), geom.y(), geom.width(), geom.height()]
+                    else:
+                        g0 = self.geometry()
+                        w.setGeometry(g0.x() + 360, g0.y() + g0.height() - 440, 800, 400)
+                        f.geom = [w.x(), w.y(), w.width(), w.height()]
+
+    def _nodes_follow(self, clip, graph):
+        """The selection changed: the node editor up for a layer with a node effect newly picked; its window closed when none
+        is (a window closed - not merely hidden - takes no mouse); docked in the window, it stays (its note shows).
+        One the user closed stays closed for that layer."""
+        cid = clip["id"] if graph and clip is not None else None
+        if cid == self._nodes_for or self._going:
+            return
+        self._nodes_for = cid
+        lay = self.panels.layout
+        g = lay.group_of("nodes")
+        if cid is not None:
+            self._nodes_up()
+        elif g is not None and lay.float_of(g) is not None and len(g.panels) == 1:
+            for w in self._node_windows():
+                self._nodes_geom = w.geometry()
+            self.panels.close("nodes")
 
     def closeEvent(self, e):
         for doc in [] if self._going else list(self.docs):   # (every document with unsaved changes is asked about)
             if not self.may_close(doc):
                 e.ignore()
                 return
+        if not self._going:                                  # (the tabs open now: open again next time)
+            saved = [d for d in self.docs if d.path]
+            cur = saved.index(self.doc) if self.doc in saved and not self.at_home else -1
+            prefs.set_open_tabs([d.path for d in saved], cur)
         self.shutdown()
         super().closeEvent(e)
 
@@ -684,6 +736,49 @@ class DesignWindow(QMainWindow):
             w.hide()
 
     # -- placing the cards ---------------------------------------------------------------------------
+    def restore_tabs(self):
+        """The files open in tabs when the window last closed, opened again (those no longer there left out), the one that
+        was in front in front."""
+        paths, cur = prefs.open_tabs()
+        opened = []
+        for p in paths:
+            if os.path.isfile(p):
+                d = self.open_file(p)
+                if d is not None:
+                    opened.append(d)
+            else:
+                opened.append(None)
+        want = opened[cur] if 0 <= cur < len(opened) else None
+        if want is not None and want in self.docs:
+            self.switch(self.docs.index(want))
+        elif cur < 0 and self.docs:
+            self.show_home()
+
+    def set_previewing(self, on):
+        """預覽 (▷): the picture alone - no cards, no outlines or handles, nothing picked, nothing to edit (the view still
+        moves and zooms); off again: as it was."""
+        on = bool(on)
+        if self.topbar is not None and self.topbar.preview_btn.isChecked() != on:
+            self.topbar.preview_btn.setChecked(on)               # (its toggled comes back here)
+            return
+        self.previewing = on
+        if on and self.doc is not None:
+            self.set_tool("select")
+            self.session.select(())
+        for d in self.docs:
+            d.canvas.preview.set_show_guides(not on)
+        view = set(a for a in (self.topbar.zoom_actions if self.topbar is not None else []) if a is not None)
+        for a in self.doc_actions:
+            a.setEnabled(not self.at_home and (not on or a in view))
+        for w in (self.rail, self.tools, self.design):
+            w.setVisible(not on)
+        self.side.setVisible(not on and self.rail_page is not None)
+        if on:
+            self.context.hide()
+        else:
+            self.refresh()
+        self.relayout()
+
     def relayout(self):
         if self.doc is None:                                 # (only the home tab: the cards are behind it, showing nothing)
             self.home.raise_()
@@ -734,6 +829,11 @@ class DesignWindow(QMainWindow):
         self.toast_timer.start()
 
     # -- the icon rail -------------------------------------------------------------------------------
+    def open_rail(self, page):
+        """That side panel open (left open when it is)."""
+        if self.rail_page != page:
+            self.toggle_rail(page)
+
     def toggle_rail(self, page):
         """Alt+1 / 2 / 3, or its icon: that panel open beside the rail, or closed when it is the one open."""
         self.rail_page = None if self.rail_page == page else page
@@ -778,7 +878,7 @@ class DesignWindow(QMainWindow):
         self.layers_page.set_pages(s.pages(), (s.page or {}).get("id"))
         if self.rail_page == "components":
             self.side.pages["components"].set_components(s.root, s.editing())
-        picked = set(s.selected_ids) | ({AB + s.kid} if s.artboard_selected else set())
+        picked = set(s.selected_ids) | {AB + k for k in s.picked_boards()}
         self.layers_page.set_layers(self.page_level(), picked, AB + s.kid if s.artboard_selected else s.primary)
         clips = s.selected_clips()
         self.design.refresh()
@@ -787,6 +887,7 @@ class DesignWindow(QMainWindow):
         graph = len(clips) == 1 and any(e.get("filter") in fx.GRAPHS for e in sel.get("effects") or [])
         if getattr(self, "panels", None) is not None:
             self.panels.set_usable("nodes", bool(graph))
+            self._nodes_follow(sel, graph)
         self.nodes.show_clip(sel if graph else None, t=s.frame_us - sel["start_us"] if graph else 0)
         self.relayout()
 
@@ -830,7 +931,12 @@ class DesignWindow(QMainWindow):
         open then (layers of one level at a time: the primary one's)."""
         s = self.session
         if primary and primary.startswith(AB) or (ids and all(i.startswith(AB) for i in ids)):
-            s.select_artboard((primary if primary and primary.startswith(AB) else next(iter(ids)))[len(AB):])
+            first = (primary if primary and primary.startswith(AB) else next(iter(ids)))[len(AB):]
+            boards = [i[len(AB):] for i in ids if i.startswith(AB)]
+            if len(boards) > 1:
+                s.pick_boards(boards, first)
+            else:
+                s.select_artboard(first)
             return
         ids = {i for i in ids if not i.startswith(AB)}
         if not ids:
@@ -1207,6 +1313,9 @@ class DesignWindow(QMainWindow):
         super().keyPressEvent(e)
 
     def eventFilter(self, obj, e):
+        if self.previewing and e.type() == QEvent.KeyPress and e.key() == Qt.Key_Escape and self.isActiveWindow():
+            self.set_previewing(False)                        # (Esc: out of 預覽)
+            return True
         """Space held (not while typing): the hand, as Lunacy's."""
         t = e.type()
         if (t in (QEvent.KeyPress, QEvent.KeyRelease) and e.key() == Qt.Key_Space and not e.isAutoRepeat() and not self.at_home
@@ -1787,11 +1896,19 @@ class DesignWindow(QMainWindow):
     def artboard_action(self, action):
         """刪除 / 複製 / 上移 / 下移 of the picked artboard."""
         s = self.session
+        picked = s.picked_boards()
         if action == "delete":
-            if not s.delete_artboard():
+            if len(picked) > 1:
+                if len(picked) >= len(s.boards()):
+                    self.toast(tr("頁面至少要有一個畫板"))
+                s.delete_artboards(picked)
+            elif not s.delete_artboard():
                 self.toast(tr("頁面至少要有一個畫板"))
         elif action == "copy":
-            s.duplicate_artboard()
+            if len(picked) > 1:
+                s.duplicate_artboards(picked)
+            else:
+                s.duplicate_artboard()
         else:
             order = list(reversed(s.boards()))                   # (top first)
             i = order.index(s.kid)

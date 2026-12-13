@@ -555,9 +555,9 @@ class Canvas(SessionCanvas):
         return None
 
     def handles(self):
-        """[((sx, sy), widget point)] of the picked artboard's eight handles."""
+        """[((sx, sy), widget point)] of the picked artboard's eight handles (none while several are picked)."""
         s = self.session
-        if not s.artboard_selected:
+        if not s.artboard_selected or len(s.picked_boards()) != 1:
             return []
         r = self.board_rect(s.kid)
         return [((sx, sy), QPointF(r.center().x() + sx * r.width() / 2, r.center().y() + sy * r.height() / 2))
@@ -723,32 +723,33 @@ class Canvas(SessionCanvas):
         p.setFont(self.preview.font())
         fm = QFontMetricsF(p.font())
         seen = QRectF(self.preview.rect())
+        picked = s.picked_boards()
         for kid in s.boards():
             r = self.label_rect(kid)
             if r.width() < 12 or not r.intersects(seen) or (self.editor is not None and self.editor.kid == kid):
                 continue
-            picked = s.artboard_selected and kid == s.kid
-            p.setPen(QColor(SELECT) if picked else theme.q("text_muted"))
+            p.setPen(QColor(SELECT) if kid in picked else theme.q("text_muted"))
             p.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(self.label_text(kid), Qt.ElideRight, r.width()))
-        if s.artboard_selected and not s.on_pasteboard():
-            r = self.board_rect(s.kid)
+        for kid in picked:
+            r = self.board_rect(kid)
             p.setPen(QPen(QColor(SELECT), 1))
             p.setBrush(Qt.NoBrush)
             p.drawRect(r.adjusted(-0.5, -0.5, 0.5, 0.5))
-            p.setBrush(QColor("#ffffff"))
-            for _side, pt in self.handles():
-                p.drawRect(QRectF(round(pt.x()) - HANDLE / 2, round(pt.y()) - HANDLE / 2, HANDLE, HANDLE))
+        p.setBrush(QColor("#ffffff"))
+        for _side, pt in self.handles():
+            p.drawRect(QRectF(round(pt.x()) - HANDLE / 2, round(pt.y()) - HANDLE / 2, HANDLE, HANDLE))
         d = self.drag
         if d and d.get("rect") is not None and d["moved"]:
-            x, y, w, h = d["rect"]
-            a = self.to_widget(x, y)
             k = self.scale()
-            r = QRectF(a.x(), a.y(), w * k, h * k)
-            p.setPen(QPen(QColor(SELECT), 1, Qt.DashLine))
-            p.setBrush(Qt.NoBrush)
-            p.drawRect(r)
-            p.setPen(QColor(SELECT))
-            p.drawText(QPointF(r.x(), r.bottom() + fm.ascent() + 4), f"{round(w)} × {round(h)}")
+            for i, (x, y, w, h) in enumerate(d.get("rects") or [d["rect"]]):
+                a = self.to_widget(x, y)
+                r = QRectF(a.x(), a.y(), w * k, h * k)
+                p.setPen(QPen(QColor(SELECT), 1, Qt.DashLine))
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(r)
+                if i == 0:
+                    p.setPen(QColor(SELECT))
+                    p.drawText(QPointF(r.x(), r.bottom() + fm.ascent() + 4), f"{round(w)} × {round(h)}")
 
     # -- the mouse: the open level follows the click; the artboards' labels and handles; the artboard tool ------------
     def tool(self):
@@ -789,6 +790,8 @@ class Canvas(SessionCanvas):
     def _press(self, e, double):
         s, pv = self.session, self.preview
         pos = e.position()
+        if not pv.show_guides:                                 # (預覽: nothing is picked, moved or opened here; the view
+            return False                                       #  still moves - the Preview's own, which picks nothing either)
         if self._shown == self._shown_now():
             self._read_view()
         if self.tool() == "artboard":
@@ -805,13 +808,21 @@ class Canvas(SessionCanvas):
             return True
         kid = self.label_at(pos)
         if kid is not None:
-            s.select_artboard(kid)
+            if e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier | Qt.MetaModifier) and s.artboard_selected:
+                s.select_artboard(kid, add=True)                 # (Shift / Ctrl: picked with the others, or not any more)
+                self._eat_release = True
+                return True
+            picked = s.picked_boards()
+            kids = [kid] + [k for k in picked if k != kid] if kid in picked and len(picked) > 1 else [kid]
+            if len(kids) == 1:
+                s.select_artboard(kid)
             if double:
                 self._eat_release = True
                 self.rename(kid)
-            else:
-                self.drag = {"kind": "move", "at": pos, "moved": False, "kid": kid, "rect": None,
-                             "was": document.rect_of(self.root, kid)}
+            else:                                                # (several picked: they move together; a click alone picks it)
+                self.drag = {"kind": "move", "at": pos, "moved": False, "kid": kid, "kids": kids, "rect": None,
+                             "was": document.rect_of(self.root, kid),
+                             "all_was": [document.rect_of(self.root, k) for k in kids]}
             return True
         if pv.view and pv._on_handle(pos):                     # (a handle of what is selected: it is in the open level)
             return False
@@ -863,6 +874,7 @@ class Canvas(SessionCanvas):
             bx, by, w, h = d["was"]
             if d["kind"] == "move":
                 d["rect"] = (round(bx + dx), round(by + dy), w, h)
+                d["rects"] = [(round(x0 + dx), round(y0 + dy), w0, h0) for x0, y0, w0, h0 in d.get("all_was") or [d["was"]]]
             else:
                 sx, sy = d["side"]
                 l, t, r, b = bx, by, bx + w, by + h
@@ -887,6 +899,8 @@ class Canvas(SessionCanvas):
         d, self.drag = self.drag, None
         s = self.session
         rect = d.get("rect")
+        if d["kind"] == "move" and not d["moved"] and len(d.get("kids") or ()) > 1:
+            s.select_artboard(d["kid"])                          # (a click on one of several picked: it alone)
         if d["moved"] and rect is not None:
             x, y, w, h = rect
             if d["kind"] == "new":
@@ -895,7 +909,11 @@ class Canvas(SessionCanvas):
                     if self.tools is not None:
                         self.tools.set("select")
             elif d["kind"] == "move":
-                s.move_artboard(d["kid"], x, y)
+                kids = d.get("kids") or [d["kid"]]
+                if len(kids) > 1:
+                    s.move_artboards([(k, r[0], r[1]) for k, r in zip(kids, d["rects"])])
+                else:
+                    s.move_artboard(d["kid"], x, y)
             elif rect != d["was"]:
                 s.resize_artboard(d["kid"], (w, h), (x, y))
         self.preview.update()

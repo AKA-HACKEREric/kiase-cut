@@ -85,8 +85,6 @@ class HomeTests(Base):
         QTest.keyClick(w, Qt.Key_S, Qt.ControlModifier)                      # (儲存: nothing to save, nothing asked)
         QTest.keyClick(w, Qt.Key_W, Qt.ControlModifier)
         QTest.keyClick(w, Qt.Key_Tab, Qt.ControlModifier)
-        w.topbar.theme_btn.click()                                           # (淺色 and back: no document needed)
-        w.topbar.theme_btn.click()
         w.resize(1200, 800)
         shots.settle()
         self.assertTrue(w.at_home)

@@ -11,9 +11,11 @@ def start(argv):
     from . import document, kdesign
     from .window import DesignWindow
     win = DesignWindow(*(document.demo() if "--shot" in argv or "--demo" in argv else ()))
-    for path in argv[1:]:
-        if path.lower().endswith((kdesign.EXT, ".free")):
-            win.open_file(path)
+    files = [p for p in argv[1:] if p.lower().endswith((kdesign.EXT, ".free"))]
+    for path in files:
+        win.open_file(path)
+    if not files and "--shot" not in argv and "--demo" not in argv:
+        win.restore_tabs()                                 # (the tabs open when it last closed)
     return win
 
 

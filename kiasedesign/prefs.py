@@ -54,6 +54,7 @@ COMMANDS = (
 SETTINGS = ("KiaseCut", "KiaseCut")                    # (the user's KiaseCut settings: what is to be included)
 OWN = ("KiaseDesign", "KiaseDesign")                   # KiaseDesign's own settings: the recent files, the folder last used
 RECENT, RECENT_MAX, LAST_DIR = "recent_files", 20, "last_dir"
+OPEN_TABS, OPEN_TAB = "open_tabs", "open_tab"          # the files open in tabs when the window last closed, the one in front
 
 
 def own():
@@ -71,6 +72,24 @@ def add_recent(path):
     st = own()
     st.setValue(RECENT, [path, *(p for p in recent() if p != path)][:RECENT_MAX])
     st.setValue(LAST_DIR, os.path.dirname(path))
+
+
+def set_open_tabs(paths, current):
+    """The files open in tabs as the window closes (paths) and which of them was in front (an index, -1: none)."""
+    st = own()
+    st.setValue(OPEN_TABS, list(paths))
+    st.setValue(OPEN_TAB, int(current))
+
+
+def open_tabs():
+    """(the files open in tabs when the window last closed, which was in front)."""
+    st = own()
+    v = st.value(OPEN_TABS) or []
+    try:
+        cur = int(st.value(OPEN_TAB) or 0)
+    except (TypeError, ValueError):
+        cur = 0
+    return [str(p) for p in ([v] if isinstance(v, str) else v) if p], cur
 
 
 def forget_recent(path):

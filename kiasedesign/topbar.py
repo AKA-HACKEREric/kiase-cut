@@ -1,9 +1,9 @@
 """The top bar, Lunacy v15's: the menu (檔案 編輯 圖層 文字 檢視 說明), the home button (recent files), the document tabs
 (× closes, + a new document; Ctrl+Tab / Ctrl+Shift+Tab), then on the right the preview button, 更多選項 (rulers, grid, layout
-grid, slices), the zoom % menu and the light / dark switch."""
+grid, slices) and the zoom % menu. The tabs look as KiaseCut's timeline tabs (its own close buttons)."""
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QHBoxLayout, QMenu, QMenuBar, QTabBar, QToolButton, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QMenu, QMenuBar, QPushButton, QTabBar, QToolButton, QWidget
 
 from kiasecut.i18n import tr
 
@@ -36,7 +36,8 @@ class TopBar(QWidget):
         self.home.clicked.connect(self.homeRequested)
         lay.addWidget(self.home)
         self.tabs = QTabBar()
-        self.tabs.setTabsClosable(True)
+        self.tabs.setObjectName("timelines")              # (KiaseCut's tab look: ui/motion.py's TAB_GROUND)
+        self.tabs.setTabsClosable(False)                  # (KiaseCut's own X buttons: add_tab)
         self.tabs.setMovable(True)
         self.tabs.setExpanding(False)
         self.tabs.setDrawBase(False)
@@ -55,8 +56,8 @@ class TopBar(QWidget):
         self.preview_btn.setIcon(glyph_icon("▷"))
         self.preview_btn.setCheckable(True)
         self.preview_btn.setAutoRaise(True)
-        self.preview_btn.setToolTip(tr("預覽：只看畫面（不顯示控制點、外框）"))
-        self.preview_btn.toggled.connect(lambda on: win.preview.set_show_guides(not on))
+        self.preview_btn.setToolTip(tr("預覽：只看畫面，不能編輯（Esc 離開）"))
+        self.preview_btn.toggled.connect(win.set_previewing)
         lay.addWidget(self.preview_btn)
         self.options = QToolButton()
         self.options.setIcon(glyph_icon("⋯"))
@@ -70,14 +71,27 @@ class TopBar(QWidget):
         self.zoom.setPopupMode(QToolButton.InstantPopup)
         self.zoom.setMinimumWidth(64)
         lay.addWidget(self.zoom)
-        self.theme_btn = QToolButton()
-        self.theme_btn.setIcon(glyph_icon("◑"))
-        self.theme_btn.setCheckable(True)
-        self.theme_btn.setAutoRaise(True)
-        self.theme_btn.setToolTip(tr("淺色 / 深色"))
-        self.theme_btn.toggled.connect(win.set_light)
-        lay.addWidget(self.theme_btn)
         self._build_menus()
+
+    def add_tab(self, title):
+        """A document's tab, with KiaseCut's close button; its index."""
+        from kiasecut.ui import icons
+        i = self.tabs.addTab(title)
+        close = QPushButton()
+        close.setObjectName("tool")
+        close.setIcon(icons.icon("close"))
+        close.setIconSize(QSize(12, 12))
+        close.setFixedSize(18, 18)
+        close.setToolTip(tr("關閉分頁"))
+        close.clicked.connect(lambda _=False, b=close: self._close(b))
+        self.tabs.setTabButton(i, QTabBar.RightSide, close)
+        return i
+
+    def _close(self, button):
+        for i in range(self.tabs.count()):
+            if self.tabs.tabButton(i, QTabBar.RightSide) is button:
+                self.tabs.tabCloseRequested.emit(i)
+                return
 
     def sync_home(self, home):
         """The home tab in front or not: its button held down, what works on a document off."""
