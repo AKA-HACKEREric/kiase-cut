@@ -11,7 +11,8 @@ What is timed, per file, at half the file's size (the 預覽畫質 1/2x):
   jump    a stream from 3.7 s (the middle of a GOP): until its first picture
   play    the pictures after that, one by one (ms a picture), 1 stream and 4 streams of the file at once
   scrub   3 s of dragging over the file, 30 positions a second, one after the other: ms until each picture
-  proxy   making the preview proxy, and the ms a picture of a stream playing meanwhile
+  proxy   making the preview proxy: until the part at the playhead can be read, until all of it is made, and the ms a picture
+          of a stream that plays meanwhile
 """
 import argparse
 import json
@@ -37,6 +38,7 @@ FILES = {
                "-preset", "ultrafast", "-x265-params", "keyint=250", "-pix_fmt", "yuv420p10le", "-b:v", "40M"],
 }
 JUMP_S = 3.7
+LONG = {"h264_1080": 14, "hevc4k": 9}       # the proxy is timed on the file this many times more in a row (5 min, 2 min): as a real one
 
 
 def media(folder):
@@ -47,6 +49,11 @@ def media(folder):
         if not os.path.exists(path):
             subprocess.run([find_ffmpeg(), "-v", "error", "-y", *args, path], check=True, timeout=1800)
         out[name] = path
+        long_ = os.path.join(folder, name + "_long.mp4")
+        if not os.path.exists(long_):
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-stream_loop", str(LONG[name]), "-i", path, "-c", "copy", long_],
+                           check=True, timeout=600)
+        out[name + "_long"] = long_
     return out
 
 
@@ -122,42 +129,65 @@ def scrub(path, seconds=3.0, rate=30, span=8.0):
     return statistics.median(times), max(times)
 
 
-def proxy(path):
-    """(seconds making the proxy, ms a picture of a stream playing meanwhile [median, slowest], the same with nothing else running)."""
+def proxy(path, at=60.0):
+    """Making the preview proxy of the file: {first: seconds until the part the playhead (at `at` seconds) is in can be read - the
+    whole file where proxies are not made in parts, whole: seconds until all of it is made, alone: ms a picture [median, slowest] of
+    a stream playing with nothing else running, during: the same while the proxy is being made (the player says it is playing, so
+    proxies made in parts wait), made_during: parts finished meanwhile}."""
     inf = videoreader.info(path)
     w, h = inf["w"] // 2, inf["h"] // 2
-    alone = play(path, 1, 240)
+    out = {"alone": play(path, 1, 240)}
+    lookup = getattr(proxies, "lookup", None)
+
+    def ready(folder):
+        if lookup:
+            return lookup(folder, path, inf, round(at * US)) is not None
+        return proxies.request(folder, path, inf) is not None
+
+    def clear(folder):
+        while proxies.busy():
+            time.sleep(0.02)
+        for n in os.listdir(folder):
+            os.remove(os.path.join(folder, n))
+        os.rmdir(folder)
+
     folder = tempfile.mkdtemp(prefix="videobench-proxy-", dir=os.path.dirname(path))
-    done = []
     try:
         proxies._wanted.pop(path, None)
         t0 = time.perf_counter()
-        proxies.request(folder, path, inf)
-
-        def wait():
-            while proxies.busy():
-                time.sleep(0.02)
-            done.append(time.perf_counter() - t0)
-
-        th = threading.Thread(target=wait)
-        th.start()
-        readers = new_readers()
+        ready(folder)
+        while "whole" not in out:
+            if "first" not in out and ready(folder):
+                out["first"] = time.perf_counter() - t0
+            if not proxies.busy():
+                out["whole"] = time.perf_counter() - t0
+            time.sleep(0.01)
+        out.setdefault("first", out["whole"])
+        if not any(n.endswith(".mp4") for n in os.listdir(folder)):
+            out["first"] = out["whole"] = None
+    finally:
+        clear(folder)
+    folder = tempfile.mkdtemp(prefix="videobench-proxy-", dir=os.path.dirname(path))
+    try:
+        proxies._wanted.pop(path, None)
+        readers = new_readers()                      # (reads the file itself: what making the proxy costs a stream that plays)
         readers.get(path, 0, w, h)
+        ready(folder)
         step, times, i = US / inf["fps"], [], 1
-        while not done and i < 600:
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < 4.0 and (proxies.busy() or i < 30):
             t1 = time.perf_counter()
+            getattr(proxies, "activity", lambda: None)()
             readers.get(path, round(i * step), w, h)
             times.append(ms(t1))
             i += 1
             time.sleep(max(0.0, 1 / inf["fps"] - (time.perf_counter() - t1)))      # (at the file's pace, as playing does)
+        out["made_during"] = len([n for n in os.listdir(folder) if n.endswith(".mp4")])
+        out["during"] = (statistics.median(times), max(times))
         readers.close()
-        th.join()
-        made = any(n.endswith(".mp4") for n in os.listdir(folder))
-        return (done[0] if made else None), ((statistics.median(times), max(times)) if times else None), alone
     finally:
-        for n in os.listdir(folder):
-            os.remove(os.path.join(folder, n))
-        os.rmdir(folder)
+        clear(folder)
+    return out
 
 
 def main():
@@ -195,6 +225,8 @@ def main():
 
     print(gpu.describe())
     for name, path in files.items():
+        if name.endswith("_long"):
+            continue
         inf = videoreader.info(path)
         print(f"{name}: {inf['w']} x {inf['h']} {inf['fps']:g} fps {inf['codec']}，以 {inf['w'] // 2} x {inf['h'] // 2} 讀取")
         if want("start"):
@@ -214,13 +246,16 @@ def main():
             show(name, "拖曳 3 秒 每次中位數", med)
             show(name, "拖曳 3 秒 每次最慢", worst)
         if want("proxy"):
-            secs, during, alone = proxy(path)
-            show(name, "做代理檔", secs, "s")
-            show(name, "單獨播放 每幀中位數", alone[0])
-            show(name, "單獨播放 每幀最慢", alone[1])
-            if during:
-                show(name, "做代理時播放 每幀中位數", during[0])
-                show(name, "做代理時播放 每幀最慢", during[1])
+            long_ = proxies.duration(files[name + "_long"]) if hasattr(proxies, "duration") else (LONG[name] + 1) * 20.0
+            print(f"  代理檔用 {long_:.0f} 秒長的檔（同一段重複），播放頭在 60 秒")
+            got = proxy(files[name + "_long"])
+            show(name, "代理檔：播放頭那一段可用", got["first"], "s")
+            show(name, "代理檔：整檔做完", got["whole"], "s")
+            show(name, "單獨播放 每幀中位數", got["alone"][0])
+            show(name, "單獨播放 每幀最慢", got["alone"][1])
+            show(name, "做代理時播放 每幀中位數", got["during"][0])
+            show(name, "做代理時播放 每幀最慢", got["during"][1])
+            show(name, "播放的 4 秒內做好的代理段數", float(got["made_during"]), "個")
     if a.json:
         with open(a.json, "w", encoding="utf-8") as fh:
             json.dump(res, fh, ensure_ascii=False, indent=1)
