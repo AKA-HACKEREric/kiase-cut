@@ -36,7 +36,7 @@ from kiasecut.ui.dockmodel import Group, Split
 from kiasecut.ui.layers import THUMB_H
 from kiasecut.ui.node_editor import NodeEditor
 
-from . import clipboard, document, freefile, kdesign, prefs, sysclip
+from . import clipboard, document, freefile, kdesign, pastein, prefs, sysclip
 from kiasecut.ui.canvas import Navigation, Tools
 
 from .canvas import PIXEL_GRID, Canvas
@@ -1448,8 +1448,8 @@ class DesignWindow(QMainWindow):
             return None
         md = QGuiApplication.clipboard().mimeData()
         clip = sysclip.get(md)
-        outside = False
-        clips = [clip] if clip is not None and clip["kind"] != "style" else []
+        outside = clip is None                           # (another program's: a picture, an SVG, words, files - pastein.py)
+        clips = pastein.read(md) if outside else [clip] if clip["kind"] != "style" else []
         if not clips:
             self.toast(tr("沒有複製的圖層"))
             return None

@@ -19,7 +19,7 @@ from kiasedesign.app import make_app  # noqa: E402
 APP = make_app([])
 
 from kiasecut import edit, project  # noqa: E402
-from kiasedesign import document, shots, sysclip  # noqa: E402
+from kiasedesign import clipboard, document, kdesign, pastein, shots, sysclip  # noqa: E402
 from kiasedesign.window import DesignWindow  # noqa: E402
 
 SVG = ('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60" viewBox="0 0 100 60"><title>Logo</title>'
@@ -154,6 +154,18 @@ class CopyTests(Base):
         self.assertEqual(sorted(c["name"] for c in edit.layers(named(s2.level(), "Group"))), ["Badge", "Star"])
         self.assertTrue(kid)
 
+    def test_the_last_copy_wins(self):
+        w, s = self.demo()
+        self.pick(s, "Rectangle")
+        w.copy_layers()
+        self.assertEqual(w.clipboard["kind"], "layers")
+        self.offer(text="hello\nworld")                                # (then words copied somewhere else)
+        self.assertIsNone(w.clipboard)
+        (c,) = w.paste_layers()
+        self.assertEqual(c["text"]["content"], "hello\nworld")
+        self.offer()
+        self.assertIsNone(w.paste_layers())                            # (nothing: nothing pasted)
+
     def test_a_style_goes_through_it_too(self):
         w, s = self.demo()
         (rid,) = self.pick(s, "Rectangle")
@@ -166,6 +178,108 @@ class CopyTests(Base):
         self.pick(s, "Ellipse")
         w.paste_style()
         self.assertEqual(named(s.level(), "Ellipse")["asset"]["color"], named(s.level(), "Rectangle")["asset"]["color"])
+
+
+class PasteInTests(Base):
+    def test_a_picture(self):
+        w, s = self.demo()
+        img = QImage(40, 30, QImage.Format_ARGB32)
+        img.fill(QColor("#ff0000"))
+        self.offer(image=img)
+        n = len(s.history.undo_stack)
+        (c,) = w.paste_layers()
+        self.assertEqual(len(s.history.undo_stack), n + 1)
+        self.assertEqual(c["type"], "image")
+        l, t, r, b = box(s.level(), c["id"])
+        self.assertEqual((r - l, b - t), (40, 30))                     # (its own size)
+        path = c["media"]["path"] if c.get("media") else c["path"]
+        self.assertTrue(os.path.isfile(path))
+        self.assertTrue(os.path.abspath(path).startswith(os.path.abspath(kdesign.assets_dir())))
+        self.assertEqual(edit.layers(s.level())[0]["id"], c["id"])
+        out = os.path.join(self.dir, "a.kdesign")
+        kdesign.write(out, s.root)                                     # (a save takes the picture into the file)
+        root2, _kept = kdesign.read(out)[:2]
+        self.assertTrue(any(k.get("type") == "image" and not k.get("asset") for comp in root2["compounds"].values()
+                            for k in project.walk_clips(comp["tracks"])))
+
+    def test_an_svg_as_shapes(self):
+        w, s = self.demo()
+        self.offer(svg=SVG, text=SVG)
+        (g,) = w.paste_layers()
+        self.assertTrue(project.is_group(g))
+        self.assertEqual(g["name"], "Logo")
+        kids = edit.layers(g)
+        self.assertEqual(len(kids), 3)
+        self.assertTrue(all((k.get("asset") or {}).get("family") == "path" for k in kids))      # (paths: they can be edited)
+        ring = next(k for k in kids if not k["asset"]["fill"])
+        self.assertTrue(ring["asset"]["stroke_on"])
+        self.assertEqual(ring["asset"]["stroke"], 4)
+        got = clipboard.copy_layers(s.root, s.kid, [g["id"]])          # (drawn alone, it looks as the SVG does)
+        pic = sysclip.picture(got)
+        self.assertLessEqual(abs(pic.width() - 100) + abs(pic.height() - 60), 60)
+        whole = sysclip.scene(got)
+        crop = whole[2]
+        want = drawn(SVG, 100, 60).copy(10, 10, crop.width(), crop.height())
+        self.assertLess(differ(pic, want, 1), 6.0)
+
+    def test_an_svg_of_words_alone_and_from_a_file(self):
+        w, s = self.demo()
+        self.offer(text=SVG)                                           # (words that are an SVG document)
+        (g,) = w.paste_layers()
+        self.assertEqual(len(edit.layers(g)), 3)
+        path = os.path.join(self.dir, "mark.svg")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(SVG.replace("<title>Logo</title>", ""))
+        png = os.path.join(self.dir, "dot.png")
+        img = QImage(16, 12, QImage.Format_ARGB32)
+        img.fill(QColor("#00ff00"))
+        img.save(png)
+        self.offer(urls=[path, png, os.path.join(self.dir, "x.kdesign")])
+        s.select(())
+        n = len(s.history.undo_stack)
+        made = w.paste_layers()
+        self.assertEqual(len(s.history.undo_stack), n + 1)             # (both files, one step)
+        self.assertEqual(len(made), 2)
+        self.assertEqual(made[0]["name"], "mark")
+        self.assertEqual(len(edit.layers(made[0])), 3)
+        self.assertEqual(made[1]["type"], "image")
+        l, t, r, b = box(s.level(), made[1]["id"])
+        self.assertEqual((r - l, b - t), (16, 12))
+
+    def test_what_cannot_be_a_shape_stays_a_picture(self):
+        w, s = self.demo()
+        self.offer(svg=HARD)
+        (g,) = w.paste_layers()
+        kids = edit.layers(g)
+        shapes = [k for k in kids if (k.get("asset") or {}).get("family") == "path"]
+        rest = [k for k in kids if not k.get("asset")]
+        self.assertEqual((len(shapes), len(rest)), (1, 1))             # (the plain rectangle; the gradient and the text)
+        self.assertIs(kids[-1], rest[0])                               # (the picture under the shapes)
+        path = (rest[0].get("media") or rest[0]).get("path")
+        with open(path, encoding="utf-8") as fh:
+            kept = fh.read()
+        self.assertIn("url(#g)", kept)
+        self.assertIn("Hi", kept)
+        self.assertNotIn("#00aa00", kept)
+
+    def test_where_it_goes(self):
+        w, s = self.demo()
+        img = QImage(40, 30, QImage.Format_ARGB32)
+        img.fill(QColor("#ff0000"))
+        self.offer(image=img)
+        w.fit_all()
+        shots.settle(3)
+        (c,) = w.paste_layers()                                        # (the middle of what is seen: on the artboard)
+        mid = w.canvas.to_page(w.visible_rect().center())
+        l, t, r, b = box(s.level(), c["id"])
+        self.assertAlmostEqual((l + r) / 2, mid[0], delta=1.5)
+        self.assertAlmostEqual((t + b) / 2, mid[1], delta=1.5)
+        (c,) = w.paste_layers(at=(100, 700))                           # (貼在滑鼠位置)
+        l, t, r, b = box(s.level(), c["id"])
+        self.assertEqual(((l + r) / 2, (t + b) / 2), (100, 700))
+        (gid,) = self.pick(s, "Group")                                 # (into the group picked)
+        (c,) = w.paste_layers()
+        self.assertEqual(edit.layer_parent(s.level(), c["id"]), gid)
 
 
 if __name__ == "__main__":
