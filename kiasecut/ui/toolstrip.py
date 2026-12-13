@@ -58,6 +58,7 @@ class ToolStrip(QWidget):
 
         add("select", "select", tr("選取（V）：在預覽上選取、移動、縮放、旋轉片段；結束鋼筆和遮罩編輯"), self.select, True)
         add("pen", "pen", win.pen_btn.toolTip(), self.pen, True)
+        add("pencil", "pencil", win.pencil_btn.toolTip(), self.pencil, True)
         add("text", "text", tr("文字：在最上面加一個文字圖層"), win.do_text)
         self.shape_key = str(win.settings().value("shape_tool", "rect"))
         if assets.get("shape." + self.shape_key) is None:
@@ -84,6 +85,7 @@ class ToolStrip(QWidget):
         lay.addStretch(1)
         win.preview.shapeToolToggled.connect(self.sync)
         win.pen_btn.toggled.connect(self.sync)
+        win.pencil_btn.toggled.connect(self.sync)
         win.guides_btn.toggled.connect(self.sync)
         win.overflow_btn.toggled.connect(self.sync)
         self.sync()
@@ -97,11 +99,11 @@ class ToolStrip(QWidget):
     def sync(self, *_):
         """The buttons that mirror the window's own show what it shows."""
         w = self.win
-        for key, b in (("pen", w.pen_btn), ("guides", w.guides_btn), ("outside", w.overflow_btn)):
+        for key, b in (("pen", w.pen_btn), ("pencil", w.pencil_btn), ("guides", w.guides_btn), ("outside", w.overflow_btn)):
             self.buttons[key].setChecked(b.isChecked())
         shaping = w.preview.shape_tool is not None
         self.buttons["shape"].setChecked(shaping)
-        self.buttons["select"].setChecked(not w.pen_btn.isChecked() and not shaping)
+        self.buttons["select"].setChecked(not w.pen_btn.isChecked() and not w.pencil_btn.isChecked() and not shaping)
 
     def show_shape(self):
         """The shape tool's button shows the chosen shape."""
@@ -145,6 +147,11 @@ class ToolStrip(QWidget):
     def pen(self):
         self.win.pen_btn.setChecked(self.buttons["pen"].isChecked())
         self.win.toggle_pen()
+        self.sync()
+
+    def pencil(self):
+        self.win.pencil_btn.setChecked(self.buttons["pencil"].isChecked())
+        self.win.toggle_pencil()
         self.sync()
 
     def guides(self):

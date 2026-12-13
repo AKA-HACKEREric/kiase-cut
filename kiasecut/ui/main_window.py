@@ -527,6 +527,9 @@ class MainWindow(QMainWindow):
         self.preview.maskPathDrawn.connect(lambda cid, paths: self.apply("畫遮罩路徑", lambda lvl: edit.set_mask_path(lvl, cid, paths)))
         self.preview.contextRequested.connect(self.preview_menu)
         self.preview.penToggled.connect(self.on_pen_toggled)
+        self.preview.pencilToggled.connect(self.on_pencil_toggled)
+        self.preview.pencilFinished.connect(lambda paths: self.add_path_clip(paths, "鉛筆路徑"))
+        self.preview.pencilFinishedIn.connect(lambda paths, gid: self.add_path_clip(paths, "鉛筆路徑", into=gid))
         self.preview.shapeDrawn.connect(self.on_shape_drawn)
         self.preview.movesLive.connect(self.live_moves)
         self.preview.dupLive.connect(self.live_dup)
@@ -805,6 +808,7 @@ class MainWindow(QMainWindow):
         self.guides_btn.setChecked(str(self.settings().value("show_guides", "true")).lower() not in ("false", "0"))
         self.preview.set_show_guides(self.guides_btn.isChecked())
         self.pen_btn = tool("pen", tr("鋼筆工具（P，滑鼠在預覽上）：畫貝茲曲線路徑，變成一個可以改填色 / 外框的片段；雙擊路徑片段編輯節點"), self.toggle_pen, True)
+        self.pencil_btn = tool("pencil", tr("鉛筆工具（Shift+P，滑鼠在預覽上）：按住拖曳手繪，放開變成平滑的路徑片段；終點靠近起點會封閉（放開時按住 Alt 不封閉）；Esc 結束"), self.toggle_pencil, True)
         self.view3d_btn = QPushButton("3D")
         self.view3d_btn.setObjectName("tool")
         self.view3d_btn.setCheckable(True)
@@ -912,7 +916,7 @@ class MainWindow(QMainWindow):
         self.preview.penbar.hide()
         head.addWidget(self.preview.penbar)
         head.addSpacing(10)
-        for b in (self.pen_btn, self.view3d_btn, self.guides_btn, self.overflow_btn, full_btn):
+        for b in (self.pen_btn, self.pencil_btn, self.view3d_btn, self.guides_btn, self.overflow_btn, full_btn):
             head.addWidget(b)
         head.addSpacing(10)
         head.addWidget(self.time_lbl)
@@ -4582,6 +4586,7 @@ class MainWindow(QMainWindow):
         if self.pen_btn.isChecked():
             self.pen_btn.setChecked(False)
             self.toggle_pen()
+        self.preview.pencil_end()
         if self.mask_panel.mask_edit:
             self.mask_panel.set_mask_edit(False)
         if getattr(self, "tool_strip", None) is not None:
@@ -4595,6 +4600,23 @@ class MainWindow(QMainWindow):
                     self.pen_btn.setChecked(False)
         elif self.preview.pen is not None:
             self.preview._pen_finish() if self.preview.pen["edit"] is None else self.preview.pen_end()
+
+    def toggle_pencil(self):
+        """The 鉛筆 button: start the pencil, or end the tool."""
+        if self.pencil_btn.isChecked():
+            if not self.preview.pencil_begin():
+                self.pencil_btn.setChecked(False)
+        else:
+            self.preview.pencil_end()
+
+    def on_pencil_toggled(self, on):
+        """The pencil started or ended (a key, a button, another tool): its button and the tool strip follow."""
+        self.pencil_btn.setChecked(on)
+        if on and not self.guides_btn.isChecked():
+            self.guides_btn.setChecked(True)
+            self.toggle_guides()
+        if getattr(self, "tool_strip", None) is not None:
+            self.tool_strip.sync()
 
     def on_shape_drawn(self, key, rect):
         """A shape dragged out on the picture (形狀工具): a new shape clip of that size, where it was drawn, at the playhead."""
