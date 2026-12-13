@@ -21,9 +21,10 @@ program starts on and what is left when the last tab closes.
 import collections
 import os
 import pickle
+import uuid
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QCursor, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QStackedWidget, QTextEdit, QWidget)
 
@@ -35,7 +36,7 @@ from kiasecut.ui.dockmodel import Group, Split
 from kiasecut.ui.layers import THUMB_H
 from kiasecut.ui.node_editor import NodeEditor
 
-from . import document, freefile, kdesign, prefs
+from . import clipboard, document, freefile, kdesign, prefs
 from kiasecut.ui.canvas import Navigation, Tools
 
 from .canvas import PIXEL_GRID, Canvas
@@ -82,6 +83,7 @@ class Document:
         self.free = free                # (a Lunacy file it was opened from: freefile.Source - what is written back of it)
         self.save_kind = None           # (a .free: "free" / "kdesign" once asked, at its first save)
         self.losses_seen = None         # (what saving it as a .free loses, as the user last agreed to)
+        self.uid = uuid.uuid4().hex     # (tells this document from another: what was copied here, pasted here)
         self.mark_saved()
 
     @property
@@ -149,7 +151,7 @@ class DesignWindow(QMainWindow):
         self.doc_actions = []                              # the actions that need a document in front (off on the home tab)
         self._untitled = 0
         self._going = False                                # shutdown() was called: closing asks nothing more
-        self.clipboard = None                              # layers copied (edit.copy_clips): copy_layers, paste_layers
+        self.clipboard = None                              # layers or artboards copied (clipboard.py): copy_layers, paste_layers
         self._thumbs = collections.OrderedDict()           # the layers' small pictures (layer_thumb), the least recently used going first
         self._boards_due = set()                           # artboard rows whose picture is to be drawn again (_board_thumb)
         self._boards_whole = False                         # (_boards_again: they are drawn whole now)
@@ -1396,32 +1398,89 @@ class DesignWindow(QMainWindow):
         return fw if isinstance(fw, QLineEdit) or fw is not None and hasattr(fw, "toPlainText") else None
 
     def copy_layers(self, cut=False):
-        """Ctrl+C / Ctrl+X: the selected layers kept to be pasted (in any tab, on any artboard); cut takes them away."""
+        """Ctrl+C / Ctrl+X: the selected layers - or the artboards picked, whole - kept to be pasted (in any tab, on any
+        page); cut takes them away (a page keeps one artboard, as when they are deleted)."""
         fw = self._typing()
         if fw is not None:
             fw.cut() if cut else fw.copy()
             return
-        ids = [c["id"] for c in self.session.selected_clips()]
-        if not ids:
+        s = self.session
+        boards = s.picked_boards()
+        if boards:
+            self.clipboard = clipboard.copy_artboards(s.root, boards, self.doc.uid)
+            if cut:
+                self.artboard_action("delete")
             return
-        self.clipboard = edit.copy_clips(self.session.level(), ids)
+        got = clipboard.copy_layers(s.root, s.kid, [c["id"] for c in s.selected_clips()], self.doc.uid)
+        if got is None:
+            return
+        self.clipboard = got
         if cut:
-            self.session.apply("剪下", edit.delete_many, ids)
+            s.apply("剪下", edit.delete_many, clipboard.ordered(s.level(), s.selected_ids))
 
-    def paste_layers(self):
-        """Ctrl+V: copies of the layers copied, where they were on their canvas, on top of the ones of theirs in the open
-        level (on a level of their own: on top), picked."""
+    def mouse_page(self):
+        """The page point under the mouse, or None when it is not over the canvas."""
+        pv = self.preview
+        pos = pv.mapFromGlobal(QCursor.pos())
+        if not pv.isVisible() or not pv.rect().contains(pos):
+            return None
+        return self.canvas.to_page(pos)
+
+    def paste_layers(self, here=False, at=None):
+        """Ctrl+V: copies of what was copied, picked. Layers go where they were in their artboard (clipboard.paste_layers) -
+        into the group picked, right above the layer picked, else on top of the open level. here (Ctrl+Shift+V, 貼在滑鼠位置)
+        or at (a page point): their middle there, on top of the artboard under it (the pasteboard outside them all); with
+        the mouse off the canvas, as Ctrl+V. Artboards go right of the page's others."""
         fw = self._typing()
         if fw is not None:
             fw.paste()
-            return
-        if not getattr(self, "clipboard", None):
+            return None
+        clip = self.clipboard
+        if not clip:
             self.toast(tr("沒有複製的圖層"))
-            return
+            return None
         s = self.session
-        made = s.apply_root("貼上", lambda root, lvl: edit.paste_clips(root, lvl, self.clipboard, 0, own=True))
+        if clip["kind"] == "artboards":
+            return self._paste_artboards(clip)
+        if here and at is None:
+            at = self.mouse_page()
+        pid = s.page["id"]
+        ours = clip.get("doc") == self.doc.uid
+        if at is not None and not s.editing():
+            kid, into, above = document.artboard_at(s.root, s.page, *at), None, None
+        else:
+            kid = s.kid
+            into, above = (None, None) if at is not None else clipboard.target_of(s.level(), s.selected_clips())
+
+        def fn(root):
+            pg = next(g for g in document.pages(root) if g["id"] == pid)
+            home = document.pasteboard(root, pg) if kid is None else kid
+            ox, oy = document.origin(root, home)
+            made = clipboard.paste_layers(root, clip, home, into, above, None if at is None else (at[0] - ox, at[1] - oy),
+                                          same=ours and clip.get("level") == home)
+            s._moved_to = home
+            return made
+        made = s.root_edit("貼上", fn)
         if made:
             s.select({c["id"] for c in made}, made[0]["id"])
+        else:
+            self.toast(tr("沒辦法貼在這裡"))
+        return made
+
+    def _paste_artboards(self, clip):
+        s = self.session
+        if s.editing():
+            self.toast(tr("沒辦法貼在這裡"))
+            return None
+        pid = s.page["id"]
+        same = clip.get("doc") == self.doc.uid and clip.get("page") == pid
+        made = s.root_edit("貼上畫板", lambda root: clipboard.paste_artboards(
+            root, next(g for g in document.pages(root) if g["id"] == pid), clip, same))
+        if made:
+            s.pick_boards(made, made[0])
+            if not all(self.visible_rect().intersects(self.canvas.board_rect(k)) for k in made):
+                self.fit_all()
+        return made
 
     def select_all(self):
         """Ctrl+A: every layer of the open level that can be picked (not locked)."""

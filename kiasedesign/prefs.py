@@ -35,6 +35,7 @@ COMMANDS = (
     ("design.delete", N_("刪除圖層"), ("Delete", "Backspace")), ("design.duplicate", N_("複製圖層 / 畫板"), ("Ctrl+D",)),
     ("design.copy", N_("複製（設計）"), ("Ctrl+C",)), ("design.cut", N_("剪下（設計）"), ("Ctrl+X",)),
     ("design.paste", N_("貼上（設計）"), ("Ctrl+V",)), ("design.select_all", N_("全選（設計）"), ("Ctrl+A",)),
+    ("design.paste_here", N_("貼在滑鼠位置"), ("Ctrl+Shift+V",)),
     ("design.ungroup", N_("解散群組（設計）"), ("Ctrl+Shift+G",)), ("design.flatten", N_("扁平化"), ("Ctrl+Shift+F",)),
     ("design.front", N_("移到最上層"), ("Ctrl+Shift+]",)), ("design.back", N_("移到最下層"), ("Ctrl+Shift+[",)),
     ("design.hide", N_("隱藏 / 顯示圖層"), ("Ctrl+Shift+H",)), ("design.lock", N_("鎖定 / 解鎖圖層"), ("Ctrl+Shift+L",)),
