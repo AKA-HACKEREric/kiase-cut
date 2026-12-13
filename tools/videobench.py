@@ -108,25 +108,32 @@ def play(path, streams, frames=120):
 
 
 def scrub(path, seconds=3.0, rate=30, span=8.0):
-    """Dragging the playhead over `span` seconds of the file for `seconds`, forwards then back: ms until each picture."""
+    """Dragging the playhead over `span` seconds of the file for `seconds`, forwards then back: ms until each picture (median,
+    slowest, the median of the way back - over what was just shown). With Readers.scrub (the key frame before the frame, and
+    kept pictures) where there is one; else every position starts a stream, as a jump without an engine."""
     inf = videoreader.info(path)
     w, h = inf["w"] // 2, inf["h"] // 2
     readers = new_readers()
-    scrubber = getattr(readers, "scrub", None)        # (a later stage's quick picture while dragging)
+    scrubber = getattr(readers, "scrub", None)
+    if scrubber:
+        from kiasecut import scrub as keys
+        readers.kept.set_limit(512 << 20)
+        end = time.time() + 120
+        while keys.times(path) is None and keys.busy() and time.time() < end:      # (read once in the background after an import)
+            time.sleep(0.02)
     n = round(seconds * rate)
     times = []
     for i in range(n):
         f = i / (n - 1)
         at = span * (2 * f if f < 0.5 else 2 - 2 * f) + 0.31
         t0 = time.perf_counter()
-        if scrubber:
-            scrubber(path, round(at * US), w, h)
-        else:
+        got = scrubber(path, round(at * US), w, h) if scrubber else None
+        if got is None:
             readers.recent.clear()                   # (every position is a jump)
             readers.get(path, round(at * US), w, h)
         times.append(ms(t0))
     readers.close()
-    return statistics.median(times), max(times)
+    return statistics.median(times), max(times), statistics.median(times[n // 2:])
 
 
 def proxy(path, at=60.0):
@@ -242,9 +249,10 @@ def main():
                 show(name, f"播放 {n} 個串流 每幀中位數", med)
                 show(name, f"播放 {n} 個串流 每幀最慢", worst)
         if want("scrub"):
-            med, worst = scrub(path)
+            med, worst, back = scrub(path)
             show(name, "拖曳 3 秒 每次中位數", med)
             show(name, "拖曳 3 秒 每次最慢", worst)
+            show(name, "拖曳 回頭那一半 中位數", back)
         if want("proxy"):
             long_ = proxies.duration(files[name + "_long"]) if hasattr(proxies, "duration") else (LONG[name] + 1) * 20.0
             print(f"  代理檔用 {long_:.0f} 秒長的檔（同一段重複），播放頭在 60 秒")

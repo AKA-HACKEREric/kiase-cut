@@ -35,6 +35,10 @@ preview proxy, and coloured edges are a little softer.
 Exports, the CPU renderer, files that are not 4:2:0 (a 4:4:4 screen recording would lose colour detail) and transparent ones
 get RGBA pictures as before.
 
+Dragging (Readers.scrub, scrub.py): while the playhead is dragged the preview takes the key frame before the frame asked for -
+one picture decoded by an ffmpeg of its own - and pictures it already has (Readers.kept); the frame itself comes when the drag
+rests.
+
 Readers belong to one thread (the player's worker, or an export): each makes its own.
 """
 import collections
@@ -47,7 +51,7 @@ import threading
 
 from PySide6.QtGui import QImage
 
-from . import gpu, proxies
+from . import gpu, proxies, scrub
 from .build import find_ffmpeg, find_ffprobe
 
 US = 1_000_000
@@ -60,6 +64,7 @@ PIPE_SIZE = 1031 if sys.platform.startswith("linux") else 0          # (fcntl's 
 WIN_PIPE_MAX = 36 << 20       # the largest pipe asked of Windows (a 4K RGBA picture is 32 MB)
 PUMP_AHEAD = 3                # frames a stream's thread reads ahead of the renderer
 PART_AHEAD_S = 0.5            # this long before the end of a part of a proxy, the next part's stream is started
+SCRUB_READ_ON = 12            # while dragging, a stream this few frames before the one asked for reads on to it
 
 _info = {}
 _info_lock = threading.Lock()
@@ -370,6 +375,7 @@ class Readers:
     def __init__(self, proxy_dir=None, preview=False):
         self.preview = preview               # the preview's: pictures read smaller than the file may be scaled by the card's decoder
         self.yuv = False                     # the renderer draws YuvImages (the GL one; set by who makes it): 4:2:0 files are not turned into RGBA
+        self.kept = scrub.Kept()             # source pictures of stopped and dragged playheads (nothing is kept until it gets a limit)
         self.proxy_dir = proxy_dir           # where preview proxies live (proxies.py); None: the files themselves (exports)
         self.proxied = {}                    # path -> (proxy path, its size) once it is made
         self.streams = []
@@ -439,6 +445,92 @@ class Readers:
         if not follows and ENGINE and not proxy:     # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
             return None
         return self._start(path, us, sw, sh, inf, yuv)
+
+    def _group(self, path, inf, w, h):
+        """(what kept pictures of the file at this size are filed under, the stream size, the YUV format)."""
+        sw, sh = stream_size(inf["w"], inf["h"], w, h)
+        yuv = yuv_format(inf) if self.yuv else None
+        return (path, sw, sh, bool(yuv)), (sw, sh), yuv
+
+    @staticmethod
+    def _frame(inf, us):
+        return math.floor(us * inf["fps"] / US + 1e-3)
+
+    def keep(self, path, us, w, h, img):
+        """The picture of `path` at source time us, asked for at w x h, is img (from a stream or the engine): kept for dragging
+        back over it."""
+        inf = info(path)
+        if inf is not None and img is not None and self.kept.limit:
+            self.kept.put(self._group(path, inf, w, h)[0], self._frame(inf, us), img)
+
+    def kept_at(self, path, us, w, h):
+        """The kept picture of exactly that frame, or None."""
+        inf = info(path)
+        if inf is None or not self.kept.limit:
+            return None
+        return self.kept.get(self._group(path, inf, w, h)[0], self._frame(inf, us))
+
+    def scrub(self, path, us, w, h):
+        """A picture to show at once while the playhead is dragged over source time us: (picture, whether it is that very frame),
+        or None when there is none to be had quickly (the caller reads the frame as for a jump). The frame itself where it is
+        kept, a stream is at it, or a preview proxy has it; else the last kept picture since the key frame before it; else that
+        key frame, decoded now (and kept). None too while the file's key frames are not known yet."""
+        proxied, proxy, _first = self.through_proxy(path, w, h, us)
+        if proxy:
+            img = self.get(path, us, w, h)                   # (a proxy starts in 50 ms)
+            return (img, True) if img is not None else None
+        inf = info(path)
+        if inf is None or not find_ffmpeg():
+            return None
+        group, (sw, sh), yuv = self._group(path, inf, w, h)
+        frame = self._frame(inf, us)
+        img = self.kept.get(group, frame)
+        if img is not None:
+            return img, True
+        for s in self.streams:                               # (dragged forwards slowly: the stream reads on)
+            if s.path == path and (s.w, s.h) == (sw, sh) and s.yuv == yuv and 0 <= s.index <= s.index_of(us) <= s.index + SCRUB_READ_ON:
+                img = s.read_to(s.index_of(us))
+                if img is not None:
+                    self.clock += 1
+                    s.used = self.clock
+                    self.kept.put(group, frame, img)
+                    return img, True
+        key_us = scrub.before(path, us, self.proxy_dir)
+        if key_us is None:                                   # (the file's key frames are being read: a moment later)
+            return None
+        first = self._frame(inf, key_us)
+        keys = group + ("key",)                              # (apart from the frames: a key frame's picture may be the frame after it)
+        near = self.kept.nearest(group, first, frame) or self.kept.nearest(keys, first, first)
+        if near is not None:
+            return near[1], False
+        img = self._one(path, key_us, sw, sh, inf, yuv)
+        if img is None:
+            return None
+        self.kept.put(keys, first, img)
+        return img, False
+
+    def _one(self, path, us, w, h, inf, yuv):
+        """The picture of the key frame at source time us (scrub.before's), from an ffmpeg that decodes only it; None when it
+        cannot."""
+        decoder = alpha_decoder(inf)
+        hw = (not decoder and path not in self.no_gpu
+              and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
+        cmd = Stream.command(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"], yuv)
+        cmd[cmd.index("-f"):cmd.index("-f")] = ["-frames:v", "1"]
+        size = YuvImage.size(w, h) if yuv else w * h * 4
+        try:
+            raw = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20,
+                                 creationflags=NO_WINDOW).stdout
+        except (OSError, subprocess.SubprocessError):
+            raw = b""
+        if len(raw) < size:
+            if hw:                                           # the card could not: the CPU does it from now on
+                self.no_gpu.add(path)
+                return self._one(path, us, w, h, inf, yuv)
+            return None
+        if yuv:
+            return YuvImage(w, h, yuv["matrix"], yuv["full"], bytearray(raw[:size]))
+        return QImage(raw, w, h, w * 4, QImage.Format_RGBA8888).copy()
 
     def prefetch(self, path, us, w, h, seconds=0.5, stop=lambda: False):
         """Have a stream of path at source time us (started now unless one is there) with the

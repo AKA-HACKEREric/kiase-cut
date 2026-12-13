@@ -61,6 +61,7 @@ ROUGH_OVER_S = 0.05         # ... and are drawn smaller too when one at its size
 RATES = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0)     # 播放速度 choices
 PREFETCH_REST_S = 0.15      # the playhead rests this long after a jump: its video streams start ahead
 PREFETCH_S = 0.5            # and decode this much of it into memory
+KEPT_MOST = 1 << 30         # the source pictures kept for dragging take at most this much (and a fifth of the RAM preview's share)
 HEARD_AHEAD_S = 0.5         # the sound displays' clock runs on from the last picture at most this long (a picture that hangs)
 CACHE_SHARE = 0.25          # RAM 預覽快取: the share of the system's memory its frames may take (設定)
 KEEP_PLAYED = 0.5           # a picture drawn while playing goes into the RAM preview only when it took more than this share of its time on screen
@@ -88,6 +89,11 @@ def video_ranges(view):
     except Exception:                                    # (a clip this cannot read: the order proxies are made in is all that is lost)
         pass
     return out
+
+
+def kept_share(limit):
+    """The part of the RAM preview's memory that goes to the source pictures kept for dragging (scrub.Kept)."""
+    return min(limit // 5, KEPT_MOST)
 
 
 def cache_limit(share=CACHE_SHARE):
@@ -167,11 +173,15 @@ class Worker(QObject):
         self.took = 0.0             # seconds a picture takes to draw while playing (smoothed)
         self.play_scale = 1.0       # the fraction of their size pictures are drawn at while playing (PLAY_SCALES)
         self.rough = False          # the stopped picture shown was drawn smaller (a drag): drawn at its size once it rests
+        self.approx = False         # the stopped picture shown has a video's key frame in place of its frame (a drag): the frame once it rests
+        self.dragging = False       # the stopped picture being drawn follows another closely (SCRUB_S)
+        self.in_still = False       # a stopped picture is being drawn (not one played or drawn ahead)
         self.last_still = 0.0       # when the last stopped picture was asked for
         self.still_took = 0.0       # seconds the last stopped picture drawn at its size took
         self.asked = []             # video pictures the last stopped picture needed (path, us, w, h)
         self.prefetch = None        # those, to stream ahead once the playhead rests (seek prefetch)
-        self.cache = framecache.FrameCache(cache_limit())       # RAM 預覽快取 (framecache.py), on the worker thread
+        self.kept_limit = kept_share(cache_limit())             # the source pictures kept for dragging (scrub.py): a part of the RAM preview's share
+        self.cache = framecache.FrameCache(cache_limit() - self.kept_limit)       # RAM 預覽快取 (framecache.py), on the worker thread
         self.cache_cfg = None       # (on, draw ahead while resting, share of the memory) asked for by the UI, not taken yet
         self.cache_on = True
         self.cache_idle = True      # the frames after the playhead are drawn ahead while it rests
@@ -408,30 +418,43 @@ class Worker(QObject):
         if not self.playing:
             self.asked.append((path, us, w, h))
         self.readers.yuv = glrender.draws_yuv(self.renderer)
+        if self.in_still:
+            if self.dragging:                           # a drag: what is there at once - the key frame before it at worst (scrub.py)
+                got = self.readers.scrub(path, us, w, h)
+                if got is not None:
+                    if not got[1]:
+                        self.approx = True              # (the frame itself once the drag rests)
+                    return got[0]
+            else:
+                img = self.readers.kept_at(path, us, w, h)
+                if img is not None:
+                    return img
         img = self.readers.get(path, us, w, h)
-        if img is not None:
-            return img
-        try:
-            if self.engine is None:
-                from ..client import EngineClient
-                self.engine = EngineClient(3840, 2160)          # the engine sends pictures at their own size (4K fits)
-            px, w, h = self.engine.media_frame(path, us, self.view["fps"], w, h)
-            return QImage(px, w, h, w * 4, QImage.Format_RGBA8888).copy()
-        except Exception as exc:
-            self.failed.emit(tr("影片畫面：{exc}").format(exc=exc))
-            return None
+        if img is None:
+            try:
+                if self.engine is None:
+                    from ..client import EngineClient
+                    self.engine = EngineClient(3840, 2160)          # the engine sends pictures at their own size (4K fits)
+                px, ew, eh = self.engine.media_frame(path, us, self.view["fps"], w, h)
+                img = QImage(px, ew, eh, ew * 4, QImage.Format_RGBA8888).copy()
+            except Exception as exc:
+                self.failed.emit(tr("影片畫面：{exc}").format(exc=exc))
+                return None
+        if self.in_still:
+            self.readers.keep(path, us, w, h, img)      # (dragged back over, it is there)
+        return img
 
     @Slot()
     def run(self):
         self.view, self.renderer, self.mixer = None, self._renderer(), None
-        self.readers = videoreader.Readers(preview=True)
+        self.readers = self._readers()
         sink = out = None
         was_playing = False
         while True:
             with self.cv:
                 while not (self.quit or self.new_view or self.want is not None or self.playing
                            or was_playing or self.cache_cfg is not None or self.drop_request or self._side_due()):
-                    later = self.prefetch or self.rough or self.fill_pending
+                    later = self.prefetch or self.rough or self.approx or self.fill_pending
                     if later and not self.cv.wait(PREFETCH_REST_S):
                         break                           # resting there: stream ahead, the picture at its size, frames drawn ahead (below)
                     if not later:
@@ -455,7 +478,9 @@ class Worker(QObject):
                 proxies.activity()                      # (no proxy is encoded while the preview plays or the playhead moves)
             if cfg is not None:
                 self.cache_on, self.cache_idle = cfg[0], cfg[1]
-                self.cache.set_limit(cache_limit(cfg[2]) if cfg[0] else 0)
+                self.kept_limit = kept_share(cache_limit(cfg[2]))
+                self.readers.kept.set_limit(self.kept_limit)
+                self.cache.set_limit(cache_limit(cfg[2]) - self.kept_limit if cfg[0] else 0)
                 self.fill_pending = True
                 self._send_bar(force=True)
             if drop:
@@ -466,11 +491,11 @@ class Worker(QObject):
             if jobs:
                 self._run_side(jobs)
             if rest:
-                if self.rough and self.view is not None:        # (a drag's smaller picture: now at its size)
+                if (self.rough or self.approx) and self.view is not None:   # (a drag's smaller picture, or key frames: now at its size, the frames themselves)
                     try:
                         self._show_still(sharp=True)
                     except Exception as exc:
-                        self.rough = False
+                        self.rough = self.approx = False
                         self.failed.emit(f"{type(exc).__name__}: {exc}")
                 self._prefetch()
                 try:
@@ -484,10 +509,11 @@ class Worker(QObject):
                     self.view = self.mixer = None
                     self.cache.clear()
                     self.readers.close()
-                    self.readers = videoreader.Readers(preview=True)
+                    self.readers = self._readers()
                     self.length = self.pos = 0
                     self.stat = self.recent = self.real_fps = self.filling = None
                     self.asked, self.prefetch, self.rough, self.fill_pending = [], None, False, False
+                    self.approx = False
                     want = None
                     self._send_bar(force=True)
                 elif new:
@@ -556,6 +582,7 @@ class Worker(QObject):
     def _forget(self, what):
         if what == "all":
             self.cache.clear()
+            self.readers.kept.clear()
             self.fill_pending = True
         else:
             self.cache.forget(self.pos)
@@ -597,6 +624,11 @@ class Worker(QObject):
                 self.readers.prefetch(path, us, w, h, PREFETCH_S, stop)
             except Exception:                           # (a stream that cannot start: the engine is used, as before)
                 pass
+
+    def _readers(self):
+        r = videoreader.Readers(preview=True)
+        r.kept.set_limit(self.kept_limit)
+        return r
 
     def _renderer(self):
         """The GPU compositor when GPU acceleration is on (and works here), else QPainter."""
@@ -692,6 +724,7 @@ class Worker(QObject):
         """In place of _show while nothing is to be computed: only where the playhead is is told. What was kept may
         have just been let go by an edit, so the timeline's bar is sent all the same."""
         self.stat, self.rough, self.prefetch = None, False, None
+        self.approx = False
         self.skipped.emit(pos)
         self._send_bar()
 
@@ -730,7 +763,7 @@ class Worker(QObject):
                 took = time.monotonic() - began              # (both wait for the GPU to be done)
                 if img is not None:
                     img.setText("took", repr(took))
-                if key is not None and self._worth_keeping(took):
+                if key is not None and self._worth_keeping(took) and not self.approx:      # (a key frame in place of a frame is not the frame's picture)
                     keep = img if shown is None else self.renderer.read_frame(shown)
                     keep.setText("took", repr(took))
                     self.cache.put(pos, key, keep, self._low_memory)
@@ -853,9 +886,14 @@ class Worker(QObject):
         began = time.monotonic()
         self.rough = (not sharp and len(PLAY_SCALES) > 1 and not self.quality and began - self.last_still < SCRUB_S
                       and self.still_took > ROUGH_OVER_S)
+        self.dragging = not sharp and began - self.last_still < SCRUB_S
         self.last_still = began
-        self._show(self.pos)
-        if not self.rough:
+        self.approx, self.in_still = False, True
+        try:
+            self._show(self.pos)
+        finally:
+            self.in_still = False
+        if not self.rough and not self.approx:
             self.still_took = time.monotonic() - began
 
     def _next(self, f, n=1):
