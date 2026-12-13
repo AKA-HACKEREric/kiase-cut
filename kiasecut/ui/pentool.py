@@ -305,6 +305,7 @@ class PenMixin:
         if not self.interactive or not self.view or self.pen is not None or self.drag is not None or (self.mask_mode and not mask_for):
             return False
         self.shape_end()
+        self.pencil_end()
         self.pen = {"paths": [{"nodes": [], "closed": False}], "cur": 0, "edit": None, "box": None, "sel": set(), "drag": None,
                     "hover": None, "mask_for": mask_for, "into": None if mask_for else self._pen_into()}
         self.setCursor(Qt.CrossCursor)

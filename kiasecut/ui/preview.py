@@ -141,6 +141,7 @@ from . import appevents, icons, motion, mousebind, randomdialog, touch, typecare
 from ..canvasgeo import (ANGLE_SNAP, ROT_PX, Box, CanvasFrame, GroupBox, LayerFrame, MaskGeo, _text_sizes, base_size,  # noqa: F401
                          disp_size, gap_snaps, grabs, group_xf, inner_xf, is_identity, lift, snap_angle, snap_others, text_frame,
                          text_node, unlift)       # (the canvas geometry moved to canvasgeo.py; imported back for this file and its users)
+from .pencil import PencilMixin
 from .pentool import PenMixin
 from .shapehandles import ShapeHandlesMixin
 from .timeline import timecode
@@ -327,7 +328,7 @@ def paint_locked(p, rect):
     p.restore()
 
 
-class Preview(ShapeHandlesMixin, PenMixin, _Surface):
+class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
     surround = None                             # the colour round the canvas, this canvas's own (None: the theme's, SURROUND)
 
     def mouse_area(self):
@@ -357,6 +358,9 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
     textureFailed = Signal(str)                 # the GpuFrame could not be drawn: the player sends pictures from now on
     contextRequested = Signal(object, object)   # (global QPoint, id of the clip under the right click or None): the right-click menu is the window's
     penToggled = Signal(bool)                   # the pen tool started or ended
+    pencilToggled = Signal(bool)                # the pencil tool started or ended
+    pencilFinished = Signal(list)               # a path was drawn freehand: its parts, as penFinished's
+    pencilFinishedIn = Signal(list, str)        # the same drawn in an entered group (as penFinishedIn)
     shapeToolToggled = Signal(bool)             # the shape tool started or ended
     shapeDrawn = Signal(str, object)            # a shape was dragged out: its preset key (assets), a QRectF in canvas px (a click: a default-sized one)
     penFinished = Signal(list)                  # a new path was drawn: its parts [{"nodes": [[x, y, in dx, in dy, out dx, out dy]], "closed"}] (canvas px)
@@ -411,6 +415,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         self.locked = False                              # 預覽鎖定: the picture is not renewed, and says so
         self.shape_tool = None                           # 形狀工具: {"key", "a", "b"} (canvas px) while a shape is chosen / being dragged out
         self.pen = None                                  # 鋼筆工具 (pentool.py): its state while it draws or edits a path
+        self.pencil = None                               # 鉛筆工具 (pencil.py): {"pts" (the stroke being drawn), "into"} while it is on
         self.show_rulers = False                         # 標尺: along the top and left edge, reference lines are dragged out of them
         self.show_grid = False                           # 格線 (grid_size canvas px apart)
         self.grid_size = 50
@@ -994,6 +999,8 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         hit = lambda cid: shortcuts.matches(cid, k, mods)             # noqa: E731  (the keys are the registry's: 快速鍵)
         if hit("preview.select") and not pad:
             return self.selectToolRequested.emit
+        if self.pencil is not None and (act := self.pencil_key(e)) is not None:
+            return act
         if self.pen is not None and (act := self.pen_key(e)) is not None:
             return act
         pen = hit("preview.pen")
@@ -1001,6 +1008,8 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             return act
         if pen and self.interactive and self.pen is None and self.drag is None:
             return self.pen_begin
+        if hit("preview.pencil") and self.interactive and self.pencil is None and self.drag is None and not self.mask_mode:
+            return self.pencil_begin
         if k in (Qt.Key_Return, Qt.Key_Enter) and not mods and self.pen_can_edit():
             return self.pen_edit
         if hit("preview.fit") and not ctrl:
@@ -1999,6 +2008,8 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             self.paint_pen(p, k)
             if getattr(self, "update_penbar", None):
                 self.update_penbar()
+        if self.pencil is not None:
+            self.paint_pencil(p, k)
         if self.shape_tool is not None:
             self.paint_shape_tool(p, k)
         box = self._live_box()
@@ -2450,6 +2461,7 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         """Choose shape `key` (assets.py) to draw: the next drag on the picture makes it."""
         if self.pen is not None:
             self.pen_end()
+        self.pencil_end()
         self.shape_tool = {"key": key, "a": None, "b": None}
         self.setCursor(Qt.CrossCursor)
         self.shapeToolToggled.emit(True)
@@ -2578,6 +2590,9 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             return
         if self.shape_tool is not None:
             self.shape_press(e)
+            return
+        if self.pencil is not None:
+            self.pencil_press(e)
             return
         if self.pen is not None:
             self.pen_press(e)
@@ -3167,6 +3182,9 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             if self.shape_tool is not None:
                 self.shape_move(e)
                 return
+            if self.pencil is not None:
+                self.pencil_move(e)
+                return
             if self.pen is not None:
                 self.pen_move(e)
                 return
@@ -3309,6 +3327,9 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
         if self.shape_tool is not None and self.drag is None:
             self.shape_release(e)
             return
+        if self.pencil is not None and self.drag is None:
+            self.pencil_release(e)
+            return
         if self.pen is not None and self.drag is None:
             self.pen_release(e)
             return
@@ -3362,6 +3383,9 @@ class Preview(ShapeHandlesMixin, PenMixin, _Surface):
             return
         if not self.interactive:
             self.doubleClicked.emit()
+            return
+        if self.pencil is not None:
+            self.pencil_press(e)                         # (a second press of a quick click is still a stroke)
             return
         if self.pen is not None:
             self.pen_double_click(e)
