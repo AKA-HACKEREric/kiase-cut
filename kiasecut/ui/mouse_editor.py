@@ -9,7 +9,7 @@ written until the settings' OK (`commit`), as on the 快速鍵 page."""
 import copy
 import os
 
-from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QShortcut, QTransform
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizePolicy,
@@ -196,15 +196,15 @@ class KeyCaps(QWidget):
             cap.setCheckable(True)
             cap.setChecked(m in mods)
             cap.setFocusPolicy(Qt.NoFocus)
-            cap.setStyleSheet(
-                "QToolButton, QToolButton:!checked { border: 1px solid %s; border-bottom-width: 2px; border-radius: 4px;"
-                " padding: 0 4px; color: %s; background: transparent; }"
-                "QToolButton:checked { background: %s; color: %s; border-color: %s; }"
-                % (theme.css("frame"), theme.css("text_faint"), theme.css("panel_alt"), theme.css("text"), theme.css("handle")))
             cap.toggled.connect(self._toggled)
             self.caps[m] = cap
             lay.addWidget(cap)
         lay.addStretch(1)
+        self.setStyleSheet(          # (one sheet for the row, not one on each cap: a sheet on a widget costs a re-style)
+            "QToolButton, QToolButton:!checked { border: 1px solid %s; border-bottom-width: 2px; border-radius: 4px;"
+            " padding: 0 4px; color: %s; background: transparent; }"
+            "QToolButton:checked { background: %s; color: %s; border-color: %s; }"
+            % (theme.css("frame"), theme.css("text_faint"), theme.css("panel_alt"), theme.css("text"), theme.css("handle")))
 
     def mods(self):
         return frozenset(m for m, cap in self.caps.items() if cap.isChecked())
@@ -363,6 +363,10 @@ class MouseEditor(QWidget):
         self.where, self.sets, self.broken, self.on_disk, self.active = load_sets(root_dir, store)
         self.button = ALL_BUTTONS
         self.shown = []                               # the indexes of the rows in the table, top to bottom
+        self._todo = []                               # (row of the table, index of the binding) not given their boxes yet
+        self._filler = QTimer(self)
+        self._filler.setSingleShot(True)
+        self._filler.timeout.connect(self._fill_more)
         self.pressed_found = False                    # (按這裡測試: the press had a drag binding)
 
         self.set_box = QPushButton()
@@ -585,8 +589,16 @@ class MouseEditor(QWidget):
         picked = picked_rows(self.table)
         self.table.setRowCount(0)
         self.table.setRowCount(len(self.shown))
+        # The boxes of a row cost some 20 ms to make (148 combo boxes and 37 rows of key caps took a second): the rows in
+        # view are made now, the others a few at a time while the program is idle (`fill_all`: now).
         for r, i in enumerate(self.shown):
-            self._fill_row(r, i, rows[i], i in clash)
+            mark = QTableWidgetItem("●" if i in clash else "")
+            mark.setForeground(theme.q("danger"))
+            mark.setToolTip(tr("和另一行的區域、按鍵、修飾鍵、動作都一樣") if i in clash else "")
+            self.table.setItem(r, MARK, mark)
+        self._todo = [(r, i) for r, i in enumerate(self.shown)]
+        self._clash = clash
+        self._fill_more(first=True)
         self.table.setColumnHidden(BUTTON, self.button is not ALL_BUTTONS)
         if 0 <= sel < len(self.shown):
             self.table.selectRow(sel)
@@ -595,11 +607,29 @@ class MouseEditor(QWidget):
         self.reset_btn.setEnabled(self.active != mousemap.BUILTIN)
         self._enable_buttons()
 
+    def _fill_more(self, first=False):
+        """Give the next rows their boxes: the ones in view (and a few more) when `first`, else a few, and the rest later."""
+        if first:
+            high = max(self.table.rowHeight(0) if self.table.rowCount() else 0, 24)
+            count = max(10, self.table.viewport().height() // high + 3)
+        else:
+            count = 6
+        todo, self._todo = self._todo[:count], self._todo[count:]
+        rows = self.rows()
+        for r, i in todo:
+            if i < len(rows):
+                self._fill_row(r, i, rows[i], i in self._clash)
+        if self._todo:
+            self._filler.start(0)
+
+    def fill_all(self):
+        """Give every row its boxes now (they are made a few at a time while the program is idle)."""
+        self._filler.stop()
+        while self._todo:
+            self._fill_more()
+            self._filler.stop()
+
     def _fill_row(self, r, i, b, clash):
-        mark = QTableWidgetItem("●" if clash else "")
-        mark.setForeground(theme.q("danger"))
-        mark.setToolTip(tr("和另一行的區域、按鍵、修飾鍵、動作都一樣") if clash else "")
-        self.table.setItem(r, MARK, mark)
         area = self._combo([(a, tr(n)) for a, n in mousemap.AREAS], b.area)
         area.activated.connect(lambda _n, i=i, w=area: self.change(i, area=w.currentData()))
         self.table.setCellWidget(r, AREA, area)

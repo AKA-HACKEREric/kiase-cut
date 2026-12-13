@@ -52,6 +52,21 @@ class EditorTests(unittest.TestCase):
         self.addCleanup(ed.close)
         return ed
 
+    def test_boxes_of_the_rows_out_of_view_come_while_idle(self):
+        self.ed.pick_button(None)
+        table = self.ed.table
+        made = lambda: sum(1 for r in range(table.rowCount()) if table.cellWidget(r, ACTION))
+        self.assertGreater(table.rowCount(), 12)
+        self.assertLess(made(), table.rowCount())                  # (the page opens with the rows in view)
+        self.assertTrue(table.cellWidget(0, ACTION) and table.cellWidget(0, 3))
+        for _ in range(50):
+            QApplication.processEvents()
+            QTest.qWait(5)
+        self.assertEqual(made(), table.rowCount())
+        self.ed.change(0, mods=frozenset({"ctrl"}))                # (a change makes the rows again: the same way)
+        self.ed.fill_all()
+        self.assertEqual(made(), table.rowCount())
+
     def test_starts_on_kiasecut_default(self):
         self.assertEqual((self.ed.active, self.ed.rows()), (mousemap.BUILTIN, mousemap.default()))
         self.assertEqual(self.ed.table.rowCount(), len(mousemap.default()))
@@ -176,6 +191,7 @@ class EditorTests(unittest.TestCase):
 
     def test_ctrl_and_shift_click_on_the_boxes_pick_many_rows(self):
         self.ed.pick_button("middle")
+        self.ed.fill_all()                                         # (the boxes of the rows out of view come while idle)
         n = self.ed.table.rowCount()
         self.assertGreaterEqual(n, 3)
         box = lambda r: self.ed.table.cellWidget(r, ACTION)
