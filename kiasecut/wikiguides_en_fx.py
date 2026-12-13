@@ -31,7 +31,7 @@ GUIDES_FX = {
 <li>Every effect has an effect mix (0~100%, can be keyframed): its result is mixed with the original in that proportion, and 0% is the same as not applying it.</li>
 </ul>
 <h3>Apply to backdrop</h3>
-<p>Apply to backdrop under an effect's title: the effect works not on the clip itself but on the picture <b>below</b> it, only within the clip's shape, like frosted glass. Tick Hide the clip itself too and only the effect is left.</p>
+<p>Apply to backdrop under an effect's title: the effect works not on the clip itself but on the picture <b>below</b> it, like frosted glass: the effect reads only what is inside the clip's box (past it, the box's edge pixels repeat, so nothing beside the clip bleeds in), and its result shows only within the clip's shape. Tick Hide the clip itself too and only the effect is left.</p>
 <h3>Effect presets</h3>
 <p>A set of effects (with their settings and keyframes) can be kept for use again: select the clip, switch the VFX panel to My Library ▸ effect presets and press Save selected clip's effects. Then drag a preset onto a clip, double-click it or right-click it to put all its effects on at once. A new Library already has some: Retro videotape, Cinematic, Dreamy glow, Old TV, Old black and white film.</p>
 <h3>Adjusting effects in the preview</h3>

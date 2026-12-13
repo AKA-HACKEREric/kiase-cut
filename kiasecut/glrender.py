@@ -164,6 +164,13 @@ void main() {
 """ % {"mask": MASK_GLSL}
 
 
+EDGE_BOX = """#version 330
+uniform sampler2D src;
+uniform ivec4 box;           // x0, y0, x1, y1: device px kept; past them the edge pixels repeat (render.repeat_edges)
+out vec4 frag;
+void main() { frag = texelFetch(src, clamp(ivec2(gl_FragCoord.xy), box.xy, box.zw), 0); }
+"""
+
 MIX_COVER = """#version 330
 uniform vec2 size;
 uniform sampler2D a_tex;     // before
@@ -242,9 +249,10 @@ class GL:
         self.composite = ctx.program(vertex_shader=VERTEX, fragment_shader=COMPOSITE)
         self.mixer = ctx.program(vertex_shader=VERTEX, fragment_shader=MIX)
         self.coverer = ctx.program(vertex_shader=VERTEX, fragment_shader=MIX_COVER)
+        self.edger = ctx.program(vertex_shader=VERTEX, fragment_shader=EDGE_BOX)
         self.vbo = ctx.buffer(reserve=4 * 2 * 4, dynamic=True)
         self.vao = {id(p): ctx.vertex_array(p, [(self.vbo, "2f", "pos")])
-                    for p in (self.composite, self.mixer, self.coverer)}
+                    for p in (self.composite, self.mixer, self.coverer, self.edger)}
         self.fx = fx.Engine(mgl, ctx)
         self.solids = None              # mesh3d.Drawer, made when a 立體 object is first drawn
         self.shadows = None             # shadows.Maps, made when a light first casts shadows
@@ -476,6 +484,18 @@ class GL:
         self.ctx.disable(self.mgl.BLEND)
         self.vao[id(prog)].render(self.mgl.TRIANGLE_STRIP)
 
+
+    def repeat_edges(self, dst, src, edges):
+        """dst = layer src (dst's size) with what lies outside device pixel box edges (render.edge_box) made of the box's
+        edge pixels, repeated (as render.repeat_edges)."""
+        prog = self.edger
+        self._quad(dst, [QPointF(0, 0), QPointF(dst.w, 0), QPointF(0, dst.h), QPointF(dst.w, dst.h)])
+        prog["size"].value = (dst.w, dst.h)
+        prog["box"].value = tuple(edges)
+        src.use(0)
+        prog["src"].value = 0
+        self.ctx.disable(self.mgl.BLEND)
+        self.vao[id(prog)].render(self.mgl.TRIANGLE_STRIP)
 
     def mix_cover(self, dst, a, b, cover, flip=False):
         """dst = a and b mixed by cover's alpha (by 1 - alpha with flip; whole layers of dst's
@@ -1291,27 +1311,39 @@ class GLRenderer(render.Renderer):
         mask = self.clip_mask(c, t)
         blend = BLEND_INDEX.get(curves.value(c.get("blend", "normal"), t), 0)
         effects = project.visual_effects(c, not backdrop)           # (with the 陰影, drawn last; 套用至背景 works on what is under it)
+        box = rect if kind in ("text", "image", "video") else QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1])   # (套用至背景 reads in it)
         matte = self.gl_matte(mask, t, disp, world, fps)
         try:
-            if backdrop:                                 # 套用至背景: the effects work on what is under it
+            edges = render.edge_box(world, box, tgt.w, tgt.h) if backdrop else None
+            if edges:                                    # 套用至背景: the effects work on what is under it, in its box
                 gl.matte = matte and matte[0].tex
                 cover = gl.layer(tgt.w, tgt.h)
                 snap = gl.layer(tgt.w, tgt.h)
+                edged = None
                 try:
                     gl.draw(cover, *(shape or (tex, straight)), rect, world, 1.0 if shape else opacity, mask, t, disp,
                             corners=corners)
                     gl.ctx.copy_framebuffer(snap.tex, tgt.fbo)
                     seen = self.gl_seen(tgt, snap)
-                    out = self.gl_effects(effects, seen, t, c["duration_us"], fps, world, disp, ppu, start=c["start_us"])
+                    if tuple(edges) != (0, 0, tgt.w - 1, tgt.h - 1):
+                        edged = gl.layer(tgt.w, tgt.h)
+                        gl.repeat_edges(edged, seen.tex, edges)
+                    out = self.gl_effects(effects, edged if edged is not None else seen, t, c["duration_us"], fps, world, disp, ppu, start=c["start_us"])
                     gl.mix_cover(tgt, snap.tex, out.tex, cover.tex)
-                    if out is not seen:
+                    if out is not seen and out is not edged:
                         gl.release(out)
                     if seen is not snap:
                         gl.release(seen)
                 finally:
                     gl.release(cover)
                     gl.release(snap)
+                    if edged is not None:
+                        gl.release(edged)
                 if not hide and opacity > 0:
+                    gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners)
+            elif backdrop:                               # (its box is off the picture: only its body, as it shows)
+                if not hide and opacity > 0:
+                    gl.matte = matte and matte[0].tex
                     gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners)
             elif effects:
                 lay = gl.layer(tgt.w, tgt.h)
