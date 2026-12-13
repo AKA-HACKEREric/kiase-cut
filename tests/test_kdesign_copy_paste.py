@@ -14,7 +14,7 @@ from kiasedesign.app import make_app  # noqa: E402
 
 APP = make_app([])
 
-from kiasecut import edit, project  # noqa: E402
+from kiasecut import edit, fx, project  # noqa: E402
 from kiasedesign import clipboard, document, shots  # noqa: E402
 from kiasedesign.window import DesignWindow, Document  # noqa: E402
 
@@ -428,6 +428,91 @@ class DuplicateTests(Base):
         self.assertEqual(s.origin(), (1280 + document.ARTBOARD_GAP, 0))
 
 
+class StyleTests(Base):
+    def test_shape_to_shape(self):
+        w, s = self.demo()
+        (rid,) = self.pick(s, "Rectangle")
+
+        def dress(lvl):
+            for k, v in (("stroke_on", True), ("stroke_color", "#ff0000"), ("stroke", 6), ("stroke_align", "outside"),
+                         ("stroke_dash", "dash"), ("radius", 18), ("fill_type", "gradient"), ("fill_color2", "#00ff00")):
+                edit.set_param(lvl, rid, "asset", k, v, 0)
+            edit.set_param(lvl, rid, "transform", "opacity", 0.4, 0)
+            edit.set_param(lvl, rid, "clip", "blend", "multiply", 0)
+            edit.add_effect(lvl, rid, "builtin:blur")
+            edit.add_effect(lvl, rid, fx.GRAPH)
+            edit.set_backdrop(lvl, rid, True, False)
+        s.apply("x", dress)
+        src = edit.find(s.level(), rid)[1]
+        w.copy_style()
+        ids = self.pick(s, "Square", "Ellipse")
+        before = {i: box(s.level(), i) if not edit.layer_parent(s.level(), i) else None for i in ids}
+        shape = {i: {k: edit.find(s.level(), i)[1]["asset"].get(k) for k in ("family", "w", "h")} for i in ids}
+        n = len(s.history.undo_stack)
+        w.paste_style()
+        self.assertEqual(len(s.history.undo_stack), n + 1)             # (every layer picked, one step)
+        for i in ids:
+            c = edit.find(s.level(), i)[1]
+            a = c["asset"]
+            for k in ("color", "stroke_on", "stroke_color", "stroke", "stroke_align", "stroke_dash", "fill_type", "fill_color2"):
+                self.assertEqual(a.get(k), src["asset"].get(k), k)
+            self.assertEqual(c["transform"]["opacity"], 0.4)
+            self.assertEqual(c.get("blend"), "multiply")
+            self.assertEqual([e["filter"] for e in c["effects"]], [e["filter"] for e in src["effects"]])
+            self.assertFalse({e["id"] for e in c["effects"]} & {e["id"] for e in src["effects"]})
+            self.assertEqual(c.get("backdrop"), {"on": True, "hide": False})
+            self.assertEqual({k: a.get(k) for k in ("family", "w", "h")}, shape[i])       # (not the shape, not the size)
+            if before[i]:
+                self.assertEqual(box(s.level(), i), before[i])         # (nor the place)
+        self.assertEqual(named(s.level(), "Square")["asset"].get("radius"), 18)
+        self.assertNotIn("radius", named(s.level(), "Ellipse")["asset"])                 # (an ellipse has no corners)
+        s.undo()
+        self.assertFalse(named(s.level(), "Ellipse").get("effects"))
+
+    def test_shape_to_text_and_back(self):
+        w, s = self.demo()
+        (rid,) = self.pick(s, "Rectangle")
+        w.copy_style()
+        (tid,) = self.pick(s, "Title")
+        t0 = json.loads(json.dumps(edit.find(s.level(), tid)[1]["text"]))
+        w.paste_style()
+        t1 = edit.find(s.level(), tid)[1]["text"]
+        self.assertEqual([round(v, 2) for v in t1["color"]], [round(int("3d7bd9"[i:i + 2], 16) / 255, 2) for i in (0, 2, 4)])
+        for k in ("content", "size", "font_path", "letter_spacing"):
+            self.assertEqual(t1.get(k), t0.get(k), k)                  # (a shape has no type settings: left alone)
+        s.apply("x", lambda lvl: edit.set_param(lvl, tid, "text", "color", [1.0, 0.5, 0.0], 0))
+        w.copy_style()
+        self.pick(s, "Ellipse")
+        was = dict(named(s.level(), "Ellipse")["asset"])
+        w.paste_style()
+        a = named(s.level(), "Ellipse")["asset"]
+        self.assertEqual([round(v, 2) for v in a["color"][:3]], [1.0, 0.5, 0.0])
+        self.assertEqual((a["w"], a["h"], a.get("stroke")), (was["w"], was["h"], was.get("stroke")))
+
+    def test_text_to_text(self):
+        w, s = self.demo()
+        (tid,) = self.pick(s, "Title")
+        w.add_text((300, 300))
+        (other,) = s.selected_ids
+
+        def dress(lvl):
+            for k, v in (("size", 4.0), ("letter_spacing", 0.2), ("line_spacing", 0.3), ("align", "left"),
+                         ("ot_features", ["tnum"]), ("color", [0.2, 0.4, 0.6]), ("stroke_on", True), ("stroke", 3.0)):
+                edit.set_param(lvl, tid, "text", k, v, 0)
+        s.apply("x", dress)
+        s.select({tid}, tid)
+        w.copy_style()
+        s.select({other}, other)
+        place = box(s.level(), other)[:2]
+        w.paste_style()
+        a, b = edit.find(s.level(), tid)[1]["text"], edit.find(s.level(), other)[1]["text"]
+        for k in ("size", "letter_spacing", "line_spacing", "align", "ot_features", "color", "stroke_on", "stroke", "font_path"):
+            self.assertEqual(b.get(k), a.get(k), k)
+        self.assertEqual(b["content"], "Text")                         # (not the words)
+        self.assertNotEqual(a["content"], b["content"])
+        self.assertTrue(place)
+
+
 class ComponentTests(Base):
     def component(self, w, s, *names):
         self.pick(s, *names)
@@ -523,6 +608,18 @@ class ComponentTests(Base):
         was = s.history.snap()
         self.assertFalse(ok())
         self.assertEqual(s.history.snap(), was)
+
+
+class KeyTests(Base):
+    def test_the_commands_and_the_menu(self):
+        from kiasecut import shortcuts
+        w, s = self.demo()
+        for cid, key in (("design.paste_here", "Ctrl+Shift+V"), ("design.copy_style", "Ctrl+Alt+C"), ("design.paste_style", "Ctrl+Alt+V")):
+            self.assertIn(cid, shortcuts.BY_ID)
+            self.assertIn(key, [str(k) for k in shortcuts.keys(cid)])
+        texts = [a.text() for a in w.findChildren(type(w.topbar.pixel_grid))]
+        for t in ("貼在滑鼠位置", "複製樣式", "貼上樣式", "複製頁面"):
+            self.assertIn(t, texts)
 
 
 if __name__ == "__main__":

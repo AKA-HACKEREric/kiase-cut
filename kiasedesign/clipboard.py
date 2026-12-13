@@ -10,14 +10,16 @@
   other variants of its set too - unless that document has the component already: then its own is shown, untouched. A
   component is known by its layers (their ids are made once and are unique: document.py) - compound ids are counted up in
   each document and say nothing across two - which is why a component brought over keeps its layers' ids.
+- **style** (copy_style / paste_style): the fill, the outline, the corners, the effects, opacity and blend mode, a text's
+  type settings - not the size, the place or the content.
 """
 import copy
 import uuid
 
-from kiasecut import autolayout, edit, project
+from kiasecut import assets, autolayout, edit, project
 from kiasecut.session import copy_through
 
-from . import document
+from . import document, textstyles
 
 TMP = "_paste"              # the level pasted layers are made on before they go to theirs (never left in a document)
 
@@ -323,3 +325,106 @@ def _repointed(payload, done):
         kept[other.get(k, k)] = v
     live = {k: v for k, v in (payload.get("live") or {}).items() if k not in ren}
     return dict(payload, items=items, compounds=kept, live=live)
+
+
+# -- style ---------------------------------------------------------------------------------------------------------------
+SHAPE_PAINT = ("color",) + assets.STROKE                 # a shape's fill and outline (assets.py)
+TEXT_PAINT = ("color", "fill", "stroke_on", "stroke_color", "stroke", "stroke_align", "stroke_dash", "stroke_dash_len",
+              "stroke_dash_gap", "stroke_dash_offset", "stroke_cap", "stroke_below")
+TEXT_TYPE = textstyles.KEYS + ("style_id",)
+ACROSS = ("fill", "stroke_on")                           # what a shape and a text both have, besides the two colours
+
+
+def copy_style(clip):
+    """A layer's style: its fill and outline (a shape's, a text's), corners, effects with 套用至背景, opacity and blend mode,
+    a text's type settings. Not its size, place, turn or content."""
+    tf = clip.get("transform") or {}
+    out = {"kind": "style", "opacity": copy.deepcopy(tf.get("opacity", 1.0)), "blend": clip.get("blend", "normal"),
+           "effects": copy.deepcopy(clip.get("effects") or []), "backdrop": copy.deepcopy(clip.get("backdrop")),
+           "corners": {k: copy.deepcopy(tf[k]) for k in project.CORNERS + ("radius_link",) if k in tf}}
+    a, t = clip.get("asset"), clip.get("text")
+    if a:
+        out["shape"] = {k: copy.deepcopy(a[k]) for k in SHAPE_PAINT + ("radius",) if k in a}
+    if t:
+        out["text"] = {k: copy.deepcopy(t[k]) for k in TEXT_PAINT if k in t}
+        out["type"] = {k: copy.deepcopy(t[k]) for k in TEXT_TYPE if k in t}
+    return out
+
+
+def _plain(col):
+    """Whether a colour is one colour (not keyframed)."""
+    return isinstance(col, str) or isinstance(col, (list, tuple)) and len(col) in (3, 4)
+
+
+def _rgb(col):
+    """A shape's colour as a text's ([r, g, b])."""
+    return [round(v, 4) for v in assets.to_rgba(col)[:3]]
+
+
+def paste_style(root, level, clip_id, style):
+    """A layer of level takes style (copy_style) - what it has a place for: a shape the fill, outline and corners of a
+    shape; a text those of a text and its type settings; across the two only the fill and outline being on and their
+    plain colours; every picture layer the effects, opacity and blend mode."""
+    _t, c = edit.find(level, clip_id)
+    if c.get("type") == "filter":
+        return c
+
+    def put(group, key, value):
+        try:
+            edit.set_param(level, clip_id, group, key, copy.deepcopy(value), 0)
+        except (edit.EditError, KeyError, TypeError, ValueError):
+            pass                                         # (a field this layer has not: left as it is)
+    shape, text = style.get("shape"), style.get("text")
+    if c.get("asset"):
+        if shape:
+            for k, v in shape.items():
+                put("asset", k, v)
+        elif text:
+            for k in ACROSS:
+                if k in text:
+                    put("asset", k, text[k])
+            for k in ("color", "stroke_color"):
+                if _plain(text.get(k)):
+                    put("asset", k, assets.to_rgba(text[k]))
+            if "color" in text:
+                put("asset", "fill_type", "solid")
+    elif c.get("text"):
+        if text:
+            for k, v in text.items():
+                put("text", k, v)
+            for k, v in (style.get("type") or {}).items():
+                if k != "style_id":
+                    put("text", k, v)
+            sid = (style.get("type") or {}).get("style_id")
+            if sid and sid in (root.get("text_styles") or {}):
+                c["text"]["style_id"] = sid
+            else:
+                c["text"].pop("style_id", None)
+        elif shape:
+            for k in ACROSS:
+                if k in shape:
+                    put("text", k, shape[k])
+            if _plain(shape.get("color")) and shape.get("fill_type", "solid") == "solid":
+                put("text", "color", _rgb(shape["color"]))
+            if _plain(shape.get("stroke_color")) and shape.get("stroke_type", "solid") == "solid":
+                put("text", "stroke_color", _rgb(shape["stroke_color"]))
+    tf = c.get("transform")
+    if tf is not None:
+        tf["opacity"] = copy.deepcopy(style.get("opacity", 1.0))
+        if style.get("corners") and c.get("type") not in ("text",) and not c.get("asset") and not project.is_group(c):
+            tf.update(copy.deepcopy(style["corners"]))
+    if style.get("blend", "normal") != c.get("blend", "normal"):
+        put("clip", "blend", style.get("blend", "normal"))
+    for e in list(c.get("effects") or []):
+        edit.remove_effect(level, clip_id, e["id"])
+    for e in style.get("effects") or []:
+        edit.put_effect(level, clip_id, e)
+    b = style.get("backdrop")
+    if b:
+        try:
+            edit.set_backdrop(level, clip_id, bool(b.get("on")), bool(b.get("hide")))
+        except edit.EditError:
+            pass
+    else:
+        c.pop("backdrop", None)
+    return c

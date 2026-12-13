@@ -153,6 +153,7 @@ class DesignWindow(QMainWindow):
         self._untitled = 0
         self._going = False                                # shutdown() was called: closing asks nothing more
         self.clipboard = None                              # layers or artboards copied (clipboard.py): copy_layers, paste_layers
+        self.style_clipboard = None                        # a layer's style copied (clipboard.copy_style)
         self._thumbs = collections.OrderedDict()           # the layers' small pictures (layer_thumb), the least recently used going first
         self._boards_due = set()                           # artboard rows whose picture is to be drawn again (_board_thumb)
         self._boards_whole = False                         # (_boards_again: they are drawn whole now)
@@ -1481,6 +1482,21 @@ class DesignWindow(QMainWindow):
             if not all(self.visible_rect().intersects(self.canvas.board_rect(k)) for k in made):
                 self.fit_all()
         return made
+
+    # -- 複製樣式 / 貼上樣式 (Ctrl+Alt+C / Ctrl+Alt+V, Lunacy's) ---------------------------------------------------------------
+    def copy_style(self):
+        clips = self.session.selected_clips()
+        if clips:
+            self.style_clipboard = clipboard.copy_style(clips[0])
+
+    def paste_style(self):
+        """The style copied on every layer picked (what each has a place for), one undo step."""
+        s = self.session
+        ids = [c["id"] for c in s.selected_clips()]
+        st = self.style_clipboard
+        if not st or not ids:
+            return
+        s.apply_root("貼上樣式", lambda root, lvl: [clipboard.paste_style(root, lvl, cid, st) for cid in ids])
 
     # -- 再製 (Ctrl+D), Figma's: a copy moved, then 再製 again, puts the next one as far again -------------------------------
     DUP_MOVES = ("移動位置", "移動畫板")
