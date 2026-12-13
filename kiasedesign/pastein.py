@@ -22,6 +22,7 @@ from kiasecut.importers.lunacy import qpath_subpaths
 from . import clipboard, document
 
 IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
+MAX_SHAPES = 2000                                        # (more paths than this: the SVG is pasted as one picture)
 SHAPES = ("path", "rect", "circle", "ellipse", "line", "polyline", "polygon")
 PICTURES = ("text", "image", "use", "foreignObject", "switch")
 _URL = re.compile(r"url\(")
@@ -37,9 +38,11 @@ def keep(data, ext):
     """bytes kept in the cache's assets under the name of their content; the path."""
     from . import kdesign
     path = os.path.join(kdesign.assets_dir(), hashlib.sha256(data).hexdigest() + ext).replace("\\", "/")
-    if not os.path.exists(path):
-        with open(path, "wb") as fh:
+    if not os.path.exists(path):                         # (whole or not at all: the name says what is in it)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "wb") as fh:
             fh.write(data)
+        os.replace(tmp, path)
     return path
 
 
@@ -112,6 +115,7 @@ def split_svg(text):
     root = ET.fromstring(text)
     title = next((el.text.strip() for el in root if _tag(el) == "title" and (el.text or "").strip()), "")
     hard = {}                                            # element (by its place in root.iter()) -> stays a picture
+    styled = any(_tag(el) == "style" and (el.text or "").strip() for el in root.iter())   # (CSS may paint any of them)
 
     def walk(el, style, held):
         tag = _tag(el)
@@ -120,13 +124,16 @@ def split_svg(text):
             return
         s = vector._style(el, style)
         a = el.attrib
-        held = held or any(k in a for k in ("clip-path", "mask", "filter")) or \
-            any(k in (a.get("style") or "") for k in ("clip-path", "mask:", "filter:"))
+        inline = a.get("style") or ""
+        held = held or styled or any(k in a for k in ("clip-path", "mask", "filter")) or \
+            any(k in inline for k in ("clip-path", "mask:", "filter:")) or _raw(el, "display") == "none" \
+            or _raw(el, "visibility") in ("hidden", "collapse")
         if tag in PICTURES:
             hard[id(el)] = True
             return                                       # (all of it: its children are not looked at)
         if tag in SHAPES:
-            hard[id(el)] = bool(held or _URL.search(s.get("fill", "")) or _URL.search(s.get("stroke", "")))
+            dashed = _raw(el, "stroke-dasharray") not in ("", "none")
+            hard[id(el)] = bool(held or dashed or _URL.search(s.get("fill", "")) or _URL.search(s.get("stroke", "")))
         for child in el:
             walk(child, s, held)
     walk(root, {}, False)
@@ -145,6 +152,15 @@ def split_svg(text):
     return pruned(True), pruned(False), title
 
 
+def _raw(el, key):
+    """What element el says of key itself (its attribute, or its style=), "" when nothing."""
+    for part in (el.attrib.get("style") or "").split(";"):
+        k, _, v = part.partition(":")
+        if k.strip() == key:
+            return v.strip()
+    return str(el.attrib.get(key, "")).strip()
+
+
 def _px(root):
     """(the document's box in its own units: QRectF, px per unit)."""
     box = vector._svg_box(root, vector.parse_svg(root))
@@ -159,6 +175,8 @@ def from_svg(text, name=None):
     EditError when it draws nothing."""
     shapes, rest, title = split_svg(text)
     layers = vector.parse_svg(shapes)
+    if len(layers) > MAX_SHAPES:                         # (that many layers would not be edited one by one)
+        layers = []
     box, k = _px(ET.fromstring(text))
     if box.isEmpty():
         raise edit.EditError("the SVG has no size")
@@ -228,9 +246,10 @@ def from_file(path):
     return None
 
 
-def read(md):
+def read(md, skipped=None):
     """[payload] of what clipboard data md holds from another program - an SVG, files (one payload each), a picture, words -
-    or [] when it holds nothing a layer can be made of."""
+    or [] when it holds nothing a layer can be made of. skipped: a list given the files that could not be (not a picture,
+    unreadable)."""
     from kiasecut.ui import systempaste
     if md is None:
         return []
@@ -241,9 +260,19 @@ def read(md):
         except (edit.EditError, ET.ParseError, ValueError):
             pass
     kind, got = systempaste.read(md)
+    if kind == "files":
+        out = []
+        for path in got:                                 # (each its own: one that cannot be leaves the others)
+            try:
+                p = from_file(path)
+            except (edit.EditError, OSError, ValueError, ET.ParseError):
+                p = None
+            if p:
+                out.append(p)
+            elif skipped is not None:
+                skipped.append(path)
+        return out
     try:
-        if kind == "files":
-            return [p for p in (from_file(path) for path in got) if p]
         if kind == "image":
             return [from_image(got)]
         if kind == "text":

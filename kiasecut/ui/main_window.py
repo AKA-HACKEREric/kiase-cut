@@ -3734,10 +3734,11 @@ class MainWindow(QMainWindow):
         level, proj = self.container(), self.proj
         size = (level.get("width") or proj["width"], level.get("height") or proj["height"])
         sets = copy.deepcopy(proj.get("component_sets") or {})
+        tracks = [t["id"] for t in level["tracks"]]
 
         def make():
             from kiasedesign import sysclip              # (both programs ship together: importers/kdesign.py)
-            return sysclip.from_kiasecut(payload, size, sets)
+            return sysclip.from_kiasecut(payload, size, sets, tracks)
         return make
 
     def paste_design(self, payload):
@@ -3762,6 +3763,9 @@ class MainWindow(QMainWindow):
             payload = sysclip.get(md)
             if payload is not None and payload.get("kind") in ("layers", "artboards"):
                 self.paste_design(payload)
+                return
+            if payload is not None:                      # (a style: KiaseDesign's 貼上樣式 takes it - not the clips copied before)
+                self.statusBar().showMessage(tr("KiaseDesign 複製的樣式只能在 KiaseDesign 貼上"), 3000)
                 return
         kind, got = systempaste.read(md)
         if kind != "files":

@@ -101,6 +101,7 @@ class WithWindow(unittest.TestCase):
         workspace.ensure_info(p, self.file)
         workspace.save(p, self.file, backup=False)
         self.win = MainWindow()
+        self.addCleanup(self.win.player.shutdown)                      # (after close: with a project open it stops nothing)
         self.addCleanup(self.win.close)
         self.addCleanup(lambda: setattr(self.win, "dirty", False))      # (closing asks nothing)
         self.assertTrue(self.win.open_path(self.file))

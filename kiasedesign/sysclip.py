@@ -13,8 +13,13 @@ A copy puts three things on the system clipboard at once (Data):
 The two pictures are drawn when a program asks for them (QMimeData.retrieveData), not when Ctrl+C is pressed: a thousand
 layers are copied as quickly as before.
 
-PySide crashes at exit while the clipboard still holds a QMimeData made here (kiasecut/ui/systempaste.py): release() takes
-it back - at exit, and when the window shuts down.
+The picture is never bigger than PICTURE_MAX px on its longer side (two layers far apart, a huge artboard: a clipboard
+manager that asks for it after every copy waits for a picture it can hold). Programs that read only the system's own picture
+format (Windows: Paint, Word...) get it through Qt's (application/x-qt-image).
+
+When the window goes (release(): its shutdown) what was copied stays on the clipboard - to paste in KiaseCut, in
+another KiaseDesign, in any program, as a clipboard manager keeps it - but nothing is drawn any more: only what was drawn by
+then is offered with the payload.
 """
 import atexit
 import json
@@ -28,6 +33,8 @@ from . import clipboard, document
 
 MIME = "application/x-kiase-layers"
 PNG, SVG = "image/png", "image/svg+xml"
+QT_IMAGE = "application/x-qt-image"                      # (Qt's own picture: what becomes the system's bitmap on Windows)
+PICTURE_MAX = 4096
 SOURCE = "KiaseDesign"
 VERSION = 1
 
@@ -105,7 +112,9 @@ def picture(payload):
             document.resize_artboard(root, kid, (crop.width(), crop.height()), at=(crop.x(), crop.y()))
         finally:
             edit.ROOTS.pop()
-    return document.picture(root, kid, fill=payload["kind"] == "artboards")
+    lvl = root["compounds"][kid]
+    longest = PICTURE_MAX if max(lvl["width"], lvl["height"]) > PICTURE_MAX else None
+    return document.picture(root, kid, longest, fill=payload["kind"] == "artboards")
 
 
 def svg(payload, dpi=144):
@@ -129,31 +138,48 @@ class Data(QMimeData):
         super().__init__()
         self.payload = payload
         self.pictures = payload.get("kind") in ("layers", "artboards")
+        self.frozen = False             # (the window is gone: nothing more is drawn - freeze())
         self._made = {}
         self.setData(MIME, QByteArray(to_json(payload)))
 
     def formats(self):
-        return [MIME] + ([PNG, SVG] if self.pictures else [])
+        if not self.pictures:
+            return [MIME]
+        if self.frozen:
+            return [MIME] + [f for f in (PNG, SVG) if self._made.get(f)] + ([QT_IMAGE] if self._made.get(PNG) else [])
+        return [MIME, PNG, SVG, QT_IMAGE]
 
     def hasFormat(self, fmt):
         return fmt in self.formats()
 
+    def freeze(self):
+        """Only what is drawn already is offered from now on (the window that drew it is gone)."""
+        self.frozen = True
+
+    def _picture(self, fmt):
+        if fmt not in self._made:
+            if self.frozen:
+                return QByteArray()
+            try:
+                self._made[fmt] = _png(picture(self.payload)) if fmt == PNG else QByteArray(svg(self.payload).encode("utf-8"))
+            except Exception:                           # (a picture that cannot be drawn: the layers are still pasted here)
+                self._made[fmt] = QByteArray()
+        return self._made[fmt]
+
     def retrieveData(self, fmt, kind):
         if self.pictures and fmt in (PNG, SVG):
-            if fmt not in self._made:
-                try:
-                    self._made[fmt] = _png(picture(self.payload)) if fmt == PNG else QByteArray(svg(self.payload).encode("utf-8"))
-                except Exception:                       # (a picture that cannot be drawn: the layers are still pasted here)
-                    self._made[fmt] = QByteArray()
-            return self._made[fmt]
+            return self._picture(fmt)
+        if self.pictures and fmt == QT_IMAGE:
+            from PySide6.QtGui import QImage
+            return QImage.fromData(self._picture(PNG), "PNG")
         return super().retrieveData(fmt, kind)
 
 
 def put(payload):
     """payload copied: the system clipboard holds it now, in place of what it held."""
     QGuiApplication.clipboard().setMimeData(Data(payload))
-    atexit.unregister(release)
-    atexit.register(release)
+    atexit.unregister(_at_exit)
+    atexit.register(_at_exit)
 
 
 def get(md=None):
@@ -176,7 +202,17 @@ def put_text(text):
 
 
 def release():
-    """The clipboard no longer holds what this program made for it (see the module notes)."""
+    """The window that copied is going: what it copied stays on the clipboard, but nothing more is drawn for it (see the
+    module notes)."""
+    if QGuiApplication.instance() is not None:
+        md = QGuiApplication.clipboard().mimeData()
+        if isinstance(md, Data):
+            md.freeze()
+
+
+def _at_exit():
+    """PySide crashes at exit while the clipboard still holds a QMimeData made here (kiasecut/ui/systempaste.py): taken back
+    when Python ends with the application still there (a test; the program has let its application go by then)."""
     if QGuiApplication.instance() is not None:
         md = QGuiApplication.clipboard().mimeData()
         if isinstance(md, Data):
@@ -188,10 +224,14 @@ KIASECUT = "KiaseCut"
 NOT_DRAWN = ("video", "audio")                           # clip types a still picture has no use for
 
 
-def from_kiasecut(clips, size, sets=None):
-    """The bytes KiaseCut offers of clips it copied (edit.copy_clips' payload; size: their level's canvas): a layers
-    payload, the components they show as its masters."""
+def from_kiasecut(clips, size, sets=None, tracks=None):
+    """The bytes KiaseCut offers of clips it copied (edit.copy_clips' payload; size: their level's canvas; tracks: its
+    tracks' ids, the bottom one first): a layers payload - the clips in layer order, the top track's first, as KiaseDesign's
+    own copies are - the components they show as its masters."""
     from kiasecut import components
+    if tracks:
+        pos = {tid: i for i, tid in enumerate(tracks)}
+        clips = dict(clips, items=sorted(clips["items"], key=lambda it: (-pos.get(it.get("track"), -1), it["clip"]["start_us"])))
     kept = clips.get("compounds") or {}
     named = {k: v.get("name") or "" for k, v in kept.items() if components.is_component(v)}
     used = {(v.get("variant") or {}).get("set") for k, v in kept.items() if k in named}
@@ -204,12 +244,19 @@ def for_design(payload):
     """(payload, how many clips were left out) of what KiaseCut copied, as KiaseDesign can take it: videos and sounds are
     left out (texts, shapes, pictures, groups and compound clips stay, with their keyframes; a paste puts them all on the
     one frame a static level has). The payload is None when nothing is left."""
+    import copy
     clips = payload["clips"]
     keep = [it for it in clips["items"] if it.get("kind") != "audio" and it["clip"].get("type") not in NOT_DRAWN]
     left = len(clips["items"]) - len(keep)
     if not keep:
         return None, left
-    return dict(payload, clips=dict(clips, items=keep)), left
+    inside = copy.deepcopy(clips.get("compounds") or {})
+    for comp in inside.values():                         # (in groups and compound clips too)
+        for t in comp.get("tracks") or []:
+            gone = [c for c in t.get("clips") or [] if t.get("kind") == "audio" or c.get("type") in NOT_DRAWN]
+            left += len(gone)
+            t["clips"] = [c for c in t.get("clips") or [] if not any(c is g for g in gone)]
+    return dict(payload, clips=dict(clips, items=keep, compounds=inside)), left
 
 
 def _into_media(path, media_dir):
