@@ -778,7 +778,7 @@ class DesignWindow(QMainWindow):
         self.layers_page.set_pages(s.pages(), (s.page or {}).get("id"))
         if self.rail_page == "components":
             self.side.pages["components"].set_components(s.root, s.editing())
-        picked = set(s.selected_ids) | ({AB + s.kid} if s.artboard_selected else set())
+        picked = set(s.selected_ids) | {AB + k for k in s.picked_boards()}
         self.layers_page.set_layers(self.page_level(), picked, AB + s.kid if s.artboard_selected else s.primary)
         clips = s.selected_clips()
         self.design.refresh()
@@ -830,7 +830,12 @@ class DesignWindow(QMainWindow):
         open then (layers of one level at a time: the primary one's)."""
         s = self.session
         if primary and primary.startswith(AB) or (ids and all(i.startswith(AB) for i in ids)):
-            s.select_artboard((primary if primary and primary.startswith(AB) else next(iter(ids)))[len(AB):])
+            first = (primary if primary and primary.startswith(AB) else next(iter(ids)))[len(AB):]
+            boards = [i[len(AB):] for i in ids if i.startswith(AB)]
+            if len(boards) > 1:
+                s.pick_boards(boards, first)
+            else:
+                s.select_artboard(first)
             return
         ids = {i for i in ids if not i.startswith(AB)}
         if not ids:
@@ -1787,11 +1792,19 @@ class DesignWindow(QMainWindow):
     def artboard_action(self, action):
         """刪除 / 複製 / 上移 / 下移 of the picked artboard."""
         s = self.session
+        picked = s.picked_boards()
         if action == "delete":
-            if not s.delete_artboard():
+            if len(picked) > 1:
+                if len(picked) >= len(s.boards()):
+                    self.toast(tr("頁面至少要有一個畫板"))
+                s.delete_artboards(picked)
+            elif not s.delete_artboard():
                 self.toast(tr("頁面至少要有一個畫板"))
         elif action == "copy":
-            s.duplicate_artboard()
+            if len(picked) > 1:
+                s.duplicate_artboards(picked)
+            else:
+                s.duplicate_artboard()
         else:
             order = list(reversed(s.boards()))                   # (top first)
             i = order.index(s.kid)
