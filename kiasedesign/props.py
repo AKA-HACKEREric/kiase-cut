@@ -22,7 +22,7 @@ from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QMenu, QScrollArea, QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget)
 
-from kiasecut import components, edit, project, theme
+from kiasecut import assets, components, edit, project, theme
 from kiasecut.i18n import N_, tr
 from kiasecut.ui.effects_panel import EffectsPanel
 from kiasecut.ui.inspector import SpinBox
@@ -43,6 +43,9 @@ EXPORT_FORMATS = ("PNG", "JPG", "WEBP", "SVG", "PDF")
 SLICES = ((1.0, ""), (2.0, "@2x"), (3.0, "@3x"))        # 1x 2x 3x: the three sizes a screen design is handed over in
 COLOR_FORMATS = ("HEX", "RGB", "HSL")
 ARTBOARD = "@artboard"                          # (the selection when the artboard itself is picked)
+PAINT_NAMES = {"linear": N_("線性漸變"), "radial": N_("放射漸變"), "angular": N_("角度漸變"), "diamond": N_("菱形漸變"),
+               "image": N_("圖片")}
+COLOUR_PRE = {"color": "fill", "stroke_color": "stroke"}       # (a paint row's colour key -> its asset prefix)
 
 
 def hexof(v):
@@ -152,6 +155,15 @@ class Swatch(QPushButton):
         self.colour = colour
         c = qcolour(colour)
         self.setStyleSheet(f"background: rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha()}); border: 1px solid #555;")
+
+    def set_gradient(self, stops):
+        """The swatch showing a gradient's stops [(position, colour)] from left to right."""
+        self.colour = assets.hex_of(stops[0][1])
+        parts = []
+        for x, col in stops:
+            r, g, b, a = (round(min(1.0, max(0.0, v)) * 255) for v in assets.to_rgba(col))
+            parts.append(f"stop:{min(1.0, max(0.0, float(x))):.4f} rgba({r}, {g}, {b}, {a})")
+        self.setStyleSheet("background: qlineargradient(x1:0, y1:0, x2:1, y2:0, " + ", ".join(parts) + "); border: 1px solid #555;")
 
 
 class DesignPanel(QWidget):
@@ -1024,8 +1036,19 @@ class DesignPanel(QWidget):
         for colour_key, on_key in (("color", "fill"), ("stroke_color", "stroke_on")):
             if colour_key in f:
                 col = hexof(paint.get(colour_key, "#ffffff"))
-                f[colour_key].set(col)
-                f[colour_key + "_name"].setText(col.upper())
+                pre = COLOUR_PRE[colour_key]
+                kind = paint.get(pre + "_type", "solid")
+                if kind == "gradient" and self.kind != "artboard" and paint is not None and "family" in paint:
+                    q = assets.at(paint, 0)
+                    _g, _geo, stops = assets.gradient_geo(q, pre, q.get("w", 1), q.get("h", 1))
+                    f[colour_key].set_gradient(stops)
+                    f[colour_key + "_name"].setText(tr(PAINT_NAMES.get(q.get(pre + "_gtype"), PAINT_NAMES["linear"])))
+                elif kind == "image":
+                    f[colour_key].set(col)
+                    f[colour_key + "_name"].setText(tr(PAINT_NAMES["image"]))
+                else:
+                    f[colour_key].set(col)
+                    f[colour_key + "_name"].setText(col.upper())
                 on = bool(paint.get(on_key, on_key == "fill"))
                 eye = f[on_key]
                 eye.blockSignals(True)
@@ -1053,6 +1076,7 @@ class DesignPanel(QWidget):
             sec.form.addLayout(row)
         f["used_more"].setVisible(len(used) > 3)
         self.fields["used_count"] = len(shown)
+        self._sync_picker()
 
     def _fill_export(self, clips, lvl):
         f = self.fields
@@ -1162,18 +1186,6 @@ class DesignPanel(QWidget):
         elif key in ("color", "stroke_color"):
             val = v if a else [round(x, 4) for x in qcolour(v).getRgbF()[:3]]
             changes.append(("asset" if a else "text", key, val))
-        elif key == "fill_type" and v == "image":
-            from PySide6.QtWidgets import QFileDialog
-            path, _ = QFileDialog.getOpenFileName(self, tr("填充圖片"), "", tr("圖片 (*.png *.jpg *.jpeg *.webp *.bmp)"))
-            if not path:
-                return
-            changes += [("asset", "fill_type", "image"), ("asset", "fill_image", path)]
-        elif key == "fill_type":
-            kind, gtype = {"solid": ("solid", None), "linear": ("gradient", "linear"), "radial": ("gradient", "radial"),
-                           "image": ("image", None)}[v]
-            changes.append(("asset", "fill_type", kind))
-            if gtype:
-                changes.append(("asset", "fill_gtype", gtype))
         if not changes:
             return
         ids = [k["id"] for k in clips] if key in ("opacity", "blend", "fill", "stroke_on") else [cid]
@@ -1227,15 +1239,79 @@ class DesignPanel(QWidget):
             pick.changed.connect(lambda col: self.win.set_workspace(col.name(), self.win.workspace[1]))
             self.picker = pick
             return pick
-        clips = s.selected_clips()
-        a = (clips[0].get("asset") or {}) if clips else {}
-        fill_type = {"gradient": a.get("fill_gtype", "linear")}.get(a.get("fill_type"), a.get("fill_type", "solid"))
-        pick = popup(button, qcolour(button.colour), beside=self, alpha=bool(a), fill_type=fill_type, types=bool(a) and key == "color")
+        pre = COLOUR_PRE.get(key)
+        paint, size = self.paint_params()
+        from .colorpicker import fill_type_of
+        kw = {}
+        if paint is not None and pre:
+            kw = dict(paint=paint, pre=pre, size=size, fill_type=fill_type_of(paint, pre))
+        pick = popup(button, qcolour(button.colour), beside=self, alpha=paint is not None, types=paint is not None and bool(pre), **kw)
         pick.changed.connect(lambda col, k=key: self.set_value(k, rgba_hex(col)))
-        pick.typeChosen.connect(lambda t: self.set_value("fill_type", t))
+        pick.typeChosen.connect(lambda t, p=pre: self.paint_type(p, t))
+        pick.paintEdited.connect(lambda ch, p=pre: self.apply_paint(p, ch))
         pick.variableRequested.connect(self.win.add_colour_variable)
         self.picker = pick
         return pick
+
+    # -- paint: the fill / outline of what is picked (a shape's built-in asset parameters) -------------------------------
+    def paint_ids(self):
+        """The picked layers whose fill / outline the paint rows edit (built-in assets)."""
+        return [c["id"] for c in self.win.session.selected_clips() if c.get("asset")]
+
+    def paint_params(self):
+        """(parameters of the first picked paint target as assets.at gives them, (w, h) of its box), or (None, None)."""
+        s = self.win.session
+        for c in s.selected_clips():
+            if c.get("asset"):
+                q = assets.at(c["asset"], 0)
+                return q, (q.get("w", 100), q.get("h", 100))
+        return None, None
+
+    def apply_paint(self, pre, changes, label=None):
+        """{asset key: value} on every picked paint target: one undo step while the picker is open."""
+        ids = self.paint_ids()
+        if not ids or not changes:
+            return
+
+        def fn(level):
+            for i in ids:
+                for k, v in changes.items():
+                    edit.set_param(level, i, "asset", k, v, 0)
+        self.win.session.apply(label or tr("調整"), fn, merge=("paint", tuple(ids), pre))
+
+    def paint_type(self, pre, kind):
+        """The picker's type: solid, a gradient (its stops written out the first time: the colour, then it see-through) or a
+        picture (a file asked for)."""
+        paint, _size = self.paint_params()
+        if paint is None or pre is None:
+            return
+        col = "color" if pre == "fill" else "stroke_color"
+        if kind == "image":
+            from PySide6.QtWidgets import QFileDialog
+            path, _ = QFileDialog.getOpenFileName(self, tr("填充圖片"), "", tr("圖片 (*.png *.jpg *.jpeg *.webp *.bmp)"))
+            if not path:
+                return
+            changes = {pre + "_type": "image", pre + "_image": path}
+        elif kind == "solid":
+            changes = {pre + "_type": "solid"}
+        else:
+            changes = {pre + "_type": "gradient", pre + "_gtype": kind}
+            if paint.get(pre + "_type") != "gradient" and not paint.get(pre + "_stops"):
+                c = assets.to_rgba(paint.get(col, "#000000"))
+                changes[pre + "_stops"] = [[0.0, c], [1.0, c[:3] + [0.0]]]
+        self.apply_paint(pre, changes, tr("填色類型"))
+
+    def _sync_picker(self):
+        """An open picker of a paint row follows what the target is now (an undo, the canvas's handles)."""
+        pick = getattr(self, "picker", None)
+        if pick is None or not hasattr(pick, "sync") or not pick.isVisible() or getattr(pick, "_picking", False):
+            return
+        paint, size = self.paint_params()
+        if paint is None:
+            return
+        from .colorpicker import fill_type_of
+        pick.box = size
+        pick.sync(paint, fill_type_of(paint, pick.pre))
 
     def sizeHint(self):
         return QSize(300, self.content_height())
