@@ -25,7 +25,7 @@ import uuid
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QPainter, QPixmap
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QStackedWidget, QTextEdit, QWidget)
 
 from kiasecut import assets, edit, fonts, fx, gpu, library, project, shortcuts, theme
@@ -312,6 +312,8 @@ class DesignWindow(QMainWindow):
         self.command("design.next_tab", lambda: self.cycle_tab(1), doc=False)
         self.command("design.prev_tab", lambda: self.cycle_tab(-1), doc=False)
         QApplication.instance().installEventFilter(self)          # (Space held: the hand)
+        for b in self.findChildren(QAbstractButton):               # (no button keeps the keyboard: Space is the hand's, the pen's)
+            b.setFocusPolicy(Qt.NoFocus)
         self.toggle_rail("layers")                                 # (the layer list open to begin with)
         self.switch(0) if self.docs else self.show_home()
 
@@ -1575,6 +1577,8 @@ class DesignWindow(QMainWindow):
             if not isinstance(f, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit)):
                 self.nav.space = t == QEvent.KeyPress
                 self.preview.setCursor(Qt.OpenHandCursor) if self.nav.space else self.preview.unsetCursor()
+                if isinstance(f, QAbstractButton):            # (a button that kept the focus must not take it: 首頁 pressed by the hand)
+                    return True
         return False
 
     # -- edits ---------------------------------------------------------------------------------------
