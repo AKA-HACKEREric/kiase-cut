@@ -762,6 +762,7 @@ class Builder:
             self.layer(ch, m)
         g = self.grouped(n, name, force=True)
         g["matte"] = {"on": True, "show": False, "invert": False, "body": True}
+        g["blend"] = "pass_through"                         # (as Lunacy: a 背景模糊 in it sees what is under the group)
 
     def _shows(self, f):
         """Whether fill f draws anything (on, and not see-through)."""

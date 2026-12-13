@@ -436,6 +436,22 @@ class StressTest(unittest.TestCase):
         r, _g, b, _a = self.draw(root, kid).getpixel((100, 50))
         self.assertTrue(60 < r < 200 and 60 < b < 200, (r, b))              # (red and blue blurred together)
 
+    def test_blur_in_a_mask_sees_what_is_under_it(self):
+        """A background blur in a masked group blurs what is under the group (穿透), inside the mask only."""
+        red = {"_t": "RECT", "id": "a", "size": [100, 100], "fill": "F00"}
+        blue = {"_t": "RECT", "id": "b", "transform": [100, 0], "size": [100, 100], "fill": "00F"}
+        masked = {"_t": "GROUP", "id": "g", "size": [200, 100], "layers": [
+            {"_t": "RECT", "id": "m", "mask": True, "transform": [50, 0], "size": [100, 100], "fill": "0000"},
+            {"_t": "RECT", "id": "c", "transform": [50, 0], "size": [100, 100], "blur": {"type": 3, "radius": 20}}]}
+        root, kid = self.build([red, blue, masked])
+        (mg,) = [t["clips"][0] for t in layers(root, kid)[-1]["tracks"] if t["clips"][0].get("matte", {}).get("on")]
+        self.assertEqual((mg["blend"], mg["matte"]["on"]), ("pass_through", True))
+        im = self.draw(root, kid)
+        r, _g, b, _a = im.getpixel((100, 50))
+        self.assertTrue(60 < r < 200 and 60 < b < 200, (r, b))              # red and blue blurred together
+        self.assertEqual(im.getpixel((20, 50))[:3], (255, 0, 0))             # outside the mask: as it was
+        self.assertEqual(im.getpixel((180, 50))[:3], (0, 0, 255))
+
     def test_hidden_layers_are_on_hidden_tracks(self):
         """A hidden layer is made all the same, on a hidden track (not drawn); a hidden mask cuts nothing."""
         mask = {"_t": "RECT", "id": "m", "size": [10, 10], "fill": "F", "mask": True, "visible": False}
