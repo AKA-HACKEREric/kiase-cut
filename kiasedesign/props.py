@@ -20,7 +20,7 @@ import os
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
-                               QScrollArea, QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget)
+                               QMenu, QScrollArea, QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget)
 
 from kiasecut import components, edit, project, theme
 from kiasecut.i18n import N_, tr
@@ -28,7 +28,7 @@ from kiasecut.ui.effects_panel import EffectsPanel
 from kiasecut.ui.inspector import SpinBox
 from kiasecut.canvasgeo import Box
 
-from . import document
+from . import document, fontlist
 from .cards import GAP, Card, drawn_icon
 
 BLENDS = [(m, m.replace("_", " ").title()) for m in edit.BLEND_MODES]
@@ -222,8 +222,11 @@ class DesignPanel(QWidget):
         a = (c or {}).get("asset") or {}
         # (the 設計 tab is laid out the same for any layer of a kind - picking another one fills it in, 60 ms of widgets
         #  spared; the 匯出 tab names the layers)
+        texts = bool(clips) and all(k.get("text") for k in clips)
         which = tuple(k["id"] for k in clips) if self.tabs.currentIndex() == 1 else \
-            (len(clips) >= 2, bool(a) or bool((c or {}).get("text")))
+            (len(clips) >= 2, bool(a) or bool((c or {}).get("text")), texts,
+             tuple((sid, st.get("name")) for sid, st in (s.root.get("text_styles") or {}).items()) if texts else (),
+             len(fontlist.get().fonts) if texts else 0)
         comp = components.of_clip(c) if c is not None and len(clips) == 1 else None
         inst = (c["compound_id"], tuple((p["id"], p["kind"], p["name"]) for p in components.params(comp)),
                 tuple((k, document.label_of(s.root, k)) for k in document.components(s.root))) if comp else None
@@ -426,6 +429,8 @@ class DesignPanel(QWidget):
         blend.setEnabled(not art)
         self.fields["blend"] = blend
         self.add(Section(tr("圖層"), [opacity, blend]))
+        if not art and clips and all(k.get("text") for k in clips):
+            self._build_text()
         paint = art or bool(a) or bool((c or {}).get("text"))
         fill = self.add(Section(tr("填色"), [icon_button("styles", tr("顏色樣式（尚未實作）"), enabled=False),
                                              icon_button("plus", tr("加入填色（只能有一個：WALLS.md #6）"),
@@ -462,6 +467,167 @@ class DesignPanel(QWidget):
             fx.form.addWidget(ef)
             ef.show()
         self.add(Section(tr("佈局指南"), [icon_button("plus", tr("佈局指南（尚未實作）"), enabled=False)]))
+
+    # -- 文字: the font and its 樣式, size, spacing, alignment, how the box is sized, OpenType; 段落樣式 --------------------
+    TEXT_UNIT = 11.13                                    # (textlayout.PX_PER_FONT_UNIT: a size of 1 is this many px of a 1080-high canvas)
+
+    def _build_text(self):
+        f = self.fields
+        sec = self.add(Section(tr("文字"), [self._style_button()]))
+        f["text_section"] = sec
+        f["text_style"] = QLabel()
+        f["text_style"].setStyleSheet(theme.sheet("color: @text_muted;"))
+        sec.form.addWidget(f["text_style"])
+        family = QComboBox()
+        family.setMaxVisibleItems(20)
+        for name in fontlist.get().families():
+            family.addItem(name, name)
+        family.activated.connect(lambda i: self._family_chosen(family.itemData(i)))
+        f["txt_family"] = family
+        sec.form.addWidget(family)
+        row = QHBoxLayout()
+        style = QComboBox()
+        style.activated.connect(lambda i: self.set_value("txt:font_path", style.itemData(i)))
+        f["txt_style"] = style
+        row.addWidget(style, 1)
+        row.addWidget(self.number("txt:size_px", "", 0.5, 4000, 1, 1, " px"))
+        sec.form.addLayout(row)
+        g = QGridLayout()
+        g.setHorizontalSpacing(6)
+        g.addWidget(self.number("txt:line_spacing", "↕", -100, 1000, 5, 0, "%"), 0, 0)
+        g.addWidget(self.number("txt:letter_spacing", "↔", -100, 1000, 1, 1, "%"), 0, 1)
+        g.addWidget(self.number("txt:space_after", "¶", 0, 10000, 1, 0, " px"), 0, 2)
+        sec.form.addLayout(g)
+        row = QHBoxLayout()
+        row.setSpacing(1)
+        for how, glyph, tip in (("left", "⇤", tr("靠左")), ("center", "⇔", tr("置中")), ("right", "⇥", tr("靠右")),
+                                ("justify", "☰", tr("左右對齊"))):
+            b = icon_button("", tip, lambda _=False, h=how: self.set_value("txt:align", h), checkable=False, text=glyph)
+            f["txt_align_" + how] = b
+            row.addWidget(b)
+        row.addStretch(1)
+        sizing = QComboBox()
+        for key, name in (("auto", tr("自動寬度")), ("height", tr("自動高度")), ("fixed", tr("固定大小"))):
+            sizing.addItem(name, key)
+        sizing.activated.connect(lambda i: self.set_value("txt:sizing", sizing.itemData(i)))
+        f["txt_sizing"] = sizing
+        row.addWidget(sizing)
+        sec.form.addLayout(row)
+        ot = self.add(Section("OpenType", folded=True))
+        f["ot_section"] = ot
+        grid = QGridLayout()
+        for i, (tag, name) in enumerate((("tnum", tr("等寬數字")), ("onum", tr("舊式數字")), ("smcp", tr("小型大寫")),
+                                         ("c2sc", tr("大寫也小型")), ("zero", tr("斜線零")), ("case", tr("大寫用符號")))):
+            box = QCheckBox(name)
+            box.clicked.connect(lambda on, t=tag: self.set_value("txt:feature", (t, bool(on))))
+            f["ot_" + tag] = box
+            grid.addWidget(box, i // 2, i % 2)
+        ot.form.addLayout(grid)
+        row = QHBoxLayout()
+        sets = QComboBox()
+        sets.addItem(tr("風格組：無"), "")
+        for i in range(1, 21):
+            sets.addItem(f"ss{i:02d}", f"ss{i:02d}")
+        sets.activated.connect(lambda i: self.set_value("txt:set", sets.itemData(i)))
+        f["ot_set"] = sets
+        row.addWidget(sets, 1)
+        kern = QCheckBox(tr("字距調整"))
+        kern.clicked.connect(lambda on: self.set_value("txt:kerning", bool(on)))
+        f["ot_kerning"] = kern
+        row.addWidget(kern)
+        ot.form.addLayout(row)
+
+    def _style_button(self):
+        """段落樣式 ▾: the document's styles to follow, and 建立 / 更新 / 還原 / 解除 / 重新命名 / 刪除."""
+        b = QToolButton()
+        b.setIcon(drawn_icon("styles"))
+        b.setAutoRaise(True)
+        b.setToolTip(tr("段落樣式"))
+        b.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(b)
+        menu.aboutToShow.connect(lambda m=menu: self._fill_style_menu(m))
+        b.setMenu(menu)
+        self.fields["text_style_button"] = b
+        return b
+
+    def _fill_style_menu(self, m):
+        from . import textstyles
+        m.clear()
+        root = self.win.session.root
+        clips = self.win.session.selected_clips()
+        spec = clips[0]["text"] if clips else {}
+        sid, st = textstyles.style_of(root, spec)
+        for k, style in textstyles.styles(root).items():
+            a = m.addAction(style["name"], lambda k=k: self.win.text_style("apply", k))
+            a.setCheckable(True)
+            a.setChecked(k == sid)
+        if textstyles.styles(root):
+            m.addSeparator()
+        m.addAction(tr("建立樣式…"), lambda: self.win.text_style("create"))
+        if st is not None:
+            over = bool(textstyles.overrides(root, spec))
+            m.addAction(tr("更新樣式"), lambda: self.win.text_style("update")).setEnabled(over)
+            m.addAction(tr("還原成樣式"), lambda: self.win.text_style("reset")).setEnabled(over)
+            m.addAction(tr("解除樣式"), lambda: self.win.text_style("detach"))
+            m.addSeparator()
+            m.addAction(tr("重新命名樣式…"), lambda: self.win.text_style("rename"))
+            m.addAction(tr("刪除樣式"), lambda: self.win.text_style("delete"))
+
+    def _family_chosen(self, family):
+        """A font family picked: its regular face (else its first)."""
+        styles = fontlist.get().styles(family)
+        if styles:
+            path = next((p for st, p in styles if st.lower() in ("regular", "normal", "book")), styles[0][1])
+            self.set_value("txt:font_path", path)
+
+    def _fill_text(self, clips, lvl):
+        from . import textstyles
+        f = self.fields
+        t = clips[0]["text"]
+        H = lvl["height"]
+        same = lambda key, d=None: t.get(key, d) if all(k["text"].get(key, d) == t.get(key, d) for k in clips) else None
+        root = self.win.session.root
+        _sid, st = textstyles.style_of(root, t)
+        over = textstyles.overrides(root, t) if st is not None else []
+        f["text_style"].setText((st["name"] + (" *" if over else "")) if st is not None else "")
+        f["text_style"].setVisible(st is not None)
+        path = same("font_path")
+        family, style = fontlist.get().of_path(path)
+        for box in (f["txt_family"], f["txt_style"]):
+            box.blockSignals(True)
+        fam = f["txt_family"]
+        fam.setCurrentIndex(fam.findData(family) if family else -1)
+        sty = f["txt_style"]
+        sty.clear()
+        for name, p in fontlist.get().styles(family) if family else ():
+            sty.addItem(name, p)
+        sty.setCurrentIndex(sty.findData((path or "").replace("\\", "/")))
+        for box in (f["txt_family"], f["txt_style"]):
+            box.blockSignals(False)
+        num = lambda v: v if isinstance(v, (int, float)) else None
+        size = num(same("size", 5.0))
+        vals = {"txt:size_px": None if size is None else size * self.TEXT_UNIT * H / 1080,
+                "txt:line_spacing": None if num(same("line_spacing", 0.0)) is None else same("line_spacing", 0.0) * 100,
+                "txt:letter_spacing": None if num(same("letter_spacing", 0.0)) is None else same("letter_spacing", 0.0) * 100,
+                "txt:space_after": None if num(same("space_after", 0.0)) is None else same("space_after", 0.0) * H / 1080}
+        for k, v in vals.items():
+            if not f[k].hasFocus():
+                f[k].show_value(round(v, 1)) if v is not None else f[k].show_mixed()
+        align = same("align", "center")
+        for how in ("left", "center", "right", "justify"):
+            f["txt_align_" + how].setStyleSheet(theme.sheet("background: @raised;") if how == align else "")
+        bw, bh = same("box_w", 0.0), same("box_h", 0.0)
+        sizing = "auto" if not bw else "height" if not bh else "fixed"
+        f["txt_sizing"].setCurrentIndex(f["txt_sizing"].findData(sizing) if bw is not None and bh is not None else -1)
+        feats = set(t.get("ot_features") or ())
+        for tag in ("tnum", "onum", "smcp", "c2sc", "zero", "case"):
+            box = f["ot_" + tag]
+            box.blockSignals(True)
+            box.setChecked(tag in feats)
+            box.blockSignals(False)
+        sset = next((x for x in feats if x.startswith("ss")), "")
+        f["ot_set"].setCurrentIndex(max(0, f["ot_set"].findData(sset)))
+        f["ot_kerning"].setChecked(bool(t.get("kerning")))
 
     def _build_instance(self, c):
         """An instance of a component: its name, 編輯元件, and a field for each of its parameters (the instance's own value;
@@ -739,6 +905,8 @@ class DesignPanel(QWidget):
             c = clips[0]
             if "inst_section" in f and components.of_clip(c):
                 self._fill_instance(c)
+            if "text_section" in f and all(k.get("text") for k in clips):
+                self._fill_text(clips, lvl)
             b = self.box_of(c)
             tf = c.get("transform") or {}
             vals = {"X": b.cx - b.w / 2, "Y": b.cy - b.h / 2, "W": b.w, "H": b.h, "rotation": tf.get("rotation", 0.0),
@@ -818,6 +986,9 @@ class DesignPanel(QWidget):
             return
         if key in ("new_w", "new_h"):
             self.new_size = (round(v), self.new_size[1]) if key == "new_w" else (self.new_size[0], round(v))
+            return
+        if key.startswith("txt:"):                       # (the 文字 card: every text picked)
+            self.win.set_text(key[4:], v)
             return
         if key.startswith("inst:"):                      # (an instance's parameter)
             if isinstance(v, str) and v.startswith("#"):

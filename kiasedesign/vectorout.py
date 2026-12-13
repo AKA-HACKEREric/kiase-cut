@@ -53,6 +53,8 @@ def _why_not_vector(c):
         t = c.get("text") or {}
         if t.get("shadow_on") or t.get("fill_type", "solid") != "solid" or t.get("animators"):
             return tr("文字效果")
+        if t.get("ot_features"):
+            return tr("OpenType 特性")                  # (the outlines are the plain letters: vector.text_layers)
         return ""
     if project.is_group(c) or c["type"] == "compound":
         return ""
