@@ -35,6 +35,7 @@ reference and the fallback.
 import json
 import math
 import os
+import pickle
 
 import numpy as np
 from PIL.ImageQt import ImageQt
@@ -198,6 +199,9 @@ class Renderer:
         self.names = {}             # the names expressions read besides their own (the parameter rack)
         self.cache_dir = None       # the project's cache: where the sound a visualizer looks at is decoded to
         self._probe = None
+        self.draft = False          # a layer is being dragged: 套用至背景 with a big reach worked out smaller (draft_factor)
+        self.backdrops = {}         # clip id -> (what its 套用至背景 was run with, the picture under it, what came out): the same
+                                    # picture under it again (a layer dragged elsewhere) is not run through its effects again
 
     # -- assets -----------------------------------------------------------------------------------
     def video_image(self, path, us, w, h):
@@ -1740,25 +1744,62 @@ class Renderer:
         edges = edge_box(world, box, dw, dh)
         if edges is None:                                  # (not on the picture: nothing to show)
             return
-        cov = QImage(dw, dh, QImage.Format_ARGB32_Premultiplied)
+        # only round the clip's box, as far as its effects reach (what lies further is its edge pixels repeated, which the
+        # effects cannot tell from the box's own edge): a 毛玻璃 (a blur) on a small layer blurred the whole picture
+        outer = bool(self.outer and self.outer[0] is p)
+        reach = None if outer else backdrop_reach(c["effects"], unit, H, t)
+        crop = backdrop_crop(reach, edges, dw, dh)
+        f = draft_factor(reach) if self.draft else 1
+        ox, oy = (crop[0], crop[1]) if crop else (0, 0)
+        cw, ch = (crop[2] - crop[0], crop[3] - crop[1]) if crop else (dw, dh)
+        shift = QTransform.fromTranslate(-ox, -oy)
+        cov = QImage(cw, ch, QImage.Format_ARGB32_Premultiplied)
         cov.fill(Qt.transparent)
         cp = QPainter(cov)
         try:
             cp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-            cp.setTransform(p.worldTransform())
+            cp.setTransform(p.worldTransform() * shift)
             body(cp)
         finally:
             cp.end()
-        base = dev.copy().convertToFormat(QImage.Format_ARGB32_Premultiplied)
-        out = self.run_effects(c["effects"], repeat_edges(self.seen(p, base), edges), t, c["duration_us"], fps,
-                               world, disp, unit, c["start_us"])
+        base = (dev.copy(ox, oy, cw, ch) if crop else dev.copy()).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        edges = (edges[0] - ox, edges[1] - oy, edges[2] - ox, edges[3] - oy)
+        wt = world * shift
+        try:
+            key = None if outer or any(e.get("sources") for e in c["effects"]) else pickle.dumps(
+                (c["effects"], f, t, c["duration_us"], fps, disp, unit, c["start_us"], edges, cw, ch,
+                 tuple(round(v, 6) for v in (wt.m11(), wt.m12(), wt.m21(), wt.m22(), wt.dx(), wt.dy()))), pickle.HIGHEST_PROTOCOL)
+        except (pickle.PicklingError, TypeError, ValueError, RecursionError):
+            key = None
+        got = self.backdrops.get(c.get("id")) if key is not None else None
+        if got is not None and got[0] == key and got[1] == base:
+            out = got[2]
+        else:
+            errors = len(self.errors)
+            if f > 1:                                       # (dragging: a smaller picture, scaled back up)
+                sw, sh = max(1, -(-cw // f)), max(1, -(-ch // f))
+                small = base.scaled(sw, sh, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+                kx, ky = sw / cw, sh / ch
+                se = (min(sw - 1, int(edges[0] * kx)), min(sh - 1, int(edges[1] * ky)),
+                      min(sw - 1, int(edges[2] * kx)), min(sh - 1, int(edges[3] * ky)))
+                out = self.run_effects(c["effects"], repeat_edges(small, se), t, c["duration_us"], fps,
+                                       wt * QTransform.fromScale(kx, ky), disp, unit * kx, c["start_us"])
+                out = out.scaled(cw, ch, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            else:
+                out = self.run_effects(c["effects"], repeat_edges(self.seen(p, base), edges), t, c["duration_us"], fps,
+                                       wt, disp, unit, c["start_us"])
+            self.backdrops.pop(c.get("id"), None)
+            if key is not None and len(self.errors) == errors:
+                self.backdrops[c.get("id")] = (key, base, out)
+                while sum(g[1].sizeInBytes() + g[2].sizeInBytes() for g in self.backdrops.values()) > BACKDROP_MEMO_BYTES:
+                    self.backdrops.pop(next(iter(self.backdrops)))
         res = lerp_images(base, out, cov)
         p.save()
         p.resetTransform()
         p.setClipping(False)
         p.setOpacity(1.0)
         p.setCompositionMode(QPainter.CompositionMode_Source)
-        p.drawImage(0, 0, res)
+        p.drawImage(ox, oy, res)
         p.restore()
 
     def draw_soft(self, p, mask, t, disp, draw, fps):
@@ -2065,6 +2106,56 @@ def edge_box(world, box, w, h):
     x0, y0 = max(0, math.floor(r.left() + 1e-6)), max(0, math.floor(r.top() + 1e-6))
     x1, y1 = min(w - 1, math.ceil(r.right() - 1e-6) - 1), min(h - 1, math.ceil(r.bottom() - 1e-6) - 1)
     return (x0, y0, x1, y1) if x0 <= x1 and y0 <= y1 else None
+
+
+# 套用至背景 effects that work the same on a picture cut round the clip: what each reads as far as its px parameters times
+# this (+ BACKDROP_PAD px); per-pixel ones (0) read only their own pixel. Others (a centre, the picture's size, noise by
+# position, a node graph) are given the whole picture, as ever.
+BACKDROP_REACH = {"builtin:blur": 2.0, "builtin:glow": 3.0, "builtin:sharpen": 3.0, "builtin:lens_blur": 2.0,
+                  **{f"builtin:{k}": 0.0 for k in ("color_adjust", "color_pop", "duotone", "exposure", "grayscale", "invert",
+                                                   "posterize", "sepia", "split_tone", "temperature", "thermal")}}
+BACKDROP_PAD = 8
+DRAFT_REACH = 48            # device px: 套用至背景 reading this far round each pixel is worked out at half size while dragging (4x: a quarter)
+BACKDROP_MEMO_BYTES = 96 << 20      # Renderer.backdrops: past it the oldest go
+
+
+def backdrop_reach(effects, unit, H, t):
+    """How far (device px) 套用至背景's effects read round a pixel (BACKDROP_REACH; unit: device px per canvas px, H: the
+    canvas's height); None: not known (an effect not known to work on a part of the picture)."""
+    reach = 0.0
+    for e in effects:
+        if e.get("disabled") or e.get("filter") in project.PLACE_FILTERS:
+            continue
+        k = BACKDROP_REACH.get(e.get("filter"))
+        d = fx.get(e["filter"]) if k is not None else None
+        if d is None:
+            return None
+        for prm in d.params:
+            if not prm.px:
+                continue
+            v = curves.value((e.get("params") or {}).get(prm.name, prm.default), t)
+            v = max((abs(float(x)) for x in v), default=0.0) if isinstance(v, (list, tuple)) else abs(float(v or 0.0))
+            reach += k * v * unit * (H / 1080 if prm.px == "1080" else 1.0)
+    return reach
+
+
+def backdrop_crop(reach, edges, w, h):
+    """(x0, y0, x1, y1) the device px (end exclusive) of a w x h picture that 套用至背景's effects need round the pixel box
+    edges (edge_box), reading reach px round each (backdrop_reach); None: the whole picture."""
+    if reach is None:
+        return None
+    pad = math.ceil(reach) + BACKDROP_PAD
+    x0, y0, x1, y1 = edges
+    out = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + 1 + pad), min(h, y1 + 1 + pad)
+    return None if out == (0, 0, w, h) else out
+
+
+def draft_factor(reach):
+    """How much smaller 套用至背景 is worked out while a layer is dragged (Renderer.draft): its effects reading far round
+    each pixel (a big blur) look the same from a smaller picture, scaled back up; 1: at full size."""
+    if reach is None or reach < DRAFT_REACH:
+        return 1
+    return 4 if reach >= 4 * DRAFT_REACH else 2
 
 
 def repeat_edges(img, edges):

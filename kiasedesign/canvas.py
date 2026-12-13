@@ -171,8 +171,13 @@ class LevelSource(StaticFrameSource):
         return out
 
     def _render_as(self, v, geo, t_us):
-        img = self.layers(v, geo, t_us, self.budget if self._budgeted else None, reuse=self._small)
-        return img if img is not None else super()._render(v, geo, t_us)
+        r = self.renderer
+        was, r.draft = r.draft, bool(self.canvas.session.live)     # (dragging: a big 毛玻璃 worked out smaller - render.draft_factor)
+        try:
+            img = self.layers(v, geo, t_us, self.budget if self._budgeted else None, reuse=self._small)
+            return img if img is not None else super()._render(v, geo, t_us)
+        finally:
+            r.draft = was
 
     def _cut(self, v, geo, box=None):
         """An artboard that cuts its content, drawn further round itself than MARGIN (while something is dragged its
