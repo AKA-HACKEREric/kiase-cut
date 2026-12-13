@@ -97,6 +97,7 @@ class LayersPage(QWidget):
         for lab in lp.findChildren(QLabel, "title"):
             lab.hide()
         lp.to_component.hide()
+        lp.to_component.setVisible = lambda _on: None       # (KiaseDesign makes components its own way: never shown again)
         lp.params_box.hide()
 
     def set_pages(self, pages, current):
@@ -112,7 +113,6 @@ class LayersPage(QWidget):
         if self.search.text().strip():                     # (a search looks inside every group)
             self.panel.opened |= {c["id"] for c in project.walk_clips(level["tracks"]) if project.is_group(c)}
         self.panel.set_layers(level, selected, primary)
-        self.panel.to_component.hide()                      # (set_layers shows them again)
         self.panel.params_box.setVisible(bool(level.get("component")))     # (a component being edited: its 參數)
         self._fix_rows()
         self._op_icons()

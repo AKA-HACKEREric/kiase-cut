@@ -71,10 +71,16 @@ class WindowTests(Base):
         shots.settle()
         self.assertEqual(len(w.docs), n - 1)
 
-    def test_the_layer_list_is_open_to_begin_with(self):
+    def test_the_layer_list_is_open_to_begin_with_and_has_no_make_component_button(self):
         w = self.window(*document.demo())
         self.assertEqual(w.rail_page, "layers")
         self.assertTrue(w.side.isVisible())
+        lp = w.layers_page.panel
+        for _ in range(2):
+            lp.set_layers(w.session.level(), set(), None)          # (KiaseCut's list shows 轉為元件 for a static compound)
+            w.refresh()
+            shots.settle()
+            self.assertFalse(lp.to_component.isVisible())
 
     def test_preview_shows_the_picture_alone_and_edits_nothing(self):
         w = self.window(*document.demo())
