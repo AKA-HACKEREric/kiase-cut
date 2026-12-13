@@ -356,3 +356,28 @@ class PartTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LengthAndHoldTests(unittest.TestCase):
+    @unittest.skipUnless(find_ffmpeg(), "needs ffmpeg")
+    def test_a_sound_longer_than_the_pictures_does_not_count(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        path = os.path.join(d, "short.mp4")
+        subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=1", "-f", "lavfi",
+                        "-i", "sine=d=3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", path],
+                       check=True)
+        self.assertAlmostEqual(proxies.duration(path), 1.0, delta=0.1)     # (the pictures': 1 s, not the sound's 3)
+
+    def test_nothing_is_encoded_while_a_video_is_exported(self):
+        self.addCleanup(proxies.hold, False)
+        was = proxies._active[0]
+        self.addCleanup(lambda: proxies._active.__setitem__(0, was))
+        proxies._active[0] = 0.0
+        self.assertTrue(proxies._resting())
+        proxies.hold(True)
+        proxies._active[0] = 0.0
+        self.assertFalse(proxies._resting())
+        proxies.hold(False)
+        proxies._active[0] = 0.0
+        self.assertTrue(proxies._resting())

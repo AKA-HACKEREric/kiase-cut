@@ -48,6 +48,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 
 from PySide6.QtGui import QImage
 
@@ -55,6 +56,7 @@ from . import gpu, proxies, scrub
 from .build import find_ffmpeg, find_ffprobe
 
 US = 1_000_000
+STALL_S = 20.0                # ffmpeg sending no picture this long is taken as stopped (a card's decoder that hangs)
 AHEAD_S = 2.0                 # a request this far after the stream's position reads on to it
 FOLLOW_S = 0.5                # a request this soon after an earlier one (same file) starts a stream
 MAX_STREAMS = 6
@@ -250,6 +252,7 @@ class Stream:
         self.ahead = collections.deque()     # pictures read ahead of index, not looked at yet
         self.read_in = -1                    # the frame (Readers.frame) it was last read for
         self.ended = False                   # ffmpeg sent its last frame (what it sent may still be in ahead)
+        self.stalled = False                 # ffmpeg sent nothing for STALL_S
         self.depth = PUMP_AHEAD              # how many the thread keeps waiting
         self.cv = threading.Condition()
         self.closed = False
@@ -325,10 +328,16 @@ class Stream:
                 self.cv.notify_all()
 
     def _take(self):
-        """The next picture the thread read (waiting for it), or None at the end of the file."""
+        """The next picture the thread read (waiting for it), or None at the end of the file - and when ffmpeg sends nothing
+        for STALL_S (a card's decoder that hangs: stalled)."""
         with self.cv:
+            until = time.monotonic() + STALL_S
             while not self.ahead and not self.ended:
-                self.cv.wait()
+                left = until - time.monotonic()
+                if left <= 0:
+                    self.stalled = True
+                    return None
+                self.cv.wait(left)
             if not self.ahead:
                 return None
             img = self.ahead.popleft()
@@ -348,6 +357,17 @@ class Stream:
             self.index += 1
             self.image = img
         return self.image
+
+    def died(self):
+        """Whether ffmpeg stopped before the end of the file: it hangs, or it ended with an error (a card's decoder that gives
+        up part way)."""
+        if self.stalled:
+            return True
+        with self.cv:
+            if self.ahead or not self.ended:
+                return False
+        code = self.proc.poll()
+        return code is not None and code != 0
 
     def fill(self, n, stop=lambda: False):
         """Decode up to n frames past index into memory (stop(): give up between frames)."""
@@ -436,6 +456,11 @@ class Readers:
         if best is not None:
             s, i = best
             img = s.read_to(i) if i > s.index else s.image
+            if s.hw and s.index < i and s.died():          # (the card gave up part way: the CPU from there on, for this file)
+                self.no_gpu.add(path)
+                s.close()
+                self.streams.remove(s)
+                return self._start(path, us, sw, sh, inf, yuv)
             if img is not None:
                 s.used = self.clock
                 s.read_in = self.frame
