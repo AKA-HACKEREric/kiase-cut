@@ -6,7 +6,14 @@ frames from where it last jumped to, and only a jump starts a new one. The size 
 rounded up to the source's size halved a whole number of times, so zooming a clip does not
 restart its reader; the painter scales the rest of the way (at most 2x, so it stays clean).
 Heavy codecs are decoded and scaled on the GPU when gpu.py says it can (and fall back to
-the CPU if that fails).
+the CPU if that fails): an NVIDIA card's CUDA anywhere, and for the preview (Readers(preview=True))
+the card's own decoder - VA-API, Direct3D 11, Quick Sync - where a picture is read smaller than the file.
+
+Where a stream's first picture's time goes (measured, a 1080p60 H.264 whose key frames are 0.7 MB: 300 ms): starting ffmpeg
+40 ms, reading the file's header 55 ms, and the rest decoding that key frame - twice, ffmpeg looks at the first frame to learn
+the format before it decodes. -probesize / -analyzeduration / -fflags nobuffer change nothing; -flags low_delay or slice threads
+bring a start at 0 s down (HEVC 4K 600 -> 210 ms) but a start inside a GOP up (H.264 880 -> 2180 ms), so they are not used.
+The card's decoder halves it (160 ms; inside a 5 s GOP 510 -> 395 ms, HEVC 4K 1950 -> 940 ms).
 
 Starting a stream takes 100-250 ms, more than the engine needs for one picture, so a
 stream is only started for a request that follows on from a recent one (playing, exporting,
@@ -48,7 +55,8 @@ _info_lock = threading.Lock()
 
 
 def info(path):
-    """{w, h, fps, codec, matrix, alpha} of a video file's first picture stream (cached), or None.
+    """{w, h, fps, codec, pix, matrix, alpha} of a video file's first picture stream (cached), or None. pix: ffmpeg's name of
+    its pixel format ("yuv420p", "yuv420p10le", ...).
     matrix is the YUV -> RGB matrix: the file's own, or for an untagged file BT.709 from 720
     lines up and BT.601 below, as MLT (the engine and the export) decides. alpha: a WebM
     stream carries transparency (its alpha_mode tag)."""
@@ -59,7 +67,7 @@ def info(path):
     res = None
     try:
         r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,color_space:stream_tags=alpha_mode",
+                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space:stream_tags=alpha_mode",
                             "-of", "json", path],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
         s = json.loads(r.stdout)["streams"][0]
@@ -72,7 +80,7 @@ def info(path):
         tagged = s.get("color_space") not in (None, "", "unknown", "reserved")
         matrix = "auto" if tagged else ("bt709" if int(s["height"]) >= 720 else "bt601")
         res = {"w": int(s["width"]), "h": int(s["height"]), "fps": fps, "codec": s.get("codec_name", ""),
-               "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1"}
+               "pix": s.get("pix_fmt", ""), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1"}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
         res = None
     with _info_lock:
@@ -127,14 +135,16 @@ def _spawn(cmd, frame_bytes):
 
 class Stream:
     """One ffmpeg process sending frames of `path` from start_us on, at w x h; decoder: the
-    one to use instead of ffmpeg's choice (alpha_decoder).
+    one to use instead of ffmpeg's choice (alpha_decoder). hw: how the card decodes and scales it
+    (gpu.decode_on_gpu: "cuda", "vaapi", "d3d11va", "qsv"; True is "cuda"), or nothing for the CPU; codec: the file's, which
+    Quick Sync wants named.
 
     A thread of its own reads the frames as ffmpeg sends them, straight into new pictures, and keeps up to
     `depth` of them waiting (PUMP_AHEAD; fill() asks for more): the renderer's thread only takes them. Read
     and copied there, a 1080p frame cost it ~7 ms of the frame's time."""
 
-    def __init__(self, path, start_us, w, h, fps, hw, matrix="auto", decoder=None):
-        self.path, self.start_us, self.w, self.h, self.fps, self.hw = path, start_us, w, h, fps, hw
+    def __init__(self, path, start_us, w, h, fps, hw, matrix="auto", decoder=None, codec="h264"):
+        self.path, self.start_us, self.w, self.h, self.fps, self.hw = path, start_us, w, h, fps, "cuda" if hw is True else (hw or None)
         self.index = -1                      # frame last read (frame i is at start_us + i / fps)
         self.image = None
         self.used = 0
@@ -144,19 +154,28 @@ class Stream:
         self.depth = PUMP_AHEAD              # how many the thread keeps waiting
         self.cv = threading.Condition()
         self.closed = False
+        cmd = self.command(path, start_us, w, h, fps, hw, matrix, decoder, codec)
+        self.proc, self.out = _spawn(cmd, w * h * 4)
+        self.thread = threading.Thread(target=self._pump, name="video-stream", daemon=True)
+        self.thread.start()
+
+    @staticmethod
+    def command(path, start_us, w, h, fps, hw=None, matrix="auto", decoder=None, codec="h264"):
+        """The ffmpeg command sending the RGBA frames of `path` from start_us on, at w x h."""
+        hw = "cuda" if hw is True else (hw or None)
         cmd = [find_ffmpeg(), "-v", "error", "-nostdin"]
-        if hw:
+        if hw == "cuda":
             cmd += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+        elif hw:
+            cmd += gpu.hw_input(hw, codec)
         if decoder:
             cmd += ["-c:v", decoder]
         cmd += ["-ss", f"{max(0, start_us) / US:.6f}", "-i", path, "-an", "-sn", "-dn"]
         to_rgb = f"in_color_matrix={matrix},format=rgba"
-        vf = (f"scale_cuda=w={w}:h={h}:format=nv12,hwdownload,format=nv12,scale={to_rgb}" if hw
+        vf = (f"scale_cuda=w={w}:h={h}:format=nv12,hwdownload,format=nv12,scale={to_rgb}" if hw == "cuda"
+              else f"{gpu.hw_scale(hw, w, h)},scale={to_rgb}" if hw
               else f"scale={w}:{h}:flags=bicubic:{to_rgb}")
-        cmd += ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
-        self.proc, self.out = _spawn(cmd, w * h * 4)
-        self.thread = threading.Thread(target=self._pump, name="video-stream", daemon=True)
-        self.thread.start()
+        return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
 
     def _read_picture(self):
         """The next frame from ffmpeg as a new picture (read into its own memory), or None at the end."""
@@ -242,7 +261,8 @@ class Stream:
 
 
 class Readers:
-    def __init__(self, proxy_dir=None):
+    def __init__(self, proxy_dir=None, preview=False):
+        self.preview = preview               # the preview's: pictures read smaller than the file may be scaled by the card's decoder
         self.proxy_dir = proxy_dir           # where preview proxies live (proxies.py); None: the files themselves (exports)
         self.proxied = {}                    # path -> (proxy path, its size) once it is made
         self.streams = []
@@ -323,12 +343,13 @@ class Readers:
 
     def _start(self, path, us, w, h, inf):
         decoder = alpha_decoder(inf)
-        hw = not decoder and path not in self.no_gpu and gpu.decode_on_gpu(inf["codec"])
+        hw = (not decoder and path not in self.no_gpu
+              and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
         while len(self.streams) >= MAX_STREAMS:
             old = min(self.streams, key=lambda s: s.used)
             old.close()
             self.streams.remove(old)
-        s = Stream(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder)
+        s = Stream(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"])
         img = s.read_to(0)
         if img is None:
             s.close()
