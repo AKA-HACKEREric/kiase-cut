@@ -2557,8 +2557,7 @@ class DesignWindow(QMainWindow):
         from . import vectorout
         s = self.session
         if board is not None:
-            fill = QColor(board.get("design_fill", "#ffffff")) if board.get("design_fill_on", True) else None
-            return vectorout.plan(s.root, board, None, s.frame_us, fill, dpi, draw), None
+            return vectorout.plan(s.root, board, None, s.frame_us, board, dpi, draw), None
         lvl = s.level()
         return vectorout.plan(s.root, dict(lvl, tracks=_alone(lvl["tracks"], c) or []), None, s.frame_us, None, dpi, draw), None
 
@@ -2645,11 +2644,13 @@ class DesignWindow(QMainWindow):
                 img = render.Renderer().render(view, 0, round(view["width"] * k), round(view["height"] * k), alpha=True)
             finally:
                 gpu.enabled = was
-            if board is not None or fmt == "jpg":
+            if board is not None:
+                from . import boardpaint
+                img = boardpaint.picture(board, img)
+            if fmt == "jpg":
                 from PySide6.QtGui import QImage
                 under = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
-                fill = QColor(board.get("design_fill", "#ffffff")) if board is not None and board.get("design_fill_on", True) else None
-                under.fill(fill if fill is not None else Qt.white if fmt == "jpg" else Qt.transparent)
+                under.fill(Qt.white)
                 p = QPainter(under)
                 p.drawImage(0, 0, img)
                 p.end()

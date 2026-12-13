@@ -28,7 +28,8 @@ PICTURE_PX = 64_000_000         # what such a picture may be at most (pixels, ma
 
 class Plan:
     def __init__(self, width, height, fill=None):
-        self.width, self.height, self.fill = width, height, fill    # fill: the artboard's colour (a QColor) or None
+        self.width, self.height, self.fill = width, height, fill    # fill: the artboard's colour (a QColor), the artboard
+        #                                                           itself (its compound: its own paint - boardpaint) or None
         self.items = []
         self.rasters = []        # [(layer id, its name, why, "group" / "text" / its type)] of the layers that become pictures
         #                          (a photo is no news)
@@ -221,9 +222,17 @@ def _ink_box(img):
 # -- writing it --------------------------------------------------------------------------------------------------------
 def _paint(p, plan, page):
     """Draw plan with painter p, page: canvas px -> the painter's."""
-    if plan.fill is not None:
+    board = plan.fill if isinstance(plan.fill, dict) else None
+    whole = QRectF(0, 0, plan.width, plan.height)
+    if board is not None:
+        from . import boardpaint
         p.setTransform(page)
-        p.fillRect(QRectF(0, 0, plan.width, plan.height), plan.fill)
+        boardpaint.draw_fill(p, whole, board)
+        if boardpaint.radius(board) > 0 and board.get("design_clip", True):
+            p.setClipPath(page.map(boardpaint.clip_path(whole, board)))
+    elif plan.fill is not None:
+        p.setTransform(page)
+        p.fillRect(whole, plan.fill)
     for item in plan.items:
         kind = item[0]
         if kind == "svg":
@@ -242,6 +251,10 @@ def _paint(p, plan, page):
             p.setOpacity(op)
             p.drawImage(rect, img)
     p.setOpacity(1.0)
+    if board is not None:
+        p.setClipping(False)
+        p.setTransform(page)
+        boardpaint.draw_stroke(p, whole, board)
 
 
 def write_pdf(path, plan, crop=None):
@@ -346,7 +359,22 @@ def svg_text(plan, crop=None):
     w, h = crop.width(), crop.height()
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{_num(w)}" '
              f'height="{_num(h)}" viewBox="{_num(crop.x())} {_num(crop.y())} {_num(w)} {_num(h)}">']
-    if plan.fill is not None:
+    board = plan.fill if isinstance(plan.fill, dict) else None
+    tail = []
+    if board is not None:
+        from . import boardpaint
+        q = boardpaint.params(board)
+        whole = QRectF(0, 0, plan.width, plan.height)
+        if board.get("design_fill_on", True):
+            parts.append(_inner_svg(assets.svg(dict(q, stroke_on=False), part="fill"), whole, "fill"))
+        if boardpaint.radius(board) > 0 and board.get("design_clip", True):
+            parts.append(f'<clipPath id="kboard"><path d="{path_d(boardpaint.clip_path(whole, board))}"/></clipPath>'
+                         '<g clip-path="url(#kboard)">')
+            tail.append("</g>")
+        if board.get("design_paint", {}).get("stroke_on"):
+            pad = assets.overflow(q)
+            tail.append(_inner_svg(assets.svg(q, part="stroke"), whole.adjusted(-pad, -pad, pad, pad), "stroke"))
+    elif plan.fill is not None:
         parts.append(f'<rect width="{_num(plan.width)}" height="{_num(plan.height)}" fill="{plan.fill.name()}"/>')
     for n, item in enumerate(plan.items):
         kind = item[0]
@@ -366,6 +394,7 @@ def svg_text(plan, crop=None):
                          f'<image x="{_num(rect.x())}" y="{_num(rect.y())}" width="{_num(rect.width())}" '
                          f'height="{_num(rect.height())}" preserveAspectRatio="none" '
                          f'xlink:href="data:image/png;base64,{_png(img)}"/></g>')
+    parts += tail
     parts.append("</svg>\n")
     return "\n".join(parts)
 

@@ -28,7 +28,7 @@ from kiasecut.ui.effects_panel import EffectsPanel
 from kiasecut.ui.inspector import SpinBox
 from kiasecut.canvasgeo import Box
 
-from . import document, fontlist
+from . import boardpaint, document, fontlist
 from .cards import GAP, Card, drawn_icon
 
 BLENDS = [(m, m.replace("_", " ").title()) for m in edit.BLEND_MODES]
@@ -141,6 +141,22 @@ class Section(Card):
             self.body.setVisible(self.fold.isChecked())
             self.fold.toggled.connect(self.body.setVisible)
         self.head = head
+
+
+def set_board_paint(level, changes):
+    """{asset key: value} on an artboard's own paint (boardpaint): its colour and fill switch as ever (design_fill,
+    design_fill_on), the rest in design_paint - each value as a 矩形 keeps it (assets.clean)."""
+    paint = dict(level.get("design_paint") or {})
+    for k, v in changes.items():
+        if k == "color":
+            level["design_fill"] = assets.hex_of(assets.to_rgba(v))
+        elif k == "fill":
+            level["design_fill_on"] = bool(v)
+        elif k in boardpaint.KEYS:
+            paint[k] = assets.clean(k, v)
+        else:
+            raise edit.EditError(f"an artboard has no {k}")
+    level["design_paint"] = paint
 
 
 class Swatch(QPushButton):
@@ -425,7 +441,7 @@ class DesignPanel(QWidget):
         self.fields["aspect"] = lock
         g.addWidget(lock, 1, 2)
         g.addWidget(self.number("rotation", "∠", -3600, 3600, 1, 1, "°", enabled=not art), 2, 0)
-        g.addWidget(self.number("radius", "◜", 0, 8192, enabled="radius" in a), 2, 1)
+        g.addWidget(self.number("radius", "◜", 0, 8192, enabled=art or "radius" in a), 2, 1)
         corners = QHBoxLayout()
         corners.setSpacing(0)
         corners.addWidget(icon_button("corners", tr("個別圓角（KiaseCut 的形狀只有一個圓角）"), enabled=False))
@@ -463,8 +479,8 @@ class DesignPanel(QWidget):
         else:
             fill.form.addWidget(self._note(tr("群組沒有自己的填色：選它裡面的圖層（KiaseCut 的群組只是容器）")))
         stroke = self.add(Section(tr("邊框"), [icon_button("plus", tr("加入邊框"), lambda: self.set_value("stroke_on", True),
-                                                           enabled=paint and not art)]))
-        if not art and paint:
+                                                           enabled=paint)]))
+        if paint:
             row = self._paint_row("stroke_color", "stroke_on", paint)
             row.insertWidget(2, self.number("stroke", "", 0, 1000, 1, 1))
             stroke.form.addLayout(row)
@@ -1006,8 +1022,9 @@ class DesignPanel(QWidget):
             return
         if self.kind == "artboard":
             ox, oy = s.origin()
-            vals = {"X": ox, "Y": oy, "W": lvl["width"], "H": lvl["height"], "rotation": 0, "radius": 0, "opacity": 100}
-            paint = {"fill": lvl.get("design_fill_on", True), "color": lvl.get("design_fill", "#ffffff")}
+            paint = boardpaint.params(lvl)
+            vals = {"X": ox, "Y": oy, "W": lvl["width"], "H": lvl["height"], "rotation": 0, "radius": paint.get("radius", 0),
+                    "opacity": 100}
             f["clip_content"].setChecked(lvl.get("design_clip", True))
             sizes = (lvl["width"], lvl["height"])           # (findData does not find a tuple: Qt hands it back as a list)
             box = f["preset"]
@@ -1029,7 +1046,7 @@ class DesignPanel(QWidget):
         if "layout_section" in f:
             self._fill_layout()
         if "radius" in f:
-            f["radius"].setEnabled(self.kind != "artboard" and "radius" in (clips[0].get("asset") or {}))
+            f["radius"].setEnabled(self.kind == "artboard" or "radius" in (clips[0].get("asset") or {}))
         for k, v in vals.items():
             if k in f and not f[k].hasFocus() and not isinstance(v, (list, dict)):
                 f[k].show_value(round(float(v), 2))
@@ -1038,7 +1055,7 @@ class DesignPanel(QWidget):
                 col = hexof(paint.get(colour_key, "#ffffff"))
                 pre = COLOUR_PRE[colour_key]
                 kind = paint.get(pre + "_type", "solid")
-                if kind == "gradient" and self.kind != "artboard" and paint is not None and "family" in paint:
+                if kind == "gradient" and paint is not None and "family" in paint:
                     q = assets.at(paint, 0)
                     _g, _geo, stops = assets.gradient_geo(q, pre, q.get("w", 1), q.get("h", 1))
                     f[colour_key].set_gradient(stops)
@@ -1214,10 +1231,9 @@ class DesignPanel(QWidget):
             size = v
         elif key == "portrait" and w > h or key == "landscape" and h > w:
             size = (h, w)
-        elif key == "fill":
-            new = {"design_fill_on": bool(v)}
-        elif key == "color":
-            new = {"design_fill": v}
+        elif key in ("fill", "color", "stroke_on", "stroke", "stroke_color", "radius"):
+            self.apply_paint("stroke" if key.startswith("stroke") else "fill", {key: v}, tr("畫板"))
+            return
         elif key == "clip_content":
             new = {"design_clip": bool(v)}
         if size:
@@ -1262,12 +1278,18 @@ class DesignPanel(QWidget):
 
     # -- paint: the fill / outline of what is picked (a shape's built-in asset parameters) -------------------------------
     def paint_ids(self):
-        """The picked layers whose fill / outline the paint rows edit (built-in assets)."""
+        """The picked layers whose fill / outline the paint rows edit (built-in assets); [ARTBOARD] for the artboard."""
+        if self.kind == "artboard":
+            return [ARTBOARD]
         return [c["id"] for c in self.win.session.selected_clips() if c.get("asset")]
 
     def paint_params(self):
-        """(parameters of the first picked paint target as assets.at gives them, (w, h) of its box), or (None, None)."""
+        """(parameters of the first picked paint target as assets.at gives them, (w, h) of its box), or (None, None). The
+        artboard's: as one 矩形 its size (boardpaint.params)."""
         s = self.win.session
+        if self.kind == "artboard":
+            lvl = s.level()
+            return boardpaint.params(lvl), (lvl["width"], lvl["height"])
         for c in s.selected_clips():
             if c.get("asset"):
                 q = assets.at(c["asset"], 0)
@@ -1281,6 +1303,9 @@ class DesignPanel(QWidget):
             return
 
         def fn(level):
+            if ids == [ARTBOARD]:
+                set_board_paint(level, changes)
+                return
             for i in ids:
                 for k, v in changes.items():
                     edit.set_param(level, i, "asset", k, v, 0)
@@ -1335,6 +1360,9 @@ class DesignPanel(QWidget):
         """QTransform: the first picked paint target's box, as 0 - 1 fractions -> the canvas widget's px."""
         from PySide6.QtGui import QTransform
         s = self.win.session
+        if self.kind == "artboard":
+            r = self.win.canvas.board_rect(s.kid)
+            return QTransform(r.width(), 0, 0, r.height(), r.x(), r.y())
         c = next((k for k in s.selected_clips() if k.get("asset")), None)
         if c is None:
             return None

@@ -4,7 +4,8 @@ A document is a KiaseCut project (`root`, kiasecut/project.py) used the way Kias
 
 - an **artboard** is a 靜態複合片段 (a static compound: one picture, its tracks are the layers), `root["compounds"][kid]`.
   Its size is the compound's width / height; KiaseDesign's own keys on it: `design_fill` / `design_fill_on` (its fill, or
-  transparent) and `design_clip` (剪輯內容: what lies outside it is not drawn);
+  transparent), `design_paint` (the rest of its paint - a gradient or picture fill, 邊框, 圓角: boardpaint) and `design_clip`
+  (剪輯內容: what lies outside it is not drawn);
 - a **page** is an entry of `root["pages"]`: `{"id", "name", "artboards": [{"kid", "x", "y"}], "pasteboard": kid or absent}`
   - its artboards with where they are on the page (px; the list from the bottom one up, as tracks are), and the area outside
   them (暫存區) as one more static compound that no export and no KiaseCut link ever shows: its layers lie under the artboards,
@@ -280,6 +281,23 @@ def board_data(root, kid):
             "keys": {k: json_copy(v) for k, v in src.items() if k not in _OWN_KEYS},
             "clips": edit.copy_clips(src, [c["id"] for c in order]) if order else None,
             "order": [c["id"] for c in order], "flags": {k: v for k, v in flags.items() if v}}
+
+
+def map_board_paths(root, fn):
+    """fn(path, role, clip) for the files the artboards themselves use (library.map_paths does the layers'): a picture
+    fill or outline of theirs (design_paint, role "asset"), their effects' files."""
+    from kiasecut import library
+    comps = root.get("compounds") or {}
+    for comp in comps.values():
+        d = comp.get("design_paint")
+        if isinstance(d, dict):
+            for k in library.ASSET_PICTURES:
+                if isinstance(d.get(k), str) and d[k]:
+                    d[k] = fn(d[k], "asset", None)
+        if comp.get("design_effects"):
+            holder = {"id": "", "type": "compound", "effects": comp["design_effects"]}
+            project.map_clip_paths(holder, comps, lambda s, role: fn(s, role, None))
+            comp["design_effects"] = holder["effects"]
 
 
 def fill_level(root, dst, data):
@@ -563,10 +581,8 @@ def artboard_view(root, kid):
 
 def picture(root, kid, longest=None, fill=True):
     """Artboard kid as a QImage, drawn with the core's CPU renderer at frame 0: its layers over its own fill (fill;
-    transparent when it has none). longest: its longer side in px (None: the artboard's own size)."""
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QColor, QImage, QPainter
-
+    transparent when it has none), cut to its rounded corners, its outline over them (boardpaint.picture). longest: its
+    longer side in px (None: the artboard's own size)."""
     from kiasecut import render
     lvl = root["compounds"][kid]
     k = min(1.0, longest / max(lvl["width"], lvl["height"])) if longest else 1.0
@@ -577,12 +593,8 @@ def picture(root, kid, longest=None, fill=True):
         img = render.Renderer().render(artboard_view(root, kid), 0, w, h, alpha=True)
     finally:
         gpu.enabled = was
-    out = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
-    out.fill(QColor(lvl.get("design_fill", ARTBOARD_FILL)) if fill and lvl.get("design_fill_on", True) else Qt.transparent)
-    p = QPainter(out)
-    p.drawImage(0, 0, img)
-    p.end()
-    return out
+    from . import boardpaint
+    return boardpaint.picture(lvl, img, fill)
 
 
 def preview(root):

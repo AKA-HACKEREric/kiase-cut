@@ -40,7 +40,7 @@ from kiasecut import assets, curves, edit, fonts, project, render, textlayout, t
 from kiasecut.i18n import tr
 from kiasecut.importers import lunacy
 
-from . import document, kdesign
+from . import boardpaint, document, kdesign
 
 EXT = ".free"
 OWN_FILES = ("document.json", "meta.json", "preview.webp")     # (written again each time; and pages/)
@@ -69,7 +69,7 @@ class Source:
         self.files = {}                 # zip name -> bytes (images/, shared/...)
         self.sigs, self.where = {}, {}
         self.flags = {}                 # free_id -> (hidden, locked) of the track it was opened on
-        self.fills = {}                 # frame id -> (design_fill, design_fill_on) as it was opened
+        self.fills = {}                 # frame id -> _board_sig of its artboard as it was opened (fill, paint, opacity, blend)
         self.warnings = []
 
 
@@ -166,29 +166,45 @@ def _lock(root, src):
 
 
 class _Builder(lunacy.Builder):
-    """The importer's, for an artboard: its fill is the artboard's (a gradient one stays a layer)."""
+    """The importer's, for an artboard: its fill (a colour or a gradient), border, corner radius, opacity and blend mode are
+    the artboard's own (boardpaint)."""
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.tag = True
         self.fill_hex = None
+        self.paint = {}                 # the artboard's design_paint
         self._masks = set()
 
     def background(self):
+        f = self.frame
+        fw, fh = (float(v) or 1.0 for v in f.get("size") or (1, 1))
+        frac = lambda x, y: (x / fw, y / fh)               # noqa: E731
         try:
-            col = self.fill(self.frame)
+            col = self.fill(f)
         except lunacy.Unsupported:
             col = None
             self.warnings.append(tr("「{name}」的背景 KiaseDesign 畫不出來，存回 .free 時照原樣保留").format(
-                name=lunacy.frame_name(self.frame)))
-        if isinstance(col, dict):                         # (a gradient: the importer's layer, told it is the frame's fill)
-            n = len(self.clips)
-            super().background()
-            for c in self.clips[n:]:
-                c["free_id"] = f"{self.frame.get('id')}{BG}"
-            return
-        if col and col[3] > 0:
+                name=lunacy.frame_name(f)))
+        if isinstance(col, dict):                         # (a gradient: the artboard's own)
+            p = lunacy.gradient_params("fill", col, fw, fh, frac, self.cw, self.ch)
+            self.fill_hex = assets.hex_of(assets.to_rgba(p.pop("color")))
+            self.paint.update(p)
+        elif col and col[3] > 0:
             self.fill_hex = assets.hex_of(col)
+        try:
+            b = self.border(f)
+        except lunacy.Unsupported:
+            b = None
+            self.warnings.append(tr("「{name}」的邊框 KiaseDesign 畫不出來，存回 .free 時照原樣保留").format(
+                name=lunacy.frame_name(f)))
+        if b:
+            if isinstance(b.get("stroke_color"), dict):
+                b.update(lunacy.gradient_params("stroke", b.pop("stroke_color"), fw, fh, frac, self.cw, self.ch))
+            self.paint.update({k: (assets.to_rgba(v) if k == "stroke_color" else v) for k, v in b.items()})
+        r = float(f.get("radius") or 0)
+        if r > 0:
+            self.paint["radius"] = r * self.k
 
     BOOL_OPS = {0: "union", 1: "subtract", 2: "intersect", 3: "xor"}
 
@@ -300,14 +316,27 @@ def _artboard(root, ldoc, frame, page, src):
     kid, comp = _level(root, b, clips, lunacy.frame_name(frame), b.cw, b.ch)
     comp["design_fill"] = b.fill_hex or document.ARTBOARD_FILL
     comp["design_fill_on"] = b.fill_hex is not None
+    if b.paint:
+        comp["design_paint"] = {k: assets.clean(k, v) for k, v in b.paint.items() if k in boardpaint.KEYS}
+    op = float(frame.get("opacity", 1.0) if frame.get("opacity") is not None else 1.0)
+    if op < 1.0:
+        comp["design_opacity"] = max(0.0, op)
+    if lunacy.BLENDS.get(frame.get("blendMode"), "normal") != "normal":
+        comp["design_blend"] = lunacy.BLENDS[frame["blendMode"]]
     if frame.get("id"):
-        src.fills[frame["id"]] = (comp["design_fill"], comp["design_fill_on"])
+        src.fills[frame["id"]] = _board_sig(comp)
     if frame.get("clipContent") is False:
         comp["design_clip"] = False
     comp["free_id"] = frame.get("id")
     m = lunacy.matrix(frame)
     page["artboards"].append({"kid": kid, "x": round(m[2], 4), "y": round(m[5], 4)})
     return kid
+
+
+def _board_sig(lvl):
+    """What of an artboard's own look a .free frame holds (its fill, border, corners, opacity, blend mode): as one value."""
+    return json.dumps([lvl.get("design_fill"), lvl.get("design_fill_on", True), lvl.get("design_paint") or {},
+                       lvl.get("design_opacity", 1.0), lvl.get("design_blend", "normal")], sort_keys=True, default=str)
 
 
 def _pasteboard(root, ldoc, layers, page, src):
@@ -541,13 +570,17 @@ class Writer:
         d.setdefault("breakMask", True)
         bg = f"{fid}{BG}"
         parts = _parts(lvl, self.t, self.fps).get(bg) if orig and self.src else None
-        fill = (lvl.get("design_fill"), lvl.get("design_fill_on", True))
+        own = ("fill", "fills", "fillId", "border", "borders", "thickness", "radius", "opacity", "blendMode")
         if parts and self.src.sigs.get(bg) == _sig(parts[0], parts[1]) \
-                or orig and not parts and self.src.fills.get(fid) == fill and f"{fid}{BG}" not in self.src.sigs:
-            d.update({k: copy.deepcopy(orig[k]) for k in ("fill", "fills", "fillId") if k in orig})
+                or orig and not parts and self.src.fills.get(fid) == _board_sig(lvl) and f"{fid}{BG}" not in self.src.sigs:
+            d.update({k: copy.deepcopy(orig[k]) for k in ("fill", "fills", "fillId") if k in orig})   # (as opened: as the file had it)
             self.skip.add(bg)
-        elif lvl.get("design_fill_on", True):
-            d["fill"] = _hex(lvl.get("design_fill") or document.ARTBOARD_FILL)
+        else:
+            for k in own:
+                d.pop(k, None)
+            self.board_paint(d, lvl)
+        if lvl.get("design_effects"):
+            self.lost(tr("畫板的效果（Lunacy 的畫框沒有這些）"), d["name"])
         if lvl.get("design_clip") is False:
             d["clipContent"] = False
         elif d.get("clipContent") is False:
@@ -556,6 +589,35 @@ class Writer:
             self.lost(tr("自動排版的設定（圖層留在原位）"), d["name"])
         d["layers"] = _place(self.level(lvl), QTransform())
         return d
+
+    def board_paint(self, d, lvl):
+        """d (a frame's JSON) given the artboard's own paint: fill (a colour or a gradient), border, corner radius, opacity,
+        blend mode (boardpaint)."""
+        q = boardpaint.params(lvl)
+        size = (lvl["width"], lvl["height"])
+        if lvl.get("design_fill_on", True):
+            if q.get("fill_type") == "gradient":
+                d["fills"] = [_gradient(q, "fill", size)]
+            else:
+                d["fill"] = _hex(lvl.get("design_fill") or document.ARTBOARD_FILL)
+                if q.get("fill_type") == "image":
+                    self.lost(tr("畫板的圖片背景（存成它的顏色）"), d["name"])
+        if q.get("stroke_on") and float(q.get("stroke", 0) or 0) > 0:
+            pos = {"center": 0, "inside": 1, "outside": 2}.get(q.get("stroke_align", "center"), 0)
+            if q.get("stroke_type") == "gradient":
+                b = _gradient(q, "stroke", size)
+                b.update(thickness=_num(float(q["stroke"])), pos=pos)
+                d["borders"] = [b]
+            else:
+                d["borders"] = [{"color": _hex(q.get("stroke_color")), "thickness": _num(float(q["stroke"])), "pos": pos}]
+        if float(q.get("radius", 0) or 0) > 0:
+            d["radius"] = _num(float(q["radius"]))
+        op = float(lvl.get("design_opacity", 1.0) if lvl.get("design_opacity") is not None else 1.0)
+        if op < 1.0:
+            d["opacity"] = _num(max(0.0, op))
+        blend = lvl.get("design_blend", "normal")
+        if blend in BLEND_OF and blend != "normal":
+            d["blendMode"] = BLEND_OF[blend]
 
     def _id(self, want):
         if isinstance(want, str) and want and "+" not in want and BG not in want and want not in self.used:

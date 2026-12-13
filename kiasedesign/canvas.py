@@ -37,7 +37,7 @@ from kiasecut.ui.canvas import SETTLE_MS, Navigation, SessionCanvas, StaticFrame
 from kiasecut.ui.layerpictures import Layered
 from kiasecut.ui.preview import Preview
 
-from . import document
+from . import boardpaint, document
 
 ARTBOARD_FILL = "#ffffff"
 MARGIN = 0.25            # how much of what lies round a clipped artboard is drawn (a fraction of it on every side)
@@ -252,7 +252,7 @@ class LevelSource(StaticFrameSource):
             return super().picture(width, part, height)
         lvl = self.canvas.session.level()
         key = (geo, self.margin, t, self.canvas.stamp, bool(self.canvas.session.live_ids()), lvl.get("design_fill_on", True),
-               lvl.get("design_fill"), lvl.get("design_clip", True))
+               lvl.get("design_fill"), lvl.get("design_clip", True), digest(lvl.get("design_paint")))
         if self.layered.same and self._mine is not None and self._mine[0] == key:
             return self._mine[1]                        # (nothing changed: the picture it gave)
         img = self._finish(img, geo)
@@ -449,8 +449,8 @@ class LevelPictures:
         board = not document.is_pasteboard(cv.root, kid)
         if not self.reach(kid).intersects(QRectF(cv.preview.rect())):
             return
-        if board and lvl.get("design_fill_on", True):
-            p.fillRect(r, QColor(lvl.get("design_fill", ARTBOARD_FILL)))
+        if board:
+            boardpaint.draw_fill(p, r, lvl)
         got = self.pics.get(kid)
         if got is not None:
             x0, y0, x1, y1 = got["region"]
@@ -459,7 +459,10 @@ class LevelPictures:
             dpr = cv.preview.devicePixelRatioF()
             p.save()
             if self.clipped(kid):
-                p.setClipRect(r, Qt.IntersectClip)
+                if boardpaint.radius(lvl) > 0:
+                    p.setClipPath(boardpaint.clip_path(r, lvl), Qt.IntersectClip)
+                else:
+                    p.setClipRect(r, Qt.IntersectClip)
             if abs(img.width() - dest.width() * dpr) < 1.0 and abs(img.height() - dest.height() * dpr) < 1.0:
                 if img.devicePixelRatio() != dpr:
                     img.setDevicePixelRatio(dpr)
@@ -471,6 +474,7 @@ class LevelPictures:
                 p.drawImage(dest, img)
             p.restore()
         if board:
+            boardpaint.draw_stroke(p, r, lvl)
             p.setPen(QPen(QColor(pvmod.CANVAS_EDGE), 1))
             p.setBrush(Qt.NoBrush)
             p.drawRect(r.adjusted(-0.5, -0.5, 0.5, 0.5))
@@ -590,12 +594,12 @@ class Canvas(SessionCanvas):
         if s.on_pasteboard():
             return
         lvl = s.level()
-        if lvl.get("design_fill_on", True):
-            p.fillRect(board, QColor(lvl.get("design_fill", ARTBOARD_FILL)))
-        elif s.editing():                                  # (a component: see-through, shown on a light chequer while edited)
-            p.fillRect(board, checker())
+        boardpaint.draw_fill(p, board, lvl, checker() if s.editing() else None)   # (a component: see-through, on a light chequer)
         if lvl.get("design_clip", True):
-            p.setClipRect(board)
+            if boardpaint.radius(lvl) > 0:
+                p.setClipPath(boardpaint.clip_path(board, lvl))
+            else:
+                p.setClipRect(board)
 
     # -- geometry: the page on the widget --------------------------------------------------------------
     def _shown_now(self):
@@ -808,6 +812,8 @@ class Canvas(SessionCanvas):
         if self.preview is None:
             return
         s = self.session
+        if not s.on_pasteboard():                          # (the open artboard's outline: over its layers, under the levels above)
+            boardpaint.draw_stroke(p, self.board_rect(s.kid), s.level())
         for kid in self.others()[1]:
             self.pictures.paint(p, kid)
         p.setRenderHint(QPainter.Antialiasing, False)
