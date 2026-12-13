@@ -232,6 +232,17 @@ def collapsible(node):
     return (node.get("type") == FILTER or is_drawn(node)) and not is_list_maker(node)
 
 
+LONG_NODE_ROWS = 9                                          # (a filter node with this many rows or more starts folded when it is added)
+
+
+def long_node(d):
+    """Whether a filter node of definition d is as long as LONG_NODE_ROWS rows: its picture input and the inputs, the parameters outside the
+    panels (a curve or a ramp is two rows tall). A node added by hand starts collapsed then (edit.add_graph_node)."""
+    paired = set(d.input_param.values())
+    top = [p for p in d.params if p.panel is None and p.name not in paired]
+    return len(top) + 1 + len(d.inputs) + 2 * sum(p.type in ("curve", "gradient") for p in top) >= LONG_NODE_ROWS
+
+
 def is_list_maker(node):
     """Whether node is a 組成列表: its inputs are one socket that takes many links (each its own item, in order)."""
     return node is not None and node.get("type") == FILTER and node.get("ref") == MAKE_LIST

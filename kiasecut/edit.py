@@ -3301,6 +3301,8 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
     if node["type"] == nodegraph.FILTER:
+        if nodegraph.long_node(d) and nodegraph.collapsible(g["nodes"][nid]):
+            g["nodes"][nid]["collapsed"] = True              # (too long to start open: H unfolds it)
         for k, v in fx.default_params(d).items():
             e["params"][nodegraph.param_key(nid, k)] = v
         for k, v in values.items():

@@ -162,6 +162,20 @@ class ShownClipTests(unittest.TestCase):
         self.assertEqual([(r["kind"], r["socket"]) for r in item.rows], full)
         self.assertEqual(item.h, h)
 
+    def test_a_long_node_starts_collapsed_when_it_is_added(self):
+        from kiasecut import edit, project
+        p = project.new(320, 180, 30)
+        p["tracks"].append({"id": "vid", "kind": "video", "name": "V", "clips": [
+            {"id": "pic", "type": "image", "name": "g", "start_us": 0, "duration_us": 4_000_000, "source_start_us": 0,
+             "media": {"path": "g.png", "width": 320, "height": 180},
+             "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}]})
+        eid = edit.add_effect(p, "pic", fx.GRAPH)["id"]
+        long = edit.add_graph_node(p, "pic", eid, {"type": ng.FILTER, "ref": "builtin:nodes/map_range"})
+        short = edit.add_graph_node(p, "pic", eid, {"type": ng.FILTER, "ref": "builtin:nodes/exposure"})
+        nodes = edit.find(p, "pic")[1]["effects"][0]["graph"]["nodes"]
+        self.assertTrue(nodes[long].get("collapsed"))
+        self.assertNotIn("collapsed", nodes[short])
+
     def test_a_collapsed_node_still_shows_a_linked_input(self):
         def build(e):
             a = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/exposure"}, 0, 0, base="a")
