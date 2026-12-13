@@ -1,5 +1,9 @@
 # 版本紀錄
 
+## Beta 0.6.0b1 （2026 12 14）
+### 鋼筆和鉛筆、轉場、影片硬體解碼和預覽代理檔、節點選擇器、路徑運算改用 Clipper、按鍵行為設定
+### 詳細請看這個[Release](https://github.com/kiasenolo/kiase-cut/releases/tag/v0.6.0b1)
+
 ## Beta 0.5.0b1 （2026 12 11）
 ### 眾生平等計劃：節點重寫、所有種類都能接、字串／數學／列表節點、迴圈區域、雜訊紋理、wiki 分四個程度、使用習慣設定
 ### 詳細請看這個[Release](https://github.com/kiasenolo/kiase-cut/releases/tag/v0.5.0b1)

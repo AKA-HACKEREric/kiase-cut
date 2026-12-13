@@ -54,7 +54,7 @@ app = Analysis([os.path.join(SPECPATH, "entry.py")], pathex=[ROOT],
                       (os.path.join(ROOT, "THIRD-PARTY-NOTICES.md"), "."),
                       (os.path.join(ROOT, "LICENSES"), "LICENSES")],
                binaries=[(dsp_lib, "kiasecut/dsp/bin/" + dsp.platform_tag())],
-              excludes=["tkinter", "kiasecut.engine"])
+              excludes=["tkinter", "kiasecut.engine", "kiasedesign"])     # (KiaseDesign does not ship yet: kiasecut/features.py)
 app.binaries = no_mlt(app.binaries)
 import slim_qt  # noqa: E402  (tools/: the Qt the program never uses - Quick, QML, Pdf, Qt's own FFmpeg... - stays out)
 app.binaries = slim_qt.keep_toc(app.binaries)

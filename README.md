@@ -7,8 +7,8 @@
 ### 哦對了 我不會python 所以這個專案裡面的東西我都不懂
 ### 出事了 你丟issues 我只會 自己復現 -> 給AI修
 ### 這東西不會有多少人工介入
-# Beta 0.5.0b1 （2026 12 11）
-詳細請看這個[Release](https://github.com/kiasenolo/kiase-cut/releases/tag/v0.5.0b1) 以前的版本看[版本紀錄](CHANGELOG.md)
+# Beta 0.6.0b1 （2026 12 14）
+詳細請看這個[Release](https://github.com/kiasenolo/kiase-cut/releases/tag/v0.6.0b1) 以前的版本看[版本紀錄](CHANGELOG.md)
 # 目前各版本狀態 （上次更新：2026 12 13）
 ## Arch Linux （主要 穩定） [ 裝置：HP Laptop 15 fd0218tu ]
 配置基本跟你查到的型號一樣 但我這臺記憶體多8GB 所以是16GB  

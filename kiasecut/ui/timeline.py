@@ -113,7 +113,7 @@ from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit, QScrollBar, QTextEdit, QToolTip, QWidget
 
-from .. import build, components, curves, edit, project, shortcuts, transitions, waveform
+from .. import build, components, curves, edit, features, project, shortcuts, transitions, waveform
 from ..session import Selection
 from ..i18n import tr
 from .. import theme
@@ -2999,7 +2999,7 @@ class Timeline(QWidget):
                     head.append((tr("轉為靜態元件") if comp else tr("轉為靜態複合片段"), "to_static"))
                 if c.get("compound_id"):                     # (not a nested timeline)
                     head.append((tr("存到 Library…"), "save_library"))
-                if "kdesign" in (c.get("compound") or {}):   # (linked to a KiaseDesign file: importers/kdesign.py)
+                if features.has_design() and "kdesign" in (c.get("compound") or {}):   # (linked to a KiaseDesign file: importers/kdesign.py)
                     head.insert(1, (tr("在 KiaseDesign 中編輯"), "edit_design"))
                 items = head + [None] + items
             n = sum(map(project.is_static, self.selected_clips()))

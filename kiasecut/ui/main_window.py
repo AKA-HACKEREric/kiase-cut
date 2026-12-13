@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpin
 
 from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gizmos, gpu, i18n, keybatch, layouts, lfo, library, lights, mesh, models, parenting, prewarm, project, recovery, winjob,
                mapping, nodegraph, rack, racklinks, relink, render, renderexport, sysmem, textlayout, textpresets, thumbnail, toolsdata, userlib, viz, waveform, workspace)
-from .. import keysets, liveedit, mousemap, shortcuts, theme
+from .. import features, keysets, liveedit, mousemap, shortcuts, theme
 from ..client import EngineClient
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
 from ..i18n import N_, tr
@@ -1385,7 +1385,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         add(m, N_("匯入剪映草稿…"), self.import_draft)
         add(m, N_("匯入 Lunacy 設計檔…"), self.import_lunacy)
-        add(m, N_("匯入 KiaseDesign 設計檔…"), lambda: self.design_links().import_dialog())
+        if features.has_design():
+            add(m, N_("匯入 KiaseDesign 設計檔…"), lambda: self.design_links().import_dialog())
         add(m, N_("匯入素材…"), lambda: self.import_media(self.library.current_folder()))
         add(m, N_("匯出影片…"), self.export)
         add(m, N_("匯出目前畫面…"), self.export_still)
@@ -3730,7 +3731,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(tr("先在時間軸上選取片段"), 3000)
             return
         self.clipboard = edit.copy_clips(self.container(), ids)
-        systempaste.mark_clips(self._layers_for_design(self.clipboard))
+        systempaste.mark_clips(self._layers_for_design(self.clipboard) if features.has_design() else None)
         self.statusBar().showMessage((tr("已剪下 {n} 個片段") if cut else tr("已複製 {n} 個片段")).format(n=len(ids)), 3000)
         if cut:
             self.do_delete()
@@ -3765,7 +3766,7 @@ class MainWindow(QMainWindow):
             fw.paste()
             return
         md = QGuiApplication.clipboard().mimeData()
-        if md is not None and md.hasFormat(systempaste.LAYERS_MIME) and not md.hasFormat(systempaste.CLIPS_MIME):
+        if features.has_design() and md is not None and md.hasFormat(systempaste.LAYERS_MIME) and not md.hasFormat(systempaste.CLIPS_MIME):
             from kiasedesign import sysclip              # (copied in KiaseDesign: layers or artboards)
             payload = sysclip.get(md)
             if payload is not None and payload.get("kind") in ("layers", "artboards"):
@@ -6214,8 +6215,8 @@ class MainWindow(QMainWindow):
             return
         files, _ = QFileDialog.getOpenFileNames(self, tr("匯入素材"), "",
                                                 "Media (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.svg *.mp4 *.mov *.mkv "
-                                                "*.avi *.webm *.mp3 *.wav *.m4a *.aac *.flac *.ogg *.obj *.gltf *.glb *.kdesign);;All files (*)")
-        designs = [f for f in files if kdesign.is_file(f)]
+                                                "*.avi *.webm *.mp3 *.wav *.m4a *.aac *.flac *.ogg *.obj *.gltf *.glb" + (" *.kdesign" if features.has_design() else "") + ");;All files (*)")
+        designs = [f for f in files if features.has_design() and kdesign.is_file(f)]
         if designs:
             self.design_links().import_files(designs)
             files = [f for f in files if f not in designs]
@@ -6242,7 +6243,7 @@ class MainWindow(QMainWindow):
         (place = (track id, start us, across): stacked, or one after another with Alt)."""
         if place is not None:
             self.watch_added()
-        designs = [p for p in paths if kdesign.is_file(p) and os.path.isfile(p)]
+        designs = [p for p in paths if features.has_design() and kdesign.is_file(p) and os.path.isfile(p)]
         if designs:                                   # KiaseDesign files: their artboards as linked static compounds
             self.design_links().import_files(designs, place)
             paths = [p for p in paths if p not in designs]

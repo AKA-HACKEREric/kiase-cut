@@ -24,7 +24,7 @@ from PySide6.QtCore import QEvent, QMimeData, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from .. import components, edit, project
+from .. import components, edit, features, project
 from ..i18n import tr
 from .library import MIME
 from . import inplace
@@ -411,7 +411,7 @@ class CompoundPanel(QWidget):
         else:
             kid = d[1]
             fit = bool((self.comps.get(kid) or {}).get("fit"))
-            if "kdesign" in (self.comps.get(kid) or {}):         # (linked to a KiaseDesign file: importers/kdesign.py)
+            if features.has_design() and "kdesign" in (self.comps.get(kid) or {}):         # (linked to a KiaseDesign file: importers/kdesign.py)
                 menu.addAction(tr("在 KiaseDesign 中編輯"), lambda: self.designRequested.emit(kid, "edit"))
                 menu.addAction(tr("重新連結…"), lambda: self.designRequested.emit(kid, "relink"))
                 menu.addAction(tr("中斷連結"), lambda: self.designRequested.emit(kid, "unlink"))
@@ -425,7 +425,7 @@ class CompoundPanel(QWidget):
             menu.addAction(tr("建立副本"), lambda: self.cloneRequested.emit(kid))
             self._move_menu(menu, kid)
             menu.addAction(tr("存到 Library…"), lambda: self.libraryRequested.emit(kid))
-            if (self.comps.get(kid) or {}).get("static") and not fit:
+            if features.has_design() and (self.comps.get(kid) or {}).get("static") and not fit:
                 menu.addAction(tr("匯出成 KiaseDesign 設計檔…"), lambda: self.designRequested.emit(kid, "export"))
             if not fit:
                 comp = self.comps.get(kid) or {}
