@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -105,6 +106,29 @@ class WeirdFiles(unittest.TestCase):
                 b[rng.randrange(len(b))] = rng.randrange(256)
             with self.subTest(seed=seed):
                 self.try_open(bytes(b))
+
+    def test_a_clip_that_fails_to_draw_leaves_no_painter_on(self):
+        """A clip whose drawing raises (weird values) is skipped; no painter may stay on the pictures drawn for it - Qt crashes
+        when such a picture goes (CI: "Cannot destroy paint device that is being painted", then a segmentation fault, as
+        the error unwound out of a group's layer)."""
+        made = []
+
+        class Watched(render.QPainter):
+            def __init__(self, *a):
+                super().__init__(*a)
+                made.append(self)
+        p = sk.project_of([sk.shape("a"), sk.shape("b"), sk.shape("c")])
+        edit.make_group(p, p, ["a", "b"])
+        project.link(p)
+
+        def boom(*_a, **_k):
+            raise ValueError("weird data")
+        r = render.Renderer()
+        with mock.patch.object(render, "QPainter", Watched), mock.patch.object(render.Renderer, "draw_content", boom):
+            r.render(p, 0, 64, 36)
+        self.assertTrue(r.errors)                                  # (the group was skipped, the rest drawn)
+        self.assertGreater(len(made), 1)
+        self.assertEqual([q for q in made if q.isActive()], [])
 
     def test_not_a_project(self):
         cases = {"empty": b"", "garbage": bytes(range(256)) * 20, "a list": b"[]", "null": b"null", "a number": b"3",
