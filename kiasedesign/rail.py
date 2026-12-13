@@ -3,7 +3,9 @@ time, a click on the icon in use closes it; closed when the window opens. The pa
 
 The 圖層 page is KiaseCut's LayerPanel (ui/layers.py) with a page dropdown and a search field above it. What Lunacy's list has
 and LayerPanel has not - a filter, the operation icon of a boolean group's children - is put on its rows after it has
-filled them, and its own buttons (文字 / 形狀 / 上移 ..., 轉為元件, 參數) are hidden by looking for them (WALLS.md #12)."""
+filled them, and its own buttons (文字 / 形狀 / 上移 ..., 轉為元件, 參數) are hidden by looking for them (WALLS.md #12).
+Rows dragged in it go where the line it draws shows (LayerList.nested, set by the window, as Lunacy's list has it: the
+upper / lower half of a row, the middle of a group's or an artboard's row, further left for an outer level)."""
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)

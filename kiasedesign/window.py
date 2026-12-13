@@ -242,6 +242,10 @@ class DesignWindow(QMainWindow):
         lp.orderChanged.connect(self.restack)
         lp.movedInto.connect(self.layers_moved_into)
         lp.movedOut.connect(self.layers_moved_out)
+        lp.list.nested = True                                    # (Lunacy's drop: a line where the rows go, left = an outer level)
+        lp.list.top_only = lambda cid: cid.startswith(AB)        # (an artboard's row stays among the artboards)
+        lp.list.setDropIndicatorShown(False)                     # (Qt's line knows nothing of groups: the list draws its own)
+        lp.dropped.connect(self.layers_dropped)
         lp.flagToggled.connect(lambda tid, flag, on: self.set_flags([tid], flag, on))
         lp.flagsToggled.connect(self.set_flags)
         lp.actionRequested.connect(self.layer_action)
@@ -1216,6 +1220,58 @@ class DesignWindow(QMainWindow):
         if ids:
             s.root_edit("移動圖層", fn)
         self.refresh()
+
+    def layers_dropped(self, ids, parent, order):
+        """Rows dragged in the list and dropped where its line showed: parent is an artboard's row (AB + its id), a group
+        or "" (the list's own level: the artboards' order, and the pasteboard's layers); order is parent's rows then, top
+        first. A layer goes out of its group, to another artboard (in place on the page), into a group, as it must to get
+        there, then takes its place in order - one undo step. Artboards' rows only go among the artboards."""
+        s = self.session
+        if any(i.startswith(AB) for i in ids):
+            if not parent:
+                self.restack({"": order})
+            else:
+                self.refresh()
+            return
+        pid = s.page["id"]
+
+        def fn(root):
+            pg = next(g for g in document.pages(root) if g["id"] == pid)
+            comps = root["compounds"]
+            if not parent:
+                dst, gid = document.pasteboard(root, pg), None
+            elif parent.startswith(AB):
+                dst, gid = parent[len(AB):], None
+            else:
+                dst, gid = document.level_of(root, pg, parent), parent
+            if dst is None:
+                raise edit.EditError("no level")
+            for cid in ids:
+                src = document.level_of(root, pg, cid)
+                if src is None:
+                    continue
+                was = edit.layer_parent(comps[src], cid)
+                if was is not None and was != gid and (src != dst or gid is None):
+                    edit.move_out_of_group(root, comps[src], [cid])
+                    edit.flatten_static(comps[src], root["fps"])
+                if src != dst:
+                    document.move_layers(root, pg, src, [cid], dst)
+            lvl = comps[dst]
+            if gid is not None:
+                need = [cid for cid in ids if edit.layer_parent(lvl, cid) != gid]
+                if need:
+                    edit.move_into_group(root, lvl, need, gid)
+            holder = edit.find(lvl, gid)[1] if gid else lvl
+            have = [c["id"] for c in edit.layers(holder)]
+            want = [i for i in order if i in have]
+            want += [i for i in have if i not in want]
+            if want != have:
+                edit.set_layer_order(lvl, want, gid)
+            edit.flatten_static(lvl, root["fps"])
+            if dst != s.kid:
+                s._moved_to = dst
+        s.root_edit("移動圖層", fn)
+        self.refresh()                                           # (refused: the list back as the document is)
 
     GRABS = {"move": "preview.grab_move", "rotate": "preview.grab_rotate", "gscale": "preview.grab_scale"}
 

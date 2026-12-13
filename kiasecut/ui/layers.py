@@ -33,7 +33,7 @@ parameter sets is marked ❖. A plain static compound has 轉為元件 at the to
 import io
 import pickle
 
-from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPointF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QPushButton, QSplitter, QVBoxLayout, QWidget)
@@ -71,10 +71,21 @@ class LayerList(QListWidget):
     fxDropped = Signal(str, str, int)            # effect ref, the layer it was dropped on ("": between), layers above
     menuRequested = Signal(object)               # global position of a right-click on the selection
     replaceDropped = Signal(str, str)            # media ident, layer it was Alt-dropped on: 替換素材
+    dropped = Signal(list, str, list)            # (nested) layer ids, the group they go into ("": the level), its layers' ids then
+
+    # nested: KiaseDesign's drop, as Lunacy's / Figma's list has it - rows dragged within the list go where a line (or a box
+    # round a group's row) drawn while dragging shows: the upper / lower half of a row, before / after it; the middle half
+    # of a group's row, into it; below the last layer of a group, how far left the pointer is picks the group or one round
+    # it (an outer level). One signal (dropped) for every move. Off: KiaseCut's list as it always was.
+    nested = False
+    top_only = staticmethod(lambda cid: False)  # (nested) rows that stay at the top level (KiaseDesign's artboards)
+    INDENT = 18                                  # px a row's content goes in per level (LayerRow's spacing)
+    INDENT_AT = 56                               # px from a row's left where its depth-0 content starts (the eye, the lock)
 
     def __init__(self):
         super().__init__()
         self.replacing = []             # rows an Alt-drag would give its media to (lit while dragging)
+        self.hint = None                # (nested) where a drag in the list would go: ("line", y, x) or ("box", rect)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.InternalMove)
         self.setDefaultDropAction(Qt.MoveAction)
@@ -159,6 +170,19 @@ class LayerList(QListWidget):
             super().dragEnterEvent(e)
 
     def dragMoveEvent(self, e):
+        if self.nested and not self._outside(e):
+            super().dragMoveEvent(e)                              # (Qt's: the list scrolls near its edges)
+            t = self.nested_target(e.position())
+            hint = t and t["hint"]
+            if hint != self.hint:
+                self.hint = hint
+                self.viewport().update()
+            if t is None:
+                e.ignore()
+            else:
+                e.setDropAction(Qt.MoveAction)
+                e.accept()
+            return
         if self._outside(e):
             e.setDropAction(Qt.CopyAction)
             e.accept()
@@ -171,6 +195,7 @@ class LayerList(QListWidget):
 
     def dragLeaveEvent(self, e):
         self.replacing = []
+        self.hint = None
         self.viewport().update()
         super().dragLeaveEvent(e)
 
@@ -187,6 +212,19 @@ class LayerList(QListWidget):
 
     def paintEvent(self, e):
         super().paintEvent(e)
+        if self.hint is not None:
+            p = QPainter(self.viewport())
+            p.setRenderHint(QPainter.Antialiasing)
+            pen = QPen(theme.q("accent"), 2)
+            p.setPen(pen)
+            if self.hint[0] == "box":
+                p.drawRect(self.hint[1].adjusted(1, 1, -2, -2))
+            else:
+                _k, y, x = self.hint
+                p.setBrush(theme.q("accent"))
+                p.drawEllipse(QPointF(x + 3, y), 3, 3)
+                p.drawLine(QPointF(x + 6, y), QPointF(self.viewport().width() - 4, y))
+            p.end()
         if not self.replacing:
             return
         p = QPainter(self.viewport())
@@ -201,6 +239,11 @@ class LayerList(QListWidget):
                 p.drawText(r.adjusted(0, 0, -8, 0), Qt.AlignVCenter | Qt.AlignRight,
                            tr("替換素材") + (tr("（{n} 個）").format(n=n) if n > 1 else ""))
     def dropEvent(self, e):
+        if self.nested and not self._outside(e):
+            self.hint = None
+            self.viewport().update()
+            self._drop_nested(e)
+            return
         if not self._outside(e):
             self._drop_inside(e)
             return
@@ -259,6 +302,107 @@ class LayerList(QListWidget):
         for it in after:
             orders.setdefault(it.data(PARENT) or "", []).append(it.data(ROLE))
         self.reordered.emit(orders)
+
+    # -- nested (KiaseDesign) ------------------------------------------------------------------------------------------
+    def _depths(self):
+        """{row's id: how deep it is (0: the level's own)}."""
+        out = {}
+        for i in range(self.count()):
+            it = self.item(i)
+            p = it.data(PARENT) or ""
+            out[it.data(ROLE)] = out[p] + 1 if p in out else 0
+        return out
+
+    def _moving(self):
+        """The selected rows that move: not the ones inside a selected group (they go with it)."""
+        sel = {it.data(ROLE) for it in self.selectedItems()}
+        parents = {self.item(i).data(ROLE): self.item(i).data(PARENT) or "" for i in range(self.count())}
+
+        def inside(cid):
+            p = parents.get(cid, "")
+            while p:
+                if p in sel:
+                    return True
+                p = parents.get(p, "")
+            return False
+        return [self.item(i).data(ROLE) for i in range(self.count())
+                if self.item(i).isSelected() and not inside(self.item(i).data(ROLE))]
+
+    def nested_target(self, pos, moving=None):
+        """Where rows dragged to pos go (nested): {"parent": the group's id or "" (the level), "at": the list row they go
+        in front of (count(): the end), "hint": what is drawn}, or None (nowhere: into what moves, for one)."""
+        moving = self._moving() if moving is None else moving
+        if not moving:
+            return None
+        rows = [self.item(i) for i in range(self.count())]
+        index = {it.data(ROLE): i for i, it in enumerate(rows)}
+        parent_of = {it.data(ROLE): it.data(PARENT) or "" for it in rows}
+        depth = self._depths()
+        top = any(self.top_only(cid) for cid in moving)
+        movers = set(moving)
+
+        def inside_moving(gid):
+            while gid:
+                if gid in movers:
+                    return True
+                gid = parent_of.get(gid, "")
+            return False
+        vis = [it for it in rows if not it.isHidden()]
+        x, y = pos.x(), pos.y()
+        it = self.itemAt(pos.toPoint())
+        if it is not None and not it.isHidden() and it.data(KIND) == "group" and not top and not inside_moving(it.data(ROLE)):
+            r = self.visualItemRect(it)
+            if abs(y - r.center().y()) < r.height() / 4:            # the middle half of a group's row: into it, on top
+                return {"parent": it.data(ROLE), "at": index[it.data(ROLE)] + 1, "hint": ("box", r)}
+        g = next((k for k, v in enumerate(vis) if y <= self.visualItemRect(v).center().y()), len(vis))
+        a = vis[g - 1] if g else None
+        b = vis[g] if g < len(vis) else None
+        lo = depth[b.data(ROLE)] if b is not None else 0
+        hi = 0 if a is None else depth[a.data(ROLE)] + (1 if self._opened(a) else 0)
+        left = (self.visualItemRect(vis[0]).left() if vis else 0) + self.INDENT_AT
+        if b is not None and (a is None or 2 * y >= self.visualItemRect(a).bottom() + self.visualItemRect(b).top()):
+            want = lo                                               # the upper half of a row: before it, beside it
+        else:                                                       # the lower half: after it, beside it or (left) round it
+            want = int((x - left) // self.INDENT)
+        d = 0 if top else max(lo, min(hi, want))
+        while d < lo and b is not None:                             # (a top-level row put inside a block: after the block)
+            g += 1
+            a, b = b, vis[g] if g < len(vis) else None
+            lo = depth[b.data(ROLE)] if b is not None else 0
+        if a is not None and self._opened(a) and d == depth[a.data(ROLE)] + 1:
+            parent = a.data(ROLE)
+        elif a is None:
+            parent = ""
+        else:
+            anc = a.data(ROLE)
+            while depth[anc] > d:
+                anc = parent_of[anc]
+            parent = parent_of[anc]
+        if parent and inside_moving(parent):
+            return None
+        if a is not None:
+            ly = self.visualItemRect(a).bottom() + 1 + self.spacing() / 2
+        else:
+            ly = self.visualItemRect(b).top() - self.spacing() / 2 if b is not None else 1
+        at = index[b.data(ROLE)] if b is not None else len(rows)
+        return {"parent": parent, "at": at, "hint": ("line", max(1.0, ly), left + self.INDENT * d)}
+
+    def nested_order(self, t, moving):
+        """The ids of target t's group's layers (the list's rows of it), top first, as the drop leaves them."""
+        rows = [self.item(i) for i in range(self.count())]
+        mine = lambda it: (it.data(PARENT) or "") == t["parent"] and it.data(ROLE) not in moving
+        return ([it.data(ROLE) for it in rows[:t["at"]] if mine(it)] + list(moving)
+                + [it.data(ROLE) for it in rows[t["at"]:] if mine(it)])
+
+    def _drop_nested(self, e):
+        """Rows dropped within the list (nested): one dropped signal; the rows are not moved here and Qt is told the drop
+        was not taken (the list is filled anew from the document - see _drop_inside)."""
+        e.ignore()
+        moving = self._moving()
+        t = self.nested_target(e.position(), moving)
+        if t is None:
+            return
+        self.dropped.emit(moving, t["parent"], self.nested_order(t, moving))
 
     def contextMenuEvent(self, e):
         it = self.itemAt(e.pos())
@@ -348,6 +492,7 @@ class LayerPanel(QWidget):
     mediaDropped = Signal(list, list, int, str)    # idents, file paths, layers above the drop, group id or ""
     movedInto = Signal(list, str, list)            # layer ids, group id, that group's layers then (top first)
     movedOut = Signal(list, list)                  # layer ids taken out of their groups, the level's layers then (top first)
+    dropped = Signal(list, str, list)              # (list.nested) layer ids, the group they go into or "", its layers then
     fxDropped = Signal(str, str, int)              # effect ref, layer it landed on or "", layers above
     replaceDropped = Signal(str, str)              # media ident, layer it was Alt-dropped on (替換素材)
     paramBind = Signal(str, str, list)             # parameter id ("": a new one), prop, layer ids
@@ -396,6 +541,7 @@ class LayerPanel(QWidget):
         self.list.mediaDropped.connect(self.mediaDropped)
         self.list.movedInto.connect(self.movedInto)
         self.list.movedOut.connect(self.movedOut)
+        self.list.dropped.connect(self.dropped)
         self.list.fxDropped.connect(self.fxDropped)
         self.list.replaceDropped.connect(self.replaceDropped)
         self.list.menuRequested.connect(self._menu)
