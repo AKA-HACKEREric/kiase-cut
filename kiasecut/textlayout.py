@@ -49,7 +49,11 @@ DECOR = {"shadow_on": False, "shadow_color": [0.0, 0.0, 0.0, 0.6], "shadow_x": 4
          "indent": 0.0, "space_before": 0.0, "space_after": 0.0,                                      # 段落
          "underline": False, "strike": False, "stroke_below": False, "autofit": False,                # 線條與裝飾, 自動縮字
          "text_case": "none", "word_spacing": 0.0, "reveal": 1.0, "max_chars": 0.0, "max_lines": 0.0, "ellipsis": True,   # (文字專屬: 大小寫, 詞距, 逐字顯示, 截斷)
-         "ot_features": [], "kerning": False}     # OpenType 特性 (one letter at a time: OT_FEATURES), 字距調整 (the font's own, pair by pair)
+         "ot_features": [], "kerning": False,     # OpenType 特性 (one letter at a time: OT_FEATURES), 字距調整 (the font's own, pair by pair)
+         # 漸變: the fill / outline painted with a gradient across the text's frame, as a built-in shape's (assets.gradient_geo)
+         "fill_type": "solid", "fill_gtype": "linear", "fill_stops": [], "fill_ggeo": [], "fill_angle": 0.0, "fill_color2": [0.0, 0.0, 0.0, 1.0],
+         "stroke_type": "solid", "stroke_gtype": "linear", "stroke_stops": [], "stroke_ggeo": [], "stroke_angle": 0.0,
+         "stroke_color2": [0.0, 0.0, 0.0, 1.0]}
 DECOR.update(textanim.DEFAULTS)                  # (文字動畫器: an1_start ... an3_blur, textanim.py)
 CASES = ("none", "upper", "lower", "title")
 # OpenType features that work on one letter at a time - what a text laid out letter by letter can take (連字 cannot: it joins
@@ -1187,6 +1191,11 @@ def render(spec, scale, canvas_h=1080):
                     dr.rectangle((x0, y - thick / 2, x1, y + thick / 2), fill=rgba)
     if geo:
         _draw_on_path(spec, lay, geo, im, glyph_mask, fill_on, W, H)
+    if fill_on and spec.get("fill_type") == "gradient":         # (the letters' coverage, painted with the gradient)
+        grad = _gradient_layer(spec, "fill", lay, W, H)
+        a = np.asarray(grad.getchannel("A"), dtype=np.uint16) * np.asarray(im.getchannel("A"), dtype=np.uint16) // 255
+        grad.putalpha(Image.fromarray(a.astype(np.uint8), "L"))
+        im = grad
     if glyph_mask:
         g = np.asarray(glyph_mask)
         dash = dash_of(spec, px)
@@ -1199,7 +1208,12 @@ def render(spec, scale, canvas_h=1080):
             outline = np.clip(expanded.astype(np.int16) - contracted, 0, 255).astype(np.uint8)
         stroke_color = tuple(int(round(v * 255)) for v in (spec.get("stroke_color") or [0, 0, 0])[:3]) + (255,)
         stroke_layer = Image.new("RGBA", im.size, stroke_color)
-        stroke_layer.putalpha(Image.fromarray(outline, "L"))
+        if spec.get("stroke_type") == "gradient":
+            stroke_layer = _gradient_layer(spec, "stroke", lay, W, H)
+            a = np.asarray(stroke_layer.getchannel("A"), dtype=np.uint16) * outline // 255
+            stroke_layer.putalpha(Image.fromarray(a.astype(np.uint8), "L"))
+        else:
+            stroke_layer.putalpha(Image.fromarray(outline, "L"))
         im = Image.alpha_composite(stroke_layer, im) if spec.get("stroke_below") else Image.alpha_composite(im, stroke_layer)             # (the outline over the fill: inside and centre show)
     if spec.get("editing"):                                      # (before the slant and the shadow: they are on these too)
         im = _draw_editing(spec, lay, geo, im, W, H)
@@ -1228,6 +1242,28 @@ def render(spec, scale, canvas_h=1080):
         out.alpha_composite(layer, (int(round(sx)), int(round(sy))))
     out.alpha_composite(im)
     return out
+
+
+def gradient_params(spec, pre):
+    """A text spec's fill ("fill") / outline ("stroke") paint as a built-in shape's parameters (assets.gradient_geo reads)."""
+    from . import assets
+    col = spec.get("color") if pre == "fill" else spec.get("stroke_color")
+    out = {("color" if pre == "fill" else "stroke_color"): list(col or [1, 1, 1])}
+    for k in ("type", "gtype", "stops", "ggeo", "angle", "color2"):
+        if spec.get(f"{pre}_{k}") not in (None, []):
+            out[f"{pre}_{k}"] = spec[f"{pre}_{k}"]
+    out[pre + "_ggeo"] = assets._geo(out.get(pre + "_ggeo")) if out.get(pre + "_ggeo") else None
+    return out
+
+
+def _gradient_layer(spec, pre, lay, W, H):
+    """An RGBA picture W x H of the text's fill / outline gradient, across its frame (lay["fw"] x lay["fh"], in the middle)."""
+    from . import assets
+    fw, fh = max(1.0, lay["fw"]), max(1.0, lay["fh"])
+    gtype, geo, stops = assets.gradient_geo(gradient_params(spec, pre), pre, fw, fh)
+    x0, y0 = W / 2 - fw / 2, H / 2 - fh / 2
+    a = assets.gradient_rgba(gtype, geo, stops, fw, fh, box=(-x0, -y0, float(W), float(H)), px=max(W, H))
+    return Image.fromarray(a, "RGBA").resize((W, H)) if a.shape[1] != W or a.shape[0] != H else Image.fromarray(a, "RGBA")
 
 
 def dash_of(spec, px):

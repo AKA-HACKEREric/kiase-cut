@@ -1020,6 +1020,15 @@ class Builder:
             spec["styles"] = [{"range": _range(s.get("range"), spec["content"]), "size": float(s.get("size") or s.get("fontSize") or px) * abs(sx) / unit,
                                "color": self.text_colour(s, {"fills": [{"color": assets.hex_of(col)}]})[:3],
                                "font_path": font_path(s.get("font") or font)} for s in inl]
+        fl = [f for f in fills_of(l) if f.get("enabled", True) is not False]
+        if len(fl) == 1 and "gradient" in fl[0] and not inl:     # (a gradient across the text's box)
+            try:
+                g = self.gradient(fl[0])
+            except Unsupported:
+                g = None
+            if isinstance(g, dict) and w and h:
+                p = gradient_params("fill", g, w, h, lambda x, y: (x / w, y / h), w, h)
+                spec.update({k: v for k, v in p.items() if k != "color"})
         sh = next((s for s in l.get("shadows") or [] if float(s.get("opacity", 1)) > 0 and s.get("enabled", True)), None)
         if sh:
             c = self.colour(sh)

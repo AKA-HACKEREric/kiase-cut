@@ -781,7 +781,7 @@ class Writer:
             return ""
         if c["type"] == "text":
             s = c.get("text") or {}
-            if s.get("shadow_on") or s.get("fill_type", "solid") != "solid" or s.get("animators") or s.get("path") \
+            if s.get("shadow_on") or s.get("fill_type", "solid") not in ("solid", "gradient") or s.get("animators") or s.get("path") \
                     or s.get("stroke_on") or s.get("italic_deg"):
                 return tr("文字效果")
             if s.get("ot_features"):
@@ -939,6 +939,8 @@ class Writer:
         fpath = spec.get("font_path") or project.DEFAULT_FONT
         d.update({"_t": "TEXT", "size": [_num(v) for v in size], "text": spec.get("content", ""), "font": _ps_name(fpath),
                   "fontSize": _num(px), "fill": _hex(list(spec.get("color") or (1, 1, 1))[:3] + [1.0])})
+        if spec.get("fill_type") == "gradient":           # (the letters painted with a gradient across the text's box)
+            d["fills"] = [_gradient(textlayout.gradient_params(spec, "fill"), "fill", size)]
         if orig is not None:
             if "behavior" in orig:
                 d["behavior"] = orig["behavior"]

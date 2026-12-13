@@ -1079,9 +1079,9 @@ class DesignPanel(QWidget):
                 col = hexof(paint.get(colour_key, "#ffffff"))
                 pre = COLOUR_PRE[colour_key]
                 kind = paint.get(pre + "_type", "solid")
-                if kind == "gradient" and paint is not None and "family" in paint:
-                    q = assets.at(paint, 0)
-                    _g, _geo, stops = assets.gradient_geo(q, pre, q.get("w", 1), q.get("h", 1))
+                q, size = self.paint_params() if kind == "gradient" else (None, None)
+                if q is not None:
+                    _g, _geo, stops = assets.gradient_geo(q, pre, *size)
                     f[colour_key].set_gradient(stops)
                     f[colour_key + "_name"].setText(tr(PAINT_NAMES.get(q.get(pre + "_gtype"), PAINT_NAMES["linear"])))
                 elif kind == "image":
@@ -1290,6 +1290,8 @@ class DesignPanel(QWidget):
         if paint is not None and pre:
             kw = dict(paint=paint, pre=pre, size=size, fill_type=fill_type_of(paint, pre))
         pick = popup(button, qcolour(button.colour), beside=self, alpha=paint is not None, types=paint is not None and bool(pre), **kw)
+        if paint is not None and "family" not in paint:
+            pick.types["image"].setEnabled(False)      # (a text's letters: a colour or a gradient)
         pick.changed.connect(lambda col, k=key: self.set_value(k, rgba_hex(col)))
         pick.typeChosen.connect(lambda t, p=pre: self.paint_type(p, t))
         pick.paintEdited.connect(lambda ch, p=pre: self.apply_paint(p, ch))
@@ -1314,7 +1316,7 @@ class DesignPanel(QWidget):
         """The picked layers whose fill / outline the paint rows edit (built-in assets); [ARTBOARD] for the artboard."""
         if self.kind == "artboard":
             return [ARTBOARD]
-        return [c["id"] for c in self.win.session.selected_clips() if c.get("asset")]
+        return [c["id"] for c in self.win.session.selected_clips() if c.get("asset") or c.get("text")]
 
     def paint_params(self):
         """(parameters of the first picked paint target as assets.at gives them, (w, h) of its box), or (None, None). The
@@ -1327,6 +1329,14 @@ class DesignPanel(QWidget):
             if c.get("asset"):
                 q = assets.at(c["asset"], 0)
                 return q, (q.get("w", 100), q.get("h", 100))
+            if c.get("text"):                            # (a text's: its letters' fill / outline across its frame)
+                from kiasecut import render, textlayout, textvars
+                spec = textvars.spec_at(c["text"], 0, render.TEXT_FIELDS)
+                q = dict(textlayout.gradient_params(spec, "fill"), **textlayout.gradient_params(spec, "stroke"))
+                q.update(fill=spec.get("fill", True), stroke_on=spec.get("stroke_on", False), stroke=spec.get("stroke", 2.0))
+                q["color"], q["stroke_color"] = assets.hex_of(q["color"]), assets.hex_of(q["stroke_color"])
+                b = self.box_of(c)
+                return q, (max(1.0, b.bw), max(1.0, b.bh))
         return None, None
 
     def apply_paint(self, pre, changes, label=None):
@@ -1335,13 +1345,18 @@ class DesignPanel(QWidget):
         if not ids or not changes:
             return
 
+        clips = {c["id"]: c for c in self.win.session.selected_clips()}
+
         def fn(level):
             if ids == [ARTBOARD]:
                 set_board_paint(level, changes)
                 return
             for i in ids:
+                text = not (clips.get(i) or {}).get("asset")
                 for k, v in changes.items():
-                    edit.set_param(level, i, "asset", k, v, 0)
+                    if text:                             # (a text's colours are [r, g, b]; its shape a list)
+                        v = assets.to_rgba(v)[:3] if k in ("color", "stroke_color") else v if v is not None else []
+                    edit.set_param(level, i, "text" if text else "asset", k, v, 0)
         self.win.session.apply(label or tr("調整"), fn, merge=("paint", tuple(ids), pre))
 
     def paint_type(self, pre, kind):
@@ -1396,7 +1411,7 @@ class DesignPanel(QWidget):
         if self.kind == "artboard":
             r = self.win.canvas.board_rect(s.kid)
             return QTransform(r.width(), 0, 0, r.height(), r.x(), r.y())
-        c = next((k for k in s.selected_clips() if k.get("asset")), None)
+        c = next((k for k in s.selected_clips() if k.get("asset") or k.get("text")), None)
         if c is None:
             return None
         pv = self.win.preview
