@@ -247,13 +247,14 @@ class CacheTests(unittest.TestCase):
     def test_room_is_made_from_the_pictures_longest_unused_and_never_one_in_use(self):
         size = W * H * 8
         cache = ng.Cache(limit=2 * size)
-        for i in range(3):                                                 # (three effects: the first one's picture goes)
-            g, _ = self.chain("gen")
+        for i in range(4):                                                 # (four effects, each picture a result: one in the results' own room,
+            g, _ = self.chain("gen")                                       # two in the common one - the first of those goes for the fourth)
             self.go(g, cache=cache, scope=f"e{i}")
-        self.assertEqual(sorted(k[0] for k in cache.items), ["e1", "e2"])
-        g, (a, b) = self.chain("gen", "read")                              # (two pictures in one evaluation need 2 * size: they fit)
+        self.assertEqual(sorted(k[0] for k in cache.items), ["e0", "e2", "e3"])
+        g, (a, b, c) = self.chain("gen", "read", "read")                   # (three pictures in one evaluation: two fit, the result does not)
         self.go(g, cache=cache, scope="e9")
-        self.assertEqual({k[0] for k in cache.items}, {"e9"})
+        self.assertEqual(sorted(k[0] for k in cache.items), ["e0", "e9", "e9"])
+        self.assertNotIn(("e9", c, ""), cache.items)                       # (never in the place of one this evaluation used)
 
     def test_a_source_with_no_stamp_is_never_kept_and_one_with_a_stamp_is_kept_while_it_is_the_same(self):
         g = ng.new_graph()
@@ -326,6 +327,20 @@ class CacheTests(unittest.TestCase):
         on = self.go(g, {gen + ".k": 0.75})
         self.assertEqual(self.draws.count("Gen"), 2)
         self.assertEqual((int(off[0, 0, 0]), int(on[0, 0, 0])), (0, 255))
+
+    def test_pictures_that_change_every_time_leave_half_the_room_to_those_that_stay(self):
+        class Item:
+            w, h = 4, 4
+        cache = ng.Cache(limit=4 * 4 * 4 * 8)                              # (room for four)
+        freed = []
+        cache.begin(freed.append)
+        self.assertTrue(cache.put(("e", "a", ""), 1, Item(), moving=True))
+        self.assertTrue(cache.put(("e", "b", ""), 1, Item(), moving=True))
+        self.assertFalse(cache.put(("e", "c", ""), 1, Item(), moving=True))    # (half is taken: no more of the changing ones)
+        self.assertTrue(cache.put(("e", "d", ""), 1, Item()))
+        self.assertTrue(cache.put(("e", "f", ""), 1, Item()))
+        self.assertTrue(cache.put(("e", "out", ""), 1, Item(), last=True))     # (the result: in room of its own)
+        self.assertEqual((len(cache.items), freed), (5, []))
 
 if __name__ == "__main__":
     unittest.main()

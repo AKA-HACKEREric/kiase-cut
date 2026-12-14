@@ -290,9 +290,11 @@ class Cache:
 
     def __init__(self, limit=384 << 20, keep=240):
         self.limit, self.keep, self.bytes, self.serial, self.age, self.free = limit, keep, 0, 0, 0, None
-        self.items = {}                          # key -> [signature, item, the serial of the evaluation that used it last, the frame that did, the serial of the one it was last wanted in]; least recently used first
+        self.results = 0                         # the bytes of the effects' results (put's last): not among `bytes`
+        self.items = {}                          # key -> [signature, item, the serial of the evaluation that used it last, the frame that did, the serial of the one it was last wanted in, whether it is a result]; least recently used first
         self.before = {}                         # scope -> {(node, output): signature} of its last evaluation
         self.warm = {}                           # scope -> the (node, output)s kept besides the costly ones: unchanged pictures that changed ones read
+        self.moving = {}                         # scope -> the (node, output)s that are not what they were at its evaluation before
         self.numbers = {}                        # (scope, (node, output)) -> (signature, the colour at the middle of that picture): see _centre
 
     @staticmethod
@@ -306,7 +308,7 @@ class Cache:
         for k in [k for k, e in self.items.items() if self.age - e[3] > self.keep]:
             self._drop(k)
         if len(self.before) > 256:               # (effects long gone)
-            self.before, self.warm, self.numbers = {}, {}, {}
+            self.before, self.warm, self.numbers, self.moving = {}, {}, {}, {}
 
     def begin(self, free):
         """A new evaluation (free(item) gives a picture back)."""
@@ -336,39 +338,50 @@ class Cache:
         before = self.before.get(scope)
         self.before[scope] = sigs
         if before is None:
+            self.moving.pop(scope, None)
             return
-        changed = {f[0] for f, s in sigs.items() if s is None or before.get(f) != s}
+        self.moving[scope] = {f for f, s in sigs.items() if s is None or before.get(f) != s}
+        changed = {f[0] for f in self.moving[scope]}
         if not changed:
             return                               # (the same picture again: what was warm stays so)
         self.warm[scope] = {f for (to, _sock), f in feed.items() if to in changed and sigs.get(f) is not None and before.get(f) == sigs[f]}
 
-    def put(self, key, sig, item, last=False):
-        """True when the cache took item: it is the cache's from now on (nothing else gives it back). last: the effect's result,
-        the last picture this evaluation draws - nothing reads the others after it, so it may take the room of one this
-        evaluation used (another node's, the one longest unused): with it kept, the same frame again draws nothing; without,
-        a full cache drew the last few nodes again every time."""
+    def put(self, key, sig, item, last=False, moving=False):
+        """True when the cache took item: it is the cache's from now on (nothing else gives it back). last: the effect's result.
+        moving: a picture that is not what it was at the evaluation before (something that feeds it is being changed, or it
+        moves with time) - likely another one next time too: kept only while half the room is free. The rest is for the part of
+        the graph that stays as it is; a full cache used to lose that part to pictures that are new every frame.
+        Results have room of their own first (half the limit again): with the result kept the same frame again draws nothing,
+        and in a full cache it had no place - the last few nodes were drawn again every time - or would take the place of a
+        picture the next change needs."""
         size = self.size(item)
         old = self.items.pop(key, None)
         if old is not None:
-            self.bytes -= self.size(old[1])
-            self.free(old[1])
-        if size > self.limit:
+            self._gone(old)
+        if last and self.results + size <= self.limit // 2:
+            self.items[key] = [sig, item, self.serial, self.age, self.serial, True]
+            self.results += size
+            return True
+        if size > self.limit or (moving and self.bytes + size > self.limit // 2):
             return False
-        while self.bytes + size > self.limit:
-            victim = next((k for k, e in self.items.items() if e[2] < self.serial), None)
-            if victim is None and last:
-                victim = next((k for k in self.items if k[:2] != key[:2]), None)
+        while self.bytes + size > self.limit:                 # (a result too, when the results' own room is taken)
+            victim = next((k for k, e in self.items.items() if e[2] < self.serial and not e[5]), None)
             if victim is None:
                 return False
             self._drop(victim)
-        self.items[key] = [sig, item, self.serial, self.age, self.serial]
+        self.items[key] = [sig, item, self.serial, self.age, self.serial, False]
         self.bytes += size
         return True
 
-    def _drop(self, key):
-        e = self.items.pop(key)
-        self.bytes -= self.size(e[1])
+    def _gone(self, e):
+        if e[5]:
+            self.results -= self.size(e[1])
+        else:
+            self.bytes -= self.size(e[1])
         self.free(e[1])
+
+    def _drop(self, key):
+        self._gone(self.items.pop(key))
 
     def sweep(self, scope):
         """The effect scope has been drawn: what it did not use this time is not wanted any more."""
@@ -378,7 +391,7 @@ class Cache:
     def clear(self):
         for k in list(self.items):
             self._drop(k)
-        self.before, self.warm, self.numbers = {}, {}, {}
+        self.before, self.warm, self.numbers, self.moving = {}, {}, {}, {}
 
 
 OVERSCAN_STEPS = (0, 25, 50, 100)                           # 延伸範圍: % of the frame on each side; "auto": GEOMETRY_NODES have 50
@@ -815,9 +828,12 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
         if owner is not None:
             left[id(owner)] = left.get(id(owner), 0) + users.get((n, o), 0)
 
+    moving = cache.moving.get(scope, ()) if cache is not None else ()
+
     def keep(n, o, dest):
         """Whether the cache took the picture dest of node n's output o."""
-        return cache is not None and cached((n, o)) and cache.put((scope, n, o), sigs[(n, o)], dest, last=(n, o) == final)
+        f = (n, o)
+        return cache is not None and cached(f) and cache.put((scope, n, o), sigs[f], dest, last=f == final, moving=f in moving)
 
     def take(n, socket):
         f = feed.get((n, socket))
