@@ -78,6 +78,27 @@ class WindowTests(Base):
         self.assertIn("gap_x", f)
 
 
+class ArtboardSnapTests(Base):
+    def test_the_artboard_tool_and_a_moved_artboard_settle_on_the_others(self):
+        from PySide6.QtCore import QPointF, Qt
+        from test_kdesign_artboards import drag
+        w, s = self.w, self.s
+        k = w.canvas.scale()
+        ax, ay, aw, ah = document.rect_of(self.root, self.a)
+        w.set_tool("artboard")
+        start = w.canvas.to_widget(ax, ay + ah + 300)
+        end = w.canvas.to_widget(ax + aw + 2.5 / k * 0 + 3 / k, ay + ah + 600)     # (3 screen px past its right edge)
+        drag(w.preview, start, end)
+        shots.settle()
+        new = s.boards()[-1]
+        x, y, nw, nh = document.rect_of(self.root, new)
+        self.assertEqual((x, x + nw), (ax, ax + aw))                            # (both edges on the first artboard's)
+        w.set_tool("artboard")
+        drag(w.preview, w.canvas.to_widget(ax, ay + ah + 700), end + QPointF(0, 400), Qt.ControlModifier)
+        x, _y, nw, _h = document.rect_of(self.root, s.boards()[-1])
+        self.assertNotEqual(x + nw, ax + aw)                                    # (Ctrl: free)
+
+
 class KeyTests(unittest.TestCase):
     def test_lunacy_align_keys(self):
         prefs.register()

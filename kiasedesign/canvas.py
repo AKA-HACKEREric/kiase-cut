@@ -927,6 +927,15 @@ class Canvas(SessionCanvas):
         for _side, pt in self.handles():
             p.drawRect(QRectF(round(pt.x()) - HANDLE / 2, round(pt.y()) - HANDLE / 2, HANDLE, HANDLE))
         d = self.drag
+        if d and d.get("guides") and d["moved"] and self.preview.show_snap_lines:     # (the lines it settled on)
+            p.setPen(QPen(hexa_colour(self.preview.marks.get("guide", GUIDE)), 1))
+            seen = QRectF(self.preview.rect())
+            for axis, v in d["guides"]:
+                a = self.to_widget(v, 0) if axis == "x" else self.to_widget(0, v)
+                if axis == "x":
+                    p.drawLine(QPointF(round(a.x()) + 0.5, seen.top()), QPointF(round(a.x()) + 0.5, seen.bottom()))
+                else:
+                    p.drawLine(QPointF(seen.left(), round(a.y()) + 0.5), QPointF(seen.right(), round(a.y()) + 0.5))
         if d and d.get("rect") is not None and d["moved"]:
             k = self.scale()
             for i, (x, y, w, h) in enumerate(d.get("rects") or [d["rect"]]):
@@ -938,6 +947,57 @@ class Canvas(SessionCanvas):
                 if i == 0:
                     p.setPen(QColor(SELECT))
                     p.drawText(QPointF(r.x(), r.bottom() + fm.ascent() + 4), f"{round(w)} × {round(h)}")
+
+    # -- settling (吸附) of the artboard tool, the slice tool and a moved artboard on the page's artboards ------------------
+    def _page_targets(self, skip=()):
+        """([x], [y]) page px of the artboards' edges and middles (not those of skip) - none when 吸附到物件 is off."""
+        if not self.preview.snap_objects:
+            return [], []
+        xs, ys = [], []
+        for kid in self.session.boards():
+            if kid in skip:
+                continue
+            x, y, w, h = document.rect_of(self.root, kid)
+            xs += [x, x + w / 2, x + w]
+            ys += [y, y + h / 2, y + h]
+        return xs, ys
+
+    def _tol(self):
+        return self.preview.snap_px / max(1e-6, self.scale())          # (screen px -> page px)
+
+    def snap_point(self, x, y, skip=()):
+        """(x, y, guides): page point x, y on the nearest artboard line within reach (guides: [("x" | "y", page px)])."""
+        xs, ys = self._page_targets(skip)
+        tol, guides = self._tol(), []
+        bx = min(xs, key=lambda v: abs(v - x), default=None)
+        if bx is not None and abs(bx - x) <= tol:
+            x = bx
+            guides.append(("x", bx))
+        by = min(ys, key=lambda v: abs(v - y), default=None)
+        if by is not None and abs(by - y) <= tol:
+            y = by
+            guides.append(("y", by))
+        return x, y, guides
+
+    def snap_rect(self, rect, skip, dx, dy):
+        """(dx, dy, guides): a move by dx, dy of the artboard at rect (x, y, w, h: where it is moved to) changed so that its
+        left / middle / right and top / middle / bottom settle on the other artboards' lines within reach."""
+        xs, ys = self._page_targets(skip)
+        x, y, w, h = rect
+        tol, guides = self._tol(), []
+        for axis, cands, targets in (("x", (x, x + w / 2, x + w), xs), ("y", (y, y + h / 2, y + h), ys)):
+            best = None
+            for c in cands:
+                for t in targets:
+                    if abs(t - c) <= tol and (best is None or abs(t - c) < abs(best[0])):
+                        best = (t - c, t)
+            if best is not None:
+                if axis == "x":
+                    dx += best[0]
+                else:
+                    dy += best[0]
+                guides.append((axis, best[1]))
+        return dx, dy, guides
 
     def slice_rect(self, kid, sl):
         """Where slice sl of artboard kid is on the widget."""
@@ -1080,10 +1140,14 @@ class Canvas(SessionCanvas):
             self._read_view()
         if self.tool() == "artboard":
             x, y = self.to_page(pos)
+            if not e.modifiers() & Qt.ControlModifier:             # (where it starts settles on the other artboards' lines too)
+                x, y, _g = self.snap_point(x, y)
             self.drag = {"kind": "new", "from": (x, y), "at": pos, "moved": False, "rect": None}
             return True
         if self.tool() == "slice":
             x, y = self.to_page(pos)
+            if not e.modifiers() & Qt.ControlModifier:
+                x, y, _g = self.snap_point(x, y)
             self.drag = {"kind": "slice", "from": (x, y), "at": pos, "moved": False, "rect": None}
             return True
         if self.tool() == "select" and pv.shape_tool is None and pv.pen is None and pv.text_box is None:
@@ -1165,14 +1229,20 @@ class Canvas(SessionCanvas):
             return True
         d["moved"] = True
         x, y = self.to_page(pos)
+        free = bool(e.modifiers() & Qt.ControlModifier)          # (Ctrl: no settling, as a layer's drag)
+        d["guides"] = []
         if d["kind"] in ("new", "slice"):
             x0, y0 = d["from"]
+            if not free:                                         # (the corner dragged settles on the artboards' edges and middles)
+                x, y, d["guides"] = self.snap_point(x, y)
             d["rect"] = (round(min(x0, x)), round(min(y0, y)), round(abs(x - x0)), round(abs(y - y0)))
         else:
             k = self.scale()
             dx, dy = (pos.x() - d["at"].x()) / k, (pos.y() - d["at"].y()) / k
             bx, by, w, h = d["was"]
             if d["kind"] == "move":
+                if not free:                                     # (its edges and middle settle on the other artboards')
+                    dx, dy, d["guides"] = self.snap_rect((bx + dx, by + dy, w, h), d.get("kids") or [d["kid"]], dx, dy)
                 d["rect"] = (round(bx + dx), round(by + dy), w, h)
                 d["rects"] = [(round(x0 + dx), round(y0 + dy), w0, h0) for x0, y0, w0, h0 in d.get("all_was") or [d["was"]]]
             else:

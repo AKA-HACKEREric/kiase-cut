@@ -462,7 +462,7 @@ class ArtboardTests(Base):
         k = w.canvas.scale()
         was = w.canvas.board_rect(self.b)
         others = {q: r for q, r in self.rects().items() if q != self.b}
-        drag(pv, label, label + QPointF(0, 120))
+        drag(pv, label, label + QPointF(0, 120), CTRL)                    # (Ctrl: not settling on the others' lines)
         shots.settle()
         x, y, _w, _h = document.rect_of(self.root, self.b)
         self.assertEqual(x, 1380)
