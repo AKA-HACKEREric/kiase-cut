@@ -81,6 +81,18 @@ def first_artboard(root, page=None):
     return next(iter(artboard_ids(root, page)), None)
 
 
+def first_level(root, page=None, make=False):
+    """The level to open on page (None: the document's first page that is not a component's): its first artboard, else its
+    pasteboard (a page may have no artboard) - made when make and it has none; None when there is neither."""
+    pg = page if page is not None else next((g for g in pages(root) if not g.get("component")), None)
+    if pg is None:
+        return first_artboard(root)
+    kid = first_artboard(root, pg)
+    if kid is None:
+        kid = pasteboard(root, pg, make)
+    return kid
+
+
 def add_artboard(root, page, size=ARTBOARD, name=None, at=None):
     """A new empty artboard on page (at: its top left corner on the page; else right of the others). Its compound id."""
     comps = root["compounds"]
@@ -94,11 +106,14 @@ def add_artboard(root, page, size=ARTBOARD, name=None, at=None):
     return kid
 
 
-def add_page(root, name=None, size=ARTBOARD):
-    """A new page with one empty artboard. The page."""
+def add_page(root, name=None, size=ARTBOARD, empty=False):
+    """A new page with one empty artboard (empty: none - only its pasteboard). The page."""
     pg = {"id": _new_page_id(), "name": name or "頁面 {n}".format(n=len(pages(root)) + 1), "artboards": []}
     pages(root).append(pg)
-    add_artboard(root, pg, size)
+    if empty:
+        pasteboard(root, pg)
+    else:
+        add_artboard(root, pg, size)
     return pg
 
 
@@ -254,12 +269,11 @@ def new_artboard(root, page, size=ARTBOARD, at=None, name=None, beside=None):
 
 
 def delete_artboard(root, kid):
-    """Artboard kid and its layers taken off its page (a page keeps one artboard at least: EditError)."""
+    """Artboard kid and its layers taken off its page (the last one too: the page then has only its pasteboard)."""
     pg = page_of(root, kid)
     if pg is None or place_of(root, kid) is None:
         raise edit.EditError("no such artboard")
-    if len(artboard_ids(root, pg)) < 2:
-        raise edit.EditError("a page keeps one artboard")
+    pasteboard(root, pg)
     pg["artboards"] = [a for a in pg["artboards"] if a["kid"] != kid]
     root["compounds"].pop(kid, None)
     project.link(root)
@@ -675,6 +689,21 @@ def new(size=ARTBOARD):
         edit.ROOTS.pop()
     project.link(root)
     return root, pg["artboards"][0]["kid"]
+
+
+def new_empty(size=ARTBOARD):
+    """(root, pasteboard id) of a new document with no artboard: one page holding only its pasteboard (畫板 are made by
+    the user: the artboard tool, 新增畫板)."""
+    root = project.new(*size, FPS)
+    root["design"] = {"frame": 0}
+    root["pages"] = []
+    edit.ROOTS.append(root)
+    try:
+        pg = add_page(root, empty=True)
+    finally:
+        edit.ROOTS.pop()
+    project.link(root)
+    return root, pg["pasteboard"]
 
 
 def _shape(root, level, key, c1, c2, name, x, y, w=None, h=None):

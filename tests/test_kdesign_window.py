@@ -276,7 +276,7 @@ class SaveTests(Base):
         w = self.window()
         QTest.mouseClick(w.home.new_btn, Qt.LeftButton)
         s = w.session
-        first = s.kid
+        first = s.add_artboard((1280, 840), (0, 0))                          # (a new document has no artboard)
         self.draw(w, "shape.star")
         star = s.primary
         phone = w.new_artboard((393, 852))
@@ -377,6 +377,7 @@ class UnsavedTests(Base):
     def dirty(self):
         w = self.window()
         doc = w.new_document()
+        w.new_artboard((1280, 840))
         self.draw(w)
         return w, doc
 

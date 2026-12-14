@@ -280,7 +280,7 @@ class SkeletonTests(unittest.TestCase):
         shots.settle()
         self.assertEqual((len(w.docs), w.current, w.topbar.tabs.count()), (2, 1, 2))
         self.assertEqual(w.session.selected_ids, set())
-        self.assertEqual(layer_ids(w), ["@ab:" + w.session.kid])        # (an empty document: its artboard's row)
+        self.assertEqual(layer_ids(w), [])                              # (an empty document: no artboard, no layer)
         w.add_shape("shape.star")
         star = w.session.primary
         self.assertIsNotNone(star)
@@ -291,7 +291,7 @@ class SkeletonTests(unittest.TestCase):
         self.assertIs(w.stage.canvases.currentWidget(), w.preview)
         w.cycle_tab(1)                                                 # (Ctrl+Tab)
         self.assertEqual(w.session.selected_ids, {star})
-        self.assertEqual(layer_ids(w), ["@ab:" + w.session.kid, star])
+        self.assertEqual(layer_ids(w), [star])                          # (on the pasteboard: a row of its own)
         w.close_document(1, ask=False)                                 # (its star is not saved: test_kdesign_window asks)
         self.assertEqual(len(w.docs), 1)
         self.assertEqual(w.session.selected_ids, {rect["id"]})

@@ -68,8 +68,10 @@ class OptionTests(Base):
         self.assertFalse(pv.show_snap_lines)
         self.assertEqual(pv.grid_size, 16)
         self.assertEqual(options.get("nudge_big"), 25.0)
-        doc = self.w.new_document()
-        lvl = doc.session.level()
+        doc = self.w.new_document()                                          # (no artboard: 新增畫板 makes one of the size set)
+        self.assertEqual(doc.session.boards(), [])
+        kid = self.w.new_artboard(self.w.design.new_size)
+        lvl = doc.session.root["compounds"][kid]
         self.assertEqual((lvl["width"], lvl["height"]), (400, 300))
         self.assertFalse(lvl.get("design_fill_on", True))
         self.assertEqual(self.w.preview.nudge_steps, (2.0, 25.0))            # (a new tab's canvas too)

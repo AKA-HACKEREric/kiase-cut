@@ -120,6 +120,9 @@ class ArtboardTests(Base):
         w.copy_layers()
         s.add_page()
         first = s.kid
+        self.assertTrue(s.on_pasteboard())                             # (a new page has no artboard)
+        b = s.add_artboard((300, 200))
+        first = b
         made = w.paste_layers()
         self.assertEqual(document.page_of(s.root, made[0]), s.page)
         self.assertEqual(len(s.boards()), 2)
@@ -129,6 +132,7 @@ class ArtboardTests(Base):
         self.assertEqual((x, y), (fx_ + fw + document.ARTBOARD_GAP, fy))          # (right of that page's content)
         doc = self.other_tab(w)
         s2 = doc.session
+        s2.add_artboard((300, 200))                                   # (a new document has none of its own)
         made = w.paste_layers()
         self.assertEqual(len(s2.boards()), 2)
         lvl = s2.root["compounds"][made[0]]
@@ -144,13 +148,11 @@ class ArtboardTests(Base):
         b = s.add_artboard((300, 200))
         s.pick_boards([a, b], a)
         w.copy_layers(cut=True)
-        self.assertEqual(len(s.boards()), 1)                           # (as 刪除: the last of them stays)
+        self.assertEqual(len(s.boards()), 0)                           # (as 刪除: all of them go, the pasteboard stays)
         self.assertEqual(len(w.clipboard["boards"]), 2)
-        s.select_artboard()
-        w.copy_layers(cut=True)
-        self.assertEqual(len(s.boards()), 1)
-        made = w.paste_layers()
-        self.assertEqual(len(made), 1)
+        made = w.paste_layers()                                        # (back on the page that has none now)
+        self.assertEqual(len(made), 2)
+        self.assertEqual(len(s.boards()), 2)
 
     def test_a_page_is_copied_whole(self):
         w, s = self.demo()
@@ -590,7 +592,8 @@ class ComponentTests(Base):
         self.assertEqual([c["compound_id"] for c in shown], [new])
         self.assertEqual(len({c["id"] for _k, c in document.instances(s2.root, new)}), 1)
         used = {c.get("compound_id") for comp in s2.root["compounds"].values() for c in project.walk_clips(comp["tracks"])}
-        mine = {x["kid"] for g in document.pages(s2.root) for x in g["artboards"]}
+        mine = {x["kid"] for g in document.pages(s2.root) for x in g["artboards"]} | \
+            {g.get("pasteboard") for g in document.pages(s2.root)}
         self.assertFalse([k for k, v in s2.root["compounds"].items() if k not in used | mine and not v.get("fit")])   # (nothing left behind)
 
     def test_in_its_own_document_it_is_shared_as_ever(self):

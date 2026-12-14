@@ -1085,6 +1085,7 @@ class DesignPanel(QWidget):
             self.fields["export_rows"].append((scale, suffix, form))
         go = QPushButton(tr("匯出已選擇的") if clips else tr("匯出切圖") if sl else tr("匯出畫板"))
         go.clicked.connect(lambda: self.win.export_selected(self.export_rows))
+        go.setEnabled(bool(clips or sl or self.win.session.boards()))       # (a page with no artboard: nothing to export)
         self.fields["export_go"] = go
         exp.form.addWidget(go)
         if len(self.win.session.boards()) > 1:               # (several artboards: each as a file of its own)
@@ -1109,7 +1110,7 @@ class DesignPanel(QWidget):
         """The artboard 匯出畫板 writes: the open one (on the pasteboard: the page's first)."""
         s = self.win.session
         boards = s.boards()
-        return s.root["compounds"][s.kid if s.kid in boards else boards[0]]
+        return s.root["compounds"][s.kid if s.kid in boards or not boards else boards[0]]
 
     def slices(self):
         """The rows become @1x, @2x and @3x of the first row's format."""

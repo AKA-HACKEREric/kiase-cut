@@ -353,6 +353,7 @@ class DesignWindow(QMainWindow):
         pv.whole_px = True                               # (a drag ends on whole px; Ctrl: free, with the fractions shown)
         options.apply(pv)                                # (偏好設定: 微調與吸附, 格線與參考線 - whole_px is 吸附到像素)
         doc.canvas.show_grids = self.layout_grids_on()
+        s.new_fill = options.get("new_fill")             # (偏好設定 > 新文件: a new artboard's fill)
         if options.get("remember_view"):                 # (尺規 / 格線 as they were last left)
             pv.show_rulers, pv.show_grid = options.get("show_rulers"), options.get("show_grid")
         pv.grab_keys = self._grab_free                   # (G / S grab as in KiaseCut; R is 矩形 here: never a key a KiaseDesign command has)
@@ -390,12 +391,21 @@ class DesignWindow(QMainWindow):
     def new_document(self):
         """+ / 新增: a new, empty document in a tab of its own, in front."""
         self._untitled += 1
-        root, kid = document.new((options.get("new_width"), options.get("new_height")))
-        fill = options.get("new_fill")                     # (偏好設定 > 新文件: its artboard's fill; none: transparent)
-        root["compounds"][kid]["design_fill_on"] = bool(fill)
-        if fill:
-            root["compounds"][kid]["design_fill"] = fill[:7]
+        root, kid = document.new_empty()                   # (no artboard: the user makes them - the artboard tool, 新增畫板)
         return self._show_new(Document(root, kid, tr("未命名 {n}").format(n=self._untitled)))
+
+    @staticmethod
+    def _first_level(root):
+        """The level a document opens at: its first artboard, else its first page's pasteboard (made when it has none; a
+        document with no page gets an empty one)."""
+        edit.ROOTS.append(root)
+        try:
+            kid = document.first_level(root, make=True)
+            if kid is None:
+                kid = document.add_page(root, empty=True)["pasteboard"]
+        finally:
+            edit.ROOTS.pop()
+        return kid
 
     def _show_new(self, doc):
         self._add_doc(doc)
@@ -434,13 +444,7 @@ class DesignWindow(QMainWindow):
         except Exception as exc:                             # (a file no rule above foresaw: told, never a crash)
             self.failed(tr("無法開啟「{name}」").format(name=name), exc)
             return None
-        kid = document.first_artboard(root)
-        if kid is None:                                      # (a file without one artboard: the window shows artboards)
-            edit.ROOTS.append(root)
-            try:
-                kid = document.add_page(root)["artboards"][0]["kid"]
-            finally:
-                edit.ROOTS.pop()
+        kid = self._first_level(root)
         prefs.add_recent(path)
         return self._show_new(Document(root, kid, path=path, kept=kept))
 
@@ -455,7 +459,7 @@ class DesignWindow(QMainWindow):
         except Exception as exc:
             self.failed(tr("無法開啟「{name}」").format(name=name), exc)
             return None
-        kid = document.first_artboard(root)
+        kid = self._first_level(root)
         prefs.add_recent(path)
         doc = self._show_new(Document(root, kid, path=path, free=src))
         if src.warnings:
@@ -906,7 +910,7 @@ class DesignWindow(QMainWindow):
             if path and any(d.path and os.path.normcase(d.path) == os.path.normcase(path) for d in self.docs):
                 path = None                                          # (open already, as saved: this one beside it)
             title = t.get("title") or tr("未命名")
-            kid = document.first_artboard(root)
+            kid = self._first_level(root)
             doc = Document(root, kid, untitled=title if path else tr("{name}（復原）").format(name=title), path=path,
                            kept=kept if path else None)
             doc.mark_unsaved()
@@ -1529,6 +1533,8 @@ class DesignWindow(QMainWindow):
         elif self.workspace_custom():
             self.set_workspace(None, 100.0)
         self.design.new_size = (v["new_width"], v["new_height"])
+        for d in self.docs:
+            d.session.new_fill = v["new_fill"]
         self.refresh()
 
     def set_view(self, what, on):
@@ -2100,6 +2106,8 @@ class DesignWindow(QMainWindow):
         else:
             ids = [c["id"] for c in s.selected_clips()]
             boards = s.boards()
+            if not ids and not boards:
+                return None
             payload = clipboard.copy_layers(s.root, s.kid, ids) if ids else \
                 clipboard.copy_artboards(s.root, [s.kid if s.kid in boards else boards[0]])
             text = sysclip.svg(payload)
@@ -2672,8 +2680,13 @@ class DesignWindow(QMainWindow):
                 s.order_artboards(order)
 
     def new_artboard(self, size):
-        """An artboard of size (width, height) where it covers no other, picked and in view."""
-        kid = self.session.add_artboard(size)
+        """An artboard of size (width, height) where it covers no other (the page's first: in the middle of what is seen),
+        picked and in view."""
+        at = None
+        if not self.session.boards():
+            cx, cy = self.canvas.to_page(self.visible_rect().center())
+            at = (round(cx - size[0] / 2), round(cy - size[1] / 2))
+        kid = self.session.add_artboard(size, at)
         if kid:
             if self.tool == "artboard":
                 self.set_tool("select")
@@ -2877,7 +2890,7 @@ class DesignWindow(QMainWindow):
             return out
         if not clips:
             boards = s.boards()
-            for kid in (boards if every else [s.kid if s.kid in boards else boards[0]]):
+            for kid in (boards if every else [s.kid if s.kid in boards else boards[0]] if boards else []):
                 out.append((named(comps[kid].get("name") or "artboard"), document.artboard_view(root, kid), None, None, comps[kid]))
             return out
         lvl = s.level()

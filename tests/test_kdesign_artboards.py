@@ -201,9 +201,7 @@ class ModelTests(unittest.TestCase):
         edit.set_param(dst, named(self.root, new, "Star")["id"], "transform", "x", -0.9)      # (a group's content is its own)
         self.assertNotEqual(named(self.root, new, "Star")["transform"]["x"], named(self.root, self.a, "Star")["transform"]["x"])
 
-    def test_a_page_keeps_one_artboard_and_the_order_names_them_all(self):
-        with self.assertRaises(edit.EditError):
-            document.delete_artboard(self.root, self.a)
+    def test_the_last_artboard_can_go_and_the_order_names_them_all(self):
         b = document.new_artboard(self.root, self.page, (100, 100))
         c = document.new_artboard(self.root, self.page, (100, 100))
         document.order_artboards(self.root, self.page, [self.a, c, b])           # (top first)
@@ -214,6 +212,10 @@ class ModelTests(unittest.TestCase):
         document.delete_artboard(self.root, c)
         self.assertNotIn(c, self.root["compounds"])
         self.assertEqual(document.artboard_ids(self.root, self.page), [b, self.a])
+        document.delete_artboard(self.root, b)
+        document.delete_artboard(self.root, self.a)                              # (the last one too: the pasteboard stays)
+        self.assertEqual(document.artboard_ids(self.root, self.page), [])
+        self.assertEqual(document.first_level(self.root, self.page), document.pasteboard(self.root, self.page, False))
 
 
 class CanvasTests(Base):
@@ -580,8 +582,9 @@ class ArtboardTests(Base):
             s.select_artboard(kid)
             w.layer_action("delete")
         s.select_artboard(self.a)
-        w.layer_action("delete")                                          # (the last one stays)
-        self.assertEqual(s.boards(), [self.a])
+        w.layer_action("delete")                                          # (the last one goes too: the pasteboard is open)
+        self.assertEqual(s.boards(), [])
+        self.assertTrue(s.on_pasteboard())
 
 
 class ManyArtboardsTests(Base):
@@ -615,8 +618,8 @@ class ManyArtboardsTests(Base):
         w.artboard_action("delete")
         self.assertEqual(len(s.boards()), n)
         s.pick_boards(s.boards())
-        w.artboard_action("delete")                                        # (a page keeps one)
-        self.assertEqual(len(s.boards()), 1)
+        w.artboard_action("delete")                                        # (all of them: a page may have none)
+        self.assertEqual(len(s.boards()), 0)
 
     def test_a_click_on_one_of_several_picks_it_alone(self):
         s, w = self.s, self.w
