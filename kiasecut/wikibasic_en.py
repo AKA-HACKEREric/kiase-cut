@@ -120,10 +120,22 @@ GUIDES_BASIC = {
 <li>Press Apply (Ctrl+Enter). It only works when there are exactly as many lines as clips; Revert drops your changes.</li>
 </ol>
 <p>This is the fastest way to paste in a script: time the clips first, then paste every line at once.</p>
+<h3>Auto subtitles and the subtitle list</h3>
+<p>Edit ▸ Auto subtitles… listens to the selected sound clips, makes each line a text clip and remembers <b>when every character is said</b>. Then the Subtitle list panel opens (the Window menu opens it too), with every line of one track:</p>
+<ul>
+<li>Click a line: the playhead goes to it and its clip is selected on the timeline. Double-click it (or just type) to change its words.</li>
+<li><b>Enter</b> while typing cuts the line in two at the cursor, at the time that character is said.</li>
+<li><b>Backspace</b> at the start of a line joins it to the line before; <b>Delete</b> at its end brings the next line in. ↑ / ↓ go on typing in the line before / after.</li>
+<li>Right-click: split into words, split into characters (a clip each, for animated text), join, delete.</li>
+<li>The strip under the list shows the line's characters: drag a character's edge to move its time, click one to go there, double-click one to cut before it.</li>
+<li>Split lines again… cuts the whole track (or the selected lines) again by how many characters a line may have and how long a pause starts a new one, without listening again.</li>
+<li>Find / Replace with: next, replace in this line, replace all. Changed words keep the times of the characters around them.</li>
+<li>Import… reads .srt / .vtt subtitles onto a new track; Export writes .srt or .vtt.</li>
+</ul>
 <h3>Good to know</h3>
 <ul>
 <li>The Subtitles panel only changes <b>text clips</b> on <b>one track</b>; when other clips or other tracks are selected, it says so.</li>
-<li>Subtitle files such as SRT cannot be imported or exported yet. Subtitles in drafts imported from CapCut become ordinary text clips, which the Subtitles panel edits just the same.</li>
+<li>Subtitles in drafts imported from CapCut become ordinary text clips, which the Subtitles panel and the subtitle list edit just the same (a line without character times spreads them evenly over itself).</li>
 </ul>
 <h3>Try it yourself</h3>
 <ol>

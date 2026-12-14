@@ -74,6 +74,7 @@ from .project_manager import ProjectManager
 from .settings_dialog import SettingsDialog
 from .still_dialog import StillDialog
 from .subtitle_panel import SubtitlePanel
+from .subtitle_list import SubtitleList
 from .userlib_panel import UserLibraryPanel
 from .browsers import CATEGORY_BROWSER as BROWSER_OF, LazyPage, MinePage, SourceBrowser
 from .vfx_panel import VfxPanel, dropped_fx
@@ -807,6 +808,11 @@ class MainWindow(QMainWindow):
         beat_scroll.setWidgetResizable(True)
         self.subtitles = SubtitlePanel()
         self.subtitles.textsEdited.connect(lambda contents: self.apply("批量修改文字", edit.set_texts, contents))
+        self.subtitle_list = SubtitleList()             # 字幕列表 (subtitle_list.py): cut and join the lines of a track
+        self.subtitle_list.run = lambda label, fn, *a: self.apply(label, fn, *a)
+        self.subtitle_list.tracks_source = lambda: self.container()["tracks"] if self.proj else []
+        self.subtitle_list.seekRequested.connect(lambda us: self.seek(round(us / US * self.fps)))
+        self.subtitle_list.clipPicked.connect(self.pick_subtitle_clip)
 
         def tool(name, tip, fn, checkable=False):
             b = QPushButton()
@@ -1228,7 +1234,7 @@ class MainWindow(QMainWindow):
             "library": self.browsers["library"], "assets": self.browsers["assets"], "vfx": self.browsers["vfx"],
             "compounds": self.browsers["compounds"], "transitions": self.browsers["transitions"], "preview": center, "inspector": scroll, "effects": self.effects_host, "soundlib": self.clip_sound.library,
             "mask": mask_scroll, "beats": beat_scroll, "subtitles": self.subtitles, "curves": curve_scroll, "rack": self.rack_panel,
-            "nodes": self.nodes, "keysheet": self.keysheet, "timeline": lower, "layers": self.layers_dock,
+            "nodes": self.nodes, "keysheet": self.keysheet, "subtitle_list": self.subtitle_list, "timeline": lower, "layers": self.layers_dock,
             "tools": ToolStrip(self)})
         self.tool_strip = self.panels["tools"].widget()
         self.panels.set_usable("layers", False)
@@ -1242,6 +1248,7 @@ class MainWindow(QMainWindow):
         self.panels.maximizedChanged.connect(
             lambda key, on: nd.set_fullscreen_mode(on) if key == "nodes" else None)
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
+        self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
         for key, split in (("split/curves", cv.split), ("split/component", self.tl_split),
                            ("split/layers", self.layers.split)):     # where their lines were dragged to
             state = self.settings().value(key)
@@ -4131,8 +4138,21 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(tr("先在時間軸上選取有聲音的片段"), 3000)
             return
         dlg = autosub_dialog.AutoSubDialog(clips, self.container()["tracks"], self)
-        dlg.resultReady.connect(lambda items, tid: self.apply("自動字幕", edit.add_subtitles, items, tid))
+        dlg.resultReady.connect(lambda items, tid: self.subtitles_made(self.apply("自動字幕", edit.add_subtitles, items, tid)))
         dlg.exec()
+
+    def subtitles_made(self, clips):
+        """自動字幕 is done: the 字幕列表 shows its track."""
+        if clips:
+            self.panels.show("subtitle_list")
+            self.subtitle_list.show_level(self.container()["tracks"], {clips[0]["id"]})
+
+    def pick_subtitle_clip(self, cid):
+        """A line clicked in the 字幕列表: its clip is the timeline's selection."""
+        self.timeline.selected_id = cid
+        self.timeline.selected_ids = {cid}
+        self.timeline.update()
+        self.refresh_inspector()
 
     def apply_each(self, label, fn, ids, *args, merge=None):
         """fn(level, clip id, *args) for every clip of a selection, as one undo step."""
@@ -7183,8 +7203,13 @@ class MainWindow(QMainWindow):
             panel.fadeChosen.connect(lambda cid, fade: self.on_transition_action("sound", cid, fade))
             panel.paramChosen.connect(lambda cid, pid, v: self.on_transition_action("param", cid, (pid, v)))
 
+    def refresh_subtitle_list(self):
+        if self.subtitle_list.isVisible():
+            self.subtitle_list.show_level(self.container()["tracks"] if self.proj else [], self.timeline.selected_ids)
+
     def refresh_inspector(self):
         sel = self.timeline.selected
+        self.refresh_subtitle_list()
         shown = frozenset(c["id"] for c in self.timeline.selected_clips() if (c.get("asset") or {}).get("family") == "empty") \
             if self.proj else frozenset()
         if shown != getattr(self, "_empties_shown", frozenset()):     # 空物體 show while they are selected: draw again
@@ -7827,6 +7852,8 @@ class MainWindow(QMainWindow):
             self.fullscreen.set_position(pos, self.length, self.fps)
         self.timeline.set_position(pos, follow=self.playing or getattr(self, "follow", True), playing=self.playing)
         self.show_time()
+        if self.subtitle_list.isVisible():
+            self.subtitle_list.set_playhead(round(self.playhead_us()))
         if self.audio_page_open():
             self.audio_page.after_frame(img)
         sel = self.timeline.selected
