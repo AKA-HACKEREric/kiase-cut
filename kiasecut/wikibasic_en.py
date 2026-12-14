@@ -33,42 +33,42 @@ GUIDES_BASIC = {
 </ol>
 <p>More typesetting (letter and line spacing, text boxes) comes in Intermediate, in [[guide:text_layout|Typesetting text]].</p>"""),
 
-    "guide:transitions": ("Making transitions", """<h1>Making transitions</h1>
-<p>A <b>transition</b> is how one clip turns into the next: a slow cross-fade, a push, a flash. KiaseCut has <b>no</b> list of transitions to drop between two clips yet; you make them yourself with keyframes and effects. It is not hard, and any look you want can be made.</p>
-<h3>Cross-fade (the most used)</h3>
-<p>The first picture fades out while the second one fades in.</p>
+    "guide:transitions": ("Transitions", """<h1>Transitions</h1>
+<p>A <b>transition</b> is how one clip turns into the next: a slow cross-fade, a push, a flash. KiaseCut has a set of built-in transitions to drop on the junction of two clips; you can also make your own, or open a built-in one and change it.</p>
+<h3>Putting a transition in</h3>
 <ol>
-<li>Put the <b>second</b> clip on the <b>track above</b> the first, so the two overlap a little (say 1 second).</li>
-<li>Select the second clip and put the playhead at its start.</li>
-<li>In the Properties panel's Look tab set Opacity % to 0 and press its ◆.</li>
-<li>Move the playhead 1 second on ({{key:play.forward_second|Shift+→}}) and set the opacity to 100. A value that already has keyframes gets one at the playhead by itself when changed; no need to press ◆.</li>
-<li>Play it: during the overlap the second picture slowly covers the first.</li>
+<li>Open the Transition panel (next to the Library) and pick one under Built-in, Cross dissolve for example.</li>
+<li>Drag it onto the junction of two clips that <b>meet</b> on the same track. A transition block appears on the junction.</li>
+<li>Drag the block's edges to change its length; click the block to change its length, alignment, sound cross-fade and the transition's own parameters (the colour of a dip, say) in the Properties panel.</li>
+<li>Right-click the block: the overlap in the middle of the junction, before it or after it; Delete takes the transition off and leaves the clips.</li>
 </ol>
-<p>Why the track above? Upper tracks cover lower ones: as it goes from clear to solid, the picture below is slowly covered.</p>
-<h3>Push and zoom in</h3>
-<p>The same way, with other values:</p>
+<p>The clips themselves are not moved or lengthened: the overlap uses the <b>spare material</b> past their ends. Where there is none, the first / last frame is held, and the block is hatched to say so.</p>
+<h3>Laying one clip over another</h3>
+<p>While dragging a clip, <b>hold Shift</b> and lay it over the tail of the clip before it (or the head of the clip after it) on the same track: a crossed box shows the overlap, and letting go makes it a cross-fade. The part of the moved clip that lies on the other is not lost, it becomes spare material; both clips go on playing through the overlap as they were, keyframes and effects too. Without Shift, dragging works as before.</p>
+<h3>Built-in transitions</h3>
 <ul>
-<li><b>Push in from the right</b>: at the start of the second clip set Position X to 2 and press ◆ (0 is the middle of the picture, 1 its right edge, so 2 is outside it); half a second later set it back to 0 (a keyframe is added by itself).</li>
-<li><b>Zoom in</b>: Scale from 0 to 1 (1 is the original size).</li>
-<li><b>Fade in from black</b>: opacity 0 at the start of the clip, 100 a second later, with nothing underneath: it fades in from black.</li>
+<li><b>Cross dissolve, Dip to black, Dip to white, Flash</b>: a fade, through a colour, a quick flash (the flash stays as short however long the transition is).</li>
+<li><b>Push, Slide, Wipe</b>: each in four directions, ← → ↑ ↓.</li>
+<li><b>Zoom, Spin, Blur, Glitch, Pieces</b>.</li>
 </ul>
-<h3>Transitions made of effects</h3>
-<p>Effects work as transitions too: a moment of blur or a white flash around the cut.</p>
+<p>Right-click a built-in one ▸ Open to change (this project's copy): you change this project's copy, never another project's.</p>
+<h3>Making your own</h3>
 <ol>
-<li>Put the playhead a little before the cut between the two clips.</li>
-<li>Effects menu ▸ Add effect clip (at playhead) ▸ pick an effect (Blur or Flash, say). It is an <b>effect clip</b> on the timeline that works on every picture below it.</li>
-<li>Stretch the effect clip to cover a little before and after the cut.</li>
-<li>Select it, and in the Effects panel set Effect mix % to 0 at its start and press ◆, then change it to 100 at the cut and 0 at its end (keyframes are added by themselves).</li>
+<li>Transition panel ▸ This project ▸ <b>+ New transition</b>. It opens in a tab of its own.</li>
+<li>It holds two layers: <b>A</b> (the clip before) below and <b>B</b> (the clip after) above. They are ordinary layers: move, scale, turn, keyframe them, add effects and masks, put texts, shapes and light over or under them. Where the transition is used, A and B become the two real clips.</li>
+<li>The ruler runs 0 % - 100 %: on a junction of 0.5 s or 3 s the animation stretches alike. To keep a part (a flash, say) the same length always, mark it with {{key:play.mark_in|I}} and {{key:play.mark_out|O}}, right-click the ruler ▸ Make the In / Out range a fixed length (as long as it is in a 1 second transition, it always is).</li>
+<li>Right-click A or B ▸ Picture to preview with…: a picture or a video to see it better while you work; where it is used, the real clip shows.</li>
+<li>Back on the timeline, drag it from This project onto a junction.</li>
 </ol>
-<p>The built-in Shatter effect has Reverse (reassemble): one picture breaks apart and the next one comes together, which also makes a good transition.</p>
-<h3>Using one again</h3>
-<p>A finished transition (an effect clip on an upper track, for example) can be wrapped in a [[guide:compound|compound]] and saved with right-click ▸ Save to Library, ready to drag into any project.</p>
-<p>Transitions in drafts imported from CapCut are not imported; make them again in KiaseCut.</p>
+<p>More ways: the node editor's Add menu has <b>Transition ▸ A / B</b>, the two clips as node inputs (B's brightness as a mask, a displacement wipe…). The Pieces effect cuts the picture into strips, a grid or broken glass that fly off one after another: put it on A and keyframe Progress from 0 to 100 for a shattering transition. To decide the cut yourself, draw some shapes, select A and add the shapes, right-click ▸ Cut into pieces by shapes: each shape cuts out a piece of A to keyframe on its own. To let whoever uses it change a colour or a direction, make the value a parameter as in a [[guide:compound|component]], then change it in the Properties panel.</p>
+<h3>By hand with keyframes</h3>
+<p>You can do without one: put the second clip on the track above, overlapping the first a little, set its Opacity % to 0 at its start and press ◆, then 1 second on ({{key:play.forward_second|Shift+→}}) set it to 100: a cross-fade. Position X from 2 (outside the picture) to 0 pushes it in from the right; Scale from 0 to 1 zooms it in.</p>
+<p>Transitions in drafts imported from CapCut are not imported; put them in again in KiaseCut.</p>
 <h3>Try it yourself</h3>
 <ol>
-<li>Make a 1 second cross-fade between two pictures.</li>
-<li>Push a third picture in from the right.</li>
-<li>Fade the end of the video out to black over 2 seconds.</li>
+<li>Put a 1 second cross dissolve between two pictures, then make it 2 seconds.</li>
+<li>Hold Shift and drag a third picture onto the tail of the second.</li>
+<li>Make a new transition in which B spins in from small.</li>
 </ol>"""),
 
     "guide:speed": ("Speed", """<h1>Speed</h1>
