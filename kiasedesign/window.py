@@ -351,6 +351,7 @@ class DesignWindow(QMainWindow):
         pv.pixel_grid = self.pixel_grid_from() if self.pixel_grid_on() else 0.0
         pv.whole_px = True                               # (a drag ends on whole px; Ctrl: free, with the fractions shown)
         options.apply(pv)                                # (偏好設定: 微調與吸附, 格線與參考線 - whole_px is 吸附到像素)
+        doc.canvas.show_grids = self.layout_grids_on()
         if options.get("remember_view"):                 # (尺規 / 格線 as they were last left)
             pv.show_rulers, pv.show_grid = options.get("show_rulers"), options.get("show_grid")
         pv.grab_keys = self._grab_free                   # (G / S grab as in KiaseCut; R is 矩形 here: never a key a KiaseDesign command has)
@@ -1633,6 +1634,53 @@ class DesignWindow(QMainWindow):
         if len(clips) == 1:
             cid = clips[0]["id"]
             self.session.apply(label, lambda lvl: fn(lvl, cid, eid, *args))
+
+    # -- 佈局指南 (the open artboard's layout grids: document.grids) ---------------------------------------------------
+    def _grids_edit(self, fn, merge=None):
+        s = self.session
+        if s.on_pasteboard():
+            return
+
+        def edit_(level):
+            gs = [dict(g) for g in document.grids(level)]
+            fn(gs)
+            level["design_grids"] = gs
+            return True
+        s.apply("佈局指南", edit_, merge=merge)
+
+    def add_grid(self):
+        self._grids_edit(lambda gs: gs.append(document.new_grid("columns" if not gs else "grid" if gs[-1]["type"] == "rows" else
+                                                                 "rows" if gs[-1]["type"] == "columns" else "columns")))
+
+    def remove_grid(self, i):
+        self._grids_edit(lambda gs: 0 <= i < len(gs) and gs.pop(i))
+
+    def set_grid(self, i, key, v, merge=False):
+        """Layout grid i's key (type, visible, color, size, count, gutter, align, margin, offset, width) set to v."""
+        def fn(gs):
+            if not 0 <= i < len(gs):
+                return
+            g = gs[i]
+            if key == "type" and v != g["type"]:
+                keep = {k: g[k] for k in ("visible",) if k in g}
+                gs[i] = dict(document.new_grid(v), **keep)
+            elif key in ("count", "size"):
+                g[key] = max(1, int(round(v)))
+            elif key in ("gutter", "margin", "offset", "width"):
+                g[key] = round(float(v), 2)
+            else:
+                g[key] = v
+        self._grids_edit(fn, merge=("grid", i, key) if merge or key not in ("type", "visible", "align") else None)
+
+    def set_layout_grids(self, on):
+        """版面格線 (更多選項): the layout grids drawn - and settled on - on every tab's canvas."""
+        self._grids_shown = bool(on)
+        for d in self.docs:
+            d.canvas.show_grids = bool(on)
+            d.canvas.preview.update()
+
+    def layout_grids_on(self):
+        return getattr(self, "_grids_shown", True)
 
     def _board_rects(self):
         """{kid: (x, y, w, h)} of the artboards picked, when two or more are (else {})."""

@@ -61,7 +61,7 @@ COMMANDS = (
     ("design.fit_selection", N_("顯示選取"), ("Ctrl+2",)), ("design.fit_width", N_("符合寬度"), ("Ctrl+3",)),
     ("design.fit_height", N_("符合高度"), ("Ctrl+4",)), ("design.zoom_in", N_("放大（設計）"), ("Ctrl+=", "Ctrl++")),
     ("design.zoom_out", N_("縮小（設計）"), ("Ctrl+-",)), ("design.rulers", N_("尺規"), ("Ctrl+R",)),
-    ("design.grid", N_("格線（設計）"), ("Ctrl+'",)), ("design.new", N_("新增文件"), ("Ctrl+N",)),
+    ("design.grid", N_("格線（設計）"), ("Ctrl+'",)), ("design.layout_grids", N_("版面格線"), ("Ctrl+Shift+4",)), ("design.new", N_("新增文件"), ("Ctrl+N",)),
     ("design.open", N_("開啟文件…"), ("Ctrl+O",)), ("design.save", N_("儲存文件"), ("Ctrl+S",)),
     ("design.save_as", N_("另存新檔…（設計）"), ("Ctrl+Shift+S",)),
     ("design.close_tab", N_("關閉分頁"), ("Ctrl+W",)), ("design.next_tab", N_("下一個分頁"), ("Ctrl+Tab",)),

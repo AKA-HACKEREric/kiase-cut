@@ -428,6 +428,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.nudge_steps = (1, 10)                       # canvas px an arrow key moves the selection (with Shift: the second)
         self.grid_color = None                           # 格線's colour ("#rrggbbaa" / "#rrggbb"; None: a faint white)
         self.guide_color = None                          # the reference lines' colour (None: the theme's)
+        self.extra_snap = None                           # () -> ([x], [y]) canvas px more lines settle on (KiaseDesign's 佈局指南)
         self.measure = None                              # (selection rect, other rect) while Alt is held over another clip or the canvas
         self.guide_live = None                           # ([x], [y]) while a reference line is dragged
         self.show_guides = True                          # 輔助線: the frame, handles and notes drawn over the picture (off: just the picture)
@@ -1081,6 +1082,11 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         if self.snap_grid and s >= 1 and self.W / s <= 800 and self.H / s <= 800:
             xs += [i * s for i in range(int(self.W // s) + 1)]
             ys += [i * s for i in range(int(self.H // s) + 1)]
+        if self.extra_snap is not None:
+            more = self.extra_snap()
+            if more:
+                xs += list(more[0])
+                ys += list(more[1])
         return xs, ys
 
     def _guide_at(self, m, k):

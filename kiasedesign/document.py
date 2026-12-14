@@ -409,6 +409,69 @@ def move_artboard(root, kid, x, y):
     a["x"], a["y"] = int(round(x)), int(round(y))
 
 
+# 佈局指南 (Figma's layout grids): an artboard's design_grids, a list of
+#   {"type": "grid" | "columns" | "rows", "visible": bool, "color": "#rrggbbaa",
+#    "size": px (a grid's cell),
+#    "count", "gutter" (px between two), "align": "stretch" | "start" | "center" | "end",
+#    "margin" (px at both ends, stretch), "offset" (px from the edge it keeps to, the others), "width" (px each, the others)}
+GRID_TYPES = ("grid", "columns", "rows")
+GRID_COLOURS = {"grid": "#ff000019", "columns": "#ff00001a", "rows": "#0080ff1a"}
+
+
+def new_grid(kind="columns"):
+    """A layout grid as + makes it (Figma's: a 10 px grid; 5 columns or rows, stretched, gutter 20, margin 0)."""
+    if kind == "grid":
+        return {"type": "grid", "visible": True, "size": 10, "color": GRID_COLOURS["grid"]}
+    return {"type": kind, "visible": True, "count": 5, "gutter": 20, "align": "stretch", "margin": 0, "offset": 0,
+            "width": 80, "color": GRID_COLOURS[kind]}
+
+
+def grids(lvl):
+    """The artboard's layout grids (a list, maybe empty)."""
+    g = lvl.get("design_grids")
+    return [x for x in g if isinstance(x, dict) and x.get("type") in GRID_TYPES] if isinstance(g, list) else []
+
+
+def grid_bands(g, length):
+    """[(start, end)] px along the artboard's width (columns) or height (rows) of a columns / rows grid g on a side
+    length px long."""
+    n = max(1, int(g.get("count", 1) or 1))
+    gutter = float(g.get("gutter", 0) or 0)
+    how = g.get("align", "stretch")
+    if how == "stretch":
+        margin = float(g.get("margin", 0) or 0)
+        w = (length - 2 * margin - gutter * (n - 1)) / n
+        start = margin
+    else:
+        w = max(0.0, float(g.get("width", 0) or 0))
+        total = n * w + gutter * (n - 1)
+        off = float(g.get("offset", 0) or 0)
+        start = off if how == "start" else length - total - off if how == "end" else (length - total) / 2 + off
+    if w <= 0:
+        return []
+    return [(start + i * (w + gutter), start + i * (w + gutter) + w) for i in range(n)]
+
+
+def grid_lines(lvl):
+    """([x], [y]) px of the artboard the visible layout grids' edges are at - what a drag settles on (a square grid's
+    lines too while there are not too many)."""
+    W, H = lvl["width"], lvl["height"]
+    xs, ys = [], []
+    for g in grids(lvl):
+        if not g.get("visible", True):
+            continue
+        if g["type"] == "grid":
+            s = float(g.get("size", 0) or 0)
+            if s >= 1 and W / s <= 400 and H / s <= 400:
+                xs += [i * s for i in range(int(W // s) + 1)]
+                ys += [i * s for i in range(int(H // s) + 1)]
+        else:
+            bands = grid_bands(g, W if g["type"] == "columns" else H)
+            edges = [v for b in bands for v in b]
+            (xs if g["type"] == "columns" else ys).extend(edges)
+    return xs, ys
+
+
 def align_places(rects, how):
     """{kid: (x, y)}: the artboards rects ({kid: (x, y, w, h)}, two or more) lined up by how (left / hcenter / right /
     top / vcenter / bottom) to the box around them all; only those that move."""

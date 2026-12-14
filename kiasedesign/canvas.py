@@ -65,6 +65,14 @@ SIDES = {(-1, -1): Qt.SizeFDiagCursor, (1, 1): Qt.SizeFDiagCursor, (1, -1): Qt.S
          (0, -1): Qt.SizeVerCursor, (0, 1): Qt.SizeVerCursor, (-1, 0): Qt.SizeHorCursor, (1, 0): Qt.SizeHorCursor}
 
 
+def hexa_colour(spec):
+    """#rrggbb or #rrggbbaa (alpha last) as a QColor."""
+    c = QColor(spec[:7])
+    if len(spec) == 9:
+        c.setAlpha(int(spec[7:], 16))
+    return c
+
+
 def digest(*what):
     """Bytes that are the same for the same content (whichever dicts are one object), or None."""
     out = io.BytesIO()
@@ -598,6 +606,8 @@ class Canvas(SessionCanvas):
         self.worker.timeout.connect(self._draw_next)
         self._ready = True
         pv.paint_under, pv.paint_over = self.paint_under, self.paint_over
+        pv.extra_snap = self.grid_snap                     # (佈局指南: drags settle on the open artboard's columns and rows)
+        self.show_grids = True                             # 版面格線 (更多選項): the artboards' layout grids drawn
         pv.marks = dict(pvmod.MARKS, **DESIGN_MARKS)
         pv.boxes_stamp = lambda: self.pictures.generation    # (the layers' outlines measured once per change, not per paint)
         pv.track_digest = lambda tr: source.layered.digests.of(tr, self.stamp)      # (one look at each layer per change)
@@ -888,6 +898,8 @@ class Canvas(SessionCanvas):
             p.restore()
         for kid in self.others()[1]:
             self.pictures.paint(p, kid)
+        if self.show_grids:
+            self.paint_grids(p)
         p.setRenderHint(QPainter.Antialiasing, False)
         p.setFont(self.preview.font())
         fm = QFontMetricsF(p.font())
@@ -919,6 +931,57 @@ class Canvas(SessionCanvas):
                 if i == 0:
                     p.setPen(QColor(SELECT))
                     p.drawText(QPointF(r.x(), r.bottom() + fm.ascent() + 4), f"{round(w)} × {round(h)}")
+
+    def grid_snap(self):
+        """([x], [y]) canvas px of the open artboard's layout grids (Preview.extra_snap), or None."""
+        s = self.session
+        if not self.show_grids or s.on_pasteboard():
+            return None
+        return document.grid_lines(s.level())
+
+    def paint_grids(self, p):
+        """佈局指南: every artboard's visible layout grids in view, over its layers (bands of columns / rows, a square grid's lines)."""
+        seen = QRectF(self.preview.rect())
+        k = self.scale()
+        for kid in self.session.boards():
+            lvl = self.root["compounds"][kid]
+            gs = [g for g in document.grids(lvl) if g.get("visible", True)]
+            if not gs:
+                continue
+            r = self.board_rect(kid)
+            if not r.intersects(seen):
+                continue
+            p.save()
+            p.setClipRect(r.intersected(seen))
+            for g in gs:
+                col = hexa_colour(g.get("color") or document.GRID_COLOURS[g["type"]])
+                if g["type"] == "grid":
+                    step = float(g.get("size", 0) or 0) * k
+                    if step < 4:                                 # (too fine to see: not drawn)
+                        continue
+                    line = QColor(col)
+                    line.setAlpha(min(255, col.alpha() * 2 + 20))
+                    p.setPen(QPen(line, 1))
+                    x = r.left()
+                    while x <= r.right() + 0.5:
+                        if seen.left() - 1 <= x <= seen.right() + 1:
+                            p.drawLine(QPointF(round(x) + 0.5, r.top()), QPointF(round(x) + 0.5, r.bottom()))
+                        x += step
+                    y = r.top()
+                    while y <= r.bottom() + 0.5:
+                        if seen.top() - 1 <= y <= seen.bottom() + 1:
+                            p.drawLine(QPointF(r.left(), round(y) + 0.5), QPointF(r.right(), round(y) + 0.5))
+                        y += step
+                    continue
+                cols = g["type"] == "columns"
+                p.setPen(Qt.NoPen)
+                p.setBrush(col)
+                for a, b in document.grid_bands(g, lvl["width"] if cols else lvl["height"]):
+                    if cols:
+                        p.drawRect(QRectF(r.left() + a * k, r.top(), (b - a) * k, r.height()))
+                    else:
+                        p.drawRect(QRectF(r.left(), r.top() + a * k, r.width(), (b - a) * k))
+            p.restore()
 
     # -- the mouse: the open level follows the click; the artboards' labels and handles; the artboard tool ------------
     def tool(self):

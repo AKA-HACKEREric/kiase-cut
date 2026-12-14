@@ -294,7 +294,8 @@ class DesignPanel(QWidget):
         inst = (c["compound_id"], tuple((p["id"], p["kind"], p["name"]) for p in components.params(comp)),
                 tuple((k, document.label_of(s.root, k)) for k in document.components(s.root))) if comp else None
         key = (self.kind, self.tabs.currentIndex(), which, laid, c and c["type"], s.kid, self.show_all_colours,
-               len(self.export_rows), len(s.boards()) > 1, inst, len(s.picked_boards()) >= 2)
+               len(self.export_rows), len(s.boards()) > 1, inst, len(s.picked_boards()) >= 2,
+               tuple((g["type"], g.get("align", "stretch")) for g in document.grids(s.level())) if art else ())
         self.clip_ids = [k["id"] for k in clips]
         if key != self._key:
             self._key = key
@@ -338,7 +339,7 @@ class DesignPanel(QWidget):
         self.form.addWidget(section)
         return section
 
-    def number(self, key, label, lo, hi, step=1.0, decimals=0, suffix="", enabled=True):
+    def number(self, key, label, lo, hi, step=1.0, decimals=0, suffix="", enabled=True, tip=None):
         """A labelled number field (inspector.SpinBox): self.fields[key]; edited -> self.set_value(key, value). decimals
         shown only where the value has them (12, 12.5)."""
         box = QWidget()
@@ -360,6 +361,8 @@ class DesignPanel(QWidget):
         sp.setEnabled(enabled)
         lay.addWidget(sp, 1)
         self.fields[key] = sp
+        if tip:
+            box.setToolTip(tip)
         return box
 
     def swatch(self, key):
@@ -535,7 +538,79 @@ class DesignPanel(QWidget):
         fx.form.addWidget(ef.cat_bar)                          # (視覺 / 路徑: shown by EffectsPanel for an outline)
         fx.form.addWidget(ef)
         ef.show()
-        self.add(Section(tr("佈局指南"), [icon_button("plus", tr("佈局指南（尚未實作）"), enabled=False)]))
+        if art:
+            self._build_grids()
+
+    # -- 佈局指南: the artboard's layout grids (document.grids), each a row or two ----------------------------------------
+    GRID_NAMES = (("grid", N_("方格")), ("columns", N_("欄")), ("rows", N_("列")))
+    GRID_ALIGNS = {"columns": (("stretch", N_("延展")), ("start", N_("靠左")), ("center", N_("置中")), ("end", N_("靠右"))),
+                   "rows": (("stretch", N_("延展")), ("start", N_("靠上")), ("center", N_("置中")), ("end", N_("靠下")))}
+
+    def _build_grids(self):
+        win = self.win
+        sec = self.add(Section(tr("佈局指南"), [icon_button("plus", tr("新增佈局指南"), win.add_grid)]))
+        self.fields["grid_section"] = sec
+        for i, g in enumerate(document.grids(win.session.level())):
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            eye = icon_button("eye", tr("顯示 / 隱藏"), checkable=True)
+            eye.toggled.connect(lambda on, i=i: win.set_grid(i, "visible", on))
+            self.fields[f"grid{i}:visible"] = eye
+            row.addWidget(eye)
+            kind = QComboBox()
+            for key, name in self.GRID_NAMES:
+                kind.addItem(tr(name), key)
+            kind.activated.connect(lambda j, i=i, b=kind: win.set_grid(i, "type", b.itemData(j)))
+            self.fields[f"grid{i}:type"] = kind
+            row.addWidget(kind, 1)
+            if g["type"] == "grid":
+                row.addWidget(self.number(f"grid{i}:size", "▦", 1, 4096, tip=tr("格子大小")), 1)
+            else:
+                row.addWidget(self.number(f"grid{i}:count", "#", 1, 1000, tip=tr("數量")), 1)
+            sw = self.swatch(f"grid{i}:color")
+            row.addWidget(sw)
+            row.addWidget(icon_button("trash", tr("刪除這個佈局指南"), lambda _=False, i=i: win.remove_grid(i)))
+            sec.form.addLayout(row)
+            if g["type"] == "grid":
+                continue
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            how = QComboBox()
+            for key, name in self.GRID_ALIGNS[g["type"]]:
+                how.addItem(tr(name), key)
+            how.activated.connect(lambda j, i=i, b=how: win.set_grid(i, "align", b.itemData(j)))
+            self.fields[f"grid{i}:align"] = how
+            row.addWidget(how, 1)
+            if g.get("align", "stretch") == "stretch":
+                row.addWidget(self.number(f"grid{i}:margin", "⇤", -1e4, 1e4, tip=tr("邊距")), 1)
+            else:
+                row.addWidget(self.number(f"grid{i}:width", "W" if g["type"] == "columns" else "H", 0, 1e5, tip=tr("每一欄／列的寬度")), 1)
+                row.addWidget(self.number(f"grid{i}:offset", "⇤", -1e4, 1e4, tip=tr("偏移")), 1)
+            row.addWidget(self.number(f"grid{i}:gutter", "⇿", 0, 1e4, tip=tr("間距")), 1)
+            sec.form.addLayout(row)
+
+    def _fill_grids(self):
+        for i, g in enumerate(document.grids(self.win.session.level())):
+            f = self.fields
+            eye = f.get(f"grid{i}:visible")
+            if eye is None:
+                continue
+            on = bool(g.get("visible", True))
+            eye.blockSignals(True)
+            eye.setChecked(on)
+            eye.setIcon(drawn_icon("eye" if on else "eye_off"))
+            eye.blockSignals(False)
+            for key in ("type", "align"):
+                box = f.get(f"grid{i}:{key}")
+                if box is not None:
+                    box.setCurrentIndex(max(0, box.findData(g.get(key, "stretch"))))
+            for key in ("size", "count", "margin", "width", "offset", "gutter"):
+                sp = f.get(f"grid{i}:{key}")
+                if sp is not None and not sp.hasFocus():
+                    sp.show_value(float(g.get(key, 0) or 0))
+            sw = f.get(f"grid{i}:color")
+            if sw is not None:
+                sw.set(g.get("color") or document.GRID_COLOURS[g["type"]])
 
     # -- 文字: the font and its 樣式, size, spacing, alignment, how the box is sized, OpenType; 段落樣式 --------------------
     TEXT_UNIT = 11.13                                    # (textlayout.PX_PER_FONT_UNIT: a size of 1 is this many px of a 1080-high canvas)
@@ -1081,6 +1156,8 @@ class DesignPanel(QWidget):
                     f["gap_" + axis].show_value(round(sp[1], 2))
         if "layout_section" in f:
             self._fill_layout()
+        if "grid_section" in f:
+            self._fill_grids()
         if "radius" in f:
             f["radius"].setEnabled(self.kind == "artboard" or "radius" in (clips[0].get("asset") or {}))
         for k, v in vals.items():
@@ -1188,6 +1265,10 @@ class DesignPanel(QWidget):
         if key in ("new_w", "new_h"):
             self.new_size = (round(v), self.new_size[1]) if key == "new_w" else (self.new_size[0], round(v))
             return
+        if key.startswith("grid") and ":" in key:        # (佈局指南's numbers: grid<i>:<key>)
+            i, k = key[4:].split(":", 1)
+            self.win.set_grid(int(i), k, float(v))
+            return
         if key in ("gap_x", "gap_y"):                    # (間距: the layers or artboards picked spread with this gap)
             self.win.distribute(key[-1], float(v))
             return
@@ -1293,6 +1374,12 @@ class DesignPanel(QWidget):
         """The colour picker under a swatch: every colour tried is set at once (one undo step while it is open)."""
         from .colorpicker import popup
         s = self.win.session
+        if key.startswith("grid") and key.endswith(":color"):      # (a layout grid's colour, see-through)
+            i = int(key[4:].split(":", 1)[0])
+            pick = popup(button, qcolour(button.colour), beside=self, alpha=True, types=False)
+            pick.changed.connect(lambda col, i=i: self.win.set_grid(i, "color", rgba_hex(col), merge=True))
+            self.picker = pick
+            return pick
         if key == "workspace":
             pick = popup(button, self.win.workspace[0], beside=self, alpha=False, types=False)
             pick.changed.connect(lambda col: self.win.set_workspace(col.name(), self.win.workspace[1]))
