@@ -251,8 +251,8 @@ class SkeletonTests(unittest.TestCase):
         self.assertEqual(w.tool, "line")
         w.key_tool("select")
         self.assertEqual(w.tool, "select")
-        w.set_tool("slice")                                            # (not made yet: nothing happens)
-        self.assertEqual(w.tool, "select")
+        w.set_tool("slice")
+        self.assertEqual(w.tool, "slice")
         w.set_tool("artboard")
         self.assertEqual(w.tool, "artboard")
         w.set_tool("select")
@@ -383,8 +383,9 @@ class LunacyRoundThreeTests(unittest.TestCase):
         shots.settle(4)
         cards = [c for c in w.design.column.findChildren(Section) if c.parent() is w.design.column]
         titles = [c.title.text() for c in cards]
-        for t in ("約束條件", "自動佈局", "圖層", "填色", "邊框", "選取範圍", "效果", "佈局指南"):
+        for t in ("約束條件", "自動佈局", "圖層", "填色", "邊框", "選取範圍", "效果"):
             self.assertIn(t, titles)
+        self.assertNotIn("佈局指南", titles)                              # (an artboard's: test_kdesign_layout_grids)
         self.assertLess(titles.index("圖層"), titles.index("填色"))
         self.assertLess(titles.index("填色"), titles.index("邊框"))
         self.assertLessEqual(w.design.height(), w.stage.height())
