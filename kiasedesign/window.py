@@ -102,6 +102,9 @@ class Document:
 
     def __init__(self, root, kid, untitled="", path=None, kept=None, free=None):
         self.session = DesignSession(root, kid)
+        if self.session.history is not None:
+            from kiasecut.ui import habits
+            self.session.history.set_limit(habits.state["undo_limit"])     # (偏好設定 > 使用習慣: 復原步數上限)
         self.canvas = Canvas(self.session)
         self.untitled, self.path, self.kept = untitled, path, kept
         self.free = free                # (a Lunacy file it was opened from: freefile.Source - what is written back of it)
@@ -1533,8 +1536,11 @@ class DesignWindow(QMainWindow):
         elif self.workspace_custom():
             self.set_workspace(None, 100.0)
         self.design.new_size = (v["new_width"], v["new_height"])
+        from kiasecut.ui import habits
         for d in self.docs:
             d.session.new_fill = v["new_fill"]
+            if d.session.history is not None:
+                d.session.history.set_limit(habits.state["undo_limit"])
         self.refresh()
 
     def set_view(self, what, on):

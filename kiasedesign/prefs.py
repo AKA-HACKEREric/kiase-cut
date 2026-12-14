@@ -8,7 +8,7 @@
   KiaseCut's files, shared: each program keeps the other's keys in them as they are (keysets.parse) (WALLS.md #9).
 - 按鍵行為: the user's set is used (mousemap.load_active); with none chosen yet, the built-in Lunacy / Figma preset (the
   wheel scrolls, Ctrl + wheel zooms, Shift + wheel scrolls sideways, the middle button pans). The canvas's wheel follows it.
-- 使用習慣: habits.load. The settings dialog is KiaseCut's SettingsDialog with every other page hidden (it has no way to
+- 使用習慣: habits.load; of them the dialog shows the two that count here, on KiaseDesign's own page. The settings dialog is KiaseCut's SettingsDialog with every other page hidden (it has no way to
   build only some pages; WALLS.md #9).
 """
 import os
@@ -154,7 +154,8 @@ def load():
     return key
 
 
-PAGES = ("design_snap", "design_grid", "design_new", "design_ui", "habits", "shortcuts", "mouse")
+# (KiaseCut's own 使用習慣 page is the timeline's: not shown - the two habits that count here are on KiaseDesign's, options.HABITS)
+PAGES = ("design_snap", "design_grid", "design_new", "design_edit", "design_ui", "shortcuts", "mouse")
 
 
 def dialog(parent):
@@ -192,6 +193,7 @@ def applied(win, dlg, v):
     options.save(options.read(dlg))
     st = QSettings(*SETTINGS)
     habits.state.update(v["habits"])
+    habits.state.update(options.read_habits(dlg))      # (KiaseDesign's 使用習慣 page: the ones it shows)
     habits.save(st)
     habits.apply()
     shortcuts.apply()

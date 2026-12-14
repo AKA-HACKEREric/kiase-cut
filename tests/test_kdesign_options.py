@@ -5,6 +5,7 @@ artboard size and fill from 新文件."""
 import os
 import sys
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -47,7 +48,7 @@ class OptionTests(Base):
         dlg = prefs.dialog(self.w)
         self.addCleanup(dlg.deleteLater)
         shown = [dlg.keys[i] for i in range(dlg.categories.count()) if not dlg.categories.item(i).isHidden()]
-        self.assertEqual(shown[:4], [k for k, _ in options.PAGES])
+        self.assertEqual(shown, [k for k, _ in options.PAGES] + ["shortcuts", "mouse"])    # (KiaseCut's timeline habits: not shown)
         self.assertEqual(dlg.categories.currentRow(), dlg.keys.index("design_snap"))
         dlg._build_all()
         f = dlg.design_fields
@@ -84,6 +85,23 @@ class OptionTests(Base):
         pv.snap_objects = False
         dx, _dy, _g = pv._snap((0.0, 50.0, 0.0, 50.0), 52.0, 0.0, other, 7.0)
         self.assertEqual(dx, 52.0)
+
+    def test_the_habits_page_holds_only_what_counts_here_and_is_shared_with_kiasecut(self):
+        from kiasecut.ui import habits
+        was = dict(habits.state)
+        self.addCleanup(lambda: habits.state.update(was))
+        dlg = prefs.dialog(self.w)
+        self.addCleanup(dlg.deleteLater)
+        dlg._build_all()
+        self.assertEqual(set(dlg.design_habits), set(options.HABITS))
+        dlg.design_habits["drag_px"].setValue(9)
+        dlg.design_habits["undo_limit"].setValue(33)
+        dlg.applied.connect(lambda v: prefs.applied(self.w, dlg, v))
+        with unittest.mock.patch.object(habits, "save"):                      # (KiaseCut's settings stay as they are)
+            dlg.apply()
+        self.assertEqual((habits.state["drag_px"], habits.state["undo_limit"]), (9, 33))
+        self.assertEqual(self.w.session.history.limit, 33)
+        self.assertEqual(habits.state["delete"], was["delete"])               # (the timeline's: untouched)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ on a canvas (apply).
   格線與參考線  the grid's size and colour; the reference lines' colour; the snap lines' colour; from what zoom % the pixel grid shows
   新文件       a new document's artboard size, its fill and the workspace colour; the text tool's font; rulers / grid kept as
                they were last left
+  使用習慣     the two of KiaseCut's 使用習慣 that mean something here (how far a number is dragged for a step, how many undo
+               steps are kept) - KiaseCut's own settings, shared with it (HABITS); its page of timeline habits is not shown
   介面         language, interface scale (both at the next start) and whether the files open when it last closed open again
 """
 from PySide6.QtGui import QColor
@@ -30,7 +32,8 @@ DEFAULTS = {
 }
 PREFIX = "design/"
 PAGES = (("design_snap", N_("微調與吸附")), ("design_grid", N_("格線與參考線")), ("design_new", N_("新文件")),
-         ("design_ui", N_("介面")))
+         ("design_edit", N_("使用習慣")), ("design_ui", N_("介面")))
+HABITS = ("drag_px", "undo_limit")       # KiaseCut's 使用習慣 (habits.NUMBERS) that KiaseDesign has a use for: shared with it
 
 
 def get(key):
@@ -243,6 +246,26 @@ def _new_page(dlg):
     return form
 
 
+def _habit(dlg, key, suffix=""):
+    """A number box of one of KiaseCut's habits (HABITS), kept in dlg.design_habits."""
+    from kiasecut.ui import habits
+    _default, lo, hi = habits.NUMBERS[key]
+    b = QSpinBox()
+    b.setRange(lo, hi)
+    b.setSuffix(suffix)
+    b.setValue(habits.state[key])
+    dlg.design_habits[key] = b
+    return b
+
+
+def _edit_page(dlg):
+    form = _form(dlg)
+    form.addRow(tr("拖曳數字改一格要移動"), _habit(dlg, "drag_px", tr(" 像素")))
+    form.addRow(tr("復原步數上限"), _habit(dlg, "undo_limit", tr(" 步")))
+    form.addRow("", _note(tr("這一頁和 KiaseCut 共用。")))
+    return form
+
+
 def _ui_page(dlg):
     form = _form(dlg)
     lang = QComboBox()
@@ -258,7 +281,8 @@ def _ui_page(dlg):
     return form
 
 
-BUILDERS = {"design_snap": _snap_page, "design_grid": _grid_page, "design_new": _new_page, "design_ui": _ui_page}
+BUILDERS = {"design_snap": _snap_page, "design_grid": _grid_page, "design_new": _new_page, "design_edit": _edit_page,
+            "design_ui": _ui_page}
 
 
 def page_specs():
@@ -269,7 +293,7 @@ def page_specs():
 def _builder(key):
     def build(dlg):
         if not hasattr(dlg, "design_fields"):
-            dlg.design_fields, dlg.design_init = {}, values()
+            dlg.design_fields, dlg.design_init, dlg.design_habits = {}, values(), {}
         return BUILDERS[key](dlg)
     return build
 
@@ -289,6 +313,11 @@ def read(dlg):
                 else w.currentText().strip()
             out[k] = out[k] or ""
     return out
+
+
+def read_habits(dlg):
+    """{key: value} of KiaseCut's habits the dialog's KiaseDesign pages hold (HABITS; none when their page was not made)."""
+    return {k: w.value() for k, w in getattr(dlg, "design_habits", {}).items()}
 
 
 def save(vals):
