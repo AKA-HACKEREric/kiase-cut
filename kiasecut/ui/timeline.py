@@ -1156,7 +1156,7 @@ class Timeline(QWidget):
                 grad.setColorAt(at, col)
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(grad))
-            p.drawRoundedRect(r, 3, 3)
+            p.drawRect(r)
             a_held, b_held = transitions.held(j) if not d or d["id"] != j.b["id"] else (0, 0)
             marks = ([(self._x((hi - a_held) / US), r.right())] if a_held else []) + ([(r.left(), self._x((lo + b_held) / US))] if b_held else [])
             for x0, x1 in marks:                             # 停格: where a clip has no more material, its frame is held
@@ -1175,7 +1175,7 @@ class Timeline(QWidget):
                 p.drawLine(QPointF(cut, r.top() + 1), QPointF(cut, r.bottom() - 1))
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(theme.q("tl_guide") if picked else QColor(255, 255, 255, 200), 2 if picked else 1))
-            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
+            p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
             name = (comps.get(j.tr.get("id")) or {}).get("name") or ""
             if name and r.width() >= 40 and r.height() >= 12:
                 f0 = p.font()
@@ -1188,7 +1188,7 @@ class Timeline(QWidget):
                 pill = QRectF(r.left() + 3, r.top() + 2, tw + 8, p.fontMetrics().height() + 2)
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(0, 0, 0, 150))
-                p.drawRoundedRect(pill, 3, 3)
+                p.drawRect(pill)
                 p.setPen(QColor("#ffffff"))
                 p.drawText(pill, Qt.AlignCenter, text)
                 p.setFont(f0)
