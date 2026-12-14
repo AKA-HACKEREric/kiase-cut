@@ -178,5 +178,29 @@ class WholePxTests(Base):
         self.assertEqual(sp.textFromValue(138.25), "138.25")
 
 
+class CanvasFirstTests(Base):
+    """A pick or an edit is on the canvas before the panels are filled in (DesignWindow.canvas_first)."""
+
+    def test_the_canvas_is_painted_before_the_panels_refresh(self):
+        from kiasecut.ui import preview as pvmod
+        order = []
+        real_paint, real_refresh = pvmod.Preview.paintEvent, DesignWindow.refresh
+        pvmod.Preview.paintEvent = lambda pv, e: (order.append("canvas"), real_paint(pv, e))[1]     # (before the window is made)
+        DesignWindow.refresh = lambda win: (order.append("panels"), real_refresh(win))[1]
+        self.addCleanup(lambda: (setattr(pvmod.Preview, "paintEvent", real_paint), setattr(DesignWindow, "refresh", real_refresh)))
+        w = self.window(*document.demo())
+        s = w.session
+        c = s.level()["tracks"][-1]["clips"][0]
+        shots.settle(5)
+        del order[:]
+        s.select({c["id"]}, c["id"])
+        self.assertEqual(order[:2], ["canvas", "panels"])
+        self.assertEqual(w.preview.selected_ids, {c["id"]})                   # (what was painted: the pick)
+        del order[:]
+        s.apply("移動", lambda lvl: edit.set_param(lvl, c["id"], "transform", "x", 0.3))
+        self.assertEqual(order[:2], ["canvas", "panels"])
+        self.assertFalse(w.canvas.source.timer.isActive())                    # (its picture was drawn for that paint, not later)
+
+
 if __name__ == "__main__":
     unittest.main()
