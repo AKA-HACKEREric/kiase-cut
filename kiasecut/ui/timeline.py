@@ -110,7 +110,7 @@ from collections import OrderedDict
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit, QScrollBar, QTextEdit, QToolTip, QWidget
 
 from .. import build, components, curves, edit, features, project, shortcuts, transitions, waveform
@@ -360,6 +360,8 @@ class Timeline(QWidget):
     replaceDropped = Signal(str, str)                # media id (library item, "cmp:<id>" or "asset:…"), clip id: Alt + drop
     newTrackRequested = Signal(str, int, bool)       # clip id, start us, on top (else bottom)
     besideRequested = Signal(str, int, str)          # clip id, start us, the track whose spot was taken: a new one next to it
+    fixedRequested = Signal(int, int, bool)          # 轉場's own tab: from, to (us of it), on - a 固定長度 section
+    overlapRequested = Signal(str, int, str)         # clip id, start us, track id: Shift + drag laid it over a clip's head / tail (轉場)
     clipDragging = Signal(str, int, int)             # clip id, start us, duration us: while dragging
     grabCancelled = Signal()                         # a G grab was put back (Esc / right button)
     peaksReady = Signal(str)                         # emitted from the waveform thread
@@ -1084,13 +1086,14 @@ class Timeline(QWidget):
         return None
 
     def transition_rect(self, row, lo, hi):
-        """The block of an overlap lo - hi (us) on a row: over the junction, in the upper part of the clips."""
-        y, h = self.tops[row] + 3, self.base_h(row) - 8
+        """The block of an overlap lo - hi (us) on a row: over the two clips where they lie on each other, all but their
+        lower edge (where the clips' own ends are still grabbed)."""
+        y, h = self.tops[row] + 2, self.base_h(row) - 6
         x0, x1 = self._x(lo / US), self._x(hi / US)
         if x1 - x0 < TX_MIN_W:
             mid = (x0 + x1) / 2
             x0, x1 = mid - TX_MIN_W / 2, mid + TX_MIN_W / 2
-        return QRectF(x0, y + 1, x1 - x0, max(8.0, min(h - 2.0, round(h * 0.6))))
+        return QRectF(x0, y, x1 - x0, max(8.0, round(h * 0.78)))
 
     def _tx_hit(self, pos):
         """(row, Join, zone) of the transition block under pos - zone "start" / "end" (its edges: they change its length)
@@ -1118,6 +1121,10 @@ class Timeline(QWidget):
         if row is None or self.rows[row]["kind"] == "audio":
             return None
         track, best = self.rows[row], None
+        if transitions.FLAG in track:                    # over a transition's block: that junction (its transition replaced)
+            for j in transitions.joins(track):
+                if self.transition_rect(row, j.lo, j.hi).adjusted(-4, -40, 4, 40).contains(pos):
+                    return row, j.b
         for b in track["clips"]:
             a = transitions.before(track, b)
             if a is None or not transitions.can_join(a) or not transitions.can_join(b):
@@ -1139,30 +1146,51 @@ class Timeline(QWidget):
             if r.right() < max(self.header_w, self.paint_span[0] - 4) or r.left() > min(w, self.paint_span[1] + 4):
                 continue
             picked = j.b["id"] == self.picked_transition
+            track = self.rows[row]
+            ca, cb = clip_color(j.a, track), clip_color(j.b, track)
+            grad = QLinearGradient(r.topLeft(), r.topRight())      # A's colour giving way to B's: the two clips on each other
+            for at, col in ((0.0, ca), (1.0, cb)):
+                col = QColor(col)
+                col = QColor.fromHsvF(col.hsvHueF() if col.hsvHueF() >= 0 else 0.0, min(1.0, col.hsvSaturationF() * 1.3),
+                                      0.92 if picked else 0.78)
+                grad.setColorAt(at, col)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(236, 236, 240, 150 if picked else 105))
+            p.setBrush(QBrush(grad))
             p.drawRect(r)
-            if r.width() >= 14:                              # the lower right half darker: one picture giving way to the next
-                p.setBrush(QColor(20, 20, 24, 110))
-                p.drawPolygon(QPolygonF([r.bottomLeft(), r.topRight(), r.bottomRight()]))
             a_held, b_held = transitions.held(j) if not d or d["id"] != j.b["id"] else (0, 0)
             marks = ([(self._x((hi - a_held) / US), r.right())] if a_held else []) + ([(r.left(), self._x((lo + b_held) / US))] if b_held else [])
             for x0, x1 in marks:                             # 停格: where a clip has no more material, its frame is held
                 x0, x1 = max(x0, r.left()), min(x1, r.right())
                 if x1 - x0 >= 1:
                     p.fillRect(QRectF(x0, r.top(), x1 - x0, r.height()), QBrush(theme.q("warning"), Qt.BDiagPattern))
+            if r.width() >= 10:                              # the two clips crossing: A fading out, B coming in (an X)
+                inner = r.adjusted(2, 3, -2, -3)
+                p.setPen(QPen(QColor(255, 255, 255, 235), 2))
+                p.drawLine(inner.topLeft(), inner.bottomRight())
+                p.setPen(QPen(QColor(255, 255, 255, 235), 2, Qt.DashLine))
+                p.drawLine(inner.bottomLeft(), inner.topRight())
+            cut = self._x(j.b["start_us"] / US)               # the junction itself: where one clip ends and the next starts
+            if r.left() + 1 < cut < r.right() - 1:
+                p.setPen(QPen(QColor(0, 0, 0, 120), 1, Qt.DashLine))
+                p.drawLine(QPointF(cut, r.top() + 1), QPointF(cut, r.bottom() - 1))
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor("#ffffff") if picked else QColor(236, 236, 240, 220), 1.5 if picked else 1))
+            p.setPen(QPen(theme.q("tl_guide") if picked else QColor(255, 255, 255, 200), 2 if picked else 1))
             p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
             name = (comps.get(j.tr.get("id")) or {}).get("name") or ""
-            if name and r.width() >= 56 and r.height() >= 12:
+            if name and r.width() >= 40 and r.height() >= 12:
                 f0 = p.font()
                 f = QFont(f0)
                 f.setPointSizeF(max(6.5, f0.pointSizeF() - 1))
+                f.setBold(True)
                 p.setFont(f)
+                text = p.fontMetrics().elidedText("⇄ " + tr(name, "transition"), Qt.ElideRight, int(r.width() - 10))
+                tw = p.fontMetrics().horizontalAdvance(text)
+                pill = QRectF(r.left() + 3, r.top() + 2, tw + 8, p.fontMetrics().height() + 2)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(0, 0, 0, 150))
+                p.drawRect(pill)
                 p.setPen(QColor("#ffffff"))
-                p.drawText(r.adjusted(4, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft,
-                           p.fontMetrics().elidedText(tr(name, "transition"), Qt.ElideRight, int(r.width() - 8)))
+                p.drawText(pill, Qt.AlignCenter, text)
                 p.setFont(f0)
         p.restore()
 
@@ -1182,6 +1210,20 @@ class Timeline(QWidget):
             a.setCheckable(True)
             a.setChecked(now == key)
         menu.addSeparator()
+        swap = menu.addMenu(tr("換成"))
+        for key, (name, _make) in transitions.BUILTINS.items():
+            a = swap.addAction(tr(name, "transition"), lambda key=key: self.transitionAction.emit("replace", cid, transitions.BUILTIN + key))
+            a.setCheckable(True)
+            a.setChecked(tr_.get("id") == "tx_" + key)
+        own = [(k, c) for k, c in (self.proj.get("compounds") or {}).items()
+               if transitions.is_transition(c) and not (k.startswith("tx_") and k[3:] in transitions.BUILTINS)]
+        if own:
+            swap.addSeparator()
+            for k, c in sorted(own, key=lambda kc: kc[1].get("name") or ""):
+                a = swap.addAction(c.get("name") or k, lambda k=k: self.transitionAction.emit("replace", cid, k))
+                a.setCheckable(True)
+                a.setChecked(tr_.get("id") == k)
+        menu.addAction(tr("編輯這個轉場"), lambda: self.transitionAction.emit("edit", cid, tr_.get("id")))
         menu.addAction(tr("移除轉場"), lambda: self.transitionAction.emit("remove", cid, None))
         menu.exec(global_pos)
 
@@ -1365,6 +1407,7 @@ class Timeline(QWidget):
         w = self.width()
         p.fillRect(0, 0, w, RULER_H, theme.q("tl_ruler"))
         p.fillRect(0, RULER_H - 1, w, 1, QColor("#000000"))
+        txc = self.transition_level()
         steps = sorted({n / self.fps for n in (1, 2, 5, 10, 20)} | {0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300})
         step = next(s for s in steps if s * self.px_per_s >= 70)
         p.setPen(QColor("#4a4a50"))
@@ -1386,9 +1429,18 @@ class Timeline(QWidget):
                 x = self._x(t)
                 if x >= self.header_w and self.paint_span[0] - RULER_LABEL_W <= x <= self.paint_span[1] + 2:     # (a moving playhead repaints only near it; 2: a line's soft edge)
                     p.drawLine(int(x), RULER_H - 6, int(x), RULER_H)
-                    label = clock_code(t * US, self.fps)          # (the ruler keeps mm:ss whatever 時間顯示格式 is)
-                    p.drawText(int(x) + 3, RULER_H - 9, label if step < 1 else label[:5])
+                    if txc is not None:                  # 轉場's own tab: 0 - 100 % of it
+                        label = f"{t * US * 100 / max(txc.get('duration_us') or transitions.UNIT_US, 1):.0f}%"
+                    else:
+                        label = clock_code(t * US, self.fps)          # (the ruler keeps mm:ss whatever 時間顯示格式 is)
+                        label = label if step < 1 else label[:5]
+                    p.drawText(int(x) + 3, RULER_H - 9, label)
                 n += 1
+        for a, b in transitions.fixed(txc) if txc is not None else ():      # its 固定長度 sections: a band on the ruler
+            x0, x1 = max(self._x(a / US), self.header_w), self._x(b / US)
+            if x1 > x0:
+                p.fillRect(QRectF(x0, 0, x1 - x0, 5), QColor(255, 150, 40, 200))
+                p.fillRect(QRectF(x0, 5, x1 - x0, RULER_H - 5), QColor(255, 150, 40, 40))
         if self.mark_in is not None or self.mark_out is not None:
             a = self._x((self.mark_in or 0) / self.fps)
             b = self._x(((self.mark_out if self.mark_out is not None else
@@ -1522,6 +1574,14 @@ class Timeline(QWidget):
             self._draw_clip(p, dragged, y, d["start"], d["end"] - d["start"], ghost=True,
                             track=None if d.get("new") else self.rows[d["row"]], h=h,
                             lead=d["start"] - dragged["start_us"] if d["mode"] == "start" else 0)
+            if d.get("overlap"):                        # Shift: where it lies on the other clip - the cross-fade to be
+                lo, hi = d["overlap"]
+                box = QRectF(self._x(lo / US), y + 1, max(2.0, self._x(hi / US) - self._x(lo / US)), h - 2)
+                p.setPen(QPen(theme.q("tl_guide"), 2))
+                p.setBrush(QColor(255, 255, 255, 40))
+                p.drawRect(box)
+                p.drawLine(box.topLeft(), box.bottomRight())
+                p.drawLine(box.bottomLeft(), box.topRight())
         self._draw_matte_region(p)
         if self.band is not None:
             p.setPen(QPen(theme.q("tl_guide"), 1, Qt.DashLine))
@@ -1546,7 +1606,8 @@ class Timeline(QWidget):
                                tr("替換素材（{n} 個）").format(n=len(lit)) if len(lit) > 1 else tr("替換素材"))
         if self.drop_join is not None:                   # a transition dragged in: the junction it would go onto
             row, b = self.drop_join
-            lo, hi = transitions.span(b["start_us"], {"duration_us": transitions.DEFAULT_US})
+            j = transitions.join_of(self.rows[row], b) if transitions.KEY in b else None
+            lo, hi = (j.lo, j.hi) if j else transitions.span(b["start_us"], {"duration_us": transitions.DEFAULT_US})
             p.setPen(QPen(theme.q("tl_guide"), 2, Qt.DashLine))
             p.setBrush(QColor(255, 255, 255, 40))
             p.drawRect(self.transition_rect(row, lo, hi))
@@ -2570,13 +2631,16 @@ class Timeline(QWidget):
                 row = row if 0 <= row < len(self.rows) else None
             audio = self.rows[d["row0"]]["kind"] == "audio"
             d["new"] = None
+            d["overlap"] = None
             if row is not None and (self.rows[row]["kind"] == "audio") == audio and \
                     (row == d["row0"] or not project.locked(self.rows[row])):     # (never onto a locked track)
                 d["row"] = row
                 tr = self.rows[row]
                 if any(k is not c and k["start_us"] < d["end"] and k["start_us"] + k["duration_us"] > d["start"]
                        for k in tr["clips"]):
-                    d["new"] = "beside"                 # that spot is taken: a new track next to it (pictures above, sound below)
+                    d["overlap"] = self._overlap_span(c, tr, d["start"], d["end"]) if self._shift(e) else None
+                    if d["overlap"] is None:
+                        d["new"] = "beside"             # that spot is taken: a new track next to it (pictures above, sound below)
             elif row is None and not audio and pos.y() < RULER_H:
                 d["new"] = "top"                        # above the top layer: a new top track
             elif row is None and audio and pos.y() >= self.rows_end:
@@ -2598,6 +2662,35 @@ class Timeline(QWidget):
         e1 = d.get("end", e0) if d["mode"] != "start" else e0
         self.clipDragging.emit(c["id"], int(round(s1)), int(round(e1 - s1)))
         self.update()
+
+    @staticmethod
+    def _shift(e):
+        return bool((e.modifiers() | QApplication.queryKeyboardModifiers()) & Qt.ShiftModifier)
+
+    @staticmethod
+    def _overlap_span(c, track, s, e):
+        """(lo, hi) where clip c dropped at s - e on track would lie over one clip's head or tail (Shift + drag: the part
+        that becomes a cross-fade, edit.overlap_move), or None where it cannot (more than one clip under it, all of one,
+        a track of sound, a clip that draws nothing)."""
+        if track["kind"] == "audio" or not transitions.can_join(c):
+            return None
+        under = [k for k in track["clips"] if k is not c and k["duration_us"] > 0
+                 and k["start_us"] < e and k["start_us"] + k["duration_us"] > s]
+        if len(under) != 1 or not transitions.can_join(under[0]):
+            return None
+        a, b = under[0]["start_us"], under[0]["start_us"] + under[0]["duration_us"]
+        if a < s < b < e:
+            lo, hi = s, b
+        elif s < a < e < b:
+            lo, hi = a, e
+        else:
+            return None
+        if (e - s) - (hi - lo) < edit.MIN_US:
+            return None
+        rest = [k for k in track["clips"] if k is not c and k is not under[0]]
+        if any(k["start_us"] < e and k["start_us"] + k["duration_us"] > s for k in rest):
+            return None
+        return lo, hi
 
     def _group_rows(self, d, y):
         """How many rows down (negative: up) the dragged group goes with the mouse at y: the row
@@ -2722,6 +2815,8 @@ class Timeline(QWidget):
         if d["mode"] == "body" and d.get("dup"):
             self.dupMoveRequested.emit([c["id"]], int(round(d["start"] - c["start_us"])),
                                        0 if d.get("new") in ("top", "bottom") else d["row"] - d["row0"])
+        elif d["mode"] == "body" and d.get("overlap"):
+            self.overlapRequested.emit(c["id"], int(round(d["start"])), self.rows[d["row"]]["id"])
         elif d["mode"] == "body" and d.get("new") == "beside":
             self.besideRequested.emit(c["id"], int(round(d["start"])), self.rows[d["row"]]["id"])
         elif d["mode"] == "body" and d.get("new"):
@@ -2936,7 +3031,7 @@ class Timeline(QWidget):
         if not self.proj:
             return
         if pos.y() < RULER_H and pos.x() >= self.header_w:      # the ruler: markers
-            self._marker_menu(self._marker_at(QPointF(pos)), global_pos)
+            self._marker_menu(self._marker_at(QPointF(pos)), global_pos, self._sec(pos.x()) * US)
             return
         tx = self._tx_hit(QPointF(pos))
         if tx is not None:                               # 轉場: its block's own menu
@@ -2944,6 +3039,9 @@ class Timeline(QWidget):
             return
         row, c, _ = self._hit(QPointF(pos))
         if row is None:
+            menu = Menu(self)
+            if self._summon_items(menu):                 # 轉場's own tab, below its tracks: A / B back
+                menu.exec(global_pos)
             return
         if c is None:                                    # (a clip on an open group's lane)
             c = self._lane_hit(QPointF(pos))[1]
@@ -3017,6 +3115,9 @@ class Timeline(QWidget):
                 items = head + [None] + items
             if c.get("matte_only"):
                 items = [(tr("顯示這個片段（不再只當遮罩）"), "show_matte")] + [None] + items
+            if c.get(transitions.SLOT) in ("a", "b") and self.transition_level() is not None:     # 轉場's A / B
+                items = [(tr("預覽用的畫面…"), "slot_preview")] + \
+                    ([(tr("預覽用原本的顏色"), "slot_preview_clear")] if not c.get("asset") else []) + [None] + items
             items += [None, (tr("建立群組"), "group")]                  # (sounds too: on sound tracks of the group)
             if all(k["type"] != "audio" for k in self.selected_clips()):
                 items += [None, (tr("建立靜態片段"), "make_static"), (tr("建立靜態元件"), "make_static_component"),
@@ -3061,7 +3162,21 @@ class Timeline(QWidget):
                 tid = self.rows[row]["id"]
                 menu.addAction(tr("新增空白靜態片段（在播放頭）"), lambda: self.clipAction.emit("new_static", tid))
                 menu.addAction(tr("新增空白靜態元件（在播放頭）"), lambda: self.clipAction.emit("new_component", tid))
+            if self.transition_level() is not None:
+                menu.addSeparator()
+                self._summon_items(menu)
         menu.exec(global_pos)
+
+    def _summon_items(self, menu):
+        """轉場's own tab: 召回 A / B for the placeholders it has none of (deleted by mistake). Whether any was added."""
+        txc = self.transition_level()
+        if txc is None:
+            return False
+        have = transitions.slots(txc)
+        missing = [w for w in ("a", "b") if w not in have]
+        for w in missing:
+            menu.addAction(tr("召回 {w}").format(w=w.upper()), lambda w=w: self.clipAction.emit("summon:" + w, ""))
+        return bool(missing)
 
     def _switch_menu(self, menu, tid):
         """Lock, mute, hide and solo in a header's menu: the selected tracks, or every one."""
@@ -3080,7 +3195,27 @@ class Timeline(QWidget):
             a.setEnabled(bool(tids))
         menu.addAction(tr("選取所有軌道"), lambda: self.select_tracks({t["id"] for t in self.rows}, tid))
 
-    def _marker_menu(self, mk, global_pos):
+    def transition_level(self):
+        """The transition compound the open level is (its own tab), or None."""
+        comp = self.proj.get("open_component") if self.proj else None
+        return comp if transitions.is_transition(comp) else None
+
+    def _fixed_menu(self, menu, t_us):
+        """轉場's own tab: the ruler's 固定長度 items - the In / Out range made one, or the section clicked freed."""
+        txc = self.transition_level()
+        if txc is None:
+            return
+        menu.addSeparator()
+        if self.mark_in is not None and self.mark_out is not None and self.mark_out > self.mark_in:
+            a, b = round(self.mark_in / self.fps * US), round(self.mark_out / self.fps * US)
+            menu.addAction(tr("In／Out 範圍設成固定長度"), lambda: self.fixedRequested.emit(a, b, True))
+        else:
+            menu.addAction(tr("In／Out 範圍設成固定長度（先用 I、O 標出一段）")).setEnabled(False)
+        hit = next(((a, b) for a, b in transitions.fixed(txc) if a <= t_us <= b), None)
+        if hit is not None:
+            menu.addAction(tr("取消這段的固定長度"), lambda: self.fixedRequested.emit(hit[0], hit[1], False))
+
+    def _marker_menu(self, mk, global_pos, t_us=None):
         menu = Menu(self)
         if mk is not None:
             mid = mk["id"]
@@ -3101,6 +3236,8 @@ class Timeline(QWidget):
         menu.addAction(tr("在播放頭新增標記（M）"), lambda: self.markerAdd.emit(t))
         if self.markers():
             menu.addAction(tr("刪除所有標記"), lambda: self.markerAction.emit("delete", ""))
+        if t_us is not None:
+            self._fixed_menu(menu, t_us)
         menu.exec(global_pos)
 
     def mouseDoubleClickEvent(self, e):

@@ -1476,6 +1476,22 @@ def with_linked_scale(h, values, t):
     return out
 
 
+def mask_linked(m):
+    """Whether a mask's width and height change together, keeping their ratio (size_link; off by default)."""
+    return bool((m or {}).get("size_link"))
+
+
+def with_linked_mask_size(m, values, t):
+    """A mask edit (values at clip time t) plus what 大小連動 adds: the other of w / h keeps their ratio."""
+    out = dict(values)
+    if mask_linked(m):
+        for key, other in (("w", "h"), ("h", "w")):
+            if key in out and other not in out:
+                cur = curves.value(m.get(key, 1.0), t)
+                out[other] = curves.value(m.get(other, 1.0), t) * out[key] / cur if cur else out[key]
+    return out
+
+
 def set_param(proj, clip_id, group, key, value, t=None):
     """Set a parameter. Static ones change outright; keyframed ones get their key at t
     (clip time) updated, or a new key there - as Jianying does when you change a value.
@@ -1498,6 +1514,13 @@ def set_param(proj, clip_id, group, key, value, t=None):
         if "scale_y" not in h and not linked(h):
             h["scale_y"] = copy.deepcopy(h.get("scale", 1.0))     # Y gets a curve of its own
         for k, v in with_linked_scale(h, {key: value}, t).items():
+            _set_one(c, h, group, k, v, t)
+        return c
+    if group == "mask" and key == "size_link":
+        h[key] = bool(value)
+        return c
+    if group == "mask" and key in ("w", "h") and mask_linked(h):
+        for k, v in with_linked_mask_size(h, {key: value}, t).items():
             _set_one(c, h, group, k, v, t)
         return c
     if group == "shade" and key in ("cast", "receive") or group == "light" and key == "shadow":
@@ -2002,6 +2025,27 @@ def mask_by_shape(proj, shape_id, clip_ids, size):
         out.append(c)
     if out:
         shape["matte_only"] = True
+    return out
+
+
+def cut_by_shapes(proj, target_id, shape_ids, size):
+    """用形狀切開: clip target_id cut into pieces, one for each shape clip of shape_ids - a copy of it on a new track of its own
+    above it, cut by that shape (mask_by_shape: the shapes become 只當遮罩). The pieces are ordinary clips, to be moved, turned
+    and faded each on its own; in a transition, a copy of a placeholder is still that placeholder (A / B). The clip itself
+    stays under them, as it was. Returns the pieces."""
+    _track, target = find(proj, target_id)
+    shapes = [find(proj, sid)[1] for sid in shape_ids if sid != target_id]
+    if not shapes or any(not s_.get("asset") or s_["asset"].get("family") in ("solid", "gradient", "empty", "grid") for s_ in shapes):
+        raise EditError(tr("要用內建形狀或鋼筆路徑當遮罩"))
+    if target["type"] not in MASKABLE:
+        raise EditError(tr("這個片段不能加遮罩"))
+    out = []
+    for shape in shapes:
+        piece = duplicate_moved(_root(proj), proj, [target_id])[0]
+        piece["name"] = f"{target.get('name') or ''} · {shape.get('name') or ''}".strip(" ·")
+        if not mask_by_shape(proj, shape["id"], [piece["id"]], size):
+            raise EditError(tr("要用內建形狀或鋼筆路徑當遮罩"))
+        out.append(piece)
     return out
 
 
@@ -3296,6 +3340,7 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
         if node.get("kind") not in nodegraph.SOURCE_KINDS:
             raise EditError(tr("來源節點要是圖片、影片、複合片段、軌道、形狀、文字、波形、頻譜或頻譜資料"))
         shape = node.get("shape")
+        slot = node.get("slot")                          # 轉場 ▸ A / B (a transition's placeholder: a 軌道 source that reads it)
         preset = node.get("preset")                      # (a text node: looks to start with)
         asset = node.get("asset")                        # {"key": a shape preset of assets.py, "colors": (c1, c2)}
         colors = (asset or {}).get("colors")
@@ -3343,6 +3388,8 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
         e.setdefault("sources", {})[nid] = {"kind": "sound", "level": "", "channel": ""}
     elif node["type"] == nodegraph.SOURCE:
         set_effect_source(proj, clip_id, effect_id, nid, node["kind"])
+        if node["kind"] == "track" and slot in ("a", "b"):   # 轉場 ▸ A / B: the placeholder, wherever its layer goes
+            _slot_source(proj, e, nid, slot)
         if node["kind"] == "shape" and shape:
             set_effect_shape(proj, clip_id, effect_id, nid, shape)
         if node["kind"] == nodegraph.VECTOR:             # (its operation: a parameter of the effect)
@@ -3546,6 +3593,17 @@ def rename_graph_node(proj, clip_id, effect_id, nid, label):
         node["label"] = label
     else:
         node.pop("label", None)
+
+
+def _slot_source(level, e, nid, slot):
+    """Source node nid of effect e made to read placeholder slot ("a" / "b") of transition level: a 軌道 source of the clip
+    itself (its id: it stays that clip wherever it is moved), so A or B where the transition is used."""
+    layer = transitions.slots(level).get(slot) if transitions.is_transition(level) else None
+    if layer is None:
+        raise EditError(tr("只有在轉場裡才有 A 和 B"))
+    track = next(t for t in project.all_tracks(level["tracks"]) if layer in t["clips"])
+    e["sources"][nid].update(track_id=track["id"], clip_id=layer["id"], trk_w=int(level.get("width") or transitions.WIDTH),
+                             trk_h=int(level.get("height") or transitions.HEIGHT))
 
 
 def add_graph_node_feeding(proj, clip_id, effect_id, node, x, y, dst, socket):
@@ -6493,19 +6551,90 @@ def _fit_transition(t, b):
     b[transitions.KEY]["duration_us"] = int(min(max(int(b[transitions.KEY]["duration_us"]), transitions.MIN_US), most))
 
 
-def new_transition(root, name=None):
-    """A new, empty transition (transitions.blank) in the project; returns its compound id."""
+def new_transition(root, name=None, look=None):
+    """A new, empty transition (transitions.blank) in the project; returns its compound id. look: {"a" / "b": a picture
+    item} its placeholders show while it is edited (transitions.dress)."""
     kid = project.new_compound_id(root)
-    root["compounds"][kid] = transitions.blank(name or tr("轉場"), new_clip_id)
+    root["compounds"][kid] = transitions.dress(transitions.blank(name or tr("轉場"), new_clip_id), look)
     return kid
 
 
-def add_transition(level, clip_id, kid, duration_us=None, align="center"):
+def restore_slot(comp, which, look=None):
+    """召回 A／B: transition compound comp (the open level) gets its placeholder which ("a" / "b") back when it has none left
+    (deleted by mistake): a fresh one over the whole transition, on a new track - A under everything, B over everything,
+    as a new transition has them. look: the picture it shows while edited (transitions.dress). Returns the layer."""
+    if not transitions.is_transition(comp):
+        raise EditError(tr("只有在轉場裡才有 A 和 B"))
+    if which not in ("a", "b"):
+        raise EditError(f"no placeholder {which}")
+    if which in transitions.slots(comp):
+        raise EditError(tr("轉場裡已經有 {w} 了").format(w=which.upper()))
+    layer = transitions._slot(which, new_clip_id())
+    layer["duration_us"] = int(comp.get("duration_us") or transitions.UNIT_US)
+    if look and look.get(which):
+        transitions.show_preview(layer, look[which])
+    track = {"id": new_track_id(comp), "kind": "video", "name": which.upper(), "clips": [layer]}
+    pictures = [i for i, t in enumerate(comp["tracks"]) if t["kind"] != "audio"]
+    if which == "a":
+        comp["tracks"].insert(pictures[0] if pictures else 0, track)
+    else:
+        comp["tracks"].insert(pictures[-1] + 1 if pictures else len(comp["tracks"]), track)
+    return layer
+
+
+def set_transition_fixed(comp, a_us, b_us, on=True):
+    """固定長度 in transition compound comp (the open level): from a_us to b_us of its own time made a section that keeps its
+    length in every overlap (on), or no longer (off: what of the fixed sections lies in it is freed)."""
+    if not transitions.is_transition(comp):
+        raise EditError(tr("只有轉場可以設定固定長度"))
+    length = max(comp.get("duration_us") or transitions.UNIT_US, 1)
+    a, b = sorted((int(a_us), int(b_us)))
+    a, b = max(0, a), min(length, b)
+    if b - a < 1:
+        raise EditError(tr("先用 I／O 標出一段"))
+    cut = []
+    for x, y in transitions.fixed(comp):                 # (what lies outside a - b is kept as it was)
+        if y <= a or x >= b:
+            cut.append((x, y))
+            continue
+        if x < a:
+            cut.append((x, a))
+        if y > b:
+            cut.append((b, y))
+    if on:
+        cut.append((a, b))
+    merged = []
+    for x, y in sorted(cut):
+        if merged and x <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], y)
+        else:
+            merged.append([x, y])
+    if merged:
+        comp[transitions.FIXED] = merged
+    else:
+        comp.pop(transitions.FIXED, None)
+    return comp
+
+
+def set_slot_preview(level, clip_id, media=None):
+    """What placeholder clip_id (a transition's A / B) shows while the transition is edited: a picture or video file
+    (media: {kind "image" | "video", path, width, height, duration_us}), or None - its plain colour again. Where the
+    transition is used the real clip shows whatever this is."""
+    _t, c = find(level, clip_id)
+    if c.get(transitions.SLOT) not in ("a", "b"):
+        raise EditError(tr("只有轉場的 A 和 B 有預覽用的畫面"))
+    if media is not None and media.get("kind") not in ("image", "video"):
+        raise EditError(tr("要用圖片或影片"))
+    transitions.show_preview(c, media)
+    return c
+
+
+def add_transition(level, clip_id, kid, duration_us=None, align="center", look=None):
     """Put transition kid (a transition compound's id, or "builtin:<key>": transitions.ensure) on the junction clip clip_id
     starts at (the clip before it on its track is the other side), in place of the one there: duration_us long (None: the usual length), as much of it as fits. The values
     of parameters the two transitions share (by id) are kept. Returns the clip."""
     root = _root(level)
-    kid = transitions.ensure(root, kid, new_clip_id)
+    kid = transitions.ensure(root, kid, new_clip_id, look)
     if kid is None:
         raise EditError(tr("找不到這個轉場"))
     if align not in transitions.ALIGNS:
@@ -6516,7 +6645,8 @@ def add_transition(level, clip_id, kid, duration_us=None, align="center"):
     b[transitions.KEY] = {"id": kid, "duration_us": int(duration_us or old.get("duration_us") or transitions.DEFAULT_US),
                           "align": align if duration_us or not old else old.get("align", align),
                           "params": {k: v for k, v in (old.get("params") or {}).items() if k in ids},
-                          "sound": dict(old.get("sound") or {"fade": "power"})}
+                          "sound": dict(old.get("sound") or {"fade": "power"}),
+                          **({"live": True} if old.get("live") else {})}      # (laid over each other: still so)
     try:
         _fit_transition(t, b)
     except EditError:
@@ -6526,6 +6656,50 @@ def add_transition(level, clip_id, kid, duration_us=None, align="center"):
             del b[transitions.KEY]
         raise
     return b
+
+
+def overlap_move(level, clip_id, start_us, track_id=None, ref=transitions.BUILTIN + "fade"):
+    """Lay clip clip_id over the end of the clip before it (or the start of the clip after it) on track track_id, starting at
+    start_us (Shift + drag on the timeline): the part where the two lie on each other becomes a transition (ref, 交叉淡化
+    unless said) between them. The clips stay as the transitions' model has them - meeting at a junction: the clip that was
+    moved gives up the part that lies on the other (it is still there, as material past its edge), and the transition lies
+    on the side of the clip that did not move ("live": both clips run on through it as they are, keyframes and effects too).
+    It may cover only one clip, and only that clip's head or tail. Returns the clip."""
+    src, c = find(level, clip_id)
+    dst = track_by_id(level, track_id) if track_id else src
+    if dst["kind"] == "audio" or not transitions.can_join(c):
+        raise EditError(tr("轉場要放在同一條軌道上兩個相接的片段之間"))
+    s, e = int(start_us), int(start_us) + c["duration_us"]
+    under = [k for k in dst["clips"] if k is not c and k["duration_us"] > 0 and k["start_us"] < e and end(k) > s]
+    if len(under) != 1 or not transitions.can_join(under[0]):
+        raise EditError(tr("只能疊在一個片段的頭或尾上"))
+    k = under[0]
+    if k["start_us"] < s < end(k) < e:               # over k's tail: c is the incoming clip, its head goes
+        d = end(k) - s
+        if c["duration_us"] - d < MIN_US:
+            raise EditError(tr("只能疊在一個片段的頭或尾上"))
+        c["start_us"] = s
+        c["duration_us"] -= d
+        if source_length(c) is not None and project.frozen(c) is None:
+            c["source_start_us"] = max(0, round(c.get("source_start_us", 0) + d * project.speed(c)))
+        shift_keys(c, d)
+        at, b, align = end(k), c, "end"
+    elif s < k["start_us"] < e < end(k):             # over k's head: c is the outgoing clip, its tail goes
+        d = e - k["start_us"]
+        if c["duration_us"] - d < MIN_US:
+            raise EditError(tr("只能疊在一個片段的頭或尾上"))
+        c["duration_us"] -= d
+        at, b, align = s, k, "start"
+    else:
+        raise EditError(tr("只能疊在一個片段的頭或尾上"))
+    moved = move(level, clip_id, at, dst["id"])
+    if moved["start_us"] != at:
+        raise EditError(tr("那裡放不下"))
+    add_transition(level, b["id"], ref, d, align)
+    b[transitions.KEY]["live"] = True
+    if b[transitions.KEY]["duration_us"] < d - 1:
+        raise EditError(tr("那裡放不下"))
+    return c
 
 
 def remove_transition(level, clip_id):

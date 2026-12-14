@@ -75,6 +75,27 @@ def prepare():
         raise RuntimeError("no offscreen surface")
 
 
+def detect():
+    """A moderngl context of its own for the OpenGL context current on this thread (Qt's), EGL (Wayland, xcb with EGL) or
+    GLX (X11) alike. moderngl.create_context() was used: it hands every caller after the first the first one's context
+    object (one per program, whatever the thread), and asks GLX for the context when it does make one - which under Wayland
+    there is none of ("glXGetCurrentContext: cannot detect OpenGL context"), so the preview's textures were never shown
+    there. moderngl's own loader (_moderngl.DefaultLoader: EGL's current context first, else GLX's) is used here, for a new
+    context each time, the program's default one left as it was."""
+    import moderngl
+    try:
+        from _moderngl import DefaultLoader
+        store = moderngl._store
+    except (ImportError, AttributeError):                         # (another moderngl: its own way)
+        return moderngl.create_context()
+    before = store.default_context
+    try:
+        moderngl.init_context(DefaultLoader())
+        return store.default_context
+    finally:
+        store.default_context = before
+
+
 def make_context():
     """(moderngl, a moderngl context) made current on this thread, in Qt's share group; raises when that cannot be."""
     import moderngl
@@ -88,6 +109,6 @@ def make_context():
     qc.setShareContext(share)
     if not qc.create() or not qc.makeCurrent(_surface):
         raise RuntimeError("cannot make the shared OpenGL context")
-    ctx = moderngl.create_context()
+    ctx = detect()
     _kept[threading.get_ident()] = qc
     return moderngl, ctx

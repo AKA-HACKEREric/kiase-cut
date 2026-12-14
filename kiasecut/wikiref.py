@@ -37,7 +37,7 @@ GUIDES_REF = {
 <tr><td>只露出畫面的一部分、挖一個洞</td><td>遮罩（[[guide:masks|遮罩]]）</td></tr>
 <tr><td>只模糊畫面的某一塊（例如臉）</td><td>效果自己的遮罩（[[guide:masks|遮罩]]）</td></tr>
 <tr><td>子母畫面：小畫面疊在大畫面上</td><td>放在上面的軌道，在預覽上縮小、拖到角落（[[guide:preview|預覽與屬性]]）</td></tr>
-<tr><td>兩個片段之間有轉場</td><td>用關鍵幀自己做（[[guide:transitions|自己做轉場]]）</td></tr>
+<tr><td>兩個片段之間有轉場</td><td>從「轉場」面板拖到接點上，或拖片段時按住 Shift 疊上去（[[guide:transitions|轉場]]）</td></tr>
 <tr><td>動得快的東西有殘影</td><td>[[guide:motion_blur|動態模糊]]</td></tr>
 <tr><td>火花、紙屑、漂浮的光點</td><td>[[guide:particles|粒子與聲音視覺化]]</td></tr>
 <tr><td>畫面在空間裡轉、有景深</td><td>[[guide:scene3d|3D 場景與攝影機]]</td></tr>

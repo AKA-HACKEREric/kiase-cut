@@ -367,6 +367,31 @@ def save_compound(root, folder, name, proj, kid, clip=None):
     return dst
 
 
+TRANSITIONS = "transitions"     # <Library>/transitions/: saved transitions (.kccomp, as compounds are), the 轉場 panel's 我的 Library
+
+
+def transitions_dir(root):
+    return category_dir(root, TRANSITIONS)
+
+
+def transition_files(root):
+    """The saved transitions in the Library (any folder under transitions/, hidden ones left out), by path."""
+    top = transitions_dir(root)
+    out = []
+    for here, dirs, files in os.walk(top):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        out += [library.norm(os.path.join(here, f)) for f in sorted(files) if f.endswith(COMPOUND_EXT) and not f.startswith(".")]
+    return out
+
+
+def save_transition(root, name, proj, kid):
+    """Transition compound kid of proj into the Library's transitions/ (save_compound: what it uses goes with it). Returns
+    the file."""
+    if (proj.get("compounds") or {}).get(kid, {}).get("kind") != "transition":
+        raise ValueError(tr("這不是轉場"))
+    return save_compound(root, transitions_dir(root), name, proj, kid)
+
+
 def load_compound(path):
     """A saved compound (save_compound) with its paths made absolute again; "source" says
     which file (and version of it) it came from."""

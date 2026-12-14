@@ -207,6 +207,7 @@ class NodeEditor(QWidget):
         self.clip = None
         self.media = {"image": [], "video": [], "compound": [], "track": []}     # [(path / id, name)] a source node can show
         self.level = ""                                     # the group being looked into ("": the effect's own level)
+        self.in_transition = False                          # the open level is a transition (轉場): its A and B can be source nodes
         self.sounds = []                                    # [(level id, name, [(channel id, label)])] a 聲音來源 node can hear
         self.sound_problems = {}                            # soundmeter.node_key -> why it cannot be measured
         self.sound_start = 0                                # where the clip begins on its own level's timeline
@@ -352,7 +353,8 @@ class NodeEditor(QWidget):
         """The picker's list again when what the Add menu offers changed (a path graph's nodes, the project's VFX Nodes, the user's effects, the language)."""
         if not self.picker.isVisible():
             return
-        sig = (ng.is_path_graph(self.graph), tuple(sorted((v, m.get("name")) for v, m in self.vfx_trees.items())), tuple(self.user_filters), i18n.language())
+        sig = (ng.is_path_graph(self.graph), tuple(sorted((v, m.get("name")) for v, m in self.vfx_trees.items())), tuple(self.user_filters), i18n.language(),
+               self.in_transition)
         if sig == self._picker_sig:
             return
         self._picker_sig = sig
@@ -420,6 +422,12 @@ class NodeEditor(QWidget):
     def set_user_filters(self, filters):
         self.user_filters = list(filters)
         self.fill_picker()
+
+    def set_transition(self, on):
+        """Whether the open level is a transition: its Add menu then has 轉場 ▸ A / B."""
+        if bool(on) != self.in_transition:
+            self.in_transition = bool(on)
+            self.fill_picker()
 
     def set_media(self, images, videos, compounds, tracks=()):
         """What the picture / video / compound / track nodes can show (as the effects panel's source menus have)."""
@@ -1894,6 +1902,13 @@ class NodeEditor(QWidget):
             export_item()
             return menu, box
         fill(menu, nodemenu.ROOT, "", True)
+        if self.in_transition and not link:             # 轉場: its two clips, as pictures
+            sub = menu.addMenu(tr("轉場"))
+            groups.append(sub.menuAction())
+            for slot, label in (("a", N_("A（前一個片段）")), ("b", N_("B（後一個片段）"))):
+                node = {"type": ng.SOURCE, "kind": "track", "slot": slot}
+                sub.addAction(tr(label), lambda _=False, n=node: ask(dict(n)))
+                entries.add(tr("轉場"), tr(label), node, also=("轉場", label))
         placed = nodemenu.placed()
         effects = menu.addMenu(tr("KiaseCut 效果"))           # what Blender has no place for: the other effects of the 效果 list, as nodes
         groups.append(effects.menuAction())

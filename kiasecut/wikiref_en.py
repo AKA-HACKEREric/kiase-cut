@@ -36,7 +36,7 @@ GUIDES_REF = {
 <tr><td>show only part of the picture, or cut a hole</td><td>Masks ([[guide:masks|Masks]])</td></tr>
 <tr><td>blur only one part of the picture (a face, say)</td><td>An effect's own mask ([[guide:masks|Masks]])</td></tr>
 <tr><td>put a small picture over a big one</td><td>Put it on a higher track, shrink it in the preview and drag it to a corner ([[guide:preview|Preview and properties]])</td></tr>
-<tr><td>have a transition between two clips</td><td>Make it with keyframes ([[guide:transitions|Making transitions]])</td></tr>
+<tr><td>have a transition between two clips</td><td>Drag one from the Transition panel onto the junction, or hold Shift while dragging a clip over the other ([[guide:transitions|Transitions]])</td></tr>
 <tr><td>give fast things a trail</td><td>[[guide:motion_blur|Motion blur]]</td></tr>
 <tr><td>have sparks, confetti, floating lights</td><td>[[guide:particles|Particles and audio visualizers]]</td></tr>
 <tr><td>turn the picture in space, with depth of field</td><td>[[guide:scene3d|3D scenes and cameras]]</td></tr>

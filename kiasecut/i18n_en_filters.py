@@ -327,6 +327,30 @@ TEXTS = {
     "銳利化": "Sharpen",
     "加強邊緣": "Strengthens edges",
 
+    # -- 碎片 (pieces.glsl) ---------------------------------------------------------------------------------------------
+    "碎片": "Pieces",
+    "把畫面切成條狀、格子或碎玻璃，每一片照同一組設定動起來（位移、往外推、旋轉、縮放、透明度），一片接一片錯開；「進度」打關鍵幀 0 → 100 就動完。做轉場時把它套在 A 或 B 上":
+        "Cuts the picture into strips, a grid or broken glass and moves every piece by the same settings (offset, push "
+        "outward, turn, scale, opacity), one after another; keyframe Progress 0 → 100 and they are done. For a transition, "
+        "put it on A or B",
+    "切法": "Cut",
+    "條狀": "Strips",
+    "格子": "Grid",
+    "碎玻璃": "Broken glass",
+    "片數（每列）": "Pieces (per row)",
+    "條的角度（度）": "Strip angle (°)",
+    "碎玻璃的不規則": "Glass irregularity",
+    "進度（%）": "Progress (%)",
+    "順序": "Order",
+    "一片接一片的順序": "Order of the pieces",
+    "依序": "In turn",
+    "錯開": "Spread",
+    "順序打亂": "Shuffle the order",
+    "從最後一片開始": "From the last piece",
+    "每一片到最後": "Each piece at the end",
+    "位移（像素）": "Offset (px)",
+    "往外推（像素）": "Push outward (px)",
+    "每片的隨機差異": "Variation between pieces",
     # -- generate and particles -------------------------------------------------------------------------------------------
     "正弦波線條": "Sine wave line",
     "一條正弦波的線條遮罩（水平或垂直）：波長、週期、時間、振幅、粗細、中心位置（在線性光裡運算）":

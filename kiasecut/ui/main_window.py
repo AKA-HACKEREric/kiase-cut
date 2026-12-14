@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpin
 
 from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gizmos, gpu, i18n, keybatch, layouts, lfo, library, lights, mesh, models, parenting, prewarm, project, recovery, winjob,
                mapping, nodegraph, rack, racklinks, relink, render, renderexport, sysmem, textlayout, textpresets, thumbnail, toolsdata, userlib, viz, waveform, workspace)
-from .. import features, keysets, liveedit, mousemap, shortcuts, theme
+from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transitions
 from ..client import EngineClient
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
 from ..i18n import N_, tr
@@ -79,7 +79,7 @@ from .browsers import CATEGORY_BROWSER as BROWSER_OF, LazyPage, MinePage, Source
 from .vfx_panel import VfxPanel, dropped_fx
 from .vfxnodes import dropped_vfx
 from .vfxnodes import VfxNodePanel
-from . import androidbar, androidfiles, appevents, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
+from . import androidbar, androidfiles, appevents, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
 from .livesync import LiveSync
 from .rack_panel import RackPanel
 from .steadylabel import SteadyLabel
@@ -336,7 +336,7 @@ class MainWindow(QMainWindow):
                   ("invert", True): N_("反轉遮罩"), ("invert", False): N_("取消反轉遮罩")}
     GLOBAL_KEYS = ("儲存專案", "復原", "重做", "全螢幕預覽", "離線維基")     # menu items whose keys work everywhere in the program
     PARAM_LABELS = {("transform", "x"): N_("位置"), ("transform", "y"): N_("位置"), ("transform", "scale"): N_("縮放"),
-                    ("transform", "scale_y"): N_("縮放"), ("transform", "scale_link"): N_("縮放連動"), ("transform", "radius_link"): N_("圓角關聯"), ("transform", "shadow_on"): N_("陰影"), ("transform", "shadow_color"): N_("陰影顏色"),
+                    ("transform", "scale_y"): N_("縮放"), ("transform", "scale_link"): N_("縮放連動"), ("mask", "size_link"): N_("遮罩大小連動"), ("transform", "radius_link"): N_("圓角關聯"), ("transform", "shadow_on"): N_("陰影"), ("transform", "shadow_color"): N_("陰影顏色"),
                     ("transform", "shadow_opacity"): N_("陰影"), ("transform", "shadow_x"): N_("陰影"), ("transform", "shadow_y"): N_("陰影"), ("transform", "shadow_blur"): N_("陰影"), ("transform", "shadow_spread"): N_("陰影"), ("transform", "flip_h"): N_("水平翻轉"), ("transform", "flip_v"): N_("垂直翻轉"),
                     ("transform", "rotation"): N_("旋轉"), ("transform", "opacity"): N_("不透明度"),
                     ("transform", "z"): N_("3D 位置"), ("transform", "rot_x"): N_("3D 旋轉"), ("transform", "rot_y"): N_("3D 旋轉"), ("camera", "on"): N_("攝影機"),
@@ -492,6 +492,8 @@ class MainWindow(QMainWindow):
         self.vfx_page = LazyPage(self._make_vfx)        # (self.vfx and self.assets make them when first asked for)
         self.assets_page = LazyPage(self._make_assets)
         self.transitions_page = LazyPage(self._make_transitions)     # 轉場: the built-in ones (transition_library.py)
+        self.project_transitions_page = LazyPage(self._make_project_transitions)     # 轉場 ▸ 本專案: the project's own
+        self.library_transitions_page = LazyPage(self._make_library_transitions)     # 轉場 ▸ 我的 Library: saved in the Library
         # the browser panels by kind (問17): each with 本專案 / 我的 Library / 內建, the Library's categories spread among them
         ul, cats = self.ulpanel.panels, dict(userlib.CATEGORIES)
 
@@ -507,7 +509,8 @@ class MainWindow(QMainWindow):
                                  "builtin"),
             "compounds": SourceBrowser("compounds", {"project": self.compounds, "mine": self.mine_pages["compounds"]}, store,
                                        "project"),
-            "transitions": SourceBrowser("transitions", {"builtin": self.transitions_page}, store, "builtin")}
+            "transitions": SourceBrowser("transitions", {"project": self.project_transitions_page, "mine": self.library_transitions_page,
+                                                         "builtin": self.transitions_page}, store, "builtin")}
 
         splash.step(60, "Building the preview and properties")
         self.preview = Preview()
@@ -591,6 +594,7 @@ class MainWindow(QMainWindow):
         mp.maskMatteChosen.connect(lambda ids, matte: self.apply_each(
             "遮罩類型", lambda lvl, cid: edit.set_mask_compound(lvl, cid, matte=matte), ids))
         mp.mattePreviewChosen.connect(lambda _on: self._matte_preview_changed(force=True))
+        mp.ghostChosen.connect(self.set_mask_ghost)
         mp.maskImageChosen.connect(self.on_mask_image)
         mp.maskVideoChosen.connect(self.on_mask_video)
         mp.maskTrackChosen.connect(lambda ids, tid: self.apply_each(
@@ -979,6 +983,8 @@ class MainWindow(QMainWindow):
         tl.newTrackRequested.connect(
             lambda cid, start, top: self.apply("移到新軌道", edit.move_to_new_track, cid, start, top))
         tl.besideRequested.connect(lambda cid, start, tid: self.apply("移到新軌道", edit.move_beside, cid, start, tid))
+        tl.fixedRequested.connect(lambda a, b, on: self.apply("固定長度", edit.set_transition_fixed, a, b, on))
+        tl.overlapRequested.connect(lambda cid, start, tid: self.apply("疊成轉場", edit.overlap_move, cid, start, tid))
         # timelines (as in DaVinci Resolve: several per project, one open), as tabs
         tabs_row = QHBoxLayout()
         tabs_row.setContentsMargins(6, 2, 6, 0)
@@ -1253,6 +1259,7 @@ class MainWindow(QMainWindow):
         self.panels.activeChanged.connect(lambda _k: mask_mode())
         ef.maskEditChanged.connect(lambda: (ef.mask_edit or ef.source_edit) and self.mask_panel.set_mask_edit(False))
         ef.maskEditChanged.connect(mask_mode)
+        ef.ghostChosen.connect(self.set_mask_ghost)
         self.mask_panel.maskEditChanged.connect(lambda: self.mask_panel.mask_edit and ef.set_mask_edit(None))
         self.mask_panel.maskEditChanged.connect(mask_mode)
         self.panels["mask"].visibilityChanged.connect(lambda on: on or self.mask_panel.set_mask_edit(False))
@@ -1409,6 +1416,7 @@ class MainWindow(QMainWindow):
         add(m, N_("貼上為文字"), lambda: self.paste_svg_as(False))
         add(m, N_("建立副本"), self.do_duplicate)
         add(m, N_("用路徑／形狀當遮罩"), self.mask_by_shape)
+        add(m, N_("用形狀切開"), self.cut_by_shapes)
         sub = m.addMenu(tr("路徑運算"))
         for name, op in pentool.OPS:
             add(sub, name, lambda op=op, name=name: self.path_boolean(op, name))
@@ -2138,6 +2146,8 @@ class MainWindow(QMainWindow):
                 names.append(c.get("name") or tr("複合片段"))
         self.crumb.setText(" › ".join(names) if self.path_ids else "")
         self.compounds.set_project(self.proj, self.path_ids)
+        if self.project_transitions_page.widget is not None:
+            self.project_transitions_page.widget.set_project(self.proj)
         self._update_library_tabs()
         self.back_btn.setVisible(bool(self.path_ids) and not (len(self.path_ids) == 1 and self.path_ids[0].startswith(OPEN_PREFIX)))
         key = self.level_key()
@@ -2354,6 +2364,31 @@ class MainWindow(QMainWindow):
         from .transition_library import TransitionLibrary
         panel = TransitionLibrary()
         panel.chosen.connect(self.use_transition)
+        panel.editRequested.connect(self.edit_transition)
+        return panel
+
+    def _make_project_transitions(self):
+        from .transition_library import ProjectTransitions
+        panel = ProjectTransitions()
+        panel.chosen.connect(self.use_transition)
+        panel.editRequested.connect(self.edit_transition)
+        panel.newRequested.connect(self.new_transition)
+        panel.duplicateRequested.connect(lambda kid: self.apply_root("建立副本", edit.clone_compound, kid))
+        panel.renameRequested.connect(self.rename_transition)
+        panel.deleteRequested.connect(self.delete_transition)
+        panel.saveRequested.connect(self.save_transition_to_library)
+        panel.set_project(self.proj)
+        return panel
+
+    def _make_library_transitions(self):
+        from .transition_library import LibraryTransitions
+        panel = LibraryTransitions()
+        panel.chosen.connect(self.use_transition)
+        panel.editRequested.connect(self.edit_transition)
+        panel.renameRequested.connect(self.rename_library_transition)
+        panel.deleteRequested.connect(self.delete_library_transition)
+        panel.folderRequested.connect(lambda: self.ulib and self.reveal_path(userlib.transitions_dir(self.ulib.root)))
+        panel.set_root(self.ulib.root if self.ulib else None)
         return panel
 
     def _make_assets(self):
@@ -2569,7 +2604,7 @@ class MainWindow(QMainWindow):
                 return
             self.statusBar().showMessage(said, 4000)
             return
-        view = self.snapshot(typing=False)
+        view = self.snapshot(typing=False, ghost=False)
         view["selected"] = []                          # (空物體 show only while selected)
         view.pop("matte_preview", None)
         view.pop("thumbs", None)
@@ -4370,6 +4405,7 @@ class MainWindow(QMainWindow):
         if self.proj is not None:
             self.effects.set_media(images, videos, comps, tracks)
             self.nodes.set_media(images, videos, comps, tracks)
+            self.nodes.set_transition(transitions.is_transition(self.container()))
         if self.proj is not None:
             sounds = self.node_sounds()
             self.effects.set_sounds(sounds)
@@ -5882,6 +5918,7 @@ class MainWindow(QMainWindow):
                     sub.addAction(tr(name)).triggered.connect(lambda _=False, op=op, name=name: self.path_boolean(op, name))
             if paths and len(boxes) >= 2:
                 m.addAction(tr("用路徑／形狀當遮罩")).triggered.connect(self.mask_by_shape)
+                m.addAction(tr("用形狀切開")).triggered.connect(self.cut_by_shapes)
             hidden = [b.clip["id"] for b in boxes if b.clip.get("matte_only")]
             if hidden:
                 m.addAction(tr("顯示這個片段（不再只當遮罩）")).triggered.connect(
@@ -5970,6 +6007,20 @@ class MainWindow(QMainWindow):
             return
         size = self.level_size()
         self.apply("用路徑當遮罩", lambda lvl: edit.mask_by_shape(lvl, shape["id"], others, size))
+
+    def cut_by_shapes(self):
+        """用形狀切開: the one selected clip that is not a shape, cut into a piece for each selected shape (edit.cut_by_shapes)."""
+        tl = self.timeline
+        if not self.proj or not tl.selected_ids:
+            return
+        clips = [c for c in project.walk_clips(self.container()["tracks"]) if c["id"] in tl.selected_ids]
+        shapes = [c for c in clips if c.get("asset") and c["asset"].get("family") not in ("solid", "gradient", "empty", "grid")]
+        others = [c for c in clips if c not in shapes]
+        if not shapes or len(others) != 1:
+            self.statusBar().showMessage(tr("選一個要切的片段，再加選幾個形狀或鋼筆路徑（Ctrl+點）：每個形狀切出一片"), 5000)
+            return
+        size = self.level_size()
+        self.apply("用形狀切開", lambda lvl: edit.cut_by_shapes(lvl, others[0]["id"], [c["id"] for c in shapes], size))
 
     def picked_tracks(self):
         """Ids of the tracks a track key works on: those picked, else those of the selected clips."""
@@ -6115,6 +6166,23 @@ class MainWindow(QMainWindow):
                 sel = [edit.find(self.container(), cid)[1]]
             self.export_stills([(c.get("name") or c["compound"].get("name"), c["compound"], c)
                                 for c in sorted(sel, key=lambda c: c["start_us"]) if project.is_static(c)])
+            return
+        if action.startswith("summon:"):                   # 轉場's own tab: A / B back (召回)
+            self.apply("召回 A／B", edit.restore_slot, action[7:], self.transition_look())
+            return
+        if action == "slot_preview":                        # 轉場's A / B: a picture or a video to look at while it is made
+            fn, _ = QFileDialog.getOpenFileName(self, tr("預覽用的畫面"), self.root or "",
+                                                tr("圖片或影片") + " (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.mov *.mkv *.webm *.avi)")
+            if fn:
+                try:
+                    info = library.probe(fn)
+                except edit.EditError as exc:
+                    self.statusBar().showMessage(str(exc), 5000)
+                    return
+                self.apply("預覽用的畫面", edit.set_slot_preview, cid, dict(info, path=fn))
+            return
+        if action == "slot_preview_clear":
+            self.apply("預覽用的畫面", edit.set_slot_preview, cid, None)
             return
         if action == "show_matte":                          # 只當遮罩 off (the selection's, or the clip's)
             sel = [c["id"] for c in self.timeline.selected_clips() if c.get("matte_only")]
@@ -6896,8 +6964,133 @@ class MainWindow(QMainWindow):
     # -- 轉場 (transitions.py) ---------------------------------------------------------------------
     def on_transition_dropped(self, ref, cid):
         """A transition of the Library dropped on the junction clip cid starts at."""
-        if self.apply("加入轉場", edit.add_transition, cid, ref) is not None:
+        look = self.transition_look() if isinstance(ref, str) and ref.startswith(transitions.BUILTIN) else None
+        if isinstance(ref, str) and ref.startswith("lib:"):                 # 我的 Library: into the project first (once per file)
+            pack = self.library_pack(ref)
+            if pack is None:
+                return
+            done = self.apply("加入轉場", lambda lvl: edit.add_transition(lvl, cid, edit.add_library_compound(edit._root(lvl), pack)))
+            if done is not None:
+                self.timeline.pick_transition(cid)
+            return
+        if self.apply("加入轉場", edit.add_transition, cid, ref, None, "center", look) is not None:
             self.timeline.pick_transition(cid)
+
+    def transition_look(self):
+        """{"a", "b": picture item}: KiaseCut's own A and B pictures (images/transition-*.png) in the project's Media, what a
+        transition put into the project shows on its placeholders while it is edited; None when they cannot be copied."""
+        try:
+            return {w: assets.transition_item(self.asset_media_dir(), w) for w in ("a", "b")}
+        except OSError:
+            return None
+
+    def new_transition(self):
+        """轉場 ▸ 本專案 ▸ 新增轉場: a blank transition, opened in a tab of its own to be made."""
+        if not self.proj:
+            return
+        kid = self.apply_root("新增轉場", edit.new_transition, None, self.transition_look())
+        if kid:
+            self.open_in_tab(kid)
+
+    def edit_transition(self, ref):
+        """Open a transition in a tab of its own: the project's compound of it (a built-in is put into the project first)."""
+        if not self.proj:
+            return
+        kid = ref
+        if isinstance(ref, str) and ref.startswith("lib:"):
+            pack = self.library_pack(ref)
+            if pack is None:
+                return
+            kid = self.apply_root("加入轉場", edit.add_library_compound, pack)
+        elif isinstance(ref, str) and ref.startswith(transitions.BUILTIN):
+            kid = "tx_" + ref[len(transitions.BUILTIN):]
+            if not transitions.is_transition(self.proj.get("compounds", {}).get(kid)):
+                look = self.transition_look()
+                kid = self.apply_root("加入轉場", lambda root: transitions.ensure(root, ref, edit.new_clip_id, look))
+        if kid and transitions.is_transition(self.proj.get("compounds", {}).get(kid)):
+            self.open_in_tab(kid)
+
+    def library_pack(self, ref):
+        """The pack of a transition saved in the Library ("lib:<file>", userlib.load_compound), or None (said in the status bar)."""
+        try:
+            pack = userlib.load_compound(ref[4:])
+        except (OSError, ValueError) as exc:
+            self.statusBar().showMessage(str(exc), 5000)
+            return None
+        if not transitions.is_transition(pack["compounds"][pack["root"]]):
+            self.statusBar().showMessage(tr("這不是轉場"), 5000)
+            return None
+        return pack
+
+    def save_transition_to_library(self, kid):
+        """轉場 ▸ 本專案 ▸ 存到 Library: the transition as a file of the Library's transitions/, for every project."""
+        comp = self.proj and self.proj.get("compounds", {}).get(kid)
+        if not comp or not self.ulib:
+            return
+        name, ok = QInputDialog.getText(self, tr("存到 Library"), tr("名稱"), text=comp.get("name") or tr("轉場"))
+        if not ok or not name.strip():
+            return
+        try:
+            userlib.save_transition(self.ulib.root, name.strip(), self.proj, kid)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, tr("存到 Library"), str(exc))
+            return
+        if self.library_transitions_page.widget is not None:
+            self.library_transitions_page.widget.refresh()
+        self.statusBar().showMessage(tr("已存到 Library > 轉場：{v}").format(v=name.strip()), 4000)
+
+    def rename_library_transition(self, path):
+        """A transition file of the Library renamed (the name it shows: the file's own name too)."""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                pack = json.load(fh)
+        except (OSError, ValueError) as exc:
+            self.statusBar().showMessage(str(exc), 5000)
+            return
+        name, ok = QInputDialog.getText(self, tr("重新命名"), tr("名稱"), text=pack.get("name") or "")
+        if not ok or not name.strip() or name.strip() == pack.get("name"):
+            return
+        pack["name"] = name.strip()
+        folder = os.path.dirname(path)
+        dst = os.path.join(folder, library.unique_name(folder, workspace.safe_name(name.strip(), "轉場") + userlib.COMPOUND_EXT))
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(pack, fh, ensure_ascii=False, indent=1)
+            os.replace(path, dst)
+        except OSError as exc:
+            QMessageBox.warning(self, tr("重新命名"), str(exc))
+        if self.library_transitions_page.widget is not None:
+            self.library_transitions_page.widget.refresh()
+
+    def delete_library_transition(self, path):
+        """A transition file of the Library to the system's trash (it can be taken back from there); projects that used it keep
+        their own copy."""
+        if not questions.question(self, "delete_library_transition", tr("刪除轉場"),
+                                  tr("把「{name}」移到垃圾桶？用過它的專案有自己的一份，不受影響。").format(name=os.path.basename(path))):
+            return
+        if not QFile.moveToTrash(path):
+            QMessageBox.warning(self, tr("刪除轉場"), tr("無法移到垃圾桶：{path}").format(path=path))
+        if self.library_transitions_page.widget is not None:
+            self.library_transitions_page.widget.refresh()
+
+    def rename_transition(self, kid):
+        comp = self.proj and self.proj.get("compounds", {}).get(kid)
+        if not comp:
+            return
+        name, ok = QInputDialog.getText(self, tr("重新命名"), tr("名稱"), text=comp.get("name") or "")
+        if ok and name.strip() and name != comp.get("name"):
+            self.apply_root("重新命名", edit.rename_compound, kid, name)
+
+    def delete_transition(self, kid):
+        """A transition of the project goes, and with it from every junction that uses it (the clips stay)."""
+        comp = self.proj and self.proj.get("compounds", {}).get(kid)
+        if not comp:
+            return
+        uses = sum(1 for c in project.all_clips(self.proj) if (c.get(transitions.KEY) or {}).get("id") == kid)
+        msg = tr("刪除「{name}」？").format(name=comp.get("name") or tr("轉場")) + \
+            (tr("\n有 {n} 個接點在使用它，那些轉場也會拿掉（片段不動）。").format(n=uses) if uses else "")
+        if questions.question(self, "delete_transition", tr("刪除轉場"), msg):
+            self.apply_root("刪除轉場", edit.delete_compound, kid)
 
     def use_transition(self, ref):
         """A transition double-clicked in the Library: onto the junction whose block is picked, or the one the selected clip
@@ -6919,6 +7112,10 @@ class MainWindow(QMainWindow):
             self.apply("轉場參數", edit.set_transition_param, cid, value[0], value[1], merge=f"transition:param:{cid}:{value[0]}")
         elif action == "remove":
             self.apply("移除轉場", edit.remove_transition, cid)
+        elif action == "edit":
+            self.edit_transition(value)
+        elif action == "replace":
+            self.on_transition_dropped(value, cid)
 
     def show_transition_props(self):
         """The inspector shows the transition whose block is picked on the timeline, in place of the clips' form."""
@@ -7046,7 +7243,7 @@ class MainWindow(QMainWindow):
         small = self.audio_page.picture_width() if self.audio_page_open() and not self.fullscreen else None
         self.player.worker.set_small(small)
 
-    def snapshot(self, resolve=True, typing=True):
+    def snapshot(self, resolve=True, typing=True, ghost=True):
         """A private copy of the open level for the renderer thread, counted in the editor's
         frames (時間線精度) and played at the project's frame rate. Pickled rather than through
         JSON: it keeps what clips share shared (a compound's content, written out again for each of
@@ -7075,6 +7272,9 @@ class MainWindow(QMainWindow):
         shown = self._matte_shown = self.matte_target()
         if shown:
             v["matte_preview"] = shown
+        ghost = self._ghost_shown = self.ghost_target() if ghost else None
+        if ghost:
+            add_mask_ghost(v, ghost["clip"], ghost["opacity"], ghost["effect"])
         if self.nodes.show_thumbs:                       # the node effects of the selected clip: send each node's picture
             sel = self.timeline.selected
             v["thumbs"] = [e["id"] for e in (sel or {}).get("effects") or [] if e.get("filter") == fx.GRAPH]
@@ -7235,9 +7435,39 @@ class MainWindow(QMainWindow):
         self.apply_each("遮罩圖片", lambda lvl, cid: edit.set_mask_image(lvl, cid, path, w, h), ids)
 
     def _matte_preview_changed(self, force=False):
-        """Draw the frame again when what matte_target() shows has changed."""
-        if self.proj is not None and (force or self.matte_target() != getattr(self, "_matte_shown", None)):
+        """Draw the frame again when what matte_target() or ghost_target() shows has changed."""
+        if self.proj is not None and (force or self.matte_target() != getattr(self, "_matte_shown", None)
+                                      or self.ghost_target() != getattr(self, "_ghost_shown", None)):
             self.rebuild()
+
+    def ghost_target(self):
+        """{clip, opacity, effect} while a mask of the selected clip is edited (編輯遮罩: its own, effect None, or an effect's)
+        and 顯示被遮住的部分 is on: the preview draws what the mask takes away, faint (add_mask_ghost)."""
+        sel = self.timeline.selected if self.proj else None
+        group = self.preview.mask_group
+        if sel is None or not self.preview.mask_mode or not self.mask_panel.mask_ghost or self.mask_panel.ghost_opacity <= 0:
+            return None
+        if group == "mask":
+            eid, m = None, sel.get("mask")
+        elif group.startswith("fxmask:"):
+            eid = group[7:]
+            m = next((e.get("mask") for e in sel.get("effects") or () if e.get("id") == eid and e.get("enabled", True)), None)
+        else:
+            return None
+        if not m or m.get("enabled", True) is False:
+            return None
+        return {"clip": sel["id"], "opacity": self.mask_panel.ghost_opacity, "effect": eid}
+
+    def set_mask_ghost(self, on, opacity):
+        """顯示被遮住的部分 changed in the 遮罩 tab or the 效果 one: both have it so, and the frame is drawn again."""
+        for panel in (self.mask_panel, self.effects):
+            panel.mask_ghost, panel.ghost_opacity = bool(on), float(opacity)
+        w = self.mask_panel.widgets
+        if "mask_ghost" in w:
+            w["mask_ghost"].blockSignals(True)
+            w["mask_ghost"].setChecked(bool(on))
+            w["mask_ghost"].blockSignals(False)
+        self._matte_preview_changed(force=True)
 
     def mask_tracks(self):
         """[(id, name)] of the open level's picture tracks (what a 軌道 source can show)."""
@@ -7424,7 +7654,7 @@ class MainWindow(QMainWindow):
     def on_live_edit(self, ids, group, key, value):
         """A value being typed or scrubbed in the inspector: the preview shows it at once
         (the edit itself follows after a short pause)."""
-        if key in ("scale_link", "flip_h", "flip_v", "radius_link"):
+        if key in ("scale_link", "flip_h", "flip_v", "radius_link", "size_link"):
             return                                  # (drawn when the edit is made)
         self.sync.change(self.live_items(ids, group, key, value), "panel")
         self.push_view()
@@ -8657,6 +8887,9 @@ class MainWindow(QMainWindow):
         self.ulpanel.set_root(root)
         for page in self.mine_pages.values():
             page.set_root(root)
+        os.makedirs(userlib.transitions_dir(root), exist_ok=True)
+        if self.library_transitions_page.widget is not None:
+            self.library_transitions_page.widget.set_root(root)
         for key, _ in userlib.CATEGORIES:
             self.ulpanel.panels[key].set_library(self.ulib.lib(key))
         self.refresh_user_filters()
@@ -10408,6 +10641,39 @@ def ui_language():
     return os.environ.get("KIASECUT_LANG") or str(QSettings(*MainWindow.SETTINGS).value("language", i18n.SOURCE))
 
 
+def add_mask_ghost(view, cid, opacity, effect=None):
+    """Into view (a private copy: changed in place): clip cid as it is without its mask, at opacity times its own, on a track
+    of its own just under the clip's - 顯示被遮住的部分 (ghost_target). effect: an effect's mask instead - the clip with that
+    effect working all over, faint, just OVER it (what the effect would do outside its mask). Nothing when the clip is not
+    there."""
+    def look(tracks):
+        for i, t in enumerate(tracks):
+            for c in t.get("clips") or ():
+                if c.get("id") == cid:
+                    ghost = copy.deepcopy(c)
+                    ghost["id"] = cid + "~ghost"
+                    for k in (("transition", "matte_only") if effect else ("mask", "transition", "matte_only")):
+                        ghost.pop(k, None)
+                    for e in ghost.get("effects") or () if effect else ():
+                        if e.get("id") == effect:
+                            e.pop("mask", None)
+                    tf = ghost.setdefault("transform", {})
+                    op = tf.get("opacity", 1.0)
+                    if curves.is_animated(op):
+                        for key in op["keys"]:
+                            key[1] *= opacity
+                            key[3] *= opacity
+                            key[5] *= opacity
+                    else:
+                        tf["opacity"] = float(op if isinstance(op, (int, float)) else 1.0) * opacity
+                    tracks.insert(i + 1 if effect else i, {"id": "~ghost", "kind": t.get("kind", "video"), "name": "", "clips": [ghost]})
+                    return True
+                if c.get("tracks") and look(c["tracks"]):
+                    return True
+        return False
+    look(view["tracks"])
+
+
 def run(argv):
     i18n.set_language(ui_language())                # (before any widget gets its text)
     if sys.platform.startswith("linux"):
@@ -10437,6 +10703,7 @@ def run(argv):
         except Exception:
             pass
     app = QApplication(argv)
+    glcurrent.install(app)                           # Qt's current GL context stays known after the program's own GL work (glcurrent.py)
     qtlang.install(app)                              # Qt's own texts (OK / Cancel / Yes…) in the interface's language
     splash.show()                                    # 啟動畫面 (splash.py)
     splash.step(0, "Starting")

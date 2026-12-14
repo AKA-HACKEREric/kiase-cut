@@ -145,6 +145,7 @@ class EffectsPanel(QWidget):
     overscanChosen = Signal(list, str, object)      # clip ids, effect id, 延伸範圍 of a node effect ("auto" or % of the frame)
     maskInvertChosen = Signal(list, str, bool)
     maskEditChanged = Signal()                      # 編輯遮罩 / 編輯位置 switched: self.mask_edit, self.source_edit
+    ghostChosen = Signal(bool, float)               # 顯示被遮住的部分 (shared with the 遮罩 tab's): on, opacity 0 - 1
     sourceKindChosen = Signal(list, str, str, object)   # clip ids, effect id, colour param, "image" / "video" /
                                                         # "compound" or None (its own colour)
     sourceMediaChosen = Signal(list, str, str, str)     # clip ids, effect id, colour param, file / compound id ("": browse)
@@ -179,6 +180,7 @@ class EffectsPanel(QWidget):
         self.menu_extender = None                   # f(menu, clip ids, number prop): the binding entries of a number's menu
         self.boxes = []                             # the effects' boxes, in order
         self.mask_edit = None                       # effect id whose mask the preview edits (編輯遮罩)
+        self.mask_ghost, self.ghost_opacity = True, 0.3     # 顯示被遮住的部分 (the window keeps it the 遮罩 tab's)
         self.gizmo_edit = None                      # effect id whose handles the preview shows (編輯控制點, gizmos.py)
         self.source_edit = None                     # (effect id, colour param) whose source the preview places (編輯位置)
         self.source_region = None                   # (effect id, colour param) whose 編輯區域 shows on the timeline
@@ -594,6 +596,26 @@ class EffectsPanel(QWidget):
             irow.addWidget(inv, 1)
             irow.addWidget(self._key_button(mgroup, "invert"))
             lay.addLayout(irow)
+            grow = QHBoxLayout()                                # (while its mask is edited: what the effect would do outside it, faint)
+            ghost = QCheckBox(tr("顯示被遮住的部分"))
+            ghost.setToolTip(tr("編輯這個遮罩時，在預覽上把效果在遮罩外會做的樣子淡淡地顯示出來（只在預覽，不會匯出）"))
+            ghost.setChecked(self.mask_ghost)
+            gop = SpinBox()
+            gop.setRange(0, 100)
+            gop.setDecimals(0)
+            gop.setSuffix(" %")
+            gop.setToolTip(tr("被遮住的部分顯示得多清楚"))
+            gop.show_value(round(self.ghost_opacity * 100))
+            gop.setEnabled(self.mask_ghost)
+            ghost.toggled.connect(gop.setEnabled)
+            ghost.toggled.connect(lambda on: self.ghostChosen.emit(on, self.ghost_opacity))
+            gop.edited.connect(lambda v: self.ghostChosen.emit(self.mask_ghost, min(1.0, max(0.0, v / 100))))
+            self.widgets[("ghost", e["id"])] = ghost
+            grow.addWidget(ghost)
+            grow.addStretch()
+            grow.addWidget(QLabel(tr("不透明度")))
+            grow.addWidget(gop)
+            lay.addLayout(grow)
             for r in PARAMS["mask"]:
                 if all(kind_tag(x["mask"]) == "line" for x in es) and r[0] in ("w", "h"):
                     continue

@@ -38,7 +38,8 @@ Mask mode (`mask_mode`, while the 遮罩 tab is open, or 編輯遮罩 of an effe
 "fxsrc:<effect id>:<colour param>", placed like a picture mask) edits only that mask: the clip itself
 cannot be moved, scaled or turned there, and a click on another clip just selects it. The
 mask outline is drawn where it cuts the clip (dimmed while the mask is switched off). Drag inside it to move it, the squares on its edges / corner to size it, the
-round handle to rotate it and the arrow below it for the feather. The mask snaps to the
+round handle to rotate it and the arrow below it for the feather. A shape's corner with Shift, or any size handle while
+the mask's 大小連動 (size_link) is on, keeps its width and height in proportion. The mask snaps to the
 clip's centre and edges (and to a square, to full size, to feather 0 / 1) while it is dragged; Alt
 drags freely. Snapped lines show in amber. A 複合片段 mask is a frame like a rectangle (no
 feather) whose corner keeps the compound's proportions (Shift: free); the renderer draws the
@@ -551,7 +552,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         if self._mgl is None or self._mgl[3] is not cur:
             import moderngl
             import numpy as np
-            ctx = moderngl.create_context()
+            ctx = sharedgl.detect()
             prog = ctx.program(vertex_shader=QUAD_VERT, fragment_shader=QUAD_FRAG)
             vbo = ctx.buffer(reserve=4 * 4 * 4, dynamic=True)
             self._mgl = (ctx, prog, ctx.vertex_array(prog, [(vbo, "2f 2f", "pos", "uv")]), cur, vbo, {})
@@ -2962,6 +2963,20 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             if g.anchored():                                       # (the snapping is of sizes about the middle)
                 return "mask", out
             return "mask", self._snap_mask("w", out, g, box, bool(e.modifiers() & Qt.AltModifier), keep=g.mh / max(g.mw, 1e-9))
+        m_now = self.mask_of(box.clip) or {}
+        if kind in ("w", "h", "wh") and (edit.mask_linked(m_now) or (kind == "wh" and free)):
+            # 大小連動 on, or Shift on a corner: the shape keeps its proportions (as a clip's corner with Shift does)
+            mw, mh = max(g.mw, 1e-6), max(g.mh, 1e-6)
+            if kind == "wh":
+                vx, vy = mw * g.dw, mh * g.dh
+                f = along if along is not None else (abs(q.x()) * vx + abs(q.y()) * vy) * 2 / max(vx * vx + vy * vy, 1e-9)
+            else:
+                f = out[kind] / (mw if kind == "w" else mh)
+            f = max(0.01 / min(mw, mh), f)
+            out = {"w": round(mw * f, 4), "h": round(mh * f, 4)}
+            if g.anchored():
+                return "mask", out
+            return "mask", self._snap_mask("w", out, g, box, bool(e.modifiers() & Qt.AltModifier), keep=mh / mw)
         return "mask", self._snap_mask(kind, out, g, box, g.anchored() or bool(e.modifiers() & Qt.AltModifier))
 
     def _text_node_values(self, box, g, kind, q, free):

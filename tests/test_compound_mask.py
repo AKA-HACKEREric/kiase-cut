@@ -197,6 +197,103 @@ class PreviewTests(unittest.TestCase):
         self.assertAlmostEqual(vals["h"] / vals["w"], 1.0 / round(9 / 16, 4), 2)
         self.assertLess(vals["w"], round(9 / 16, 4))
 
+    def circle_drag(self, linked=False, mods=None, kind="wh", by=(120, 90)):
+        """A circle mask (w 0.4, h 0.3) dragged by a size handle; the values the drag gives."""
+        p = proj()
+        edit.set_mask(p, "c1", "circle")
+        for k, v in (("w", 0.4), ("h", 0.3)):
+            edit.set_param(p, "c1", "mask", k, v)
+        if linked:
+            edit.set_param(p, "c1", "mask", "size_link", True)
+        pv = Preview()
+        pv.resize(960, 540)
+        pv.set_scene(p, S // 2, "c1")
+        pv.set_mask_mode(True)
+        box = pv.selected_box()
+        g = MaskGeo(box)
+        at = next(pt for n, pt in g.handles(pv._k()) if n == kind)
+        pv.drag = {"kind": kind, "box": box, "geo": g, "m0": at, "moved": True}
+
+        class Ev:
+            def modifiers(self):
+                return mods if mods is not None else NONE
+        return pv._values(Ev(), QPointF(at.x() + by[0], at.y() + by[1]))[1]
+
+    def test_a_circle_keeps_its_proportions_with_shift_or_linked(self):
+        """圓形遮罩: a corner sizes freely; with Shift, or with 大小連動 on (any handle), w and h keep their ratio."""
+        free = self.circle_drag()
+        self.assertNotAlmostEqual(free["h"] / free["w"], 0.75, 2)
+        for vals in (self.circle_drag(mods=Qt.ShiftModifier), self.circle_drag(linked=True),
+                     self.circle_drag(linked=True, kind="w", by=(80, 0))):
+            self.assertAlmostEqual(vals["h"] / vals["w"], 0.75, 2)
+            self.assertNotAlmostEqual(vals["w"], 0.4, 2)
+
+    def test_linked_size_in_the_panel(self):
+        p = proj()
+        edit.set_mask(p, "c1", "circle")
+        for k, v in (("w", 0.4), ("h", 0.3)):
+            edit.set_param(p, "c1", "mask", k, v)
+        edit.set_param(p, "c1", "mask", "w", 0.8)                          # (unlinked: h stays)
+        self.assertAlmostEqual(edit.find(p, "c1")[1]["mask"]["h"], 0.3)
+        edit.set_param(p, "c1", "mask", "size_link", True)
+        edit.set_param(p, "c1", "mask", "h", 0.6)
+        m = edit.find(p, "c1")[1]["mask"]
+        self.assertAlmostEqual(m["w"], 1.6)
+        self.assertIs(m["size_link"], True)
+
+    def test_what_the_mask_takes_away_shows_faint_while_it_is_edited(self):
+        """顯示被遮住的部分 (main_window.add_mask_ghost): the clip without its mask, faint, on a track just under it - inside
+        the circle the clip as it is, outside it a faint red, not black."""
+        import copy
+        import tempfile as tf
+        from kiasecut.ui.main_window import add_mask_ghost
+        folder = tf.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        red = os.path.join(folder, "red.png")
+        im = QImage(160, 90, QImage.Format_RGB32)
+        im.fill(QColor("#ff0000"))
+        im.save(red)
+        p = proj()
+        c = edit.find(p, "c1")[1]
+        c["media"] = {"path": red, "width": 160, "height": 90}
+        edit.set_mask(p, "c1", "circle")
+        v = copy.deepcopy(p)
+        add_mask_ghost(v, "c1", 0.3)
+        self.assertEqual([c["id"] for c in v["tracks"][0]["clips"]], ["c1~ghost"])     # (under the clip's own track)
+        self.assertNotIn("mask", v["tracks"][0]["clips"][0])
+        for r in (render.Renderer(None),) + ((glrender.GLRenderer(None),) if HAVE_GL else ()):
+            plain, ghosted = r.render(p, 10, W, H), r.render(v, 10, W, H)
+            self.assertGreater(rgb(ghosted, W // 2, H // 2)[0], 200)                    # inside: the clip
+            self.assertLess(rgb(plain, 2, 2)[0], 10)                                    # outside, without: black
+            self.assertTrue(50 < rgb(ghosted, 2, 2)[0] < 110, rgb(ghosted, 2, 2))      # outside, with: faint red
+
+    def test_an_effects_mask_shows_what_the_effect_would_do_outside_it(self):
+        """顯示被遮住的部分 of an effect's mask: the clip with that effect all over, faint, over the clip - outside the circle a
+        little of the inverted picture (cyan) over the red, inside as it is."""
+        import copy
+        import tempfile as tf
+        from kiasecut.ui.main_window import add_mask_ghost
+        folder = tf.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        red = os.path.join(folder, "red.png")
+        im = QImage(160, 90, QImage.Format_RGB32)
+        im.fill(QColor("#ff0000"))
+        im.save(red)
+        p = proj()
+        edit.find(p, "c1")[1]["media"] = {"path": red, "width": 160, "height": 90}
+        e = edit.put_effect(p, "c1", "builtin:invert")
+        edit.set_effect_mask(p, "c1", e["id"], "circle")
+        v = copy.deepcopy(p)
+        add_mask_ghost(v, "c1", 0.3, e["id"])
+        self.assertEqual([[c["id"] for c in t["clips"]] for t in v["tracks"][:2]], [["c1", "c2"], ["c1~ghost"]])   # (over it)
+        self.assertNotIn("mask", v["tracks"][1]["clips"][0]["effects"][0])
+        self.assertIn("mask", edit.find(p, "c1")[1]["effects"][0])                       # (the project's own is left alone)
+        for r in (render.Renderer(None),) + ((glrender.GLRenderer(None),) if HAVE_GL else ()):
+            plain, ghosted = r.render(p, 10, W, H), r.render(v, 10, W, H)
+            self.assertLess(rgb(plain, 2, 2)[1], 10)                                    # outside, without: red
+            self.assertTrue(50 < rgb(ghosted, 2, 2)[1] < 110, rgb(ghosted, 2, 2))      # outside, with: some of the cyan
+            self.assertLess(rgb(ghosted, W // 2, H // 2)[0], 60)                        # inside: inverted, as it is
+
     def test_guides_can_be_hidden(self):
         p = proj()
         pv = Preview()
