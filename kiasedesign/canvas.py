@@ -853,6 +853,9 @@ class Canvas(SessionCanvas):
     def _draw_next(self):
         if self.preview is None or not self.todo:
             return
+        if self.settle.isActive():                         # (the view is moving again - the wheel turned between two of them:
+            self.todo = []                                 #  a picture for a size already left is 30 - 80 ms the next notch
+            return                                         #  waits for; all of them once it rests, queue())
         kid = self.todo.pop(0)
         if kid in self.root.get("compounds", {}) and kid != self.session.kid:
             self.pictures.picture(kid)

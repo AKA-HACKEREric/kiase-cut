@@ -217,6 +217,27 @@ class LayerRowTests(Base):
             self.assertGreater(lst.count(), 0)
             self.assertEqual(plain(), [])
 
+class OtherArtboardTests(Base):
+    def test_no_artboard_is_drawn_for_a_size_the_view_is_leaving(self):
+        w = self.window(*document.demo())
+        w.new_artboard((400, 300))
+        shots.settle(5)
+        cv = w.canvas
+        other = next(k for k in w.session.boards() if k != w.session.kid)
+        cv.settle.stop()
+        cv.worker.stop()
+        n = cv.pictures.drawn
+        cv.pictures.pics.pop(other, None)
+        cv.todo = [other]
+        cv.settle.start()                                       # (the view moved again: the wheel between two pictures)
+        cv._draw_next()
+        self.assertEqual((cv.pictures.drawn, cv.todo), (n, []))
+        cv.settle.stop()
+        cv.queue()                                              # (once it rests: all of them)
+        self.assertEqual(cv.todo, [other])
+        cv._draw_next()
+        self.assertEqual(cv.pictures.drawn, n + 1)
+
 
 if __name__ == "__main__":
     unittest.main()
