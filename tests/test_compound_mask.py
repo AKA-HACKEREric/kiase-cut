@@ -197,6 +197,50 @@ class PreviewTests(unittest.TestCase):
         self.assertAlmostEqual(vals["h"] / vals["w"], 1.0 / round(9 / 16, 4), 2)
         self.assertLess(vals["w"], round(9 / 16, 4))
 
+    def circle_drag(self, linked=False, mods=None, kind="wh", by=(120, 90)):
+        """A circle mask (w 0.4, h 0.3) dragged by a size handle; the values the drag gives."""
+        p = proj()
+        edit.set_mask(p, "c1", "circle")
+        for k, v in (("w", 0.4), ("h", 0.3)):
+            edit.set_param(p, "c1", "mask", k, v)
+        if linked:
+            edit.set_param(p, "c1", "mask", "size_link", True)
+        pv = Preview()
+        pv.resize(960, 540)
+        pv.set_scene(p, S // 2, "c1")
+        pv.set_mask_mode(True)
+        box = pv.selected_box()
+        g = MaskGeo(box)
+        at = next(pt for n, pt in g.handles(pv._k()) if n == kind)
+        pv.drag = {"kind": kind, "box": box, "geo": g, "m0": at, "moved": True}
+
+        class Ev:
+            def modifiers(self):
+                return mods if mods is not None else NONE
+        return pv._values(Ev(), QPointF(at.x() + by[0], at.y() + by[1]))[1]
+
+    def test_a_circle_keeps_its_proportions_with_shift_or_linked(self):
+        """圓形遮罩: a corner sizes freely; with Shift, or with 大小連動 on (any handle), w and h keep their ratio."""
+        free = self.circle_drag()
+        self.assertNotAlmostEqual(free["h"] / free["w"], 0.75, 2)
+        for vals in (self.circle_drag(mods=Qt.ShiftModifier), self.circle_drag(linked=True),
+                     self.circle_drag(linked=True, kind="w", by=(80, 0))):
+            self.assertAlmostEqual(vals["h"] / vals["w"], 0.75, 2)
+            self.assertNotAlmostEqual(vals["w"], 0.4, 2)
+
+    def test_linked_size_in_the_panel(self):
+        p = proj()
+        edit.set_mask(p, "c1", "circle")
+        for k, v in (("w", 0.4), ("h", 0.3)):
+            edit.set_param(p, "c1", "mask", k, v)
+        edit.set_param(p, "c1", "mask", "w", 0.8)                          # (unlinked: h stays)
+        self.assertAlmostEqual(edit.find(p, "c1")[1]["mask"]["h"], 0.3)
+        edit.set_param(p, "c1", "mask", "size_link", True)
+        edit.set_param(p, "c1", "mask", "h", 0.6)
+        m = edit.find(p, "c1")[1]["mask"]
+        self.assertAlmostEqual(m["w"], 1.6)
+        self.assertIs(m["size_link"], True)
+
     def test_guides_can_be_hidden(self):
         p = proj()
         pv = Preview()

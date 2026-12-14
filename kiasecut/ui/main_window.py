@@ -336,7 +336,7 @@ class MainWindow(QMainWindow):
                   ("invert", True): N_("反轉遮罩"), ("invert", False): N_("取消反轉遮罩")}
     GLOBAL_KEYS = ("儲存專案", "復原", "重做", "全螢幕預覽", "離線維基")     # menu items whose keys work everywhere in the program
     PARAM_LABELS = {("transform", "x"): N_("位置"), ("transform", "y"): N_("位置"), ("transform", "scale"): N_("縮放"),
-                    ("transform", "scale_y"): N_("縮放"), ("transform", "scale_link"): N_("縮放連動"), ("transform", "radius_link"): N_("圓角關聯"), ("transform", "shadow_on"): N_("陰影"), ("transform", "shadow_color"): N_("陰影顏色"),
+                    ("transform", "scale_y"): N_("縮放"), ("transform", "scale_link"): N_("縮放連動"), ("mask", "size_link"): N_("遮罩大小連動"), ("transform", "radius_link"): N_("圓角關聯"), ("transform", "shadow_on"): N_("陰影"), ("transform", "shadow_color"): N_("陰影顏色"),
                     ("transform", "shadow_opacity"): N_("陰影"), ("transform", "shadow_x"): N_("陰影"), ("transform", "shadow_y"): N_("陰影"), ("transform", "shadow_blur"): N_("陰影"), ("transform", "shadow_spread"): N_("陰影"), ("transform", "flip_h"): N_("水平翻轉"), ("transform", "flip_v"): N_("垂直翻轉"),
                     ("transform", "rotation"): N_("旋轉"), ("transform", "opacity"): N_("不透明度"),
                     ("transform", "z"): N_("3D 位置"), ("transform", "rot_x"): N_("3D 旋轉"), ("transform", "rot_y"): N_("3D 旋轉"), ("camera", "on"): N_("攝影機"),
@@ -7619,7 +7619,7 @@ class MainWindow(QMainWindow):
     def on_live_edit(self, ids, group, key, value):
         """A value being typed or scrubbed in the inspector: the preview shows it at once
         (the edit itself follows after a short pause)."""
-        if key in ("scale_link", "flip_h", "flip_v", "radius_link"):
+        if key in ("scale_link", "flip_h", "flip_v", "radius_link", "size_link"):
             return                                  # (drawn when the edit is made)
         self.sync.change(self.live_items(ids, group, key, value), "panel")
         self.push_view()

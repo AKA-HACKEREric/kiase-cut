@@ -1476,6 +1476,22 @@ def with_linked_scale(h, values, t):
     return out
 
 
+def mask_linked(m):
+    """Whether a mask's width and height change together, keeping their ratio (size_link; off by default)."""
+    return bool((m or {}).get("size_link"))
+
+
+def with_linked_mask_size(m, values, t):
+    """A mask edit (values at clip time t) plus what 大小連動 adds: the other of w / h keeps their ratio."""
+    out = dict(values)
+    if mask_linked(m):
+        for key, other in (("w", "h"), ("h", "w")):
+            if key in out and other not in out:
+                cur = curves.value(m.get(key, 1.0), t)
+                out[other] = curves.value(m.get(other, 1.0), t) * out[key] / cur if cur else out[key]
+    return out
+
+
 def set_param(proj, clip_id, group, key, value, t=None):
     """Set a parameter. Static ones change outright; keyframed ones get their key at t
     (clip time) updated, or a new key there - as Jianying does when you change a value.
@@ -1498,6 +1514,13 @@ def set_param(proj, clip_id, group, key, value, t=None):
         if "scale_y" not in h and not linked(h):
             h["scale_y"] = copy.deepcopy(h.get("scale", 1.0))     # Y gets a curve of its own
         for k, v in with_linked_scale(h, {key: value}, t).items():
+            _set_one(c, h, group, k, v, t)
+        return c
+    if group == "mask" and key == "size_link":
+        h[key] = bool(value)
+        return c
+    if group == "mask" and key in ("w", "h") and mask_linked(h):
+        for k, v in with_linked_mask_size(h, {key: value}, t).items():
             _set_one(c, h, group, k, v, t)
         return c
     if group == "shade" and key in ("cast", "receive") or group == "light" and key == "shadow":

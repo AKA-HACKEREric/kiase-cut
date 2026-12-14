@@ -1672,6 +1672,8 @@ class Inspector(QWidget):
                 for rr in (r, by_key[b]):
                     if rr is not r and (group, r[0]) == ("transform", "scale"):
                         lay.addWidget(self._link_button())
+                    elif rr is not r and (group, r[0]) == ("mask", "w"):
+                        lay.addWidget(self._link_button("mask", "size_link"))
                     tag = QLabel(tr(rr[1], "inspector").split()[-1])                  # "位置 X" -> "X"
                     tag.setStyleSheet(f"color: {theme.hex('text_muted')};")
                     lay.addWidget(tag)
@@ -2211,14 +2213,15 @@ class Inspector(QWidget):
         lay.addWidget(self._key_button(group, key))
         return row
 
-    def _link_button(self):
+    def _link_button(self, group="transform", key="scale_link"):
         b = QPushButton()
         b.setIcon(icons.icon("link", 16, icons.DARK))
         b.setCheckable(True)
         b.setFixedWidth(26)
-        b.setToolTip(tr("X / Y 縮放連動：開＝一起調整（保持比例），關＝分開調整"))
-        b.clicked.connect(lambda on: self._emit_now(self.paramEdited, "transform", "scale_link", on))
-        self.widgets["scale_link"] = b
+        b.setToolTip(tr("X / Y 縮放連動：開＝一起調整（保持比例），關＝分開調整") if key == "scale_link" else
+                     tr("寬／高連動：開＝一起調整（保持比例），關＝分開調整"))
+        b.clicked.connect(lambda on: self._emit_now(self.paramEdited, group, key, on))
+        self.widgets[key if group == "transform" else (group, key)] = b
         return b
 
     # -- Audio Visualizer (viz.py) -------------------------------------------------------------------
@@ -3105,6 +3108,10 @@ class Inspector(QWidget):
                 at = box.count() - 1
             box.setCurrentIndex(max(0, at))
             box.blockSignals(False)
+        if ("mask", "size_link") in w:
+            w[("mask", "size_link")].blockSignals(True)
+            w[("mask", "size_link")].setChecked(all(edit.mask_linked(k.get("mask")) for k in clips))
+            w[("mask", "size_link")].blockSignals(False)
         if "scale_link" in w:
             w["scale_link"].blockSignals(True)
             w["scale_link"].setChecked(all(edit.linked(k["transform"]) for k in clips))
