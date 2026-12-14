@@ -13,7 +13,7 @@ on a canvas (apply).
 """
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QSpinBox, QWidget)
+                               QSizePolicy, QSpinBox, QWidget)
 
 from kiasecut import i18n
 from kiasecut.i18n import N_, tr
@@ -115,7 +115,8 @@ def start_language():
 
 # -- the pages -----------------------------------------------------------------------------------------------------------
 class ColourButton(QPushButton):
-    """A swatch that opens a colour dialog (with alpha): .colour is "#rrggbb" or "#rrggbbaa"."""
+    """A swatch that opens a colour dialog (with alpha): .colour is "#rrggbb" or "#rrggbbaa", or "" (empty_text given: no
+    colour of its own - 透明, 跟著主題; .clear is the button that empties it, shown while it holds one)."""
 
     def __init__(self, colour, empty_text=None):
         super().__init__()
@@ -125,11 +126,15 @@ class ColourButton(QPushButton):
         self.setFixedHeight(24)
         self.setMinimumWidth(90)
         self.clicked.connect(self.choose)
+        self.clear = QPushButton(empty_text or "")
+        self.clear.setFixedHeight(24)
+        self.clear.clicked.connect(lambda: self.set(""))
         self.set(colour)
 
     def set(self, colour):
         self.colour = colour or ""
         self.value_field.setText(self.colour)
+        self.clear.setVisible(bool(self.colour) and self.empty_text is not None)
         if not self.colour:
             self.setText(self.empty_text or "")
             self.setStyleSheet("")
@@ -143,6 +148,18 @@ class ColourButton(QPushButton):
         c = QColorDialog.getColor(qcolour(self.colour or "#ffffff"), self, tr("選擇顏色"), QColorDialog.ShowAlphaChannel)
         if c.isValid():
             self.set(c.name() + ("" if c.alpha() == 255 else f"{c.alpha():02x}"))
+
+    def row(self):
+        """The swatch, and beside it the button that empties it (where it may be empty)."""
+        if self.empty_text is None:
+            return self
+        holder = QWidget()
+        lay = QHBoxLayout(holder)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self)
+        lay.addWidget(self.clear)
+        lay.addStretch(1)
+        return holder
 
 
 def qcolour(spec):
@@ -186,7 +203,7 @@ def _num(dlg, key, lo, hi, suffix="", decimals=0, step=1):
 def _colour(dlg, key, empty=None):
     b = ColourButton(dlg.design_init[key], empty)
     dlg.design_fields[key] = b
-    return b
+    return b.row()
 
 
 def _snap_page(dlg):
@@ -226,9 +243,6 @@ def _new_page(dlg):
     form.addRow(tr("新畫板尺寸"), holder)
     form.addRow(tr("新畫板填色"), _colour(dlg, "new_fill", tr("透明")))
     form.addRow(tr("工作區顏色"), _colour(dlg, "workspace_color", tr("跟著主題")))
-    clear = QPushButton(tr("跟著主題"))
-    clear.clicked.connect(lambda: dlg.design_fields["workspace_color"].set(""))
-    form.addRow("", clear)
     font = QComboBox()
     font.setEditable(True)
     font.addItem(tr("（預設）"), "")
@@ -292,10 +306,41 @@ def page_specs():
 
 def _builder(key):
     def build(dlg):
-        if not hasattr(dlg, "design_fields"):
-            dlg.design_fields, dlg.design_init, dlg.design_habits = {}, values(), {}
-        return BUILDERS[key](dlg)
+        if "design_fields" not in dlg.__dict__:
+            dlg.design_fields, dlg.design_init, dlg.design_habits, dlg.design_resets = {}, values(), {}, {}
+        had = set(dlg.design_fields) | set(dlg.design_habits)
+        form = BUILDERS[key](dlg)
+        mine = [k for k in list(dlg.design_fields) + list(dlg.design_habits) if k not in had]
+        if mine:                                          # (回到預設: this page's fields; kept on 確定 / 套用 like any change)
+            back = QPushButton(tr("回到預設"))
+            back.clicked.connect(lambda: reset(dlg, mine))
+            back.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+            dlg.design_resets[key] = back
+            form.addRow("", back)
+        return form
     return build
+
+
+def reset(dlg, keys):
+    """The dialog's fields of these settings back to what they are when never set."""
+    from kiasecut.ui import habits
+    for k in keys:
+        if k in dlg.design_habits:
+            dlg.design_habits[k].setValue(habits.NUMBERS[k][0])
+        else:
+            show(dlg.design_fields[k], DEFAULTS[k])
+
+
+def show(w, v):
+    """Field w showing value v."""
+    if isinstance(w, QCheckBox):
+        w.setChecked(bool(v))
+    elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
+        w.setValue(v)
+    elif isinstance(w, ColourButton):
+        w.set(v)
+    elif isinstance(w, QComboBox):
+        w.setCurrentIndex(max(0, w.findData(v)))
 
 
 def read(dlg):

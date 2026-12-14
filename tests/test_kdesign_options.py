@@ -128,6 +128,29 @@ class OptionTests(Base):
         ed.commit()
         self.assertEqual(QSettings(*prefs.SETTINGS).value(mousemap.SETTING), mousemap.preset_key("blender"))
 
+    def test_a_colour_can_be_emptied_again_and_a_page_goes_back_to_its_defaults(self):
+        options.put("workspace_color", "#112233")
+        options.put("grid_size", 32)
+        dlg = prefs.dialog(self.w)
+        self.addCleanup(dlg.deleteLater)
+        dlg._build_all()
+        f = dlg.design_fields
+        self.assertFalse(f["workspace_color"].clear.isHidden())
+        self.assertTrue(f["grid_color"].clear.isHidden())                     # (a colour that cannot be empty: nothing to clear)
+        f["workspace_color"].clear.click()
+        self.assertEqual(f["workspace_color"].colour, "")
+        self.assertTrue(f["workspace_color"].clear.isHidden())
+        f["snap_color"].set("#00ff00")
+        f["nudge"].setValue(3)
+        dlg.design_resets["design_grid"].click()                              # (this page's only)
+        self.assertEqual((f["grid_size"].value(), f["snap_color"].colour), (10, options.DEFAULTS["snap_color"]))
+        self.assertEqual(f["nudge"].value(), 3)
+        self.assertTrue(dlg.changed())
+        dlg.applied.connect(lambda v: prefs.applied(self.w, dlg, v))
+        dlg.apply()
+        self.assertEqual((options.get("grid_size"), options.get("workspace_color")), (10, ""))
+        self.assertFalse(self.w.workspace_custom())                           # (跟著主題 again)
+
 
 if __name__ == "__main__":
     unittest.main()
