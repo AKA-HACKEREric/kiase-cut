@@ -35,6 +35,10 @@ MARGIN = 0.25            # how much of what lies round the canvas a StaticFrameS
 WHOLE_PX = 4096          # the widest the whole canvas is drawn; a sharp source draws only what the screen shows past it
 PART_SHARE = 0.5         # (sharp) ... and below it too, when that is less than this much of the whole (by area): cheaper
 PART_PAD = 64            # (sharp) device px drawn round what the screen shows: a small pan needs no picture at once
+MOVE_SHARE = 0.8         # (sharp) ... and while it still moves, once the part drawn covers less than this much of the view,
+MOVE_MS = 30             # ... at most this often
+MOVE_DRAW_S = 0.02       # ... and only while the last picture took no longer than this to draw
+MOVE_SLOW_MS = 250       # ... (slower: only this often)
 SETTLE_MS = 60           # (sharp) a part is drawn once the zoom / pan rests this long; the last picture, moved and scaled, till then
 BACK_PX = 1024           # (sharp) the width of the whole picture shown under the part (what a pan or a zoom out uncovers)
 BACK_MS = 300            # ... drawn this long after the content last changed
@@ -49,8 +53,9 @@ class FrameSource(QObject):
     part = (left, top, right, bottom) as fractions of the canvas, width / height the canvas's device px (floats) - laid
     on the screen pixel for pixel (its text "screen"); a zoom or a pan draws it again once it rests (SETTLE_MS), the
     last picture moved and scaled till then, and back(width) under it (whole, smaller) where the part does not reach.
-    Below WHOLE_PX too when the part is less than PART_SHARE of the whole. A sharp source draws nothing on a zoom or a
-    pan step itself: only once the view rests (each step: the Preview moving and scaling the picture it has)."""
+    Below WHOLE_PX too when the part is less than PART_SHARE of the whole. A sharp source draws nothing on a zoom step
+    itself: only once the view rests (each step: the Preview moving and scaling the picture it has); on a pan, also once
+    the part drawn has slid mostly out of sight, where drawing is quick (_region)."""
 
     def __init__(self, parent=None, sharp=False):
         super().__init__(parent)
@@ -64,6 +69,7 @@ class FrameSource(QObject):
         self.back_timer = QTimer(self, singleShot=True, interval=BACK_MS)
         self.back_timer.timeout.connect(self._draw_back)
         self.drawn_part = None                          # (sharp) the part the picture shown holds, or None (the whole)
+        self.drawn_at, self.draw_s = -1e9, 0.0          # when a picture was last drawn (time.monotonic) and how long it took
 
     def attach(self, preview):
         self.preview = preview
@@ -92,6 +98,24 @@ class FrameSource(QObject):
         if self.sharp:                                  # (the part to draw follows the view, once it rests)
             self.moved_at = time.monotonic()
             self.settle.start()
+            # ... and while it moves too, once the part drawn has slid mostly out of sight (a pan with the wheel showed
+            # only the small picture under it, blurred, until the hand rested): as often as drawing leaves half the time
+            # to the moving itself.
+            # (Only where a picture is quick to draw - MOVE_DRAW_S: a big screen at 2x takes 30 ms and more for one, which
+            # made the pan itself jerky - there it waits for the rest, as before;
+            # ... tried again every MOVE_SLOW_MS: the last one may have been slow for drawing layers not drawn before.)
+            wait = max(MOVE_MS / 1000, 2 * self.draw_s) if self.draw_s <= MOVE_DRAW_S else MOVE_SLOW_MS / 1000
+            if self.drawn_part is not None and self.moved_at - self.drawn_at >= wait and self._in_sight() < MOVE_SHARE:
+                self.timer.start()
+
+    def _in_sight(self):
+        """(sharp) how much of what the screen shows now the part drawn covers (0 - 1)."""
+        got = self.part()
+        if got is None or self.drawn_part is None:
+            return 1.0
+        (x0, y0, x1, y1), _w, _h = got
+        a0, b0, a1, b1 = self.drawn_part
+        return max(0.0, min(x1, a1) - max(x0, a0)) * max(0.0, min(y1, b1) - max(y0, b0)) / max(1e-12, (x1 - x0) * (y1 - y0))
 
     def view_moving(self, within):
         """Whether the view was zoomed or panned less than `within` ms ago (what can wait does not draw in between)."""
@@ -124,6 +148,14 @@ class FrameSource(QObject):
     def draw(self):
         if self.preview is None:
             return
+        began = time.monotonic()
+        try:
+            self._draw()
+        finally:
+            self.drawn_at = time.monotonic()
+            self.draw_s = self.drawn_at - began
+
+    def _draw(self):
         self.timer.stop()
         self.settle.stop()
         width = self.width or self.preview.width()

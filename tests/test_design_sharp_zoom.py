@@ -203,7 +203,8 @@ class SharpZoomTests(unittest.TestCase):
                     QApplication.processEvents()
                     worst = max(worst, time.perf_counter() - t0)
                     QTest.qWait(30)                            # (a quick spin of the wheel: under SETTLE_MS apart)
-                self.assertEqual(renders, [], "nothing drawn while the wheel turns (glide {g}, ctrl {c})".format(g=glide, c=ctrl))
+                if ctrl:                                       # (a zoom; a pan draws the part again once it has slid out of
+                    self.assertEqual(renders, [], "nothing drawn while the wheel turns (glide {g})".format(g=glide))    # sight)
                 self.assertLess(worst, 0.05, "a notch: the picture moved and scaled, no more")
                 frames = 0
                 while getattr(pv, "_zoom_glide", None) is not None and pv._zoom_glide.timer.isActive():
@@ -213,7 +214,41 @@ class SharpZoomTests(unittest.TestCase):
                     self.assertLess(frames, 1000)
                 QTest.qWait(canvas.SETTLE_MS + 300)
                 shots.settle()
-                self.assertLessEqual(len(renders), 2, "once it rests: the part (and the whole, smaller, under it)")
+                if ctrl:
+                    self.assertLessEqual(len(renders), 2, "once it rests: the part (and the whole, smaller, under it)")
+
+    def test_a_pan_draws_the_part_again_once_it_has_slid_out_of_sight(self):
+        pv = self.zoom_on(640, 420, 1200)
+        src = self.w.canvas.source
+        self.assertTrue(pv.img.text("rect"))
+        self.assertGreater(src._in_sight(), 0.99)
+        src.draw_s = 0.001                                     # (a picture is quick to draw here)
+        first = src.drawn_part
+        pv.pan += QPointF(-8, -5)                               # (a little: the part drawn still covers the view)
+        pv.view_changed()
+        QApplication.processEvents()
+        self.assertEqual(src.drawn_part, first)
+        seen = []
+        for _ in range(12):                                     # (on and on, quicker than SETTLE_MS: never at rest)
+            pv.pan += QPointF(-90, -60)
+            pv.view_changed()
+            QApplication.processEvents()
+            QTest.qWait(canvas.MOVE_MS + 5)
+            seen.append(src._in_sight())
+        self.assertNotEqual(src.drawn_part, first)
+        self.assertGreater(min(seen[2:]), 0.4, "the part drawn follows the view while it moves")
+        src.draw_s = 1.0                                        # (a picture slow to draw: only once the view rests)
+        src.drawn_at = time.monotonic()
+        was = src.drawn_part
+        for _ in range(4):
+            pv.pan += QPointF(-90, -60)
+            pv.view_changed()
+            QApplication.processEvents()
+            QTest.qWait(20)
+        self.assertEqual(src.drawn_part, was)
+        QTest.qWait(canvas.SETTLE_MS + 100)
+        shots.settle()
+        self.assertGreater(src._in_sight(), 0.99)
 
     def test_zoomed_out_the_whole_artboard_with_its_margin_is_drawn_as_before(self):
         pv = self.w.preview
@@ -330,6 +365,50 @@ class PixelGridPictureTests(unittest.TestCase):
             a, b = render.image_to_array(got).astype(int), render.image_to_array(want).astype(int)
             self.assertLessEqual(abs(a - b).max(), 1)
             self.assertGreater((a != 255).sum(), 1000)
+
+    def test_a_pan_moves_the_grid_picture_and_does_not_make_it_again(self):
+        from PySide6.QtGui import QPainter
+        pv = Preview(interactive=True)
+        self.addCleanup(pv.deleteLater)
+        pv.resize(300, 200)
+        pv.W, pv.H = 64, 48
+        pv.pixel_grid = 0.001
+        made = []
+        real = Preview._grid_picture.__func__
+        pv._grid_picture = lambda *a: made.append(1) or real(Preview, *a)
+
+        def shot(r, own=None):
+            got = QImage(300, 200, QImage.Format_ARGB32_Premultiplied)
+            got.fill(Qt.white)
+            p = QPainter(got)
+            (own or pv)._paint_pixel_grid(p, r)
+            p.end()
+            return render.image_to_array(got).astype(int)
+
+        def fresh(r):                                           # (one that has no picture yet: made for r)
+            other = Preview(interactive=True)
+            self.addCleanup(other.deleteLater)
+            other.resize(300, 200)
+            other.W, other.H, other.pixel_grid = 64, 48, 0.001
+            return shot(r, other)
+        for k in (11.0, 6.37):                                  # (a canvas px a whole number of device px, and not)
+            r = QRectF(-13.0, 7.0, 64 * k, 48 * k)
+            shot(r)
+            del made[:]
+            for dx, dy in ((5, -3), (40, 22), (-100, 60), (200, -150)):    # (whole px: within GRID_PAD)
+                moved = r.translated(dx, dy)
+                self.assertEqual(abs(shot(moved) - fresh(moved)).max(), 0, (k, dx, dy))
+            self.assertEqual(made, [], k)
+            far = r.translated(900.0, 700.0)
+            self.assertEqual(abs(shot(far) - fresh(far)).max(), 0, k)
+            self.assertEqual(len(made), 0 if k == 11.0 else 1)             # (whole px apart: the lines come round, never again)
+            shot(r)                                                         # (back where it was)
+            del made[:]
+            part = r.translated(0.3, 0.4)                                   # (by a part of a px: moved while the view moves,
+            shot(part)                                                      #  made again once it is painted there twice)
+            self.assertEqual(made, [])
+            self.assertEqual(abs(shot(part) - fresh(part)).max(), 0)
+            self.assertEqual(len(made), 0 if k == 11.0 else 1)
 
 
 if __name__ == "__main__":
