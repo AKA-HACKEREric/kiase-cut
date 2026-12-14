@@ -193,6 +193,8 @@ class Renderer:
         #                             raster of the whole of them (capped at svgimage.MAX_PX: blurred); pictures past their own
         #                             size shown with square pixels; static compounds drawn live (not capped at STILL_MAX_PX)
         self._svgs = {}             # (assets.svg text or a file's path) -> QSvgRenderer, for sharp
+        self.svg_log = None         # a list: every SvgDraw adds what it drew and how (layerpictures.Layered learns from it
+        #                             which layers are one vector drawing, drawn again at another size without all this)
         self.square = False         # pictures shown larger than their own size: their pixels as squares (a design app's canvas)
         self.outer = None           # (painter / layer, what is under it) of a 效果穿透 compound's layer
         self.clip_dur = None        # microseconds the outermost compound clip being drawn lasts (components.content)
@@ -1581,7 +1583,8 @@ class Renderer:
                     return                           # 空物體: nothing to see (its effects too); the preview's box shows it while it is selected
                 vec = self.sharp and not (assets.fade_distance(q) * max(tw, th) / max(q["w"], q["h"], 1) >= 0.5
                                            and q.get("family") not in ("empty", "solid", "gradient"))     # (邊緣淡出: a raster)
-                pic = SvgDraw(self.svg_renderer(assets.svg(q, self.editing))) if vec else self.asset(q, tw, th)
+                pic = SvgDraw(self.svg_renderer(assets.svg(q, self.editing)), not assets.fade_distance(q)) if vec \
+                    else self.asset(q, tw, th)
                 rect = asset_rect(q, bw, bh)
                 got = self.pathfx_asset(c, q, bw, bh, tw, th, t, fps, (W, H, px_per_unit))
                 if got:
@@ -2345,13 +2348,18 @@ def clip_world(c, t, W, H):
 
 
 class SvgDraw:
-    """(Renderer.sharp) an SVG drawn from its vectors where a picture of it would go."""
-    __slots__ = ("svg",)
+    """(Renderer.sharp) an SVG drawn from its vectors where a picture of it would go. steady: it is drawn so at every size
+    (not one with 邊緣淡出, which is a raster once it is big on the screen)."""
+    __slots__ = ("svg", "steady")
 
-    def __init__(self, svg):
+    def __init__(self, svg, steady=True):
         self.svg = svg
+        self.steady = steady
 
     def draw(self, r, q, rect):
+        if r.svg_log is not None:                    # (None in place of one that is not the same at every size)
+            r.svg_log.append((self.svg, QRectF(rect), q.worldTransform(), q.opacity(), q.compositionMode(), q.hasClipping())
+                             if self.steady else None)
         r.draw_cropped(q, rect, self.svg.render)
 
 

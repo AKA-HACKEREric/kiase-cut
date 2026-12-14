@@ -178,5 +178,156 @@ class WholePxTests(Base):
         self.assertEqual(sp.textFromValue(138.25), "138.25")
 
 
+class CanvasFirstTests(Base):
+    """A pick or an edit is on the canvas before the panels are filled in (DesignWindow.canvas_first)."""
+
+    def test_the_canvas_is_painted_before_the_panels_refresh(self):
+        from kiasecut.ui import preview as pvmod
+        order = []
+        real_paint, real_refresh = pvmod.Preview.paintEvent, DesignWindow.refresh
+        pvmod.Preview.paintEvent = lambda pv, e: (order.append("canvas"), real_paint(pv, e))[1]     # (before the window is made)
+        DesignWindow.refresh = lambda win: (order.append("panels"), real_refresh(win))[1]
+        self.addCleanup(lambda: (setattr(pvmod.Preview, "paintEvent", real_paint), setattr(DesignWindow, "refresh", real_refresh)))
+        w = self.window(*document.demo())
+        s = w.session
+        c = s.level()["tracks"][-1]["clips"][0]
+        shots.settle(5)
+        del order[:]
+        s.select({c["id"]}, c["id"])
+        self.assertEqual(order[:2], ["canvas", "panels"])
+        self.assertEqual(w.preview.selected_ids, {c["id"]})                   # (what was painted: the pick)
+        del order[:]
+        s.apply("移動", lambda lvl: edit.set_param(lvl, c["id"], "transform", "x", 0.3))
+        self.assertEqual(order[:2], ["canvas", "panels"])
+        self.assertFalse(w.canvas.source.timer.isActive())                    # (its picture was drawn for that paint, not later)
+
+class LayerRowTests(Base):
+    def test_folding_a_group_keeps_the_rows_icons(self):
+        from kiasedesign.window import AB
+        w = self.window(*document.demo())
+        lst = w.layers.list
+
+        def plain():                                            # (rows as LayerRow writes them: ● · ▾, not KiaseDesign's icons)
+            rows = [lst.itemWidget(lst.item(i)) for i in range(lst.count())]
+            return [r for r in rows if r is not None and (not getattr(r, "fixed", False) or r.eye.text() or r.lock.text())]
+        self.assertEqual(plain(), [])
+        for _ in range(2):                                      # (folded, opened again)
+            w.layers.toggle_group(AB + w.session.kid)
+            shots.settle(3)
+            self.assertGreater(lst.count(), 0)
+            self.assertEqual(plain(), [])
+
+class OtherArtboardTests(Base):
+    def test_no_artboard_is_drawn_for_a_size_the_view_is_leaving(self):
+        w = self.window(*document.demo())
+        w.new_artboard((400, 300))
+        shots.settle(5)
+        cv = w.canvas
+        other = next(k for k in w.session.boards() if k != w.session.kid)
+        cv.settle.stop()
+        cv.worker.stop()
+        n = cv.pictures.drawn
+        cv.pictures.pics.pop(other, None)
+        cv.todo = [other]
+        cv.settle.start()                                       # (the view moved again: the wheel between two pictures)
+        cv._draw_next()
+        self.assertEqual((cv.pictures.drawn, cv.todo), (n, []))
+        cv.settle.stop()
+        cv.queue()                                              # (once it rests: all of them)
+        self.assertEqual(cv.todo, [other])
+        cv._draw_next()
+        self.assertEqual(cv.pictures.drawn, n + 1)
+
+class BackgroundTests(Base):
+    """The other artboards' pictures drawn on a thread of their own (canvas.BACKGROUND, the program's way)."""
+
+    def setUp(self):
+        super().setUp()
+        from kiasedesign import canvas
+        self.canvas = canvas
+        canvas.BACKGROUND = True
+        self.addCleanup(lambda: (setattr(canvas, "BACKGROUND", False), canvas.stop_painter()))
+
+    def wait(self, cv, limit=20.0):
+        import time
+        end = time.monotonic() + limit
+        while (cv.painting() or cv.settle.isActive() or cv.worker.isActive() or cv.source.timer.isActive()
+               or cv.source.settle.isActive()) and time.monotonic() < end:
+            QApplication.processEvents()
+        self.assertFalse(cv.painting(), "the thread's pictures came")
+
+    def two(self):
+        w = self.window(*document.demo())
+        first = w.session.kid
+        w.new_artboard((400, 300))
+        w.add_shape("shape.star", QRectF(40, 40, 200, 160))
+        w.add_text((60, 220))
+        shots.settle(5)
+        self.assertNotEqual(w.session.kid, first)               # (the new artboard is open: the demo's is the other one)
+        return w, first
+
+    def test_the_threads_picture_is_the_one_drawn_here(self):
+        import numpy as np
+        from kiasecut import render
+        w, other = self.two()
+        cv = w.canvas
+        pv = w.preview
+        for k in (1.0, 1.6, 0.5):
+            pv.zoom_to(pv.zoom * k, QPointF(pv.width() / 2, pv.height() / 2))
+            self.wait(cv)
+            got = cv.pictures.pics.get(other)
+            self.assertIsNotNone(got, k)
+            plan = cv.pictures.plan(other)
+            self.assertEqual(got["key"], cv.pictures.key(other, plan), "for the size shown now")
+            mine = render.image_to_array(got["img"]).astype(int)
+            del cv.pictures.pics[other]
+            here = render.image_to_array(cv.pictures.picture(other)).astype(int)     # (drawn here, as a test's is)
+            self.assertEqual(mine.shape, here.shape)
+            self.assertLessEqual(int(np.abs(mine - here).max()), 1, k)
+            self.assertGreater(int(mine[..., 3].sum()), 0)
+
+    def test_a_level_changed_is_drawn_again_from_what_it_is_now(self):
+        w, other = self.two()
+        cv = w.canvas
+        self.wait(cv)
+        before = cv.pictures.pics[other]["key"]
+        lvl = w.session.root["compounds"][other]
+        c = next(c for t in lvl["tracks"] for c in t["clips"] if c.get("asset"))
+        w.session.root_edit("顏色", lambda root: edit.set_param(root["compounds"][other], c["id"], "asset", "color", "#00ff00") or True)
+        shots.settle(3)
+        cv.queue()
+        self.wait(cv)
+        after = cv.pictures.pics[other]["key"]
+        self.assertNotEqual(after[0], before[0])                # (its picture is of the level as it is now)
+        self.assertEqual(after, cv.pictures.key(other, cv.pictures.plan(other)))
+
+    def test_what_was_asked_for_a_size_left_is_not_drawn(self):
+        w, other = self.two()
+        cv = w.canvas
+        self.wait(cv)
+        cv.pictures.pics.pop(other)
+        drawn = []
+        real = self.canvas.draw_level
+        self.canvas.draw_level = lambda *a: drawn.append(1) or real(*a)
+        self.addCleanup(setattr, self.canvas, "draw_level", real)
+        with canvas_lock():                                     # (the thread kept waiting: it has not begun)
+            cv.queue()
+            self.assertTrue(cv.painting())
+            cv._view_moved()                                    # (the wheel turned again)
+            self.assertFalse(cv.painting())
+            cv.settle.stop()                                    # (and goes on turning: not at rest yet)
+        self.canvas.painter().pool.submit(lambda: None).result()    # (the thread has gone through what it was asked)
+        self.assertEqual(drawn, [])
+        cv.queue()                                              # (at rest: asked again, drawn)
+        self.wait(cv)
+        self.assertTrue(drawn)
+        self.assertIn(other, cv.pictures.pics)
+
+
+def canvas_lock():
+    from kiasecut import gpu
+    return gpu.ui_lock
+
+
 if __name__ == "__main__":
     unittest.main()

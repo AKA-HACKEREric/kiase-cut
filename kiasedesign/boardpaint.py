@@ -13,7 +13,7 @@ is the rounded outline what is in it is cut to (剪輯內容).
 import json
 
 from PySide6.QtCore import QByteArray, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
 from PySide6.QtSvg import QSvgRenderer
 
 from kiasecut import assets
@@ -21,16 +21,29 @@ from kiasecut import assets
 FILL = "#ffffff"
 KEYS = tuple(k for k in assets.FIELDS["rect"] if k not in ("fill", "fade")) + ("radius",)
 _SVGS = {}
+_PARAMS = {}          # (what params() is made from, as JSON) -> it
+_PICTURES = {}        # (a paint, fill / stroke, the size in device px) -> its picture: _draw
+PICTURE_PX = 4096 * 4096
 
 
 def params(lvl):
-    """The artboard's paint as a 矩形's parameters at() gives (its colour, fill on / off, the rest of design_paint)."""
+    """The artboard's paint as a 矩形's parameters at() gives (its colour, fill on / off, the rest of design_paint). (Kept
+    for what it is made from: worked out at every paint, for every artboard in view, it was 0.7 ms each.)"""
     p = {"key": "shape.rect", "family": "rect", "w": lvl.get("width") or 1, "h": lvl.get("height") or 1,
          "color": lvl.get("design_fill") or FILL, "fill": bool(lvl.get("design_fill_on", True))}
     for k, v in (lvl.get("design_paint") or {}).items():
         if k in KEYS:
             p[k] = v
-    return assets.at(assets.normalize(p), 0)
+    try:
+        key = json.dumps(p, sort_keys=True)
+    except (TypeError, ValueError):
+        return assets.at(assets.normalize(p), 0)
+    got = _PARAMS.get(key)
+    if got is None:
+        if len(_PARAMS) >= 64:
+            _PARAMS.pop(next(iter(_PARAMS)))
+        got = _PARAMS[key] = assets.at(assets.normalize(p), 0)
+    return dict(got)
 
 
 def plain(lvl):
@@ -71,7 +84,31 @@ def _draw(painter, rect, p, part):
     pad = assets.overflow(p) if part == "stroke" else 0.0
     k = rect.width() / max(1e-6, p["w"])
     r = rect.adjusted(-pad * k, -pad * k, pad * k, pad * k) if pad else rect
-    _renderer(p, part).render(painter, r)
+    # On a widget the picture of it is kept, at the nearest whole device px (a pan: the same size again and again; laid
+    # into the rectangle, at most half a px stretched): a gradient or a picture fill drawn from its SVG was 1 ms and more
+    # at every paint, for every artboard.
+    dev = painter.device()
+    world = painter.worldTransform()
+    dpr = dev.devicePixelRatioF() if hasattr(dev, "devicePixelRatioF") else 1.0
+    w, h = r.width() * dpr, r.height() * dpr
+    plainly = world.type() in (world.TransformationType.TxNone, world.TransformationType.TxTranslate) \
+        and w >= 1 and h >= 1 and w * h <= PICTURE_PX and not isinstance(dev, QImage)
+    if not plainly:
+        _renderer(p, part).render(painter, r)
+        return
+    key = (json.dumps(p, sort_keys=True, default=str), part, round(w), round(h), dpr)
+    pic = _PICTURES.get(key)
+    if pic is None:
+        pic = QImage(round(w), round(h), QImage.Format_ARGB32_Premultiplied)
+        pic.fill(Qt.transparent)
+        q = QPainter(pic)
+        q.setRenderHint(QPainter.Antialiasing)
+        _renderer(p, part).render(q, QRectF(0, 0, round(w), round(h)))
+        q.end()
+        while len(_PICTURES) >= 12:
+            _PICTURES.pop(next(iter(_PICTURES)))
+        _PICTURES[key] = pic
+    painter.drawImage(r, pic)
 
 
 def draw_fill(painter, rect, lvl, checker=None):

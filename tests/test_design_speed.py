@@ -106,6 +106,35 @@ class LazyRowTests(unittest.TestCase):
         self.assertIn(self.lp.list.count() - 1, self.made())
         self.assertTrue(got)
 
+    def test_the_rows_round_what_is_in_sight_are_made_when_idle(self):
+        import time
+        lst, L = self.lp.list, self.layers
+        before = set(self.made())
+        lst.scrollToItem(lst.item(lst.count() // 2), lst.ScrollHint.PositionAtTop)
+        self.lp._make_rows()
+        seen = lst.viewport().height() // (L.THUMB_H + 6 + 2 * lst.spacing()) + 1
+        near = sorted(set(self.made()) - before)
+        self.assertTrue(near)
+        self.assertLessEqual(len(near), seen + 2 * L.ROWS_NOW + 1)           # (at once: those in sight and a few more)
+        self.assertTrue(self.lp._around)
+        end = time.monotonic() + 3
+        while (self.lp._around or self.lp._around_timer.isActive()) and time.monotonic() < end:
+            APP.processEvents()
+        far = sorted(set(self.made()) - before)
+        self.assertGreaterEqual(len(far), len(near) + 2 * (L.ROWS_AROUND - L.ROWS_NOW) - 2)   # (the others: once idle)
+        self.assertEqual(far, list(range(far[0], far[-1] + 1)))
+
+    def test_a_new_thumbnail_keeps_the_row(self):
+        from PySide6.QtGui import QPixmap
+        lst = self.lp.list
+        row = lst.itemWidget(lst.item(0))
+        cid = lst.item(0).data(self.layers.ROLE)
+        new = QPixmap(8, 8)
+        self.lp.thumb = lambda c, level: new
+        self.lp.remake_row(cid)
+        self.assertIs(lst.itemWidget(lst.item(0)), row)                      # (the row as it was, its picture the new one)
+        self.assertEqual(row.pic.pixmap().cacheKey(), new.cacheKey())
+
     def test_a_row_asked_for_is_made(self):
         lst = self.lp.list
         it = lst.item(lst.count() - 2)

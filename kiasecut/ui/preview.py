@@ -121,6 +121,7 @@ G, R and S with the mouse over the preview (Blender's grab, rotate, scale): the 
 follows the pointer - R turns about the pivot, S scales by how far the pointer is from it - till a click or Enter keeps
 it; Esc or the right button puts it back. X / Y keep a G to one way; a typed number (px, degrees, times) says how much.
 """
+import contextlib
 import bisect
 import copy
 import json
@@ -402,6 +403,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self._boxes_memo = None
         self.marks = dict(MARKS)           # the colours of the editing marks (MARKS); a design app gives its own
         self._grid = None                  # (what the pixel grid's picture was made for, it): _paint_pixel_grid
+        self._grid_at = None               # (where the canvas's corner was when the pixel grid was last painted)
         self._snap_memo = {}               # kind -> (the others, what else they were made from, the snap targets): _snap_targets
         self._track_boxes = {}             # (boxes_stamp given) id(track) -> (the track, what its boxes were made from, its boxes)
         self._digests = (None, {})         # (... the stamp, {id(track): (the track, its content's digest)} while it stays)
@@ -801,6 +803,44 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         r = self._rect()
         self.pan += at - QPointF(r.x() + cx / self.W * r.width(), r.y() + cy / self.H * r.height())
         self._view_changed()
+
+    def view_target(self):
+        """(zoom, pan) the view will rest at while it glides - a smooth zoom's notches still to spend (平滑縮放), the
+        inertia after a middle-button drag - or None when it is not gliding. (What draws the picture can draw it for
+        there at once: it was only drawn once the glide had ended, a blurred picture all the way.)"""
+        zoom, pan, gliding = self.zoom, QPointF(self.pan), False
+        g = getattr(self, "_zoom_glide", None)
+        if g is not None and g.timer.isActive() and g.left:
+            z = min(self.zoom_range[1], max(self.zoom_range[0], zoom * ZOOM_STEP ** g.left))
+            at = QPointF(self.width() / 2, self.height() / 2) if g.anchor is None else QPointF(g.anchor)
+            cx, cy = self._to_canvas(at)                 # (as zoom_to: the canvas point under the pointer stays there)
+            self.zoom = z
+            try:
+                r = self._rect()
+            finally:
+                self.zoom = zoom
+            pan += at - QPointF(r.x() + cx / self.W * r.width(), r.y() + cy / self.H * r.height())
+            zoom, gliding = z, True
+        dx, dy = self.glide.left()
+        if dx or dy:
+            pan += QPointF(dx, dy)
+            gliding = True
+        return (zoom, pan) if gliding else None
+
+    @contextlib.contextmanager
+    def at_target(self):
+        """While inside: the view's zoom and place are those it glides to (view_target) - for working out what will be
+        seen there; nothing is told, nothing painted. Gives whether it is gliding (False: left as it is)."""
+        target = self.view_target()
+        if target is None:
+            yield False
+            return
+        was = self.zoom, self.pan
+        self.zoom, self.pan = target[0], QPointF(target[1])
+        try:
+            yield True
+        finally:
+            self.zoom, self.pan = was
 
     def view_fit(self):
         self.zoom, self.pan = 1.0, QPointF(0, 0)
@@ -1870,33 +1910,74 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         else:
             p.drawImage(dest, img)
 
+    GRID_PAD = 256                                      # device px of pixel grid kept round the view (_paint_pixel_grid)
+
     def _paint_pixel_grid(self, p, r):
         """(pixel_grid) a thin line along every canvas px over the whole view, from pixel_grid % on. The lines are a picture
-        made once for the view as it is (drawing them took 20 ms a paint: each mouse move of a drag zoomed in), with what
-        Qt draws for them - a cosmetic grey line of a quarter alpha along each device px, aliased - put in by hand."""
+        made once (drawing them took 20 ms a paint: each mouse move of a drag zoomed in), with what Qt draws for them - a
+        cosmetic grey line of a quarter alpha along each device px, aliased - put in by hand. It reaches GRID_PAD past the
+        view and is laid where the lines are now: a pan moves it and does not make it again (it was made again at every
+        step of a pan, 17 ms of a 27 ms paint on a 2x screen) until the view has gone further than that - never, at a zoom
+        where a canvas px is a whole number of device px (the lines then come round again)."""
         if not self.pixel_grid or self.zoom_percent() < self.pixel_grid:
             return
-        import numpy as np
         dpr = self.devicePixelRatioF()
-        s = r.width() / max(1, self.W)                  # widget px per canvas px
-        w, h = self.width(), self.height()
-        dw, dh = max(1, round(w * dpr)), max(1, round(h * dpr))
-        xs = tuple(x for x in (round((r.x() + i * s) * dpr) for i in range(math.floor(-r.x() / s), math.ceil((w - r.x()) / s) + 1))
-                   if 0 <= x < dw)
-        s = r.height() / max(1, self.H)
-        ys = tuple(y for y in (round((r.y() + i * s) * dpr) for i in range(math.floor(-r.y() / s), math.ceil((h - r.y()) / s) + 1))
-                   if 0 <= y < dh)
-        key = (dw, dh, dpr, xs, ys)
-        if self._grid is None or self._grid[0] != key:
-            a = np.zeros((dh, dw), np.uint32)
-            line, both = 0x40202020, 0x70383838         # (QColor(128, 128, 128, 64) premultiplied; one over another)
-            a[:, list(xs)] = line
-            a[list(ys), :] = line
-            a[np.ix_(list(ys), list(xs))] = both
-            img = QImage(a.data, dw, dh, dw * 4, QImage.Format_ARGB32_Premultiplied).copy()
-            img.setDevicePixelRatio(dpr)
-            self._grid = (key, img)
-        p.drawImage(QPointF(0, 0), self._grid[1])
+        dw, dh = max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr))
+        sx, sy = r.width() / max(1, self.W) * dpr, r.height() / max(1, self.H) * dpr      # device px per canvas px
+        ox, oy = r.x() * dpr, r.y() * dpr                # where the canvas's corner is, device px
+        key = (dw, dh, dpr, sx, sy)
+        got = self._grid
+        nx = ny = None
+        if got is not None and got[0] == key:
+            (nx, exact_x), (ny, exact_y) = self._grid_shift(ox, got[2], sx), self._grid_shift(oy, got[3], sy)
+            # (moved by a part of a px, a line may be one device px from where it would be drawn - as the picture itself is
+            #  laid on whole px: so while the view moves; made again once it is painted twice in one place)
+            if not (exact_x and exact_y) and self._grid_at == (ox, oy):
+                nx = None
+        self._grid_at = (ox, oy)
+        if nx is None or ny is None:
+            img, kept = self._grid_picture(dw, dh, dpr, sx, sy, ox, oy)
+            got = self._grid = (key, img, ox, oy, kept)      # (kept: the array the picture is on)
+            nx = ny = 0
+        pad = self.GRID_PAD
+        p.drawImage(QPointF((nx - pad) / dpr, (ny - pad) / dpr), got[1])
+
+    @classmethod
+    def _grid_shift(cls, at, was, step):
+        """(n, exact): how many device px the pixel grid's picture, made with the canvas's corner at `was`, is to be moved
+        for the corner at `at` (lines `step` apart) for its lines to be where they would be drawn now - exact: every one of
+        them (else within a px); n None: it has to be made again (further than GRID_PAD)."""
+        whole = round(step)
+        tie = lambda v: abs(v - math.floor(v) - 0.5) < 1e-9      # (half a px: rounded to the even one, not always up)
+        if whole >= 1 and abs(step - whole) < 1e-9 and not tie(at) and not tie(was):
+            # (the lines come round every `whole` px: any place is one of them)
+            n, exact = (round(at) - round(was) + whole // 2) % whole - whole // 2, True
+        else:
+            n = round(at - was)
+            exact = abs(at - was - n) <= 1e-6            # (by a part of a px: each line may round another way)
+        return (n if abs(n) <= cls.GRID_PAD else None), exact
+
+    @classmethod
+    def _grid_picture(cls, dw, dh, dpr, sx, sy, ox, oy):
+        """The pixel grid for a view of dw x dh device px and GRID_PAD more on every side: lines sx / sy apart from the
+        canvas's corner at (ox, oy)."""
+        import numpy as np
+        pad = cls.GRID_PAD
+        w, h = dw + 2 * pad, dh + 2 * pad
+
+        def lines(o, s, n):
+            got = (round(o + i * s) + pad for i in range(math.floor((-pad - o) / s), math.ceil((n - pad - o) / s) + 1))
+            return [v for v in got if 0 <= v < n]
+        xs, ys = lines(ox, sx, w), lines(oy, sy, h)
+        line, both = 0x40202020, 0x70383838             # (QColor(128, 128, 128, 64) premultiplied; one over another)
+        row = np.zeros(w, np.uint32)
+        row[xs] = line
+        a = np.empty((h, w), np.uint32)
+        a[:] = row                                       # (row by row: a column at a time was 25 ms of a 3200 x 2000 view)
+        a[ys, :] = np.where(row != 0, both, line).astype(np.uint32)
+        img = QImage(a.data, w, h, w * 4, QImage.Format_ARGB32_Premultiplied)     # (on the array itself: a copy of a 3700 x
+        img.setDevicePixelRatio(dpr)                                              #  2500 one was 20 ms more)
+        return img, a
 
     def _draw_picture(self, p, dest):
         if self.frame is None:

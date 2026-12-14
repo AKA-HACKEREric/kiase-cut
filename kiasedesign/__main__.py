@@ -3,6 +3,7 @@
 FILE.kdesign: opened, each in its tab; none: the home tab (the recent files).
 --demo: the demo document (document.demo) in a tab.
 --shot FOLDER: the demo document's window built offscreen-capable, screenshots saved (default layout, node editor floating), quit."""
+import os
 import sys
 
 
@@ -29,13 +30,18 @@ def main(argv=None):
         from . import shots
         shots.save(win, argv[argv.index("--shot") + 1])
         return 0
+    from . import canvas
+    canvas.BACKGROUND = os.environ.get("KIASEDESIGN_BACKGROUND", "1") != "0"     # (the other artboards drawn on their own thread)
     win.start_autosave()                                   # (autosave, crash report; what a KiaseDesign that crashed left)
     win.show()
     for w in win.panels.windows.values():
         w.show()
     from PySide6.QtCore import QTimer
     QTimer.singleShot(0, win.offer_recovery)
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        canvas.stop_painter()
 
 
 if __name__ == "__main__":
