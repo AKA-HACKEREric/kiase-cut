@@ -177,31 +177,49 @@ LINE_PAUSE_US = 800_000                             # (a silence this long betwe
 TRADITIONAL = "以下是繁體中文的句子。"                  # (the prompt that makes Chinese come out in traditional characters)
 
 
-def group_lines(tokens):
-    """Subtitle lines [(start_us, end_us, words)] from whisper's words one by one (parse_srt raw=True): a line ends at a
-    mark of speech, at a pause, or when it has LINE_CHARS characters."""
+def lines_of(tokens, max_chars=LINE_CHARS, pause_us=LINE_PAUSE_US):
+    """Subtitle lines [(start_us, end_us, words, [[start, end] of each character of words])] from words one by one: whisper's
+    (parse_srt raw=True: (start, end, word)) or a line's own (subtitles.regroup: a fourth item, its characters' times). A
+    line ends at a mark of speech, at a pause of pause_us, or when it has max_chars characters."""
     out, cur = [], []
 
+    def chars(a, b, w, ct=None):
+        if ct is not None and len(ct) == len(w):
+            return [[int(x), int(y)] for x, y in ct]
+        n = len(w) or 1
+        return [[round(a + (b - a) * k / n), round(a + (b - a) * (k + 1) / n)] for k in range(len(w))]
+
     def flush():
-        text = "".join(t[2] for t in cur).strip()
+        text = "".join(t[2] for t in cur)
+        tms = [x for t in cur for x in chars(*t)]
+        lead = len(text) - len(text.lstrip())
+        text = text.strip()
+        tms = tms[lead:lead + len(text)]
         if text:
-            out.append((cur[0][0], cur[-1][1], text))
+            out.append((tms[0][0], max(y for _x, y in tms), text, tms))
         cur.clear()
 
-    for a, b, w in tokens:
+    for tok in tokens:
+        a, b, w = tok[:3]
         mark = w.strip()
         if mark and all(ch in CLAUSE_END + SENTENCE_END for ch in mark):
             if cur and any(ch in SENTENCE_END for ch in mark):
-                cur.append((cur[-1][1], cur[-1][1], mark))           # (the mark stays, without a time of its own)
+                e = cur[-1][1]
+                cur.append((e, e, mark, [[e, e]] * len(mark)))       # (the mark stays, without a time of its own)
             if cur:
                 flush()
             continue
-        if cur and (a - cur[-1][1] >= LINE_PAUSE_US or len("".join(t[2] for t in cur).strip()) + len(mark) > LINE_CHARS):
+        if cur and (a - cur[-1][1] >= pause_us or len("".join(t[2] for t in cur).strip()) + len(mark) > max_chars):
             flush()
-        cur.append((a, b, w))
+        cur.append(tuple(tok))
     if cur:
         flush()
     return out
+
+
+def group_lines(tokens):
+    """lines_of without the characters' times: [(start_us, end_us, words)]."""
+    return [x[:3] for x in lines_of(tokens)]
 
 
 def threads():
@@ -211,7 +229,7 @@ def threads():
 
 
 def recognise(wav, model, lang, cancelled=None, prompt="", vad=False, progress=None):
-    """[(start_us, end_us, words)] of a 16 kHz wav, by whisper-cli. progress(percent) as it goes."""
+    """[(start_us, end_us, words, character times)] of a 16 kHz wav, by whisper-cli. progress(percent) as it goes."""
     exe = program()
     if not exe:
         raise AutoSubError(tr("找不到 whisper.cpp 的 whisper-cli：放在程式的 tools 資料夾，或設定環境變數 KIASECUT_WHISPER。"))
@@ -255,7 +273,7 @@ def recognise(wav, model, lang, cancelled=None, prompt="", vad=False, progress=N
     if proc.returncode != 0 or not os.path.exists(base + ".srt"):
         raise AutoSubError("\n".join(tail)[-300:] or tr("辨識失敗"))
     with open(base + ".srt", encoding="utf-8", errors="replace") as f:
-        return group_lines(parse_srt(f.read(), raw=True))
+        return lines_of(parse_srt(f.read(), raw=True))
 
 
 def _decode(path, stream):
@@ -306,7 +324,8 @@ def mix_wav(clips, stream, dst, cancelled=None):
 
 
 def transcribe_clips(clips, stream, lang, model, progress=None, cancelled=None, prompt="", vad=True):
-    """Words of the sound of clips (sound clips of one track, in any number) as [(start_us, end_us, words)] on the
+    """Words of the sound of clips (sound clips of one track, in any number) as [(start_us, end_us, words, character
+    times)] on the
     timeline. The clips are joined into one sound where they stand and recognised in one go. progress(text) says the step."""
     say = progress or (lambda text: None)
     for need in (model, *(["vad"] if vad else [])):
@@ -319,7 +338,7 @@ def transcribe_clips(clips, stream, lang, model, progress=None, cancelled=None, 
         t0 = mix_wav(clips, stream, wav, cancelled)
         say(tr("辨識中…"))
         items = recognise(wav, model, lang, cancelled, prompt, vad, lambda p: say(tr("辨識中… {p}%").format(p=p)))
-    out = [[a + t0, b + t0, w] for a, b, w in items]
+    out = [[a + t0, b + t0, w, [[x + t0, y + t0] for x, y in tms]] for a, b, w, tms in items]
     for cur, nxt in zip(out, out[1:]):
         cur[1] = min(cur[1], nxt[0])                    # (a line never runs into the next)
-    return [(a, b, w) for a, b, w in out if b > a]
+    return [tuple(x) for x in out if x[1] > x[0]]
