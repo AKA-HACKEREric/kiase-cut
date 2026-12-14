@@ -530,7 +530,8 @@ def stand_in(j, comp, t_us, fps, W, H):
     kx, ky = W / (comp.get("width") or W), H / (comp.get("height") or H)
     view = dict(comp, width=W, height=H, tracks=_layers(comp["tracks"], subs, at, j.lo, rate, length, kx, ky))
     return {"id": j.b["id"] + ":transition", "type": "compound", "name": comp.get("name") or "", "start_us": j.lo,
-            "duration_us": j.hi - j.lo, "source_start_us": now - (t_us - j.lo) / rate, "speed": 1.0 / rate, "compound": view,
+            "duration_us": j.hi - j.lo, "source_start_us": now - (t_us - j.lo) / rate if comp.get(FIXED) else 0, "speed": 1.0 / rate,
+            "compound": view,
             "params": j.tr.get("params") or {}}
 
 

@@ -6963,7 +6963,9 @@ class MainWindow(QMainWindow):
             return
         kid = ref
         if isinstance(ref, str) and ref.startswith(transitions.BUILTIN):
-            kid = self.apply_root("加入轉場", lambda root: transitions.ensure(root, ref, edit.new_clip_id))
+            kid = "tx_" + ref[len(transitions.BUILTIN):]
+            if not transitions.is_transition(self.proj.get("compounds", {}).get(kid)):
+                kid = self.apply_root("加入轉場", lambda root: transitions.ensure(root, ref, edit.new_clip_id))
         if kid and transitions.is_transition(self.proj.get("compounds", {}).get(kid)):
             self.open_in_tab(kid)
 

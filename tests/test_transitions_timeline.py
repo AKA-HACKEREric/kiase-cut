@@ -437,6 +437,15 @@ class InTheWindow(unittest.TestCase):
         wait(0.05)
         x = self.tx(b)
         self.assertEqual((x["id"], x["align"], x["live"], x["duration_us"]), ("tx_fade", "end", True, S // 2))
+        w.edit_transition(transitions.BUILTIN + "black")                                  # (its tab open again)
+        wait(0.1)
+        from unittest import mock
+        with mock.patch("kiasecut.ui.ask.question", return_value=True):
+            w.delete_transition("tx_black")
+        wait(0.1)
+        self.assertNotIn("tx_black", w.proj["compounds"])
+        self.assertEqual(page.list.count(), 2)                                             # (the new one and tx_fade)
+        w.timeline.grab()
 
 
 if __name__ == "__main__":
