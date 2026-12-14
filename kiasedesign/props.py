@@ -40,7 +40,7 @@ PLATFORMS = (N_("網頁"), "iOS", "Android")
 SIZES = (("iPhone 15", 393, 852), ("Android", 360, 800), ("iPad", 834, 1194), ("Desktop", 1440, 1024), ("MacBook", 1512, 982),
          ("Full HD", 1920, 1080), ("A4", 595, 842), (N_("Instagram 貼文"), 1080, 1080), (N_("Instagram 限時動態"), 1080, 1920),
          (N_("YouTube 縮圖"), 1280, 720))
-EXPORT_FORMATS = ("PNG", "JPG", "WEBP", "SVG", "PDF")
+EXPORT_FORMATS = options.EXPORT_FORMATS
 SLICES = ((1.0, ""), (2.0, "@2x"), (3.0, "@3x"))        # 1x 2x 3x: the three sizes a screen design is handed over in
 COLOR_FORMATS = ("HEX", "RGB", "HSL")
 ARTBOARD = "@artboard"                          # (the selection when the artboard itself is picked)
@@ -224,7 +224,7 @@ class DesignPanel(QWidget):
         self.aspect_locked = False
         self.show_all_colours = False
         self.colour_format = "HEX"
-        self.export_rows = [{"scale": 1.0, "suffix": "", "format": "PNG"}]
+        self.export_rows = [{"scale": options.get("export_scale"), "suffix": "", "format": options.get("export_format")}]    # (偏好設定 > 儲存與匯出)
         self.new_size = (options.get("new_width"), options.get("new_height"))     # the size typed for a new artboard (the artboard tool's card; 偏好設定 > 新文件)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -1065,7 +1065,7 @@ class DesignPanel(QWidget):
         for i, r in enumerate(self.export_rows):
             row = QHBoxLayout()
             scale = QComboBox()
-            for k in (0.5, 1, 1.5, 2, 3, 4):
+            for k in options.EXPORT_SCALES:
                 scale.addItem(f"{k:g}x", float(k))
             scale.setCurrentIndex(max(0, scale.findData(float(r["scale"]))))
             scale.activated.connect(lambda _j, i=i, b=scale: self.export_rows[i].update(scale=b.currentData()))

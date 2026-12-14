@@ -8,12 +8,15 @@ on a canvas (apply).
   新文件       a new document's artboard size, its fill and the workspace colour; rulers / grid kept as they were last left
   新圖層       what a new shape / path looks like (its fill; an outline or none, its colour and width) and a new text (its
                font, colour and size)
-  儲存與匯出   autosave: on or off, how often, how many files are kept (the last two KiaseCut's own until set here: FOLLOWS)
+  儲存與匯出   autosave: on or off, how often, how many files are kept (the last two KiaseCut's own until set here: FOLLOWS);
+               the 匯出 card's format and size to begin with, the folder 匯出 opens at (none: the one last exported to)
   使用習慣     how far 再製 (Ctrl+D) moves its copy; where Ctrl+V puts layers (where they were, the middle of what is seen, at
                the mouse); and the two of KiaseCut's 使用習慣 that mean something here (how far a number is dragged for a step, how many undo
                steps are kept) - KiaseCut's own settings, shared with it (HABITS); its page of timeline habits is not shown
   介面         language, interface scale (both at the next start) and whether the files open when it last closed open again
 """
+import os
+
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QSizePolicy, QSpinBox, QWidget)
@@ -36,9 +39,13 @@ DEFAULTS = {
     "text_color": "#1a1a1f", "text_size": 0.0,
     "dup_dx": 0, "dup_dy": 0, "paste_at": "same",
     "autosave_on": True, "autosave_min": 5, "autosave_keep": 30,
+    "export_format": "PNG", "export_scale": 1.0, "export_dir": "",
 }
+EXPORT_FORMATS = ("PNG", "JPG", "WEBP", "SVG", "PDF")
+EXPORT_SCALES = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
 FOLLOWS = {"autosave_min": "autosave_min", "autosave_keep": "autosave_limit"}    # never set here: KiaseCut's setting of this name
 PREFIX = "design/"
+LAST_EXPORT = PREFIX + "last_export_dir"        # (the folder last exported to)
 PAGES = (("design_snap", N_("微調與吸附")), ("design_grid", N_("格線與參考線")), ("design_new", N_("新文件")),
          ("design_layer", N_("新圖層")),
          ("design_files", N_("儲存與匯出")), ("design_edit", N_("使用習慣")), ("design_ui", N_("介面")))
@@ -126,6 +133,18 @@ def text_style(height):
     if get("text_size") > 0:
         style["size"] = round(get("text_size") / (textlayout.PX_PER_FONT_UNIT * height / 1080), 4)
     return style
+
+
+def export_folder():
+    """The folder 匯出 opens at: the one set, else the one last exported to, else where a file was last opened or saved."""
+    for d in (get("export_dir"), str(prefs.own().value(LAST_EXPORT) or "")):
+        if d and os.path.isdir(d):
+            return d
+    return prefs.last_dir()
+
+
+def exported_to(folder):
+    prefs.own().setValue(LAST_EXPORT, folder)
 
 
 def font_path():
@@ -234,13 +253,34 @@ def _num(dlg, key, lo, hi, suffix="", decimals=0, step=1):
 
 
 def _choice(dlg, key, choices):
-    """A 選單 of (value, words), the first the default."""
+    """A 選單 of (value, words), the default marked."""
     b = QComboBox()
-    for i, (value, text) in enumerate(choices):
-        b.addItem(tr(text) + (tr("（預設）") if i == 0 else ""), value)
+    for value, text in choices:
+        b.addItem(tr(text) + (tr("（預設）") if value == DEFAULTS[key] else ""), value)
     b.setCurrentIndex(max(0, b.findData(dlg.design_init[key])))
     dlg.design_fields[key] = b
     return b
+
+
+def _folder(dlg, key, title, empty=""):
+    """A folder's path typed, or chosen with 瀏覽…."""
+    from PySide6.QtWidgets import QFileDialog
+    edit = QLineEdit(dlg.design_init[key])
+    edit.setPlaceholderText(empty)
+    dlg.design_fields[key] = edit
+
+    def browse():
+        got = QFileDialog.getExistingDirectory(dlg, title, edit.text().strip() or prefs.last_dir())
+        if got:
+            edit.setText(got)
+    button = QPushButton(tr("瀏覽…"))
+    button.clicked.connect(browse)
+    holder = QWidget()
+    lay = QHBoxLayout(holder)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.addWidget(edit, 1)
+    lay.addWidget(button)
+    return holder
 
 
 def _colour(dlg, key, empty=None):
@@ -321,6 +361,9 @@ def _files_page(dlg):
     form.addRow("", _box(dlg, "autosave_on", N_("自動存檔（當掉後找得回還沒儲存的修改）")))
     form.addRow(tr("自動存檔間隔"), _num(dlg, "autosave_min", 1, 120, tr(" 分鐘")))
     form.addRow(tr("自動存檔上限"), _num(dlg, "autosave_keep", 1, 999, tr(" 份")))
+    form.addRow(tr("匯出格式"), _choice(dlg, "export_format", [(f, f) for f in EXPORT_FORMATS]))
+    form.addRow(tr("匯出倍率"), _choice(dlg, "export_scale", [(k, f"{k:g}x") for k in EXPORT_SCALES]))
+    form.addRow(tr("匯出資料夾"), _folder(dlg, "export_dir", tr("匯出到"), tr("上次匯出的資料夾")))
     return form
 
 
@@ -415,6 +458,8 @@ def show(w, v):
         w.setValue(v)
     elif isinstance(w, ColourButton):
         w.set(v)
+    elif isinstance(w, QLineEdit):
+        w.setText(str(v))
     elif isinstance(w, QComboBox):
         w.setCurrentIndex(max(0, w.findData(v)))
 
@@ -429,6 +474,8 @@ def read(dlg):
             out[k] = w.value()
         elif isinstance(w, ColourButton):
             out[k] = w.colour
+        elif isinstance(w, QLineEdit):
+            out[k] = w.text().strip()
         elif isinstance(w, QComboBox):
             out[k] = w.currentData() if w.currentIndex() >= 0 and w.currentText() == w.itemText(w.currentIndex()) \
                 else w.currentText().strip()

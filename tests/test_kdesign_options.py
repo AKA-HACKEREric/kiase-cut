@@ -261,6 +261,29 @@ class OptionTests(Base):
         seen = w.canvas.to_page(w.visible_rect().center())
         near(middle(p), seen, 1.0)
 
+    def test_export_begins_with_the_format_size_and_folder_set(self):
+        import tempfile
+        self.assertEqual(self.w.design.export_rows, [{"scale": 1.0, "suffix": "", "format": "PNG"}])
+        there, last = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.addCleanup(lambda: prefs.own().remove(options.LAST_EXPORT))
+        dlg = prefs.dialog(self.w)
+        self.addCleanup(dlg.deleteLater)
+        dlg._build_all()
+        f = dlg.design_fields
+        options.show(f["export_format"], "SVG")
+        options.show(f["export_scale"], 2.0)
+        self.assertTrue(dlg.changed())
+        dlg.applied.connect(lambda v: prefs.applied(self.w, dlg, v))
+        dlg.apply()
+        self.assertEqual((options.get("export_format"), options.get("export_scale")), ("SVG", 2.0))
+        w2 = DesignWindow(*document.demo())
+        self.addCleanup(lambda: (w2.shutdown(), w2.close(), w2.deleteLater()))
+        self.assertEqual(w2.design.export_rows, [{"scale": 2.0, "suffix": "", "format": "SVG"}])
+        options.exported_to(last)
+        self.assertEqual(options.export_folder(), last)                       # (none set: the one last exported to)
+        options.put("export_dir", there)
+        self.assertEqual(options.export_folder(), there)
+
 
 if __name__ == "__main__":
     unittest.main()

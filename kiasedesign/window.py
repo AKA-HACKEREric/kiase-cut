@@ -3055,8 +3055,9 @@ class DesignWindow(QMainWindow):
 
     def export_selected(self, rows, every=False):
         from PySide6.QtWidgets import QFileDialog
-        folder = QFileDialog.getExistingDirectory(self, tr("匯出到"))
+        folder = QFileDialog.getExistingDirectory(self, tr("匯出到"), options.export_folder())    # (偏好設定 > 儲存與匯出)
         if folder:
+            options.exported_to(folder)
             failed = []
             done = self.export_files(folder, rows, every, failed)
             if failed:
