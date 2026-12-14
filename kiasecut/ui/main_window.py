@@ -240,6 +240,9 @@ def group_holder(c, group, create=False):
     return c.setdefault(group, {}) if create else (c.get(group) or {})
 
 
+LAYER_THUMB_WAIT_MS = 200
+
+
 def unplaced(c):
     """Clip c as far as its picture goes: its node effects without where each node sits in the editor (a node moved there
     changed nothing of the picture, and drawing the layer's small picture again made letting go of a node take half a second)."""
@@ -1155,6 +1158,10 @@ class MainWindow(QMainWindow):
         lp.selectionPicked.connect(lambda ids, primary: self.timeline.set_selection(ids, primary))
         lp.orderChanged.connect(self.restack_layers)
         lp.thumb = self.layer_thumb
+        self.layer_thumb_timer = QTimer(self)                # (a changed layer's small picture: drawn LAYER_THUMB_WAIT_MS after the last edit)
+        self.layer_thumb_timer.setSingleShot(True)
+        self.layer_thumb_timer.setInterval(LAYER_THUMB_WAIT_MS)
+        self.layer_thumb_timer.timeout.connect(self.draw_due_layer_thumbs)
         lp.flagToggled.connect(lambda tid, flag, on: self.apply(
             self.LAYER_FLAG_UNDO[flag, bool(on)], edit.set_track_flag, tid, flag, on))
         lp.flagsToggled.connect(lambda tids, flag, on: self.apply(
@@ -5407,8 +5414,17 @@ class MainWindow(QMainWindow):
         key = json.dumps([unplaced(c), level["width"], level["height"], fonts.map_key()],   # (a compound clip holds
                          sort_keys=True, default=str)                                       # what it shows)
         pix = cache.get(key)
+        last = self.__dict__.setdefault("_layer_thumb_last", {})     # layer id -> the picture it last had
         if pix is not None:
+            last[c["id"]] = pix
             return pix
+        timer = getattr(self, "layer_thumb_timer", None)
+        if timer is not None and c["id"] in last and not getattr(self, "_layer_thumbs_now", False):
+            # (the layer changed: its picture is drawn - the clip rendered with its effects, the interface waiting - a moment
+            #  after the last edit, not inside every one: the old picture stays till then)
+            self.__dict__.setdefault("_layer_thumbs_due", set()).add(c["id"])
+            timer.start()
+            return last[c["id"]]
         from .layers import THUMB_H
         dpr = self.devicePixelRatioF()
         bw, bh = round(THUMB_H * 16 / 9), THUMB_H
@@ -5446,7 +5462,22 @@ class MainWindow(QMainWindow):
         if len(cache) > 300:
             cache.clear()
         cache[key] = pix
+        if len(last) > 2000:
+            last.clear()
+        last[c["id"]] = pix
         return pix
+
+    def draw_due_layer_thumbs(self):
+        """The small pictures of the layers that changed since they were drawn (layer_thumb put them off)."""
+        due, self._layer_thumbs_due = getattr(self, "_layer_thumbs_due", set()), set()
+        if not due or not self.proj or not self.editing_static():
+            return
+        self._layer_thumbs_now = True
+        try:
+            for cid in due:
+                self.layers.remake_row(cid)
+        finally:
+            self._layer_thumbs_now = False
 
     def layer_action(self, action):
         """The layer panel's buttons."""

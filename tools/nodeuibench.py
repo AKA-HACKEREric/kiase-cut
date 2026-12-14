@@ -2,7 +2,7 @@
 
     python tools/nodeuibench.py PROJECT.kiasecut.json                 this tree, 3 runs
     python tools/nodeuibench.py PROJECT --runs 5 before=/old/tree after=.   two trees, runs taking turns
-    python tools/nodeuibench.py PROJECT --profile out.prof            one run under cProfile
+    python tools/nodeuibench.py PROJECT --profile out.prof            one run under cProfile (--only "edit one node": that operation alone)
 
 The project is opened as tools/uibench.py does (a copy, see tools/benchhome.py); its first clip with a node effect is
 shown in the node editor. Timed: drawing the graph at a few zooms, dragging one node and all of them, moving the view,
@@ -29,6 +29,8 @@ def child(argv):
     benchhome.source_path()
     path = argv[argv.index("--project") + 1]
     prof_out = argv[argv.index("--profile") + 1] if "--profile" in argv else None
+    only = argv[argv.index("--only") + 1] if "--only" in argv else None
+    prof_box = []
     from PySide6.QtCore import QPoint, Qt, QTimer
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
@@ -59,6 +61,9 @@ def child(argv):
 
     def timed(name, fn, n, paint=False):
         ts, ps = [], []
+        mine = prof_box and only == name                  # (--only: the profile holds this operation alone)
+        if mine:
+            prof_box[0].enable()
         for i in range(n):
             painted[0] = 0.0
             t = time.perf_counter()
@@ -66,6 +71,8 @@ def child(argv):
             settle()
             ts.append((time.perf_counter() - t) * 1000)
             ps.append(painted[0])
+        if mine:
+            prof_box[0].disable()
         res[name] = statistics.median(ts)
         res[name + " worst"] = max(ts)
         if paint:
@@ -105,7 +112,9 @@ def child(argv):
         if prof_out:
             import cProfile
             prof = cProfile.Profile()
-            prof.enable()
+            prof_box.append(prof)
+            if not only:
+                prof.enable()
         vp = v.viewport()
         box = v.scene().itemsBoundingRect()
 
@@ -163,7 +172,7 @@ def child(argv):
         if not res["draw at 0.5 paint"]:
             raise SystemExit("nothing was drawn: the window is not on screen (locked, or the display is off)")
         if prof:
-            prof.disable()
+            prof.disable() if not only else None
             prof.dump_stats(prof_out)
         print(json.dumps(res))
         sys.stdout.flush()
@@ -188,6 +197,7 @@ def main(argv):
     ap.add_argument("sources", nargs="*", help="label=path of source trees to time (default: this one)")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--profile")
+    ap.add_argument("--only", help="with --profile: profile this operation alone (its name in the table)")
     ap.add_argument("--home", default=benchhome.DEFAULT_ROOT)
     a = ap.parse_args(argv)
     sources = benchhome.parse_sources(a.sources)
@@ -197,7 +207,7 @@ def main(argv):
         return ["--project", benchhome.copy_project(a.project, root)]     # a fresh copy for every run
     if a.profile:
         src = next(iter(sources.values()))
-        print(benchhome.run_child(__file__, args_for(None) + ["--profile", os.path.abspath(a.profile)], root, src))
+        print(benchhome.run_child(__file__, args_for(None) + ["--profile", os.path.abspath(a.profile)] + (["--only", a.only] if a.only else []), root, src))
         return
     res = benchhome.interleave(__file__, args_for, sources, a.runs, root)
     keys = []
