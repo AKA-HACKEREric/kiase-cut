@@ -117,6 +117,80 @@ class SamePicture(Base):
         self.assertIsNotNone(self.layered.render(view, 0, W, H))
 
 
+class VectorLayers(Base):
+    """A layer that is one vector drawing is learnt when it is first drawn and drawn from that at other sizes
+    (layerpictures.Plan): the same picture, without going through the renderer again."""
+
+    def setUp(self):
+        super().setUp()
+        self.layered.renderer.sharp = self.layered.renderer.square = True    # (as KiaseDesign's canvas draws)
+        self.plain = Layered(render.Renderer())                              # ... and one that never learns
+        self.plain.renderer.sharp = self.plain.renderer.square = True
+        self.plain._learn = lambda *a: False
+
+    def doc(self):
+        """(the view, {what was done to it: that shape})."""
+        root, kid = shapes(12)
+        lvl = root["compounds"][kid]
+        by = {t["clips"][0]["name"]: t["clips"][0] for t in lvl["tracks"]}
+        made = {"plain": by["Shape 0"], "turned": by["Shape 1"], "faint": by["Shape 2"], "outlined": by["Shape 3"],
+                "fade": by["Shape 4"], "effect": by["Shape 5"], "scaled": by["Shape 6"], "text": by["Text 0"]}
+        edit.ROOTS.append(root)
+        try:
+            edit.set_param(lvl, made["turned"]["id"], "transform", "rotation", 33.0)
+            edit.set_param(lvl, made["faint"]["id"], "transform", "opacity", 0.4)
+            edit.set_param(lvl, made["outlined"]["id"], "asset", "stroke_on", True)
+            edit.set_param(lvl, made["outlined"]["id"], "asset", "stroke", 9)
+            edit.set_param(lvl, made["fade"]["id"], "asset", "fade", 30)
+            edit.add_effect(lvl, made["effect"]["id"], "blur")
+            edit.set_param(lvl, made["scaled"]["id"], "transform", "scale", 1.7)
+        finally:
+            edit.ROOTS.pop()
+        return document.artboard_view(root, kid), made
+
+    def test_the_same_picture_at_every_size(self):
+        view, clips = self.doc()
+        first = self.layered.render(view, 0, W, H)
+        self.same(self.plain.render(view, 0, W, H), first, levels=1, most=W * H)
+        self.assertEqual(self.layered.replayed, 0)                           # (the first time: through the renderer)
+        for w, h, region in ((W * 2, H * 2, None), (W // 3, H // 3, None), (W * 5, H * 5, (0.2, 0.3, 0.5, 0.6)),
+                             (round(W * 1.37), round(H * 1.37), None)):
+            n = self.layered.replayed
+            got = self.layered.render(view, 0, w, h, region=region)
+            self.assertGreater(self.layered.replayed, n)
+            self.same(self.plain.render(view, 0, w, h, region=region), got, levels=2, most=w * h)
+
+    def test_what_is_learnt_and_what_is_left_to_the_renderer(self):
+        view, clips = self.doc()
+        self.layered.render(view, 0, W, H)
+        plans = {}
+        for tr in view["tracks"]:
+            key = next(k for k in self.layered._plans if k[0] == layerpictures.digest(tr))
+            plans[tr["clips"][0]["id"]] = self.layered._plans[key]
+        for what in ("plain", "turned", "faint", "outlined", "scaled"):         # (vectors)
+            self.assertIsInstance(plans[clips[what]["id"]], layerpictures.Plan, what)
+        for what in ("fade", "effect", "text"):                              # (邊緣淡出, an effect, words: the renderer's)
+            self.assertIs(plans[clips[what]["id"]], False, what)
+        n, d = self.layered.replayed, self.layered.drawn
+        self.layered.render(view, 0, W * 2, H * 2)
+        learnt = sum(1 for p in plans.values() if p)
+        self.assertEqual(self.layered.replayed - n, learnt)
+        self.assertEqual(self.layered.drawn - d, len(view["tracks"]))
+
+    def test_a_layer_changed_is_learnt_again(self):
+        view, clips = self.doc()
+        self.layered.render(view, 0, W, H)
+        n = self.layered.replayed
+        root_view = dict(view)
+        tr = next(t for t in view["tracks"] if t["clips"][0]["id"] == clips["turned"]["id"])
+        tr["clips"][0]["asset"] = dict(tr["clips"][0]["asset"], color="#00ff00")
+        got = self.layered.render(root_view, 0, W, H)
+        self.assertEqual(self.layered.replayed, n)                           # (its new look: through the renderer once)
+        self.same(self.plain.render(root_view, 0, W, H), got, levels=1, most=W * H)
+        got = self.layered.render(root_view, 0, W * 2, H * 2)
+        self.same(self.plain.render(root_view, 0, W * 2, H * 2), got, levels=2, most=4 * W * H)
+
+
 class OnlyWhatChanged(Base):
     def setUp(self):
         super().setUp()
