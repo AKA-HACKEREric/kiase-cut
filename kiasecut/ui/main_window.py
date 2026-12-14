@@ -493,6 +493,7 @@ class MainWindow(QMainWindow):
         self.assets_page = LazyPage(self._make_assets)
         self.transitions_page = LazyPage(self._make_transitions)     # 轉場: the built-in ones (transition_library.py)
         self.project_transitions_page = LazyPage(self._make_project_transitions)     # 轉場 ▸ 本專案: the project's own
+        self.library_transitions_page = LazyPage(self._make_library_transitions)     # 轉場 ▸ 我的 Library: saved in the Library
         # the browser panels by kind (問17): each with 本專案 / 我的 Library / 內建, the Library's categories spread among them
         ul, cats = self.ulpanel.panels, dict(userlib.CATEGORIES)
 
@@ -508,8 +509,8 @@ class MainWindow(QMainWindow):
                                  "builtin"),
             "compounds": SourceBrowser("compounds", {"project": self.compounds, "mine": self.mine_pages["compounds"]}, store,
                                        "project"),
-            "transitions": SourceBrowser("transitions", {"project": self.project_transitions_page, "builtin": self.transitions_page},
-                                         store, "builtin")}
+            "transitions": SourceBrowser("transitions", {"project": self.project_transitions_page, "mine": self.library_transitions_page,
+                                                         "builtin": self.transitions_page}, store, "builtin")}
 
         splash.step(60, "Building the preview and properties")
         self.preview = Preview()
@@ -2373,7 +2374,19 @@ class MainWindow(QMainWindow):
         panel.duplicateRequested.connect(lambda kid: self.apply_root("建立副本", edit.clone_compound, kid))
         panel.renameRequested.connect(self.rename_transition)
         panel.deleteRequested.connect(self.delete_transition)
+        panel.saveRequested.connect(self.save_transition_to_library)
         panel.set_project(self.proj)
+        return panel
+
+    def _make_library_transitions(self):
+        from .transition_library import LibraryTransitions
+        panel = LibraryTransitions()
+        panel.chosen.connect(self.use_transition)
+        panel.editRequested.connect(self.edit_transition)
+        panel.renameRequested.connect(self.rename_library_transition)
+        panel.deleteRequested.connect(self.delete_library_transition)
+        panel.folderRequested.connect(lambda: self.ulib and self.reveal_path(userlib.transitions_dir(self.ulib.root)))
+        panel.set_root(self.ulib.root if self.ulib else None)
         return panel
 
     def _make_assets(self):
@@ -6950,6 +6963,14 @@ class MainWindow(QMainWindow):
     def on_transition_dropped(self, ref, cid):
         """A transition of the Library dropped on the junction clip cid starts at."""
         look = self.transition_look() if isinstance(ref, str) and ref.startswith(transitions.BUILTIN) else None
+        if isinstance(ref, str) and ref.startswith("lib:"):                 # 我的 Library: into the project first (once per file)
+            pack = self.library_pack(ref)
+            if pack is None:
+                return
+            done = self.apply("加入轉場", lambda lvl: edit.add_transition(lvl, cid, edit.add_library_compound(edit._root(lvl), pack)))
+            if done is not None:
+                self.timeline.pick_transition(cid)
+            return
         if self.apply("加入轉場", edit.add_transition, cid, ref, None, "center", look) is not None:
             self.timeline.pick_transition(cid)
 
@@ -6974,13 +6995,81 @@ class MainWindow(QMainWindow):
         if not self.proj:
             return
         kid = ref
-        if isinstance(ref, str) and ref.startswith(transitions.BUILTIN):
+        if isinstance(ref, str) and ref.startswith("lib:"):
+            pack = self.library_pack(ref)
+            if pack is None:
+                return
+            kid = self.apply_root("加入轉場", edit.add_library_compound, pack)
+        elif isinstance(ref, str) and ref.startswith(transitions.BUILTIN):
             kid = "tx_" + ref[len(transitions.BUILTIN):]
             if not transitions.is_transition(self.proj.get("compounds", {}).get(kid)):
                 look = self.transition_look()
                 kid = self.apply_root("加入轉場", lambda root: transitions.ensure(root, ref, edit.new_clip_id, look))
         if kid and transitions.is_transition(self.proj.get("compounds", {}).get(kid)):
             self.open_in_tab(kid)
+
+    def library_pack(self, ref):
+        """The pack of a transition saved in the Library ("lib:<file>", userlib.load_compound), or None (said in the status bar)."""
+        try:
+            pack = userlib.load_compound(ref[4:])
+        except (OSError, ValueError) as exc:
+            self.statusBar().showMessage(str(exc), 5000)
+            return None
+        if not transitions.is_transition(pack["compounds"][pack["root"]]):
+            self.statusBar().showMessage(tr("這不是轉場"), 5000)
+            return None
+        return pack
+
+    def save_transition_to_library(self, kid):
+        """轉場 ▸ 本專案 ▸ 存到 Library: the transition as a file of the Library's transitions/, for every project."""
+        comp = self.proj and self.proj.get("compounds", {}).get(kid)
+        if not comp or not self.ulib:
+            return
+        name, ok = QInputDialog.getText(self, tr("存到 Library"), tr("名稱"), text=comp.get("name") or tr("轉場"))
+        if not ok or not name.strip():
+            return
+        try:
+            userlib.save_transition(self.ulib.root, name.strip(), self.proj, kid)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, tr("存到 Library"), str(exc))
+            return
+        if self.library_transitions_page.widget is not None:
+            self.library_transitions_page.widget.refresh()
+        self.statusBar().showMessage(tr("已存到 Library > 轉場：{v}").format(v=name.strip()), 4000)
+
+    def rename_library_transition(self, path):
+        """A transition file of the Library renamed (the name it shows: the file's own name too)."""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                pack = json.load(fh)
+        except (OSError, ValueError) as exc:
+            self.statusBar().showMessage(str(exc), 5000)
+            return
+        name, ok = QInputDialog.getText(self, tr("重新命名"), tr("名稱"), text=pack.get("name") or "")
+        if not ok or not name.strip() or name.strip() == pack.get("name"):
+            return
+        pack["name"] = name.strip()
+        folder = os.path.dirname(path)
+        dst = os.path.join(folder, library.unique_name(folder, workspace.safe_name(name.strip(), "轉場") + userlib.COMPOUND_EXT))
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(pack, fh, ensure_ascii=False, indent=1)
+            os.replace(path, dst)
+        except OSError as exc:
+            QMessageBox.warning(self, tr("重新命名"), str(exc))
+        if self.library_transitions_page.widget is not None:
+            self.library_transitions_page.widget.refresh()
+
+    def delete_library_transition(self, path):
+        """A transition file of the Library to the system's trash (it can be taken back from there); projects that used it keep
+        their own copy."""
+        if not questions.question(self, "delete_library_transition", tr("刪除轉場"),
+                                  tr("把「{name}」移到垃圾桶？用過它的專案有自己的一份，不受影響。").format(name=os.path.basename(path))):
+            return
+        if not QFile.moveToTrash(path):
+            QMessageBox.warning(self, tr("刪除轉場"), tr("無法移到垃圾桶：{path}").format(path=path))
+        if self.library_transitions_page.widget is not None:
+            self.library_transitions_page.widget.refresh()
 
     def rename_transition(self, kid):
         comp = self.proj and self.proj.get("compounds", {}).get(kid)
@@ -8763,6 +8852,9 @@ class MainWindow(QMainWindow):
         self.ulpanel.set_root(root)
         for page in self.mine_pages.values():
             page.set_root(root)
+        os.makedirs(userlib.transitions_dir(root), exist_ok=True)
+        if self.library_transitions_page.widget is not None:
+            self.library_transitions_page.widget.set_root(root)
         for key, _ in userlib.CATEGORIES:
             self.ulpanel.panels[key].set_library(self.ulib.lib(key))
         self.refresh_user_filters()

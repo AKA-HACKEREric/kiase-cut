@@ -13,4 +13,4 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.package-data]
-kiasecut = ["filters/*", "filters/nodes/*", "look/*.svg", "look/glyphs/*.svg", "look/icons/*/*.svg", "look/icons/README.md", "look/fonts/*", "dsp/src/*", "dsp/bin/*/*", "wikishots/*/*.svgz"]
+kiasecut = ["filters/*", "builtin_transitions/*", "filters/nodes/*", "look/*.svg", "look/glyphs/*.svg", "look/icons/*/*.svg", "look/icons/README.md", "look/fonts/*", "dsp/src/*", "dsp/bin/*/*", "wikishots/*/*.svgz"]

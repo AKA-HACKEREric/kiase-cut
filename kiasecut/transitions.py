@@ -62,6 +62,7 @@ WHAT EDITS DO TO IT (Premiere's rules, kept by settle() after every edit: edit.H
 Only clips that draw can be joined (can_join); sound-only tracks are left for a later stage.
 """
 import collections
+import os
 
 import numpy as np
 
@@ -412,6 +413,63 @@ BUILTINS = {"fade": ("交叉淡化", _fade), "black": ("黑場", _dip("#000000")
             "shatter": ("碎片", _shatter)}
 
 
+# -- built-in transitions kept as files ------------------------------------------------------------------
+FILE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "builtin_transitions")
+# (transitions made in KiaseCut's own editor and saved as Library files - .kccomp, userlib.save_transition - that come with the
+# program: each is a built-in like the ones above, "builtin:<file name>"; those of KILO, who made them, are named "[KILO] …")
+
+
+def _from_file(path):
+    """make(comp, new_id) for a built-in kept as a file: comp becomes the file's transition, with new ids for its layers. Its
+    pictures are found beside it (paths relative to the file). One that shows other compounds is not taken (FileNotFoundError
+    from the loader: none such is shipped)."""
+    def make(comp, new_id):
+        import copy
+        import json
+        with open(path, encoding="utf-8") as fh:
+            pack = json.load(fh)
+        if pack.get("format") != "kiasecut-compound" or len(pack.get("compounds") or {}) != 1:
+            raise ValueError(f"{os.path.basename(path)}: one transition compound, nothing else")
+        src = copy.deepcopy(pack["compounds"][pack["root"]])
+        project._map_paths(src, lambda p: project.to_abs(p, os.path.dirname(path)))
+        renamed = {}
+        for t in project.all_tracks(src.get("tracks") or ()):
+            for c in t["clips"]:
+                renamed[c["id"]] = c["id"] = new_id()
+        for p in src.get("params") or []:
+            p["binds"] = [[renamed.get(cid, cid), prop] for cid, prop in p.get("binds") or []]
+            if p.get("exprs"):
+                p["exprs"] = {renamed.get(k.split(":", 1)[0], k.split(":", 1)[0]) + ":" + k.split(":", 1)[1]: x
+                              for k, x in p["exprs"].items()}
+        src.pop("library_source", None)
+        comp.clear()
+        comp.update(src, kind=KIND, component=True)
+        comp["name"] = pack.get("name") or src.get("name") or ""
+    return make
+
+
+def _file_builtins():
+    """{key: (name, make)} of the built-ins kept as files (FILE_DIR), by file name."""
+    import json
+    out = {}
+    try:
+        names = sorted(f for f in os.listdir(FILE_DIR) if f.endswith(".kccomp"))
+    except OSError:
+        return out
+    for f in names:
+        path = os.path.join(FILE_DIR, f)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                name = json.load(fh).get("name") or f[:-7]
+        except (OSError, ValueError):
+            continue
+        out[f[:-7]] = (name, _from_file(path))
+    return out
+
+
+BUILTINS.update(_file_builtins())
+
+
 def sample(comp, fps=30.0, compounds=None):
     """A small project-like view that shows transition compound comp between two plain colours (the placeholders' own),
     its overlap the whole of it: frame n of round(fps) is n / round(fps) of the transition - for a thumbnail, a preview.
@@ -430,8 +488,8 @@ def builtin(key, new_id):
     """The compound of built-in transition key, made afresh."""
     name, make = BUILTINS[key]
     comp = blank(name, new_id)
-    comp["builtin"] = key
     make(comp, new_id)
+    comp["builtin"] = key
     return comp
 
 

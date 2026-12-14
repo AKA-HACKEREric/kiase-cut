@@ -9,7 +9,7 @@ from PySide6.QtCore import QMimeData, QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
-from .. import edit, render, transitions
+from .. import edit, render, transitions, userlib
 from ..i18n import tr
 from .menukeys import Menu
 from .timeline import TRANSITION_MIME
@@ -102,6 +102,7 @@ class ProjectTransitions(QWidget):
     duplicateRequested = Signal(str)
     renameRequested = Signal(str)
     deleteRequested = Signal(str)
+    saveRequested = Signal(str)        # its id: 存到 Library
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -153,8 +154,83 @@ class ProjectTransitions(QWidget):
             m.addAction(tr("編輯")).triggered.connect(lambda: self.editRequested.emit(kid))
             m.addAction(tr("重新命名")).triggered.connect(lambda: self.renameRequested.emit(kid))
             m.addAction(tr("建立副本")).triggered.connect(lambda: self.duplicateRequested.emit(kid))
+            m.addAction(tr("存到 Library")).triggered.connect(lambda: self.saveRequested.emit(kid))
             m.addSeparator()
             m.addAction(tr("刪除")).triggered.connect(lambda: self.deleteRequested.emit(kid))
             m.addSeparator()
         m.addAction(tr("＋ 新增轉場")).triggered.connect(self.newRequested.emit)
+        m.exec(at)
+
+
+LIB = "lib:"                       # a transition saved in the Library: "lib:<its file>" (what TRANSITION_MIME carries)
+
+
+class LibraryTransitions(QWidget):
+    """我的 Library: the transitions saved in the Library (userlib.transition_files), for every project."""
+    chosen = Signal(str)               # "lib:<file>": double-clicked
+    editRequested = Signal(str)        # "lib:<file>": into the project and opened
+    renameRequested = Signal(str)      # the file
+    deleteRequested = Signal(str)      # the file
+    folderRequested = Signal()         # 在檔案管理員中顯示
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.root = None
+        self.sig = None
+        self.pictures = {}                       # (file, size, time) -> QIcon
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 4)
+        self.list = TransitionList()
+        self.list.itemDoubleClicked.connect(lambda it: self.chosen.emit(it.data(ROLE_REF)))
+        self.list.menuRequested.connect(self._menu)
+        lay.addWidget(self.list, 1)
+
+    def set_root(self, root):
+        """The Library's folder (None: none); its transitions are listed again."""
+        self.root = root
+        self.refresh()
+
+    def showEvent(self, e):
+        self.refresh()                           # (saved from another window, copied in by hand)
+        super().showEvent(e)
+
+    def refresh(self):
+        import os
+        files = userlib.transition_files(self.root) if self.root else []
+        sig = [(f, os.path.getsize(f), os.path.getmtime(f)) for f in files if os.path.exists(f)]
+        if sig == self.sig:
+            return
+        self.sig = sig
+        self.list.clear()
+        for path, size, when in sig:
+            try:
+                pack = userlib.load_compound(path)
+            except (OSError, ValueError):
+                continue
+            comp = pack["compounds"][pack["root"]]
+            if not transitions.is_transition(comp):
+                continue
+            it = QListWidgetItem(pack.get("name") or comp.get("name") or os.path.basename(path))
+            it.setData(ROLE_REF, LIB + path)
+            it.setToolTip(path)
+            try:
+                icon = self.pictures.get((path, size, when))
+                if icon is None:
+                    icon = self.pictures[(path, size, when)] = QIcon(QPixmap.fromImage(picture(comp, pack["compounds"])))
+                it.setIcon(icon)
+            except Exception:
+                pass
+            self.list.addItem(it)
+
+    def _menu(self, ref, at):
+        m = Menu(self)
+        if ref:
+            path = ref[len(LIB):]
+            m.addAction(tr("套用到選取的接點")).triggered.connect(lambda: self.chosen.emit(ref))
+            m.addAction(tr("打開來改（改的是這個專案的）")).triggered.connect(lambda: self.editRequested.emit(ref))
+            m.addAction(tr("重新命名")).triggered.connect(lambda: self.renameRequested.emit(path))
+            m.addSeparator()
+            m.addAction(tr("刪除")).triggered.connect(lambda: self.deleteRequested.emit(path))
+            m.addSeparator()
+        m.addAction(tr("在檔案管理員中顯示")).triggered.connect(self.folderRequested.emit)
         m.exec(at)
