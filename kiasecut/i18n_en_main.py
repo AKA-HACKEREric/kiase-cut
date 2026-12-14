@@ -331,6 +331,8 @@ TEXTS = {
     "只能疊在一個片段的頭或尾上": "A clip can only be laid over the head or the tail of one clip",
     "那裡放不下": "It does not fit there",
     "疊成轉場": "Overlap into a transition",
+    "用形狀切開": "Cut into pieces by shapes",
+    "選一個要切的片段，再加選幾個形狀或鋼筆路徑（Ctrl+點）：每個形狀切出一片": "Select the clip to cut, then add shapes or pen paths (Ctrl+click): each shape cuts out one piece",
     "transition|對齊": "Alignment",
     "transition|關閉": "Off",
     "以接點為中心": "Centred on the cut",

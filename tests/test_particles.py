@@ -118,6 +118,31 @@ class ParticleTests(unittest.TestCase):
         end = vals["start"] + vals["spread"] + vals["life"]
         self.assertTrue((self.eng.run(d, vals, pic, time=end + 0.1, unit=unit) == pic).all())
 
+    def test_pieces(self):
+        """碎片: at progress 0 the picture as it is, at 100 every piece where the settings take it (here: gone, faded to 0),
+        part way some moved; each cut compiles and draws the same twice."""
+        if self.eng is None:
+            self.skipTest("no OpenGL for filters")
+        d = fx.get("builtin:pieces")
+        self.assertIsNone(d.error)
+        pic = np.zeros((90, 160, 4), np.uint8)
+        pic[..., 0] = np.arange(160)[None, :] * 1.5
+        pic[..., 1] = np.arange(90)[:, None] * 2
+        pic[..., 3] = 255
+        unit = 90 / 1080
+        base = {p.name: fx.uniform_value(p, None, 0) for p in d.params}
+        for cut in (0, 1, 2):
+            vals = dict(base, cut=cut, count=6, angle=30.0)
+            self.assertTrue((self.eng.run(d, vals, pic, time=0.0, unit=unit) == pic).all(), cut)
+            still = self.eng.run(d, dict(vals, amount=100.0), pic, time=0.0, unit=unit)       # moved by nothing: whole again
+            self.assertLess(np.abs(still.astype(int) - pic.astype(int))[..., 3].mean(), 8, cut)
+            gone = self.eng.run(d, dict(vals, amount=100.0, fade=0.0), pic, time=0.0, unit=unit)
+            self.assertEqual(int(gone[..., 3].sum()), 0, cut)
+            half = dict(vals, amount=50.0, move=[0.0, 400.0])
+            out = self.eng.run(d, half, pic, time=0.0, unit=unit)
+            self.assertTrue(0 < int(out[..., 3].astype(int).sum()) < int(pic[..., 3].astype(int).sum()), cut)
+            self.assertTrue((self.eng.run(d, half, pic, time=0.0, unit=unit) == out).all(), cut)
+
     def test_particle_system(self):
         if self.eng is None:
             self.skipTest("no OpenGL for filters")

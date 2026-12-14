@@ -2005,6 +2005,27 @@ def mask_by_shape(proj, shape_id, clip_ids, size):
     return out
 
 
+def cut_by_shapes(proj, target_id, shape_ids, size):
+    """用形狀切開: clip target_id cut into pieces, one for each shape clip of shape_ids - a copy of it on a new track of its own
+    above it, cut by that shape (mask_by_shape: the shapes become 只當遮罩). The pieces are ordinary clips, to be moved, turned
+    and faded each on its own; in a transition, a copy of a placeholder is still that placeholder (A / B). The clip itself
+    stays under them, as it was. Returns the pieces."""
+    _track, target = find(proj, target_id)
+    shapes = [find(proj, sid)[1] for sid in shape_ids if sid != target_id]
+    if not shapes or any(not s_.get("asset") or s_["asset"].get("family") in ("solid", "gradient", "empty", "grid") for s_ in shapes):
+        raise EditError(tr("要用內建形狀或鋼筆路徑當遮罩"))
+    if target["type"] not in MASKABLE:
+        raise EditError(tr("這個片段不能加遮罩"))
+    out = []
+    for shape in shapes:
+        piece = duplicate_moved(_root(proj), proj, [target_id])[0]
+        piece["name"] = f"{target.get('name') or ''} · {shape.get('name') or ''}".strip(" ·")
+        if not mask_by_shape(proj, shape["id"], [piece["id"]], size):
+            raise EditError(tr("要用內建形狀或鋼筆路徑當遮罩"))
+        out.append(piece)
+    return out
+
+
 def set_matte_only(proj, clip_id, on):
     """只當遮罩 (matte_only): the clip is not drawn, only read by the 軌道 masks that use it; off: it shows again."""
     _, c = find(proj, clip_id)

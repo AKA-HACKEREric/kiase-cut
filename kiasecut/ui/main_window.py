@@ -1410,6 +1410,7 @@ class MainWindow(QMainWindow):
         add(m, N_("貼上為文字"), lambda: self.paste_svg_as(False))
         add(m, N_("建立副本"), self.do_duplicate)
         add(m, N_("用路徑／形狀當遮罩"), self.mask_by_shape)
+        add(m, N_("用形狀切開"), self.cut_by_shapes)
         sub = m.addMenu(tr("路徑運算"))
         for name, op in pentool.OPS:
             add(sub, name, lambda op=op, name=name: self.path_boolean(op, name))
@@ -5883,6 +5884,7 @@ class MainWindow(QMainWindow):
                     sub.addAction(tr(name)).triggered.connect(lambda _=False, op=op, name=name: self.path_boolean(op, name))
             if paths and len(boxes) >= 2:
                 m.addAction(tr("用路徑／形狀當遮罩")).triggered.connect(self.mask_by_shape)
+                m.addAction(tr("用形狀切開")).triggered.connect(self.cut_by_shapes)
             hidden = [b.clip["id"] for b in boxes if b.clip.get("matte_only")]
             if hidden:
                 m.addAction(tr("顯示這個片段（不再只當遮罩）")).triggered.connect(
@@ -5971,6 +5973,20 @@ class MainWindow(QMainWindow):
             return
         size = self.level_size()
         self.apply("用路徑當遮罩", lambda lvl: edit.mask_by_shape(lvl, shape["id"], others, size))
+
+    def cut_by_shapes(self):
+        """用形狀切開: the one selected clip that is not a shape, cut into a piece for each selected shape (edit.cut_by_shapes)."""
+        tl = self.timeline
+        if not self.proj or not tl.selected_ids:
+            return
+        clips = [c for c in project.walk_clips(self.container()["tracks"]) if c["id"] in tl.selected_ids]
+        shapes = [c for c in clips if c.get("asset") and c["asset"].get("family") not in ("solid", "gradient", "empty", "grid")]
+        others = [c for c in clips if c not in shapes]
+        if not shapes or len(others) != 1:
+            self.statusBar().showMessage(tr("選一個要切的片段，再加選幾個形狀或鋼筆路徑（Ctrl+點）：每個形狀切出一片"), 5000)
+            return
+        size = self.level_size()
+        self.apply("用形狀切開", lambda lvl: edit.cut_by_shapes(lvl, others[0]["id"], [c["id"] for c in shapes], size))
 
     def picked_tracks(self):
         """Ids of the tracks a track key works on: those picked, else those of the selected clips."""
