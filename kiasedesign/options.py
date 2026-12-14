@@ -55,6 +55,24 @@ def put(key, v):
     prefs.own().setValue(PREFIX + key, v)
 
 
+SIZES_KEY = PREFIX + "size_presets"
+
+
+def user_sizes():
+    """The artboard sizes the user kept (把這個尺寸存成預設): [(name, width, height)], the latest last."""
+    import json
+    try:
+        got = json.loads(str(prefs.own().value(SIZES_KEY) or "[]"))
+    except ValueError:
+        return []
+    return [(str(n), int(w), int(h)) for n, w, h in got if int(w) > 0 and int(h) > 0] if isinstance(got, list) else []
+
+
+def set_user_sizes(sizes):
+    import json
+    prefs.own().setValue(SIZES_KEY, json.dumps([[n, int(w), int(h)] for n, w, h in sizes], ensure_ascii=False))
+
+
 def values():
     return {k: get(k) for k in DEFAULTS}
 

@@ -1682,6 +1682,24 @@ class DesignWindow(QMainWindow):
     def layout_grids_on(self):
         return getattr(self, "_grids_shown", True)
 
+    def fit_artboard_to_content(self):
+        """符合內容: the open artboard as big as what its layers cover, where they cover it; they stay where they are on the
+        page (one undo step). Nothing when it holds none."""
+        s = self.session
+        if s.on_pasteboard():
+            return False
+        ext = document.extents(document.boxes(s.level(), s.frame_us))
+        if ext is None:
+            self.toast(tr("畫板裡沒有圖層"))
+            return False
+        import math
+        l, t, r, b = math.floor(ext[0] + 1e-6), math.floor(ext[1] + 1e-6), math.ceil(ext[2] - 1e-6), math.ceil(ext[3] - 1e-6)
+        x0, y0 = s.origin()
+        lvl = s.level()
+        if (l, t, r - l, b - t) == (0, 0, lvl["width"], lvl["height"]):
+            return False
+        return s.resize_artboard(s.kid, (max(1, r - l), max(1, b - t)), (x0 + l, y0 + t))
+
     def _board_rects(self):
         """{kid: (x, y, w, h)} of the artboards picked, when two or more are (else {})."""
         s = self.session

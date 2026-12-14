@@ -49,6 +49,11 @@ PAINT_NAMES = {"linear": N_("線性漸變"), "radial": N_("放射漸變"), "angu
 COLOUR_PRE = {"color": "fill", "stroke_color": "stroke"}       # (a paint row's colour key -> its asset prefix)
 
 
+def all_sizes():
+    """The sizes an artboard is offered: the user's own presets (options.user_sizes), then the common ones (SIZES)."""
+    return list(options.user_sizes()) + list(SIZES)
+
+
 def hexof(v):
     """A colour as #rrggbb: a built-in asset's are strings, a text's [r, g, b] 0 - 1 (WALLS.md #6)."""
     if isinstance(v, str):
@@ -394,7 +399,7 @@ class DesignPanel(QWidget):
     def _build_sizes(self):
         sec = self.add(Section(tr("畫板")))
         self.fields["sizes"] = []
-        for name, w, h in SIZES:
+        for name, w, h in all_sizes():
             b = QPushButton(f"{tr(name)}  {w} × {h}")
             b.setStyleSheet("QPushButton { text-align: left; padding: 3px 8px; border-radius: 0; }")
             b.clicked.connect(lambda _=False, size=(w, h): self.win.new_artboard(size))
@@ -447,15 +452,17 @@ class DesignPanel(QWidget):
             row = QHBoxLayout()
             preset = QComboBox()
             preset.addItem(tr("自訂尺寸"), None)
-            for name, w, h in SIZES:
+            for name, w, h in all_sizes():
                 preset.addItem(f"{tr(name)}  {w} × {h}", (w, h))
             preset.activated.connect(lambda i: preset.itemData(i) and self.set_value("preset", preset.itemData(i)))
             self.fields["preset"] = preset
             row.addWidget(preset, 1)
-            row.addWidget(icon_button("plus", tr("把這個尺寸存成預設（尚未實作）"), enabled=False))
+            keep = icon_button("plus", tr("把這個尺寸存成預設"), lambda: self.toggle_size_preset())
+            self.fields["save_size"] = keep
+            row.addWidget(keep)
             row.addWidget(icon_button("portrait", tr("直向"), lambda: self.set_value("portrait", True)))
             row.addWidget(icon_button("landscape", tr("橫向"), lambda: self.set_value("landscape", True)))
-            row.addWidget(icon_button("fit", tr("符合內容（尚未實作）"), enabled=False))
+            row.addWidget(icon_button("fit", tr("符合內容：畫板縮放到剛好包住裡面的圖層"), self.win.fit_artboard_to_content))
             pos.form.addLayout(row)
         g = QGridLayout()
         g.setHorizontalSpacing(6)
@@ -545,6 +552,25 @@ class DesignPanel(QWidget):
     GRID_NAMES = (("grid", N_("方格")), ("columns", N_("欄")), ("rows", N_("列")))
     GRID_ALIGNS = {"columns": (("stretch", N_("延展")), ("start", N_("靠左")), ("center", N_("置中")), ("end", N_("靠右"))),
                    "rows": (("stretch", N_("延展")), ("start", N_("靠上")), ("center", N_("置中")), ("end", N_("靠下")))}
+
+    def toggle_size_preset(self, name=None):
+        """The + beside the size presets: the artboard's size kept as a preset of the user's (name: asked when None), or -
+        when it is one of theirs already - taken out of them."""
+        lvl = self.win.session.level()
+        size = (lvl["width"], lvl["height"])
+        mine = options.user_sizes()
+        if any((w, h) == size for _n, w, h in mine):
+            options.set_user_sizes([x for x in mine if (x[1], x[2]) != size])
+        else:
+            if name is None:
+                from PySide6.QtWidgets import QInputDialog
+                name, ok = QInputDialog.getText(self, tr("存成預設"), tr("名稱"), text=lvl.get("name") or f"{size[0]} × {size[1]}")
+                if not ok:
+                    return
+            name = str(name).strip() or f"{size[0]} × {size[1]}"
+            options.set_user_sizes(mine + [(name, *size)])
+        self._key = None                                     # (the presets' list made again)
+        self.refresh()
 
     def _build_grids(self):
         win = self.win
@@ -1135,6 +1161,10 @@ class DesignPanel(QWidget):
             sizes = (lvl["width"], lvl["height"])           # (findData does not find a tuple: Qt hands it back as a list)
             box = f["preset"]
             box.setCurrentIndex(next((i for i in range(box.count()) if tuple(box.itemData(i) or ()) == sizes), 0))
+            mine = any((w, h) == sizes for _n, w, h in options.user_sizes())
+            keep = f["save_size"]
+            keep.setIcon(drawn_icon("trash" if mine else "plus"))
+            keep.setToolTip(tr("從預設移除這個尺寸") if mine else tr("把這個尺寸存成預設"))
             used = self.colours_used(project.walk_clips(lvl["tracks"]))
         else:
             c = clips[0]
