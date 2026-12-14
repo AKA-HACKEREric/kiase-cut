@@ -33,7 +33,7 @@ parameter sets is marked ❖. A plain static compound has 轉為元件 at the to
 import io
 import pickle
 
-from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPointF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QPushButton, QSplitter, QVBoxLayout, QWidget)
@@ -56,6 +56,8 @@ MATTE = Qt.UserRole + 3          # a group's 遮罩: {on, invert}
 KIND = Qt.UserRole + 4           # the clip's type
 NAME = Qt.UserRole + 5           # the name its row shows (a row not made yet - LAZY_ROWS - has it too)
 LAZY_ROWS = 200                  # more layers than this: a row (its widgets, its thumbnail) is made once it comes in sight
+ROWS_NOW = 3                     # ... at once: those in sight and this many round them; the others of ROWS_AROUND when idle,
+ROWS_STEP = 6                    # ... this many a turn
 ROWS_AROUND = 30                 # ... with this many round what is in sight (2000 rows took 2.4 s to open)
 THUMB_H = 26                     # px: the height of a layer's picture
 KINDS = {"image": "▧", "video": "▶", "text": "T", "compound": "▣", "group": "▾", "filter": "✦"}
@@ -422,6 +424,29 @@ class LayerList(QListWidget):
         self.menuRequested.emit(e.globalPos())
 
 
+class Thumb(QLabel):
+    """A row's small picture in its frame, painted here (a style sheet of its own - a background, a border - took a row
+    longer to make and to put in the list: 50 rows come in sight when a layer far off is picked)."""
+    BACK, EDGE = QColor("#1b1b1f"), QColor("#2c2c32")
+
+    def __init__(self, pixmap=None):
+        super().__init__()
+        self.setFixedSize(round(THUMB_H * 16 / 9) + 2, THUMB_H + 2)
+        if pixmap is not None:
+            self.setPixmap(pixmap)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        r = self.rect().adjusted(0, 0, -1, -1)
+        p.fillRect(r, self.BACK)
+        p.setPen(self.EDGE)
+        p.drawRect(r)
+        pm = self.pixmap()
+        if pm is not None and not pm.isNull():
+            w, h = pm.width() / pm.devicePixelRatio(), pm.height() / pm.devicePixelRatio()
+            p.drawPixmap(QPointF((self.width() - w) / 2, (self.height() - h) / 2), pm)
+
+
 class LayerRow(QWidget):
     def __init__(self, c, track, shown, depth=0, thumb=None, opened=None, mask=None, params=()):
         """opened: for a group, whether it is open in the list (None: not a group); mask: when it
@@ -445,7 +470,8 @@ class LayerRow(QWidget):
         tag.setAlignment(Qt.AlignCenter)
         self.name = QLabel(clip_name(c))
         dim = track.get("hidden") or not shown
-        self.name.setStyleSheet("color: #6a6a70;" if dim else "")
+        if dim:                                         # (a style sheet of its own costs a row some 0.5 ms: only where it says something)
+            self.name.setStyleSheet("color: #6a6a70;")
         if not shown:
             self.name.setToolTip(tr("這個圖層不在畫面的那一格（時間 0），所以看不到"))
         lay.addWidget(self.eye)
@@ -460,12 +486,7 @@ class LayerRow(QWidget):
             lay.addWidget(self.arrow)
         else:
             lay.addSpacing(18)
-        pic = QLabel()
-        pic.setFixedSize(round(THUMB_H * 16 / 9) + 2, THUMB_H + 2)
-        pic.setAlignment(Qt.AlignCenter)
-        pic.setStyleSheet("background: #1b1b1f; border: 1px solid #2c2c32;")
-        if thumb is not None:
-            pic.setPixmap(thumb)
+        self.pic = pic = Thumb(thumb)
         lay.addWidget(pic)
         lay.addWidget(tag)
         lay.addWidget(self.name)
@@ -521,6 +542,9 @@ class LayerPanel(QWidget):
         self._shown = None              # (level, selected ids, primary): what the list shows
         self._row_sigs = []             # (what each row was made from: set_layers makes again only the rows that changed)
         self._todo = {}                 # row -> what it is made from, for the rows not made yet (LAZY_ROWS)
+        self._around = []               # ... those of them round what is in sight, made when idle (_rows_around)
+        self._around_timer = QTimer(self, singleShot=True, interval=30)
+        self._around_timer.timeout.connect(self._rows_around)
         self._todo_of = None            # (level, bound) they are made with
         self._entries = []              # what each row is made from (set_layers)
         box = QHBoxLayout(self)
@@ -784,14 +808,39 @@ class LayerPanel(QWidget):
         top = lst.indexAt(lst.viewport().rect().topLeft()).row()
         top = max(0, top if top >= 0 else lst.verticalScrollBar().value() * n // max(1, lst.verticalScrollBar().maximum() + 1))
         seen = lst.viewport().height() // (THUMB_H + 6 + 2 * lst.spacing()) + 1
-        want = set(range(max(0, top - ROWS_AROUND), min(n, top + seen + ROWS_AROUND))) | set(also)
+        # The rows in sight now (and a few round them); the ROWS_AROUND further ones a few at a time once the program is
+        # idle (_rows_around): a layer far off picked on the canvas made 50 rows at once, 260 ms before anything else went on.
+        near = set(range(max(0, top - ROWS_NOW), min(n, top + seen + ROWS_NOW))) | set(also)
+        around = set(range(max(0, top - ROWS_AROUND), min(n, top + seen + ROWS_AROUND))) - near
         made = False
         level, bound = self._todo_of
-        for i in sorted(want & self._todo.keys()):
+        for i in sorted(near & self._todo.keys()):
             e = self._todo.pop(i)
             it = lst.item(i)
             lst.setItemWidget(it, self._row(it, level, bound, *e))
             made = True
+        self._around = sorted(around & self._todo.keys())
+        if self._around:
+            self._around_timer.start()
+        if made:
+            self.rowsMade.emit()
+
+    def _rows_around(self):
+        """A few more of the rows round what is in sight (see _make_rows), and the rest on the next turn."""
+        if self._filling or self._todo_of is None:
+            return
+        lst = self.list
+        level, bound = self._todo_of
+        todo, self._around = self._around[:ROWS_STEP], self._around[ROWS_STEP:]
+        made = False
+        for i in todo:
+            if i in self._todo and i < lst.count():
+                e = self._todo.pop(i)
+                it = lst.item(i)
+                lst.setItemWidget(it, self._row(it, level, bound, *e))
+                made = True
+        if self._around:
+            self._around_timer.start()
         if made:
             self.rowsMade.emit()
 
@@ -802,6 +851,12 @@ class LayerPanel(QWidget):
             return
         it = self.list.item(i)
         level, bound = self._todo_of
+        row = self.list.itemWidget(it)
+        if isinstance(row, LayerRow) and self.thumb:        # (only its picture: the row stays, 4 ms less at every edit)
+            thumb = self.thumb(self._entries[i][0], level)
+            if thumb is not None:
+                row.pic.setPixmap(thumb)
+                return
         was = it.isSelected()
         self.list.setItemWidget(it, self._row(it, level, bound, *self._entries[i]))
         if it.isSelected() != was:

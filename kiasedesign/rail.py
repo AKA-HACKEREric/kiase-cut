@@ -10,7 +10,7 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (QComboBox, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QLineEdit, QStackedWidget, QToolButton,
                                QVBoxLayout, QWidget)
 
-from kiasecut import edit, project
+from kiasecut import edit, project, theme
 from kiasecut.i18n import N_, tr
 from kiasecut.ui.flowlayout import FlowLayout
 from kiasecut.ui.layers import NAME, PARENT, ROLE, LayerPanel
@@ -144,12 +144,9 @@ class LayersPage(QWidget):
             row.eye.setText("")
             row.eye.setIcon(drawn_icon("eye_off" if hidden else "eye"))
             row.lock.setText("")
-            row.lock.setIcon(drawn_icon("lock" if locked else "unlock"))
+            # (not locked: faint - drawn so; a QGraphicsOpacityEffect on every row's button made each repaint of the list slow)
+            row.lock.setIcon(drawn_icon("lock") if locked else drawn_icon("unlock", ink="#59" + theme.hex("text")[1:]))
             row.lock.setProperty("faint", not locked)
-            if not locked:
-                eff = QGraphicsOpacityEffect(row.lock)
-                eff.setOpacity(0.35)
-                row.lock.setGraphicsEffect(eff)
             for lab in row.findChildren(QLabel):
                 if row.arrow is not None and lab.text() in ("▾", "▸"):
                     c = edit.find(self.level, it.data(ROLE))[1]
