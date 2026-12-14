@@ -175,10 +175,16 @@ class LayersPage(QWidget):
                     obj.setToolTip(full if el != full else "")
         return False
 
-    def content_height(self):
-        """How tall the page wants to be: its fields and every layer row."""
+    def content_height(self, limit=None):
+        """How tall the page wants to be: its fields and every layer row. limit: no need to know past this many px (the
+        card is never taller than the window: the rows are not asked one by one beyond it - 500 of them at every edit)."""
         lst = self.panel.list
-        rows = sum(lst.sizeHintForRow(i) + 2 * lst.spacing() for i in range(lst.count()) if not lst.item(i).isHidden())
+        rows, gap = 0, 2 * lst.spacing()
+        for i in range(lst.count()):
+            if not lst.item(i).isHidden():
+                rows += lst.sizeHintForRow(i) + gap
+                if limit is not None and rows > limit:
+                    break
         return self.pages.sizeHint().height() + self.search.sizeHint().height() + rows + 40
 
     def _op_icons(self):
@@ -270,7 +276,8 @@ class SidePanel(Card):
         self.grip.setGeometry(self.width() - 6, 10, 6, self.height() - 20)
         self.vgrip.setGeometry(10, self.height() - 6, self.width() - 20, 6)
 
-    def content_height(self):
+    def content_height(self, limit=None):
         page = self.stack.currentWidget()
-        inner = page.content_height() if hasattr(page, "content_height") else page.sizeHint().height()
+        inner = (page.content_height(limit) if isinstance(page, LayersPage) else page.content_height()) \
+            if hasattr(page, "content_height") else page.sizeHint().height()
         return self.title.sizeHint().height() + inner + 30
