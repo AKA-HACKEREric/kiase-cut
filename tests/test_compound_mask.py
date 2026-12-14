@@ -241,6 +241,32 @@ class PreviewTests(unittest.TestCase):
         self.assertAlmostEqual(m["w"], 1.6)
         self.assertIs(m["size_link"], True)
 
+    def test_what_the_mask_takes_away_shows_faint_while_it_is_edited(self):
+        """顯示被遮住的部分 (main_window.add_mask_ghost): the clip without its mask, faint, on a track just under it - inside
+        the circle the clip as it is, outside it a faint red, not black."""
+        import copy
+        import tempfile as tf
+        from kiasecut.ui.main_window import add_mask_ghost
+        folder = tf.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        red = os.path.join(folder, "red.png")
+        im = QImage(160, 90, QImage.Format_RGB32)
+        im.fill(QColor("#ff0000"))
+        im.save(red)
+        p = proj()
+        c = edit.find(p, "c1")[1]
+        c["media"] = {"path": red, "width": 160, "height": 90}
+        edit.set_mask(p, "c1", "circle")
+        v = copy.deepcopy(p)
+        add_mask_ghost(v, "c1", 0.3)
+        self.assertEqual([c["id"] for c in v["tracks"][0]["clips"]], ["c1~ghost"])     # (under the clip's own track)
+        self.assertNotIn("mask", v["tracks"][0]["clips"][0])
+        for r in (render.Renderer(None),) + ((glrender.GLRenderer(None),) if HAVE_GL else ()):
+            plain, ghosted = r.render(p, 10, W, H), r.render(v, 10, W, H)
+            self.assertGreater(rgb(ghosted, W // 2, H // 2)[0], 200)                    # inside: the clip
+            self.assertLess(rgb(plain, 2, 2)[0], 10)                                    # outside, without: black
+            self.assertTrue(50 < rgb(ghosted, 2, 2)[0] < 110, rgb(ghosted, 2, 2))      # outside, with: faint red
+
     def test_guides_can_be_hidden(self):
         p = proj()
         pv = Preview()

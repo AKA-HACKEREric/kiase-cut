@@ -632,6 +632,8 @@ class Inspector(QWidget):
         self.matte_region = False         # 編輯區域 (kept while clips change)
         self.matte_preview = False        # 預覽複合片段 (kept while clips change)
         self.matte_opacity = 0.5          # how strongly it shows (0 - 1)
+        self.mask_ghost = True            # 顯示被遮住的部分: while the mask is edited, the clip without it, faint, under it
+        self.ghost_opacity = 0.3          # how strongly that shows (0 - 1)
         self.through_row = False          # the form has 效果穿透 (shape says when)
         self.clip_ids = []
         self.place_edit = None            # image parameter whose picture the preview places (編輯位置)
@@ -1501,6 +1503,29 @@ class Inspector(QWidget):
             lay.addWidget(QLabel(tr("不透明度")))
             lay.addWidget(op)
             form.addRow("", row)
+        ghost = QCheckBox(tr("顯示被遮住的部分"))
+        ghost.setToolTip(tr("編輯遮罩時，在預覽上把片段被遮掉的地方淡淡地顯示出來，看得到遮了什麼（只在預覽，不會匯出）"))
+        ghost.setChecked(self.mask_ghost)
+        ghost.toggled.connect(self._mask_ghost_toggled)
+        self.widgets["mask_ghost"] = ghost
+        gop = SpinBox()
+        gop.setRange(0, 100)
+        gop.setDecimals(0)
+        gop.setSuffix(" %")
+        gop.setToolTip(tr("被遮住的部分顯示得多清楚"))
+        gop.show_value(round(self.ghost_opacity * 100))
+        gop.setEnabled(self.mask_ghost)
+        gop.edited.connect(self._ghost_opacity_changed)
+        ghost.toggled.connect(gop.setEnabled)
+        self.widgets["ghost_opacity"] = gop
+        grow = QWidget()
+        glay = QHBoxLayout(grow)
+        glay.setContentsMargins(0, 0, 0, 0)
+        glay.addWidget(ghost)
+        glay.addStretch()
+        glay.addWidget(QLabel(tr("不透明度")))
+        glay.addWidget(gop)
+        form.addRow("", grow)
         inv = QCheckBox(tr("反轉"))
         inv.setTristate(False)
         inv.toggled.connect(lambda v: self._emit_now(self.maskInvertChosen, v))
@@ -1518,6 +1543,14 @@ class Inspector(QWidget):
     def _matte_preview_toggled(self, on):
         self.matte_preview = on
         self.mattePreviewChosen.emit(on)
+
+    def _mask_ghost_toggled(self, on):
+        self.mask_ghost = on
+        self.mattePreviewChosen.emit(self.matte_preview)
+
+    def _ghost_opacity_changed(self, v):
+        self.ghost_opacity = min(1.0, max(0.0, v / 100))
+        self.mattePreviewChosen.emit(self.matte_preview)
 
     def _matte_opacity_changed(self, v):
         self.matte_opacity = min(1.0, max(0.0, v / 100))

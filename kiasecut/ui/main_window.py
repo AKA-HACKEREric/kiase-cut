@@ -2602,7 +2602,7 @@ class MainWindow(QMainWindow):
                 return
             self.statusBar().showMessage(said, 4000)
             return
-        view = self.snapshot(typing=False)
+        view = self.snapshot(typing=False, ghost=False)
         view["selected"] = []                          # (空物體 show only while selected)
         view.pop("matte_preview", None)
         view.pop("thumbs", None)
@@ -7241,7 +7241,7 @@ class MainWindow(QMainWindow):
         small = self.audio_page.picture_width() if self.audio_page_open() and not self.fullscreen else None
         self.player.worker.set_small(small)
 
-    def snapshot(self, resolve=True, typing=True):
+    def snapshot(self, resolve=True, typing=True, ghost=True):
         """A private copy of the open level for the renderer thread, counted in the editor's
         frames (時間線精度) and played at the project's frame rate. Pickled rather than through
         JSON: it keeps what clips share shared (a compound's content, written out again for each of
@@ -7270,6 +7270,9 @@ class MainWindow(QMainWindow):
         shown = self._matte_shown = self.matte_target()
         if shown:
             v["matte_preview"] = shown
+        ghost = self._ghost_shown = self.ghost_target() if ghost else None
+        if ghost:
+            add_mask_ghost(v, ghost["clip"], ghost["opacity"])
         if self.nodes.show_thumbs:                       # the node effects of the selected clip: send each node's picture
             sel = self.timeline.selected
             v["thumbs"] = [e["id"] for e in (sel or {}).get("effects") or [] if e.get("filter") == fx.GRAPH]
@@ -7430,9 +7433,20 @@ class MainWindow(QMainWindow):
         self.apply_each("遮罩圖片", lambda lvl, cid: edit.set_mask_image(lvl, cid, path, w, h), ids)
 
     def _matte_preview_changed(self, force=False):
-        """Draw the frame again when what matte_target() shows has changed."""
-        if self.proj is not None and (force or self.matte_target() != getattr(self, "_matte_shown", None)):
+        """Draw the frame again when what matte_target() or ghost_target() shows has changed."""
+        if self.proj is not None and (force or self.matte_target() != getattr(self, "_matte_shown", None)
+                                      or self.ghost_target() != getattr(self, "_ghost_shown", None)):
             self.rebuild()
+
+    def ghost_target(self):
+        """{clip, opacity} while the 遮罩 tab edits the selected clip's own mask (編輯遮罩) and 顯示被遮住的部分 is on: the preview
+        draws the clip without its mask, faint, under it (add_mask_ghost) - what the mask takes away is seen."""
+        sel = self.timeline.selected if self.proj else None
+        m = (sel or {}).get("mask")
+        if not (m and m.get("enabled", True) is not False and self.preview.mask_mode and self.preview.mask_group == "mask"
+                and self.mask_panel.mask_ghost and self.mask_panel.ghost_opacity > 0):
+            return None
+        return {"clip": sel["id"], "opacity": self.mask_panel.ghost_opacity}
 
     def mask_tracks(self):
         """[(id, name)] of the open level's picture tracks (what a 軌道 source can show)."""
@@ -10604,6 +10618,34 @@ def ui_scale():
 def ui_language():
     """The interface's language (i18n.py), as saved in the settings; KIASECUT_LANG overrides it."""
     return os.environ.get("KIASECUT_LANG") or str(QSettings(*MainWindow.SETTINGS).value("language", i18n.SOURCE))
+
+
+def add_mask_ghost(view, cid, opacity):
+    """Into view (a private copy: changed in place): clip cid as it is without its mask, at opacity times its own, on a track
+    of its own just under the clip's - 顯示被遮住的部分 (ghost_target). Nothing when the clip is not there."""
+    def look(tracks):
+        for i, t in enumerate(tracks):
+            for c in t.get("clips") or ():
+                if c.get("id") == cid:
+                    ghost = copy.deepcopy(c)
+                    ghost["id"] = cid + "~ghost"
+                    for k in ("mask", "transition", "matte_only"):
+                        ghost.pop(k, None)
+                    tf = ghost.setdefault("transform", {})
+                    op = tf.get("opacity", 1.0)
+                    if curves.is_animated(op):
+                        for key in op["keys"]:
+                            key[1] *= opacity
+                            key[3] *= opacity
+                            key[5] *= opacity
+                    else:
+                        tf["opacity"] = float(op if isinstance(op, (int, float)) else 1.0) * opacity
+                    tracks.insert(i, {"id": "~ghost", "kind": t.get("kind", "video"), "name": "", "clips": [ghost]})
+                    return True
+                if c.get("tracks") and look(c["tracks"]):
+                    return True
+        return False
+    look(view["tracks"])
 
 
 def run(argv):
