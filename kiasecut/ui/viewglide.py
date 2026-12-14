@@ -41,6 +41,17 @@ class ViewGlide(QObject):
         self.timer.stop()
         self.samples = []
 
+    def left(self):
+        """(dx, dy) the view still has to go before the glide ends (what move() will have been called with in all), as it
+        is now: (0, 0) when it is not running."""
+        if not self.timer.isActive():
+            return 0.0, 0.0
+        speed = math.hypot(self.v.x(), self.v.y())
+        if speed <= MIN_SPEED:
+            return self.rest.x(), self.rest.y()
+        far = (speed - MIN_SPEED) * self.tau * inertia.percent("drag") / 100.0      # (the speed falls by e every tau: what is
+        return self.rest.x() + self.v.x() / speed * far, self.rest.y() + self.v.y() / speed * far    # covered until MIN_SPEED)
+
     def sample(self, x, y):
         now = time.monotonic()
         self.samples = [s for s in self.samples if now - s[0] <= SPAN_S] + [(now, x, y)]

@@ -13,6 +13,11 @@ shape, a text, a picture, a group with what is in it):
                         canvas's size in px is taken to the nearest whole px for it: see render().)
     a change            to a few layers (one dragged, one given another colour): the last picture is mended where those
                         layers were and are, instead of being put together again.
+    a vector layer      (a shape, a path, an SVG: one drawing of the renderer's, render.SvgDraw, and nothing else) is
+                        learnt the first time it is drawn: what was drawn, where (Plan). At another size it is drawn from
+                        that alone (_replay: 0.1 ms, against 1 ms through the renderer - a zoom at rest drew every layer
+                        in sight again, 500 of them in half a second). Learnt only when drawing it so gives the picture
+                        the renderer gave (_learn compares them), so what is seen is the same.
     a budget            (seconds) ends the drawing of layers early: what is not drawn yet shows as its last picture at
                         another scale (a zoom), or not yet (a file just opened); `pending` says how many are left, and
                         the caller asks again.
@@ -32,7 +37,7 @@ import time
 
 import numpy as np
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter, QTransform
 
 from .. import fonts, fx, project, render, sysmem
 from ..canvasgeo import Box, GroupBox
@@ -95,6 +100,35 @@ def outline(view, track, t_us=0):
     return min(xs), min(ys), max(xs), max(ys)
 
 
+# What a track, its one clip and that clip's transform may hold for the layer to be taken as one vector drawing (Plan):
+# a shape or an SVG placed, turned, scaled, see-through - nothing that works on its picture afterwards (an effect, a mask,
+# a blend) or that changes with the size it is shown at. Anything else of a truthy value: left to the renderer.
+PLAIN_TRACK = frozenset(("id", "kind", "name", "clips", "locked", "hidden"))
+PLAIN_CLIP = frozenset(("id", "type", "name", "named", "start_us", "duration_us", "source_start_us", "media", "transform", "asset",
+                        "layout", "free_id"))
+PLAIN_TRANSFORM = frozenset(("x", "y", "scale", "scale_y", "rotation", "opacity", "flip_h", "flip_v"))
+
+
+def plain(track):
+    """Whether track is one still shape or picture with nothing but a place of its own (see PLAIN_CLIP)."""
+    if len(track.get("clips") or ()) != 1 or any(v and k not in PLAIN_TRACK for k, v in track.items()):
+        return False
+    c = track["clips"][0]
+    if c.get("type") != "image" or any(v and k not in PLAIN_CLIP for k, v in c.items()):
+        return False
+    tf = c.get("transform") or {}
+    return all(k in PLAIN_TRANSFORM and isinstance(v, (int, float, bool)) for k, v in tf.items() if v is not None)
+
+
+class Plan:
+    """A layer that is one vector drawing: svg (a QSvgRenderer) drawn into rect through xf (to px of the view's own
+    canvas), at this opacity."""
+    __slots__ = ("svg", "rect", "xf", "opacity")
+
+    def __init__(self, svg, rect, xf, opacity):
+        self.svg, self.rect, self.xf, self.opacity = svg, rect, xf, opacity
+
+
 class Unit:
     """A layer's picture: img (None: nothing of it shows) with its top left at (x, y) px of the canvas drawn width x
     height; part: the part of the canvas it was drawn for when it is too big to be kept whole (else None)."""
@@ -109,6 +143,32 @@ class Unit:
 
     def rect(self):
         return self._rect
+
+
+def _pixels(img):
+    """A premultiplied ARGB32 image's bytes as an (h, w, 4) array (a view: img must outlive it)."""
+    return np.ndarray((img.height(), img.width(), 4), np.uint8, buffer=img.constBits(), strides=(img.bytesPerLine(), 4, 1))
+
+
+def _alike(a, b, levels=2):
+    """Whether Units a and b show the same: where both have a picture it differs by no more than `levels` of a colour, and
+    where only one has, that one shows nothing there. (a: cut down to what is not empty; b: the whole of its drawing.)"""
+    ax0, ay0, ax1, ay1 = a.rect()
+    bx0, by0, bx1, by1 = b.rect()
+    x0, y0, x1, y1 = max(ax0, bx0), max(ay0, by0), min(ax1, bx1), min(ay1, by1)
+    pa, pb = _pixels(a.img), _pixels(b.img)
+    if x1 <= x0 or y1 <= y0:
+        return not pa.any() and not pb.any()
+    both_a = pa[y0 - ay0:y1 - ay0, x0 - ax0:x1 - ax0]
+    both_b = pb[y0 - by0:y1 - by0, x0 - bx0:x1 - bx0]
+    if np.abs(both_a.astype(np.int16) - both_b).max() > levels:
+        return False
+    for px, (qx0, qy0) in ((pa, (ax0, ay0)), (pb, (bx0, by0))):
+        rest = px.copy()
+        rest[y0 - qy0:y1 - qy0, x0 - qx0:x1 - qx0] = 0
+        if rest.max() > levels:
+            return False
+    return True
 
 
 def _alpha(img):
@@ -156,6 +216,8 @@ class Layered:
         #                                 (sig, [keys], img, {track id: its unit's rect}) - a few levels' (LASTS)
         self._outlines = {}             # (track digest, env) -> outline
         self._apart = {}                # track digest -> whether it can be drawn alone (canvas.separable)
+        self._plans = {}                # (track digest, env) -> its Plan, or False (not one vector drawing)
+        self.replayed = 0               # layers drawn from their Plan (the tests, the bench)
         self._kept = (None, {})         # (what the last render() with a stamp asked for, {id(track): (the track, its key, its unit)})
         self.same = False               # the last render() gave the picture it gave before (nothing changed)
 
@@ -165,14 +227,16 @@ class Layered:
         self.by_track.clear()
         self._outlines.clear()
         self._apart.clear()
+        self._plans.clear()
         self.digests.clear()
         self.bytes = 0
         self._last = {}
 
     # -- one layer -----------------------------------------------------------------------------------
-    def _draw(self, view, track, frame, width, height, box, want):
+    def _draw(self, view, track, frame, width, height, box, want, log=None):
         """Track's Unit at the scale width x height (the canvas's size in px). box: its outline in px there (None: not
-        known); want: the part asked for (x0, y0, x1, y1 px), for one too big to keep whole."""
+        known); want: the part asked for (x0, y0, x1, y1 px), for one too big to keep whole. log: a list given what the
+        renderer's vector drawings were (render.SvgDraw) and the corner (px of the canvas) of the picture they went into."""
         r = self.renderer
         alone = dict(view, tracks=[track])
         whole = want if box is None else None
@@ -191,8 +255,16 @@ class Layered:
                     x0, y0, x1, y1 = part
             if x1 <= x0 or y1 <= y0:
                 return Unit(None, 0, 0, width, height, part)
-            img = r.render(alone, frame, width, height, alpha=True,
-                           region=(x0 / width, y0 / height, x1 / width, y1 / height))
+            if log is not None:
+                del log[:]
+                r.svg_log = []
+            try:
+                img = r.render(alone, frame, width, height, alpha=True,
+                               region=(x0 / width, y0 / height, x1 / width, y1 / height))
+            finally:
+                if log is not None:
+                    log.extend([(x0, y0)] + r.svg_log)
+                    r.svg_log = None
             a = _alpha(img)
             if not a.any():
                 return Unit(None, 0, 0, width, height, part)
@@ -206,6 +278,49 @@ class Layered:
         if (cx1 - cx0, cy1 - cy0) != (img.width(), img.height()):
             img = img.copy(cx0, cy0, cx1 - cx0, cy1 - cy0)
         return Unit(img, x0 + cx0, y0 + cy0, width, height, part)
+
+    def _learn(self, log, unit, view, width, height):
+        """The Plan of a layer just drawn (log: _draw's; unit: what came of it), or False when it is not one vector drawing
+        - or when drawing it from the plan does not give that picture (an effect, a mask, a blend: whatever else worked on it)."""
+        if len(log) != 2 or log[1] is None or unit.img is None or unit.part is not None:
+            return False
+        (x0, y0), (svg, rect, world, opacity, mode, clipped) = log
+        if clipped or mode != QPainter.CompositionMode_SourceOver or not 0.0 < opacity <= 1.0:
+            return False
+        sx, sy = width / view["width"], height / view["height"]
+        xf = world * QTransform.fromTranslate(x0, y0) * QTransform.fromScale(1 / sx, 1 / sy)
+        plan = Plan(svg, rect, xf, opacity)
+        again = self._replay(plan, view, width, height)
+        if again is None or again.img is None:
+            return False
+        return plan if _alike(unit, again) else False
+
+    def _replay(self, plan, view, width, height):
+        """The Unit of a vector layer at the scale width x height, drawn from its Plan (as render.Renderer.draw_cropped
+        draws it); None when it is too big there to keep whole (the renderer draws the part asked for)."""
+        m = plan.xf * QTransform.fromScale(width / view["width"], height / view["height"])
+        area = m.mapRect(plan.rect)
+        x0, y0 = math.floor(area.left()), math.floor(area.top())
+        w, h = math.ceil(area.right()) - x0, math.ceil(area.bottom()) - y0
+        if w <= 0 or h <= 0:
+            return Unit(None, 0, 0, width, height)
+        if w * h > UNIT_PX:
+            return None
+        img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+        img.fill(Qt.transparent)
+        p = QPainter(img)
+        try:
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            p.setTransform(m * QTransform.fromTranslate(-x0, -y0))
+            plan.svg.render(p, plan.rect)
+            if plan.opacity < 1.0:
+                p.resetTransform()
+                p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+                p.fillRect(img.rect(), QColor(0, 0, 0, round(plan.opacity * 255)))
+        finally:
+            p.end()
+        return Unit(img, x0, y0, width, height)
 
     def _keep(self, key, unit):
         old = self.units.get(key)
@@ -306,7 +421,19 @@ class Layered:
                         rects[tr["id"]] = (math.floor(old.x * kx), math.floor(old.y * ky),
                                            math.ceil((old.x + old.img.width()) * kx), math.ceil((old.y + old.img.height()) * ky))
                     continue
-                unit = self._draw(view, tr, frame, width, height, box, want)
+                plan = self._plans.get(okey)
+                unit = self._replay(plan, view, width, height) if plan else None
+                if unit is not None:
+                    self.replayed += 1
+                else:
+                    if plan is None and not plain(tr):
+                        plan = self._plans[okey] = False
+                    log = [] if plan is None else None
+                    unit = self._draw(view, tr, frame, width, height, box, want, log)
+                    if log is not None:                         # (the first time: is it one vector drawing?)
+                        if len(self._plans) > 50000:
+                            self._plans.clear()
+                        self._plans[okey] = self._learn(log, unit, view, width, height)
                 unit.of = okey
                 self.drawn += 1
                 self._keep(key, unit)
