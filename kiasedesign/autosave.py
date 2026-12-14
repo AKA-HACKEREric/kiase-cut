@@ -1,6 +1,6 @@
 """KiaseDesign's autosave and recovery after it ended unexpectedly - KiaseCut's (kiasecut/recovery.py), for several tabs.
 
-Every few minutes (KiaseCut's 設定 > 自動存檔間隔) each tab with unsaved changes is written to the autosave folder - beside
+Every few minutes (偏好設定 > 儲存與匯出: on or off, how often, how many are kept) each tab with unsaved changes is written to the autosave folder - beside
 KiaseCut's, <KiaseCut root folder>/auto-save-design - as "<tab> <date time>.kdesign" (one, the newest, per tab); the files
 themselves are left alone. This program's session file there (recovery.py's session-<pid>.json) lists them:
 {"tabs": [{"title", "path" (its file, or None), "free" (a Lunacy file's tab), "autosave"}]}. Closing normally removes it;
@@ -32,19 +32,15 @@ def folder():
 
 
 def minutes():
-    """How often (KiaseCut's 自動存檔間隔)."""
-    try:
-        return max(1, int(settings().value("autosave_min", 5)))
-    except (TypeError, ValueError):
-        return 5
+    """How often (偏好設定 > 儲存與匯出; never set there: KiaseCut's 自動存檔間隔)."""
+    from . import options
+    return max(1, options.get("autosave_min"))
 
 
 def limit():
-    """How many autosave files are kept (KiaseCut's 自動存檔上限)."""
-    try:
-        return max(1, int(settings().value("autosave_limit", recovery.LIMIT)))
-    except (TypeError, ValueError):
-        return recovery.LIMIT
+    """How many autosave files are kept (偏好設定 > 儲存與匯出; never set there: KiaseCut's 自動存檔上限)."""
+    from . import options
+    return max(1, options.get("autosave_keep"))
 
 
 def begin(where):
