@@ -6536,6 +6536,29 @@ def new_transition(root, name=None, look=None):
     return kid
 
 
+def restore_slot(comp, which, look=None):
+    """召回 A／B: transition compound comp (the open level) gets its placeholder which ("a" / "b") back when it has none left
+    (deleted by mistake): a fresh one over the whole transition, on a new track - A under everything, B over everything,
+    as a new transition has them. look: the picture it shows while edited (transitions.dress). Returns the layer."""
+    if not transitions.is_transition(comp):
+        raise EditError(tr("只有在轉場裡才有 A 和 B"))
+    if which not in ("a", "b"):
+        raise EditError(f"no placeholder {which}")
+    if which in transitions.slots(comp):
+        raise EditError(tr("轉場裡已經有 {w} 了").format(w=which.upper()))
+    layer = transitions._slot(which, new_clip_id())
+    layer["duration_us"] = int(comp.get("duration_us") or transitions.UNIT_US)
+    if look and look.get(which):
+        transitions.show_preview(layer, look[which])
+    track = {"id": new_track_id(comp), "kind": "video", "name": which.upper(), "clips": [layer]}
+    pictures = [i for i, t in enumerate(comp["tracks"]) if t["kind"] != "audio"]
+    if which == "a":
+        comp["tracks"].insert(pictures[0] if pictures else 0, track)
+    else:
+        comp["tracks"].insert(pictures[-1] + 1 if pictures else len(comp["tracks"]), track)
+    return layer
+
+
 def set_transition_fixed(comp, a_us, b_us, on=True):
     """固定長度 in transition compound comp (the open level): from a_us to b_us of its own time made a section that keeps its
     length in every overlap (on), or no longer (off: what of the fixed sections lies in it is freed)."""

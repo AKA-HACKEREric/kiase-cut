@@ -445,6 +445,18 @@ class InTheWindow(unittest.TestCase):
         self.assertEqual(w.proj["compounds"][kid][transitions.FIXED], [[0, 200_000]])
         w.timeline.grab()
         self.assertTrue(w.nodes.in_transition)
+        comp = w.proj["compounds"][kid]                                                    # 召回: B deleted by mistake
+        bid = transitions.slots(comp)["b"]["id"]
+        w.apply("刪", lambda lvl: [t.__setitem__("clips", [c for c in t["clips"] if c["id"] != bid]) for t in lvl["tracks"]])
+        wait(0.05)
+        from kiasecut.ui.menukeys import Menu
+        m = Menu(w.timeline)
+        self.assertTrue(w.timeline._summon_items(m))
+        self.assertEqual([a.text() for a in m.actions()], ["召回 B"])
+        w.timeline.clipAction.emit("summon:b", "")
+        wait(0.05)
+        self.assertIn("b", transitions.slots(w.proj["compounds"][kid]))
+        self.assertFalse(w.timeline._summon_items(Menu(w.timeline)))
         w.edit_transition(transitions.BUILTIN + "black")                                  # a built-in: into the project, opened
         wait(0.1)
         self.assertIn("tx_black", w.proj["compounds"])

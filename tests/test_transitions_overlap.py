@@ -119,6 +119,29 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class Summon(unittest.TestCase):
+    def test_a_deleted_placeholder_comes_back_in_its_place(self):
+        p, h = history()
+        kid = h.do("新增轉場", edit.new_transition)
+        comp = p["compounds"][kid]
+        with self.assertRaises(edit.EditError):
+            edit.restore_slot(comp, "a")                                  # (it is still there)
+        for w in ("a", "b"):
+            sid = transitions.slots(comp)[w]["id"]
+            for t in comp["tracks"]:
+                t["clips"] = [c for c in t["clips"] if c["id"] != sid]
+        comp["tracks"].append({"id": "x", "kind": "video", "name": "x", "clips": []})
+        a = edit.restore_slot(comp, "a")
+        b = edit.restore_slot(comp, "b")
+        self.assertEqual(sorted(transitions.slots(comp)), ["a", "b"])
+        self.assertIs(comp["tracks"][0]["clips"][0], a)                     # A under everything
+        self.assertIs(comp["tracks"][-1]["clips"][0], b)                    # B over everything
+        self.assertEqual((a["start_us"], a["duration_us"]), (0, transitions.UNIT_US))
+        self.assertEqual(len({t["id"] for t in comp["tracks"]}), len(comp["tracks"]))
+        with self.assertRaises(edit.EditError):
+            edit.restore_slot(p, "a")                                       # (not a transition)
+
+
 class Fixed(unittest.TestCase):
     """固定長度: a section of a transition keeps its length (as in a one-second transition) whatever the overlap's."""
     U = transitions.UNIT_US

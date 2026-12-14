@@ -55,7 +55,7 @@ GUIDES_BASIC = {
 <h3>Making your own</h3>
 <ol>
 <li>Transition panel ▸ This project ▸ <b>+ New transition</b>. It opens in a tab of its own.</li>
-<li>It holds two layers: <b>A</b> (the clip before) below and <b>B</b> (the clip after) above. They are ordinary layers: move, scale, turn, keyframe them, add effects and masks, put texts, shapes and light over or under them. Where the transition is used, A and B become the two real clips.</li>
+<li>It holds two layers: <b>A</b> (the clip before) below and <b>B</b> (the clip after) above. They are ordinary layers: move, scale, turn, keyframe them, add effects and masks, put texts, shapes and light over or under them. Where the transition is used, A and B become the two real clips. Deleted one by mistake? Right-click an empty spot of the timeline ▸ Bring back A (or B).</li>
 <li>The ruler runs 0 % - 100 %: on a junction of 0.5 s or 3 s the animation stretches alike. To keep a part (a flash, say) the same length always, mark it with {{key:play.mark_in|I}} and {{key:play.mark_out|O}}, right-click the ruler ▸ Make the In / Out range a fixed length (as long as it is in a 1 second transition, it always is).</li>
 <li>Right-click A or B ▸ Picture to preview with…: a picture or a video to see it better while you work; where it is used, the real clip shows.</li>
 <li>Back on the timeline, drag it from This project onto a junction.</li>

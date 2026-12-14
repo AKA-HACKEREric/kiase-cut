@@ -3039,6 +3039,9 @@ class Timeline(QWidget):
             return
         row, c, _ = self._hit(QPointF(pos))
         if row is None:
+            menu = Menu(self)
+            if self._summon_items(menu):                 # 轉場's own tab, below its tracks: A / B back
+                menu.exec(global_pos)
             return
         if c is None:                                    # (a clip on an open group's lane)
             c = self._lane_hit(QPointF(pos))[1]
@@ -3159,7 +3162,21 @@ class Timeline(QWidget):
                 tid = self.rows[row]["id"]
                 menu.addAction(tr("新增空白靜態片段（在播放頭）"), lambda: self.clipAction.emit("new_static", tid))
                 menu.addAction(tr("新增空白靜態元件（在播放頭）"), lambda: self.clipAction.emit("new_component", tid))
+            if self.transition_level() is not None:
+                menu.addSeparator()
+                self._summon_items(menu)
         menu.exec(global_pos)
+
+    def _summon_items(self, menu):
+        """轉場's own tab: 召回 A / B for the placeholders it has none of (deleted by mistake). Whether any was added."""
+        txc = self.transition_level()
+        if txc is None:
+            return False
+        have = transitions.slots(txc)
+        missing = [w for w in ("a", "b") if w not in have]
+        for w in missing:
+            menu.addAction(tr("召回 {w}").format(w=w.upper()), lambda w=w: self.clipAction.emit("summon:" + w, ""))
+        return bool(missing)
 
     def _switch_menu(self, menu, tid):
         """Lock, mute, hide and solo in a header's menu: the selected tracks, or every one."""

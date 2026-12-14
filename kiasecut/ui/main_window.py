@@ -6152,6 +6152,9 @@ class MainWindow(QMainWindow):
             self.export_stills([(c.get("name") or c["compound"].get("name"), c["compound"], c)
                                 for c in sorted(sel, key=lambda c: c["start_us"]) if project.is_static(c)])
             return
+        if action.startswith("summon:"):                   # 轉場's own tab: A / B back (召回)
+            self.apply("召回 A／B", edit.restore_slot, action[7:], self.transition_look())
+            return
         if action == "slot_preview":                        # 轉場's A / B: a picture or a video to look at while it is made
             fn, _ = QFileDialog.getOpenFileName(self, tr("預覽用的畫面"), self.root or "",
                                                 tr("圖片或影片") + " (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.mov *.mkv *.webm *.avi)")
