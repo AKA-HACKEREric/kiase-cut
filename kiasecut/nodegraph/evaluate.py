@@ -342,8 +342,11 @@ class Cache:
             return                               # (the same picture again: what was warm stays so)
         self.warm[scope] = {f for (to, _sock), f in feed.items() if to in changed and sigs.get(f) is not None and before.get(f) == sigs[f]}
 
-    def put(self, key, sig, item):
-        """True when the cache took item: it is the cache's from now on (nothing else gives it back)."""
+    def put(self, key, sig, item, last=False):
+        """True when the cache took item: it is the cache's from now on (nothing else gives it back). last: the effect's result,
+        the last picture this evaluation draws - nothing reads the others after it, so it may take the room of one this
+        evaluation used (another node's, the one longest unused): with it kept, the same frame again draws nothing; without,
+        a full cache drew the last few nodes again every time."""
         size = self.size(item)
         old = self.items.pop(key, None)
         if old is not None:
@@ -353,6 +356,8 @@ class Cache:
             return False
         while self.bytes + size > self.limit:
             victim = next((k for k, e in self.items.items() if e[2] < self.serial), None)
+            if victim is None and last:
+                victim = next((k for k in self.items if k[:2] != key[:2]), None)
             if victim is None:
                 return False
             self._drop(victim)
@@ -812,7 +817,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
 
     def keep(n, o, dest):
         """Whether the cache took the picture dest of node n's output o."""
-        return cache is not None and cached((n, o)) and cache.put((scope, n, o), sigs[(n, o)], dest)
+        return cache is not None and cached((n, o)) and cache.put((scope, n, o), sigs[(n, o)], dest, last=(n, o) == final)
 
     def take(n, socket):
         f = feed.get((n, socket))

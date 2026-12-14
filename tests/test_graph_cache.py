@@ -305,10 +305,12 @@ class CacheTests(unittest.TestCase):
         params = {a + ".k": 0.5, b + ".k": 1.0, c + ".k": 1.0}
         self.cache = ng.Cache(limit=2 * W * H * 8)                         # (room for two of the three pictures)
         self.go(g, params)
-        self.go(g, params)
         self.draws.clear()
         self.go(g, params)
-        self.assertEqual(self.draws, [])                                   # (the result took the room of a picture only kept in case)
+        self.assertEqual(self.draws, [])                                   # (the result took the room of a picture drawn before it)
+        self.assertIn(("e1", c, ""), self.cache.items)
+        self.go(g, {**params, c + ".k": 0.5})
+        self.assertEqual(self.draws, ["Read"])                             # (and what the last node reads was not the one to go)
 
     def test_a_number_read_from_a_picture_is_not_read_again_while_the_picture_is_the_same(self):
         g = ng.new_graph()
