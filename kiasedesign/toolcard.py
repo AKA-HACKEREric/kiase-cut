@@ -18,15 +18,15 @@ from .cards import Card, Floating, glyph_icon
 # (tool key, name, key on the keyboard or "", icon: a kit icon name or "glyph:<char>", it works)
 GROUPS = [
     ("select", [("select", N_("選取"), "V", "select", True), ("zoom", N_("縮放"), "K", "glyph:⌕", True),
-                ("eyedropper", N_("滴管"), "I", "glyph:⌖", False), ("hand", N_("手（空白鍵 / 滑鼠中鍵）"), "", "glyph:✋", True)]),
-    ("artboard", [("artboard", N_("畫板"), "A", "outside", True), ("slice", N_("切圖"), "E", "glyph:⌗", False)]),
+                ("eyedropper", N_("滴管"), "I", "glyph:⌖", True), ("hand", N_("手（空白鍵 / 滑鼠中鍵）"), "", "glyph:✋", True)]),
+    ("artboard", [("artboard", N_("畫板"), "A", "outside", True), ("slice", N_("切圖"), "E", "glyph:⌗", True)]),
     ("shape", [("rect", N_("矩形"), "R", "shape:rect", True), ("line", N_("直線"), "L", "shape:line", True),
                ("arrow", N_("箭頭"), "", "shape:arrow", True), ("ellipse", N_("橢圓"), "O", "shape:circle", True),
                ("triangle", N_("三角形"), "", "shape:triangle", True), ("polygon", N_("多邊形"), "", "shape:pentagon", True),
                ("star", N_("星形"), "", "shape:star", True)]),
     ("text", [("text", N_("文字"), "T", "text", True)]),
     ("pen", [("pen", N_("鋼筆"), "P", "pen", True), ("pencil", N_("鉛筆"), "Shift+P", "pencil", True)]),
-    ("image", [("image", N_("圖片"), "M", "glyph:▣", False)]),
+    ("image", [("image", N_("圖片"), "M", "glyph:▣", True)]),
 ]
 TOOLS = {t[0]: (g, *t[1:]) for g, tools in GROUPS for t in tools}        # key -> (group, name, key, icon, works)
 SHAPE_KEYS = {"rect": "shape.rect", "line": "shape.line", "arrow": "shape.arrow", "ellipse": "shape.circle",

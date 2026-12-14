@@ -59,7 +59,7 @@ KINDS = {"image": (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".t
          "video": (".mp4", ".mov", ".mkv", ".webm", ".avi"), "font": (".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2")}
 ARTBOARD_KEYS = {"design_fill": None, "design_fill_on": None, "design_clip": None, "static": None, "tracks": None}
 BOARD_OWN = {"design_paint": "paint", "design_opacity": "opacity", "design_blend": "blend", "design_effects": "effects",
-             "design_grids": "layout_grids"}
+             "design_grids": "layout_grids", "design_slices": "slices"}
 
 
 class Damaged(ValueError):

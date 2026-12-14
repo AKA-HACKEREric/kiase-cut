@@ -472,6 +472,31 @@ def grid_lines(lvl):
     return xs, ys
 
 
+# 切圖 (slices): an artboard's design_slices, a list of {"id", "name", "x", "y", "w", "h"} (px of the artboard) - parts of it
+# exported on their own (匯出), drawn as dashed outlines with their names; nothing of them is drawn in a picture.
+def slices(lvl):
+    s = lvl.get("design_slices")
+    return [x for x in s if isinstance(x, dict) and x.get("id")] if isinstance(s, list) else []
+
+
+def slices_of_page(root, page):
+    """[(artboard id, slice)] of every artboard of page, the bottom artboard's first."""
+    comps = root["compounds"]
+    return [(kid, sl) for kid in artboard_ids(root, page) for sl in slices(comps[kid])]
+
+
+def new_slice(lvl, rect, name=None):
+    """A slice of rect (x, y, w, h px of the artboard, whole px) added to artboard lvl; the slice."""
+    taken = {sl["id"] for sl in slices(lvl)}
+    n = 1
+    while f"slice{n}" in taken:
+        n += 1
+    x, y, w, h = (int(round(v)) for v in rect)
+    sl = {"id": f"slice{n}", "name": name or "切圖 {n}".format(n=n), "x": x, "y": y, "w": max(1, w), "h": max(1, h)}
+    lvl["design_slices"] = slices(lvl) + [sl]
+    return sl
+
+
 def align_places(rects, how):
     """{kid: (x, y)}: the artboards rects ({kid: (x, y, w, h)}, two or more) lined up by how (left / hcenter / right /
     top / vcenter / bottom) to the box around them all; only those that move."""

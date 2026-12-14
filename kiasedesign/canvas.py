@@ -577,6 +577,9 @@ class Canvas(SessionCanvas):
     """Owns a Preview and keeps it in step with a DesignSession (see the module notes)."""
     pageShown = Signal()                    # another page is shown: the window fits it
     componentDropped = Signal(str, float, float)    # a component dragged from the 元件 list let go: its id, the page point
+    toolClicked = Signal(str, QPointF)              # 圖片 / 滴管: a click on the canvas with that tool (the widget point)
+    sliceDrawn = Signal(float, float, float, float)  # 切圖工具: a rectangle dragged out (page px: x, y, w, h)
+    slicePicked = Signal(str, str)                  # a slice's name clicked: its artboard, its id
 
     def __init__(self, session):
         pv = Preview(interactive=True)
@@ -608,6 +611,8 @@ class Canvas(SessionCanvas):
         pv.paint_under, pv.paint_over = self.paint_under, self.paint_over
         pv.extra_snap = self.grid_snap                     # (佈局指南: drags settle on the open artboard's columns and rows)
         self.show_grids = True                             # 版面格線 (更多選項): the artboards' layout grids drawn
+        self.show_slices = True                            # 切圖 (更多選項): the slices' outlines and names drawn (and picked)
+        self.picked_slice = None                           # (artboard id, slice id) of the slice picked (window.pick_slice)
         pv.marks = dict(pvmod.MARKS, **DESIGN_MARKS)
         pv.boxes_stamp = lambda: self.pictures.generation    # (the layers' outlines measured once per change, not per paint)
         pv.track_digest = lambda tr: source.layered.digests.of(tr, self.stamp)      # (one look at each layer per change)
@@ -900,6 +905,8 @@ class Canvas(SessionCanvas):
             self.pictures.paint(p, kid)
         if self.show_grids:
             self.paint_grids(p)
+        if self.show_slices:
+            self.paint_slices(p)
         p.setRenderHint(QPainter.Antialiasing, False)
         p.setFont(self.preview.font())
         fm = QFontMetricsF(p.font())
@@ -931,6 +938,51 @@ class Canvas(SessionCanvas):
                 if i == 0:
                     p.setPen(QColor(SELECT))
                     p.drawText(QPointF(r.x(), r.bottom() + fm.ascent() + 4), f"{round(w)} × {round(h)}")
+
+    def slice_rect(self, kid, sl):
+        """Where slice sl of artboard kid is on the widget."""
+        x, y = document.origin(self.root, kid)
+        k = self.scale()
+        a = self.to_widget(x + sl["x"], y + sl["y"])
+        return QRectF(a.x(), a.y(), sl["w"] * k, sl["h"] * k)
+
+    def slice_label(self, kid, sl):
+        """Where a slice's name is written: just inside its top left corner."""
+        fm = QFontMetricsF(self.preview.font())
+        r = self.slice_rect(kid, sl)
+        return QRectF(r.x() + 2, r.y() + 2, min(fm.horizontalAdvance(sl.get("name", "")) + 8, max(0.0, r.width() - 4)), fm.height() + 2)
+
+    def slice_at(self, pos):
+        """(artboard id, slice id) of the slice whose name is under widget point pos (the top one), or None."""
+        if not self.show_slices:
+            return None
+        for kid, sl in reversed(document.slices_of_page(self.root, self.session.page)):
+            r = self.slice_label(kid, sl)
+            if r.width() >= 10 and r.contains(QPointF(pos)):
+                return kid, sl["id"]
+        return None
+
+    def paint_slices(self, p):
+        seen = QRectF(self.preview.rect())
+        fm = QFontMetricsF(p.font())
+        for kid, sl in document.slices_of_page(self.root, self.session.page):
+            r = self.slice_rect(kid, sl)
+            if not r.intersects(seen):
+                continue
+            on = self.picked_slice == (kid, sl["id"])
+            col = QColor(SELECT) if on else QColor("#8a8a8a")
+            p.setPen(QPen(col, 1.5 if on else 1, Qt.DashLine))
+            p.setBrush(QColor(76, 141, 255, 28) if on else Qt.NoBrush)
+            p.drawRect(r)
+            lab = self.slice_label(kid, sl)
+            if lab.width() >= 10:
+                p.setPen(Qt.NoPen)
+                p.setBrush(col)
+                p.drawRect(lab)
+                p.setPen(QColor("#ffffff"))
+                p.drawText(lab.adjusted(4, 0, -2, 0), Qt.AlignLeft | Qt.AlignVCenter,
+                           fm.elidedText(sl.get("name", ""), Qt.ElideRight, lab.width() - 6))
+        p.setBrush(Qt.NoBrush)
 
     def grid_snap(self):
         """([x], [y]) canvas px of the open artboard's layout grids (Preview.extra_snap), or None."""
@@ -1030,6 +1082,22 @@ class Canvas(SessionCanvas):
             x, y = self.to_page(pos)
             self.drag = {"kind": "new", "from": (x, y), "at": pos, "moved": False, "rect": None}
             return True
+        if self.tool() == "slice":
+            x, y = self.to_page(pos)
+            self.drag = {"kind": "slice", "from": (x, y), "at": pos, "moved": False, "rect": None}
+            return True
+        if self.tool() == "select" and pv.shape_tool is None and pv.pen is None and pv.text_box is None:
+            hit = self.slice_at(pos)
+            if hit is not None:
+                self._eat_release = True
+                self.slicePicked.emit(*hit)
+                return True
+            if self.picked_slice is not None:                # (a click anywhere else: the slice is not picked any more)
+                self.slicePicked.emit("", "")
+        if self.tool() in ("image", "eyedropper"):
+            self._eat_release = True
+            self.toolClicked.emit(self.tool(), QPointF(pos))
+            return True
         if self.tool() != "select" or pv.shape_tool is not None or pv.pen is not None or pv.pencil is not None or pv.text_box is not None \
                 or (pv.drag and pv.drag.get("modal")):
             return False
@@ -1097,7 +1165,7 @@ class Canvas(SessionCanvas):
             return True
         d["moved"] = True
         x, y = self.to_page(pos)
-        if d["kind"] == "new":
+        if d["kind"] in ("new", "slice"):
             x0, y0 = d["from"]
             d["rect"] = (round(min(x0, x)), round(min(y0, y)), round(abs(x - x0)), round(abs(y - y0)))
         else:
@@ -1135,7 +1203,10 @@ class Canvas(SessionCanvas):
             s.select_artboard(d["kid"])                          # (a click on one of several picked: it alone)
         if d["moved"] and rect is not None:
             x, y, w, h = rect
-            if d["kind"] == "new":
+            if d["kind"] == "slice":
+                if w >= 1 and h >= 1:
+                    self.sliceDrawn.emit(x, y, w, h)
+            elif d["kind"] == "new":
                 if w >= ARTBOARD_MIN and h >= ARTBOARD_MIN:
                     s.add_artboard((w, h), (x, y))
                     if self.tools is not None:

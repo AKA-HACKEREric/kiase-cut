@@ -283,7 +283,8 @@ class DesignPanel(QWidget):
         s = self.win.session
         clips = s.selected_clips()
         art = getattr(s, "artboard_selected", False)
-        self.kind = "tool" if self.win.tool == "artboard" else "artboard" if art else "layer" if clips else "none"
+        sl = self.win.picked_slice()
+        self.kind = "tool" if self.win.tool == "artboard" else "slice" if sl else "artboard" if art else "layer" if clips else "none"
         c = clips[0] if clips else None
         a = (c or {}).get("asset") or {}
         # (the 設計 tab is laid out the same for any layer of a kind - picking another one fills it in, 60 ms of widgets
@@ -300,7 +301,8 @@ class DesignPanel(QWidget):
                 tuple((k, document.label_of(s.root, k)) for k in document.components(s.root))) if comp else None
         key = (self.kind, self.tabs.currentIndex(), which, laid, c and c["type"], s.kid, self.show_all_colours,
                len(self.export_rows), len(s.boards()) > 1, inst, len(s.picked_boards()) >= 2,
-               tuple((g["type"], g.get("align", "stretch")) for g in document.grids(s.level())) if art else ())
+               tuple((g["type"], g.get("align", "stretch")) for g in document.grids(s.level())) if art else (),
+               (sl[0], sl[1]["id"]) if sl else None, bool(document.slices_of_page(s.root, s.page)))
         self.clip_ids = [k["id"] for k in clips]
         if key != self._key:
             self._key = key
@@ -330,6 +332,8 @@ class DesignPanel(QWidget):
             self._build_nothing()
         elif self.kind == "tool":
             self._build_sizes()
+        elif self.kind == "slice":
+            self._build_slice()
         else:
             self._build_layer(clips)
         self.form.addStretch(1)
@@ -552,6 +556,23 @@ class DesignPanel(QWidget):
     GRID_NAMES = (("grid", N_("方格")), ("columns", N_("欄")), ("rows", N_("列")))
     GRID_ALIGNS = {"columns": (("stretch", N_("延展")), ("start", N_("靠左")), ("center", N_("置中")), ("end", N_("靠右"))),
                    "rows": (("stretch", N_("延展")), ("start", N_("靠上")), ("center", N_("置中")), ("end", N_("靠下")))}
+
+    def _build_slice(self):
+        """A slice picked: its name and where it is on its artboard (px), and a way to delete it."""
+        win = self.win
+        sec = self.add(Section(tr("切圖"), [icon_button("trash", tr("刪除切圖"), win.remove_slice)]))
+        name = QLineEdit()
+        name.editingFinished.connect(lambda e=name: win.set_slice("name", e.text()))
+        self.fields["sl:name"] = name
+        sec.form.addWidget(name)
+        g = QGridLayout()
+        g.setHorizontalSpacing(6)
+        g.addWidget(self.number("sl:x", "X", -1e6, 1e6), 0, 0)
+        g.addWidget(self.number("sl:y", "Y", -1e6, 1e6), 0, 1)
+        g.addWidget(self.number("sl:w", "W", 1, 1e5), 1, 0)
+        g.addWidget(self.number("sl:h", "H", 1, 1e5), 1, 1)
+        sec.form.addLayout(g)
+        sec.form.addWidget(self._note(tr("在「匯出」分頁匯出這一塊。")))
 
     def toggle_size_preset(self, name=None):
         """The + beside the size presets: the artboard's size kept as a preset of the user's (name: asked when None), or -
@@ -1012,7 +1033,8 @@ class DesignPanel(QWidget):
         head = top.head
         kind = QLabel("▢" if c is None else "T" if c.get("text") else "▣" if project.is_group(c) else "◆")
         head.insertWidget(0, kind)
-        top.title.setText(c.get("name", "") if c else self.export_board().get("name", ""))
+        sl = self.win.picked_slice()
+        top.title.setText(c.get("name", "") if c else sl[1].get("name", "") if sl else self.export_board().get("name", ""))
         fmt = QComboBox()
         for f in COLOR_FORMATS:
             fmt.addItem(f)
@@ -1061,7 +1083,7 @@ class DesignPanel(QWidget):
             row.addWidget(icon_button("trash", tr("刪除這一列"), lambda _=False, i=i: self.remove_export_row(i)))
             exp.form.addLayout(row)
             self.fields["export_rows"].append((scale, suffix, form))
-        go = QPushButton(tr("匯出已選擇的") if clips else tr("匯出畫板"))
+        go = QPushButton(tr("匯出已選擇的") if clips else tr("匯出切圖") if sl else tr("匯出畫板"))
         go.clicked.connect(lambda: self.win.export_selected(self.export_rows))
         self.fields["export_go"] = go
         exp.form.addWidget(go)
@@ -1070,6 +1092,11 @@ class DesignPanel(QWidget):
             every.clicked.connect(lambda: self.win.export_selected(self.export_rows, True))
             self.fields["export_all"] = every
             exp.form.addWidget(every)
+        if document.slices_of_page(self.win.session.root, self.win.session.page):     # (the page has slices: all of them at once)
+            cuts = QPushButton(tr("匯出全部切圖"))
+            cuts.clicked.connect(lambda: self.win.export_selected(self.export_rows, "slices"))
+            self.fields["export_slices"] = cuts
+            exp.form.addWidget(cuts)
         css = self.add(Section("CSS", [icon_button("copy", tr("複製"), self.copy_css),
                                        icon_button("expand", tr("展開"), lambda: self._expand_css())], folded=False))
         text = QPlainTextEdit()
@@ -1142,6 +1169,16 @@ class DesignPanel(QWidget):
         if self.kind == "tool":
             f["new_w"].show_value(self.new_size[0])
             f["new_h"].show_value(self.new_size[1])
+            return
+        if self.kind == "slice":
+            got = self.win.picked_slice()
+            if got is not None:
+                sl = got[1]
+                if not f["sl:name"].hasFocus():
+                    f["sl:name"].setText(sl.get("name", ""))
+                for k in ("x", "y", "w", "h"):
+                    if not f["sl:" + k].hasFocus():
+                        f["sl:" + k].show_value(sl[k])
             return
         if self.kind == "none":
             if "workspace" in f:
@@ -1247,6 +1284,11 @@ class DesignPanel(QWidget):
             col = hexof(paint.get("color", "#ffffff"))
             radius = (clips[0].get("asset") or {}).get("radius", 0)
             opacity = (clips[0].get("transform") or {}).get("opacity", 1.0)
+        elif self.win.picked_slice() is not None:
+            kid, sl = self.win.picked_slice()
+            lvl = self.win.session.root["compounds"][kid]
+            w, h, x, y = sl["w"], sl["h"], sl["x"], sl["y"]
+            col, radius, opacity = lvl.get("design_fill", "#ffffff"), 0, 1.0
         else:
             lvl = self.export_board()
             w, h, x, y = lvl["width"], lvl["height"], 0, 0
@@ -1294,6 +1336,9 @@ class DesignPanel(QWidget):
             return
         if key in ("new_w", "new_h"):
             self.new_size = (round(v), self.new_size[1]) if key == "new_w" else (self.new_size[0], round(v))
+            return
+        if key.startswith("sl:"):                        # (a slice's x / y / w / h)
+            self.win.set_slice(key[3:], v)
             return
         if key.startswith("grid") and ":" in key:        # (佈局指南's numbers: grid<i>:<key>)
             i, k = key[4:].split(":", 1)
