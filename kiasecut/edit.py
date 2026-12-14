@@ -6528,6 +6528,50 @@ def add_transition(level, clip_id, kid, duration_us=None, align="center"):
     return b
 
 
+def overlap_move(level, clip_id, start_us, track_id=None, ref=transitions.BUILTIN + "fade"):
+    """Lay clip clip_id over the end of the clip before it (or the start of the clip after it) on track track_id, starting at
+    start_us (Shift + drag on the timeline): the part where the two lie on each other becomes a transition (ref, 交叉淡化
+    unless said) between them. The clips stay as the transitions' model has them - meeting at a junction: the clip that was
+    moved gives up the part that lies on the other (it is still there, as material past its edge), and the transition lies
+    on the side of the clip that did not move ("live": both clips run on through it as they are, keyframes and effects too).
+    It may cover only one clip, and only that clip's head or tail. Returns the clip."""
+    src, c = find(level, clip_id)
+    dst = track_by_id(level, track_id) if track_id else src
+    if dst["kind"] == "audio" or not transitions.can_join(c):
+        raise EditError(tr("轉場要放在同一條軌道上兩個相接的片段之間"))
+    s, e = int(start_us), int(start_us) + c["duration_us"]
+    under = [k for k in dst["clips"] if k is not c and k["duration_us"] > 0 and k["start_us"] < e and end(k) > s]
+    if len(under) != 1 or not transitions.can_join(under[0]):
+        raise EditError(tr("只能疊在一個片段的頭或尾上"))
+    k = under[0]
+    if k["start_us"] < s < end(k) < e:               # over k's tail: c is the incoming clip, its head goes
+        d = end(k) - s
+        if c["duration_us"] - d < MIN_US:
+            raise EditError(tr("只能疊在一個片段的頭或尾上"))
+        c["start_us"] = s
+        c["duration_us"] -= d
+        if source_length(c) is not None and project.frozen(c) is None:
+            c["source_start_us"] = max(0, round(c.get("source_start_us", 0) + d * project.speed(c)))
+        shift_keys(c, d)
+        at, b, align = end(k), c, "end"
+    elif s < k["start_us"] < e < end(k):             # over k's head: c is the outgoing clip, its tail goes
+        d = e - k["start_us"]
+        if c["duration_us"] - d < MIN_US:
+            raise EditError(tr("只能疊在一個片段的頭或尾上"))
+        c["duration_us"] -= d
+        at, b, align = s, k, "start"
+    else:
+        raise EditError(tr("只能疊在一個片段的頭或尾上"))
+    moved = move(level, clip_id, at, dst["id"])
+    if moved["start_us"] != at:
+        raise EditError(tr("那裡放不下"))
+    add_transition(level, b["id"], ref, d, align)
+    b[transitions.KEY]["live"] = True
+    if b[transitions.KEY]["duration_us"] < d - 1:
+        raise EditError(tr("那裡放不下"))
+    return c
+
+
 def remove_transition(level, clip_id):
     """Take the transition off the junction clip clip_id starts at."""
     _t, b = find(level, clip_id)

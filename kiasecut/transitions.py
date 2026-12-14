@@ -357,7 +357,8 @@ def stand_in(j, comp, t_us, fps, W, H):
     compound comp, its placeholders showing A and B as they are at t_us."""
     length = max(comp.get("duration_us") or UNIT_US, 1)
     rate = (j.hi - j.lo) / length                           # level time per transition time
-    subs = {"a": outgoing(j.a, t_us, fps), "b": incoming(j.b, t_us, fps)}
+    live = bool(j.tr.get("live"))
+    subs = {"a": outgoing(j.a, t_us, fps, live), "b": incoming(j.b, t_us, fps, live)}
     at = (t_us, (t_us - j.lo) / rate, W, H)
     kx, ky = W / (comp.get("width") or W), H / (comp.get("height") or H)
     view = dict(comp, width=W, height=H, tracks=_layers(comp["tracks"], subs, at, j.lo, rate, length, kx, ky))
@@ -410,12 +411,15 @@ def _layers(tracks, subs, at, lo, rate, length, kx, ky):
     return out
 
 
-def outgoing(a, t_us, fps):
+def outgoing(a, t_us, fps, live=False):
     """Clip a as it is drawn at t_us in an overlap: itself until its end; past it, as it was on its last frame, its source
-    playing on (held on its last frame where it has no more)."""
+    playing on (held on its last frame where it has no more). live (an overlap made by laying one clip over the other):
+    past its end it simply goes on - its keyframes and effects too, as if it had not been cut."""
     last_f = _frame(end(a), fps)
     if _frame(t_us, fps) < last_f:
         return a
+    if live:
+        return dict(a, duration_us=a["duration_us"] + max(0, t_us - end(a)) + int(US / fps) + 1)
     last = max(0.0, (last_f - 1) * US / fps - a["start_us"])          # clip time of its last frame
     n = _source_len(a)
     if n is None or project.frozen(a) is not None:
@@ -427,17 +431,35 @@ def outgoing(a, t_us, fps):
     return dict(a, start_us=t_us - last, source_start_us=a.get("source_start_us", 0) + want - there)
 
 
-def incoming(b, t_us, fps):
+def incoming(b, t_us, fps, live=False):
     """Clip b as it is drawn at t_us in an overlap: itself from its start on; before it, as it is on its first frame, its
-    source playing up to it (held on its first frame where it has none before)."""
+    source playing up to it (held on its first frame where it has none before). live: before its start it simply runs, as
+    if it had started that much earlier - keyframes and effects too (its keys before its start are kept where they were)."""
     if _frame(t_us, fps) >= _frame(b["start_us"], fps):
         return b
+    if live:
+        return earlier(b, b["start_us"] - t_us)
     n = _source_len(b)
     if n is None or project.frozen(b) is not None:
         return dict(b, start_us=t_us)
     first = project.source_time(b, 0)
     want = max(0.0, first - (b["start_us"] - t_us) * project.speed(b))
     return dict(b, start_us=t_us, source_start_us=b.get("source_start_us", 0) + want - first)
+
+
+def earlier(c, d):
+    """A copy of clip c that starts d us earlier, its content where it was: the same frame of its source, its keyframes
+    and effects at the same moments of the level (the part before its old start shows what it has before it)."""
+    import copy
+    from . import edit
+    d = int(d)
+    k = copy.deepcopy(c)
+    k["start_us"] = c["start_us"] - d
+    k["duration_us"] = c["duration_us"] + d
+    if _source_len(c) is not None and project.frozen(c) is None:
+        k["source_start_us"] = max(0, round(c.get("source_start_us", 0) - d * project.speed(c)))
+    edit.shift_keys(k, -d)
+    return k
 
 
 def pictures(tracks, t_us, fps):

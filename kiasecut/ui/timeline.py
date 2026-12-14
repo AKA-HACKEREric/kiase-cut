@@ -360,6 +360,7 @@ class Timeline(QWidget):
     replaceDropped = Signal(str, str)                # media id (library item, "cmp:<id>" or "asset:…"), clip id: Alt + drop
     newTrackRequested = Signal(str, int, bool)       # clip id, start us, on top (else bottom)
     besideRequested = Signal(str, int, str)          # clip id, start us, the track whose spot was taken: a new one next to it
+    overlapRequested = Signal(str, int, str)         # clip id, start us, track id: Shift + drag laid it over a clip's head / tail (轉場)
     clipDragging = Signal(str, int, int)             # clip id, start us, duration us: while dragging
     grabCancelled = Signal()                         # a G grab was put back (Esc / right button)
     peaksReady = Signal(str)                         # emitted from the waveform thread
@@ -1522,6 +1523,14 @@ class Timeline(QWidget):
             self._draw_clip(p, dragged, y, d["start"], d["end"] - d["start"], ghost=True,
                             track=None if d.get("new") else self.rows[d["row"]], h=h,
                             lead=d["start"] - dragged["start_us"] if d["mode"] == "start" else 0)
+            if d.get("overlap"):                        # Shift: where it lies on the other clip - the cross-fade to be
+                lo, hi = d["overlap"]
+                box = QRectF(self._x(lo / US), y + 1, max(2.0, self._x(hi / US) - self._x(lo / US)), h - 2)
+                p.setPen(QPen(theme.q("tl_guide"), 2))
+                p.setBrush(QColor(255, 255, 255, 40))
+                p.drawRect(box)
+                p.drawLine(box.topLeft(), box.bottomRight())
+                p.drawLine(box.bottomLeft(), box.topRight())
         self._draw_matte_region(p)
         if self.band is not None:
             p.setPen(QPen(theme.q("tl_guide"), 1, Qt.DashLine))
@@ -2570,13 +2579,16 @@ class Timeline(QWidget):
                 row = row if 0 <= row < len(self.rows) else None
             audio = self.rows[d["row0"]]["kind"] == "audio"
             d["new"] = None
+            d["overlap"] = None
             if row is not None and (self.rows[row]["kind"] == "audio") == audio and \
                     (row == d["row0"] or not project.locked(self.rows[row])):     # (never onto a locked track)
                 d["row"] = row
                 tr = self.rows[row]
                 if any(k is not c and k["start_us"] < d["end"] and k["start_us"] + k["duration_us"] > d["start"]
                        for k in tr["clips"]):
-                    d["new"] = "beside"                 # that spot is taken: a new track next to it (pictures above, sound below)
+                    d["overlap"] = self._overlap_span(c, tr, d["start"], d["end"]) if self._shift(e) else None
+                    if d["overlap"] is None:
+                        d["new"] = "beside"             # that spot is taken: a new track next to it (pictures above, sound below)
             elif row is None and not audio and pos.y() < RULER_H:
                 d["new"] = "top"                        # above the top layer: a new top track
             elif row is None and audio and pos.y() >= self.rows_end:
@@ -2598,6 +2610,35 @@ class Timeline(QWidget):
         e1 = d.get("end", e0) if d["mode"] != "start" else e0
         self.clipDragging.emit(c["id"], int(round(s1)), int(round(e1 - s1)))
         self.update()
+
+    @staticmethod
+    def _shift(e):
+        return bool((e.modifiers() | QApplication.queryKeyboardModifiers()) & Qt.ShiftModifier)
+
+    @staticmethod
+    def _overlap_span(c, track, s, e):
+        """(lo, hi) where clip c dropped at s - e on track would lie over one clip's head or tail (Shift + drag: the part
+        that becomes a cross-fade, edit.overlap_move), or None where it cannot (more than one clip under it, all of one,
+        a track of sound, a clip that draws nothing)."""
+        if track["kind"] == "audio" or not transitions.can_join(c):
+            return None
+        under = [k for k in track["clips"] if k is not c and k["duration_us"] > 0
+                 and k["start_us"] < e and k["start_us"] + k["duration_us"] > s]
+        if len(under) != 1 or not transitions.can_join(under[0]):
+            return None
+        a, b = under[0]["start_us"], under[0]["start_us"] + under[0]["duration_us"]
+        if a < s < b < e:
+            lo, hi = s, b
+        elif s < a < e < b:
+            lo, hi = a, e
+        else:
+            return None
+        if (e - s) - (hi - lo) < edit.MIN_US:
+            return None
+        rest = [k for k in track["clips"] if k is not c and k is not under[0]]
+        if any(k["start_us"] < e and k["start_us"] + k["duration_us"] > s for k in rest):
+            return None
+        return lo, hi
 
     def _group_rows(self, d, y):
         """How many rows down (negative: up) the dragged group goes with the mouse at y: the row
@@ -2722,6 +2763,8 @@ class Timeline(QWidget):
         if d["mode"] == "body" and d.get("dup"):
             self.dupMoveRequested.emit([c["id"]], int(round(d["start"] - c["start_us"])),
                                        0 if d.get("new") in ("top", "bottom") else d["row"] - d["row0"])
+        elif d["mode"] == "body" and d.get("overlap"):
+            self.overlapRequested.emit(c["id"], int(round(d["start"])), self.rows[d["row"]]["id"])
         elif d["mode"] == "body" and d.get("new") == "beside":
             self.besideRequested.emit(c["id"], int(round(d["start"])), self.rows[d["row"]]["id"])
         elif d["mode"] == "body" and d.get("new"):
