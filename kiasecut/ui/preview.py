@@ -2316,24 +2316,25 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 out[bx.clip["id"]] = bx.shift_vals(0.0, d, "y")
         return out
 
-    def spacing(self):
-        """(axis, [gaps]) between the selected clips in the order of their centres along the
-        axis they spread in most ("x" or "y"; gaps may be negative), or None for fewer than two."""
+    def spacing(self, axis=None):
+        """(axis, [gaps]) between the selected clips in the order of their centres along axis
+        ("x" or "y"; None: the one they spread in most; gaps may be negative), or None for fewer than two."""
         boxes = self._picked_boxes()
         if len(boxes) < 2:
             return None
         ex = [b.extents() for b in boxes]
         cx = [(e[0] + e[1]) / 2 for e in ex]
         cy = [(e[2] + e[3]) / 2 for e in ex]
-        axis = "x" if max(cx) - min(cx) >= max(cy) - min(cy) else "y"
+        if axis not in ("x", "y"):
+            axis = "x" if max(cx) - min(cx) >= max(cy) - min(cy) else "y"
         lo, hi = (0, 1) if axis == "x" else (2, 3)
         order = sorted(ex, key=lambda e: (e[lo] + e[hi]) / 2)
         return axis, [n[lo] - p[hi] for p, n in zip(order, order[1:])]
 
-    def space_moves(self, gap=None):
-        """{clip id: {x} or {y}} with the same gap between every two neighbours (spacing()):
+    def space_moves(self, gap=None, axis=None):
+        """{clip id: {x} or {y}} with the same gap between every two neighbours (spacing(axis)):
         gap canvas px, or (None) their average gap; the first one stays where it is."""
-        sp = self.spacing()
+        sp = self.spacing(axis)
         if sp is None:
             return {}
         axis, gaps = sp

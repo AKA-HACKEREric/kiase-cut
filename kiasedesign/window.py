@@ -1598,13 +1598,43 @@ class DesignWindow(QMainWindow):
             cid = clips[0]["id"]
             self.session.apply(label, lambda lvl: fn(lvl, cid, eid, *args))
 
+    def _board_rects(self):
+        """{kid: (x, y, w, h)} of the artboards picked, when two or more are (else {})."""
+        s = self.session
+        boards = s.picked_boards()
+        return {k: document.rect_of(s.root, k) for k in boards} if len(boards) >= 2 else {}
+
     def align(self, how):
+        """靠左 … 靠下 (the 位置 card's buttons, 圖層 > 對齊, Alt+A / D / W / S / H / V): the layers picked to the box around
+        them (one alone: to its artboard), or the artboards picked to the box around them."""
+        rects = self._board_rects()
+        if rects:
+            places = document.align_places(rects, how)
+            if places:
+                self.session.move_artboards([(k, x, y) for k, (x, y) in places.items()])
+            return
         moves = self.preview.align_moves(how)
         if moves:
             self.canvas.on_moves(moves)
 
-    def distribute(self):
-        moves = self.preview.space_moves()
+    def spacing(self, axis=None):
+        """(axis, average gap) between the layers - or artboards - picked along axis (None: the way they spread most), or None."""
+        rects = self._board_rects()
+        sp = document.spacing_of(rects, axis) if rects else self.preview.spacing(axis)
+        if sp is None:
+            return None
+        return sp[0], sum(sp[1]) / len(sp[1])
+
+    def distribute(self, axis=None, gap=None):
+        """平均分佈 along axis ("x" 水平 / "y" 垂直; None: the way they spread most): the same gap between every two
+        neighbours - gap px, or (None) their average. The first stays where it is."""
+        rects = self._board_rects()
+        if rects:
+            places = document.space_places(rects, axis, gap)
+            if places:
+                self.session.move_artboards([(k, x, y) for k, (x, y) in places.items()])
+            return
+        moves = self.preview.space_moves(gap, axis)
         if moves:
             self.canvas.on_moves(moves)
 

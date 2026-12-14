@@ -168,6 +168,13 @@ class TopBar(QWidget):
         self.act(m, tr("鎖定 / 解鎖"), lambda: w.toggle_layers("locked"), "design.lock")
         self.act(m, tr("重新命名"), w.rename_selected, "design.rename")
         m.addSeparator()
+        sub = m.addMenu(tr("對齊"))
+        from .props import ALIGN_H, ALIGN_V
+        for how, name in ALIGN_H + ALIGN_V:
+            self.act(sub, tr(name), lambda _=False, h=how: w.align(h), "design.align." + how)
+        sub.addSeparator()
+        self.act(sub, tr("水平平均分佈"), lambda: w.distribute("x"), "design.distribute.h")
+        self.act(sub, tr("垂直平均分佈"), lambda: w.distribute("y"), "design.distribute.v")
         sub = m.addMenu(tr("布林運算"))
         from kiasecut.ui import pentool
 

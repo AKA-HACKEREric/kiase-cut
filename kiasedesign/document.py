@@ -409,6 +409,71 @@ def move_artboard(root, kid, x, y):
     a["x"], a["y"] = int(round(x)), int(round(y))
 
 
+def align_places(rects, how):
+    """{kid: (x, y)}: the artboards rects ({kid: (x, y, w, h)}, two or more) lined up by how (left / hcenter / right /
+    top / vcenter / bottom) to the box around them all; only those that move."""
+    if len(rects) < 2:
+        return {}
+    l = min(r[0] for r in rects.values())
+    t = min(r[1] for r in rects.values())
+    r_ = max(r[0] + r[2] for r in rects.values())
+    b = max(r[1] + r[3] for r in rects.values())
+    out = {}
+    for kid, (x, y, w, h) in rects.items():
+        nx, ny = x, y
+        if how == "left":
+            nx = l
+        elif how == "right":
+            nx = r_ - w
+        elif how == "hcenter":
+            nx = (l + r_) / 2 - w / 2
+        elif how == "top":
+            ny = t
+        elif how == "bottom":
+            ny = b - h
+        elif how == "vcenter":
+            ny = (t + b) / 2 - h / 2
+        nx, ny = int(round(nx)), int(round(ny))
+        if (nx, ny) != (x, y):
+            out[kid] = (nx, ny)
+    return out
+
+
+def spacing_of(rects, axis=None):
+    """(axis, [gaps]) between the rects ({kid: (x, y, w, h)}) in the order of their middles along axis ("x" / "y"; None:
+    the one they spread in most), or None for fewer than two (as Preview.spacing)."""
+    if len(rects) < 2:
+        return None
+    rs = list(rects.values())
+    if axis not in ("x", "y"):
+        cx = [r[0] + r[2] / 2 for r in rs]
+        cy = [r[1] + r[3] / 2 for r in rs]
+        axis = "x" if max(cx) - min(cx) >= max(cy) - min(cy) else "y"
+    i = 0 if axis == "x" else 1
+    order = sorted(rs, key=lambda r: r[i] + r[i + 2] / 2)
+    return axis, [n[i] - (p[i] + p[i + 2]) for p, n in zip(order, order[1:])]
+
+
+def space_places(rects, axis=None, gap=None):
+    """{kid: (x, y)}: the rects ({kid: (x, y, w, h)}) with the same gap between every two neighbours along axis (spacing_of):
+    gap px, or (None) their average; the first one stays. Only those that move."""
+    sp = spacing_of(rects, axis)
+    if sp is None:
+        return {}
+    axis, gaps = sp
+    if gap is None:
+        gap = sum(gaps) / len(gaps)
+    i = 0 if axis == "x" else 1
+    out, pos = {}, None
+    for kid, r in sorted(rects.items(), key=lambda kv: kv[1][i] + kv[1][i + 2] / 2):
+        pos = r[i] if pos is None else pos
+        p = int(round(pos))
+        if p != r[i]:
+            out[kid] = (p, r[1]) if axis == "x" else (r[0], p)
+        pos += r[i + 2] + gap
+    return out
+
+
 def order_artboards(root, page, kids_top_first):
     """The page's artboards in this order, the top one first (every one of them named: EditError)."""
     boards = {a["kid"]: a for a in page.get("artboards") or ()}

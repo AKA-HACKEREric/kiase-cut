@@ -294,7 +294,7 @@ class DesignPanel(QWidget):
         inst = (c["compound_id"], tuple((p["id"], p["kind"], p["name"]) for p in components.params(comp)),
                 tuple((k, document.label_of(s.root, k)) for k in document.components(s.root))) if comp else None
         key = (self.kind, self.tabs.currentIndex(), which, laid, c and c["type"], s.kid, self.show_all_colours,
-               len(self.export_rows), len(s.boards()) > 1, inst)
+               len(self.export_rows), len(s.boards()) > 1, inst, len(s.picked_boards()) >= 2)
         self.clip_ids = [k["id"] for k in clips]
         if key != self._key:
             self._key = key
@@ -416,23 +416,30 @@ class DesignPanel(QWidget):
         pos.title.hide()
         row = QHBoxLayout()
         row.setSpacing(1)
+        many = len(self.win.session.picked_boards()) >= 2 if art else len(clips) >= 2
         for how, name in ALIGN_H:
-            row.addWidget(icon_button("align_" + how, tr(name), lambda _=False, h=how: self.win.align(h)))
-        dist = icon_button("dist_h", tr("水平平均分佈（選兩個以上）"), lambda: self.win.distribute(), enabled=len(clips) >= 2)
+            row.addWidget(icon_button("align_" + how, tr(name), lambda _=False, h=how: self.win.align(h), enabled=many or not art))
+        dist = icon_button("dist_h", tr("水平平均分佈（選兩個以上）"), lambda: self.win.distribute("x"), enabled=many)
         self.fields["dist_h"] = dist
         row.addWidget(dist)
         row.addSpacing(6)
         for how, name in ALIGN_V:
-            row.addWidget(icon_button("align_" + how, tr(name), lambda _=False, h=how: self.win.align(h)))
-        dist = icon_button("dist_v", tr("垂直平均分佈（選兩個以上）"), lambda: self.win.distribute(), enabled=len(clips) >= 2)
+            row.addWidget(icon_button("align_" + how, tr(name), lambda _=False, h=how: self.win.align(h), enabled=many or not art))
+        dist = icon_button("dist_v", tr("垂直平均分佈（選兩個以上）"), lambda: self.win.distribute("y"), enabled=many)
         self.fields["dist_v"] = dist
         row.addWidget(dist)
         row.addStretch(1)
-        for i in range(row.count()):
-            w = row.itemAt(i).widget()
-            if w is not None and art:
-                w.setEnabled(False)                            # (an artboard is not lined up with the others yet)
         pos.form.addLayout(row)
+        if many:                                               # 間距: the same gap between every two, typed (Figma's tidy up)
+            row = QHBoxLayout()
+            gap_h = self.number("gap_x", "↔", -1e5, 1e5, decimals=2)
+            gap_h.setToolTip(tr("水平間距：每兩個之間都是這個距離"))
+            gap_v = self.number("gap_y", "↕", -1e5, 1e5, decimals=2)
+            gap_v.setToolTip(tr("垂直間距：每兩個之間都是這個距離"))
+            row.addWidget(gap_h, 1)
+            row.addWidget(gap_v, 1)
+            row.addSpacing(30)
+            pos.form.addLayout(row)
         if art:
             row = QHBoxLayout()
             preset = QComboBox()
@@ -1067,6 +1074,11 @@ class DesignPanel(QWidget):
             paint = c.get("asset") or c.get("text") or {}
             f["blend"].setCurrentIndex(max(0, f["blend"].findData(c.get("blend", "normal"))))
             used = self.colours_used(clips)
+        for axis in ("x", "y"):                         # (間距: their average gap now along that way)
+            if "gap_" + axis in f and not f["gap_" + axis].hasFocus():
+                sp = self.win.spacing(axis)
+                if sp is not None:
+                    f["gap_" + axis].show_value(round(sp[1], 2))
         if "layout_section" in f:
             self._fill_layout()
         if "radius" in f:
@@ -1175,6 +1187,9 @@ class DesignPanel(QWidget):
             return
         if key in ("new_w", "new_h"):
             self.new_size = (round(v), self.new_size[1]) if key == "new_w" else (self.new_size[0], round(v))
+            return
+        if key in ("gap_x", "gap_y"):                    # (間距: the layers or artboards picked spread with this gap)
+            self.win.distribute(key[-1], float(v))
             return
         if key.startswith("lay:"):                       # (the 自動佈局 card's numbers)
             k = key[4:]
