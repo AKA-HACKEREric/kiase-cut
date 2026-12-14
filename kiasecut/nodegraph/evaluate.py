@@ -34,15 +34,32 @@ def source_nodes(graph):
 
 
 
-def _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors):
+def _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=None):
     """The colour (R, G, B) a picture (node f[0]'s output f[1]) has at the middle. Worked out small (a number does not care how big
-    its picture is)."""
+    its picture is). known: (a Cache, the effect's id, stamp, input_stamp - as _evaluate's): the colour is kept with what the picture
+    depends on, and not drawn and read again while that is the same."""
     import numpy as np
-    g = {"nodes": {**graph["nodes"], "\0control": {"type": VIEWER}},
-         "links": [l for l in graph["links"] if graph["nodes"][l["to"]]["type"] != VIEWER] +
+    nodes = graph["nodes"]
+    into = {}
+    for l in graph["links"]:
+        into.setdefault(l["to"], []).append(l["from"])
+    part, todo = set(), [f[0]]                                # (only what that picture comes from: a big graph is not gone through for one number)
+    while todo:
+        n = todo.pop()
+        if n not in part and n in nodes:
+            part.add(n)
+            todo += into.get(n, ())
+    part.update(n for n, node in nodes.items() if node["type"] in (OUTPUT, PARAMS) or node.get("ref") in (_zones.LOOP_IN, _zones.LOOP_OUT))
+    g = {**graph, "nodes": {**{n: nodes[n] for n in nodes if n in part}, "\0control": {"type": VIEWER}},
+         "links": [l for l in graph["links"] if l["to"] in part and l["from"] in part and nodes[l["to"]]["type"] != VIEWER] +
                   [{"from": f[0], "to": "\0control", "socket": "src", **({"out": f[1]} if f[1] else {})}]}
+    peek = None
+    if known is not None:
+        peek = {"numbers": known[0].numbers, "key": (known[1], f)}
     tex, owner = evaluate(eng, g, params, src_tex, 4, 4, alloc, free, t=t, duration=duration, fps=fps, unit=unit, picture=picture,
-                          errors=errors, viewer=True)
+                          errors=errors, viewer=True, **({"stamp": known[2], "input_stamp": known[3], "_peek": peek} if peek else {}))
+    if peek is not None and "hit" in peek:
+        return peek["hit"]
     if tex is None:
         return 0.0, 0.0, 0.0
     a = np.frombuffer(gpusync.read(tex), np.float16 if tex.dtype == "f2" else np.float32 if tex.dtype == "f4" else np.uint8).reshape(
@@ -51,13 +68,18 @@ def _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit,
         a /= 255.0
     if owner is not None:
         free(owner)
-    return tuple(float(x) for x in a[tex.size[1] // 2, tex.size[0] // 2, :3])
+    got = tuple(float(x) for x in a[tex.size[1] // 2, tex.size[0] // 2, :3])
+    if peek is not None and peek.get("sig") is not None:
+        if len(peek["numbers"]) > 4096:
+            peek["numbers"].clear()
+        peek["numbers"][peek["key"]] = (peek["sig"], got)
+    return got
 
 
-def _control(*args):
+def _control(*args, **kw):
     """The value a picture says for a tick or a menu: its brightness at the middle (as a number node's picture is a float). True when
     above 0.5; a menu takes the number as the index of its choice."""
-    r, g, b = _centre(*args)
+    r, g, b = _centre(*args, **kw)
     return float(0.2126 * r + 0.7152 * g + 0.0722 * b)
 
 
@@ -231,10 +253,17 @@ def traits(d):
     return got
 
 
+_PLAIN = frozenset((float, int, bool, str, bytes, type(None)))
+
+
 def _frozen(v):
+    if v.__class__ in _PLAIN:
+        return v
     if isinstance(v, dict):
         return tuple(sorted((k, _frozen(x)) for k, x in v.items()))
     if isinstance(v, (list, tuple)):
+        if _PLAIN.issuperset(map(type, v)):                   # (a colour, the samples of a curve: nothing in it to go into)
+            return tuple(v)
         return tuple(_frozen(x) for x in v)
     return v.tobytes() if hasattr(v, "tobytes") else v
 
@@ -243,16 +272,28 @@ def _digest(*parts):
     return hashlib.blake2b(repr(_frozen(parts)).encode("utf-8", "replace"), digest_size=16).digest()
 
 
+def _settings(got):
+    """A filter node's values (in its parameters' order) for _digest: the plain ones as they are - most are, and a graph has
+    thousands at every frame."""
+    return tuple([v if v.__class__ in _PLAIN else _frozen(v) for v in got.values()])
+
+
 class Cache:
     """The pictures of the costly nodes of node effects (Cache.get / put: key (effect, node, output)), kept from one
     evaluation to the next while nothing they depend on changes (their settings, the pictures that go into them, the
     size, the time when the filter reads it) - as Blender's compositor keeps what is slow to make between its runs.
     A picture is the cache's, not the pool's, until it is dropped: when the effect no longer draws it (sweep), or for
-    room (the ones longest unused go first, never one used by the evaluation going on) - limit bytes of them at most."""
+    room (the ones longest unused go first, never one used by the evaluation going on) - limit bytes of them at most.
+    Besides the costly nodes, the pictures that go from what stayed the same into what changed since the evaluation before
+    (settle / warm) are kept: a setting being dragged, or a part of the graph that moves with time, draws only what comes
+    after it - not the rest of the graph again at every step."""
 
     def __init__(self, limit=384 << 20, keep=240):
         self.limit, self.keep, self.bytes, self.serial, self.age, self.free = limit, keep, 0, 0, 0, None
-        self.items = {}                          # key -> [signature, item, the serial of the evaluation that used it last, the frame that did]; least recently used first
+        self.items = {}                          # key -> [signature, item, the serial of the evaluation that used it last, the frame that did, the serial of the one it was last wanted in]; least recently used first
+        self.before = {}                         # scope -> {(node, output): signature} of its last evaluation
+        self.warm = {}                           # scope -> the (node, output)s kept besides the costly ones: unchanged pictures that changed ones read
+        self.numbers = {}                        # (scope, (node, output)) -> (signature, the colour at the middle of that picture): see _centre
 
     @staticmethod
     def size(item):
@@ -264,6 +305,8 @@ class Cache:
         self.age += 1
         for k in [k for k, e in self.items.items() if self.age - e[3] > self.keep]:
             self._drop(k)
+        if len(self.before) > 256:               # (effects long gone)
+            self.before, self.warm, self.numbers = {}, {}, {}
 
     def begin(self, free):
         """A new evaluation (free(item) gives a picture back)."""
@@ -277,8 +320,27 @@ class Cache:
         self.items[key] = e                      # (most recently used last)
         if e[0] != sig:
             return None
-        e[2], e[3] = self.serial, self.age
+        e[2], e[3], e[4] = self.serial, self.age, self.serial
         return e[1]
+
+    def touch(self, key, sig):
+        """The picture kept for key is still what the graph would draw, though this evaluation does not read it: it stays (sweep) while
+        there is room - it is the first to go when what this evaluation draws needs the room."""
+        e = self.items.get(key)
+        if e is not None and e[0] == sig:
+            e[3], e[4] = self.age, self.serial
+
+    def settle(self, scope, sigs, feed):
+        """The evaluation of scope going on has sigs (what each picture depends on) and feed ({(node, socket): the picture read}):
+        when pictures changed since the one before, the unchanged ones they read are the warm ones from now on."""
+        before = self.before.get(scope)
+        self.before[scope] = sigs
+        if before is None:
+            return
+        changed = {f[0] for f, s in sigs.items() if s is None or before.get(f) != s}
+        if not changed:
+            return                               # (the same picture again: what was warm stays so)
+        self.warm[scope] = {f for (to, _sock), f in feed.items() if to in changed and sigs.get(f) is not None and before.get(f) == sigs[f]}
 
     def put(self, key, sig, item):
         """True when the cache took item: it is the cache's from now on (nothing else gives it back)."""
@@ -294,7 +356,7 @@ class Cache:
             if victim is None:
                 return False
             self._drop(victim)
-        self.items[key] = [sig, item, self.serial, self.age]
+        self.items[key] = [sig, item, self.serial, self.age, self.serial]
         self.bytes += size
         return True
 
@@ -305,12 +367,13 @@ class Cache:
 
     def sweep(self, scope):
         """The effect scope has been drawn: what it did not use this time is not wanted any more."""
-        for k in [k for k, e in self.items.items() if k[0] == scope and e[2] != self.serial]:
+        for k in [k for k, e in self.items.items() if k[0] == scope and e[4] != self.serial]:
             self._drop(k)
 
     def clear(self):
         for k in list(self.items):
             self._drop(k)
+        self.before, self.warm, self.numbers = {}, {}, {}
 
 
 OVERSCAN_STEPS = (0, 25, 50, 100)                           # 延伸範圍: % of the frame on each side; "auto": GEOMETRY_NODES have 50
@@ -428,7 +491,7 @@ def _outline_zone(node):
 
 
 def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, fps=30.0, unit=1.0, picture=None, errors=None, viewer=False, tap=None,
-              stamp=None, cache=None, scope=None, input_stamp=None, heard=None, sound=None, sources=None, start=0, _given=None):
+              stamp=None, cache=None, scope=None, input_stamp=None, heard=None, sound=None, sources=None, start=0, _given=None, _peek=None):
     """Work out graph's output (params: the effect's e["params"]) for the w x h texture src_tex (the effect's input)
     at clip time t.
     alloc(w, h[, dtype]) -> an object with .tex and .fbo (16-bit floats, or what dtype says: see WIDE), free(it): where nodes are drawn. picture(node id) ->
@@ -542,6 +605,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     if view and (view[0] not in nodes or nodes[view[0]]["type"] in (PARAMS, FRAME, OUTPUT, VIEWER)):
         view = None
     ctrl = {}                                                 # (node, parameter) -> what a picture linked into its tick / menu socket says
+    kept = (cache, scope, stamp, input_stamp) if cache is not None else None
     reach, todo = set(), [view[0] if view else out]
     feeds_of = {}                                             # consumer -> the pictures that feed it
     for (to, _s), f in feed.items():
@@ -569,10 +633,10 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                 typed = vals.sockets(to).get(sock)            # what a picture says at its middle - the filter's own pass still reads the picture at every pixel)
                 known = vals.linked(to, typed) if typed is not None else None
                 if known is None and p.type == "color":
-                    c = _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors)
+                    c = _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
                     known = [float(c[0]), float(c[1]), float(c[2]), 1.0]
                 elif known is None:
-                    known = _control(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors)
+                    known = _control(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
                 ctrl[(to, p.name)] = known
         drawn = nodes[to]["type"] == SOURCE and is_drawn(nodes[to])      # (a shape / text node: its fields are read once)
         if p is not None and (p.type in CONTROL_TYPES + VECTOR_TYPES or (drawn and p.type in fx.SOURCE_TYPES)):
@@ -592,13 +656,13 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                 continue
             if drawn:
                 if p.type == "color":
-                    c = _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors)
+                    c = _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
                     v = [float(c[0]), float(c[1]), float(c[2]), 1.0]
                 elif p.type in VECTOR_TYPES:                  # (a number gives the same to X and Y: 縮放 / 移動（矢量）)
-                    c = _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors)
+                    c = _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
                     v = [float(x) for x in c[:2 if p.type == "vec2" else 3]]
                 else:
-                    v = _control(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors)
+                    v = _control(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
                     if p.type == "bool":
                         v = v > 0.5
                     elif p.type == "menu":
@@ -609,10 +673,10 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                 params[key] = v
                 continue
             if p.type in VECTOR_TYPES:
-                c = _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors)
+                c = _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
                 ctrl[(to, p.name)] = list(c[:2 if p.type == "vec2" else 3])
                 continue
-            v = _control(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors)
+            v = _control(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
             ctrl[(to, p.name)] = v > 0.5 if p.type == "bool" else v         # (a whole number: rounded where it is used)
     order, state = [], {}
 
@@ -674,17 +738,27 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
         return alloc(w, h, WIDE) if n in wide else alloc(w, h)
     # what each picture depends on (None: something that changes whatever is set), and which are kept from before
     sigs = {}
-    if cache is not None:
-        cache.begin(free)
+    warm = ()
+    if cache is not None or _peek is not None:
         for n in order:
             _sign(n, nodes[n], feed, sigs, values, w, h, unit, time, prog, frame, stamp, input_stamp)
+    if cache is not None:
+        cache.begin(free)
+        cache.settle(scope, sigs, feed)
+        warm = cache.warm.get(scope, ())
+    if _peek is not None:                                     # (_centre: only the colour at the middle is wanted - the one kept when the picture would be the same)
+        _peek["sig"] = sigs.get(final) if final is not None else None
+        had = _peek["numbers"].get(_peek["key"])
+        if _peek["sig"] is not None and had is not None and had[0] == _peek["sig"]:
+            _peek["hit"] = had[1]
+            return None, None
 
     def cached(f):
         node = nodes[f[0]]
         if cache is None or sigs.get(f) is None or node["type"] != FILTER or node.get("mute"):
             return False
         d = fx.for_node(node)
-        return not d.error and (traits(d)[2] or f == final)
+        return not d.error and (traits(d)[2] or f == final or f in warm)
 
     hits, miss, needed = {}, set(), set()
 
@@ -713,7 +787,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     if cache is not None:
         for f in sigs:                                        # (what is not asked for this time stays while the graph is the same)
             if cached(f):
-                cache.get((scope, *f), sigs[f])
+                cache.touch((scope, *f), sigs[f])
     users = {}
     for (to, _s), f in feed.items():
         if to in needed and f[0] in needed:
@@ -986,7 +1060,7 @@ def _sign(n, node, feed, sigs, values, w, h, unit, time, prog, frame, stamp, inp
                 sigs[(n, o)] = s
             return
         reads, timed, _heavy = traits(d)
-        parts = [d.key(), w, h, unit, values(n, d), main is not None]
+        parts = [d.key(), w, h, unit, _settings(values(n, d)), main is not None]
         links = [(name, feed.get((n, name))) for name, _l in d.inputs]
         links += [(p.name, feed.get((n, PARAM + p.name))) for p in d.params if p.type in fx.SOURCE_TYPES]
         if reads:
@@ -999,9 +1073,9 @@ def _sign(n, node, feed, sigs, values, w, h, unit, time, prog, frame, stamp, inp
                 parts.append((name, s))
         if timed:
             parts += [time, prog, frame]
-        base = _digest(*parts)
+        base = hashlib.blake2b(repr(parts).encode("utf-8", "replace"), digest_size=16).digest()      # (every part is plain by now)
         for o in names:
-            sigs[(n, o)] = _digest(base, o)
+            sigs[(n, o)] = hashlib.blake2b(base + o.encode(), digest_size=16).digest() if o else base
 
 
 def _run(eng, d, vals, src, w, h, outs, time, prog, frame, unit, sources, inputs, errors, src_on=True):

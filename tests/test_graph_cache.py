@@ -29,6 +29,15 @@ TIMED = """// @filter Timed
 // @passes 2
 vec4 effect(vec2 uv) { return pass_index == 0 ? vec4(0.0) : vec4(fract(time), 0.0, 0.0, 1.0); }
 """
+LIGHT = """// @filter Light
+// @param k float 0.5 0 1 "k"
+vec4 effect(vec2 uv) { return src(uv) * k; }
+"""
+SWITCH = """// @filter Switch
+// @passes 2
+// @param on bool false "on"
+vec4 effect(vec2 uv) { return on ? vec4(1.0) : vec4(0.0, 0.0, 0.0, 1.0); }
+"""
 
 
 class CacheTests(unittest.TestCase):
@@ -40,7 +49,7 @@ class CacheTests(unittest.TestCase):
             raise unittest.SkipTest(str(exc))
         cls.dir = tempfile.mkdtemp()
         cls.refs = {}
-        for name, text in (("gen", GENERATOR), ("read", READER), ("timed", TIMED)):
+        for name, text in (("gen", GENERATOR), ("read", READER), ("timed", TIMED), ("light", LIGHT), ("switch", SWITCH)):
             path = os.path.join(cls.dir, name + ".glsl")
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
@@ -275,6 +284,46 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(self.draws.count("Read"), 2)
         self.assertEqual(int(out[0, 0, 0]), 100)
 
+
+    def test_a_setting_being_changed_draws_only_what_comes_after_it(self):
+        g, (a, b, c, d) = self.chain("gen", "light", "light", "light")     # (the light ones are too cheap to be kept for their own sake)
+        params = {a + ".k": 1.0, b + ".k": 1.0, c + ".k": 1.0, d + ".k": 0.2}
+        self.go(g, params)
+        self.go(g, {**params, d + ".k": 0.4})                              # (the change is seen: what the last node reads is kept from now on)
+        self.draws.clear()
+        out = self.go(g, {**params, d + ".k": 0.6})
+        self.assertEqual(len(self.draws), 1)                               # (the last node alone, not the two before it)
+        self.assertEqual(int(out[0, 0, 0]), 153)
+        self.draws.clear()
+        self.go(g, {**params, d + ".k": 0.6})
+        self.assertEqual(self.draws, [])                                   # (nothing changed: nothing drawn)
+        out = self.go(g, {**params, b + ".k": 0.5, d + ".k": 0.6})         # (another node's setting: the picture follows)
+        self.assertIn(int(out[0, 0, 0]), (76, 77))
+
+    def test_the_result_is_kept_before_pictures_this_frame_did_not_read(self):
+        g, (a, b, c) = self.chain("gen", "read", "read")
+        params = {a + ".k": 0.5, b + ".k": 1.0, c + ".k": 1.0}
+        self.cache = ng.Cache(limit=2 * W * H * 8)                         # (room for two of the three pictures)
+        self.go(g, params)
+        self.go(g, params)
+        self.draws.clear()
+        self.go(g, params)
+        self.assertEqual(self.draws, [])                                   # (the result took the room of a picture only kept in case)
+
+    def test_a_number_read_from_a_picture_is_not_read_again_while_the_picture_is_the_same(self):
+        g = ng.new_graph()
+        gen = ng.add_node(g, {"type": ng.FILTER, "ref": self.refs["gen"]})
+        sw = ng.add_node(g, {"type": ng.FILTER, "ref": self.refs["switch"]})
+        ng.connect(g, gen, sw, ng.PARAM + "on")
+        ng.connect(g, "input", sw, "src")
+        ng.connect(g, sw, "output", "src")
+        off = self.go(g, {gen + ".k": 0.0})                                # (its brightness at the middle: under a half)
+        self.assertEqual(self.draws.count("Gen"), 1)
+        self.go(g, {gen + ".k": 0.0}, rgba=(0, 0, 255, 255))
+        self.assertEqual(self.draws.count("Gen"), 1)                       # (the same picture: its number is known)
+        on = self.go(g, {gen + ".k": 0.75})
+        self.assertEqual(self.draws.count("Gen"), 2)
+        self.assertEqual((int(off[0, 0, 0]), int(on[0, 0, 0])), (0, 255))
 
 if __name__ == "__main__":
     unittest.main()
