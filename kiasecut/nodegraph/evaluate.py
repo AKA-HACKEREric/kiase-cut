@@ -771,12 +771,18 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
             _peek["hit"] = had[1]
             return None, None
 
+    result, seen = final, set()                               # (the picture the result is: what a 繞線 or a muted node hands on is the one before it)
+    while result is not None and result not in seen and result[0] in nodes and \
+            (nodes[result[0]]["type"] == REROUTE or (nodes[result[0]]["type"] == FILTER and nodes[result[0]].get("mute"))):
+        seen.add(result)
+        result = feed.get((result[0], "src"))
+
     def cached(f):
         node = nodes[f[0]]
         if cache is None or sigs.get(f) is None or node["type"] != FILTER or node.get("mute"):
             return False
         d = fx.for_node(node)
-        return not d.error and (traits(d)[2] or f == final or f in warm)
+        return not d.error and (traits(d)[2] or f == result or f in warm)
 
     hits, miss, needed = {}, set(), set()
 
@@ -833,7 +839,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     def keep(n, o, dest):
         """Whether the cache took the picture dest of node n's output o."""
         f = (n, o)
-        return cache is not None and cached(f) and cache.put((scope, n, o), sigs[f], dest, last=f == final, moving=f in moving)
+        return cache is not None and cached(f) and cache.put((scope, n, o), sigs[f], dest, last=f == result, moving=f in moving)
 
     def take(n, socket):
         f = feed.get((n, socket))
