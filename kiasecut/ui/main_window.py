@@ -79,7 +79,7 @@ from .browsers import CATEGORY_BROWSER as BROWSER_OF, LazyPage, MinePage, Source
 from .vfx_panel import VfxPanel, dropped_fx
 from .vfxnodes import dropped_vfx
 from .vfxnodes import VfxNodePanel
-from . import androidbar, androidfiles, appevents, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
+from . import androidbar, androidfiles, appevents, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
 from .livesync import LiveSync
 from .rack_panel import RackPanel
 from .steadylabel import SteadyLabel
@@ -10540,6 +10540,7 @@ def run(argv):
         except Exception:
             pass
     app = QApplication(argv)
+    glcurrent.install(app)                           # Qt's current GL context stays known after the program's own GL work (glcurrent.py)
     qtlang.install(app)                              # Qt's own texts (OK / Cancel / Yes…) in the interface's language
     splash.show()                                    # 啟動畫面 (splash.py)
     splash.step(0, "Starting")
