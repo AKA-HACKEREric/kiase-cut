@@ -129,5 +129,31 @@ class SlotPreview(unittest.TestCase):
             edit.set_slot_preview(p, "a", None)
 
 
+class OwnPictures(unittest.TestCase):
+    def test_a_new_transition_shows_kiasecuts_a_and_b(self):
+        """images/transition-a.png / -b.png: copied into the project's Media and shown on a new transition's A and B (and a
+        built-in put into the project) while it is edited; a file gone is made again."""
+        import shutil
+        import tempfile
+        media = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media, True)
+        look = {w: assets.transition_item(media, w) for w in ("a", "b")}
+        self.assertEqual((look["a"]["width"], look["a"]["height"]), (1280, 720))
+        self.assertTrue(os.path.isfile(look["a"]["path"]) and look["a"]["path"] != look["b"]["path"])
+        p = project.new(W, H, FPS)
+        kid = edit.new_transition(p, None, look)
+        sl = transitions.slots(p["compounds"][kid])
+        self.assertEqual({w: (c["type"], c["media"]["path"], c.get("asset")) for w, c in sl.items()},
+                         {w: ("image", look[w]["path"], None) for w in ("a", "b")})
+        self.assertEqual(transitions.ensure(p, "builtin:push_left", edit.new_clip_id, look), "tx_push_left")
+        self.assertEqual(transitions.slots(p["compounds"]["tx_push_left"])["b"]["media"]["path"], look["b"]["path"])
+        view = dict(p, tracks=p["compounds"][kid]["tracks"], width=W, height=H)
+        px = pixels(render.Renderer(None).render(view, 0, W, H))[H // 2, W // 4]
+        self.assertTrue(px[1] > 80 and px[0] < 60, px)                  # (B's green, over A: the picture, not a plain colour)
+        os.remove(look["a"]["path"])
+        self.assertEqual(assets.redraw(look["a"]["path"], media), look["a"]["path"])
+        self.assertTrue(os.path.isfile(look["a"]["path"]))
+
+
 if __name__ == "__main__":
     unittest.main()

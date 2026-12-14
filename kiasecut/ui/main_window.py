@@ -6946,14 +6946,23 @@ class MainWindow(QMainWindow):
     # -- 轉場 (transitions.py) ---------------------------------------------------------------------
     def on_transition_dropped(self, ref, cid):
         """A transition of the Library dropped on the junction clip cid starts at."""
-        if self.apply("加入轉場", edit.add_transition, cid, ref) is not None:
+        look = self.transition_look() if isinstance(ref, str) and ref.startswith(transitions.BUILTIN) else None
+        if self.apply("加入轉場", edit.add_transition, cid, ref, None, "center", look) is not None:
             self.timeline.pick_transition(cid)
+
+    def transition_look(self):
+        """{"a", "b": picture item}: KiaseCut's own A and B pictures (images/transition-*.png) in the project's Media, what a
+        transition put into the project shows on its placeholders while it is edited; None when they cannot be copied."""
+        try:
+            return {w: assets.transition_item(self.asset_media_dir(), w) for w in ("a", "b")}
+        except OSError:
+            return None
 
     def new_transition(self):
         """轉場 ▸ 本專案 ▸ 新增轉場: a blank transition, opened in a tab of its own to be made."""
         if not self.proj:
             return
-        kid = self.apply_root("新增轉場", edit.new_transition)
+        kid = self.apply_root("新增轉場", edit.new_transition, None, self.transition_look())
         if kid:
             self.open_in_tab(kid)
 
@@ -6965,7 +6974,8 @@ class MainWindow(QMainWindow):
         if isinstance(ref, str) and ref.startswith(transitions.BUILTIN):
             kid = "tx_" + ref[len(transitions.BUILTIN):]
             if not transitions.is_transition(self.proj.get("compounds", {}).get(kid)):
-                kid = self.apply_root("加入轉場", lambda root: transitions.ensure(root, ref, edit.new_clip_id))
+                look = self.transition_look()
+                kid = self.apply_root("加入轉場", lambda root: transitions.ensure(root, ref, edit.new_clip_id, look))
         if kid and transitions.is_transition(self.proj.get("compounds", {}).get(kid)):
             self.open_in_tab(kid)
 

@@ -2,7 +2,8 @@
 
 The pictures drawn by hand (in Lunacy: `images.free` here) that the wiki's demos are made from
 (`tools/make_wiki_demos.py` reads `example-wiki-<name>.png`; the filter thumbnails are made over `example-filter.png`), and
-`image-not-found.png`, which the preview and exports show in place of a picture or video whose file is missing.
+`image-not-found.png`, which the preview and exports show in place of a picture or video whose file is missing, and
+`transition-a.png` / `transition-b.png`, what a new transition's A and B show while it is edited (copied into the project's Media).
 
 `hq/` holds the same pictures at 3200 × 1800: the 內建素材 > 測試用圖片.
 

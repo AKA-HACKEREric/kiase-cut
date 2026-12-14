@@ -435,7 +435,7 @@ def builtin(key, new_id):
     return comp
 
 
-def ensure(root, ref, new_id):
+def ensure(root, ref, new_id, look=None):
     """The id of the project's compound for transition reference ref: a transition compound's own id, or "builtin:<key>" -
     that built-in's compound, put into the project the first time it is used (as "tx_<key>": every junction that uses it
     shares it). None when there is no such transition."""
@@ -446,9 +446,38 @@ def ensure(root, ref, new_id):
             return None
         kid = "tx_" + key
         if not is_transition(comps.get(kid)):
-            comps[kid] = builtin(key, new_id)
+            comps[kid] = dress(builtin(key, new_id), look)
         return kid
     return ref if is_transition(comps.get(ref)) else None
+
+
+def show_preview(layer, media=None):
+    """Placeholder layer made to show media while its transition is edited ({kind "image" | "video", path, width, height,
+    duration_us}), or its plain colour again (None). Where the transition is used it is the real clip all the same."""
+    which = layer[SLOT]
+    for k in ("asset", "media", "volume"):
+        layer.pop(k, None)
+    layer["source_start_us"] = 0
+    if media is None:
+        plain = _slot(which, layer["id"])
+        layer.update(type="image", media=plain["media"], asset=plain["asset"])
+        return layer
+    layer["type"] = media["kind"]
+    layer["media"] = {"path": media["path"], "width": int(media["width"]), "height": int(media["height"])}
+    if media["kind"] == "video":
+        layer["media"]["duration_us"] = int(media.get("duration_us") or 0)
+        layer["volume"] = 0.0                              # (heard nowhere: only to look at)
+    return layer
+
+
+def dress(comp, look):
+    """Transition compound comp with its placeholders that show their plain colour showing look's pictures instead
+    ({"a" / "b": picture item}, assets.transition_item: KiaseCut's own A and B); comp itself."""
+    for which, layer in slots(comp).items() if look else ():
+        item = look.get(which)
+        if item and (layer.get("asset") or {}).get("family") == "solid":
+            show_preview(layer, item)
+    return comp
 
 
 def slots(comp):

@@ -6528,10 +6528,11 @@ def _fit_transition(t, b):
     b[transitions.KEY]["duration_us"] = int(min(max(int(b[transitions.KEY]["duration_us"]), transitions.MIN_US), most))
 
 
-def new_transition(root, name=None):
-    """A new, empty transition (transitions.blank) in the project; returns its compound id."""
+def new_transition(root, name=None, look=None):
+    """A new, empty transition (transitions.blank) in the project; returns its compound id. look: {"a" / "b": a picture
+    item} its placeholders show while it is edited (transitions.dress)."""
     kid = project.new_compound_id(root)
-    root["compounds"][kid] = transitions.blank(name or tr("轉場"), new_clip_id)
+    root["compounds"][kid] = transitions.dress(transitions.blank(name or tr("轉場"), new_clip_id), look)
     return kid
 
 
@@ -6574,33 +6575,20 @@ def set_slot_preview(level, clip_id, media=None):
     (media: {kind "image" | "video", path, width, height, duration_us}), or None - its plain colour again. Where the
     transition is used the real clip shows whatever this is."""
     _t, c = find(level, clip_id)
-    which = c.get(transitions.SLOT)
-    if which not in ("a", "b"):
+    if c.get(transitions.SLOT) not in ("a", "b"):
         raise EditError(tr("只有轉場的 A 和 B 有預覽用的畫面"))
-    for k in ("asset", "media", "volume"):
-        c.pop(k, None)
-    if media is None:
-        plain = transitions._slot(which, c["id"])
-        c.update(type="image", media=plain["media"], asset=plain["asset"], source_start_us=0)
-        return c
-    kind = media.get("kind")
-    if kind not in ("image", "video"):
+    if media is not None and media.get("kind") not in ("image", "video"):
         raise EditError(tr("要用圖片或影片"))
-    c["type"] = kind
-    c["media"] = {"path": media["path"], "width": int(media["width"]), "height": int(media["height"])}
-    if kind == "video":
-        c["media"]["duration_us"] = int(media.get("duration_us") or 0)
-        c["volume"] = 0.0                                  # (heard nowhere: only to look at)
-    c["source_start_us"] = 0
+    transitions.show_preview(c, media)
     return c
 
 
-def add_transition(level, clip_id, kid, duration_us=None, align="center"):
+def add_transition(level, clip_id, kid, duration_us=None, align="center", look=None):
     """Put transition kid (a transition compound's id, or "builtin:<key>": transitions.ensure) on the junction clip clip_id
     starts at (the clip before it on its track is the other side), in place of the one there: duration_us long (None: the usual length), as much of it as fits. The values
     of parameters the two transitions share (by id) are kept. Returns the clip."""
     root = _root(level)
-    kid = transitions.ensure(root, kid, new_clip_id)
+    kid = transitions.ensure(root, kid, new_clip_id, look)
     if kid is None:
         raise EditError(tr("找不到這個轉場"))
     if align not in transitions.ALIGNS:

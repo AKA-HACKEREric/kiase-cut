@@ -1330,6 +1330,27 @@ def test_item(media_dir, name):
     return {"kind": "image", "name": name, "path": path.replace("\\", "/"), "width": TEST_SIZE[0], "height": TEST_SIZE[1]}
 
 
+TRANSITION_DIR = os.path.dirname(TEST_DIR)            # images/: transition-a.png, transition-b.png
+
+
+def transition_item(media_dir, which):
+    """The picture a new transition's placeholder which ("a" / "b") shows while it is edited (images/transition-<which>.png),
+    copied into media_dir/.內建素材 as test pictures are: {kind, path, width, height} for edit.set_slot_preview. OSError when
+    it cannot be."""
+    src = os.path.join(TRANSITION_DIR, f"transition-{which}.png")
+    with open(src, "rb") as fh:
+        data = fh.read()
+    d = os.path.join(media_dir, FOLDER)
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"transition-{which}-{hashlib.sha1(data).hexdigest()[:12]}.png")
+    if not os.path.exists(path):
+        with open(path + ".tmp", "wb") as fh:
+            fh.write(data)
+        os.replace(path + ".tmp", path)
+    w, h = struct.unpack(">II", data[16:24])            # (a PNG's IHDR)
+    return {"kind": "image", "path": path.replace("\\", "/"), "width": w, "height": h}
+
+
 def viz_file(media_dir):
     """The (empty) picture an Audio Visualizer clip stands on: one see-through pixel in
     media_dir/.內建素材. Returns its path."""
@@ -1357,6 +1378,9 @@ def redraw(path, media_dir):
     test = re.search(head + r"test-(.+)-[0-9a-f]{12}\.png$", p)
     if test and test[1] in TEST_PICTURES:
         return test_item(media_dir, test[1])["path"]
+    tx = re.search(head + r"transition-([ab])-[0-9a-f]{12}\.png$", p)
+    if tx:
+        return transition_item(media_dir, tx[1])["path"]
     if re.search(head + re.escape(VIZ_NAME) + "$", p):
         return viz_file(media_dir)
     model = re.search(head + r"models/([^/]+)$", p)
