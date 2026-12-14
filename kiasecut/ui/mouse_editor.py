@@ -363,7 +363,7 @@ class MouseEditor(QWidget):
         super().__init__()
         self.store = store
         self.where, self.sets, self.broken, self.on_disk, self.active = load_sets(root_dir, store, fallback)
-        self.loaded = self.active                     # (the set in use as the page was made: commit)
+        self.loaded, self.fallback = self.active, fallback    # (the set in use as the page was made: commit)
         self.areas = [(a, n) for a, n in mousemap.AREAS if areas is None or a in areas]
         self.button = ALL_BUTTONS
         self.shown = []                               # the indexes of the rows in the table, top to bottom
@@ -838,8 +838,8 @@ class MouseEditor(QWidget):
             self.on_disk = set(self.sets)                # (a second 套用 removes only what is on disk then)
         except OSError as exc:
             QMessageBox.warning(self, tr("按鍵行為"), str(exc))
-        if self.active != self.loaded or self.store.value(mousemap.SETTING) is not None:
-            self.store.setValue(mousemap.SETTING, self.active)     # (never chosen and still the fallback: stays "never chosen")
+        if self.active != self.loaded or self.fallback == mousemap.BUILTIN or self.store.value(mousemap.SETTING) is not None:
+            self.store.setValue(mousemap.SETTING, self.active)     # (another program's fallback, never chosen and still it: stays "never chosen")
             self.loaded = self.active
         mousemap.state.set(self.active, copy.copy(self.rows()))
 
