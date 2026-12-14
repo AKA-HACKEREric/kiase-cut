@@ -822,6 +822,7 @@ def picture(root, kid, longest=None, fill=True):
     lvl = root["compounds"][kid]
     k = min(1.0, longest / max(lvl["width"], lvl["height"])) if longest else 1.0
     w, h = max(1, round(lvl["width"] * k)), max(1, round(lvl["height"] * k))
+    gpu.ui_lock.acquire()                               # (the canvas's thread for the other artboards takes turns)
     was = gpu.enabled
     gpu.enabled = False
     from . import boardpaint
@@ -830,6 +831,7 @@ def picture(root, kid, longest=None, fill=True):
         img = render.Renderer().render(board_view(root, kid) if fx_on else artboard_view(root, kid), 0, w, h, alpha=True)
     finally:
         gpu.enabled = was
+        gpu.ui_lock.release()
     return boardpaint.picture(lvl, img, fill, whole=fx_on)
 
 

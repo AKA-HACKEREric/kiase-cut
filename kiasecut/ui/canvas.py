@@ -35,6 +35,7 @@ MARGIN = 0.25            # how much of what lies round the canvas a StaticFrameS
 WHOLE_PX = 4096          # the widest the whole canvas is drawn; a sharp source draws only what the screen shows past it
 PART_SHARE = 0.5         # (sharp) ... and below it too, when that is less than this much of the whole (by area): cheaper
 PART_PAD = 64            # (sharp) device px drawn round what the screen shows: a small pan needs no picture at once
+BUSY_MS = 15             # a picture that cannot be drawn now (another thread is drawing) is tried again this much later
 MOVE_SHARE = 0.8         # (sharp) ... and while it still moves, once the part drawn covers less than this much of the view,
 MOVE_MS = 30             # ... at most this often
 MOVE_DRAW_S = 0.02       # ... and only while the last picture took no longer than this to draw
@@ -148,10 +149,15 @@ class FrameSource(QObject):
     def draw(self):
         if self.preview is None:
             return
+        if not gpu.ui_lock.acquire(blocking=False):     # (another thread is drawing - KiaseDesign's other artboards, up to
+            self.timer.start(BUSY_MS)                   #  300 ms each: not waited for here, where nothing else would go on;
+            return                                      #  the picture shown stays, moved and scaled, a little longer)
         began = time.monotonic()
         try:
             self._draw()
         finally:
+            gpu.ui_lock.release()
+            self.timer.setInterval(0)
             self.drawn_at = time.monotonic()
             self.draw_s = self.drawn_at - began
 
@@ -192,7 +198,13 @@ class FrameSource(QObject):
             if self.view_moving(SETTLE_MS):                  # (the view is moving - a zoom, a pan: once it rests, not in between)
                 self.back_timer.start(BACK_MS)
                 return
-            self.preview.set_backdrop(self.back(BACK_PX))
+            if not gpu.ui_lock.acquire(blocking=False):      # (another thread is drawing: later, as draw())
+                self.back_timer.start(BACK_MS)
+                return
+            try:
+                self.preview.set_backdrop(self.back(BACK_PX))
+            finally:
+                gpu.ui_lock.release()
 
 
 def separable(view, compounds=False):
@@ -302,6 +314,7 @@ class StaticFrameSource(FrameSource):
         """The view drawn at geo: a width, or (width, part, height) - only that part (render.Renderer.sharp)."""
         width, part, height = geo if isinstance(geo, tuple) else (geo, None, None)
         h = height if part else max(36, round(width * v["height"] / v["width"]))
+        gpu.ui_lock.acquire()                           # (another thread's drawing - KiaseDesign's other artboards - takes turns)
         was = gpu.enabled
         gpu.enabled = False                             # (the CPU renderer: the frame's GPU path wants a player's context)
         self.renderer.sharp = bool(part)
@@ -313,6 +326,7 @@ class StaticFrameSource(FrameSource):
         finally:
             gpu.enabled = was
             self.renderer.sharp = self.renderer.square = False
+            gpu.ui_lock.release()
 
     def _split(self, v, geo, t_us, ids):
         """While clips are being dragged (moving(): their ids): the tracks below the ones that hold them and those above

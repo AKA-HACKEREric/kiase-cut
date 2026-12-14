@@ -60,6 +60,9 @@ DESIGN_MARKS = {"frame": SELECT, "frame_inner": SELECT, "handle": "#ffffff", "ha
                 "marquee_hit": SELECT, "guide": GUIDE, "guide_dash": False, "gap": GUIDE, "gap_edge": "#ffffff",
                 "gap_fill": GUIDE + "26", "label": SELECT, "label_on": "#ffffff"}      # (Preview.marks: KiaseCut's are white)
 
+BACKGROUND = False       # the other levels' pictures drawn on a thread of their own (Painter): the program itself turns it on
+#                          (__main__); a test, a screenshot run draw them where they ask, one after another, as before
+
 Navigator = Navigation   # (the skeleton's name for it)
 SIDES = {(-1, -1): Qt.SizeFDiagCursor, (1, 1): Qt.SizeFDiagCursor, (1, -1): Qt.SizeBDiagCursor, (-1, 1): Qt.SizeBDiagCursor,
          (0, -1): Qt.SizeVerCursor, (0, 1): Qt.SizeVerCursor, (-1, 0): Qt.SizeHorCursor, (1, 0): Qt.SizeHorCursor}
@@ -132,15 +135,16 @@ class LevelSource(StaticFrameSource):
         width, part, height = geo if isinstance(geo, tuple) else (geo, None, None)
         h = height if part else max(36, round(width * v["height"] / v["width"]))
         r = self.renderer
-        was = gpu.enabled
-        gpu.enabled = False
-        r.sharp, r.square = True, self.sharp             # (a layer's picture is one for the whole and for a part: always from its outlines)
-        try:
-            img = self.layered.render(v, round(t_us * v["fps"] / 1_000_000), width, h, margin=0.0 if part else self.margin,
-                                      region=part, budget=budget, reuse=reuse, stamp=self.canvas.stamp)
-        finally:
-            gpu.enabled = was
-            r.sharp = r.square = False
+        with gpu.ui_lock:                                # (the thread of BACKGROUND and this one take turns)
+            was = gpu.enabled
+            gpu.enabled = False
+            r.sharp, r.square = True, self.sharp         # (a layer's picture is one for the whole and for a part: always from its outlines)
+            try:
+                img = self.layered.render(v, round(t_us * v["fps"] / 1_000_000), width, h, margin=0.0 if part else self.margin,
+                                          region=part, budget=budget, reuse=reuse, stamp=self.canvas.stamp)
+            finally:
+                gpu.enabled = was
+                r.sharp = r.square = False
         if img is not None and budget is not None and self.layered.pending:
             self._more = True
         return img
@@ -149,11 +153,13 @@ class LevelSource(StaticFrameSource):
         """Level view v as a small picture (w x h, no margin) from the pictures its layers have (a thumbnail), or None.
         budget: as Layered.render's (the layers that have no picture yet: layered.pending of them left out)."""
         r = self.renderer
+        gpu.ui_lock.acquire()
         r.sharp, r.square = True, self.sharp
         try:
             return self.layered.render(v, 0, w, h, reuse=True, stamp=self.canvas.stamp, budget=budget)
         finally:
             r.sharp = r.square = False
+            gpu.ui_lock.release()
 
     def _render(self, v, geo, t_us):
         return self._in_cut(v, geo, lambda g: self._render_as(v, g, t_us))
@@ -356,6 +362,99 @@ class LevelSource(StaticFrameSource):
         return out
 
 
+def reachable(root, tracks):
+    """{id: compound} of the compounds the clips of tracks show, and those these show (what a view of them needs)."""
+    comps, out = root.get("compounds") or {}, {}
+    stack = [tracks]
+    while stack:
+        for tr in stack.pop():
+            for c in tr.get("clips") or ():
+                if c.get("tracks"):
+                    stack.append(c["tracks"])
+                cid = c.get("compound_id")
+                if cid in comps and cid not in out:
+                    out[cid] = comps[cid]
+                    stack.append(comps[cid].get("tracks") or [])
+                inner = c.get("compound")
+                if isinstance(inner, dict) and inner.get("tracks"):
+                    stack.append(inner["tracks"])
+    return out
+
+
+class Painter(QObject):
+    """The other levels' pictures drawn on one thread of their own (BACKGROUND), as KiaseCut's player draws its frames:
+    with a renderer of its own (its pictures, its filters' OpenGL context: made on that thread), from a copy of the level
+    (the document may be edited meanwhile), taking turns on the card with the UI thread's own drawing (gpu.ui_lock). An
+    artboard of effects and blend modes takes 30 - 300 ms to draw whole, at every zoom, one after another: on the UI
+    thread nothing else went on meanwhile - the wheel turned again waited for each of them."""
+    done = Signal(object, str, object, object, object)     # the canvas, the level's id, the key asked for, the region, the picture (or None)
+
+    def __init__(self):
+        super().__init__()
+        from concurrent.futures.thread import ThreadPoolExecutor
+        self.pool = ThreadPoolExecutor(1, "artboard pictures")
+        self.renderer = self.layered = None             # (made on the thread)
+        self.done.connect(lambda cv, kid, key, region, img: cv._painted(kid, key, region, img))
+
+    def ask(self, canvas, kid, key, plan, view, fx_on):
+        self.pool.submit(self._job, canvas, kid, key, dict(plan), view, fx_on)
+
+    def _job(self, canvas, kid, key, plan, view, fx_on):
+        if canvas._wanted.get(kid) != key:              # (asked for another size meanwhile, or the view moved on: not this one)
+            return
+        img = None
+        try:
+            with gpu.ui_lock:
+                if self.renderer is None:
+                    from kiasecut.ui.layerpictures import Layered
+                    self.renderer = render.Renderer()
+                    self.layered = Layered(self.renderer)
+                img = draw_level(self.renderer, self.layered, view, plan, fx_on)
+        except Exception:                               # (a level that cannot be drawn does not take the thread with it)
+            img = None
+        self.done.emit(canvas, kid, key, plan["region"], img)
+
+    def stop(self):
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+
+_painter = None
+
+
+def painter():
+    global _painter
+    if _painter is None:
+        _painter = Painter()
+    return _painter
+
+
+def stop_painter():
+    """Before the program ends: the thread done with what it is drawing, the rest let go."""
+    global _painter
+    if _painter is not None:
+        _painter.stop()
+        _painter = None
+
+
+def draw_level(r, layered, view, plan, fx_on):
+    """Level view's picture for plan (LevelPictures.plan) with renderer r: layer by layer where its layers stay apart
+    (layered: a Layered of r's), whole otherwise (fx_on: an artboard with effects of its own, view its board_view)."""
+    whole = plan["region"] == (0.0, 0.0, 1.0, 1.0)
+    size, region = (plan["size"], None) if whole else (plan["full"], plan["region"])
+    was = gpu.enabled
+    gpu.enabled = False
+    r.sharp, r.square = True, True
+    try:
+        img = None if fx_on else layered.render(view, 0, *size, region=region)   # (layer by layer, each kept)
+        if img is None:
+            r.sharp = not whole
+            img = r.render(view, 0, *size, alpha=True, region=region)
+        return img
+    finally:
+        gpu.enabled = was
+        r.sharp = r.square = False
+
+
 class LevelPictures:
     """The pictures of the page's levels other than the open one: what is drawn where, per level.
 
@@ -369,8 +468,23 @@ class LevelPictures:
         self.canvas = canvas
         self.pics = {}                  # kid -> {"key", "img", "region"}
         self._sigs = {}                 # kid -> (generation, digest of what it is drawn from)
+        self._snaps = {}                # kid -> (its signature, a copy of its view, fx): snapshot()
         self.generation = 0             # goes up when the document may have changed
         self.drawn = 0                  # how many pictures were drawn (the tests, the bench)
+
+    def snapshot(self, kid):
+        """(a copy of the view level kid is drawn from, whether as an artboard with effects) for the thread to draw from,
+        kept while the level stays as it is: the level, the compounds its clips show - not the whole document."""
+        import copy
+        cv = self.canvas
+        sig = self.signature(kid)
+        got = self._snaps.get(kid)
+        if got is None or sig is None or got[0] != sig:
+            fx_on = self.fx(kid)
+            view = document.board_view(cv.root, kid) if fx_on else document.artboard_view(cv.root, kid)
+            comps = reachable({"compounds": view.get("compounds") or {}}, view["tracks"])
+            got = self._snaps[kid] = (sig, copy.deepcopy(dict(view, compounds=comps)), fx_on)
+        return got[1], got[2]
 
     # -- what is in view -----------------------------------------------------------------------------
     def clipped(self, kid):
@@ -453,22 +567,11 @@ class LevelPictures:
             return got["img"]
         fx_on = self.fx(kid)
         view = document.board_view(cv.root, kid) if fx_on else document.artboard_view(cv.root, kid)
-        r = cv.source.renderer
-        whole = plan["region"] == (0.0, 0.0, 1.0, 1.0)
-        size, region = (plan["size"], None) if whole else (plan["full"], plan["region"])
-        was = gpu.enabled
-        gpu.enabled = False
-        r.sharp, r.square = True, True
         try:
-            img = None if fx_on else cv.source.layered.render(view, 0, *size, region=region)   # (layer by layer, each kept)
-            if img is None:
-                r.sharp = not whole
-                img = r.render(view, 0, *size, alpha=True, region=region)
+            with gpu.ui_lock:                           # (the thread of BACKGROUND and this one take turns)
+                img = draw_level(cv.source.renderer, cv.source.layered, view, plan, fx_on)
         except Exception:                               # (a level that cannot be drawn does not take the canvas with it)
             img = None
-        finally:
-            gpu.enabled = was
-            r.sharp = r.square = False
         self.drawn += 1
         if img is not None:
             self.pics[kid] = {"key": key, "img": img, "region": plan["region"]}
@@ -534,6 +637,8 @@ class LevelPictures:
         for kid in [k for k in self.pics if k not in keep]:
             del self.pics[kid]
             self._sigs.pop(kid, None)
+        for kid in [k for k in self._snaps if k not in keep]:
+            del self._snaps[kid]
         if sum(g["img"].sizeInBytes() for g in self.pics.values()) > PICTURES_BYTES:
             for kid in [k for k in self.pics if self.plan(k) is None]:
                 del self.pics[kid]
@@ -597,6 +702,7 @@ class Canvas(SessionCanvas):
         self._extents = {}                                 # kid -> (generation, extents of its layers)
         self._eat_release = False
         self.todo = []
+        self._wanted = {}                                  # level id -> the key of the picture asked of the thread (BACKGROUND)
         self.stamp = 0                                     # goes up at every change of the document (before anything is drawn of it)
         session.changed.connect(self._changed_first)       # (connected before SessionCanvas's refresh: it runs first)
         session.levelChanged.connect(self._changed_first)  # (... and this one comes before `changed`)
@@ -769,6 +875,7 @@ class Canvas(SessionCanvas):
         if self._shown is not None and self._shown == self._shown_now():
             self._read_view()
         self.settle.start()
+        self._wanted.clear()                               # (what the thread has not begun: for a size already left)
         self._place_editor()
 
     def _read_view(self):
@@ -847,8 +954,51 @@ class Canvas(SessionCanvas):
         under, over = self.others()
         self.pictures.forget(set(under + over))
         self.todo = [kid for kid in under + over if self.pictures.stale(kid)]
+        if BACKGROUND:
+            src = self.source
+            if self.todo and (src.timer.isActive() or src.settle.isActive()):
+                self.todo = []                             # (the open level first - it is what is being looked at, and it is
+                self.settle.start()                        #  drawn here: the thread busy with the others would keep it waiting)
+                return
+            self.todo = self._ask(self.todo)               # (those the thread cannot be asked for: here, as before)
         if self.todo:
             self.worker.start()
+
+    def _ask(self, kids):
+        """Ask the thread (Painter) for the pictures of these levels as they are to be now; those it cannot draw."""
+        left = []
+        for kid in kids:
+            plan = self.pictures.plan(kid)
+            key = self.pictures.key(kid, plan) if plan is not None else None
+            if key is None or kid == self.session.kid:
+                left.append(kid)
+                continue
+            if self._wanted.get(kid) == key:
+                continue                                   # (asked for already)
+            try:
+                view, fx_on = self.pictures.snapshot(kid)
+            except Exception:
+                left.append(kid)
+                continue
+            self._wanted[kid] = key
+            painter().ask(self, kid, key, plan, view, fx_on)
+        return left
+
+    def _painted(self, kid, key, region, img):
+        """The thread's picture of level kid (None: it could not be drawn), on the UI thread."""
+        if self._wanted.get(kid) == key:
+            del self._wanted[kid]
+        if self.preview is None or img is None or kid not in self.root.get("compounds", {}):
+            return
+        if self.pictures.signature(kid) != key[0]:         # (the level changed meanwhile: not what it is now)
+            return
+        self.pictures.drawn += 1
+        self.pictures.pics[kid] = {"key": key, "img": img, "region": region}
+        self.preview.update()
+
+    def painting(self):
+        """Whether pictures asked of the thread are still to come."""
+        return bool(self._wanted)
 
     def _draw_next(self):
         if self.preview is None or not self.todo:
@@ -877,6 +1027,7 @@ class Canvas(SessionCanvas):
         """The canvas is going (its tab closed): nothing more is drawn."""
         for t in (self.settle, self.worker, self.source.timer, self.source.settle, self.source.back_timer):
             t.stop()
+        self._wanted.clear()
         self.end_rename(False)
         self.source.preview = None
         self.preview = None

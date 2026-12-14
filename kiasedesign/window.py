@@ -1436,7 +1436,8 @@ class DesignWindow(QMainWindow):
         if doc is None or not self._boards_due:
             return
         src = doc.canvas.source
-        if src.timer.isActive() or src.layered.pending or doc.canvas.worker.isActive() or src.view_moving(BOARD_THUMB_MS):
+        if src.timer.isActive() or src.layered.pending or doc.canvas.worker.isActive() or doc.canvas.painting() \
+                or src.view_moving(BOARD_THUMB_MS):
             self._board_timer.start()
             return
         due, self._boards_due = self._boards_due, set()
@@ -1459,6 +1460,7 @@ class DesignWindow(QMainWindow):
         view = {"width": level["width"], "height": level["height"], "fps": self.session.root["fps"], "duration_us": 1,
                 "tracks": level["tracks"] if c["id"].startswith(AB) else [{"id": "_", "kind": "video", "clips": [c]}],
                 "compounds": self.session.root.get("compounds", {})}
+        gpu.ui_lock.acquire()                                # (the artboards' thread takes turns: canvas.Painter)
         was = gpu.enabled
         gpu.enabled = False
         try:
@@ -1473,6 +1475,7 @@ class DesignWindow(QMainWindow):
             return (None, True) if c["id"].startswith(AB) else None
         finally:
             gpu.enabled = was
+            gpu.ui_lock.release()
         pix = QPixmap(w, h)
         pix.fill(Qt.white)
         p = QPainter(pix)

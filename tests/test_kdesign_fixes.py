@@ -238,6 +238,96 @@ class OtherArtboardTests(Base):
         cv._draw_next()
         self.assertEqual(cv.pictures.drawn, n + 1)
 
+class BackgroundTests(Base):
+    """The other artboards' pictures drawn on a thread of their own (canvas.BACKGROUND, the program's way)."""
+
+    def setUp(self):
+        super().setUp()
+        from kiasedesign import canvas
+        self.canvas = canvas
+        canvas.BACKGROUND = True
+        self.addCleanup(lambda: (setattr(canvas, "BACKGROUND", False), canvas.stop_painter()))
+
+    def wait(self, cv, limit=20.0):
+        import time
+        end = time.monotonic() + limit
+        while (cv.painting() or cv.settle.isActive() or cv.worker.isActive() or cv.source.timer.isActive()
+               or cv.source.settle.isActive()) and time.monotonic() < end:
+            QApplication.processEvents()
+        self.assertFalse(cv.painting(), "the thread's pictures came")
+
+    def two(self):
+        w = self.window(*document.demo())
+        first = w.session.kid
+        w.new_artboard((400, 300))
+        w.add_shape("shape.star", QRectF(40, 40, 200, 160))
+        w.add_text((60, 220))
+        shots.settle(5)
+        self.assertNotEqual(w.session.kid, first)               # (the new artboard is open: the demo's is the other one)
+        return w, first
+
+    def test_the_threads_picture_is_the_one_drawn_here(self):
+        import numpy as np
+        from kiasecut import render
+        w, other = self.two()
+        cv = w.canvas
+        pv = w.preview
+        for k in (1.0, 1.6, 0.5):
+            pv.zoom_to(pv.zoom * k, QPointF(pv.width() / 2, pv.height() / 2))
+            self.wait(cv)
+            got = cv.pictures.pics.get(other)
+            self.assertIsNotNone(got, k)
+            plan = cv.pictures.plan(other)
+            self.assertEqual(got["key"], cv.pictures.key(other, plan), "for the size shown now")
+            mine = render.image_to_array(got["img"]).astype(int)
+            del cv.pictures.pics[other]
+            here = render.image_to_array(cv.pictures.picture(other)).astype(int)     # (drawn here, as a test's is)
+            self.assertEqual(mine.shape, here.shape)
+            self.assertLessEqual(int(np.abs(mine - here).max()), 1, k)
+            self.assertGreater(int(mine[..., 3].sum()), 0)
+
+    def test_a_level_changed_is_drawn_again_from_what_it_is_now(self):
+        w, other = self.two()
+        cv = w.canvas
+        self.wait(cv)
+        before = cv.pictures.pics[other]["key"]
+        lvl = w.session.root["compounds"][other]
+        c = next(c for t in lvl["tracks"] for c in t["clips"] if c.get("asset"))
+        w.session.root_edit("顏色", lambda root: edit.set_param(root["compounds"][other], c["id"], "asset", "color", "#00ff00") or True)
+        shots.settle(3)
+        cv.queue()
+        self.wait(cv)
+        after = cv.pictures.pics[other]["key"]
+        self.assertNotEqual(after[0], before[0])                # (its picture is of the level as it is now)
+        self.assertEqual(after, cv.pictures.key(other, cv.pictures.plan(other)))
+
+    def test_what_was_asked_for_a_size_left_is_not_drawn(self):
+        w, other = self.two()
+        cv = w.canvas
+        self.wait(cv)
+        cv.pictures.pics.pop(other)
+        drawn = []
+        real = self.canvas.draw_level
+        self.canvas.draw_level = lambda *a: drawn.append(1) or real(*a)
+        self.addCleanup(setattr, self.canvas, "draw_level", real)
+        with canvas_lock():                                     # (the thread kept waiting: it has not begun)
+            cv.queue()
+            self.assertTrue(cv.painting())
+            cv._view_moved()                                    # (the wheel turned again)
+            self.assertFalse(cv.painting())
+            cv.settle.stop()                                    # (and goes on turning: not at rest yet)
+        self.canvas.painter().pool.submit(lambda: None).result()    # (the thread has gone through what it was asked)
+        self.assertEqual(drawn, [])
+        cv.queue()                                              # (at rest: asked again, drawn)
+        self.wait(cv)
+        self.assertTrue(drawn)
+        self.assertIn(other, cv.pictures.pics)
+
+
+def canvas_lock():
+    from kiasecut import gpu
+    return gpu.ui_lock
+
 
 if __name__ == "__main__":
     unittest.main()
