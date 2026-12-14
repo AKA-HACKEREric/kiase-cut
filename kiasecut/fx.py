@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from . import curves, gpusync, noisedata, sysmem
+from . import curves, expr, gpusync, noisedata, sysmem
 from .i18n import N_, known, language, tr
 
 PKG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "filters")
@@ -94,6 +94,7 @@ class FilterDef:
         self.shared = False                      # @shared: only the last pass looks at output_index, the ones before it are drawn once for every output asked
         self.alone = []                          # @alone: outputs the last pass draws from nothing the earlier passes drew (they are not drawn for it)
         self.skips = []                          # @skip: (first pass, last pass, conditions): not drawn while the conditions hold
+        self.shrink = None                       # @shrink: an expression (expr.py) of the parameters: how many more times the @levels passes are halved (see Engine.shrink_of)
         self.jumps = None                        # @jumps: (first pass, last pass, [number parameters], conditions) - jump flooding passes, see Engine._skipped
         self.mipmaps = set()                     # @mipmap: @levels passes whose picture gets its smaller copies after it is drawn (read with textureLod)
         self.slots = {}                          # @slot: {pass: name}: the @levels passes of one name draw into one picture (else each has its own)
@@ -241,6 +242,10 @@ def _enable(rest, params, inputs=(), show=None, word=None):
         into.append((name, op == "!=", [v.strip() for v in vals.split("|")]))
 
 
+SHRINK = "shrink_"                 # (the name of a @shrink filter's number, among its values and as a uniform)
+SHRINK_MOST = 6
+
+
 def _pass_list(word):
     """`30-125/6` (every 6th from 30 to 125), `30-35` or `30`: the pass numbers."""
     m = re.fullmatch(r"(\d+)(?:-(\d+)(?:/(\d+))?)?", word)
@@ -253,14 +258,15 @@ def _pass_list(word):
 SKIP = re.compile(r"^(\d+)(?:\s*-\s*(\d+)(?:/(\d+))?)?\s+(\w+)\s*(==|!=)\s*(.+)$")
 
 
-def _skip(rest, params):
+def _skip(rest, params, more=()):
     """`// @skip 1-23 type != Bloom`: passes 1 to 23 (`3`: just that one; `30-125/6`: every 6th of them) are not drawn while
-    the condition holds (a menu parameter's choices, or numbers, as @enable's). [(first, last, conditions)]"""
+    the condition holds (a menu parameter's choices, or numbers, as @enable's; more: names that are no parameter and can be
+    asked about too - shrink_ of a filter with @shrink). [(first, last, conditions)]"""
     m = SKIP.match(rest.strip())
     if not m:
         raise ValueError(tr("@skip 要寫成：第幾次（或 起-訖、起-訖/間隔） 參數 == 選項（例如 1-23 type != Bloom）"))
     first, last, step, name, op, vals = m.groups()
-    if all(q.name != name for q in params):
+    if all(q.name != name for q in params) and name not in more:
         raise ValueError(tr("@skip：沒有叫「{name}」的參數").format(name=name))
     first, last = int(first), int(last if last is not None else first)
     conds = [(name, op == "!=", [v.strip() for v in vals.split("|")])]
@@ -399,6 +405,8 @@ def parse(text, ref, fallback_name="效果"):
                 alone += shlex.split(rest)
             elif key == "skip":                           # (read once every @param is known)
                 skips.append((line, rest))
+            elif key == "shrink":                         # @shrink expression: see Engine.shrink_of
+                head["shrink"] = rest.strip()
             elif key == "jumps":                          # @jumps 1-14 size falloff_size : kind == 閾值 - see Engine._skipped
                 m = re.match(r"\s*(\d+)\s*-\s*(\d+)((?:\s+\w+)*)\s*:\s*(\w+)\s*(==|!=)\s*(.+)$", rest)
                 if m:
@@ -466,7 +474,7 @@ def parse(text, ref, fallback_name="效果"):
     skipped = []
     for line, rest in skips:
         try:
-            skipped += _skip(rest, params)
+            skipped += _skip(rest, params, (SHRINK,) if head.get("shrink") else ())
         except ValueError as exc:
             error = error or f"{line.strip()}\n{exc}"
     for name in bakes:
@@ -477,7 +485,15 @@ def parse(text, ref, fallback_name="效果"):
             error = error or tr("@alone：沒有叫「{name}」的 @output").format(name=name)
     levels, level_param, fixed = [], None, []
     words = head.get("levels", [])
-    if words and not words[-1].rstrip("f").lstrip("-").isdigit():
+    shrink = None
+    if head.get("shrink"):
+        try:
+            shrink = (expr.parse(head["shrink"]), sorted(expr.names(expr.parse(head["shrink"]))))
+        except expr.ExprError as exc:
+            error = error or f"@shrink {head['shrink']}\n{exc}"
+    if shrink is not None:
+        level_param = SHRINK
+    elif words and not words[-1].rstrip("f").lstrip("-").isdigit():
         level_param = words.pop()
         if not any(q.name == level_param and q.type == "menu" for q in params):
             error = error or tr("@levels：「{level_param}」不是選單參數").format(level_param=level_param)
@@ -539,6 +555,7 @@ def parse(text, ref, fallback_name="效果"):
     d.outputs = outputs
     d.shared, d.alone, d.skips = head.get("shared", False), alone, skipped
     d.jumps = head.get("jumps")
+    d.shrink = shrink
     d.bakes = bakes
     d.src_label = head.get("source") or d.src_label
     for way, name, kind, label in sockets:
@@ -985,6 +1002,7 @@ uniform int frame;
 uniform float scale;
 uniform int pass_index;
 uniform int output_index;
+uniform int shrink_;                                // (@shrink: how many more times the @levels passes are halved now)
 uniform sampler2D extra_;
 uniform vec2 pass_px;
 uniform vec2 src_px;
@@ -1493,6 +1511,28 @@ class Engine:
         return t
 
     @staticmethod
+    def shrink_of(d, values, w, h, unit, sources=()):
+        """The number of a @shrink filter (`// @shrink ceil(log2(radius / 96))`: an expression of its parameters, a menu's as the
+        number of its choice): how many more times its @levels passes are halved - a filter that reads far (a big blur) works on a
+        small picture and its last pass reads that. 0 (as if there were no @shrink) when the expression gives none or breaks,
+        when one of the parameters it names is read from a picture (it is not one number then), or when the picture drawn (w x h,
+        unit of its px a canvas px) is that small already: the passes would be no smaller than it, or only a few pixels. The shader reads it as shrink_,
+        @skip can ask about it (`// @skip 0-2 shrink_ == 0`)."""
+        tree, used = d.shrink
+        if any(n in (sources or ()) for n in used):
+            return 0
+        try:
+            q = float(expr.run(tree, {k: (float(v) if isinstance(v, (bool, int, float)) else v) for k, v in values.items()}))
+        except (expr.ExprError, TypeError, ValueError):
+            return 0
+        if not q > 0:                                          # (nor a NaN)
+            return 0
+        q = int(min(q, SHRINK_MOST))
+        while q > 0 and (((int(w / unit) >> q) >= w and (int(h / unit) >> q) >= h) or min(int(w / unit) >> q, int(h / unit) >> q) < 8):
+            q -= 1                                             # (nor is a picture shrunk to a few pixels)
+        return q
+
+    @staticmethod
     def level_size(d, i, values, w, h, canvas):
         """(w, h) pass i of a filter with @levels is drawn at: the canvas shrunk 2^level times (and 2^choice
         more for the @levels menu), never bigger than the picture it is drawn for. A @mipmap pass: each side the nearest
@@ -1550,6 +1590,8 @@ class Engine:
         pass alone; any other is drawn all over again for every output."""
         types = {p.name: p.type for p in d.params}
         sources = {n: v for n, v in (sources or {}).items() if types.get(n) in SOURCE_TYPES}
+        if d.shrink is not None:
+            values = {**values, SHRINK: self.shrink_of(d, values, w, h, unit, sources)}
         sampled, baked = tuple(sorted(sources)), baked_values(d, values)
         prog, vao = self._program(d, sampled, baked)
         parts = self.particle_progs.get((d.key(), sampled, baked)) if d.particles else None
@@ -1597,6 +1639,8 @@ class Engine:
         fill(prog)
         if parts:
             fill(parts[0])
+        if d.shrink is not None:
+            prog.put(SHRINK, int(values[SHRINK]))
         self.ctx.disable(self.mgl.BLEND)
         run = (d, prog, vao, values, src, w, h, (w / unit, h / unit), targets, self._skipped(d, values, w, h, (w / unit, h / unit), sources), parts)
         last = d.passes - 1
