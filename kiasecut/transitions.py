@@ -289,9 +289,127 @@ def _dip(colour):
     return make
 
 
+def _eased(*points):
+    """Keys through (t, v) points, eased in and out between each two (a soft start and stop: curves.py's handles)."""
+    keys = [[int(t), v, 0, 0, 0, 0] for t, v in points]
+    for a, b in zip(keys, keys[1:]):
+        span = (b[0] - a[0]) * 0.45
+        a[4], b[2] = span, -span
+    return {"keys": keys}
+
+
+def _tf(layer, **keys):
+    layer["transform"].update(keys)
+
+
+DIRS = {"left": (-2.0, 0.0), "right": (2.0, 0.0), "up": (0.0, 2.0), "down": (0.0, -2.0)}     # (transform units: 2 is the canvas)
+ARROWS = {"left": "←", "right": "→", "up": "↑", "down": "↓"}
+
+
+def _push(way):
+    """推進: B pushes A out of the picture, the two side by side, towards way."""
+    dx, dy = DIRS[way]
+
+    def make(comp, _new_id):
+        sl = slots(comp)
+        _tf(sl["a"], x=_eased((0, 0.0), (UNIT_US, dx)), y=_eased((0, 0.0), (UNIT_US, dy)))
+        _tf(sl["b"], x=_eased((0, -dx), (UNIT_US, 0.0)), y=_eased((0, -dy), (UNIT_US, 0.0)))
+    return make
+
+
+def _slide(way):
+    """滑入: B slides in over A, coming in towards way (A stays)."""
+    dx, dy = DIRS[way]
+
+    def make(comp, _new_id):
+        _tf(slots(comp)["b"], x=_eased((0, -dx), (UNIT_US, 0.0)), y=_eased((0, -dy), (UNIT_US, 0.0)))
+    return make
+
+
+def _wipe(way):
+    """擦除: B shows behind an edge that sweeps over the picture towards way (a soft edge: 柔邊, its mask's feather)."""
+    dx, dy = DIRS[way]
+
+    def make(comp, _new_id):
+        b = slots(comp)["b"]
+        b["mask"] = {"kind": "rectangle", "invert": False, "w": 1.0, "h": 1.0, "rotation": 0.0, "feather": 0.04,
+                     "cx": _eased((0, -dx), (UNIT_US, 0.0)), "cy": _eased((0, -dy), (UNIT_US, 0.0))}
+    return make
+
+
+def _zoom(comp, _new_id):
+    """縮放: A grows as it fades, B comes in from bigger and settles - the picture filled all through."""
+    sl = slots(comp)
+    _fade(comp, _new_id)
+    _tf(sl["a"], scale=_eased((0, 1.0), (UNIT_US, 2.5)))
+    _tf(sl["b"], scale=_eased((0, 2.5), (UNIT_US, 1.0)))
+
+
+def _spin(comp, _new_id):
+    """旋轉: A turns and shrinks away by the middle, B turns and grows in from there."""
+    sl = slots(comp)
+    half = UNIT_US // 2
+    sl["a"]["duration_us"] = half
+    sl["b"].update(start_us=half, duration_us=UNIT_US - half)
+    _tf(sl["a"], rotation=_eased((0, 0.0), (half, 180.0)), scale=_eased((0, 1.0), (half, 0.0)))
+    _tf(sl["b"], rotation=_eased((0, -180.0), (UNIT_US - half, 0.0)), scale=_eased((0, 0.0), (UNIT_US - half, 1.0)))
+
+
+def _with_effect(layer, ref, new_id, **params):
+    from . import fx
+    e = fx.new_effect(ref, new_id())
+    e["params"].update(params)
+    layer.setdefault("effects", []).append(e)
+    return e
+
+
+def _blur(comp, new_id):
+    """模糊: a cross-fade through a blur - A blurs away as B comes out of one."""
+    sl = slots(comp)
+    _fade(comp, new_id)
+    _with_effect(sl["a"], "builtin:blur", new_id, radius=_eased((0, 0.0), (UNIT_US, 60.0)), radius_y=_eased((0, 0.0), (UNIT_US, 60.0)))
+    _with_effect(sl["b"], "builtin:blur", new_id, radius=_eased((0, 60.0), (UNIT_US, 0.0)), radius_y=_eased((0, 60.0), (UNIT_US, 0.0)))
+
+
+def _flash(comp, new_id):
+    """閃白: a short flash of a colour (顏色) in the middle - B in its place under it. The flash is a 固定長度 section: it
+    lasts as long in a long transition as in a short one."""
+    _dip("#ffffff")(comp, new_id)
+    sl = slots(comp)
+    a, mid, b = int(UNIT_US * 0.4), UNIT_US // 2, int(UNIT_US * 0.6)
+    flash = next(c for t in comp["tracks"] for c in t["clips"] if not c.get(SLOT))
+    flash["transform"]["opacity"] = {"keys": [_key(0, 0.0), _key(a, 0.0), _key(mid, 1.0), _key(b, 0.0), _key(UNIT_US, 0.0)]}
+    sl["b"].update(start_us=mid, duration_us=UNIT_US - mid)
+    comp[FIXED] = [[a, b]]
+
+
+def _glitch(comp, new_id):
+    """故障: the picture breaks up more and more, jumps to B at the middle and settles again."""
+    sl = slots(comp)
+    half = UNIT_US // 2
+    sl["a"]["duration_us"] = half
+    sl["b"].update(start_us=half, duration_us=UNIT_US - half)
+    _with_effect(sl["a"], "builtin:glitch", new_id, intensity=_eased((0, 0.0), (half, 1.0)))
+    _with_effect(sl["b"], "builtin:glitch", new_id, intensity=_eased((0, 1.0), (UNIT_US - half, 0.0)))
+
+
+def _shatter(comp, new_id):
+    """碎片: A breaks into glass that flies apart from the middle, B under it."""
+    comp["tracks"].reverse()                                   # (A over B: B shows where A has gone)
+    _with_effect(slots(comp)["a"], "builtin:pieces", new_id, cut="碎玻璃", count=14, order="從點擴散",
+                 amount={"keys": [_key(0, 0.0), _key(UNIT_US, 100.0)]}, spread=0.5, jitter=0.3, push=700.0, turn=240.0,
+                 size=0.5, fade=0.0, random=0.7, move=[0.0, 300.0])
+
+
 # key -> (name, make(comp, new_id)): the built-in transitions, each made from blank() - ordinary transition compounds, not
 # drawing code of their own (the names are Chinese here and translated where they are shown)
-BUILTINS = {"fade": ("交叉淡化", _fade), "black": ("黑場", _dip("#000000")), "white": ("白場", _dip("#ffffff"))}
+BUILTINS = {"fade": ("交叉淡化", _fade), "black": ("黑場", _dip("#000000")), "white": ("白場", _dip("#ffffff")),
+            "flash": ("閃白", _flash),
+            **{f"push_{w}": (f"推進 {ARROWS[w]}", _push(w)) for w in DIRS},
+            **{f"slide_{w}": (f"滑入 {ARROWS[w]}", _slide(w)) for w in DIRS},
+            **{f"wipe_{w}": (f"擦除 {ARROWS[w]}", _wipe(w)) for w in DIRS},
+            "zoom": ("縮放", _zoom), "spin": ("旋轉", _spin), "blur": ("模糊", _blur), "glitch": ("故障", _glitch),
+            "shatter": ("碎片", _shatter)}
 
 
 def sample(comp, fps=30.0, compounds=None):

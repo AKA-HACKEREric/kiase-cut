@@ -33,7 +33,8 @@ def proj(ref="builtin:fade", length=S):
 
 class BuiltIns(unittest.TestCase):
     def test_each_is_a_transition_compound_with_both_placeholders(self):
-        self.assertEqual(list(transitions.BUILTINS), ["fade", "black", "white"])
+        self.assertEqual(list(transitions.BUILTINS)[:3], ["fade", "black", "white"])
+        self.assertTrue({"flash", "push_left", "slide_up", "wipe_right", "zoom", "spin", "blur", "glitch", "shatter"} <= set(transitions.BUILTINS))
         for key, (name, _make) in transitions.BUILTINS.items():
             comp = transitions.builtin(key, edit.new_clip_id)
             self.assertTrue(transitions.is_transition(comp), key)
@@ -136,11 +137,12 @@ class LibraryTab(unittest.TestCase):
         from kiasecut.ui.transition_library import THUMB, TransitionLibrary
         lib = TransitionLibrary()
         items = [lib.list.item(i) for i in range(lib.list.count())]
-        self.assertEqual([it.text() for it in items], ["交叉淡化", "黑場", "白場"])
+        self.assertEqual([it.text() for it in items][:3], ["交叉淡化", "黑場", "白場"])
+        self.assertEqual(len(items), len(transitions.BUILTINS))
         for it in items:
             pm = it.icon().pixmap(*THUMB)
             self.assertFalse(pm.isNull())
-        pics = [it.icon().pixmap(*THUMB).toImage().pixelColor(THUMB[0] // 2, THUMB[1] // 2).getRgb()[:3] for it in items]
+        pics = [it.icon().pixmap(*THUMB).toImage().pixelColor(THUMB[0] // 2, THUMB[1] // 2).getRgb()[:3] for it in items[:3]]
         self.assertEqual(len(set(pics)), 3)                      # (each its own picture)
         md = lib.list.mimeData([items[1]])
         self.assertEqual(bytes(md.data(TRANSITION_MIME)).decode(), "builtin:black")
