@@ -594,6 +594,7 @@ class MainWindow(QMainWindow):
         mp.maskMatteChosen.connect(lambda ids, matte: self.apply_each(
             "遮罩類型", lambda lvl, cid: edit.set_mask_compound(lvl, cid, matte=matte), ids))
         mp.mattePreviewChosen.connect(lambda _on: self._matte_preview_changed(force=True))
+        mp.ghostChosen.connect(self.set_mask_ghost)
         mp.maskImageChosen.connect(self.on_mask_image)
         mp.maskVideoChosen.connect(self.on_mask_video)
         mp.maskTrackChosen.connect(lambda ids, tid: self.apply_each(
@@ -1258,6 +1259,7 @@ class MainWindow(QMainWindow):
         self.panels.activeChanged.connect(lambda _k: mask_mode())
         ef.maskEditChanged.connect(lambda: (ef.mask_edit or ef.source_edit) and self.mask_panel.set_mask_edit(False))
         ef.maskEditChanged.connect(mask_mode)
+        ef.ghostChosen.connect(self.set_mask_ghost)
         self.mask_panel.maskEditChanged.connect(lambda: self.mask_panel.mask_edit and ef.set_mask_edit(None))
         self.mask_panel.maskEditChanged.connect(mask_mode)
         self.panels["mask"].visibilityChanged.connect(lambda on: on or self.mask_panel.set_mask_edit(False))
@@ -7272,7 +7274,7 @@ class MainWindow(QMainWindow):
             v["matte_preview"] = shown
         ghost = self._ghost_shown = self.ghost_target() if ghost else None
         if ghost:
-            add_mask_ghost(v, ghost["clip"], ghost["opacity"])
+            add_mask_ghost(v, ghost["clip"], ghost["opacity"], ghost["effect"])
         if self.nodes.show_thumbs:                       # the node effects of the selected clip: send each node's picture
             sel = self.timeline.selected
             v["thumbs"] = [e["id"] for e in (sel or {}).get("effects") or [] if e.get("filter") == fx.GRAPH]
@@ -7439,14 +7441,33 @@ class MainWindow(QMainWindow):
             self.rebuild()
 
     def ghost_target(self):
-        """{clip, opacity} while the 遮罩 tab edits the selected clip's own mask (編輯遮罩) and 顯示被遮住的部分 is on: the preview
-        draws the clip without its mask, faint, under it (add_mask_ghost) - what the mask takes away is seen."""
+        """{clip, opacity, effect} while a mask of the selected clip is edited (編輯遮罩: its own, effect None, or an effect's)
+        and 顯示被遮住的部分 is on: the preview draws what the mask takes away, faint (add_mask_ghost)."""
         sel = self.timeline.selected if self.proj else None
-        m = (sel or {}).get("mask")
-        if not (m and m.get("enabled", True) is not False and self.preview.mask_mode and self.preview.mask_group == "mask"
-                and self.mask_panel.mask_ghost and self.mask_panel.ghost_opacity > 0):
+        group = self.preview.mask_group
+        if sel is None or not self.preview.mask_mode or not self.mask_panel.mask_ghost or self.mask_panel.ghost_opacity <= 0:
             return None
-        return {"clip": sel["id"], "opacity": self.mask_panel.ghost_opacity}
+        if group == "mask":
+            eid, m = None, sel.get("mask")
+        elif group.startswith("fxmask:"):
+            eid = group[7:]
+            m = next((e.get("mask") for e in sel.get("effects") or () if e.get("id") == eid and e.get("enabled", True)), None)
+        else:
+            return None
+        if not m or m.get("enabled", True) is False:
+            return None
+        return {"clip": sel["id"], "opacity": self.mask_panel.ghost_opacity, "effect": eid}
+
+    def set_mask_ghost(self, on, opacity):
+        """顯示被遮住的部分 changed in the 遮罩 tab or the 效果 one: both have it so, and the frame is drawn again."""
+        for panel in (self.mask_panel, self.effects):
+            panel.mask_ghost, panel.ghost_opacity = bool(on), float(opacity)
+        w = self.mask_panel.widgets
+        if "mask_ghost" in w:
+            w["mask_ghost"].blockSignals(True)
+            w["mask_ghost"].setChecked(bool(on))
+            w["mask_ghost"].blockSignals(False)
+        self._matte_preview_changed(force=True)
 
     def mask_tracks(self):
         """[(id, name)] of the open level's picture tracks (what a 軌道 source can show)."""
@@ -10620,17 +10641,22 @@ def ui_language():
     return os.environ.get("KIASECUT_LANG") or str(QSettings(*MainWindow.SETTINGS).value("language", i18n.SOURCE))
 
 
-def add_mask_ghost(view, cid, opacity):
+def add_mask_ghost(view, cid, opacity, effect=None):
     """Into view (a private copy: changed in place): clip cid as it is without its mask, at opacity times its own, on a track
-    of its own just under the clip's - 顯示被遮住的部分 (ghost_target). Nothing when the clip is not there."""
+    of its own just under the clip's - 顯示被遮住的部分 (ghost_target). effect: an effect's mask instead - the clip with that
+    effect working all over, faint, just OVER it (what the effect would do outside its mask). Nothing when the clip is not
+    there."""
     def look(tracks):
         for i, t in enumerate(tracks):
             for c in t.get("clips") or ():
                 if c.get("id") == cid:
                     ghost = copy.deepcopy(c)
                     ghost["id"] = cid + "~ghost"
-                    for k in ("mask", "transition", "matte_only"):
+                    for k in (("transition", "matte_only") if effect else ("mask", "transition", "matte_only")):
                         ghost.pop(k, None)
+                    for e in ghost.get("effects") or () if effect else ():
+                        if e.get("id") == effect:
+                            e.pop("mask", None)
                     tf = ghost.setdefault("transform", {})
                     op = tf.get("opacity", 1.0)
                     if curves.is_animated(op):
@@ -10640,7 +10666,7 @@ def add_mask_ghost(view, cid, opacity):
                             key[5] *= opacity
                     else:
                         tf["opacity"] = float(op if isinstance(op, (int, float)) else 1.0) * opacity
-                    tracks.insert(i, {"id": "~ghost", "kind": t.get("kind", "video"), "name": "", "clips": [ghost]})
+                    tracks.insert(i + 1 if effect else i, {"id": "~ghost", "kind": t.get("kind", "video"), "name": "", "clips": [ghost]})
                     return True
                 if c.get("tracks") and look(c["tracks"]):
                     return True

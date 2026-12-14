@@ -574,6 +574,7 @@ class Inspector(QWidget):
     matteRegionChosen = Signal(bool)                # 編輯區域: a compound mask's part, on the timeline
     maskMatteChosen = Signal(list, str)             # clip ids, "alpha" / "luma"
     mattePreviewChosen = Signal(bool)               # 預覽複合片段 or its opacity changed
+    ghostChosen = Signal(bool, float)               # 顯示被遮住的部分 or its opacity changed (on, 0 - 1)
     keyJump = Signal(int)                           # -1 previous keyframe, +1 next
     placeEditChanged = Signal()                     # 編輯位置 of a component's picture switched: self.place_edit
     maskEditChanged = Signal()                      # 編輯遮罩 switched (the 遮罩 tab): self.mask_edit
@@ -1546,11 +1547,11 @@ class Inspector(QWidget):
 
     def _mask_ghost_toggled(self, on):
         self.mask_ghost = on
-        self.mattePreviewChosen.emit(self.matte_preview)
+        self.ghostChosen.emit(on, self.ghost_opacity)
 
     def _ghost_opacity_changed(self, v):
         self.ghost_opacity = min(1.0, max(0.0, v / 100))
-        self.mattePreviewChosen.emit(self.matte_preview)
+        self.ghostChosen.emit(self.mask_ghost, self.ghost_opacity)
 
     def _matte_opacity_changed(self, v):
         self.matte_opacity = min(1.0, max(0.0, v / 100))

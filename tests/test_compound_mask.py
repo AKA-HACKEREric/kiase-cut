@@ -267,6 +267,33 @@ class PreviewTests(unittest.TestCase):
             self.assertLess(rgb(plain, 2, 2)[0], 10)                                    # outside, without: black
             self.assertTrue(50 < rgb(ghosted, 2, 2)[0] < 110, rgb(ghosted, 2, 2))      # outside, with: faint red
 
+    def test_an_effects_mask_shows_what_the_effect_would_do_outside_it(self):
+        """顯示被遮住的部分 of an effect's mask: the clip with that effect all over, faint, over the clip - outside the circle a
+        little of the inverted picture (cyan) over the red, inside as it is."""
+        import copy
+        import tempfile as tf
+        from kiasecut.ui.main_window import add_mask_ghost
+        folder = tf.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        red = os.path.join(folder, "red.png")
+        im = QImage(160, 90, QImage.Format_RGB32)
+        im.fill(QColor("#ff0000"))
+        im.save(red)
+        p = proj()
+        edit.find(p, "c1")[1]["media"] = {"path": red, "width": 160, "height": 90}
+        e = edit.put_effect(p, "c1", "builtin:invert")
+        edit.set_effect_mask(p, "c1", e["id"], "circle")
+        v = copy.deepcopy(p)
+        add_mask_ghost(v, "c1", 0.3, e["id"])
+        self.assertEqual([[c["id"] for c in t["clips"]] for t in v["tracks"][:2]], [["c1", "c2"], ["c1~ghost"]])   # (over it)
+        self.assertNotIn("mask", v["tracks"][1]["clips"][0]["effects"][0])
+        self.assertIn("mask", edit.find(p, "c1")[1]["effects"][0])                       # (the project's own is left alone)
+        for r in (render.Renderer(None),) + ((glrender.GLRenderer(None),) if HAVE_GL else ()):
+            plain, ghosted = r.render(p, 10, W, H), r.render(v, 10, W, H)
+            self.assertLess(rgb(plain, 2, 2)[1], 10)                                    # outside, without: red
+            self.assertTrue(50 < rgb(ghosted, 2, 2)[1] < 110, rgb(ghosted, 2, 2))      # outside, with: some of the cyan
+            self.assertLess(rgb(ghosted, W // 2, H // 2)[0], 60)                        # inside: inverted, as it is
+
     def test_guides_can_be_hidden(self):
         p = proj()
         pv = Preview()

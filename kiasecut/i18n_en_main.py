@@ -365,6 +365,7 @@ TEXTS = {
     "編輯這個轉場": "Edit this transition",
     "換成": "Replace with",
     "顯示被遮住的部分": "Show what is masked away",
+    "編輯這個遮罩時，在預覽上把效果在遮罩外會做的樣子淡淡地顯示出來（只在預覽，不會匯出）": "While this mask is edited, the preview shows faintly what the effect would do outside it (the preview only, never exported)",
     "被遮住的部分顯示得多清楚": "How clearly what is masked away shows",
     "編輯遮罩時，在預覽上把片段被遮掉的地方淡淡地顯示出來，看得到遮了什麼（只在預覽，不會匯出）": "While the mask is edited, the preview shows faintly what it takes away from the clip, so you see what it covers (the preview only, never exported)",
     "undo|遮罩大小連動": "Mask size link",
