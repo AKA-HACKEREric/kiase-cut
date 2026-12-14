@@ -201,6 +201,22 @@ class CanvasFirstTests(Base):
         self.assertEqual(order[:2], ["canvas", "panels"])
         self.assertFalse(w.canvas.source.timer.isActive())                    # (its picture was drawn for that paint, not later)
 
+class LayerRowTests(Base):
+    def test_folding_a_group_keeps_the_rows_icons(self):
+        from kiasedesign.window import AB
+        w = self.window(*document.demo())
+        lst = w.layers.list
+
+        def plain():                                            # (rows as LayerRow writes them: ● · ▾, not KiaseDesign's icons)
+            rows = [lst.itemWidget(lst.item(i)) for i in range(lst.count())]
+            return [r for r in rows if r is not None and (not getattr(r, "fixed", False) or r.eye.text() or r.lock.text())]
+        self.assertEqual(plain(), [])
+        for _ in range(2):                                      # (folded, opened again)
+            w.layers.toggle_group(AB + w.session.kid)
+            shots.settle(3)
+            self.assertGreater(lst.count(), 0)
+            self.assertEqual(plain(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

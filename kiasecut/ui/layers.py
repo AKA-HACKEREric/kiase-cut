@@ -897,6 +897,8 @@ class LayerPanel(QWidget):
             cur = self.list.currentItem()
             self.set_layers(self._shown[0], {it.data(ROLE) for it in self.list.selectedItems()},
                             cur.data(ROLE) if cur is not None else None)
+            self.rowsMade.emit()                 # (its own filling of the list: whoever dresses the rows - KiaseDesign's icons -
+            #                                      is told, as when they are made coming in sight)
 
     def _selected(self):
         if self._filling:
