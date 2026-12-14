@@ -230,6 +230,37 @@ class OptionTests(Base):
         self.assertEqual(t["text"]["color"], [1.0, 0.0, 0.0])
         self.assertAlmostEqual(t["text"]["size"] * textlayout.PX_PER_FONT_UNIT * H / 1080, 24.0, places=2)
 
+    def test_duplicate_moves_by_the_offset_set_and_paste_goes_where_set(self):
+        from PySide6.QtCore import QRectF
+        w, s = self.w, self.w.session
+
+        def middle(c):
+            x0, y0, x1, y1 = document.extents(document.boxes(s.level(), s.frame_us, only={c["id"]}))
+            ox, oy = s.origin()
+            return ox + (x0 + x1) / 2, oy + (y0 + y1) / 2
+
+        def near(got, want, delta=0.01):
+            self.assertAlmostEqual(got[0], want[0], delta=delta)
+            self.assertAlmostEqual(got[1], want[1], delta=delta)
+        c = w.add_shape("shape.rect", QRectF(100, 100, 80, 60))
+        at = middle(c)
+        (d,) = w.duplicate_layers([c["id"]])
+        near(middle(d), at)                                                   # (0, 0: in place, as before)
+        options.put("dup_dx", 20)
+        options.put("dup_dy", -10)
+        (d,) = w.duplicate_layers([c["id"]])
+        near(middle(d), (at[0] + 20, at[1] - 10))
+        (e,) = w.duplicate_layers([d["id"]])                                  # (again: one step further)
+        near(middle(e), (at[0] + 40, at[1] - 20))
+        s.select({c["id"]}, c["id"])
+        w.copy_layers()
+        (p,) = w.paste_layers()
+        near(middle(p), at)                                                   # (原本的位置)
+        options.put("paste_at", "view")
+        (p,) = w.paste_layers()
+        seen = w.canvas.to_page(w.visible_rect().center())
+        near(middle(p), seen, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

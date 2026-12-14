@@ -9,7 +9,8 @@ on a canvas (apply).
   新圖層       what a new shape / path looks like (its fill; an outline or none, its colour and width) and a new text (its
                font, colour and size)
   儲存與匯出   autosave: on or off, how often, how many files are kept (the last two KiaseCut's own until set here: FOLLOWS)
-  使用習慣     the two of KiaseCut's 使用習慣 that mean something here (how far a number is dragged for a step, how many undo
+  使用習慣     how far 再製 (Ctrl+D) moves its copy; where Ctrl+V puts layers (where they were, the middle of what is seen, at
+               the mouse); and the two of KiaseCut's 使用習慣 that mean something here (how far a number is dragged for a step, how many undo
                steps are kept) - KiaseCut's own settings, shared with it (HABITS); its page of timeline habits is not shown
   介面         language, interface scale (both at the next start) and whether the files open when it last closed open again
 """
@@ -33,6 +34,7 @@ DEFAULTS = {
     "language": "", "ui_scale": 100, "reopen_tabs": True,
     "shape_fill": "#7a7aff", "shape_stroke_on": False, "shape_stroke_color": "#000000", "shape_stroke": 1,
     "text_color": "#1a1a1f", "text_size": 0.0,
+    "dup_dx": 0, "dup_dy": 0, "paste_at": "same",
     "autosave_on": True, "autosave_min": 5, "autosave_keep": 30,
 }
 FOLLOWS = {"autosave_min": "autosave_min", "autosave_keep": "autosave_limit"}    # never set here: KiaseCut's setting of this name
@@ -40,6 +42,7 @@ PREFIX = "design/"
 PAGES = (("design_snap", N_("微調與吸附")), ("design_grid", N_("格線與參考線")), ("design_new", N_("新文件")),
          ("design_layer", N_("新圖層")),
          ("design_files", N_("儲存與匯出")), ("design_edit", N_("使用習慣")), ("design_ui", N_("介面")))
+PASTE_AT = (("same", N_("原本的位置")), ("view", N_("畫面中間")), ("mouse", N_("滑鼠的位置")))
 HABITS = ("drag_px", "undo_limit")       # KiaseCut's 使用習慣 (habits.NUMBERS) that KiaseDesign has a use for: shared with it
 
 
@@ -230,6 +233,16 @@ def _num(dlg, key, lo, hi, suffix="", decimals=0, step=1):
     return b
 
 
+def _choice(dlg, key, choices):
+    """A 選單 of (value, words), the first the default."""
+    b = QComboBox()
+    for i, (value, text) in enumerate(choices):
+        b.addItem(tr(text) + (tr("（預設）") if i == 0 else ""), value)
+    b.setCurrentIndex(max(0, b.findData(dlg.design_init[key])))
+    dlg.design_fields[key] = b
+    return b
+
+
 def _colour(dlg, key, empty=None):
     b = ColourButton(dlg.design_init[key], empty)
     dlg.design_fields[key] = b
@@ -325,9 +338,20 @@ def _habit(dlg, key, suffix=""):
 
 def _edit_page(dlg):
     form = _form(dlg)
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.addWidget(QLabel("X"))
+    row.addWidget(_num(dlg, "dup_dx", -10000, 10000, " px"))
+    row.addWidget(QLabel("Y"))
+    row.addWidget(_num(dlg, "dup_dy", -10000, 10000, " px"))
+    row.addStretch(1)
+    holder = QWidget()
+    holder.setLayout(row)
+    form.addRow(tr("再製的偏移"), holder)
+    form.addRow(tr("貼上圖層的位置"), _choice(dlg, "paste_at", PASTE_AT))
     form.addRow(tr("拖曳數字改一格要移動"), _habit(dlg, "drag_px", tr(" 像素")))
     form.addRow(tr("復原步數上限"), _habit(dlg, "undo_limit", tr(" 步")))
-    form.addRow("", _note(tr("這一頁和 KiaseCut 共用。")))
+    form.addRow("", _note(tr("後面兩項和 KiaseCut 共用。")))
     return form
 
 

@@ -1969,6 +1969,10 @@ class DesignWindow(QMainWindow):
             return self._paste_artboards(clips[0])
         if here and at is None:
             at = self.mouse_page()
+        elif at is None and not outside and options.get("paste_at") != "same":     # (偏好設定 > 使用習慣: 貼上圖層的位置)
+            at = self.mouse_page() if options.get("paste_at") == "mouse" else None
+            if at is None:
+                at = self.canvas.to_page(self.visible_rect().center())
         made = self._put_layers(clips, at, outside, "貼上")
         if made:
             if left:
@@ -2182,6 +2186,8 @@ class DesignWindow(QMainWindow):
     def duplicate_layers(self, ids):
         s = self.session
         off = self._dup_offset("layers", ids)
+        if off is None and (options.get("dup_dx") or options.get("dup_dy")):
+            off = (options.get("dup_dx"), options.get("dup_dy"))       # (偏好設定 > 使用習慣: 再製的偏移; 0, 0: in place)
         was = self._dup_place("layers", ids[0])
 
         def fn(root):
