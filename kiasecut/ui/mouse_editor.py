@@ -357,10 +357,14 @@ def picked_rows(table):
 
 # --- the page -----------------------------------------------------------------------------------------------
 class MouseEditor(QWidget):
-    def __init__(self, root_dir, store):
+    def __init__(self, root_dir, store, fallback=mousemap.BUILTIN, areas=None):
+        """fallback: the set in use while none was ever chosen (KiaseDesign: Lunacy's). areas: the only areas shown and
+        offered (another program's own: KiaseDesign has no timeline); None: all."""
         super().__init__()
         self.store = store
-        self.where, self.sets, self.broken, self.on_disk, self.active = load_sets(root_dir, store)
+        self.where, self.sets, self.broken, self.on_disk, self.active = load_sets(root_dir, store, fallback)
+        self.loaded, self.fallback = self.active, fallback    # (the set in use as the page was made: commit)
+        self.areas = [(a, n) for a, n in mousemap.AREAS if areas is None or a in areas]
         self.button = ALL_BUTTONS
         self.shown = []                               # the indexes of the rows in the table, top to bottom
         self._todo = []                               # (row of the table, index of the binding) not given their boxes yet
@@ -413,9 +417,9 @@ class MouseEditor(QWidget):
         self.status.setWordWrap(True)
         self.status.setStyleSheet("color: %s;" % theme.css("text_muted"))
         self.test_area = QComboBox()
-        for a, name in mousemap.AREAS:
+        for a, name in self.areas:
             self.test_area.addItem(tr(name), a)
-        self.test_area.setCurrentIndex(self.test_area.findData("timeline"))
+        self.test_area.setCurrentIndex(max(0, self.test_area.findData("timeline" if areas is None else "preview")))
         self.pad = TestPad()
         self.pad.tried.connect(self._tried)
 
@@ -579,12 +583,14 @@ class MouseEditor(QWidget):
 
     def _refresh(self):
         rows = self.rows()
+        here = {a for a, _n in self.areas}
         counts = {}
         for b in rows:
-            counts[b.button] = counts.get(b.button, 0) + 1
+            if b.area in here:
+                counts[b.button] = counts.get(b.button, 0) + 1
         self.mouse.set_counts(counts)
         clash = mousemap.conflicts(rows)
-        self.shown = [i for i, b in enumerate(rows) if self.button is ALL_BUTTONS or b.button == self.button]
+        self.shown = [i for i, b in enumerate(rows) if (self.button is ALL_BUTTONS or b.button == self.button) and b.area in here]
         sel = self.table.currentRow()
         picked = picked_rows(self.table)
         self.table.setRowCount(0)
@@ -630,7 +636,7 @@ class MouseEditor(QWidget):
             self._filler.stop()
 
     def _fill_row(self, r, i, b, clash):
-        area = self._combo([(a, tr(n)) for a, n in mousemap.AREAS], b.area)
+        area = self._combo([(a, tr(n)) for a, n in self.areas], b.area)
         area.activated.connect(lambda _n, i=i, w=area: self.change(i, area=w.currentData()))
         self.table.setCellWidget(r, AREA, area)
         button = self._combo([(x, tr(n)) for x, n in mousemap.BUTTONS], b.button)
@@ -832,13 +838,15 @@ class MouseEditor(QWidget):
             self.on_disk = set(self.sets)                # (a second 套用 removes only what is on disk then)
         except OSError as exc:
             QMessageBox.warning(self, tr("按鍵行為"), str(exc))
-        self.store.setValue(mousemap.SETTING, self.active)
+        if self.active != self.loaded or self.fallback == mousemap.BUILTIN or self.store.value(mousemap.SETTING) is not None:
+            self.store.setValue(mousemap.SETTING, self.active)     # (another program's fallback, never chosen and still it: stays "never chosen")
+            self.loaded = self.active
         mousemap.state.set(self.active, copy.copy(self.rows()))
 
 
-def load_sets(root_dir, store):
+def load_sets(root_dir, store, fallback=mousemap.BUILTIN):
     """The page's start: (its folder, {name: rows} of the user's sets, {name: why it cannot be read}, the names on disk, the
-    set in use)."""
+    set in use - fallback while none was ever chosen)."""
     where = mousemap.folder_in(root_dir) if root_dir else ""
     sets, broken = {}, {}
     on_disk = set(mousemap.list_user(where)) if where else set()
@@ -848,7 +856,7 @@ def load_sets(root_dir, store):
         except (ValueError, OSError) as exc:
             broken[name] = str(exc)
     on_disk -= set(broken)
-    key = str(store.value(mousemap.SETTING, mousemap.BUILTIN) or mousemap.BUILTIN)
+    key = str(store.value(mousemap.SETTING, fallback) or fallback)
     active = key if mousemap.built_in(key) or key[5:] in sets else mousemap.BUILTIN
     return where, sets, broken, on_disk, active
 

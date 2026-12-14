@@ -353,7 +353,7 @@ def _shortcuts(dlg):
 @page("mouse", N_("按鍵行為"))
 def _mouse(dlg):
     from .mouse_editor import MouseEditor
-    dlg.mouse_editor = MouseEditor(dlg.init["root_dir"], _store())
+    dlg.mouse_editor = MouseEditor(dlg.init["root_dir"], _store(), **(dlg.init["mouse_options"] or {}))    # (KiaseDesign's: prefs.dialog)
     lay = QVBoxLayout()
     lay.setContentsMargins(0, 0, 0, 0)
     lay.addWidget(dlg.mouse_editor)
@@ -479,7 +479,8 @@ class SettingsDialog(QDialog):
                  autosave_limit=30, autosave_dir="", cache_mode=workspace.CACHE_DEFAULT, cache_custom="",
                  default_cache="", root_dir="", autosave_custom="", ui_scale=100, node_gl=True, preview_gl=True, preview_direct=True, menu_anim=True, preview_proxy=True, splash_extra=0,
                  ram_cache=True, ram_idle=True, ram_share=25,
-                 language=i18n.SOURCE, new_size=(1920, 1080), new_fps=60, export_dir="", snap_on=True, extra_pages=()):
+                 language=i18n.SOURCE, new_size=(1920, 1080), new_fps=60, export_dir="", snap_on=True, extra_pages=(), mouse_options=None):
+        """mouse_options: MouseEditor's fallback / areas (another program's own 按鍵行為 page: KiaseDesign's)."""
         super().__init__(parent)
         self.pages = list(extra_pages) + PAGES           # (extra_pages: another program's own, before these - KiaseDesign's)
         self.setWindowTitle(tr("設定"))

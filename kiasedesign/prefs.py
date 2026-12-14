@@ -8,7 +8,7 @@
   KiaseCut's files, shared: each program keeps the other's keys in them as they are (keysets.parse) (WALLS.md #9).
 - 按鍵行為: the user's set is used (mousemap.load_active); with none chosen yet, the built-in Lunacy / Figma preset (the
   wheel scrolls, Ctrl + wheel zooms, Shift + wheel scrolls sideways, the middle button pans). The canvas's wheel follows it.
-- 使用習慣: habits.load. The settings dialog is KiaseCut's SettingsDialog with every other page hidden (it has no way to
+- 使用習慣: habits.load; of them the dialog shows the two that count here, on KiaseDesign's own page. The settings dialog is KiaseCut's SettingsDialog with every other page hidden (it has no way to
   build only some pages; WALLS.md #9).
 """
 import os
@@ -22,6 +22,8 @@ from kiasecut.i18n import N_
 GROUP = N_("KiaseDesign")
 SCOPE = "design"           # (its own place: a key of KiaseCut's window is no clash - the two never take keys in one window)
 EDITOR_SCOPES = (SCOPE, "preview", "node")      # (the places KiaseDesign has: what its 快速鍵 page shows)
+MOUSE_AREAS = ("all", "preview", "node", "panel", "fields")     # (and what its 按鍵行為 page shows: no timeline here)
+MOUSE_FALLBACK = "lunacy"                       # the built-in 按鍵行為 set in use while the user never chose one
 # (id, label, keys) - Lunacy's keys, and after them KiaseCut's for the same thing where they mean nothing else here (the
 # user's habits from editing: X deletes, Shift+D / Ctrl+Shift+C make a copy (Alt+D is 靠右對齊, Lunacy's), Ctrl+Up / Down move a layer, H hides,
 # Alt+L locks, F2 renames). Where the two differ (Ctrl+D: a copy here, 取消選取 there; R: 矩形 here, rotate there;
@@ -146,7 +148,7 @@ def load():
     habits.load(st)
     keysets.load_active(keysets.folder_in(root), st)
     if st.value(mousemap.SETTING) is None:
-        key = mousemap.preset_key("lunacy")
+        key = mousemap.preset_key(MOUSE_FALLBACK)
         mousemap.state.set(key, mousemap.preset_rows(key))
     else:
         key = mousemap.load_active(mousemap.folder_in(root), st)
@@ -154,7 +156,8 @@ def load():
     return key
 
 
-PAGES = ("design_snap", "design_grid", "design_new", "design_ui", "habits", "shortcuts", "mouse")
+# (KiaseCut's own 使用習慣 page is the timeline's: not shown - the two habits that count here are on KiaseDesign's, options.HABITS)
+PAGES = ("design_snap", "design_grid", "design_new", "design_layer", "design_files", "design_edit", "design_ui", "shortcuts", "mouse")
 
 
 def dialog(parent):
@@ -165,7 +168,9 @@ def dialog(parent):
     from . import options
     st = QSettings(*SETTINGS)
     root = app_root(st)
-    dlg = SettingsDialog(parent, root, root, root, 5, root_dir=root, extra_pages=options.page_specs())
+    # (按鍵行為: the set shown is the one in use here - Lunacy's while none was chosen, which a 確定 does not turn into a choice)
+    dlg = SettingsDialog(parent, root, root, root, 5, root_dir=root, extra_pages=options.page_specs(),
+                         mouse_options={"fallback": mousemap.preset_key(MOUSE_FALLBACK), "areas": MOUSE_AREAS})
     keys = dlg.keys
     for i, k in enumerate(keys):
         it = dlg.categories.item(i)
@@ -176,12 +181,21 @@ def dialog(parent):
     return dlg
 
 
+AT_START = ("language", "ui_scale")                 # (介面: what only takes hold as the program starts)
+
+
 def run_dialog(parent):
     """The dialog; on OK or 套用 KiaseDesign's own settings and the habits are saved and used, the editors have saved the
-    sets (SettingsDialog._commit)."""
+    sets (SettingsDialog._commit). With the language or the interface scale changed, the window offers to start again
+    once the dialog is closed."""
+    from . import options
     dlg = dialog(parent)
+    was = [options.get(k) for k in AT_START]
     dlg.applied.connect(lambda v: applied(parent, dlg, v))
-    return dlg.exec() == QDialog.Accepted
+    ok = dlg.exec() == QDialog.Accepted
+    if [options.get(k) for k in AT_START] != was and hasattr(parent, "offer_restart"):
+        parent.offer_restart()
+    return ok
 
 
 def applied(win, dlg, v):
@@ -192,6 +206,7 @@ def applied(win, dlg, v):
     options.save(options.read(dlg))
     st = QSettings(*SETTINGS)
     habits.state.update(v["habits"])
+    habits.state.update(options.read_habits(dlg))      # (KiaseDesign's 使用習慣 page: the ones it shows)
     habits.save(st)
     habits.apply()
     shortcuts.apply()

@@ -21,6 +21,7 @@ program starts on and what is left when the last tab closes.
 import collections
 import os
 import pickle
+import sys
 import uuid
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer
@@ -102,6 +103,9 @@ class Document:
 
     def __init__(self, root, kid, untitled="", path=None, kept=None, free=None):
         self.session = DesignSession(root, kid)
+        if self.session.history is not None:
+            from kiasecut.ui import habits
+            self.session.history.set_limit(habits.state["undo_limit"])     # (偏好設定 > 使用習慣: 復原步數上限)
         self.canvas = Canvas(self.session)
         self.untitled, self.path, self.kept = untitled, path, kept
         self.free = free                # (a Lunacy file it was opened from: freefile.Source - what is written back of it)
@@ -852,7 +856,8 @@ class DesignWindow(QMainWindow):
         self.autosave_dir = where
         self._autosave_timer = QTimer(self, interval=autosave.minutes() * 60 * 1000)
         self._autosave_timer.timeout.connect(self.autosave_now)
-        self._autosave_timer.start()
+        if options.get("autosave_on"):                       # (偏好設定 > 儲存與匯出; off: the crash report all the same)
+            self._autosave_timer.start()
 
     def autosave_now(self):
         """The tabs with unsaved changes written to the autosave folder (each once per change: what it was last written as
@@ -1533,9 +1538,32 @@ class DesignWindow(QMainWindow):
         elif self.workspace_custom():
             self.set_workspace(None, 100.0)
         self.design.new_size = (v["new_width"], v["new_height"])
+        timer = getattr(self, "_autosave_timer", None)
+        if timer is not None:                              # (自動存檔: on or off, how often)
+            if timer.interval() != autosave.minutes() * 60 * 1000:
+                timer.setInterval(autosave.minutes() * 60 * 1000)
+            if v["autosave_on"] != timer.isActive():
+                timer.start() if v["autosave_on"] else timer.stop()
+        from kiasecut.ui import habits
         for d in self.docs:
             d.session.new_fill = v["new_fill"]
+            if d.session.history is not None:
+                d.session.history.set_limit(habits.state["undo_limit"])
         self.refresh()
+
+    def offer_restart(self):
+        """語言 / 介面縮放 only take hold as the program starts: offer to start it again now, with the files that are open.
+        Whether it was started again."""
+        ans = QMessageBox.question(self, tr("介面"), tr("要現在重新開啟 KiaseDesign，讓語言和介面縮放生效嗎？\n"
+                                   "（未儲存的修改會先問你要不要儲存，開著的檔案會再開起來。）"))
+        if ans != QMessageBox.Yes:
+            return False
+        files = [d.path for d in self.docs if d.path and os.path.exists(d.path)]
+        if not self.close():                               # (a document it was asked about stays open: not now)
+            return False
+        from kiasecut import winjob
+        winjob.start_detached(sys.executable, ["-m", "kiasedesign"] + ([] if options.get("reopen_tabs") else files))
+        return True
 
     def set_view(self, what, on):
         pv = self.preview
@@ -1941,6 +1969,10 @@ class DesignWindow(QMainWindow):
             return self._paste_artboards(clips[0])
         if here and at is None:
             at = self.mouse_page()
+        elif at is None and not outside and options.get("paste_at") != "same":     # (偏好設定 > 使用習慣: 貼上圖層的位置)
+            at = self.mouse_page() if options.get("paste_at") == "mouse" else None
+            if at is None:
+                at = self.canvas.to_page(self.visible_rect().center())
         made = self._put_layers(clips, at, outside, "貼上")
         if made:
             if left:
@@ -2154,6 +2186,8 @@ class DesignWindow(QMainWindow):
     def duplicate_layers(self, ids):
         s = self.session
         off = self._dup_offset("layers", ids)
+        if off is None and (options.get("dup_dx") or options.get("dup_dy")):
+            off = (options.get("dup_dx"), options.get("dup_dy"))       # (偏好設定 > 使用習慣: 再製的偏移; 0, 0: in place)
         was = self._dup_place("layers", ids[0])
 
         def fn(root):
@@ -2750,7 +2784,7 @@ class DesignWindow(QMainWindow):
         on the artboard (or the pasteboard) its middle is on."""
         def make(level, x, y):
             W, H = level["width"], level["height"]
-            p = assets.make(assets.get(key), "#7a7aff", "#000000", W, H)
+            p = options.shape_style(assets.make(assets.get(key), options.get("shape_fill"), "#000000", W, H))    # (偏好設定 > 新圖層)
             if rect is not None:
                 p.update(w=max(1, round(rect.width())), h=max(1, round(rect.height())))
             c = library.place_item(level, assets.item(p, assets.store(document.media_dir(), p)), None, 0)
@@ -2765,11 +2799,7 @@ class DesignWindow(QMainWindow):
         """A text layer (at: canvas px of the open level where the text tool was clicked), then back to 選取."""
         def make(level, x, y):
             W, H = level["width"], level["height"]
-            style = {"color": [0.1, 0.1, 0.12]}
-            path = options.font_path()                     # (偏好設定 > 新文件: the text tool's font)
-            if path:
-                style["font_path"] = path
-            c = edit.add_text(level, 0, "Text", style=style)
+            c = edit.add_text(level, 0, "Text", style=options.text_style(H))    # (偏好設定 > 新圖層: font, colour, size)
             if at is not None:
                 c["transform"]["x"] = round((x - W / 2) / (W / 2), 5)
                 c["transform"]["y"] = round((H / 2 - y) / (H / 2), 5)
@@ -2790,7 +2820,8 @@ class DesignWindow(QMainWindow):
 
     def on_pen_finished(self, parts, name="鋼筆"):
         """A path drawn with the pen: a 路徑 layer (MainWindow.add_path_clips, copied), on the artboard its middle is on."""
-        p, (cx, cy) = assets.path_params(parts, "#7a7aff")
+        p, (cx, cy) = assets.path_params(parts, options.get("shape_fill"))
+        options.shape_style(p)
 
         def make(level, x, y):
             W, H = level["width"], level["height"]
@@ -2802,7 +2833,8 @@ class DesignWindow(QMainWindow):
 
     def on_pen_finished_in(self, parts, gid, name="鋼筆"):
         """A path drawn in an entered group (the pen's or the pencil's): a 路徑 layer in that group, its parts in the group's canvas."""
-        p, (cx, cy) = assets.path_params(parts, "#7a7aff")
+        p, (cx, cy) = assets.path_params(parts, options.get("shape_fill"))
+        options.shape_style(p)
 
         def make(level, _x, _y):
             W, H = level["width"], level["height"]
@@ -3023,8 +3055,9 @@ class DesignWindow(QMainWindow):
 
     def export_selected(self, rows, every=False):
         from PySide6.QtWidgets import QFileDialog
-        folder = QFileDialog.getExistingDirectory(self, tr("匯出到"))
+        folder = QFileDialog.getExistingDirectory(self, tr("匯出到"), options.export_folder())    # (偏好設定 > 儲存與匯出)
         if folder:
+            options.exported_to(folder)
             failed = []
             done = self.export_files(folder, rows, every, failed)
             if failed:
