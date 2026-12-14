@@ -5,8 +5,9 @@ on a canvas (apply).
   微調與吸附   the arrow keys' step (and with Shift); settling on other layers and the artboard / on whole px / on reference
                lines / on the grid; how near is near; whether the lines and equal gaps a drag settles on are drawn
   格線與參考線  the grid's size and colour; the reference lines' colour; the snap lines' colour; from what zoom % the pixel grid shows
-  新文件       a new document's artboard size, its fill and the workspace colour; the text tool's font; rulers / grid kept as
-               they were last left
+  新文件       a new document's artboard size, its fill and the workspace colour; rulers / grid kept as they were last left
+  新圖層       what a new shape / path looks like (its fill; an outline or none, its colour and width) and a new text (its
+               font, colour and size)
   儲存與匯出   autosave: on or off, how often, how many files are kept (the last two KiaseCut's own until set here: FOLLOWS)
   使用習慣     the two of KiaseCut's 使用習慣 that mean something here (how far a number is dragged for a step, how many undo
                steps are kept) - KiaseCut's own settings, shared with it (HABITS); its page of timeline habits is not shown
@@ -30,11 +31,14 @@ DEFAULTS = {
     "new_width": 1280, "new_height": 840, "new_fill": "#ffffff", "workspace_color": "", "text_font": "",
     "remember_view": True, "show_rulers": False, "show_grid": False,
     "language": "", "ui_scale": 100, "reopen_tabs": True,
+    "shape_fill": "#7a7aff", "shape_stroke_on": False, "shape_stroke_color": "#000000", "shape_stroke": 1,
+    "text_color": "#1a1a1f", "text_size": 0.0,
     "autosave_on": True, "autosave_min": 5, "autosave_keep": 30,
 }
 FOLLOWS = {"autosave_min": "autosave_min", "autosave_keep": "autosave_limit"}    # never set here: KiaseCut's setting of this name
 PREFIX = "design/"
 PAGES = (("design_snap", N_("微調與吸附")), ("design_grid", N_("格線與參考線")), ("design_new", N_("新文件")),
+         ("design_layer", N_("新圖層")),
          ("design_files", N_("儲存與匯出")), ("design_edit", N_("使用習慣")), ("design_ui", N_("介面")))
 HABITS = ("drag_px", "undo_limit")       # KiaseCut's 使用習慣 (habits.NUMBERS) that KiaseDesign has a use for: shared with it
 
@@ -99,6 +103,26 @@ def apply(pv, vals=None):
     pv.marks.update(guide=v["snap_color"], gap=v["snap_color"], gap_fill=v["snap_color"][:7] + "26")
     pv.guide_color = v["guide_color"] or None
     pv.update()
+
+
+def shape_style(p):
+    """A new shape's / path's parameters p (kiasecut.assets) with the outline of 新圖層, where it is on and p has one."""
+    if get("shape_stroke_on") and "stroke_on" in p:
+        p.update(stroke_on=True, stroke=get("shape_stroke"), stroke_color=get("shape_stroke_color"))
+    return p
+
+
+def text_style(height):
+    """A new text's style (edit.add_text's) on a canvas this high: 新圖層's colour, font and size (px; 0: KiaseCut's own)."""
+    from kiasecut import textlayout
+    c = qcolour(get("text_color"))
+    style = {"color": [round(c.redF(), 4), round(c.greenF(), 4), round(c.blueF(), 4)]}
+    path = font_path()
+    if path:
+        style["font_path"] = path
+    if get("text_size") > 0:
+        style["size"] = round(get("text_size") / (textlayout.PX_PER_FONT_UNIT * height / 1080), 4)
+    return style
 
 
 def font_path():
@@ -249,6 +273,16 @@ def _new_page(dlg):
     form.addRow(tr("新畫板尺寸"), holder)
     form.addRow(tr("新畫板填色"), _colour(dlg, "new_fill", tr("透明")))
     form.addRow(tr("工作區顏色"), _colour(dlg, "workspace_color", tr("跟著主題")))
+    form.addRow("", _box(dlg, "remember_view", N_("記住尺規和格線的開關")))
+    return form
+
+
+def _layer_page(dlg):
+    form = _form(dlg)
+    form.addRow(tr("形狀填色"), _colour(dlg, "shape_fill"))
+    form.addRow("", _box(dlg, "shape_stroke_on", N_("形狀有筆畫")))
+    form.addRow(tr("筆畫顏色"), _colour(dlg, "shape_stroke_color"))
+    form.addRow(tr("筆畫粗細"), _num(dlg, "shape_stroke", 1, 500, " px"))
     font = QComboBox()
     font.setEditable(True)
     font.addItem(tr("（預設）"), "")
@@ -262,7 +296,10 @@ def _new_page(dlg):
     font.setCurrentIndex(max(0, i))
     dlg.design_fields["text_font"] = font
     form.addRow(tr("文字工具的字型"), font)
-    form.addRow("", _box(dlg, "remember_view", N_("記住尺規和格線的開關")))
+    form.addRow(tr("文字顏色"), _colour(dlg, "text_color"))
+    size = _num(dlg, "text_size", 0, 4000, " px", 1, 1)
+    size.setSpecialValueText(tr("（預設）"))
+    form.addRow(tr("文字大小"), size)
     return form
 
 
@@ -309,7 +346,7 @@ def _ui_page(dlg):
     return form
 
 
-BUILDERS = {"design_snap": _snap_page, "design_grid": _grid_page, "design_new": _new_page, "design_files": _files_page,
+BUILDERS = {"design_snap": _snap_page, "design_grid": _grid_page, "design_new": _new_page, "design_layer": _layer_page, "design_files": _files_page,
             "design_edit": _edit_page,
             "design_ui": _ui_page}
 

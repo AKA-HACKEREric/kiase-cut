@@ -2778,7 +2778,7 @@ class DesignWindow(QMainWindow):
         on the artboard (or the pasteboard) its middle is on."""
         def make(level, x, y):
             W, H = level["width"], level["height"]
-            p = assets.make(assets.get(key), "#7a7aff", "#000000", W, H)
+            p = options.shape_style(assets.make(assets.get(key), options.get("shape_fill"), "#000000", W, H))    # (偏好設定 > 新圖層)
             if rect is not None:
                 p.update(w=max(1, round(rect.width())), h=max(1, round(rect.height())))
             c = library.place_item(level, assets.item(p, assets.store(document.media_dir(), p)), None, 0)
@@ -2793,11 +2793,7 @@ class DesignWindow(QMainWindow):
         """A text layer (at: canvas px of the open level where the text tool was clicked), then back to 選取."""
         def make(level, x, y):
             W, H = level["width"], level["height"]
-            style = {"color": [0.1, 0.1, 0.12]}
-            path = options.font_path()                     # (偏好設定 > 新文件: the text tool's font)
-            if path:
-                style["font_path"] = path
-            c = edit.add_text(level, 0, "Text", style=style)
+            c = edit.add_text(level, 0, "Text", style=options.text_style(H))    # (偏好設定 > 新圖層: font, colour, size)
             if at is not None:
                 c["transform"]["x"] = round((x - W / 2) / (W / 2), 5)
                 c["transform"]["y"] = round((H / 2 - y) / (H / 2), 5)
@@ -2818,7 +2814,8 @@ class DesignWindow(QMainWindow):
 
     def on_pen_finished(self, parts, name="鋼筆"):
         """A path drawn with the pen: a 路徑 layer (MainWindow.add_path_clips, copied), on the artboard its middle is on."""
-        p, (cx, cy) = assets.path_params(parts, "#7a7aff")
+        p, (cx, cy) = assets.path_params(parts, options.get("shape_fill"))
+        options.shape_style(p)
 
         def make(level, x, y):
             W, H = level["width"], level["height"]
@@ -2830,7 +2827,8 @@ class DesignWindow(QMainWindow):
 
     def on_pen_finished_in(self, parts, gid, name="鋼筆"):
         """A path drawn in an entered group (the pen's or the pencil's): a 路徑 layer in that group, its parts in the group's canvas."""
-        p, (cx, cy) = assets.path_params(parts, "#7a7aff")
+        p, (cx, cy) = assets.path_params(parts, options.get("shape_fill"))
+        options.shape_style(p)
 
         def make(level, _x, _y):
             W, H = level["width"], level["height"]

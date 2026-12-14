@@ -157,7 +157,7 @@ def load():
 
 
 # (KiaseCut's own 使用習慣 page is the timeline's: not shown - the two habits that count here are on KiaseDesign's, options.HABITS)
-PAGES = ("design_snap", "design_grid", "design_new", "design_files", "design_edit", "design_ui", "shortcuts", "mouse")
+PAGES = ("design_snap", "design_grid", "design_new", "design_layer", "design_files", "design_edit", "design_ui", "shortcuts", "mouse")
 
 
 def dialog(parent):

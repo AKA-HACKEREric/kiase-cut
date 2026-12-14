@@ -203,6 +203,33 @@ class OptionTests(Base):
         self.w.use_options()
         self.assertTrue(timer.isActive())
 
+    def test_new_shapes_paths_and_texts_look_as_set(self):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor
+
+        from kiasecut import textlayout
+        w = self.w
+        c = w.add_shape("shape.rect", QRectF(100, 100, 80, 60))
+        def hexes(col):
+            return QColor.fromRgbF(*col).name() if isinstance(col, (list, tuple)) else col
+        self.assertEqual((hexes(c["asset"]["color"]), c["asset"]["stroke_on"]), ("#7a7aff", False))     # (never set: as before)
+        options.put("shape_fill", "#ff8800")
+        options.put("shape_stroke_on", True)
+        options.put("shape_stroke_color", "#003366")
+        options.put("shape_stroke", 3)
+        options.put("text_color", "#ff0000")
+        options.put("text_size", 24.0)
+        c = w.add_shape("shape.rect", QRectF(100, 100, 80, 60))
+        a = c["asset"]
+        self.assertEqual((hexes(a["color"]), a["stroke_on"], hexes(a["stroke_color"]), a["stroke"]), ("#ff8800", True, "#003366", 3))
+        tri = [{"nodes": [[10, 10, 0, 0, 0, 0], [90, 10, 0, 0, 0, 0], [50, 80, 0, 0, 0, 0]], "closed": True}]
+        a = w.on_pen_finished(tri)["asset"]
+        self.assertEqual((hexes(a["color"]), a["stroke_on"], hexes(a["stroke_color"]), a["stroke"]), ("#ff8800", True, "#003366", 3))
+        t = w.add_text((200, 200))
+        H = w.session.level()["height"]
+        self.assertEqual(t["text"]["color"], [1.0, 0.0, 0.0])
+        self.assertAlmostEqual(t["text"]["size"] * textlayout.PX_PER_FONT_UNIT * H / 1080, 24.0, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()
