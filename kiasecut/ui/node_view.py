@@ -94,6 +94,11 @@ class Keeper:
         """The scene was built again: its items are gone."""
         self.sizes, self.seen, self.start = {}, set(), 0
 
+    def forget(self, stay):
+        """The scene was built again keeping the items whose id() is in stay: the others are gone."""
+        self.sizes = {it: n for it, n in self.sizes.items() if id(it) in stay}
+        self.seen, self.start = set(), 0
+
     def begin(self):
         self.seen = set()
         ed = self.view.editor
@@ -468,7 +473,6 @@ class GraphView(QGraphicsView):
         into a socket that holds one (it is read once, at the middle of the picture: Blender's implicit conversion)."""
         graph = self.editor.graph
         self.reader = ng.validate.reader(graph) if graph else None       # (what every output gives - one value or a picture - by what is linked in)
-        self.look += 1
         bad_links, bad_nodes = ng.validate.bad_links(graph) if graph else ({}, {})
         for nid, it in self.items_by_id.items():
             if isinstance(it, RerouteItem):
@@ -477,6 +481,7 @@ class GraphView(QGraphicsView):
                 it.update()
             elif isinstance(it, NodeItem):
                 it.set_error(bad_nodes.get(nid))                     # (a red head, the reason on hover)
+                it.sock_look = None                                  # (its sockets' colours and shapes may be others now: looked up again when it is next drawn)
         for ln, a, b, sock, out in self.link_items:
             ln.style(self.colour_up(a, out), self.items_by_id[b].in_colour(sock))
             ln.dashed(self.shape_up(a, out) == "field" and self.items_by_id[b].in_shape(sock) == "single")

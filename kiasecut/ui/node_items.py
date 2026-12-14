@@ -70,6 +70,7 @@ class NodeItem(QGraphicsItem):
         self.setAcceptHoverEvents(True)
         self._kept = None                                   # its picture as last drawn: (pixmap, what it was drawn from, device px per px, the quick check it passed) - _paint_kept
         self._laid = 0                                      # how many times its rows were laid out
+        self.sock_look = None                               # socket_look() as last worked out (None: the links changed, colour_links)
         self._layout()
         self.inline = []                                    # [(parameter, CurveField)] the curves edited inside the node
         self.proxies = []                                   # [(proxy, row, grow)] the widgets inside the node: they follow its width while it is dragged
@@ -140,6 +141,7 @@ class NodeItem(QGraphicsItem):
     def _layout(self):
         node, rows = self.node, self.rows
         self._laid += 1
+        self.sock_look = None
         y = HEAD + PAD
 
         def add(kind, label, socket=None, p=None, panel=None, h=ROW, shown=None):
@@ -649,9 +651,23 @@ class NodeItem(QGraphicsItem):
             extra = ed.vfx_users.get(node.get("vfx"), 0)
         thumbs = tuple(img.cacheKey() if img is not None else None
                        for img in (ed.thumb_image(self.nid, r["p"]) for r in self.rows if r["kind"] == "thumb")) if ed.show_thumbs else ()
-        return (getattr(view, "look", 0), self._laid, self.w, self.h, self.isSelected(), self.error, self.hover_key(self._hover), self.typing, hops,
+        if self.sock_look is None:
+            self.sock_look = self.socket_look()
+        return (getattr(view, "look", 0), self.sock_look, self._laid, self.w, self.h, self.isSelected(), self.error, self.hover_key(self._hover), self.typing, hops,
                 repr(vals.vals), vals.shape, repr(vals.color), repr(src) if src else None,
                 viewed if viewed and viewed[0] == self.nid else None, extra, thumbs)
+
+    def socket_look(self):
+        """The colour and shape of every socket the node draws (they come from what is linked in, all over the graph)."""
+        out = []
+        for r in self.rows:
+            if r["kind"] == "out":
+                out.append((self.out_colour(r["p"] or ""), self.sock_shape_of(out=r["p"] or "")))
+            elif r["socket"] == GHOST_ITEM:
+                out.append(self.in_colour(GHOST_ITEM) if self.pill is not None else None)
+            elif r["socket"] and r["kind"] not in ("expose", "ghost", "panel", "thumb"):
+                out.append((self.in_colour(r["socket"]), self.sock_shape_of(sock=r["socket"])))
+        return tuple(out)
 
     def hover_key(self, pos):
         """What of the node the pointer at pos (item coordinates, or None) lights: the field under it, and whether it is in the

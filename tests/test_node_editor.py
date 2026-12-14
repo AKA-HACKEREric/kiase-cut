@@ -2436,9 +2436,36 @@ class KeptPictureTests(unittest.TestCase):
         show()
         self.assertIs(ed.view.items_by_id[ids["exposure"]], it)
         self.assertNotEqual((it.pos().x(), it.pos().y()), (640.0, -120.0))
-        history.do("停用節點", edit.mute_graph_node, "pic", eff()["id"], ids["exposure"], True)     # (anything else: built again)
+        other = ed.view.items_by_id[ids["curve"]]
+        history.do("停用節點", edit.mute_graph_node, "pic", eff()["id"], ids["exposure"], True)     # (the node itself changed: its box is built again, the others stay)
         show()
         self.assertIsNot(ed.view.items_by_id[ids["exposure"]], it)
+        self.assertIs(ed.view.items_by_id[ids["curve"]], other)
+        self.assertIs(other.scene(), ed.view.scene())
+        self.assertIsNone(it.scene())
+
+    def test_a_link_made_builds_only_the_box_it_goes_into_and_the_sockets_follow(self):
+        from kiasecut import edit
+        ed, history, eff, ids, show = self.make()
+        ed.view.fit()
+        self.shot(ed, True)
+        boxes = dict(ed.view.items_by_id)
+        kept = boxes[ids["curve"]]._kept
+        src = next(nid for nid, n in eff()["graph"]["nodes"].items() if n["type"] == ng.INPUT)
+        history.do("連線", edit.connect_graph, "pic", eff()["id"], src, ids["exposure"], "src")
+        show()
+        now = ed.view.items_by_id
+        self.assertIsNot(now[ids["exposure"]], boxes[ids["exposure"]])          # (its input is linked now)
+        self.assertIs(now[ids["curve"]], boxes[ids["curve"]])
+        self.assertEqual(len(ed.view.link_items), len(eff()["graph"]["links"]))
+        self.assertEqual(len([i for i in ed.view.scene().items() if i.parentItem() is None]),
+                         len(now) + len(ed.view.link_items))                     # (nothing of the graph before is left on the scene)
+        after = self.shot(ed, True)
+        self.assertIs(boxes[ids["curve"]]._kept, kept)                           # (and its picture was not drawn again)
+        self.assertLess(self.differ(after, self.shot(ed, False)), after.width() * after.height() * 0.004)
+        history.undo()
+        show()
+        self.assertLess(self.differ(self.shot(ed, True), self.shot(ed, False)), after.width() * after.height() * 0.004)
 
     def test_far_out_the_nodes_still_show_their_rows(self):
         from kiasecut.ui.node_style import FAR

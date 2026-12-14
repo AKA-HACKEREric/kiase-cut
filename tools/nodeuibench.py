@@ -20,7 +20,7 @@ import benchhome  # noqa: E402
 ZOOMS = (1.0, 0.5, 0.29, 0.15)
 OPS = ["nodes", "links"] + [f"draw at {z}" for z in ZOOMS] + [f"draw at {z} paint" for z in ZOOMS] + \
       ["drag one node", "drag one node paint", "drag every node", "drag every node paint", "press on a node", "let go of a node",
-       "move the view", "zoom step", "zoom: one frame", "pointer over nodes", "rebuild"]
+       "move the view", "zoom step", "zoom: one frame", "pointer over nodes", "rebuild", "edit one node"]
 
 
 def child(argv):
@@ -158,6 +158,8 @@ def child(argv):
         res["zoom: one frame"], res["zoom: one frame worst"] = statistics.median(ts), max(ts)
         timed("pointer over nodes", lambda i: QTest.mouseMove(vp, QPoint(100 + (i % 50) * 20, 100 + (i % 7) * 60)), 100)
         timed("rebuild", lambda i: ed.rebuild(False), 10)
+        nid = it.nid                                    # (a real edit, all the way through the window: one node turned off and on)
+        timed("edit one node", lambda i: win.on_node_mute(ed.eid, [nid], i % 2 == 0), 10)
         if not res["draw at 0.5 paint"]:
             raise SystemExit("nothing was drawn: the window is not on screen (locked, or the display is off)")
         if prof:

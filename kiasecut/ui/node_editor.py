@@ -135,6 +135,7 @@ class NodeEditor(QWidget):
         self.vfx_trees = {}                                 # the project's VFX Nodes (what copying a group node takes along)
         self.user_filters = []
         self._sig = None
+        self._hidden = {}                                   # node id -> the rows its settings hide (@show), as shown_sig last found them
         self._gsig, self._placed = (None, None), None        # (the graph shown as text and that without the nodes' places; the text the boxes were last put by)
         self._showers_of, self._showers = None, []          # (the nodes with @show rows: shown_sig)
         self._selected = ""
@@ -838,7 +839,19 @@ class NodeEditor(QWidget):
         for nid, d in self._showers:
             named = fx.named(d, {p.name: curves.value(e["params"].get(ng.param_key(nid, p.name), p.default), self.t) for p in d.params})
             out.append((nid, [n for n in [x for x, _ in d.inputs] + [o for o, _ in d.outputs] + ["src"] + [p.name for p in d.params] if not fx.shown(d, n, named)]))
+        self._hidden = {nid: tuple(names) for nid, names in out}
         return json.dumps(out)
+
+    def _box_sig(self, nid, node, ins):
+        """(what the box of node nid is built from, as something to compare; its filter's definition) - None for a node whose
+        box is always built again: one that shows something of the rest of the graph (the effect's parameters, a group's
+        sockets, the options of the menu it is linked into) or of the sound."""
+        t = node["type"]
+        if t in (ng.PARAMS, ng.INPUT, ng.GROUP, ng.SOUND_SOURCE, ng.SOUND_LEVEL, ng.LFO) or ng.is_menu_constant(node):
+            return None
+        d = fx.for_node(node) if t == ng.FILTER else None
+        return (json.dumps({k: v for k, v in node.items() if k not in ("x", "y")}, sort_keys=True, default=str), tuple(ins),
+                self.show_thumbs, ng.is_path_graph(self.graph), self._hidden.get(nid), self.eid, self.level), d
 
     def place_nodes(self):
         """The graph's nodes are somewhere else and nothing more (a drag let go, its undo, 整理): each box goes there."""
@@ -861,11 +874,10 @@ class NodeEditor(QWidget):
         v = self.view
         keep = {i for i, it in v.items_by_id.items() if it.isSelected()}
         sc = v.scene()
-        sc.clear()
+        was = v.items_by_id
         self.edit_proxy = None
         v.items_by_id, v.link_items, v.links_of = {}, [], {}
-        v.over = v.grabbed = None                          # (they pointed at items the clear just deleted)
-        v.keeper.clear()
+        v.over = v.grabbed = None                          # (they pointed at items that go now)
         self.viewed = ng.viewed(self.graph)                # (the node a 預覽 node shows: the graph's, so it changes only here)
         hold = v.carrying
         nodes = self.graph["nodes"]
@@ -886,9 +898,40 @@ class NodeEditor(QWidget):
             links += [(PORT_IN, m, sk, i["name"]) for i in g.get("inputs") or [] for m, sk in i.get("to") or [] if m in here]
             links += [(o["from"], PORT_OUT, o["name"], o.get("out") or "") for o in g.get("outputs") or [] if o["from"] in here]
         v.pseudo_links = [l for l in links if PORT_IN in l[:1] or PORT_OUT in l[1:2]]
+        # A box whose node, links in and rows are what they were is kept as it is - with its picture (NodeItem._paint_kept):
+        # one link made or one node added used to build and draw every box of the graph again.
+        ins = {}
+        for l in self.graph["links"]:
+            ins.setdefault(l["to"], []).append((l["socket"], l["from"], l.get("out") or ""))
+        sigs = {nid: self._box_sig(nid, node, ins.get(nid, ())) for nid, node in here.items()}
+        same = {nid: it for nid, it in was.items() if nid in sigs and sigs[nid] is not None and shiboken6.isValid(it)
+                and getattr(it, "box_sig", None) == sigs[nid][0] and getattr(it, "box_def", None) is sigs[nid][1]}
+        if same:
+            stay = {id(it) for it in same.values()}
+            stay |= {id(x[0]) for x in (v.rubber, v.reverse, v.cut) if x} | {id(v.snap_ring)}      # (a link being dragged goes on)
+            for item in sc.items():
+                if item.parentItem() is None and id(item) not in stay:
+                    sc.removeItem(item)
+            v.keeper.forget(stay)
+        else:
+            sc.clear()
+            v.keeper.clear()
         for nid, node in list(here.items()) + list(self.pseudo.items()):
-            it = {ng.REROUTE: RerouteItem, ng.FRAME: FrameItem}.get(node["type"], NodeItem)(nid, node, self)
-            sc.addItem(it)
+            it = same.get(nid)
+            if it is not None:
+                it.node = node
+                at = QPointF(node.get("x", 0.0), node.get("y", 0.0))
+                if it.pos() != at:
+                    it.setPos(at)
+                if isinstance(it, NodeItem):
+                    it.typing = None                        # (the box typed in went with the rest)
+                    if it.inline or it.spectrum is not None:
+                        it.refresh_inline()
+            else:
+                it = {ng.REROUTE: RerouteItem, ng.FRAME: FrameItem}.get(node["type"], NodeItem)(nid, node, self)
+                if sigs.get(nid) is not None:
+                    it.box_sig, it.box_def = sigs[nid]
+                sc.addItem(it)
             v.items_by_id[nid] = it
             it.setSelected(nid in keep)
         for a_id, b_id, socket, out in links:
