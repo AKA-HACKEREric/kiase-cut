@@ -80,15 +80,14 @@ vec3 to_lin(vec3 c) { return mix(c / 12.92, pow(max((c + 0.055) / 1.055, 0.0), v
 vec3 to_enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
 
 bool baked = false;                // drawing on the small picture: uv is a place on the whole of it (0 - 1), its edges and its light are in it
-vec4 rd(vec2 uv) { return baked ? texture(source, uv) : src(uv); }
+vec4 rd(vec2 uv) { return texture(source, baked ? uv : ov_(uv)); }       // (one read either way: software OpenGL builds every read in the code, and the shader took half as long again to make with two)
 
 // (premultiplied) the picture at uv: nothing outside it when the bounds are extended
 vec4 tap(vec2 uv) {
-    if (baked) return texture(source, uv);
-    if (extend && !mirror && (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) return vec4(0.0);
-    if (mirror) uv = 1.0 - abs(1.0 - mod(uv, 2.0));              // 鏡像邊界: past the edge is the picture turned over it
-    vec4 c = src(uv);
-    if (linear_light && c.a > 0.0) c.rgb = to_lin(c.rgb / c.a) * c.a;
+    if (!baked && extend && !mirror && (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) return vec4(0.0);
+    if (!baked && mirror) uv = 1.0 - abs(1.0 - mod(uv, 2.0));    // 鏡像邊界: past the edge is the picture turned over it
+    vec4 c = rd(uv);
+    if (!baked && linear_light && c.a > 0.0) c.rgb = to_lin(c.rgb / c.a) * c.a;
     return c;
 }
 
@@ -244,18 +243,25 @@ vec4 shrunk(vec2 uv) {
 vec4 blurred(vec2 uv) {
     float sx = max(radius, 0.0);
     float sy = link_xy ? sx : max(radius_y, 0.0);
+    vec2 at = uv;
+    bool across;                                                               // the line along x (else along y)
     if (shrink_ > 0) {                                                         // (passes 0 - 2 on the small picture, the last one reads it)
         if (pass_index == 0) return shrunk(uv);
-        vec2 at = uv * ov_scale + ov_off;
+        at = uv * ov_scale + ov_off;
         if (pass_index == 4) {
             vec2 whole = src_px / ov_scale;
             return result(texture(source, (at * (whole - 2.0) + 1.0) / whole));
         }
         baked = true;
-        return pass_index == 1 ? line(at, vec2(1.0, 0.0), sx) : line(at, vec2(0.0, 1.0), sy);
+        across = pass_index == 1;
+    } else {
+        if (!separable) return pass_index == 3 ? src(uv) : box(uv, sx, sy);    // (all in the last pass)
+        across = pass_index == 3;
     }
-    if (!separable) return pass_index == 3 ? src(uv) : box(uv, sx, sy);        // (all in the last pass)
-    return pass_index == 3 ? line(uv, vec2(1.0, 0.0), sx) : line(uv, vec2(0.0, 1.0), sy);
+    // (two calls for the four lines: a driver puts line() and all it calls in again at every call - with four, software OpenGL
+    // took 7 s to make the shader where it had taken 3; with one, the direction is no constant and an Intel card drew the
+    // lines at half the speed)
+    return across ? line(at, vec2(1.0, 0.0), sx) : line(at, vec2(0.0, 1.0), sy);
 }
 
 // 限制範圍: only where the picture was (the blur does not spill past its edge)
