@@ -2358,5 +2358,92 @@ class TabTests(unittest.TestCase):
         self.assertEqual(ed.tabs, saved["tabs"])
 
 
+class KeptPictureTests(unittest.TestCase):
+    """A node is drawn once into a picture and that is put down frame after frame (NodeItem._paint_kept): it must show what
+    drawing the node afresh would, and be drawn again whenever what the node shows changes."""
+
+    def make(self):
+        from kiasecut import edit
+        ed, history, eff, ids, show = ShownClipTests.make(self)
+        history.do("移動節點", edit.move_graph_nodes, "pic", eff()["id"],            # (side by side: made at one place, they hide one another)
+                   {nid: (260.0 * i, 300.0) for i, nid in enumerate(ids.values())})
+        show()
+        return ed, history, eff, ids, show
+
+    def shot(self, ed, kept):
+        from kiasecut.ui import node_items
+        was, node_items.KEEP = node_items.KEEP, kept
+        try:
+            APP.processEvents()
+            return ed.view.grab().toImage().convertToFormat(QImage.Format_RGB32)
+        finally:
+            node_items.KEEP = was
+
+    def differ(self, a, b):
+        """How many pixels of two pictures differ by more than a little (text is not drawn to the same pixel by both ways)."""
+        import numpy as np
+        A = np.frombuffer(a.constBits(), np.uint8).reshape(a.height(), a.width(), 4).astype(int)
+        B = np.frombuffer(b.constBits(), np.uint8).reshape(b.height(), b.width(), 4).astype(int)
+        return int((np.abs(A - B).max(axis=2) > 90).sum())
+
+    def test_the_kept_picture_is_what_drawing_afresh_gives(self):
+        ed, history, eff, ids, show = self.make()
+        for zoom in (1.0, 0.5):
+            ed.view.resetTransform()
+            ed.view.scale(zoom, zoom)
+            kept, fresh = self.shot(ed, True), self.shot(ed, False)
+            self.assertLess(self.differ(kept, fresh), kept.width() * kept.height() * 0.004, zoom)
+        self.assertTrue(all(it._kept is not None for it in ed.view.items_by_id.values() if hasattr(it, "_kept")
+                            and ed.view.viewport().rect().intersects(ed.view.mapFromScene(it.sceneBoundingRect()).boundingRect())))
+
+    def test_a_value_changed_is_seen_at_once(self):
+        from kiasecut import edit
+        ed, history, eff, ids, show = self.make()
+        ed.view.fit()
+        before = self.shot(ed, True)
+        key = ng.param_key(ids["exposure"], "exposure")
+        history.do("調整", edit.set_param, "pic", "fx:" + eff()["id"], key, 3.25, 0)
+        show()
+        after = self.shot(ed, True)
+        self.assertGreater(self.differ(before, after), 0)
+        self.assertLess(self.differ(after, self.shot(ed, False)), after.width() * after.height() * 0.004)
+
+    def test_selecting_and_an_error_draw_it_again(self):
+        ed, history, eff, ids, show = self.make()
+        ed.view.fit()
+        it = ed.view.items_by_id[ids["exposure"]]
+        plain = self.shot(ed, True)
+        it.setSelected(True)
+        chosen = self.shot(ed, True)
+        self.assertGreater(self.differ(plain, chosen), 0)
+        it.setSelected(False)
+        it.set_error("壞了")
+        self.assertGreater(self.differ(plain, self.shot(ed, True)), 0)
+        it.set_error(None)
+        self.assertEqual(self.differ(plain, self.shot(ed, True)), 0)
+
+    def test_nodes_only_moved_are_put_there_without_building_the_graph_again(self):
+        from kiasecut import edit
+        ed, history, eff, ids, show = self.make()
+        items = dict(ed.view.items_by_id)
+        history.do("移動節點", edit.move_graph_nodes, "pic", eff()["id"], {ids["exposure"]: (640.0, -120.0)})
+        show()
+        self.assertEqual({k: id(v) for k, v in ed.view.items_by_id.items()}, {k: id(v) for k, v in items.items()})
+        it = ed.view.items_by_id[ids["exposure"]]
+        self.assertEqual((it.pos().x(), it.pos().y()), (640.0, -120.0))
+        self.assertIs(it.node, eff()["graph"]["nodes"][ids["exposure"]])
+        history.undo()
+        show()
+        self.assertIs(ed.view.items_by_id[ids["exposure"]], it)
+        self.assertNotEqual((it.pos().x(), it.pos().y()), (640.0, -120.0))
+        history.do("停用節點", edit.mute_graph_node, "pic", eff()["id"], ids["exposure"], True)     # (anything else: built again)
+        show()
+        self.assertIsNot(ed.view.items_by_id[ids["exposure"]], it)
+
+    def test_far_out_the_nodes_still_show_their_rows(self):
+        from kiasecut.ui.node_style import FAR
+        self.assertLessEqual(FAR, 0.15)
+
+
 if __name__ == "__main__":
     unittest.main()

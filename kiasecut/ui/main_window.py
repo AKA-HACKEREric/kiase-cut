@@ -240,6 +240,17 @@ def group_holder(c, group, create=False):
     return c.setdefault(group, {}) if create else (c.get(group) or {})
 
 
+def unplaced(c):
+    """Clip c as far as its picture goes: its node effects without where each node sits in the editor (a node moved there
+    changed nothing of the picture, and drawing the layer's small picture again made letting go of a node take half a second)."""
+    es = c.get("effects")
+    if not es or not any(isinstance(e.get("graph"), dict) for e in es):
+        return c
+    return dict(c, effects=[dict(e, graph=dict(e["graph"], nodes={
+        nid: {k: v for k, v in n.items() if k not in ("x", "y")} for nid, n in e["graph"]["nodes"].items()}))
+        if isinstance(e.get("graph"), dict) and isinstance(e["graph"].get("nodes"), dict) else e for e in es])
+
+
 def static_label(comp):
     """轉為靜態複合片段, or 轉為靜態元件 for a component."""
     return tr("轉為靜態元件") if components.is_component(comp) else tr("轉為靜態複合片段")
@@ -5393,8 +5404,8 @@ class MainWindow(QMainWindow):
         is not there), on a checkerboard; kept until the clip (or what it shows) changes."""
         cache = self.__dict__.setdefault("_layer_thumbs", {})
         comps = self.proj.get("compounds", {})
-        key = json.dumps([c, level["width"], level["height"], fonts.map_key()],   # (a compound clip holds
-                         sort_keys=True, default=str)                             # what it shows)
+        key = json.dumps([unplaced(c), level["width"], level["height"], fonts.map_key()],   # (a compound clip holds
+                         sort_keys=True, default=str)                                       # what it shows)
         pix = cache.get(key)
         if pix is not None:
             return pix

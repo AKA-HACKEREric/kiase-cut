@@ -3,8 +3,9 @@ import functools
 import json
 import math
 import sys
+import time
 import shiboken6
-from PySide6.QtCore import QLineF, QEvent, QPointF, QRectF, QSizeF, Qt, Signal
+from PySide6.QtCore import QLineF, QEvent, QPointF, QRectF, QSizeF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QMouseEvent, QPainter, QPainterPath, QPainterPathStroker, QPen, QTransform
 from PySide6.QtWidgets import QApplication, QScrollBar, QGraphicsItem, QGraphicsProxyWidget, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QPushButton
 
@@ -69,6 +70,78 @@ class DragButton(QPushButton):
             self.setDown(False)
 
 
+class Keeper:
+    """The nodes' kept pictures (NodeItem._paint_kept) seen from the view: while the zoom changes every picture is out of date
+    at once, and drawing them all afresh in one frame is what made zooming a big graph stutter. So a frame draws afresh only
+    for SHARE_MS; the nodes left over show their old picture stretched and get their turn in the next frames (the view is
+    drawn again until none is left). And the pictures of nodes not on screen go when all of them take more than LIMIT."""
+    SHARE_MS = 6.0
+    LIMIT = 256 << 20
+
+    def __init__(self, view):
+        self.view = view
+        self.sizes = {}                          # node item -> bytes of its picture
+        self.seen = set()                        # the items put down in the frame being drawn
+        self.k = self.was_k = None               # the zoom of this frame's out-of-date nodes, and of the frame before
+        self.start = 0                           # which of the out-of-date nodes (in the order they are drawn) is first to be drawn afresh
+        self.stamp, self.stamp_no = None, 0      # what every node's values come from, as last seen; a number that goes up when it changed
+        self.reset_frame()
+
+    def reset_frame(self):
+        self.asked, self.spent, self.since, self.left, self.next = 0, 0.0, None, False, None
+
+    def clear(self):
+        """The scene was built again: its items are gone."""
+        self.sizes, self.seen, self.start = {}, set(), 0
+
+    def begin(self):
+        self.seen = set()
+        ed = self.view.editor
+        stamp = (self.view.look, ed.t, repr(ed.params), repr(ed.sources), id(ed.media), id(ed.sounds), repr(ed.vfx_users),
+                 id(ed.thumbs), ed.show_thumbs, getattr(ed, "viewed", None), ed.eid, id(ed.graph))
+        if stamp != self.stamp:
+            self.stamp, self.stamp_no = stamp, self.stamp_no + 1
+            self.held = (ed.media, ed.sounds, ed.thumbs, ed.graph)       # (kept alive: an id() in the stamp is never given to another object meanwhile)
+        self.was_k, self.k = self.k, None
+        self.reset_frame()
+
+    def may_draw(self, k):
+        """A node whose picture is of another zoom asks whether it is drawn afresh in this frame."""
+        if self.k is None:
+            self.k = k
+            if k == self.was_k:                  # (the zoom has stopped: whoever is left, in order)
+                self.start = 0
+        i, self.asked = self.asked, self.asked + 1
+        if i < self.start or self.spent >= self.SHARE_MS:
+            self.left = True
+            if i >= self.start and self.next is None:
+                self.next = i
+            return False
+        self.since = time.perf_counter()
+        return True
+
+    def drew(self, item, size):
+        if self.since is not None:
+            self.spent += (time.perf_counter() - self.since) * 1000
+            self.since = None
+        self.sizes[item] = size
+
+    def used(self, item):
+        self.seen.add(item)
+
+    def end(self):
+        if self.left:                            # (the zoom still changing: the turn goes round, so no node waits for ever)
+            self.start = self.next or 0
+            QTimer.singleShot(0, self.view.viewport().update)
+        else:
+            self.start = 0
+        if sum(self.sizes.values()) > self.LIMIT:
+            for it in [it for it in self.sizes if it not in self.seen]:
+                del self.sizes[it]
+                if shiboken6.isValid(it):
+                    it.drop_kept()
+
+
 class GraphView(QGraphicsView):
     mouse_area = "node"                          # (按鍵行為: mousemap.py)
     backdropToggled = Signal()                   # the preview picture behind the nodes was shown or hidden
@@ -94,6 +167,8 @@ class GraphView(QGraphicsView):
         self.overlay = {}
         for orient, own in ((Qt.Horizontal, self.horizontalScrollBar()), (Qt.Vertical, self.verticalScrollBar())):
             self.overlay[orient] = self._overlay_bar(orient, own)
+        self.keeper = Keeper(self)
+        self.look = 0                            # goes up when what every node is drawn from changed (the sockets' colours, the theme): their kept pictures are drawn again
         self.items_by_id = {}
         self.link_items = []                     # [(Link, from node, to node, socket, output name)]
         self.links_of = {}                       # node id -> its link_items (index_links)
@@ -393,6 +468,7 @@ class GraphView(QGraphicsView):
         into a socket that holds one (it is read once, at the middle of the picture: Blender's implicit conversion)."""
         graph = self.editor.graph
         self.reader = ng.validate.reader(graph) if graph else None       # (what every output gives - one value or a picture - by what is linked in)
+        self.look += 1
         bad_links, bad_nodes = ng.validate.bad_links(graph) if graph else ({}, {})
         for nid, it in self.items_by_id.items():
             if isinstance(it, RerouteItem):
@@ -587,7 +663,13 @@ class GraphView(QGraphicsView):
 
     def _theme_changed(self):
         self.setBackgroundBrush(QColor(CANVAS))
+        self.look += 1
         self.viewport().update()
+
+    def paintEvent(self, e):
+        self.keeper.begin()
+        super().paintEvent(e)
+        self.keeper.end()
 
     def drawBackground(self, painter, rect):
         """The grid the nodes snap to: fine lines every GRID, stronger every five, fading out as the view zooms away."""

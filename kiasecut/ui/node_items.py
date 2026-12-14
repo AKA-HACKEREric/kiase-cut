@@ -1,7 +1,9 @@
 """Node editor: the boxes, reroutes, frames and links drawn on the graph (split from node_editor.py)."""
 import shiboken6
+import math
+import os
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QStyle, QStyleOptionButton, QGraphicsItem, QGraphicsProxyWidget, QGraphicsPathItem
 
 from .. import fx, nodegraph as ng, soundmeter
@@ -24,6 +26,8 @@ class _ScreenMove:
         return QPointF(self.e.screenPos())
 
 
+KEEP = os.environ.get("KIASECUT_NODE_KEEP", "1") != "0"         # a node's picture is kept between frames (NodeItem._paint_kept); 0: drawn afresh every frame
+KEEP_MAX_PX = 3_000_000                                        # (a node bigger than this on screen is drawn straight: zoomed far in, few are seen)
 SOUND_NODES = (ng.SOUND_SOURCE, ng.SOUND_LEVEL)
 SOUND_FIELDS = {"sndlevel": "level", "sndchannel": "channel"}     # (the rows of a 聲音來源 node)
 LFO_H = 56.0                                                    # (an LFO node: its wave over two seconds, drawn under its rows)
@@ -64,6 +68,8 @@ class NodeItem(QGraphicsItem):
         self.sizing = None                                  # while widened: (scene x at the press, width then)
         self.grip = None                                    # while a words box is dragged taller: {scene y at the press, its lines then}
         self.setAcceptHoverEvents(True)
+        self._kept = None                                   # its picture as last drawn: (pixmap, what it was drawn from, device px per px, the quick check it passed) - _paint_kept
+        self._laid = 0                                      # how many times its rows were laid out
         self._layout()
         self.inline = []                                    # [(parameter, CurveField)] the curves edited inside the node
         self.proxies = []                                   # [(proxy, row, grow)] the widgets inside the node: they follow its width while it is dragged
@@ -133,6 +139,7 @@ class NodeItem(QGraphicsItem):
 
     def _layout(self):
         node, rows = self.node, self.rows
+        self._laid += 1
         y = HEAD + PAD
 
         def add(kind, label, socket=None, p=None, panel=None, h=ROW, shown=None):
@@ -298,6 +305,7 @@ class NodeItem(QGraphicsItem):
             box = self.field_rect(r)
             proxy = QGraphicsProxyWidget(self)
             proxy.setWidget(w)
+            proxy.setCacheMode(QGraphicsItem.DeviceCoordinateCache)      # (the widget is drawn again only when it changes, not for every frame of the view)
             proxy.setGeometry(box)
             self.proxies.append((proxy, r, 0))
             w.set_value(self.editor.node_values(self.nid).get(q.name))
@@ -309,6 +317,7 @@ class NodeItem(QGraphicsItem):
         box = self.field_rect(r)
         proxy = QGraphicsProxyWidget(self)
         proxy.setWidget(w)
+        proxy.setCacheMode(QGraphicsItem.DeviceCoordinateCache)      # (the widget is drawn again only when it changes, not for every frame of the view)
         proxy.setGeometry(box.adjusted(-4, 0, 4, 0))
         self.proxies.append((proxy, r, 4))
         w.set_stops(fx.gradient_stops(self.editor.node_values(self.nid).get(q.name)))
@@ -326,6 +335,7 @@ class NodeItem(QGraphicsItem):
         w.setMinimumSize(0, 0)
         proxy = QGraphicsProxyWidget(self)
         proxy.setWidget(w)
+        proxy.setCacheMode(QGraphicsItem.DeviceCoordinateCache)      # (the widget is drawn again only when it changes, not for every frame of the view)
         proxy.setGeometry(QRectF(10, r["y"] + 2, self.w - 20, r["h"] - 4))
         self.proxies.append((proxy, r, 0))
         w.changed.connect(lambda box: self.editor.meter_live(self.nid, box))
@@ -613,6 +623,113 @@ class NodeItem(QGraphicsItem):
     def paint(self, p, option, widget=None):
         ex = exporting(self)
         lod = (FAR * 0.75 if ex.get("simplify") else 1.0) if ex else option.levelOfDetailFromTransform(p.worldTransform())   # (匯出節點圖: every detail, or 簡化顯示 as zoomed out)
+        if ex or lod < FAR or widget is None or not KEEP or not self._paint_kept(p, lod, widget):
+            self._draw(p, lod, ex)
+
+    # -- its picture, kept ---------------------------------------------------------------------------------
+    # Drawing a node is a few hundred painter calls made from Python (about half a millisecond), and the whole view is drawn
+    # again for every step of a drag, a pan or a zoom. So the node is drawn once into a picture at the size it has on screen
+    # and that is put down until what it shows changes (_look) or the zoom does.
+    def _look(self, vals):
+        """What the node's picture is drawn from, as something to compare: when it is the same, so is the picture."""
+        ed, node = self.editor, self.node
+        t = node["type"]
+        view = getattr(ed, "view", None)
+        hops = tuple((k, h.off) for k, h in self.hops.items() if h.off) if self.hops else ()
+        src = ed.sources.get(self.nid)
+        viewed = getattr(ed, "viewed", None)
+        extra = ()
+        if t in SOUND_NODES or t == ng.LFO:                       # (they show a number at the playhead, the names of sounds)
+            extra = (ed.t, ed.meter_number(self.nid) if t == ng.SOUND_LEVEL else None,
+                     ed.lfo_number(self.nid) if t == ng.LFO and ng.LFO_TIME not in self.linked else None,
+                     tuple(ed.sound_name(self.nid, SOUND_FIELDS[r["kind"]]) for r in self.rows if r["kind"] in SOUND_FIELDS))
+        elif t == ng.SOURCE and node.get("kind") in MEDIA_LABELS:
+            extra = ed.media_name(node["kind"], src or {})
+        elif t == ng.GROUP:
+            extra = ed.vfx_users.get(node.get("vfx"), 0)
+        thumbs = tuple(img.cacheKey() if img is not None else None
+                       for img in (ed.thumb_image(self.nid, r["p"]) for r in self.rows if r["kind"] == "thumb")) if ed.show_thumbs else ()
+        return (getattr(view, "look", 0), self._laid, self.w, self.h, self.isSelected(), self.error, self.hover_key(self._hover), self.typing, hops,
+                repr(vals.vals), vals.shape, repr(vals.color), repr(src) if src else None,
+                viewed if viewed and viewed[0] == self.nid else None, extra, thumbs)
+
+    def hover_key(self, pos):
+        """What of the node the pointer at pos (item coordinates, or None) lights: the field under it, and whether it is in the
+        field's tick box."""
+        hit = self.field_at(pos) if pos is not None else None
+        if hit is None:
+            return None
+        r, cell = hit
+        tick = r["kind"] == "live" or (r["kind"] == "param" and r["p"] is not None and r["p"].type == "bool")
+        return r["y"], cell, tick and QRectF(self.w - 10 - ROW + 4, r["y"] + 4, ROW - 8, ROW - 8).contains(pos)
+
+    def drop_kept(self):
+        self._kept = None
+
+    def _paint_kept(self, p, lod, widget):
+        """Put the node's kept picture down, drawing it first when it is not there or no longer true. False: not kept (too big
+        on screen, or turned by the painter) - the caller draws the node itself."""
+        t = p.worldTransform()
+        if t.m12() or t.m21() or t.m13() or t.m23() or t.m11() <= 0 or abs(t.m11() - t.m22()) > 1e-9:
+            return False
+        dpr = p.device().devicePixelRatioF()
+        k = t.m11() * dpr                                    # (device px for one of the node's)
+        box = self.boundingRect()
+        w, h = math.ceil(box.width() * k) + 2, math.ceil(box.height() * k) + 2
+        if w * h > KEEP_MAX_PX:
+            self._kept = None
+            return False
+        keeper = getattr(widget.parent(), "keeper", None)        # (the view's: how much may be drawn afresh in one frame, how much is kept)
+        kept = self._kept
+        # (first what costs next to nothing: when the editor's values are the ones the picture was checked against (the view's
+        #  keeper stamps them once a frame) and nothing of the node's own changed, its values need not even be read)
+        quick = None if keeper is None or self.node["type"] in SOUND_NODES or self.node["type"] == ng.LFO else \
+            (keeper.stamp_no, self._laid, self.w, self.h, self.isSelected(), self.error, self.hover_key(self._hover), self.typing,
+             tuple((key, h.off) for key, h in self.hops.items() if h.off) if self.hops else ())
+        if kept is not None and quick is not None and kept[3] == quick:
+            vals, look = None, kept[1]
+        else:
+            vals = self.editor.node_values(self.nid)
+            look = self._look(vals)
+            if kept is not None and kept[1] == look:
+                kept = self._kept = (kept[0], look, kept[2], quick)
+        fresh = kept is not None and kept[1] == look and abs(kept[2] - k) < 1e-9
+        if not fresh and kept is not None and kept[1] == look and keeper is not None and not keeper.may_draw(k):
+            # (only the zoom changed and this frame has drawn its share: the old picture stretched, its turn comes in a frame or two)
+            x, y = t.map(box.topLeft()).x(), t.map(box.topLeft()).y()
+            p.save()
+            p.setWorldTransform(QTransform())
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            p.drawPixmap(QRectF(x, y, box.width() * t.m11(), box.height() * t.m11()), kept[0],
+                         QRectF(1, 1, box.width() * kept[2], box.height() * kept[2]))
+            p.restore()
+            return True
+        if not fresh:
+            pix = QPixmap(w, h)
+            pix.fill(Qt.transparent)
+            q = QPainter(pix)
+            q.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+            q.setFont(p.font())
+            q.translate(1, 1)
+            q.scale(k, k)
+            q.translate(-box.left(), -box.top())
+            self._draw(q, lod, None, vals)
+            q.end()
+            pix.setDevicePixelRatio(dpr)
+            kept = self._kept = (pix, look, k, quick)
+            if keeper is not None:
+                keeper.drew(self, w * h * 4)
+        if keeper is not None:
+            keeper.used(self)
+        at = t.map(box.topLeft())                            # (on whole device px: a picture put down between two is blurred)
+        p.save()
+        p.setWorldTransform(QTransform())
+        p.setRenderHint(QPainter.SmoothPixmapTransform, False)
+        p.drawPixmap(QPointF((round(at.x() * dpr) - 1) / dpr, (round(at.y() * dpr) - 1) / dpr), kept[0])
+        p.restore()
+        return True
+
+    def _draw(self, p, lod, ex, vals=None):
         selected, error = shown_selected(self), shown_error(self)
         if lod < FAR:                                       # (zoomed far out: a box in the node's colour, its rows are too small to read)
             col = QColor(WRONG) if error else head_colour(self.node)
@@ -662,7 +779,7 @@ class NodeItem(QGraphicsItem):
             p.drawText(QRectF(8, 0, self.w - 16, HEAD), Qt.AlignVCenter | Qt.AlignRight, tag)
         f.setBold(False)
         p.setFont(f)
-        vals = self.editor.node_values(self.nid)
+        vals = vals or self.editor.node_values(self.nid)
         for r in self.rows:
             y, kind = r["y"], r["kind"]
             row = QRectF(10, y, self.w - 20, ROW)
@@ -915,8 +1032,8 @@ class NodeItem(QGraphicsItem):
 
     def hoverMoveEvent(self, e):
         self.setCursor(Qt.SizeHorCursor if self.edge_at(e.pos()) else Qt.SizeVerCursor if self.grip_row(e.pos()) else Qt.ArrowCursor)
-        was, self._hover = self.field_at(self._hover) if self._hover is not None else None, e.pos()
-        if self.field_at(e.pos()) != was:                    # (repaint only when the field under the mouse changed)
+        was, self._hover = self.hover_key(self._hover), e.pos()
+        if self.hover_key(e.pos()) != was:                   # (repaint only when what the mouse lights changed)
             self.update()
         super().hoverMoveEvent(e)
 
