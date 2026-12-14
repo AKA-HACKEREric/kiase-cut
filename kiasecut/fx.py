@@ -94,6 +94,7 @@ class FilterDef:
         self.shared = False                      # @shared: only the last pass looks at output_index, the ones before it are drawn once for every output asked
         self.alone = []                          # @alone: outputs the last pass draws from nothing the earlier passes drew (they are not drawn for it)
         self.skips = []                          # @skip: (first pass, last pass, conditions): not drawn while the conditions hold
+        self.jumps = None                        # @jumps: (first pass, last pass, [number parameters], conditions) - jump flooding passes, see Engine._skipped
         self.mipmaps = set()                     # @mipmap: @levels passes whose picture gets its smaller copies after it is drawn (read with textureLod)
         self.slots = {}                          # @slot: {pass: name}: the @levels passes of one name draw into one picture (else each has its own)
         self.bakes = []                          # @bake: menu / bool / int parameters written into the shader as constants (one compile per setting; the driver drops the branches left unused)
@@ -398,6 +399,11 @@ def parse(text, ref, fallback_name="效果"):
                 alone += shlex.split(rest)
             elif key == "skip":                           # (read once every @param is known)
                 skips.append((line, rest))
+            elif key == "jumps":                          # @jumps 1-14 size falloff_size : kind == 閾值 - see Engine._skipped
+                m = re.match(r"\s*(\d+)\s*-\s*(\d+)((?:\s+\w+)*)\s*:\s*(\w+)\s*(==|!=)\s*(.+)$", rest)
+                if m:
+                    head["jumps"] = (int(m.group(1)), int(m.group(2)), m.group(3).split(),
+                                     [(m.group(4), m.group(5) == "!=", [v.strip() for v in m.group(6).split("|")])])
             elif key == "step":                           # @step amount name...: the step of those number parameters
                 steps.append((line, rest))
             elif key == "px":                             # @px [1080] name...: those numbers are px (read once every @param is known)
@@ -532,6 +538,7 @@ def parse(text, ref, fallback_name="效果"):
             d.error = d.error or tr("@input {iname}：「{pname}」不是數字參數").format(iname=iname, pname=pname)
     d.outputs = outputs
     d.shared, d.alone, d.skips = head.get("shared", False), alone, skipped
+    d.jumps = head.get("jumps")
     d.bakes = bakes
     d.src_label = head.get("source") or d.src_label
     for way, name, kind, label in sockets:
@@ -1591,7 +1598,7 @@ class Engine:
         if parts:
             fill(parts[0])
         self.ctx.disable(self.mgl.BLEND)
-        run = (d, prog, vao, values, src, w, h, (w / unit, h / unit), targets, self._skipped(d, values), parts)
+        run = (d, prog, vao, values, src, w, h, (w / unit, h / unit), targets, self._skipped(d, values, w, h, (w / unit, h / unit), sources), parts)
         last = d.passes - 1
         if not (d.shared and last > 0):
             return [self._chain(run, 0, d.passes, src, [], k, dst) for k, dst in outs]
@@ -1606,12 +1613,28 @@ class Engine:
         return results
 
     @staticmethod
-    def _skipped(d, values):
-        """The passes of filter d that its settings (@skip) leave undrawn."""
-        if not d.skips:
-            return ()
-        named_values = named(d, values)
-        return {i for first, last, conds in d.skips if _holds(conds, named_values) for i in range(first, last + 1)}
+    def _skipped(d, values, w=0, h=0, canvas=None, sources=()):
+        """The passes of filter d that its settings (@skip) leave undrawn - and, of its jump flooding passes (`@jumps 1-14 size
+        falloff_size : kind == 閾值`: while the condition holds pass 1 looks 2^13 of its pixels away, each one after it half as far,
+        pass 14 one pixel), those that look further than the picture (w x h px, canvas: its size in canvas px) is long - every pixel
+        they read is outside it - or than four times the reach asked for (the sum of the numbers named, canvas px, when none of them
+        is read from a picture): a pixel takes what is within that reach from the passes that are left (twice the reach gave another
+        nearest pixel in a few places of 2 masks in 60, four times in none)."""
+        skip = set()
+        named_values = named(d, values) if d.skips or d.jumps else None
+        if d.skips:
+            skip = {i for first, last, conds in d.skips if _holds(conds, named_values) for i in range(first, last + 1)}
+        if d.jumps and canvas and _holds(d.jumps[3], named_values):
+            first, last, names = d.jumps[:3]
+            tw, th = Engine.level_size(d, first, values, w, h, canvas) if first < len(d.levels) else (w, h)
+            far = max(tw, th)
+            if names and not any(n in (sources or ()) for n in names):
+                try:
+                    far = min(far, 4.0 * (sum(abs(float(values[n])) for n in names) * tw / canvas[0] + 2.0))
+                except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                    pass
+            skip.update(i for i in range(first, last + 1) if 2 ** (last - i) >= far)
+        return skip
 
     def _chain(self, run, first, stop, read, made, output, dest, whole=True):
         """Draw passes first .. stop - 1 of a run (see run_outputs) from picture read, the earlier passes' sizes and
