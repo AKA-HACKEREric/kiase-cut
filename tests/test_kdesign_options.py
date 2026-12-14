@@ -1,0 +1,90 @@
+"""KiaseDesign's own 偏好設定 (options.py): its four pages come first in the settings dialog (KiaseCut's dialog keeps none of
+them); 確定 / 套用 keeps what they hold in KiaseDesign's settings and puts it to use on every tab's canvas: the arrow keys'
+step, 吸附到物件 / 像素 / 參考線 / 格線, the snap distance, the snap lines shown or not, the grid; a new document takes its
+artboard size and fill from 新文件."""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from kiasedesign.app import make_app  # noqa: E402
+
+APP = make_app([])
+
+from kiasedesign import document, options, prefs, shots  # noqa: E402
+from kiasedesign.window import DesignWindow  # noqa: E402
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        st = prefs.own()
+        for k in options.DEFAULTS:
+            st.remove(options.PREFIX + k)
+        self.addCleanup(lambda: [prefs.own().remove(options.PREFIX + k) for k in options.DEFAULTS])
+        self.w = w = DesignWindow(*document.demo())
+        w.resize(1400, 900)
+        w.show()
+        shots.settle(5)
+        self.addCleanup(self.close)
+
+    def close(self):
+        self.w.shutdown()
+        self.w.close()
+        self.w.deleteLater()
+        shots.settle()
+
+
+class OptionTests(Base):
+    def test_defaults_are_used_on_the_canvas(self):
+        pv = self.w.preview
+        self.assertEqual(pv.nudge_steps, (1.0, 10.0))
+        self.assertTrue(pv.snap_objects and pv.whole_px and pv.show_snap_lines)
+        self.assertEqual(pv.grid_size, options.DEFAULTS["grid_size"])
+
+    def test_the_dialog_shows_kiasedesigns_pages_first_and_applies_them(self):
+        dlg = prefs.dialog(self.w)
+        self.addCleanup(dlg.deleteLater)
+        shown = [dlg.keys[i] for i in range(dlg.categories.count()) if not dlg.categories.item(i).isHidden()]
+        self.assertEqual(shown[:4], [k for k, _ in options.PAGES])
+        self.assertEqual(dlg.categories.currentRow(), dlg.keys.index("design_snap"))
+        dlg._build_all()
+        f = dlg.design_fields
+        f["nudge"].setValue(2)
+        f["nudge_big"].setValue(25)
+        f["snap_objects"].setChecked(False)
+        f["smart_guides"].setChecked(False)
+        f["grid_size"].setValue(16)
+        f["new_width"].setValue(400)
+        f["new_height"].setValue(300)
+        f["new_fill"].set("")
+        self.assertTrue(dlg.changed())
+        dlg.applied.connect(lambda v: prefs.applied(self.w, dlg, v))
+        dlg.apply()
+        pv = self.w.preview
+        self.assertEqual(pv.nudge_steps, (2.0, 25.0))
+        self.assertFalse(pv.snap_objects)
+        self.assertFalse(pv.show_snap_lines)
+        self.assertEqual(pv.grid_size, 16)
+        self.assertEqual(options.get("nudge_big"), 25.0)
+        doc = self.w.new_document()                                          # (no artboard: 新增畫板 makes one of the size set)
+        self.assertEqual(doc.session.boards(), [])
+        kid = self.w.new_artboard(self.w.design.new_size)
+        lvl = doc.session.root["compounds"][kid]
+        self.assertEqual((lvl["width"], lvl["height"]), (400, 300))
+        self.assertFalse(lvl.get("design_fill_on", True))
+        self.assertEqual(self.w.preview.nudge_steps, (2.0, 25.0))            # (a new tab's canvas too)
+
+    def test_snap_to_objects_off_settles_only_on_lines(self):
+        pv = self.w.preview
+        other = [(100.0, 200.0, 100.0, 200.0)]
+        dx, _dy, _g = pv._snap((0.0, 50.0, 0.0, 50.0), 52.0, 0.0, other, 7.0)
+        self.assertEqual(dx, 50.0)                                            # (its right edge onto the other's left)
+        pv.snap_objects = False
+        dx, _dy, _g = pv._snap((0.0, 50.0, 0.0, 50.0), 52.0, 0.0, other, 7.0)
+        self.assertEqual(dx, 52.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

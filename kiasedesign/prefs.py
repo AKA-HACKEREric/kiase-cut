@@ -23,7 +23,7 @@ GROUP = N_("KiaseDesign")
 SCOPE = "design"           # (its own place: a key of KiaseCut's window is no clash - the two never take keys in one window)
 EDITOR_SCOPES = (SCOPE, "preview", "node")      # (the places KiaseDesign has: what its 快速鍵 page shows)
 # (id, label, keys) - Lunacy's keys, and after them KiaseCut's for the same thing where they mean nothing else here (the
-# user's habits from editing: X deletes, Shift+D / Alt+D / Ctrl+Shift+C make a copy, Ctrl+Up / Down move a layer, H hides,
+# user's habits from editing: X deletes, Shift+D / Ctrl+Shift+C make a copy (Alt+D is 靠右對齊, Lunacy's), Ctrl+Up / Down move a layer, H hides,
 # Alt+L locks, F2 renames). Where the two differ (Ctrl+D: a copy here, 取消選取 there; R: 矩形 here, rotate there;
 # Ctrl+Shift+X: 排除 here) Lunacy's stays.
 COMMANDS = (
@@ -39,7 +39,7 @@ COMMANDS = (
     ("design.bool.union", N_("聯集"), ("Ctrl+Shift+U",)), ("design.bool.subtract", N_("差集"), ("Ctrl+Shift+P",)),
     ("design.bool.intersect", N_("交集"), ("Ctrl+Shift+I",)), ("design.bool.xor", N_("排除"), ("Ctrl+Shift+X",)),
     ("design.undo", N_("復原（設計）"), ("Ctrl+Z",)), ("design.redo", N_("重做（設計）"), ("Ctrl+Shift+Z", "Ctrl+Y")),
-    ("design.delete", N_("刪除圖層"), ("Delete", "Backspace", "X")), ("design.duplicate", N_("複製圖層 / 畫板"), ("Ctrl+D", "Shift+D", "Alt+D", "Ctrl+Shift+C")),
+    ("design.delete", N_("刪除圖層"), ("Delete", "Backspace", "X")), ("design.duplicate", N_("複製圖層 / 畫板"), ("Ctrl+D", "Shift+D", "Ctrl+Shift+C")),
     ("design.copy", N_("複製（設計）"), ("Ctrl+C",)), ("design.cut", N_("剪下（設計）"), ("Ctrl+X",)),
     ("design.paste", N_("貼上（設計）"), ("Ctrl+V",)), ("design.select_all", N_("全選（設計）"), ("Ctrl+A",)),
     ("design.paste_here", N_("貼在滑鼠位置"), ("Ctrl+Shift+V",)),
@@ -53,11 +53,15 @@ COMMANDS = (
     ("design.new_artboard", N_("新增畫板"), ()), ("design.group", N_("群組（設計）"), ("Ctrl+G",)),
     ("design.up", N_("上移一層"), ("Ctrl+]", "Ctrl+Up")), ("design.down", N_("下移一層"), ("Ctrl+[", "Ctrl+Down")),
     ("design.rename", N_("重新命名圖層"), ("F2",)),
+    ("design.align.left", N_("靠左對齊"), ("Alt+A",)), ("design.align.right", N_("靠右對齊"), ("Alt+D",)),
+    ("design.align.top", N_("靠上對齊"), ("Alt+W",)), ("design.align.bottom", N_("靠下對齊"), ("Alt+S",)),
+    ("design.align.hcenter", N_("水平置中對齊"), ("Alt+H",)), ("design.align.vcenter", N_("垂直置中對齊"), ("Alt+V",)),
+    ("design.distribute.h", N_("水平平均分佈"), ("Alt+Shift+H",)), ("design.distribute.v", N_("垂直平均分佈"), ("Alt+Shift+V",)),
     ("design.zoom100", N_("100%"), ("Ctrl+0",)), ("design.fit_all", N_("全部顯示"), ("Ctrl+1",)),
     ("design.fit_selection", N_("顯示選取"), ("Ctrl+2",)), ("design.fit_width", N_("符合寬度"), ("Ctrl+3",)),
     ("design.fit_height", N_("符合高度"), ("Ctrl+4",)), ("design.zoom_in", N_("放大（設計）"), ("Ctrl+=", "Ctrl++")),
     ("design.zoom_out", N_("縮小（設計）"), ("Ctrl+-",)), ("design.rulers", N_("尺規"), ("Ctrl+R",)),
-    ("design.grid", N_("格線（設計）"), ("Ctrl+'",)), ("design.new", N_("新增文件"), ("Ctrl+N",)),
+    ("design.grid", N_("格線（設計）"), ("Ctrl+'",)), ("design.layout_grids", N_("版面格線"), ("Ctrl+Shift+4",)), ("design.new", N_("新增文件"), ("Ctrl+N",)),
     ("design.open", N_("開啟文件…"), ("Ctrl+O",)), ("design.save", N_("儲存文件"), ("Ctrl+S",)),
     ("design.save_as", N_("另存新檔…（設計）"), ("Ctrl+Shift+S",)),
     ("design.close_tab", N_("關閉分頁"), ("Ctrl+W",)), ("design.next_tab", N_("下一個分頁"), ("Ctrl+Tab",)),
@@ -150,16 +154,19 @@ def load():
     return key
 
 
-PAGES = ("habits", "shortcuts", "mouse")
+PAGES = ("design_snap", "design_grid", "design_new", "design_ui", "habits", "shortcuts", "mouse")
 
 
 def dialog(parent):
-    """KiaseCut's settings dialog showing only 使用習慣, 快速鍵 and 按鍵行為 (the other pages are KiaseCut's)."""
-    from kiasecut.ui.settings_dialog import PAGES as ALL, SettingsDialog
+    """KiaseCut's settings dialog showing KiaseDesign's own pages (options.py) and 使用習慣, 快速鍵 and 按鍵行為 (the other
+    pages are KiaseCut's)."""
+    from kiasecut.ui.settings_dialog import SettingsDialog
+
+    from . import options
     st = QSettings(*SETTINGS)
     root = app_root(st)
-    dlg = SettingsDialog(parent, root, root, root, 5, root_dir=root)
-    keys = [k for k, *_ in ALL]
+    dlg = SettingsDialog(parent, root, root, root, 5, root_dir=root, extra_pages=options.page_specs())
+    keys = dlg.keys
     for i, k in enumerate(keys):
         it = dlg.categories.item(i)
         if it is not None:
@@ -170,15 +177,23 @@ def dialog(parent):
 
 
 def run_dialog(parent):
-    """The dialog; on OK the habits are saved and used, the editors have saved the sets (SettingsDialog._accept)."""
-    from kiasecut.ui import habits
+    """The dialog; on OK or 套用 KiaseDesign's own settings and the habits are saved and used, the editors have saved the
+    sets (SettingsDialog._commit)."""
     dlg = dialog(parent)
-    if dlg.exec() != QDialog.Accepted:
-        return False
-    v = dlg.values()
+    dlg.applied.connect(lambda v: applied(parent, dlg, v))
+    return dlg.exec() == QDialog.Accepted
+
+
+def applied(win, dlg, v):
+    """What the dialog holds put to use (its 確定 / 套用: SettingsDialog.applied)."""
+    from kiasecut.ui import habits
+
+    from . import options
+    options.save(options.read(dlg))
     st = QSettings(*SETTINGS)
     habits.state.update(v["habits"])
     habits.save(st)
     habits.apply()
     shortcuts.apply()
-    return True
+    if hasattr(win, "use_options"):
+        win.use_options()

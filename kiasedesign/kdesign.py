@@ -58,7 +58,8 @@ ASSET_NAME = re.compile(r"^assets/([0-9a-f]{64})(\.[A-Za-z0-9]{1,10})?$")
 KINDS = {"image": (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".tif", ".tiff", ".avif", ".heic", ".exr"),
          "video": (".mp4", ".mov", ".mkv", ".webm", ".avi"), "font": (".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2")}
 ARTBOARD_KEYS = {"design_fill": None, "design_fill_on": None, "design_clip": None, "static": None, "tracks": None}
-BOARD_OWN = {"design_paint": "paint", "design_opacity": "opacity", "design_blend": "blend", "design_effects": "effects"}
+BOARD_OWN = {"design_paint": "paint", "design_opacity": "opacity", "design_blend": "blend", "design_effects": "effects",
+             "design_grids": "layout_grids", "design_slices": "slices"}
 
 
 class Damaged(ValueError):

@@ -23,7 +23,7 @@ import os
 import pickle
 import uuid
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QStackedWidget, QTextEdit, QWidget)
@@ -36,7 +36,7 @@ from kiasecut.ui.dockmodel import Group, Split
 from kiasecut.ui.layers import THUMB_H
 from kiasecut.ui.node_editor import NodeEditor
 
-from . import autosave, clipboard, document, freefile, kdesign, pastein, prefs, sysclip
+from . import autosave, clipboard, document, freefile, kdesign, options, pastein, prefs, sysclip
 from kiasecut.ui.canvas import Navigation, Tools
 
 from .canvas import PIXEL_GRID, Canvas
@@ -200,6 +200,8 @@ class DesignWindow(QMainWindow):
         self.side_w = SIDE_W
         self.platform = "網頁"
         self.workspace = (theme.hex("pv_surround"), 100.0)
+        if options.get("workspace_color"):                 # (偏好設定 > 新文件: 工作區顏色)
+            self.workspace, self._workspace_set = (options.get("workspace_color"), 100.0), True
         self.nav = Navigation(self.canvas_tools, self)
         self.nav.textAt.connect(lambda x, y: self.add_text((x, y)))
 
@@ -339,6 +341,7 @@ class DesignWindow(QMainWindow):
         s = doc.session
         s.changed.connect(lambda d=doc: d is self.doc and self.refresh())
         s.changed.connect(lambda d=doc: self.update_tab(d))
+        s.selectionChanged.connect(lambda d=doc: setattr(d.canvas, "picked_slice", None))      # (a layer / artboard picked: no slice)
         s.selectionChanged.connect(lambda d=doc: d is self.doc and self.refresh())
         pv = doc.canvas.preview
         self.stage.canvases.addWidget(pv)
@@ -346,8 +349,13 @@ class DesignWindow(QMainWindow):
         pv.shapeDrawn.connect(lambda key, rect: self.add_shape(key, rect))
         self.canvas_tools.watch(pv)                      # (a shape / a path done, V over the canvas: back to 選取)
         pv.surround = self._surround()
-        pv.pixel_grid = PIXEL_GRID if self.pixel_grid_on() else 0.0
+        pv.pixel_grid = self.pixel_grid_from() if self.pixel_grid_on() else 0.0
         pv.whole_px = True                               # (a drag ends on whole px; Ctrl: free, with the fractions shown)
+        options.apply(pv)                                # (偏好設定: 微調與吸附, 格線與參考線 - whole_px is 吸附到像素)
+        doc.canvas.show_grids = self.layout_grids_on()
+        s.new_fill = options.get("new_fill")             # (偏好設定 > 新文件: a new artboard's fill)
+        if options.get("remember_view"):                 # (尺規 / 格線 as they were last left)
+            pv.show_rulers, pv.show_grid = options.get("show_rulers"), options.get("show_grid")
         pv.grab_keys = self._grab_free                   # (G / S grab as in KiaseCut; R is 矩形 here: never a key a KiaseDesign command has)
         pv.penFinished.connect(self.on_pen_finished)
         pv.pencilFinished.connect(lambda parts: self.on_pen_finished(parts, "鉛筆"))
@@ -356,6 +364,10 @@ class DesignWindow(QMainWindow):
         doc.canvas.componentDropped.connect(lambda kid, x, y, d=doc: d is self.doc and self.place_component(kid, (x, y)))
         pv.regionChanged.connect(lambda _r, d=doc: d is self.doc and self.place_label())          # (the view moved or zoomed)
         doc.canvas.tools = self.canvas_tools
+        doc.canvas.toolClicked.connect(lambda tool, pos, d=doc: d is self.doc and self.on_tool_click(tool, pos))
+        doc.canvas.sliceDrawn.connect(lambda x, y, w, h, d=doc: d is self.doc and self.add_slice((x, y, w, h)))
+        doc.canvas.slicePicked.connect(lambda kid, sid, d=doc: d is self.doc and self.pick_slice(kid, sid))
+        doc.canvas.show_slices = self.slices_on()
         doc.canvas.pageShown.connect(lambda d=doc: d is self.doc and self.fit_all())
         from .gradienthandles import GradientHandles
         doc.canvas.gradient = GradientHandles(doc.canvas, lambda d=doc: self.design.gradient_target() if d is self.doc else None)
@@ -379,7 +391,21 @@ class DesignWindow(QMainWindow):
     def new_document(self):
         """+ / 新增: a new, empty document in a tab of its own, in front."""
         self._untitled += 1
-        return self._show_new(Document(*document.new(), tr("未命名 {n}").format(n=self._untitled)))
+        root, kid = document.new_empty()                   # (no artboard: the user makes them - the artboard tool, 新增畫板)
+        return self._show_new(Document(root, kid, tr("未命名 {n}").format(n=self._untitled)))
+
+    @staticmethod
+    def _first_level(root):
+        """The level a document opens at: its first artboard, else its first page's pasteboard (made when it has none; a
+        document with no page gets an empty one)."""
+        edit.ROOTS.append(root)
+        try:
+            kid = document.first_level(root, make=True)
+            if kid is None:
+                kid = document.add_page(root, empty=True)["pasteboard"]
+        finally:
+            edit.ROOTS.pop()
+        return kid
 
     def _show_new(self, doc):
         self._add_doc(doc)
@@ -418,13 +444,7 @@ class DesignWindow(QMainWindow):
         except Exception as exc:                             # (a file no rule above foresaw: told, never a crash)
             self.failed(tr("無法開啟「{name}」").format(name=name), exc)
             return None
-        kid = document.first_artboard(root)
-        if kid is None:                                      # (a file without one artboard: the window shows artboards)
-            edit.ROOTS.append(root)
-            try:
-                kid = document.add_page(root)["artboards"][0]["kid"]
-            finally:
-                edit.ROOTS.pop()
+        kid = self._first_level(root)
         prefs.add_recent(path)
         return self._show_new(Document(root, kid, path=path, kept=kept))
 
@@ -439,7 +459,7 @@ class DesignWindow(QMainWindow):
         except Exception as exc:
             self.failed(tr("無法開啟「{name}」").format(name=name), exc)
             return None
-        kid = document.first_artboard(root)
+        kid = self._first_level(root)
         prefs.add_recent(path)
         doc = self._show_new(Document(root, kid, path=path, free=src))
         if src.warnings:
@@ -709,6 +729,11 @@ class DesignWindow(QMainWindow):
         if self.topbar is not None and self.topbar.tabs.currentIndex() != i:
             self.topbar.tabs.setCurrentIndex(i)
         self.stage.canvases.setCurrentWidget(self.preview)
+        if self.topbar is not None:                         # (尺規 / 格線: this tab's)
+            for act, on in ((self.topbar.rulers, self.preview.show_rulers), (self.topbar.grid, self.preview.show_grid)):
+                act.blockSignals(True)
+                act.setChecked(bool(on))
+                act.blockSignals(False)
         self.layers.opened = set()
         self.doc.boards_seen = set()
         self._sync_home()
@@ -885,7 +910,7 @@ class DesignWindow(QMainWindow):
             if path and any(d.path and os.path.normcase(d.path) == os.path.normcase(path) for d in self.docs):
                 path = None                                          # (open already, as saved: this one beside it)
             title = t.get("title") or tr("未命名")
-            kid = document.first_artboard(root)
+            kid = self._first_level(root)
             doc = Document(root, kid, untitled=title if path else tr("{name}（復原）").format(name=title), path=path,
                            kept=kept if path else None)
             doc.mark_unsaved()
@@ -1488,8 +1513,29 @@ class DesignWindow(QMainWindow):
         """像素格線: a line along every artboard px from PIXEL_GRID % on, on every tab's canvas."""
         self._pixel_grid = bool(on)
         for d in self.docs:
-            d.canvas.preview.pixel_grid = PIXEL_GRID if on else 0.0
+            d.canvas.preview.pixel_grid = self.pixel_grid_from() if on else 0.0
             d.canvas.preview.update()
+
+    @staticmethod
+    def pixel_grid_from():
+        """The zoom % the pixel grid shows from (偏好設定 > 格線與參考線)."""
+        return float(options.get("pixel_grid_from") or PIXEL_GRID)
+
+    def use_options(self):
+        """偏好設定 changed (its 確定 / 套用): every tab's canvas, the workspace colour, the artboard tool's size."""
+        v = options.values()
+        for d in self.docs:
+            pv = d.canvas.preview
+            options.apply(pv, v)
+            pv.pixel_grid = self.pixel_grid_from() if self.pixel_grid_on() else 0.0
+        if v["workspace_color"]:
+            self.set_workspace(v["workspace_color"], 100.0)
+        elif self.workspace_custom():
+            self.set_workspace(None, 100.0)
+        self.design.new_size = (v["new_width"], v["new_height"])
+        for d in self.docs:
+            d.session.new_fill = v["new_fill"]
+        self.refresh()
 
     def set_view(self, what, on):
         pv = self.preview
@@ -1497,6 +1543,8 @@ class DesignWindow(QMainWindow):
             pv.show_rulers = on
         else:
             pv.show_grid = on
+        if options.get("remember_view"):
+            options.put("show_rulers" if what == "rulers" else "show_grid", bool(on))
         pv.view_changed()
 
     def set_light(self, on):
@@ -1550,9 +1598,11 @@ class DesignWindow(QMainWindow):
         if not TOOLS[tool][4]:
             self.toast(tr("{name}：尚未實作").format(name=tr(TOOLS[tool][1])))
             return
+        if tool == "image" and not self.choose_images():
+            return                                           # (no picture chosen: the tool stays as it was)
         was = self.tool
         self.canvas_tools.set(tool)
-        if tool == "artboard":
+        if tool in ("artboard", "image", "eyedropper", "slice"):
             self.preview.setCursor(Qt.CrossCursor)
         if "artboard" in (was, tool) and was != tool:
             self.design.refresh()                            # (the artboard tool's sizes show while it is in use)
@@ -1598,13 +1648,186 @@ class DesignWindow(QMainWindow):
             cid = clips[0]["id"]
             self.session.apply(label, lambda lvl: fn(lvl, cid, eid, *args))
 
+    # -- 佈局指南 (the open artboard's layout grids: document.grids) ---------------------------------------------------
+    def _grids_edit(self, fn, merge=None):
+        s = self.session
+        if s.on_pasteboard():
+            return
+
+        def edit_(level):
+            gs = [dict(g) for g in document.grids(level)]
+            fn(gs)
+            level["design_grids"] = gs
+            return True
+        s.apply("佈局指南", edit_, merge=merge)
+
+    def add_grid(self):
+        self._grids_edit(lambda gs: gs.append(document.new_grid("columns" if not gs else "grid" if gs[-1]["type"] == "rows" else
+                                                                 "rows" if gs[-1]["type"] == "columns" else "columns")))
+
+    def remove_grid(self, i):
+        self._grids_edit(lambda gs: 0 <= i < len(gs) and gs.pop(i))
+
+    def set_grid(self, i, key, v, merge=False):
+        """Layout grid i's key (type, visible, color, size, count, gutter, align, margin, offset, width) set to v."""
+        def fn(gs):
+            if not 0 <= i < len(gs):
+                return
+            g = gs[i]
+            if key == "type" and v != g["type"]:
+                keep = {k: g[k] for k in ("visible",) if k in g}
+                gs[i] = dict(document.new_grid(v), **keep)
+            elif key in ("count", "size"):
+                g[key] = max(1, int(round(v)))
+            elif key in ("gutter", "margin", "offset", "width"):
+                g[key] = round(float(v), 2)
+            else:
+                g[key] = v
+        self._grids_edit(fn, merge=("grid", i, key) if merge or key not in ("type", "visible", "align") else None)
+
+    def set_layout_grids(self, on):
+        """版面格線 (更多選項): the layout grids drawn - and settled on - on every tab's canvas."""
+        self._grids_shown = bool(on)
+        for d in self.docs:
+            d.canvas.show_grids = bool(on)
+            d.canvas.preview.update()
+
+    def layout_grids_on(self):
+        return getattr(self, "_grids_shown", True)
+
+    # -- 切圖 (slices: document.slices) ---------------------------------------------------------------------------------
+    def picked_slice(self):
+        """(artboard id, the slice) picked, or None."""
+        got = self.canvas.picked_slice if self.doc is not None else None
+        if got is None or got[0] not in self.session.boards():
+            return None
+        sl = next((x for x in document.slices(self.session.root["compounds"][got[0]]) if x["id"] == got[1]), None)
+        return (got[0], sl) if sl is not None else None
+
+    def pick_slice(self, kid, sid):
+        """Slice sid of artboard kid picked ("" : none)."""
+        s = self.session
+        if not kid:
+            self.canvas.picked_slice = None
+            self.preview.update()
+            self.refresh()
+            return
+        s.set_level(kid)
+        s.select(())
+        s.artboard_selected = False
+        self.canvas.picked_slice = (kid, sid)
+        self.preview.update()
+        self.refresh()
+
+    def add_slice(self, rect):
+        """切圖工具: a slice of page rect (x, y, w, h) on the artboard under its middle (the open one when it is on none), then 選取."""
+        s = self.session
+        x, y, w, h = rect
+        kid = document.artboard_at(s.root, s.page, x + w / 2, y + h / 2) or (None if s.on_pasteboard() else s.kid)
+        if kid is None:
+            self.toast(tr("切圖要畫在畫板上"))
+            return None
+        ox, oy = document.origin(s.root, kid)
+        made = s.root_edit("切圖", lambda root: document.new_slice(root["compounds"][kid], (x - ox, y - oy, w, h)))
+        if self.tool == "slice":
+            self.set_tool("select")
+        if made:
+            self.pick_slice(kid, made["id"])
+        return made
+
+    def set_slice(self, key, v):
+        """The picked slice's name / x / y / w / h."""
+        got = self.picked_slice()
+        if got is None:
+            return
+        kid, sl = got
+        sid = sl["id"]
+
+        def fn(root):
+            for x in document.slices(root["compounds"][kid]):
+                if x["id"] == sid:
+                    x[key] = str(v).strip() or x[key] if key == "name" else max(1 if key in ("w", "h") else -10 ** 6, int(round(v)))
+            return True
+        self.session.root_edit("切圖", fn, merge=("slice", kid, sid, key))
+
+    def remove_slice(self):
+        got = self.picked_slice()
+        if got is None:
+            return
+        kid, sl = got
+        self.canvas.picked_slice = None
+        self.session.root_edit("刪除切圖", lambda root: root["compounds"][kid].update(
+            design_slices=[x for x in document.slices(root["compounds"][kid]) if x["id"] != sl["id"]]) or True)
+        self.refresh()
+
+    def set_slices_shown(self, on):
+        """切圖 (更多選項): the slices drawn and picked on every tab's canvas."""
+        self._slices_shown = bool(on)
+        for d in self.docs:
+            d.canvas.show_slices = bool(on)
+            if not on:
+                d.canvas.picked_slice = None
+            d.canvas.preview.update()
+        self.refresh()
+
+    def slices_on(self):
+        return getattr(self, "_slices_shown", True)
+
+    def fit_artboard_to_content(self):
+        """符合內容: the open artboard as big as what its layers cover, where they cover it; they stay where they are on the
+        page (one undo step). Nothing when it holds none."""
+        s = self.session
+        if s.on_pasteboard():
+            return False
+        ext = document.extents(document.boxes(s.level(), s.frame_us))
+        if ext is None:
+            self.toast(tr("畫板裡沒有圖層"))
+            return False
+        import math
+        l, t, r, b = math.floor(ext[0] + 1e-6), math.floor(ext[1] + 1e-6), math.ceil(ext[2] - 1e-6), math.ceil(ext[3] - 1e-6)
+        x0, y0 = s.origin()
+        lvl = s.level()
+        if (l, t, r - l, b - t) == (0, 0, lvl["width"], lvl["height"]):
+            return False
+        return s.resize_artboard(s.kid, (max(1, r - l), max(1, b - t)), (x0 + l, y0 + t))
+
+    def _board_rects(self):
+        """{kid: (x, y, w, h)} of the artboards picked, when two or more are (else {})."""
+        s = self.session
+        boards = s.picked_boards()
+        return {k: document.rect_of(s.root, k) for k in boards} if len(boards) >= 2 else {}
+
     def align(self, how):
+        """靠左 … 靠下 (the 位置 card's buttons, 圖層 > 對齊, Alt+A / D / W / S / H / V): the layers picked to the box around
+        them (one alone: to its artboard), or the artboards picked to the box around them."""
+        rects = self._board_rects()
+        if rects:
+            places = document.align_places(rects, how)
+            if places:
+                self.session.move_artboards([(k, x, y) for k, (x, y) in places.items()])
+            return
         moves = self.preview.align_moves(how)
         if moves:
             self.canvas.on_moves(moves)
 
-    def distribute(self):
-        moves = self.preview.space_moves()
+    def spacing(self, axis=None):
+        """(axis, average gap) between the layers - or artboards - picked along axis (None: the way they spread most), or None."""
+        rects = self._board_rects()
+        sp = document.spacing_of(rects, axis) if rects else self.preview.spacing(axis)
+        if sp is None:
+            return None
+        return sp[0], sum(sp[1]) / len(sp[1])
+
+    def distribute(self, axis=None, gap=None):
+        """平均分佈 along axis ("x" 水平 / "y" 垂直; None: the way they spread most): the same gap between every two
+        neighbours - gap px, or (None) their average. The first stays where it is."""
+        rects = self._board_rects()
+        if rects:
+            places = document.space_places(rects, axis, gap)
+            if places:
+                self.session.move_artboards([(k, x, y) for k, (x, y) in places.items()])
+            return
+        moves = self.preview.space_moves(gap, axis)
         if moves:
             self.canvas.on_moves(moves)
 
@@ -1616,6 +1839,8 @@ class DesignWindow(QMainWindow):
             self.boolean(op, next(n for n, o in pentool.OPS if o == op))
         elif action == "text":
             self.add_text()
+        elif action == "delete" and self.picked_slice() is not None:
+            self.remove_slice()
         elif s.artboard_selected and action in ("delete", "copy", "up", "down"):
             self.artboard_action(action)
         elif action == "copy" and ids:
@@ -1712,11 +1937,24 @@ class DesignWindow(QMainWindow):
             self.toast(tr("略過 {n} 個不能貼上的檔案").format(n=left) if skipped else
                        tr("略過 {n} 個 KiaseDesign 用不到的片段").format(n=left) if left else tr("沒有複製的圖層"))
             return None
-        s = self.session
         if clips[0]["kind"] == "artboards":
             return self._paste_artboards(clips[0])
         if here and at is None:
             at = self.mouse_page()
+        made = self._put_layers(clips, at, outside, "貼上")
+        if made:
+            if left:
+                self.toast(tr("略過 {n} 個不能貼上的檔案").format(n=left) if skipped else
+                           tr("略過 {n} 個 KiaseDesign 用不到的片段").format(n=left))
+        else:
+            self.toast(tr("沒辦法貼在這裡"))
+        return made
+
+    def _put_layers(self, clips, at, outside, label):
+        """The layers of payloads clips put in and picked (paste_layers' placing): at a page point (on top of the artboard
+        under it), else into the group picked / above the layer picked (outside: another program's - in the middle of what
+        is seen). The layers made."""
+        s = self.session
         pid = s.page["id"]
         mid = self.canvas.to_page(self.visible_rect().center()) if outside else None
         if at is not None and not s.editing():
@@ -1739,15 +1977,92 @@ class DesignWindow(QMainWindow):
                                                same=clip.get("doc") == self.doc.uid and clip.get("level") == home)
             s._moved_to = home
             return made
-        made = s.root_edit("貼上", fn)
+        made = s.root_edit(label, fn)
         if made:
             s.select({c["id"] for c in made}, made[0]["id"])
-            if left:
-                self.toast(tr("略過 {n} 個不能貼上的檔案").format(n=left) if skipped else
-                           tr("略過 {n} 個 KiaseDesign 用不到的片段").format(n=left))
-        else:
-            self.toast(tr("沒辦法貼在這裡"))
         return made
+
+    # -- 圖片工具 (M) and 滴管 (I) ---------------------------------------------------------------------------------
+    def choose_images(self):
+        """圖片工具: pictures (or SVGs) chosen; the next click on the canvas places them there (Esc: not). Whether any were."""
+        paths, _f = QFileDialog.getOpenFileNames(self, tr("放入圖片"), prefs.last_dir(),
+                                                 tr("圖片") + " (" + " ".join("*" + e for e in sorted(set(pastein.IMAGE_EXT) | {".svg"})) + ")")
+        self.pending_images = list(paths)
+        return bool(paths)
+
+    def place_images(self, paths, at=None):
+        """The pictures files paths as layers, their middle at page point at (None: the middle of what is seen); picked.
+        A picture bigger than the artboard it lands on is made to fit in it. The layers made."""
+        clips, bad = [], 0
+        for path in paths:
+            try:
+                p = pastein.from_file(path)
+            except (edit.EditError, OSError, ValueError):
+                p = None
+            if p:
+                clips.append(p)
+            else:
+                bad += 1
+        if bad:
+            self.toast(tr("略過 {n} 個不能放入的檔案").format(n=bad))
+        if not clips:
+            return []
+        made = self._put_layers(clips, at, True, "放入圖片")
+        s = self.session
+        lvl = s.level()
+        W, H = lvl["width"], lvl["height"]
+        fits = []
+        for c in made or ():
+            b = self.design.box_of(c)
+            k = min(1.0, W / max(1e-6, b.w), H / max(1e-6, b.h))
+            if k < 0.999:
+                fits.append((c["id"], (c.get("transform") or {}).get("scale", 1.0) * k))
+        if fits:
+            s.apply("放入圖片", lambda level: [edit.set_param(level, cid, "transform", "scale", v, 0) for cid, v in fits],
+                    merge=("place_images",))
+        return made
+
+    def on_tool_click(self, tool, pos):
+        """A click on the canvas with 圖片 (the chosen pictures placed there) or 滴管 (the colour there taken)."""
+        if tool == "image":
+            paths, self.pending_images = getattr(self, "pending_images", []), []
+            if paths:
+                self.place_images(paths, self.canvas.to_page(pos))
+            self.set_tool("select")
+        elif tool == "eyedropper":
+            img = self.preview.grab(QRect(round(pos.x()), round(pos.y()), 1, 1)).toImage()
+            if not img.isNull():
+                self.apply_picked_colour(img.pixelColor(0, 0).name())
+            self.set_tool("select")
+
+    def apply_picked_colour(self, hexcol):
+        """滴管: colour hexcol is the fill of the shapes and texts picked (the artboard's, when it is picked); it is copied
+        either way (its hex on the clipboard). What it was put on: a count."""
+        s = self.session
+        QGuiApplication.clipboard().setText(hexcol.upper())
+        if s.artboard_selected and not s.selected_ids:
+            self.design.set_value("color", hexcol)
+            self.toast(tr("已取色 {c}").format(c=hexcol.upper()))
+            return 1
+        rgb = [round(x, 4) for x in QColor(hexcol).getRgbF()[:3]]
+        ids = []
+        for c in s.selected_clips():
+            a = c.get("asset")
+            if isinstance(a, dict) and "color" in a or c.get("text"):
+                ids.append((c["id"], isinstance(a, dict) and "color" in a))
+
+        def fn(level):
+            for cid, shape in ids:
+                if shape:
+                    edit.set_param(level, cid, "asset", "fill_type", "solid", 0)
+                    edit.set_param(level, cid, "asset", "fill", True, 0)
+                    edit.set_param(level, cid, "asset", "color", hexcol, 0)
+                else:
+                    edit.set_param(level, cid, "text", "color", rgb, 0)
+        if ids:
+            s.apply("滴管", fn)
+        self.toast(tr("已取色 {c}").format(c=hexcol.upper()))
+        return len(ids)
 
     def _paste_artboards(self, clip):
         s = self.session
@@ -1791,6 +2106,8 @@ class DesignWindow(QMainWindow):
         else:
             ids = [c["id"] for c in s.selected_clips()]
             boards = s.boards()
+            if not ids and not boards:
+                return None
             payload = clipboard.copy_layers(s.root, s.kid, ids) if ids else \
                 clipboard.copy_artboards(s.root, [s.kid if s.kid in boards else boards[0]])
             text = sysclip.svg(payload)
@@ -2363,8 +2680,13 @@ class DesignWindow(QMainWindow):
                 s.order_artboards(order)
 
     def new_artboard(self, size):
-        """An artboard of size (width, height) where it covers no other, picked and in view."""
-        kid = self.session.add_artboard(size)
+        """An artboard of size (width, height) where it covers no other (the page's first: in the middle of what is seen),
+        picked and in view."""
+        at = None
+        if not self.session.boards():
+            cx, cy = self.canvas.to_page(self.visible_rect().center())
+            at = (round(cx - size[0] / 2), round(cy - size[1] / 2))
+        kid = self.session.add_artboard(size, at)
         if kid:
             if self.tool == "artboard":
                 self.set_tool("select")
@@ -2443,7 +2765,11 @@ class DesignWindow(QMainWindow):
         """A text layer (at: canvas px of the open level where the text tool was clicked), then back to 選取."""
         def make(level, x, y):
             W, H = level["width"], level["height"]
-            c = edit.add_text(level, 0, "Text", style={"color": [0.1, 0.1, 0.12]})
+            style = {"color": [0.1, 0.1, 0.12]}
+            path = options.font_path()                     # (偏好設定 > 新文件: the text tool's font)
+            if path:
+                style["font_path"] = path
+            c = edit.add_text(level, 0, "Text", style=style)
             if at is not None:
                 c["transform"]["x"] = round((x - W / 2) / (W / 2), 5)
                 c["transform"]["y"] = round((H / 2 - y) / (H / 2), 5)
@@ -2556,9 +2882,15 @@ class DesignWindow(QMainWindow):
         def named(name):
             n = names[name] = names.get(name, 0) + 1
             return name if n == 1 else f"{name}-{n}"
+        picked = None if every else self.picked_slice()
+        if every == "slices" or picked is not None:          # (切圖: the part of its artboard, on the artboard's fill)
+            for kid, sl in ([picked] if picked is not None else document.slices_of_page(root, s.page)):
+                out.append((named(sl.get("name") or sl["id"]), document.artboard_view(root, kid),
+                            QRectF(sl["x"], sl["y"], sl["w"], sl["h"]), None, comps[kid]))
+            return out
         if not clips:
             boards = s.boards()
-            for kid in (boards if every else [s.kid if s.kid in boards else boards[0]]):
+            for kid in (boards if every else [s.kid if s.kid in boards else boards[0]] if boards else []):
                 out.append((named(comps[kid].get("name") or "artboard"), document.artboard_view(root, kid), None, None, comps[kid]))
             return out
         lvl = s.level()

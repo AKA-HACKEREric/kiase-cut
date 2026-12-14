@@ -153,7 +153,8 @@ class TopBar(QWidget):
         m.addSeparator()
         self.act(m, tr("全選"), w.select_all, "design.select_all")
         m = self.menus.addMenu(tr("圖層"))
-        self.act(m, tr("新增畫板"), lambda: w.new_artboard((w.session.level()["width"], w.session.level()["height"])), "design.new_artboard")
+        self.act(m, tr("新增畫板"), lambda: w.new_artboard((w.session.level()["width"], w.session.level()["height"])
+                                                        if not w.session.on_pasteboard() else w.design.new_size), "design.new_artboard")
         self.act(m, tr("群組"), lambda: w.layer_action("group"), "design.group")
         self.act(m, tr("解散群組"), w.ungroup, "design.ungroup")
         self.act(m, tr("建立元件"), w.create_component, "design.component")
@@ -168,6 +169,13 @@ class TopBar(QWidget):
         self.act(m, tr("鎖定 / 解鎖"), lambda: w.toggle_layers("locked"), "design.lock")
         self.act(m, tr("重新命名"), w.rename_selected, "design.rename")
         m.addSeparator()
+        sub = m.addMenu(tr("對齊"))
+        from .props import ALIGN_H, ALIGN_V
+        for how, name in ALIGN_H + ALIGN_V:
+            self.act(sub, tr(name), lambda _=False, h=how: w.align(h), "design.align." + how)
+        sub.addSeparator()
+        self.act(sub, tr("水平平均分佈"), lambda: w.distribute("x"), "design.distribute.h")
+        self.act(sub, tr("垂直平均分佈"), lambda: w.distribute("y"), "design.distribute.v")
         sub = m.addMenu(tr("布林運算"))
         from kiasecut.ui import pentool
 
@@ -193,8 +201,10 @@ class TopBar(QWidget):
         o = QMenu(self.options)
         self.rulers = self.act(o, tr("尺規"), lambda on: w.set_view("rulers", on), "design.rulers", checkable=True)
         self.grid = self.act(o, tr("格線"), lambda on: w.set_view("grid", on), "design.grid", checkable=True)
-        self.act(o, tr("版面格線（尚未實作）"), lambda: None, enabled=False)
-        self.act(o, tr("切圖（尚未實作）"), lambda: None, enabled=False)
+        self.layout_grids = self.act(o, tr("版面格線"), w.set_layout_grids, "design.layout_grids", checkable=True, doc=False)
+        self.layout_grids.setChecked(w.layout_grids_on())
+        self.slices = self.act(o, tr("切圖"), w.set_slices_shown, checkable=True, doc=False)
+        self.slices.setChecked(w.slices_on())
         self.options.setMenu(o)
         z = QMenu(self.zoom)
         self.zoom_menu(z, keys=False)

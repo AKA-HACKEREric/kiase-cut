@@ -81,6 +81,18 @@ def first_artboard(root, page=None):
     return next(iter(artboard_ids(root, page)), None)
 
 
+def first_level(root, page=None, make=False):
+    """The level to open on page (None: the document's first page that is not a component's): its first artboard, else its
+    pasteboard (a page may have no artboard) - made when make and it has none; None when there is neither."""
+    pg = page if page is not None else next((g for g in pages(root) if not g.get("component")), None)
+    if pg is None:
+        return first_artboard(root)
+    kid = first_artboard(root, pg)
+    if kid is None:
+        kid = pasteboard(root, pg, make)
+    return kid
+
+
 def add_artboard(root, page, size=ARTBOARD, name=None, at=None):
     """A new empty artboard on page (at: its top left corner on the page; else right of the others). Its compound id."""
     comps = root["compounds"]
@@ -94,11 +106,14 @@ def add_artboard(root, page, size=ARTBOARD, name=None, at=None):
     return kid
 
 
-def add_page(root, name=None, size=ARTBOARD):
-    """A new page with one empty artboard. The page."""
+def add_page(root, name=None, size=ARTBOARD, empty=False):
+    """A new page with one empty artboard (empty: none - only its pasteboard). The page."""
     pg = {"id": _new_page_id(), "name": name or "頁面 {n}".format(n=len(pages(root)) + 1), "artboards": []}
     pages(root).append(pg)
-    add_artboard(root, pg, size)
+    if empty:
+        pasteboard(root, pg)
+    else:
+        add_artboard(root, pg, size)
     return pg
 
 
@@ -254,12 +269,11 @@ def new_artboard(root, page, size=ARTBOARD, at=None, name=None, beside=None):
 
 
 def delete_artboard(root, kid):
-    """Artboard kid and its layers taken off its page (a page keeps one artboard at least: EditError)."""
+    """Artboard kid and its layers taken off its page (the last one too: the page then has only its pasteboard)."""
     pg = page_of(root, kid)
     if pg is None or place_of(root, kid) is None:
         raise edit.EditError("no such artboard")
-    if len(artboard_ids(root, pg)) < 2:
-        raise edit.EditError("a page keeps one artboard")
+    pasteboard(root, pg)
     pg["artboards"] = [a for a in pg["artboards"] if a["kid"] != kid]
     root["compounds"].pop(kid, None)
     project.link(root)
@@ -409,6 +423,159 @@ def move_artboard(root, kid, x, y):
     a["x"], a["y"] = int(round(x)), int(round(y))
 
 
+# 佈局指南 (Figma's layout grids): an artboard's design_grids, a list of
+#   {"type": "grid" | "columns" | "rows", "visible": bool, "color": "#rrggbbaa",
+#    "size": px (a grid's cell),
+#    "count", "gutter" (px between two), "align": "stretch" | "start" | "center" | "end",
+#    "margin" (px at both ends, stretch), "offset" (px from the edge it keeps to, the others), "width" (px each, the others)}
+GRID_TYPES = ("grid", "columns", "rows")
+GRID_COLOURS = {"grid": "#ff000019", "columns": "#ff00001a", "rows": "#0080ff1a"}
+
+
+def new_grid(kind="columns"):
+    """A layout grid as + makes it (Figma's: a 10 px grid; 5 columns or rows, stretched, gutter 20, margin 0)."""
+    if kind == "grid":
+        return {"type": "grid", "visible": True, "size": 10, "color": GRID_COLOURS["grid"]}
+    return {"type": kind, "visible": True, "count": 5, "gutter": 20, "align": "stretch", "margin": 0, "offset": 0,
+            "width": 80, "color": GRID_COLOURS[kind]}
+
+
+def grids(lvl):
+    """The artboard's layout grids (a list, maybe empty)."""
+    g = lvl.get("design_grids")
+    return [x for x in g if isinstance(x, dict) and x.get("type") in GRID_TYPES] if isinstance(g, list) else []
+
+
+def grid_bands(g, length):
+    """[(start, end)] px along the artboard's width (columns) or height (rows) of a columns / rows grid g on a side
+    length px long."""
+    n = max(1, int(g.get("count", 1) or 1))
+    gutter = float(g.get("gutter", 0) or 0)
+    how = g.get("align", "stretch")
+    if how == "stretch":
+        margin = float(g.get("margin", 0) or 0)
+        w = (length - 2 * margin - gutter * (n - 1)) / n
+        start = margin
+    else:
+        w = max(0.0, float(g.get("width", 0) or 0))
+        total = n * w + gutter * (n - 1)
+        off = float(g.get("offset", 0) or 0)
+        start = off if how == "start" else length - total - off if how == "end" else (length - total) / 2 + off
+    if w <= 0:
+        return []
+    return [(start + i * (w + gutter), start + i * (w + gutter) + w) for i in range(n)]
+
+
+def grid_lines(lvl):
+    """([x], [y]) px of the artboard the visible layout grids' edges are at - what a drag settles on (a square grid's
+    lines too while there are not too many)."""
+    W, H = lvl["width"], lvl["height"]
+    xs, ys = [], []
+    for g in grids(lvl):
+        if not g.get("visible", True):
+            continue
+        if g["type"] == "grid":
+            s = float(g.get("size", 0) or 0)
+            if s >= 1 and W / s <= 400 and H / s <= 400:
+                xs += [i * s for i in range(int(W // s) + 1)]
+                ys += [i * s for i in range(int(H // s) + 1)]
+        else:
+            bands = grid_bands(g, W if g["type"] == "columns" else H)
+            edges = [v for b in bands for v in b]
+            (xs if g["type"] == "columns" else ys).extend(edges)
+    return xs, ys
+
+
+# 切圖 (slices): an artboard's design_slices, a list of {"id", "name", "x", "y", "w", "h"} (px of the artboard) - parts of it
+# exported on their own (匯出), drawn as dashed outlines with their names; nothing of them is drawn in a picture.
+def slices(lvl):
+    s = lvl.get("design_slices")
+    return [x for x in s if isinstance(x, dict) and x.get("id")] if isinstance(s, list) else []
+
+
+def slices_of_page(root, page):
+    """[(artboard id, slice)] of every artboard of page, the bottom artboard's first."""
+    comps = root["compounds"]
+    return [(kid, sl) for kid in artboard_ids(root, page) for sl in slices(comps[kid])]
+
+
+def new_slice(lvl, rect, name=None):
+    """A slice of rect (x, y, w, h px of the artboard, whole px) added to artboard lvl; the slice."""
+    taken = {sl["id"] for sl in slices(lvl)}
+    n = 1
+    while f"slice{n}" in taken:
+        n += 1
+    x, y, w, h = (int(round(v)) for v in rect)
+    sl = {"id": f"slice{n}", "name": name or "切圖 {n}".format(n=n), "x": x, "y": y, "w": max(1, w), "h": max(1, h)}
+    lvl["design_slices"] = slices(lvl) + [sl]
+    return sl
+
+
+def align_places(rects, how):
+    """{kid: (x, y)}: the artboards rects ({kid: (x, y, w, h)}, two or more) lined up by how (left / hcenter / right /
+    top / vcenter / bottom) to the box around them all; only those that move."""
+    if len(rects) < 2:
+        return {}
+    l = min(r[0] for r in rects.values())
+    t = min(r[1] for r in rects.values())
+    r_ = max(r[0] + r[2] for r in rects.values())
+    b = max(r[1] + r[3] for r in rects.values())
+    out = {}
+    for kid, (x, y, w, h) in rects.items():
+        nx, ny = x, y
+        if how == "left":
+            nx = l
+        elif how == "right":
+            nx = r_ - w
+        elif how == "hcenter":
+            nx = (l + r_) / 2 - w / 2
+        elif how == "top":
+            ny = t
+        elif how == "bottom":
+            ny = b - h
+        elif how == "vcenter":
+            ny = (t + b) / 2 - h / 2
+        nx, ny = int(round(nx)), int(round(ny))
+        if (nx, ny) != (x, y):
+            out[kid] = (nx, ny)
+    return out
+
+
+def spacing_of(rects, axis=None):
+    """(axis, [gaps]) between the rects ({kid: (x, y, w, h)}) in the order of their middles along axis ("x" / "y"; None:
+    the one they spread in most), or None for fewer than two (as Preview.spacing)."""
+    if len(rects) < 2:
+        return None
+    rs = list(rects.values())
+    if axis not in ("x", "y"):
+        cx = [r[0] + r[2] / 2 for r in rs]
+        cy = [r[1] + r[3] / 2 for r in rs]
+        axis = "x" if max(cx) - min(cx) >= max(cy) - min(cy) else "y"
+    i = 0 if axis == "x" else 1
+    order = sorted(rs, key=lambda r: r[i] + r[i + 2] / 2)
+    return axis, [n[i] - (p[i] + p[i + 2]) for p, n in zip(order, order[1:])]
+
+
+def space_places(rects, axis=None, gap=None):
+    """{kid: (x, y)}: the rects ({kid: (x, y, w, h)}) with the same gap between every two neighbours along axis (spacing_of):
+    gap px, or (None) their average; the first one stays. Only those that move."""
+    sp = spacing_of(rects, axis)
+    if sp is None:
+        return {}
+    axis, gaps = sp
+    if gap is None:
+        gap = sum(gaps) / len(gaps)
+    i = 0 if axis == "x" else 1
+    out, pos = {}, None
+    for kid, r in sorted(rects.items(), key=lambda kv: kv[1][i] + kv[1][i + 2] / 2):
+        pos = r[i] if pos is None else pos
+        p = int(round(pos))
+        if p != r[i]:
+            out[kid] = (p, r[1]) if axis == "x" else (r[0], p)
+        pos += r[i + 2] + gap
+    return out
+
+
 def order_artboards(root, page, kids_top_first):
     """The page's artboards in this order, the top one first (every one of them named: EditError)."""
     boards = {a["kid"]: a for a in page.get("artboards") or ()}
@@ -522,6 +689,21 @@ def new(size=ARTBOARD):
         edit.ROOTS.pop()
     project.link(root)
     return root, pg["artboards"][0]["kid"]
+
+
+def new_empty(size=ARTBOARD):
+    """(root, pasteboard id) of a new document with no artboard: one page holding only its pasteboard (畫板 are made by
+    the user: the artboard tool, 新增畫板)."""
+    root = project.new(*size, FPS)
+    root["design"] = {"frame": 0}
+    root["pages"] = []
+    edit.ROOTS.append(root)
+    try:
+        pg = add_page(root, empty=True)
+    finally:
+        edit.ROOTS.pop()
+    project.link(root)
+    return root, pg["pasteboard"]
 
 
 def _shape(root, level, key, c1, c2, name, x, y, w=None, h=None):

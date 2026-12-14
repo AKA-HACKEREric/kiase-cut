@@ -16,7 +16,16 @@ os.environ.setdefault("KIASECUT_PREVIEW_GL", "0")
 
 def make_app(argv=None):
     """The QApplication with KiaseCut's look (style, palette, style sheet) and the app-wide helpers the widgets assume."""
-    i18n.set_language(os.environ.get("KIASECUT_LANG") or i18n.SOURCE)     # (KiaseCut reads it from ITS settings: ui_language())
+    if QApplication.instance() is None:
+        from PySide6.QtCore import QSettings
+
+        from . import options, prefs
+        lang = os.environ.get("KIASECUT_LANG") or options.start_language() or \
+            str(QSettings(*prefs.SETTINGS).value("language", i18n.SOURCE) or i18n.SOURCE)    # (介面: its own, else KiaseCut's)
+        i18n.set_language(lang if lang in i18n.LANGUAGES else i18n.SOURCE)
+        scale = options.get("ui_scale")
+        if scale != 100:
+            os.environ.setdefault("QT_SCALE_FACTOR", f"{max(50, min(300, scale)) / 100:g}")    # 介面縮放, at start
     app = QApplication.instance() or QApplication(list(argv or sys.argv))
     from kiasecut.ui import escapekey, fontkeep, glcurrent, look, middledrag, symbolfont
     glcurrent.install(app)                              # (Qt's current GL context stays known after the program's own GL work)

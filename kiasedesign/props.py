@@ -29,7 +29,7 @@ from kiasecut.ui.effects_panel import EffectsPanel
 from kiasecut.ui.inspector import SpinBox
 from kiasecut.canvasgeo import Box
 
-from . import boardpaint, document, fontlist
+from . import boardpaint, document, fontlist, options
 from .cards import GAP, Card, drawn_icon
 
 BLENDS = [(m, m.replace("_", " ").title()) for m in edit.BLEND_MODES]
@@ -47,6 +47,11 @@ ARTBOARD = "@artboard"                          # (the selection when the artboa
 PAINT_NAMES = {"linear": N_("線性漸變"), "radial": N_("放射漸變"), "angular": N_("角度漸變"), "diamond": N_("菱形漸變"),
                "image": N_("圖片")}
 COLOUR_PRE = {"color": "fill", "stroke_color": "stroke"}       # (a paint row's colour key -> its asset prefix)
+
+
+def all_sizes():
+    """The sizes an artboard is offered: the user's own presets (options.user_sizes), then the common ones (SIZES)."""
+    return list(options.user_sizes()) + list(SIZES)
 
 
 def hexof(v):
@@ -220,7 +225,7 @@ class DesignPanel(QWidget):
         self.show_all_colours = False
         self.colour_format = "HEX"
         self.export_rows = [{"scale": 1.0, "suffix": "", "format": "PNG"}]
-        self.new_size = (1280, 840)                # the size typed for a new artboard (the artboard tool's card)
+        self.new_size = (options.get("new_width"), options.get("new_height"))     # the size typed for a new artboard (the artboard tool's card; 偏好設定 > 新文件)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(GAP)
@@ -278,7 +283,8 @@ class DesignPanel(QWidget):
         s = self.win.session
         clips = s.selected_clips()
         art = getattr(s, "artboard_selected", False)
-        self.kind = "tool" if self.win.tool == "artboard" else "artboard" if art else "layer" if clips else "none"
+        sl = self.win.picked_slice()
+        self.kind = "tool" if self.win.tool == "artboard" else "slice" if sl else "artboard" if art else "layer" if clips else "none"
         c = clips[0] if clips else None
         a = (c or {}).get("asset") or {}
         # (the 設計 tab is laid out the same for any layer of a kind - picking another one fills it in, 60 ms of widgets
@@ -294,7 +300,9 @@ class DesignPanel(QWidget):
         inst = (c["compound_id"], tuple((p["id"], p["kind"], p["name"]) for p in components.params(comp)),
                 tuple((k, document.label_of(s.root, k)) for k in document.components(s.root))) if comp else None
         key = (self.kind, self.tabs.currentIndex(), which, laid, c and c["type"], s.kid, self.show_all_colours,
-               len(self.export_rows), len(s.boards()) > 1, inst)
+               len(self.export_rows), len(s.boards()) > 1, inst, len(s.picked_boards()) >= 2,
+               tuple((g["type"], g.get("align", "stretch")) for g in document.grids(s.level())) if art else (),
+               (sl[0], sl[1]["id"]) if sl else None, bool(document.slices_of_page(s.root, s.page)))
         self.clip_ids = [k["id"] for k in clips]
         if key != self._key:
             self._key = key
@@ -324,6 +332,8 @@ class DesignPanel(QWidget):
             self._build_nothing()
         elif self.kind == "tool":
             self._build_sizes()
+        elif self.kind == "slice":
+            self._build_slice()
         else:
             self._build_layer(clips)
         self.form.addStretch(1)
@@ -338,7 +348,7 @@ class DesignPanel(QWidget):
         self.form.addWidget(section)
         return section
 
-    def number(self, key, label, lo, hi, step=1.0, decimals=0, suffix="", enabled=True):
+    def number(self, key, label, lo, hi, step=1.0, decimals=0, suffix="", enabled=True, tip=None):
         """A labelled number field (inspector.SpinBox): self.fields[key]; edited -> self.set_value(key, value). decimals
         shown only where the value has them (12, 12.5)."""
         box = QWidget()
@@ -360,6 +370,8 @@ class DesignPanel(QWidget):
         sp.setEnabled(enabled)
         lay.addWidget(sp, 1)
         self.fields[key] = sp
+        if tip:
+            box.setToolTip(tip)
         return box
 
     def swatch(self, key):
@@ -391,7 +403,7 @@ class DesignPanel(QWidget):
     def _build_sizes(self):
         sec = self.add(Section(tr("畫板")))
         self.fields["sizes"] = []
-        for name, w, h in SIZES:
+        for name, w, h in all_sizes():
             b = QPushButton(f"{tr(name)}  {w} × {h}")
             b.setStyleSheet("QPushButton { text-align: left; padding: 3px 8px; border-radius: 0; }")
             b.clicked.connect(lambda _=False, size=(w, h): self.win.new_artboard(size))
@@ -416,36 +428,45 @@ class DesignPanel(QWidget):
         pos.title.hide()
         row = QHBoxLayout()
         row.setSpacing(1)
+        many = len(self.win.session.picked_boards()) >= 2 if art else len(clips) >= 2
         for how, name in ALIGN_H:
-            row.addWidget(icon_button("align_" + how, tr(name), lambda _=False, h=how: self.win.align(h)))
-        dist = icon_button("dist_h", tr("水平平均分佈（選兩個以上）"), lambda: self.win.distribute(), enabled=len(clips) >= 2)
+            row.addWidget(icon_button("align_" + how, tr(name), lambda _=False, h=how: self.win.align(h), enabled=many or not art))
+        dist = icon_button("dist_h", tr("水平平均分佈（選兩個以上）"), lambda: self.win.distribute("x"), enabled=many)
         self.fields["dist_h"] = dist
         row.addWidget(dist)
         row.addSpacing(6)
         for how, name in ALIGN_V:
-            row.addWidget(icon_button("align_" + how, tr(name), lambda _=False, h=how: self.win.align(h)))
-        dist = icon_button("dist_v", tr("垂直平均分佈（選兩個以上）"), lambda: self.win.distribute(), enabled=len(clips) >= 2)
+            row.addWidget(icon_button("align_" + how, tr(name), lambda _=False, h=how: self.win.align(h), enabled=many or not art))
+        dist = icon_button("dist_v", tr("垂直平均分佈（選兩個以上）"), lambda: self.win.distribute("y"), enabled=many)
         self.fields["dist_v"] = dist
         row.addWidget(dist)
         row.addStretch(1)
-        for i in range(row.count()):
-            w = row.itemAt(i).widget()
-            if w is not None and art:
-                w.setEnabled(False)                            # (an artboard is not lined up with the others yet)
         pos.form.addLayout(row)
+        if many:                                               # 間距: the same gap between every two, typed (Figma's tidy up)
+            row = QHBoxLayout()
+            gap_h = self.number("gap_x", "↔", -1e5, 1e5, decimals=2)
+            gap_h.setToolTip(tr("水平間距：每兩個之間都是這個距離"))
+            gap_v = self.number("gap_y", "↕", -1e5, 1e5, decimals=2)
+            gap_v.setToolTip(tr("垂直間距：每兩個之間都是這個距離"))
+            row.addWidget(gap_h, 1)
+            row.addWidget(gap_v, 1)
+            row.addSpacing(30)
+            pos.form.addLayout(row)
         if art:
             row = QHBoxLayout()
             preset = QComboBox()
             preset.addItem(tr("自訂尺寸"), None)
-            for name, w, h in SIZES:
+            for name, w, h in all_sizes():
                 preset.addItem(f"{tr(name)}  {w} × {h}", (w, h))
             preset.activated.connect(lambda i: preset.itemData(i) and self.set_value("preset", preset.itemData(i)))
             self.fields["preset"] = preset
             row.addWidget(preset, 1)
-            row.addWidget(icon_button("plus", tr("把這個尺寸存成預設（尚未實作）"), enabled=False))
+            keep = icon_button("plus", tr("把這個尺寸存成預設"), lambda: self.toggle_size_preset())
+            self.fields["save_size"] = keep
+            row.addWidget(keep)
             row.addWidget(icon_button("portrait", tr("直向"), lambda: self.set_value("portrait", True)))
             row.addWidget(icon_button("landscape", tr("橫向"), lambda: self.set_value("landscape", True)))
-            row.addWidget(icon_button("fit", tr("符合內容（尚未實作）"), enabled=False))
+            row.addWidget(icon_button("fit", tr("符合內容：畫板縮放到剛好包住裡面的圖層"), self.win.fit_artboard_to_content))
             pos.form.addLayout(row)
         g = QGridLayout()
         g.setHorizontalSpacing(6)
@@ -528,7 +549,115 @@ class DesignPanel(QWidget):
         fx.form.addWidget(ef.cat_bar)                          # (視覺 / 路徑: shown by EffectsPanel for an outline)
         fx.form.addWidget(ef)
         ef.show()
-        self.add(Section(tr("佈局指南"), [icon_button("plus", tr("佈局指南（尚未實作）"), enabled=False)]))
+        if art:
+            self._build_grids()
+
+    # -- 佈局指南: the artboard's layout grids (document.grids), each a row or two ----------------------------------------
+    GRID_NAMES = (("grid", N_("方格")), ("columns", N_("欄")), ("rows", N_("列")))
+    GRID_ALIGNS = {"columns": (("stretch", N_("延展")), ("start", N_("靠左")), ("center", N_("置中")), ("end", N_("靠右"))),
+                   "rows": (("stretch", N_("延展")), ("start", N_("靠上")), ("center", N_("置中")), ("end", N_("靠下")))}
+
+    def _build_slice(self):
+        """A slice picked: its name and where it is on its artboard (px), and a way to delete it."""
+        win = self.win
+        sec = self.add(Section(tr("切圖"), [icon_button("trash", tr("刪除切圖"), win.remove_slice)]))
+        name = QLineEdit()
+        name.editingFinished.connect(lambda e=name: win.set_slice("name", e.text()))
+        self.fields["sl:name"] = name
+        sec.form.addWidget(name)
+        g = QGridLayout()
+        g.setHorizontalSpacing(6)
+        g.addWidget(self.number("sl:x", "X", -1e6, 1e6), 0, 0)
+        g.addWidget(self.number("sl:y", "Y", -1e6, 1e6), 0, 1)
+        g.addWidget(self.number("sl:w", "W", 1, 1e5), 1, 0)
+        g.addWidget(self.number("sl:h", "H", 1, 1e5), 1, 1)
+        sec.form.addLayout(g)
+        sec.form.addWidget(self._note(tr("在「匯出」分頁匯出這一塊。")))
+
+    def toggle_size_preset(self, name=None):
+        """The + beside the size presets: the artboard's size kept as a preset of the user's (name: asked when None), or -
+        when it is one of theirs already - taken out of them."""
+        lvl = self.win.session.level()
+        size = (lvl["width"], lvl["height"])
+        mine = options.user_sizes()
+        if any((w, h) == size for _n, w, h in mine):
+            options.set_user_sizes([x for x in mine if (x[1], x[2]) != size])
+        else:
+            if name is None:
+                from PySide6.QtWidgets import QInputDialog
+                name, ok = QInputDialog.getText(self, tr("存成預設"), tr("名稱"), text=lvl.get("name") or f"{size[0]} × {size[1]}")
+                if not ok:
+                    return
+            name = str(name).strip() or f"{size[0]} × {size[1]}"
+            options.set_user_sizes(mine + [(name, *size)])
+        self._key = None                                     # (the presets' list made again)
+        self.refresh()
+
+    def _build_grids(self):
+        win = self.win
+        sec = self.add(Section(tr("佈局指南"), [icon_button("plus", tr("新增佈局指南"), win.add_grid)]))
+        self.fields["grid_section"] = sec
+        for i, g in enumerate(document.grids(win.session.level())):
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            eye = icon_button("eye", tr("顯示 / 隱藏"), checkable=True)
+            eye.toggled.connect(lambda on, i=i: win.set_grid(i, "visible", on))
+            self.fields[f"grid{i}:visible"] = eye
+            row.addWidget(eye)
+            kind = QComboBox()
+            for key, name in self.GRID_NAMES:
+                kind.addItem(tr(name), key)
+            kind.activated.connect(lambda j, i=i, b=kind: win.set_grid(i, "type", b.itemData(j)))
+            self.fields[f"grid{i}:type"] = kind
+            row.addWidget(kind, 1)
+            if g["type"] == "grid":
+                row.addWidget(self.number(f"grid{i}:size", "▦", 1, 4096, tip=tr("格子大小")), 1)
+            else:
+                row.addWidget(self.number(f"grid{i}:count", "#", 1, 1000, tip=tr("數量")), 1)
+            sw = self.swatch(f"grid{i}:color")
+            row.addWidget(sw)
+            row.addWidget(icon_button("trash", tr("刪除這個佈局指南"), lambda _=False, i=i: win.remove_grid(i)))
+            sec.form.addLayout(row)
+            if g["type"] == "grid":
+                continue
+            row = QHBoxLayout()
+            row.setSpacing(4)
+            how = QComboBox()
+            for key, name in self.GRID_ALIGNS[g["type"]]:
+                how.addItem(tr(name), key)
+            how.activated.connect(lambda j, i=i, b=how: win.set_grid(i, "align", b.itemData(j)))
+            self.fields[f"grid{i}:align"] = how
+            row.addWidget(how, 1)
+            if g.get("align", "stretch") == "stretch":
+                row.addWidget(self.number(f"grid{i}:margin", "⇤", -1e4, 1e4, tip=tr("邊距")), 1)
+            else:
+                row.addWidget(self.number(f"grid{i}:width", "W" if g["type"] == "columns" else "H", 0, 1e5, tip=tr("每一欄／列的寬度")), 1)
+                row.addWidget(self.number(f"grid{i}:offset", "⇤", -1e4, 1e4, tip=tr("偏移")), 1)
+            row.addWidget(self.number(f"grid{i}:gutter", "⇿", 0, 1e4, tip=tr("間距")), 1)
+            sec.form.addLayout(row)
+
+    def _fill_grids(self):
+        for i, g in enumerate(document.grids(self.win.session.level())):
+            f = self.fields
+            eye = f.get(f"grid{i}:visible")
+            if eye is None:
+                continue
+            on = bool(g.get("visible", True))
+            eye.blockSignals(True)
+            eye.setChecked(on)
+            eye.setIcon(drawn_icon("eye" if on else "eye_off"))
+            eye.blockSignals(False)
+            for key in ("type", "align"):
+                box = f.get(f"grid{i}:{key}")
+                if box is not None:
+                    box.setCurrentIndex(max(0, box.findData(g.get(key, "stretch"))))
+            for key in ("size", "count", "margin", "width", "offset", "gutter"):
+                sp = f.get(f"grid{i}:{key}")
+                if sp is not None and not sp.hasFocus():
+                    sp.show_value(float(g.get(key, 0) or 0))
+            sw = f.get(f"grid{i}:color")
+            if sw is not None:
+                sw.set(g.get("color") or document.GRID_COLOURS[g["type"]])
 
     # -- 文字: the font and its 樣式, size, spacing, alignment, how the box is sized, OpenType; 段落樣式 --------------------
     TEXT_UNIT = 11.13                                    # (textlayout.PX_PER_FONT_UNIT: a size of 1 is this many px of a 1080-high canvas)
@@ -904,7 +1033,8 @@ class DesignPanel(QWidget):
         head = top.head
         kind = QLabel("▢" if c is None else "T" if c.get("text") else "▣" if project.is_group(c) else "◆")
         head.insertWidget(0, kind)
-        top.title.setText(c.get("name", "") if c else self.export_board().get("name", ""))
+        sl = self.win.picked_slice()
+        top.title.setText(c.get("name", "") if c else sl[1].get("name", "") if sl else self.export_board().get("name", ""))
         fmt = QComboBox()
         for f in COLOR_FORMATS:
             fmt.addItem(f)
@@ -953,8 +1083,9 @@ class DesignPanel(QWidget):
             row.addWidget(icon_button("trash", tr("刪除這一列"), lambda _=False, i=i: self.remove_export_row(i)))
             exp.form.addLayout(row)
             self.fields["export_rows"].append((scale, suffix, form))
-        go = QPushButton(tr("匯出已選擇的") if clips else tr("匯出畫板"))
+        go = QPushButton(tr("匯出已選擇的") if clips else tr("匯出切圖") if sl else tr("匯出畫板"))
         go.clicked.connect(lambda: self.win.export_selected(self.export_rows))
+        go.setEnabled(bool(clips or sl or self.win.session.boards()))       # (a page with no artboard: nothing to export)
         self.fields["export_go"] = go
         exp.form.addWidget(go)
         if len(self.win.session.boards()) > 1:               # (several artboards: each as a file of its own)
@@ -962,6 +1093,11 @@ class DesignPanel(QWidget):
             every.clicked.connect(lambda: self.win.export_selected(self.export_rows, True))
             self.fields["export_all"] = every
             exp.form.addWidget(every)
+        if document.slices_of_page(self.win.session.root, self.win.session.page):     # (the page has slices: all of them at once)
+            cuts = QPushButton(tr("匯出全部切圖"))
+            cuts.clicked.connect(lambda: self.win.export_selected(self.export_rows, "slices"))
+            self.fields["export_slices"] = cuts
+            exp.form.addWidget(cuts)
         css = self.add(Section("CSS", [icon_button("copy", tr("複製"), self.copy_css),
                                        icon_button("expand", tr("展開"), lambda: self._expand_css())], folded=False))
         text = QPlainTextEdit()
@@ -974,7 +1110,7 @@ class DesignPanel(QWidget):
         """The artboard 匯出畫板 writes: the open one (on the pasteboard: the page's first)."""
         s = self.win.session
         boards = s.boards()
-        return s.root["compounds"][s.kid if s.kid in boards else boards[0]]
+        return s.root["compounds"][s.kid if s.kid in boards or not boards else boards[0]]
 
     def slices(self):
         """The rows become @1x, @2x and @3x of the first row's format."""
@@ -1035,6 +1171,16 @@ class DesignPanel(QWidget):
             f["new_w"].show_value(self.new_size[0])
             f["new_h"].show_value(self.new_size[1])
             return
+        if self.kind == "slice":
+            got = self.win.picked_slice()
+            if got is not None:
+                sl = got[1]
+                if not f["sl:name"].hasFocus():
+                    f["sl:name"].setText(sl.get("name", ""))
+                for k in ("x", "y", "w", "h"):
+                    if not f["sl:" + k].hasFocus():
+                        f["sl:" + k].show_value(sl[k])
+            return
         if self.kind == "none":
             if "workspace" in f:
                 col, op = self.win.workspace
@@ -1053,6 +1199,10 @@ class DesignPanel(QWidget):
             sizes = (lvl["width"], lvl["height"])           # (findData does not find a tuple: Qt hands it back as a list)
             box = f["preset"]
             box.setCurrentIndex(next((i for i in range(box.count()) if tuple(box.itemData(i) or ()) == sizes), 0))
+            mine = any((w, h) == sizes for _n, w, h in options.user_sizes())
+            keep = f["save_size"]
+            keep.setIcon(drawn_icon("trash" if mine else "plus"))
+            keep.setToolTip(tr("從預設移除這個尺寸") if mine else tr("把這個尺寸存成預設"))
             used = self.colours_used(project.walk_clips(lvl["tracks"]))
         else:
             c = clips[0]
@@ -1067,8 +1217,15 @@ class DesignPanel(QWidget):
             paint = c.get("asset") or c.get("text") or {}
             f["blend"].setCurrentIndex(max(0, f["blend"].findData(c.get("blend", "normal"))))
             used = self.colours_used(clips)
+        for axis in ("x", "y"):                         # (間距: their average gap now along that way)
+            if "gap_" + axis in f and not f["gap_" + axis].hasFocus():
+                sp = self.win.spacing(axis)
+                if sp is not None:
+                    f["gap_" + axis].show_value(round(sp[1], 2))
         if "layout_section" in f:
             self._fill_layout()
+        if "grid_section" in f:
+            self._fill_grids()
         if "radius" in f:
             f["radius"].setEnabled(self.kind == "artboard" or "radius" in (clips[0].get("asset") or {}))
         for k, v in vals.items():
@@ -1128,6 +1285,11 @@ class DesignPanel(QWidget):
             col = hexof(paint.get("color", "#ffffff"))
             radius = (clips[0].get("asset") or {}).get("radius", 0)
             opacity = (clips[0].get("transform") or {}).get("opacity", 1.0)
+        elif self.win.picked_slice() is not None:
+            kid, sl = self.win.picked_slice()
+            lvl = self.win.session.root["compounds"][kid]
+            w, h, x, y = sl["w"], sl["h"], sl["x"], sl["y"]
+            col, radius, opacity = lvl.get("design_fill", "#ffffff"), 0, 1.0
         else:
             lvl = self.export_board()
             w, h, x, y = lvl["width"], lvl["height"], 0, 0
@@ -1175,6 +1337,16 @@ class DesignPanel(QWidget):
             return
         if key in ("new_w", "new_h"):
             self.new_size = (round(v), self.new_size[1]) if key == "new_w" else (self.new_size[0], round(v))
+            return
+        if key.startswith("sl:"):                        # (a slice's x / y / w / h)
+            self.win.set_slice(key[3:], v)
+            return
+        if key.startswith("grid") and ":" in key:        # (佈局指南's numbers: grid<i>:<key>)
+            i, k = key[4:].split(":", 1)
+            self.win.set_grid(int(i), k, float(v))
+            return
+        if key in ("gap_x", "gap_y"):                    # (間距: the layers or artboards picked spread with this gap)
+            self.win.distribute(key[-1], float(v))
             return
         if key.startswith("lay:"):                       # (the 自動佈局 card's numbers)
             k = key[4:]
@@ -1278,6 +1450,12 @@ class DesignPanel(QWidget):
         """The colour picker under a swatch: every colour tried is set at once (one undo step while it is open)."""
         from .colorpicker import popup
         s = self.win.session
+        if key.startswith("grid") and key.endswith(":color"):      # (a layout grid's colour, see-through)
+            i = int(key[4:].split(":", 1)[0])
+            pick = popup(button, qcolour(button.colour), beside=self, alpha=True, types=False)
+            pick.changed.connect(lambda col, i=i: self.win.set_grid(i, "color", rgba_hex(col), merge=True))
+            self.picker = pick
+            return pick
         if key == "workspace":
             pick = popup(button, self.win.workspace[0], beside=self, alpha=False, types=False)
             pick.changed.connect(lambda col: self.win.set_workspace(col.name(), self.win.workspace[1]))
