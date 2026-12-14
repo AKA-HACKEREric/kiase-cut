@@ -551,7 +551,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         if self._mgl is None or self._mgl[3] is not cur:
             import moderngl
             import numpy as np
-            ctx = moderngl.create_context()
+            ctx = sharedgl.detect()
             prog = ctx.program(vertex_shader=QUAD_VERT, fragment_shader=QUAD_FRAG)
             vbo = ctx.buffer(reserve=4 * 4 * 4, dynamic=True)
             self._mgl = (ctx, prog, ctx.vertex_array(prog, [(vbo, "2f 2f", "pos", "uv")]), cur, vbo, {})

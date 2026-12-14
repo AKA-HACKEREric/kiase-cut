@@ -58,3 +58,23 @@ class Current(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Detect(unittest.TestCase):
+    def test_a_context_of_its_own_for_qts_current_one(self):
+        """sharedgl.detect: moderngl for the context current on this thread - EGL or GLX - a new one each time, the
+        program's default context left alone."""
+        if moderngl is None:
+            self.skipTest("no moderngl")
+        from kiasecut import sharedgl
+        qt, surf = QOpenGLContext(), QOffscreenSurface()
+        surf.create()
+        if not qt.create() or not qt.makeCurrent(surf):
+            self.skipTest("no OpenGL context of Qt's here")
+        before = moderngl._store.default_context
+        a, b = sharedgl.detect(), sharedgl.detect()
+        self.assertIsNot(a, b)
+        self.assertIs(moderngl._store.default_context, before)
+        tex = a.texture((4, 4), 4)
+        tex.write(bytes(range(64)))
+        self.assertEqual(tex.read(), bytes(range(64)))
