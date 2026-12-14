@@ -181,6 +181,28 @@ class OptionTests(Base):
         self.assertEqual(started.call_args[0][1][:2], ["-m", "kiasedesign"])
         self.assertFalse(self.w.isVisible())
 
+    def test_autosave_is_set_here_and_follows_kiasecut_until_then(self):
+        import tempfile
+
+        from PySide6.QtCore import QSettings
+        st = QSettings(*prefs.SETTINGS)
+        was = st.value("autosave_min")
+        st.setValue("autosave_min", 7)
+        self.addCleanup(lambda: st.setValue("autosave_min", was) if was is not None else st.remove("autosave_min"))
+        self.assertEqual(options.get("autosave_min"), 7)                      # (never set here: KiaseCut's)
+        self.w.start_autosave(tempfile.mkdtemp())
+        timer = self.w._autosave_timer
+        self.assertTrue(timer.isActive())
+        self.assertEqual(timer.interval(), 7 * 60 * 1000)
+        options.put("autosave_min", 2)
+        options.put("autosave_on", False)
+        self.w.use_options()
+        self.assertFalse(timer.isActive())
+        self.assertEqual(timer.interval(), 2 * 60 * 1000)
+        options.put("autosave_on", True)
+        self.w.use_options()
+        self.assertTrue(timer.isActive())
+
 
 if __name__ == "__main__":
     unittest.main()

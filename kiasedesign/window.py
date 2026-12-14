@@ -856,7 +856,8 @@ class DesignWindow(QMainWindow):
         self.autosave_dir = where
         self._autosave_timer = QTimer(self, interval=autosave.minutes() * 60 * 1000)
         self._autosave_timer.timeout.connect(self.autosave_now)
-        self._autosave_timer.start()
+        if options.get("autosave_on"):                       # (偏好設定 > 儲存與匯出; off: the crash report all the same)
+            self._autosave_timer.start()
 
     def autosave_now(self):
         """The tabs with unsaved changes written to the autosave folder (each once per change: what it was last written as
@@ -1537,6 +1538,12 @@ class DesignWindow(QMainWindow):
         elif self.workspace_custom():
             self.set_workspace(None, 100.0)
         self.design.new_size = (v["new_width"], v["new_height"])
+        timer = getattr(self, "_autosave_timer", None)
+        if timer is not None:                              # (自動存檔: on or off, how often)
+            if timer.interval() != autosave.minutes() * 60 * 1000:
+                timer.setInterval(autosave.minutes() * 60 * 1000)
+            if v["autosave_on"] != timer.isActive():
+                timer.start() if v["autosave_on"] else timer.stop()
         from kiasecut.ui import habits
         for d in self.docs:
             d.session.new_fill = v["new_fill"]

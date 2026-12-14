@@ -7,6 +7,7 @@ on a canvas (apply).
   格線與參考線  the grid's size and colour; the reference lines' colour; the snap lines' colour; from what zoom % the pixel grid shows
   新文件       a new document's artboard size, its fill and the workspace colour; the text tool's font; rulers / grid kept as
                they were last left
+  儲存與匯出   autosave: on or off, how often, how many files are kept (the last two KiaseCut's own until set here: FOLLOWS)
   使用習慣     the two of KiaseCut's 使用習慣 that mean something here (how far a number is dragged for a step, how many undo
                steps are kept) - KiaseCut's own settings, shared with it (HABITS); its page of timeline habits is not shown
   介面         language, interface scale (both at the next start) and whether the files open when it last closed open again
@@ -29,10 +30,12 @@ DEFAULTS = {
     "new_width": 1280, "new_height": 840, "new_fill": "#ffffff", "workspace_color": "", "text_font": "",
     "remember_view": True, "show_rulers": False, "show_grid": False,
     "language": "", "ui_scale": 100, "reopen_tabs": True,
+    "autosave_on": True, "autosave_min": 5, "autosave_keep": 30,
 }
+FOLLOWS = {"autosave_min": "autosave_min", "autosave_keep": "autosave_limit"}    # never set here: KiaseCut's setting of this name
 PREFIX = "design/"
 PAGES = (("design_snap", N_("微調與吸附")), ("design_grid", N_("格線與參考線")), ("design_new", N_("新文件")),
-         ("design_edit", N_("使用習慣")), ("design_ui", N_("介面")))
+         ("design_files", N_("儲存與匯出")), ("design_edit", N_("使用習慣")), ("design_ui", N_("介面")))
 HABITS = ("drag_px", "undo_limit")       # KiaseCut's 使用習慣 (habits.NUMBERS) that KiaseDesign has a use for: shared with it
 
 
@@ -40,6 +43,9 @@ def get(key):
     """The setting's value (DEFAULTS' type: a stored "true" is True, "12" is 12)."""
     d = DEFAULTS[key]
     v = prefs.own().value(PREFIX + key)
+    if v is None and key in FOLLOWS:
+        from PySide6.QtCore import QSettings
+        v = QSettings(*prefs.SETTINGS).value(FOLLOWS[key])
     if v is None:
         return d
     try:
@@ -260,6 +266,14 @@ def _new_page(dlg):
     return form
 
 
+def _files_page(dlg):
+    form = _form(dlg)
+    form.addRow("", _box(dlg, "autosave_on", N_("自動存檔（當掉後找得回還沒儲存的修改）")))
+    form.addRow(tr("自動存檔間隔"), _num(dlg, "autosave_min", 1, 120, tr(" 分鐘")))
+    form.addRow(tr("自動存檔上限"), _num(dlg, "autosave_keep", 1, 999, tr(" 份")))
+    return form
+
+
 def _habit(dlg, key, suffix=""):
     """A number box of one of KiaseCut's habits (HABITS), kept in dlg.design_habits."""
     from kiasecut.ui import habits
@@ -295,7 +309,8 @@ def _ui_page(dlg):
     return form
 
 
-BUILDERS = {"design_snap": _snap_page, "design_grid": _grid_page, "design_new": _new_page, "design_edit": _edit_page,
+BUILDERS = {"design_snap": _snap_page, "design_grid": _grid_page, "design_new": _new_page, "design_files": _files_page,
+            "design_edit": _edit_page,
             "design_ui": _ui_page}
 
 
