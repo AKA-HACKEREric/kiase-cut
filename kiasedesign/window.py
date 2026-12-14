@@ -339,10 +339,10 @@ class DesignWindow(QMainWindow):
     def _add_doc(self, doc):
         self.docs.append(doc)
         s = doc.session
-        s.changed.connect(lambda d=doc: d is self.doc and self.refresh())
+        s.changed.connect(lambda d=doc: d is self.doc and (self.canvas_first(), self.refresh()))
         s.changed.connect(lambda d=doc: self.update_tab(d))
         s.selectionChanged.connect(lambda d=doc: setattr(d.canvas, "picked_slice", None))      # (a layer / artboard picked: no slice)
-        s.selectionChanged.connect(lambda d=doc: d is self.doc and self.refresh())
+        s.selectionChanged.connect(lambda d=doc: d is self.doc and (self.canvas_first(), self.refresh()))
         pv = doc.canvas.preview
         self.stage.canvases.addWidget(pv)
         self.nav.watch(pv)
@@ -999,7 +999,7 @@ class DesignWindow(QMainWindow):
         self.rail.setGeometry(x, GAP, RAIL_W, rail_h)            # (only as tall as its icons)
         x += RAIL_W + GAP
         if self.rail_page is not None:
-            want = self.side_h if self.side_h is not None else self.side.content_height()
+            want = self.side_h if self.side_h is not None else self.side.content_height(H)
             self.side.setGeometry(x, GAP, self.side_w, max(rail_h, min(want, H - 2 * GAP)))
             x += self.side_w + GAP
         th = self.tools.sizeHint().height()
@@ -1065,6 +1065,21 @@ class DesignWindow(QMainWindow):
         self.relayout()
 
     # -- the session to the panels -------------------------------------------------------------------
+    def canvas_first(self):
+        """The canvas on the screen as the document is now, before the panels are filled in (refresh): what was edited or
+        picked is seen at once, the panels' 60 - 300 ms (500 layers) come after it instead of before. (The canvas already
+        took the change: its session hooks were connected first; its picture was to be drawn when the event loop came round.)"""
+        pv, src = self.preview, self.canvas.source
+        if not pv.isVisible() or pv.testAttribute(Qt.WA_WState_InPaintEvent) or getattr(self, "_canvas_first", False):
+            return
+        self._canvas_first = True
+        try:
+            if src.timer.isActive():
+                src.draw()
+            pv.repaint()
+        finally:
+            self._canvas_first = False
+
     def refresh(self):
         if self.doc is None:
             return
