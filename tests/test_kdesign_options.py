@@ -151,6 +151,36 @@ class OptionTests(Base):
         self.assertEqual((options.get("grid_size"), options.get("workspace_color")), (10, ""))
         self.assertFalse(self.w.workspace_custom())                           # (跟著主題 again)
 
+    def test_a_changed_language_or_scale_offers_to_start_again(self):
+        from PySide6.QtWidgets import QDialog, QMessageBox
+
+        from kiasecut import winjob
+        from kiasecut.ui.settings_dialog import SettingsDialog
+
+        def change(key, value):
+            def run(dlg):
+                dlg._build_all()
+                options.show(dlg.design_fields[key], value)
+                prefs.applied(self.w, dlg, dlg.values())
+                return QDialog.Accepted
+            return run
+        with unittest.mock.patch.object(SettingsDialog, "exec", change("grid_size", 20)), \
+                unittest.mock.patch.object(QMessageBox, "question") as asked:
+            prefs.run_dialog(self.w)
+        asked.assert_not_called()                                             # (nothing that needs a new start)
+        with unittest.mock.patch.object(SettingsDialog, "exec", change("ui_scale", 150)), \
+                unittest.mock.patch.object(QMessageBox, "question", return_value=QMessageBox.No) as asked, \
+                unittest.mock.patch.object(winjob, "start_detached") as started:
+            prefs.run_dialog(self.w)
+        asked.assert_called_once()
+        started.assert_not_called()
+        self.assertTrue(self.w.isVisible())
+        with unittest.mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes), \
+                unittest.mock.patch.object(winjob, "start_detached") as started:
+            self.assertTrue(self.w.offer_restart())
+        self.assertEqual(started.call_args[0][1][:2], ["-m", "kiasedesign"])
+        self.assertFalse(self.w.isVisible())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,7 @@ program starts on and what is left when the last tab closes.
 import collections
 import os
 import pickle
+import sys
 import uuid
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer
@@ -1542,6 +1543,20 @@ class DesignWindow(QMainWindow):
             if d.session.history is not None:
                 d.session.history.set_limit(habits.state["undo_limit"])
         self.refresh()
+
+    def offer_restart(self):
+        """語言 / 介面縮放 only take hold as the program starts: offer to start it again now, with the files that are open.
+        Whether it was started again."""
+        ans = QMessageBox.question(self, tr("介面"), tr("要現在重新開啟 KiaseDesign，讓語言和介面縮放生效嗎？\n"
+                                   "（未儲存的修改會先問你要不要儲存，開著的檔案會再開起來。）"))
+        if ans != QMessageBox.Yes:
+            return False
+        files = [d.path for d in self.docs if d.path and os.path.exists(d.path)]
+        if not self.close():                               # (a document it was asked about stays open: not now)
+            return False
+        from kiasecut import winjob
+        winjob.start_detached(sys.executable, ["-m", "kiasedesign"] + ([] if options.get("reopen_tabs") else files))
+        return True
 
     def set_view(self, what, on):
         pv = self.preview

@@ -181,12 +181,21 @@ def dialog(parent):
     return dlg
 
 
+AT_START = ("language", "ui_scale")                 # (介面: what only takes hold as the program starts)
+
+
 def run_dialog(parent):
     """The dialog; on OK or 套用 KiaseDesign's own settings and the habits are saved and used, the editors have saved the
-    sets (SettingsDialog._commit)."""
+    sets (SettingsDialog._commit). With the language or the interface scale changed, the window offers to start again
+    once the dialog is closed."""
+    from . import options
     dlg = dialog(parent)
+    was = [options.get(k) for k in AT_START]
     dlg.applied.connect(lambda v: applied(parent, dlg, v))
-    return dlg.exec() == QDialog.Accepted
+    ok = dlg.exec() == QDialog.Accepted
+    if [options.get(k) for k in AT_START] != was and hasattr(parent, "offer_restart"):
+        parent.offer_restart()
+    return ok
 
 
 def applied(win, dlg, v):
