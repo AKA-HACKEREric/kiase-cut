@@ -1631,6 +1631,13 @@ class GLRenderer(render.Renderer):
             if src and src.get("kind") in nodegraph.SOUND_PICTURES:
                 pic, placed = self.sound_source(e, nid, src, t, disp, ppu, start + t)
                 return pic.cacheKey(), render.source_map(placed, t, disp, world, cur.w, cur.h)
+            if src and src.get("kind") == "image":          # (an image file: the picture GL.picture keeps by the same key)
+                comp = self.matte_compound(src, t)
+                if comp is None or not comp.get("image"):
+                    return None
+                k = self.matte_k(src, t, disp, comp, world)
+                return ("image", self.image(comp["image"], comp["width"] * k, comp["height"] * k).cacheKey(),
+                        render.source_map(self.centred_source(src, disp, t), t, disp, world, cur.w, cur.h))
             if not (src and src.get("kind") in ("shape", "text")):
                 return None
             got = self.shape_source(e, nid, src, t, disp, paint, linked, ppu, fps)

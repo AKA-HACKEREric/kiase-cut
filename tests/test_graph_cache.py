@@ -29,6 +29,15 @@ TIMED = """// @filter Timed
 // @passes 2
 vec4 effect(vec2 uv) { return pass_index == 0 ? vec4(0.0) : vec4(fract(time), 0.0, 0.0, 1.0); }
 """
+LIGHT = """// @filter Light
+// @param k float 0.5 0 1 "k"
+vec4 effect(vec2 uv) { return src(uv) * k; }
+"""
+SWITCH = """// @filter Switch
+// @passes 2
+// @param on bool false "on"
+vec4 effect(vec2 uv) { return on ? vec4(1.0) : vec4(0.0, 0.0, 0.0, 1.0); }
+"""
 
 
 class CacheTests(unittest.TestCase):
@@ -40,7 +49,7 @@ class CacheTests(unittest.TestCase):
             raise unittest.SkipTest(str(exc))
         cls.dir = tempfile.mkdtemp()
         cls.refs = {}
-        for name, text in (("gen", GENERATOR), ("read", READER), ("timed", TIMED)):
+        for name, text in (("gen", GENERATOR), ("read", READER), ("timed", TIMED), ("light", LIGHT), ("switch", SWITCH)):
             path = os.path.join(cls.dir, name + ".glsl")
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
@@ -238,13 +247,14 @@ class CacheTests(unittest.TestCase):
     def test_room_is_made_from_the_pictures_longest_unused_and_never_one_in_use(self):
         size = W * H * 8
         cache = ng.Cache(limit=2 * size)
-        for i in range(3):                                                 # (three effects: the first one's picture goes)
-            g, _ = self.chain("gen")
+        for i in range(4):                                                 # (four effects, each picture a result: one in the results' own room,
+            g, _ = self.chain("gen")                                       # two in the common one - the first of those goes for the fourth)
             self.go(g, cache=cache, scope=f"e{i}")
-        self.assertEqual(sorted(k[0] for k in cache.items), ["e1", "e2"])
-        g, (a, b) = self.chain("gen", "read")                              # (two pictures in one evaluation need 2 * size: they fit)
+        self.assertEqual(sorted(k[0] for k in cache.items), ["e0", "e2", "e3"])
+        g, (a, b, c) = self.chain("gen", "read", "read")                   # (three pictures in one evaluation: two fit, the result does not)
         self.go(g, cache=cache, scope="e9")
-        self.assertEqual({k[0] for k in cache.items}, {"e9"})
+        self.assertEqual(sorted(k[0] for k in cache.items), ["e0", "e9", "e9"])
+        self.assertNotIn(("e9", c, ""), cache.items)                       # (never in the place of one this evaluation used)
 
     def test_a_source_with_no_stamp_is_never_kept_and_one_with_a_stamp_is_kept_while_it_is_the_same(self):
         g = ng.new_graph()
@@ -275,6 +285,62 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(self.draws.count("Read"), 2)
         self.assertEqual(int(out[0, 0, 0]), 100)
 
+
+    def test_a_setting_being_changed_draws_only_what_comes_after_it(self):
+        g, (a, b, c, d) = self.chain("gen", "light", "light", "light")     # (the light ones are too cheap to be kept for their own sake)
+        params = {a + ".k": 1.0, b + ".k": 1.0, c + ".k": 1.0, d + ".k": 0.2}
+        self.go(g, params)
+        self.go(g, {**params, d + ".k": 0.4})                              # (the change is seen: what the last node reads is kept from now on)
+        self.draws.clear()
+        out = self.go(g, {**params, d + ".k": 0.6})
+        self.assertEqual(len(self.draws), 1)                               # (the last node alone, not the two before it)
+        self.assertEqual(int(out[0, 0, 0]), 153)
+        self.draws.clear()
+        self.go(g, {**params, d + ".k": 0.6})
+        self.assertEqual(self.draws, [])                                   # (nothing changed: nothing drawn)
+        out = self.go(g, {**params, b + ".k": 0.5, d + ".k": 0.6})         # (another node's setting: the picture follows)
+        self.assertIn(int(out[0, 0, 0]), (76, 77))
+
+    def test_the_result_is_kept_before_pictures_this_frame_did_not_read(self):
+        g, (a, b, c) = self.chain("gen", "read", "read")
+        params = {a + ".k": 0.5, b + ".k": 1.0, c + ".k": 1.0}
+        self.cache = ng.Cache(limit=2 * W * H * 8)                         # (room for two of the three pictures)
+        self.go(g, params)
+        self.draws.clear()
+        self.go(g, params)
+        self.assertEqual(self.draws, [])                                   # (the result took the room of a picture drawn before it)
+        self.assertIn(("e1", c, ""), self.cache.items)
+        self.go(g, {**params, c + ".k": 0.5})
+        self.assertEqual(self.draws, ["Read"])                             # (and what the last node reads was not the one to go)
+
+    def test_a_number_read_from_a_picture_is_not_read_again_while_the_picture_is_the_same(self):
+        g = ng.new_graph()
+        gen = ng.add_node(g, {"type": ng.FILTER, "ref": self.refs["gen"]})
+        sw = ng.add_node(g, {"type": ng.FILTER, "ref": self.refs["switch"]})
+        ng.connect(g, gen, sw, ng.PARAM + "on")
+        ng.connect(g, "input", sw, "src")
+        ng.connect(g, sw, "output", "src")
+        off = self.go(g, {gen + ".k": 0.0})                                # (its brightness at the middle: under a half)
+        self.assertEqual(self.draws.count("Gen"), 1)
+        self.go(g, {gen + ".k": 0.0}, rgba=(0, 0, 255, 255))
+        self.assertEqual(self.draws.count("Gen"), 1)                       # (the same picture: its number is known)
+        on = self.go(g, {gen + ".k": 0.75})
+        self.assertEqual(self.draws.count("Gen"), 2)
+        self.assertEqual((int(off[0, 0, 0]), int(on[0, 0, 0])), (0, 255))
+
+    def test_pictures_that_change_every_time_leave_half_the_room_to_those_that_stay(self):
+        class Item:
+            w, h = 4, 4
+        cache = ng.Cache(limit=4 * 4 * 4 * 8)                              # (room for four)
+        freed = []
+        cache.begin(freed.append)
+        self.assertTrue(cache.put(("e", "a", ""), 1, Item(), moving=True))
+        self.assertTrue(cache.put(("e", "b", ""), 1, Item(), moving=True))
+        self.assertFalse(cache.put(("e", "c", ""), 1, Item(), moving=True))    # (half is taken: no more of the changing ones)
+        self.assertTrue(cache.put(("e", "d", ""), 1, Item()))
+        self.assertTrue(cache.put(("e", "f", ""), 1, Item()))
+        self.assertTrue(cache.put(("e", "out", ""), 1, Item(), last=True))     # (the result: in room of its own)
+        self.assertEqual((len(cache.items), freed), (5, []))
 
 if __name__ == "__main__":
     unittest.main()

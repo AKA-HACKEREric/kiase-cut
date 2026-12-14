@@ -5,6 +5,7 @@
 // @passes 16
 // @levels 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 // @skip 2-14 kind != 閾值
+// @jumps 1-14 size falloff_size : kind == 閾值
 // @param size int 0 -1000 1000 "大小"
 // @param kind menu 步驟 "步驟|閾值|距離|羽化" "類型"
 // @param falloff_size float 0 0 1000 "衰減大小"
@@ -24,7 +25,9 @@
 // so it cuts a tall picture short); a big size reads every few pixels (at most about 96 per side, 48 in the round window), the way the other big filters do.
 // The threshold's nearest edge is found by jump flooding as Blender's does: pass 0 marks, passes 1 - 14 jump 8192, 4096 ... 1 pixels,
 // the last pass makes the picture. (x, y) of the nearest masked pixel is in red, green, of the nearest unmasked one in blue, alpha;
-// -1 where there is none.
+// -1 where there is none. The pixels are those of the picture being drawn (a preview smaller than the canvas has fewer), so every
+// read is one pixel, whole; the last pass turns the distance into canvas px. @jumps: the passes that jump further than the picture
+// is long, or than four times what 大小 + 衰減大小 reach, are not drawn (fx.Engine._skipped).
 
 const int CAP = 96;
 float bright(vec4 c) { return dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)); }
@@ -121,13 +124,14 @@ vec2 nearer(vec2 pix, vec2 best, vec2 cand) {
 }
 
 vec4 flood(vec2 pix, float step_size) {
-    vec4 s = src((pix + 0.5) / resolution);
+    vec4 s = src((pix + 0.5) / pass_px);
     vec2 a = s.xy, b = s.zw;
     for (int j = -1; j <= 1; j++) {
         for (int i = -1; i <= 1; i++) {
+            if (i == 0 && j == 0) continue;
             vec2 p = pix + vec2(float(i), float(j)) * step_size;
-            if (outside(p)) continue;
-            vec4 t = src((p + 0.5) / resolution);
+            if (p.x < 0.0 || p.y < 0.0 || p.x >= pass_px.x || p.y >= pass_px.y) continue;
+            vec4 t = src((p + 0.5) / pass_px);
             a = nearer(pix, a, t.xy);
             b = nearer(pix, b, t.zw);
         }
@@ -145,18 +149,19 @@ vec4 effect(vec2 uv) {
         vec4 s = src(uv);
         bool masked = bright(original(uv)) > 0.5;
         vec2 other = masked ? s.zw : s.xy;
-        float d = other.x < 0.0 ? 1e6 : distance(pix, other);
+        float to_canvas = resolution.x == src_px.x ? 1.0 : resolution.x / src_px.x;                          // (the flood's pixels to canvas px; a card's x / x is not always 1)
+        float d = other.x < 0.0 ? 1e6 : distance(floor(uv * src_px), other) * to_canvas;
         float signed_d = masked ? d : -d;
         return grey(clamp((signed_d + float(size)) / max(falloff_size, 1e-5), 0.0, 1.0));
     }
     if (size == 0) return vec4(0.0);
     if (kind == 1) {                                           // threshold: seeds, then the jumps
+        vec2 at = floor(uv * pass_px);
         if (pass_index == 0) {
             bool masked = bright(src(uv)) > 0.5;
-            return vec4(masked ? pix : vec2(-1.0), masked ? vec2(-1.0) : pix);
+            return vec4(masked ? at : vec2(-1.0), masked ? vec2(-1.0) : at);
         }
-        float step_size = exp2(float(14 - pass_index));
-        return step_size >= 2.0 * max(resolution.x, resolution.y) ? src(uv) : flood(pix, step_size);
+        return flood(at, exp2(float(14 - pass_index)));
     }
     if (pass_index == 0) {
         if (kind == 0) return vec4(vec3(line_max(pix, vec2(1.0, 0.0), true)), 1.0);

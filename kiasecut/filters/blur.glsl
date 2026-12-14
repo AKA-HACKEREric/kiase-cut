@@ -1,7 +1,11 @@
 // @filter 模糊
 // @category 模糊
 // @description 照 Blender 的「模糊」節點（Blur）：大小是像素（X、Y 可以不同），類型有平坦、帳篷、二次、三次、高斯、快速高斯、Catrom、Mitch，權重和 Blender 的一樣；預設分離（先橫向、再縱向），關掉分離就是圓形（橢圓）的核；延伸邊界讓畫面外算透明，不然邊緣的顏色會延伸出去。線性光：在線性光裡運算（Blender 合成器是線性的），關著就直接糊顏色的數值
-// @passes 2
+// @passes 5
+// @levels 0 0 0
+// @shrink separable && !mirror && radius > 0 && (link_xy || radius_y > 0) ? floor(log2(min(ceil(radius * (kind == 5 ? 1.5 : 1)), ceil((link_xy ? radius : radius_y) * (kind == 5 ? 1.5 : 1))) / 32)) : 0
+// @skip 0-2 shrink_ == 0
+// @skip 3 shrink_ != 0
 // @precision float
 // @param radius float 10 0 1000 "大小 X"
 // @param radius_y float 10 0 1000 "大小 Y"
@@ -25,7 +29,15 @@
 // centre weighs kern(i / size), taps out to ceil(size) on each side, the weights normalised to a sum of 1. Not
 // separable: the weight of a tap is kern of its distance in size units, sqrt((x / size_x)^2 + (y / size_y)^2), over the box
 // of ceil(size_x) x ceil(size_y). Checked against Blender 5.2.
-// A very big size is read every few pixels.
+// A size past MAX_TAPS is read every few pixels (every 2nd, 3rd ... - the stride).
+// A blur that reaches 64 px or more on both axes is worked out on a smaller picture (@shrink: halved until the reach is 32 to 64
+// of its pixels - a Gaussian is then at least 7 of them wide, and reading it back between them is off by a few thousandths at
+// most): pass 0 averages what falls under each of its pixels, passes 1 and 2 are the two lines on it, the last pass reads it
+// back at full size. A big blur is as good (the far taps read averages, not single pixels a stride apart) and costs a fraction
+// (1080p, 300 px: 58 -> 2 ms). Smaller blurs, one axis alone, 鏡像邊界 and the round kernel: passes 3 and 4 at full size, as ever.
+// The small picture has a ring of one pixel round it that holds what lies past the picture's edge (the edge going on: the
+// average of the edge pixels beside it; 延伸邊界: nothing), so a tap past the edge reads what the full size reads there. It is
+// in linear light when 線性光 is on, and the last pass turns it back (baked: the lines then read it as it is).
 
 const float GAUSSFAC = 1.6;
 const int MAX_TAPS = 96;           // taps on each side along a line
@@ -67,16 +79,20 @@ float kern(float t) {
 vec3 to_lin(vec3 c) { return mix(c / 12.92, pow(max((c + 0.055) / 1.055, 0.0), vec3(2.4)), step(vec3(0.04045), c)); }
 vec3 to_enc(vec3 c) { return mix(c * 12.92, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
 
+bool baked = false;                // drawing on the small picture: uv is a place on the whole of it (0 - 1), its edges and its light are in it
+vec4 rd(vec2 uv) { return texture(source, baked ? uv : ov_(uv)); }       // (one read either way: software OpenGL builds every read in the code, and the shader took half as long again to make with two)
+
 // (premultiplied) the picture at uv: nothing outside it when the bounds are extended
 vec4 tap(vec2 uv) {
-    if (extend && !mirror && (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) return vec4(0.0);
-    if (mirror) uv = 1.0 - abs(1.0 - mod(uv, 2.0));              // 鏡像邊界: past the edge is the picture turned over it
-    vec4 c = src(uv);
-    if (linear_light && c.a > 0.0) c.rgb = to_lin(c.rgb / c.a) * c.a;
+    if (!baked && extend && !mirror && (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)) return vec4(0.0);
+    if (!baked && mirror) uv = 1.0 - abs(1.0 - mod(uv, 2.0));    // 鏡像邊界: past the edge is the picture turned over it
+    vec4 c = rd(uv);
+    if (!baked && linear_light && c.a > 0.0) c.rgb = to_lin(c.rgb / c.a) * c.a;
     return c;
 }
 
 vec4 result(vec4 s) {
+    if (baked) return s;
     float a = limit8(s.a);
     vec3 rgb = s.rgb;                            // (not held to the alpha, to 0 or to 1: a node's picture can be brighter, or negative)
     if (linear_light && a > 0.0) rgb = to_enc(rgb / a) * a;
@@ -99,16 +115,16 @@ int taps(float size, out float stride) {
 vec4 pair(vec2 uv, vec2 d, float m, float a, float b) {
     if (a > 0.0 && b > 0.0) {
         float o = m + b / (a + b);
-        return (a + b) * (src(uv + d * o) + src(uv - d * o));
+        return (a + b) * (rd(uv + d * o) + rd(uv - d * o));
     }
     vec4 r = vec4(0.0);
-    if (a != 0.0) r += a * (src(uv + d * m) + src(uv - d * m));
-    if (b != 0.0) r += b * (src(uv + d * (m + 1.0)) + src(uv - d * (m + 1.0)));
+    if (a != 0.0) r += a * (rd(uv + d * m) + rd(uv - d * m));
+    if (b != 0.0) r += b * (rd(uv + d * (m + 1.0)) + rd(uv - d * (m + 1.0)));
     return r;
 }
 
 vec4 line_texels(vec2 uv, vec2 dir, float size, int n, float s) {
-    vec2 d = dir / src_px;
+    vec2 d = baked ? dir * ov_scale / src_px : dir / src_px;     // (a pixel of the picture read)
     float w0 = kern(0.0), total = w0, centre = w0;
     vec4 acc = vec4(0.0);
     int base = 1;                       // the pair being gathered: texels base, base + 1 (and base + 2, which the next one starts with)
@@ -133,17 +149,19 @@ vec4 line_texels(vec2 uv, vec2 dir, float size, int n, float s) {
         else { wb += lo; wc += hi; }
     }
     acc += pair(uv, d, float(base), wa, wb) + pair(uv, d, float(base + 2), wc, 0.0);
-    return result((acc + centre * src(uv)) / total);
+    return result((acc + centre * rd(uv)) / total);
 }
 
 vec4 line(vec2 uv, vec2 dir, float size) {
-    if (size <= 0.0) return src(uv);
+    if (size <= 0.0) return rd(uv);
     float stride;
     int n = taps(size, stride);
-    float s = dot(dir, src_px / resolution);
-    if (stride == 1.0 && s <= 1.0 && !extend && !mirror && !linear_light && src_px == pass_px && ov_scale == vec2(1.0) && ov_off == vec2(0.0))
-        return line_texels(uv, dir, size, n, s);
-    vec2 d = dir / resolution;
+    vec2 whole = pass_px / ov_scale;                                     // (the small picture, ring and all)
+    float s = baked ? dot(dir, (whole - 2.0) * ov_scale / resolution) : dot(dir, src_px / resolution);       // pixels read per canvas px
+    // (taps a stride apart are the taps of a blur stride times smaller on a picture that much smaller)
+    if (s * stride <= 1.0 && (baked || (!extend && !mirror && !linear_light && src_px == pass_px && ov_scale == vec2(1.0) && ov_off == vec2(0.0))))
+        return line_texels(uv, dir, size / stride, int(floor(float(n) / stride)), s * stride);
+    vec2 d = baked ? dir * s / whole : dir / resolution;
     float w0 = kern(0.0);
     vec4 acc = tap(uv) * w0;
     float total = w0;
@@ -183,16 +201,72 @@ vec4 box(vec2 uv, float sx, float sy) {
     return result(acc / total);
 }
 
+// the picture under one pixel of the small one, averaged: a bilinear read for every two of its pixels each way (線性光: every
+// pixel by itself - the light of an average is not the average of the lights). The small picture's outermost pixels are the
+// ring: what they stand for is past the picture's edge.
+vec4 shrunk(vec2 uv) {
+    vec2 whole = pass_px / ov_scale, big = src_px / ov_scale;            // (the two pictures whole, their margin - 延伸範圍 - with them)
+    vec2 at = ((uv * ov_scale + ov_off) * whole - 1.0) / (whole - 2.0);   // this pixel on the picture, 0 - 1
+    vec2 r = big / (whole - 2.0);
+    vec4 acc = vec4(0.0);
+    if (linear_light) {                                                  // (each pixel by how much of it lies under this one)
+        vec2 lo = at * big - 0.5 * r, hi = lo + r;
+        for (int j = 0; j < 66; j++) {
+            float y = floor(lo.y) + float(j);
+            if (y >= hi.y) break;
+            float wy = min(y + 1.0, hi.y) - max(y, lo.y);
+            for (int i = 0; i < 66; i++) {
+                float x = floor(lo.x) + float(i);
+                if (x >= hi.x) break;
+                vec2 p = (vec2(x, y) + 0.5) / big;
+                vec2 f = (p - ov_off) / ov_scale;
+                if (extend && (f.x < 0.0 || f.x > 1.0 || f.y < 0.0 || f.y > 1.0)) continue;
+                vec4 c = texture(source, clamp(p, 0.0, 1.0));
+                if (c.a > 0.0) c.rgb = to_lin(c.rgb / c.a) * c.a;
+                acc += c * (wy * (min(x + 1.0, hi.x) - max(x, lo.x)));
+            }
+        }
+        return acc / (r.x * r.y);
+    }
+    vec2 n = clamp(ceil(r * 0.5), vec2(1.0), vec2(32.0));
+    for (int j = 0; j < int(n.y); j++) {
+        for (int i = 0; i < int(n.x); i++) {
+            vec2 p = at + ((vec2(float(i), float(j)) + 0.5) / n - 0.5) * r / big;
+            vec2 f = (p - ov_off) / ov_scale;                             // (where that is on the frame: 延伸邊界 has nothing outside it)
+            if (extend && (f.x < 0.0 || f.x > 1.0 || f.y < 0.0 || f.y > 1.0)) continue;
+            acc += texture(source, clamp(p, 0.0, 1.0));
+        }
+    }
+    return acc / (n.x * n.y);
+}
+
 vec4 blurred(vec2 uv) {
     float sx = max(radius, 0.0);
     float sy = link_xy ? sx : max(radius_y, 0.0);
-    if (!separable) return pass_index == 0 ? src(uv) : box(uv, sx, sy);        // (all in the last pass)
-    return pass_index == 0 ? line(uv, vec2(1.0, 0.0), sx) : line(uv, vec2(0.0, 1.0), sy);
+    vec2 at = uv;
+    bool across;                                                               // the line along x (else along y)
+    if (shrink_ > 0) {                                                         // (passes 0 - 2 on the small picture, the last one reads it)
+        if (pass_index == 0) return shrunk(uv);
+        at = uv * ov_scale + ov_off;
+        if (pass_index == 4) {
+            vec2 whole = src_px / ov_scale;
+            return result(texture(source, (at * (whole - 2.0) + 1.0) / whole));
+        }
+        baked = true;
+        across = pass_index == 1;
+    } else {
+        if (!separable) return pass_index == 3 ? src(uv) : box(uv, sx, sy);    // (all in the last pass)
+        across = pass_index == 3;
+    }
+    // (two calls for the four lines: a driver puts line() and all it calls in again at every call - with four, software OpenGL
+    // took 7 s to make the shader where it had taken 3; with one, the direction is no constant and an Intel card drew the
+    // lines at half the speed)
+    return across ? line(at, vec2(1.0, 0.0), sx) : line(at, vec2(0.0, 1.0), sy);
 }
 
 // 限制範圍: only where the picture was (the blur does not spill past its edge)
 vec4 effect(vec2 uv) {
     vec4 c = blurred(uv);
-    if (limit && pass_index == 1) c *= original(uv).a;
+    if (limit && pass_index == 4) c *= original(uv).a;
     return c;
 }
