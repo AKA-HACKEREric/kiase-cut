@@ -22,6 +22,8 @@ from kiasecut.i18n import N_
 GROUP = N_("KiaseDesign")
 SCOPE = "design"           # (its own place: a key of KiaseCut's window is no clash - the two never take keys in one window)
 EDITOR_SCOPES = (SCOPE, "preview", "node")      # (the places KiaseDesign has: what its 快速鍵 page shows)
+MOUSE_AREAS = ("all", "preview", "node", "panel", "fields")     # (and what its 按鍵行為 page shows: no timeline here)
+MOUSE_FALLBACK = "lunacy"                       # the built-in 按鍵行為 set in use while the user never chose one
 # (id, label, keys) - Lunacy's keys, and after them KiaseCut's for the same thing where they mean nothing else here (the
 # user's habits from editing: X deletes, Shift+D / Ctrl+Shift+C make a copy (Alt+D is 靠右對齊, Lunacy's), Ctrl+Up / Down move a layer, H hides,
 # Alt+L locks, F2 renames). Where the two differ (Ctrl+D: a copy here, 取消選取 there; R: 矩形 here, rotate there;
@@ -146,7 +148,7 @@ def load():
     habits.load(st)
     keysets.load_active(keysets.folder_in(root), st)
     if st.value(mousemap.SETTING) is None:
-        key = mousemap.preset_key("lunacy")
+        key = mousemap.preset_key(MOUSE_FALLBACK)
         mousemap.state.set(key, mousemap.preset_rows(key))
     else:
         key = mousemap.load_active(mousemap.folder_in(root), st)
@@ -166,7 +168,9 @@ def dialog(parent):
     from . import options
     st = QSettings(*SETTINGS)
     root = app_root(st)
-    dlg = SettingsDialog(parent, root, root, root, 5, root_dir=root, extra_pages=options.page_specs())
+    # (按鍵行為: the set shown is the one in use here - Lunacy's while none was chosen, which a 確定 does not turn into a choice)
+    dlg = SettingsDialog(parent, root, root, root, 5, root_dir=root, extra_pages=options.page_specs(),
+                         mouse_options={"fallback": mousemap.preset_key(MOUSE_FALLBACK), "areas": MOUSE_AREAS})
     keys = dlg.keys
     for i, k in enumerate(keys):
         it = dlg.categories.item(i)

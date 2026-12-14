@@ -103,6 +103,31 @@ class OptionTests(Base):
         self.assertEqual(self.w.session.history.limit, 33)
         self.assertEqual(habits.state["delete"], was["delete"])               # (the timeline's: untouched)
 
+    def test_the_mouse_page_shows_the_set_in_use_here_and_only_this_programs_areas(self):
+        from PySide6.QtCore import QSettings
+
+        from kiasecut import mousemap
+        st = QSettings(*prefs.SETTINGS)
+        was = st.value(mousemap.SETTING)
+        st.remove(mousemap.SETTING)
+        self.addCleanup(lambda: st.setValue(mousemap.SETTING, was) if was is not None else st.remove(mousemap.SETTING))
+        dlg = prefs.dialog(self.w)
+        self.addCleanup(dlg.deleteLater)
+        dlg._build(dlg.keys.index("mouse"))
+        ed = dlg.mouse_editor
+        self.assertEqual(ed.active, mousemap.preset_key("lunacy"))            # (not KiaseCut 預設: Lunacy's is what is in use)
+        ed.fill_all()
+        rows = ed.rows()
+        self.assertTrue(ed.shown)
+        self.assertTrue(all(rows[i].area in prefs.MOUSE_AREAS for i in ed.shown))
+        self.assertTrue(any(b.area == "timeline" for b in rows))              # (the set keeps them: KiaseCut's)
+        self.assertEqual([ed.test_area.itemData(i) for i in range(ed.test_area.count())], list(prefs.MOUSE_AREAS))
+        ed.commit()
+        self.assertIsNone(QSettings(*prefs.SETTINGS).value(mousemap.SETTING))  # (nothing chosen: KiaseCut keeps its own default)
+        ed.use(mousemap.preset_key("blender"))
+        ed.commit()
+        self.assertEqual(QSettings(*prefs.SETTINGS).value(mousemap.SETTING), mousemap.preset_key("blender"))
+
 
 if __name__ == "__main__":
     unittest.main()
