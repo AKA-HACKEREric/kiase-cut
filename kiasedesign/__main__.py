@@ -14,7 +14,8 @@ def start(argv):
     files = [p for p in argv[1:] if p.lower().endswith((kdesign.EXT, ".free"))]
     for path in files:
         win.open_file(path)
-    if not files and "--shot" not in argv and "--demo" not in argv:
+    from . import options
+    if not files and "--shot" not in argv and "--demo" not in argv and options.get("reopen_tabs"):
         win.restore_tabs()                                 # (the tabs open when it last closed)
     return win
 

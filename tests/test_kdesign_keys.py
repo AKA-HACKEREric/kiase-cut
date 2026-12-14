@@ -84,7 +84,8 @@ class KeyTests(unittest.TestCase):
     def test_kiasecut_s_keys_for_the_same_things(self):
         k = shortcuts.keys
         self.assertIn("X", k("design.delete"))
-        self.assertTrue({"Shift+D", "Alt+D", "Ctrl+Shift+C"} <= set(k("design.duplicate")))
+        self.assertTrue({"Shift+D", "Ctrl+Shift+C"} <= set(k("design.duplicate")))
+        self.assertEqual(k("design.align.right"), ("Alt+D",))                         # (Lunacy's 靠右對齊 wins Alt+D)
         self.assertIn("Ctrl+Up", k("design.up"))
         self.assertIn("Ctrl+Down", k("design.down"))
         self.assertIn("H", k("design.hide"))

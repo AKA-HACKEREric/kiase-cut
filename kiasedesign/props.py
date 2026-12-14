@@ -29,7 +29,7 @@ from kiasecut.ui.effects_panel import EffectsPanel
 from kiasecut.ui.inspector import SpinBox
 from kiasecut.canvasgeo import Box
 
-from . import boardpaint, document, fontlist
+from . import boardpaint, document, fontlist, options
 from .cards import GAP, Card, drawn_icon
 
 BLENDS = [(m, m.replace("_", " ").title()) for m in edit.BLEND_MODES]
@@ -220,7 +220,7 @@ class DesignPanel(QWidget):
         self.show_all_colours = False
         self.colour_format = "HEX"
         self.export_rows = [{"scale": 1.0, "suffix": "", "format": "PNG"}]
-        self.new_size = (1280, 840)                # the size typed for a new artboard (the artboard tool's card)
+        self.new_size = (options.get("new_width"), options.get("new_height"))     # the size typed for a new artboard (the artboard tool's card; 偏好設定 > 新文件)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(GAP)

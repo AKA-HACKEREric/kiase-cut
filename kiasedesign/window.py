@@ -36,7 +36,7 @@ from kiasecut.ui.dockmodel import Group, Split
 from kiasecut.ui.layers import THUMB_H
 from kiasecut.ui.node_editor import NodeEditor
 
-from . import autosave, clipboard, document, freefile, kdesign, pastein, prefs, sysclip
+from . import autosave, clipboard, document, freefile, kdesign, options, pastein, prefs, sysclip
 from kiasecut.ui.canvas import Navigation, Tools
 
 from .canvas import PIXEL_GRID, Canvas
@@ -200,6 +200,8 @@ class DesignWindow(QMainWindow):
         self.side_w = SIDE_W
         self.platform = "網頁"
         self.workspace = (theme.hex("pv_surround"), 100.0)
+        if options.get("workspace_color"):                 # (偏好設定 > 新文件: 工作區顏色)
+            self.workspace, self._workspace_set = (options.get("workspace_color"), 100.0), True
         self.nav = Navigation(self.canvas_tools, self)
         self.nav.textAt.connect(lambda x, y: self.add_text((x, y)))
 
@@ -346,8 +348,11 @@ class DesignWindow(QMainWindow):
         pv.shapeDrawn.connect(lambda key, rect: self.add_shape(key, rect))
         self.canvas_tools.watch(pv)                      # (a shape / a path done, V over the canvas: back to 選取)
         pv.surround = self._surround()
-        pv.pixel_grid = PIXEL_GRID if self.pixel_grid_on() else 0.0
+        pv.pixel_grid = self.pixel_grid_from() if self.pixel_grid_on() else 0.0
         pv.whole_px = True                               # (a drag ends on whole px; Ctrl: free, with the fractions shown)
+        options.apply(pv)                                # (偏好設定: 微調與吸附, 格線與參考線 - whole_px is 吸附到像素)
+        if options.get("remember_view"):                 # (尺規 / 格線 as they were last left)
+            pv.show_rulers, pv.show_grid = options.get("show_rulers"), options.get("show_grid")
         pv.grab_keys = self._grab_free                   # (G / S grab as in KiaseCut; R is 矩形 here: never a key a KiaseDesign command has)
         pv.penFinished.connect(self.on_pen_finished)
         pv.pencilFinished.connect(lambda parts: self.on_pen_finished(parts, "鉛筆"))
@@ -379,7 +384,12 @@ class DesignWindow(QMainWindow):
     def new_document(self):
         """+ / 新增: a new, empty document in a tab of its own, in front."""
         self._untitled += 1
-        return self._show_new(Document(*document.new(), tr("未命名 {n}").format(n=self._untitled)))
+        root, kid = document.new((options.get("new_width"), options.get("new_height")))
+        fill = options.get("new_fill")                     # (偏好設定 > 新文件: its artboard's fill; none: transparent)
+        root["compounds"][kid]["design_fill_on"] = bool(fill)
+        if fill:
+            root["compounds"][kid]["design_fill"] = fill[:7]
+        return self._show_new(Document(root, kid, tr("未命名 {n}").format(n=self._untitled)))
 
     def _show_new(self, doc):
         self._add_doc(doc)
@@ -709,6 +719,11 @@ class DesignWindow(QMainWindow):
         if self.topbar is not None and self.topbar.tabs.currentIndex() != i:
             self.topbar.tabs.setCurrentIndex(i)
         self.stage.canvases.setCurrentWidget(self.preview)
+        if self.topbar is not None:                         # (尺規 / 格線: this tab's)
+            for act, on in ((self.topbar.rulers, self.preview.show_rulers), (self.topbar.grid, self.preview.show_grid)):
+                act.blockSignals(True)
+                act.setChecked(bool(on))
+                act.blockSignals(False)
         self.layers.opened = set()
         self.doc.boards_seen = set()
         self._sync_home()
@@ -1488,8 +1503,27 @@ class DesignWindow(QMainWindow):
         """像素格線: a line along every artboard px from PIXEL_GRID % on, on every tab's canvas."""
         self._pixel_grid = bool(on)
         for d in self.docs:
-            d.canvas.preview.pixel_grid = PIXEL_GRID if on else 0.0
+            d.canvas.preview.pixel_grid = self.pixel_grid_from() if on else 0.0
             d.canvas.preview.update()
+
+    @staticmethod
+    def pixel_grid_from():
+        """The zoom % the pixel grid shows from (偏好設定 > 格線與參考線)."""
+        return float(options.get("pixel_grid_from") or PIXEL_GRID)
+
+    def use_options(self):
+        """偏好設定 changed (its 確定 / 套用): every tab's canvas, the workspace colour, the artboard tool's size."""
+        v = options.values()
+        for d in self.docs:
+            pv = d.canvas.preview
+            options.apply(pv, v)
+            pv.pixel_grid = self.pixel_grid_from() if self.pixel_grid_on() else 0.0
+        if v["workspace_color"]:
+            self.set_workspace(v["workspace_color"], 100.0)
+        elif self.workspace_custom():
+            self.set_workspace(None, 100.0)
+        self.design.new_size = (v["new_width"], v["new_height"])
+        self.refresh()
 
     def set_view(self, what, on):
         pv = self.preview
@@ -1497,6 +1531,8 @@ class DesignWindow(QMainWindow):
             pv.show_rulers = on
         else:
             pv.show_grid = on
+        if options.get("remember_view"):
+            options.put("show_rulers" if what == "rulers" else "show_grid", bool(on))
         pv.view_changed()
 
     def set_light(self, on):
@@ -2473,7 +2509,11 @@ class DesignWindow(QMainWindow):
         """A text layer (at: canvas px of the open level where the text tool was clicked), then back to 選取."""
         def make(level, x, y):
             W, H = level["width"], level["height"]
-            c = edit.add_text(level, 0, "Text", style={"color": [0.1, 0.1, 0.12]})
+            style = {"color": [0.1, 0.1, 0.12]}
+            path = options.font_path()                     # (偏好設定 > 新文件: the text tool's font)
+            if path:
+                style["font_path"] = path
+            c = edit.add_text(level, 0, "Text", style=style)
             if at is not None:
                 c["transform"]["x"] = round((x - W / 2) / (W / 2), 5)
                 c["transform"]["y"] = round((H / 2 - y) / (H / 2), 5)

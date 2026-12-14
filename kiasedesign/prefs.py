@@ -154,16 +154,19 @@ def load():
     return key
 
 
-PAGES = ("habits", "shortcuts", "mouse")
+PAGES = ("design_snap", "design_grid", "design_new", "design_ui", "habits", "shortcuts", "mouse")
 
 
 def dialog(parent):
-    """KiaseCut's settings dialog showing only 使用習慣, 快速鍵 and 按鍵行為 (the other pages are KiaseCut's)."""
-    from kiasecut.ui.settings_dialog import PAGES as ALL, SettingsDialog
+    """KiaseCut's settings dialog showing KiaseDesign's own pages (options.py) and 使用習慣, 快速鍵 and 按鍵行為 (the other
+    pages are KiaseCut's)."""
+    from kiasecut.ui.settings_dialog import SettingsDialog
+
+    from . import options
     st = QSettings(*SETTINGS)
     root = app_root(st)
-    dlg = SettingsDialog(parent, root, root, root, 5, root_dir=root)
-    keys = [k for k, *_ in ALL]
+    dlg = SettingsDialog(parent, root, root, root, 5, root_dir=root, extra_pages=options.page_specs())
+    keys = dlg.keys
     for i, k in enumerate(keys):
         it = dlg.categories.item(i)
         if it is not None:
@@ -174,15 +177,23 @@ def dialog(parent):
 
 
 def run_dialog(parent):
-    """The dialog; on OK the habits are saved and used, the editors have saved the sets (SettingsDialog._accept)."""
-    from kiasecut.ui import habits
+    """The dialog; on OK or 套用 KiaseDesign's own settings and the habits are saved and used, the editors have saved the
+    sets (SettingsDialog._commit)."""
     dlg = dialog(parent)
-    if dlg.exec() != QDialog.Accepted:
-        return False
-    v = dlg.values()
+    dlg.applied.connect(lambda v: applied(parent, dlg, v))
+    return dlg.exec() == QDialog.Accepted
+
+
+def applied(win, dlg, v):
+    """What the dialog holds put to use (its 確定 / 套用: SettingsDialog.applied)."""
+    from kiasecut.ui import habits
+
+    from . import options
+    options.save(options.read(dlg))
     st = QSettings(*SETTINGS)
     habits.state.update(v["habits"])
     habits.save(st)
     habits.apply()
     shortcuts.apply()
-    return True
+    if hasattr(win, "use_options"):
+        win.use_options()

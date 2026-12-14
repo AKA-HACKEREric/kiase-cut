@@ -479,8 +479,9 @@ class SettingsDialog(QDialog):
                  autosave_limit=30, autosave_dir="", cache_mode=workspace.CACHE_DEFAULT, cache_custom="",
                  default_cache="", root_dir="", autosave_custom="", ui_scale=100, node_gl=True, preview_gl=True, preview_direct=True, menu_anim=True, preview_proxy=True, splash_extra=0,
                  ram_cache=True, ram_idle=True, ram_share=25,
-                 language=i18n.SOURCE, new_size=(1920, 1080), new_fps=60, export_dir="", snap_on=True):
+                 language=i18n.SOURCE, new_size=(1920, 1080), new_fps=60, export_dir="", snap_on=True, extra_pages=()):
         super().__init__(parent)
+        self.pages = list(extra_pages) + PAGES           # (extra_pages: another program's own, before these - KiaseDesign's)
         self.setWindowTitle(tr("設定"))
         self.setMinimumSize(420, 320)
         self.old_library = library_dir
@@ -500,7 +501,7 @@ class SettingsDialog(QDialog):
         self._areas, self._built, self._building = [], set(), set()
         self._baseline = {}                              # page index -> what its fields held as it was made (or last applied)
         self.habit_boxes = {}                            # (filled by several pages: there before any of them)
-        for key, title, icon_name, builder in PAGES:
+        for key, title, icon_name, builder in self.pages:
             area = QScrollArea()                         # a screen too short for a page scrolls it
             area.setWidgetResizable(True)
             area.setFrameShape(QScrollArea.NoFrame)
@@ -562,7 +563,7 @@ class SettingsDialog(QDialog):
     # --- pages made when needed ------------------------------------------------------------------------
     def __getattr__(self, name):
         d = self.__dict__
-        if "_built" in d and not name.startswith("__") and len(d["_built"]) < len(PAGES):
+        if "_built" in d and not name.startswith("__") and len(d["_built"]) < len(d.get("pages", PAGES)):
             self._build_all()
             if name in self.__dict__:
                 return self.__dict__[name]
@@ -573,7 +574,7 @@ class SettingsDialog(QDialog):
             return
         self._building.add(i)
         try:
-            layout = PAGES[i][3](self)
+            layout = self.pages[i][3](self)
         finally:
             self._building.discard(i)
         self._built.add(i)
@@ -587,14 +588,14 @@ class SettingsDialog(QDialog):
         self._baseline[i] = self._page_state(i)
 
     def _build_all(self):
-        for i in range(len(PAGES)):
+        for i in range(len(self.pages)):
             self._build(i)
 
     ON_DEMAND = ("mouse",)                               # (~0.3 s to make, some 300 widgets: when it is opened, not while idle;
                                                          # 確定 without it: mouse_editor.commit_unopened)
 
     def _build_next(self):
-        rest = [i for i in range(len(PAGES)) if i not in self._built and PAGES[i][0] not in self.ON_DEMAND]
+        rest = [i for i in range(len(self.pages)) if i not in self._built and self.pages[i][0] not in self.ON_DEMAND]
         if rest:
             self._build(rest[0])
             self._idle.start(0)
@@ -654,7 +655,7 @@ class SettingsDialog(QDialog):
     def _commit(self):
         """Write what only the dialog writes (questions, the graphics card, the editors' sets: those of pages made), then tell
         the window (applied)."""
-        for i, (key, *_rest) in enumerate(PAGES):
+        for i, (key, *_rest) in enumerate(self.pages):
             if key not in self.ON_DEMAND:
                 self._build(i)
         for key, box in self.question_boxes.items():

@@ -626,7 +626,7 @@ class LunacyRoundThreeTests(unittest.TestCase):
         from kiasedesign import prefs
         dlg = prefs.dialog(self.w)
         shown = [dlg.categories.item(i).text() for i in range(dlg.categories.count()) if not dlg.categories.item(i).isHidden()]
-        self.assertEqual(shown, ["使用習慣", "快速鍵", "按鍵行為"])
+        self.assertEqual(shown, ["微調與吸附", "格線與參考線", "新文件", "介面", "使用習慣", "快速鍵", "按鍵行為"])
         dlg.deleteLater()
 
 

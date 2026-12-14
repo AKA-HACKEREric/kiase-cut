@@ -421,6 +421,13 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.grid_size = 50
         self.snap_grid = False                           # clips, masks and reference lines settle on the grid lines
         self.snap_guides = True                          # clips settle on the reference lines
+        self.snap_objects = True                         # ... on the canvas's edges and middle and on the other clips (off: only
+        #                                                  on reference lines and the grid; KiaseDesign's 吸附到物件)
+        self.snap_px = SNAP_PX                           # how near (screen px) an edge must come to settle on a line
+        self.show_snap_lines = True                      # the lines and equal gaps a drag settles on are drawn (智慧參考線)
+        self.nudge_steps = (1, 10)                       # canvas px an arrow key moves the selection (with Shift: the second)
+        self.grid_color = None                           # 格線's colour ("#rrggbbaa" / "#rrggbb"; None: a faint white)
+        self.guide_color = None                          # the reference lines' colour (None: the theme's)
         self.measure = None                              # (selection rect, other rect) while Alt is held over another clip or the canvas
         self.guide_live = None                           # ([x], [y]) while a reference line is dragged
         self.show_guides = True                          # 輔助線: the frame, handles and notes drawn over the picture (off: just the picture)
@@ -699,7 +706,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         it is. The anchor settles on its middle, edges and corners (free: not)."""
         at = [q.x() / g.aw if g.aw > 1e-6 else 0.0, -q.y() / g.ah if g.ah > 1e-6 else 0.0]
         if not free:
-            reach = SNAP_PX * self._kd()
+            reach = self.snap_px * self._kd()
             for i, (size, s) in enumerate(((g.aw, g.box.s), (g.ah, g.box.sy))):
                 hit = self._best([at[i]], [-0.5, 0.0, 0.5], reach / max(size * abs(s), 1e-6))
                 if hit:
@@ -1034,7 +1041,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             return lambda: self.flip("flip_h" if hit("preview.flip_h") else "flip_v")
         step = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}.get(k)
         if step and not pad and not ctrl and not mods & Qt.AltModifier and self._can_nudge():
-            n = 10 if shift else 1
+            n = self.nudge_steps[1] if shift else self.nudge_steps[0]
             return lambda: self.nudge(step[0] * n, step[1] * n)
         if k == Qt.Key_Escape and self.box_zoom:
             return lambda: self._arm_box_zoom(False)
@@ -1099,7 +1106,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             if self.snap_grid and self.grid_size >= 1:
                 cands.append(round(v / self.grid_size) * self.grid_size)
             near = min(cands, key=lambda c: abs(c - v))
-            v = near if abs(near - v) < SNAP_PX * self._k() else round(v)
+            v = near if abs(near - v) < self.snap_px * self._k() else round(v)
         if "base" not in d:
             g = (self.view or {}).get("guides") or {}
             d["base"] = (list(g.get("x") or ()), list(g.get("y") or ()))
@@ -1120,7 +1127,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         """The grid and the reference lines, in canvas coordinates under the handles."""
         s = self.grid_size
         if self.show_grid and s >= 1 and s / k >= 6:
-            p.setPen(QPen(QColor(255, 255, 255, 38), 1 * k))
+            p.setPen(QPen(_mark(self.grid_color) if self.grid_color else QColor(255, 255, 255, 38), 1 * k))
             for i in range(int(self.W // s) + 1):
                 p.drawLine(QPointF(i * s, 0), QPointF(i * s, self.H))
             for i in range(int(self.H // s) + 1):
@@ -1128,7 +1135,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         xs, ys = self.guide_lists()
         if xs or ys:
             far = (self.W + self.H) * 50
-            p.setPen(QPen(QColor(GUIDE_COLOR), 1 * k))
+            p.setPen(QPen(_mark(self.guide_color or GUIDE_COLOR), 1 * k))
             for v in xs:
                 p.drawLine(QPointF(v, -far), QPointF(v, far))
             for v in ys:
@@ -1536,11 +1543,12 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         x, y = self._to_canvas(e.position())
         if e.modifiers() & Qt.ControlModifier:
             return QPointF(x, y), []
-        tol = SNAP_PX * self._k()
-        rects = [b.extents() for b in self.visible_boxes()]
+        tol = self.snap_px * self._k()
+        objects = self.snap_objects
+        rects = [b.extents() for b in self.visible_boxes()] if objects else []
         ex, ey = self._extra_targets()
-        tx = [self.W / 2, 0, self.W] + [v for o in rects for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
-        ty = [self.H / 2, 0, self.H] + [v for o in rects for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
+        tx = ([self.W / 2, 0, self.W] if objects else []) + [v for o in rects for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
+        ty = ([self.H / 2, 0, self.H] if objects else []) + [v for o in rects for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
         guides = []
         hit = self._best([x], tx, tol)
         if hit:
@@ -2088,7 +2096,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             p.setPen(QPen(QColor("#fcfe67"), 1.5 * k, Qt.DashLine))
             for a, b in self.mask_guides:
                 p.drawLine(a, b)
-        for g in self.guides:
+        for g in (self.guides if self.show_snap_lines else ()):
             if g[0] == "gap":                            # an equal gap: a line with ends
                 a, b = g[1], g[2]
                 n = QPointF(0, 5 * k) if abs(b.x() - a.x()) > abs(b.y() - a.y()) else QPointF(5 * k, 0)
@@ -2502,15 +2510,16 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             t = self.shape_tool
             if t.get("others") is None:                  # (the clips shown, measured once a drag: _snap_targets keeps their lines)
                 t["others"] = [b.extents() for b in self.visible_boxes()]
-            others = t["others"]
+            objects = self.snap_objects
+            others = t["others"] if objects else []
             ex, ey = self._extra_targets()
 
             def make():
-                tx = [self.W / 2, 0, self.W] + [v for o in others for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
-                ty = [self.H / 2, 0, self.H] + [v for o in others for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
+                tx = ([self.W / 2, 0, self.W] if objects else []) + [v for o in others for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
+                ty = ([self.H / 2, 0, self.H] if objects else []) + [v for o in others for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
                 return _ordered(tx), _ordered(ty)
-            tx, ty = self._snap_targets("shape", others, (self.W, self.H, tuple(ex), tuple(ey)), make)
-            tol = SNAP_PX * self._k()
+            tx, ty = self._snap_targets("shape", others, (self.W, self.H, tuple(ex), tuple(ey), objects), make)
+            tol = self.snap_px * self._k()
             hit = _best_ordered([x], tx, tol)
             if hit:
                 x = hit[1]
@@ -2724,12 +2733,15 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         between clips (others: their rects). Returns dx, dy and the guides to draw."""
         l, r, t, b = rect
         ex, ey = self._extra_targets()
+        objects = self.snap_objects
+        if not objects:
+            others = []
 
         def make():
-            tx = [self.W / 2, 0, self.W] + [v for o in others for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
-            ty = [self.H / 2, 0, self.H] + [v for o in others for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
+            tx = ([self.W / 2, 0, self.W] if objects else []) + [v for o in others for v in ((o[0] + o[1]) / 2, o[0], o[1])] + ex
+            ty = ([self.H / 2, 0, self.H] if objects else []) + [v for o in others for v in ((o[2] + o[3]) / 2, o[2], o[3])] + ey
             return _ordered(tx), _ordered(ty)
-        tx, ty = self._snap_targets("move", others, (self.W, self.H, tuple(ex), tuple(ey)), make)
+        tx, ty = self._snap_targets("move", others, (self.W, self.H, tuple(ex), tuple(ey), objects), make)
 
         def axis(name, lo, hi, d, gaps, point):
             hit = _best_ordered([(lo + hi) / 2 + d, lo + d, hi + d], tx if name == "x" else ty, tol)
@@ -2852,7 +2864,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 self.guides = []
             else:
                 dx, dy, self.guides = self._snap(self._union(boxes), dx, dy, self._others_ext(d),
-                                                 SNAP_PX * self._k())
+                                                 self.snap_px * self._k())
                 if self.whole_px:                              # (its left / top edge on a whole px)
                     l, _r, t, _b = self._union(boxes)
                     dx, dy = round(l + dx) - l, round(t + dy) - t
@@ -3084,7 +3096,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             return {}
         q = inv.map(m)
         if not mods & Qt.ShiftModifier:
-            tol = SNAP_PX * self._kd()
+            tol = self.snap_px * self._kd()
             spots = [QPointF(sx * box.bw / 2, sy * box.bh / 2) for sx in (-1, 0, 1) for sy in (-1, 0, 1)]
             dist = lambda s: math.hypot(box.xf().map(s).x() - m.x(), box.xf().map(s).y() - m.y())
             near = min(spots, key=dist)
@@ -3110,15 +3122,19 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         r = box.deg % 90
         if min(r, 90 - r) > 0.01:
             return ks[0], ks[1], []
-        tol = SNAP_PX * self._kd()
+        tol = self.snap_px * self._kd()
         ex, ey = self._extra_targets()
         pxf = (self.drag or {}).get("pxf")
         if pxf is not None:                                    # (a clip inside groups: the lines in its group's canvas)
             if abs(pxf.m12()) > 1e-9 or abs(pxf.m21()) > 1e-9 or not pxf.m11() or not pxf.m22():
                 return ks[0], ks[1], []                        # (turned groups: no edge of it is upright on the canvas)
 
+        objects = self.snap_objects
+        if not objects:
+            others = []
+
         def make():
-            targets = {"x": [self.W / 2, 0, self.W] + ex, "y": [self.H / 2, 0, self.H] + ey}
+            targets = {"x": ([self.W / 2, 0, self.W] if objects else []) + ex, "y": ([self.H / 2, 0, self.H] if objects else []) + ey}
             for ol, orr, ot, ob in others:
                 targets["x"] += [(ol + orr) / 2, ol, orr]
                 targets["y"] += [(ot + ob) / 2, ot, ob]
@@ -3126,7 +3142,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 targets = {"x": [(v - pxf.dx()) / pxf.m11() for v in targets["x"]],
                            "y": [(v - pxf.dy()) / pxf.m22() for v in targets["y"]]}
             return {k: _ordered(v) for k, v in targets.items()}
-        targets = self._snap_targets("scale", others, (self.W, self.H, tuple(ex), tuple(ey), None if pxf is None else
+        targets = self._snap_targets("scale", others, (self.W, self.H, tuple(ex), tuple(ey), objects, None if pxf is None else
                                                        (pxf.m11(), pxf.m22(), pxf.dx(), pxf.dy())), make)
         c, s = round(math.cos(box.rot)), round(math.sin(box.rot))
         hits = [None, None]                                    # per axis: (distance, k, canvas axis, target)
