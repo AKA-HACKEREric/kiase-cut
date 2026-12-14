@@ -7020,6 +7020,8 @@ class MainWindow(QMainWindow):
             self.apply("移除轉場", edit.remove_transition, cid)
         elif action == "edit":
             self.edit_transition(value)
+        elif action == "replace":
+            self.on_transition_dropped(value, cid)
 
     def show_transition_props(self):
         """The inspector shows the transition whose block is picked on the timeline, in place of the clips' form."""

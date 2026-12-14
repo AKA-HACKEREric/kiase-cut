@@ -86,6 +86,13 @@ class Overlap(unittest.TestCase):
         self.assertEqual(clip_of(p, "c2")["start_us"], 4 * S)               # (left as it was)
         self.assertNotIn(KEY, clip_of(p, "c2"))
 
+    def test_another_transition_in_its_place_is_still_laid_over(self):
+        p, h = history()
+        h.do("疊", edit.overlap_move, "c2", 3 * S, "t0")
+        h.do("換", edit.add_transition, "c2", transitions.BUILTIN + "push_left")
+        x = tx(p, "c2")
+        self.assertEqual((x["id"], x["duration_us"], x["align"], x["live"]), ("tx_push_left", S, "end", True))
+
     def test_undo_brings_back_the_head(self):
         p, h = history()
         h.do("疊", edit.overlap_move, "c2", 3 * S, "t0")

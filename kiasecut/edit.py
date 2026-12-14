@@ -6599,7 +6599,8 @@ def add_transition(level, clip_id, kid, duration_us=None, align="center", look=N
     b[transitions.KEY] = {"id": kid, "duration_us": int(duration_us or old.get("duration_us") or transitions.DEFAULT_US),
                           "align": align if duration_us or not old else old.get("align", align),
                           "params": {k: v for k, v in (old.get("params") or {}).items() if k in ids},
-                          "sound": dict(old.get("sound") or {"fade": "power"})}
+                          "sound": dict(old.get("sound") or {"fade": "power"}),
+                          **({"live": True} if old.get("live") else {})}      # (laid over each other: still so)
     try:
         _fit_transition(t, b)
     except EditError:

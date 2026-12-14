@@ -363,6 +363,7 @@ TEXTS = {
     "打開來改（改的是這個專案的）": "Open to change (this project's copy)",
     "新的空白轉場：A 在下、B 在上，打開來在上面做動畫": "A new blank transition: A below, B above - open it and animate them",
     "編輯這個轉場": "Edit this transition",
+    "換成": "Replace with",
     "要用圖片或影片": "Use a picture or a video",
     "這個片段不能加遮罩": "This clip takes no mask",
     "預覽用原本的顏色": "Preview with its plain colour",

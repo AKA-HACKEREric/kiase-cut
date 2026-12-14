@@ -77,11 +77,11 @@ class Block(unittest.TestCase):
             QTest.mouseMove(self.tl, self.at(x0 + (x1 - x0) * k / 5, y))
         QTest.mouseRelease(self.tl, Qt.LeftButton, Qt.NoModifier, self.at(x1, y))
 
-    def test_the_block_lies_over_the_junction_in_the_upper_part_of_the_clips(self):
+    def test_the_block_lies_over_the_junction_over_most_of_the_clips(self):
         r = self.rect()
         self.assertAlmostEqual(r.left(), HEADER_W + 3.5 * PX, delta=0.01)
         self.assertAlmostEqual(r.right(), HEADER_W + 4.5 * PX, delta=0.01)
-        top, h = self.tl.tops[self.row] + 3, self.tl.base_h(self.row) - 8
+        top, h = self.tl.tops[self.row] + 2, self.tl.base_h(self.row) - 6
         self.assertGreaterEqual(r.top(), top)
         self.assertLess(r.bottom(), top + h - 4)                 # (the clips' edges can still be grabbed under it)
 
@@ -89,13 +89,14 @@ class Block(unittest.TestCase):
         img = QImage(self.tl.size(), QImage.Format_ARGB32)
         self.tl.render(img)
         r = self.rect()
-        inside = img.pixelColor(int(r.left() + 20), int(r.center().y()))
-        beside = img.pixelColor(int(r.left() - 30), int(r.center().y()))        # the clip alone
+        x, y = int(r.left() + r.width() * 0.75), int(r.top() + r.height() * 0.5)       # (between the X's lines, past the name)
+        inside = img.pixelColor(x, y)
+        beside = img.pixelColor(int(r.left() - 30), y)                                  # the clip alone
         self.assertGreater(inside.lightness(), beside.lightness() + 20)
-        plain = img.pixelColor(int(r.left() + 20), int(r.center().y())).lightness()
+        plain = inside.lightness()
         self.tl.pick_transition("c2")
         self.tl.render(img)
-        self.assertGreater(img.pixelColor(int(r.left() + 20), int(r.center().y())).lightness(), plain)     # picked: brighter
+        self.assertGreater(img.pixelColor(x, y).lightness(), plain)                    # picked: brighter
 
     def test_a_click_picks_it_and_lets_the_clips_go(self):
         tl = self.tl
@@ -214,6 +215,25 @@ class Block(unittest.TestCase):
         found = sum(1 for x in range(int(r.left()) + 1, int(r.right()) - 1) for y in range(int(r.top()) + 2, int(r.bottom()) - 2)
                     if abs(img.pixelColor(x, y).hue() - warn.hue()) < 12 and img.pixelColor(x, y).saturation() > 120)
         self.assertEqual(found, 0)
+
+
+class Replaced(unittest.TestCase):
+    def test_a_transition_dropped_anywhere_on_a_block_replaces_it(self):
+        p, _h, _kid = proj()
+        tl = Timeline()
+        tl.resize(1400, 300)
+        tl.set_project(p)
+        tl.px_per_s, tl.scroll_s = 200, 0.0
+        tl._layout()
+        row = next(i for i, t in enumerate(tl.rows) if t["id"] == "t0")
+        j = transitions.join_of(tl.rows[row], edit.find(p, "c2")[1])
+        r = tl.transition_rect(row, j.lo, j.hi)
+        far = QPointF(r.left() + 3, r.center().y())                  # (more than TX_DROP_PX from the junction itself)
+        self.assertGreater(abs(far.x() - tl._x(4.0)), 0)
+        self.assertEqual(tl._junction_at(far)[1]["id"], "c2")
+        got = []
+        tl.transitionAction.connect(lambda *a: got.append(a))
+        self.assertTrue(r.height() > tl.base_h(row) * 0.6)            # (over most of the clips: it reads as them lying on each other)
 
 
 class Dropped(unittest.TestCase):

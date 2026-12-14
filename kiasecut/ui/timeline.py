@@ -110,7 +110,7 @@ from collections import OrderedDict
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit, QScrollBar, QTextEdit, QToolTip, QWidget
 
 from .. import build, components, curves, edit, features, project, shortcuts, transitions, waveform
@@ -1086,13 +1086,14 @@ class Timeline(QWidget):
         return None
 
     def transition_rect(self, row, lo, hi):
-        """The block of an overlap lo - hi (us) on a row: over the junction, in the upper part of the clips."""
-        y, h = self.tops[row] + 3, self.base_h(row) - 8
+        """The block of an overlap lo - hi (us) on a row: over the two clips where they lie on each other, all but their
+        lower edge (where the clips' own ends are still grabbed)."""
+        y, h = self.tops[row] + 2, self.base_h(row) - 6
         x0, x1 = self._x(lo / US), self._x(hi / US)
         if x1 - x0 < TX_MIN_W:
             mid = (x0 + x1) / 2
             x0, x1 = mid - TX_MIN_W / 2, mid + TX_MIN_W / 2
-        return QRectF(x0, y + 1, x1 - x0, max(8.0, min(h - 2.0, round(h * 0.6))))
+        return QRectF(x0, y, x1 - x0, max(8.0, round(h * 0.78)))
 
     def _tx_hit(self, pos):
         """(row, Join, zone) of the transition block under pos - zone "start" / "end" (its edges: they change its length)
@@ -1120,6 +1121,10 @@ class Timeline(QWidget):
         if row is None or self.rows[row]["kind"] == "audio":
             return None
         track, best = self.rows[row], None
+        if transitions.FLAG in track:                    # over a transition's block: that junction (its transition replaced)
+            for j in transitions.joins(track):
+                if self.transition_rect(row, j.lo, j.hi).adjusted(-4, -40, 4, 40).contains(pos):
+                    return row, j.b
         for b in track["clips"]:
             a = transitions.before(track, b)
             if a is None or not transitions.can_join(a) or not transitions.can_join(b):
@@ -1141,30 +1146,51 @@ class Timeline(QWidget):
             if r.right() < max(self.header_w, self.paint_span[0] - 4) or r.left() > min(w, self.paint_span[1] + 4):
                 continue
             picked = j.b["id"] == self.picked_transition
+            track = self.rows[row]
+            ca, cb = clip_color(j.a, track), clip_color(j.b, track)
+            grad = QLinearGradient(r.topLeft(), r.topRight())      # A's colour giving way to B's: the two clips on each other
+            for at, col in ((0.0, ca), (1.0, cb)):
+                col = QColor(col)
+                col = QColor.fromHsvF(col.hsvHueF() if col.hsvHueF() >= 0 else 0.0, min(1.0, col.hsvSaturationF() * 1.3),
+                                      0.92 if picked else 0.78)
+                grad.setColorAt(at, col)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(236, 236, 240, 150 if picked else 105))
-            p.drawRect(r)
-            if r.width() >= 14:                              # the lower right half darker: one picture giving way to the next
-                p.setBrush(QColor(20, 20, 24, 110))
-                p.drawPolygon(QPolygonF([r.bottomLeft(), r.topRight(), r.bottomRight()]))
+            p.setBrush(QBrush(grad))
+            p.drawRoundedRect(r, 3, 3)
             a_held, b_held = transitions.held(j) if not d or d["id"] != j.b["id"] else (0, 0)
             marks = ([(self._x((hi - a_held) / US), r.right())] if a_held else []) + ([(r.left(), self._x((lo + b_held) / US))] if b_held else [])
             for x0, x1 in marks:                             # 停格: where a clip has no more material, its frame is held
                 x0, x1 = max(x0, r.left()), min(x1, r.right())
                 if x1 - x0 >= 1:
                     p.fillRect(QRectF(x0, r.top(), x1 - x0, r.height()), QBrush(theme.q("warning"), Qt.BDiagPattern))
+            if r.width() >= 10:                              # the two clips crossing: A fading out, B coming in (an X)
+                inner = r.adjusted(2, 3, -2, -3)
+                p.setPen(QPen(QColor(255, 255, 255, 235), 2))
+                p.drawLine(inner.topLeft(), inner.bottomRight())
+                p.setPen(QPen(QColor(255, 255, 255, 235), 2, Qt.DashLine))
+                p.drawLine(inner.bottomLeft(), inner.topRight())
+            cut = self._x(j.b["start_us"] / US)               # the junction itself: where one clip ends and the next starts
+            if r.left() + 1 < cut < r.right() - 1:
+                p.setPen(QPen(QColor(0, 0, 0, 120), 1, Qt.DashLine))
+                p.drawLine(QPointF(cut, r.top() + 1), QPointF(cut, r.bottom() - 1))
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor("#ffffff") if picked else QColor(236, 236, 240, 220), 1.5 if picked else 1))
-            p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5))
+            p.setPen(QPen(theme.q("tl_guide") if picked else QColor(255, 255, 255, 200), 2 if picked else 1))
+            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3)
             name = (comps.get(j.tr.get("id")) or {}).get("name") or ""
-            if name and r.width() >= 56 and r.height() >= 12:
+            if name and r.width() >= 40 and r.height() >= 12:
                 f0 = p.font()
                 f = QFont(f0)
                 f.setPointSizeF(max(6.5, f0.pointSizeF() - 1))
+                f.setBold(True)
                 p.setFont(f)
+                text = p.fontMetrics().elidedText("⇄ " + tr(name, "transition"), Qt.ElideRight, int(r.width() - 10))
+                tw = p.fontMetrics().horizontalAdvance(text)
+                pill = QRectF(r.left() + 3, r.top() + 2, tw + 8, p.fontMetrics().height() + 2)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(0, 0, 0, 150))
+                p.drawRoundedRect(pill, 3, 3)
                 p.setPen(QColor("#ffffff"))
-                p.drawText(r.adjusted(4, 0, -4, 0), Qt.AlignVCenter | Qt.AlignLeft,
-                           p.fontMetrics().elidedText(tr(name, "transition"), Qt.ElideRight, int(r.width() - 8)))
+                p.drawText(pill, Qt.AlignCenter, text)
                 p.setFont(f0)
         p.restore()
 
@@ -1184,6 +1210,19 @@ class Timeline(QWidget):
             a.setCheckable(True)
             a.setChecked(now == key)
         menu.addSeparator()
+        swap = menu.addMenu(tr("換成"))
+        for key, (name, _make) in transitions.BUILTINS.items():
+            a = swap.addAction(tr(name, "transition"), lambda key=key: self.transitionAction.emit("replace", cid, transitions.BUILTIN + key))
+            a.setCheckable(True)
+            a.setChecked(tr_.get("id") == "tx_" + key)
+        own = [(k, c) for k, c in (self.proj.get("compounds") or {}).items()
+               if transitions.is_transition(c) and not (k.startswith("tx_") and k[3:] in transitions.BUILTINS)]
+        if own:
+            swap.addSeparator()
+            for k, c in sorted(own, key=lambda kc: kc[1].get("name") or ""):
+                a = swap.addAction(c.get("name") or k, lambda k=k: self.transitionAction.emit("replace", cid, k))
+                a.setCheckable(True)
+                a.setChecked(tr_.get("id") == k)
         menu.addAction(tr("編輯這個轉場"), lambda: self.transitionAction.emit("edit", cid, tr_.get("id")))
         menu.addAction(tr("移除轉場"), lambda: self.transitionAction.emit("remove", cid, None))
         menu.exec(global_pos)
@@ -1567,7 +1606,8 @@ class Timeline(QWidget):
                                tr("替換素材（{n} 個）").format(n=len(lit)) if len(lit) > 1 else tr("替換素材"))
         if self.drop_join is not None:                   # a transition dragged in: the junction it would go onto
             row, b = self.drop_join
-            lo, hi = transitions.span(b["start_us"], {"duration_us": transitions.DEFAULT_US})
+            j = transitions.join_of(self.rows[row], b) if transitions.KEY in b else None
+            lo, hi = (j.lo, j.hi) if j else transitions.span(b["start_us"], {"duration_us": transitions.DEFAULT_US})
             p.setPen(QPen(theme.q("tl_guide"), 2, Qt.DashLine))
             p.setBrush(QColor(255, 255, 255, 40))
             p.drawRect(self.transition_rect(row, lo, hi))
