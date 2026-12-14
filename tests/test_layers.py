@@ -1,5 +1,6 @@
 """The static compound editor's layers: listed top first, restacked one per track, each
 keeping its own track's switches; sound stays below."""
+import json
 import os
 import sys
 import unittest
@@ -343,6 +344,35 @@ class GroupLayerTests(unittest.TestCase):
         self.assertEqual(img.pixelColor(23, 13).name(), "#ff0000")                # the shape, in the middle
         self.assertNotEqual(img.pixelColor(2, 2).name(), "#ff0000")               # the checkerboard around it
         self.assertIs(MainWindow.layer_thumb(win, c, level), pix)                 # kept
+
+    def test_a_changed_layers_thumbnail_is_put_off_and_node_places_do_not_change_it(self):
+        from types import SimpleNamespace
+        from kiasecut import assets, fx
+        from kiasecut.ui.main_window import MainWindow
+        p = proj()
+        params = dict(assets.make(assets.get("shape.circle"), "#ff0000", "", 1920, 1080), w=1080, h=1080)
+        e = fx.new_effect(fx.GRAPH, "e1")
+        c = {"id": "a1", "type": "image", "name": "圓形", "start_us": 0, "duration_us": S, "source_start_us": 0,
+             "asset": params, "media": {"path": "nothere.svg", "width": 1080, "height": 1080}, "effects": [e],
+             "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+        started = []
+        win = SimpleNamespace(proj=p, devicePixelRatioF=lambda: 1.0, _thumb_video=lambda *a: None,
+                              layer_thumb_timer=SimpleNamespace(start=lambda: started.append(1)))
+        level = {"width": 1920, "height": 1080, "tracks": []}
+        pix = MainWindow.layer_thumb(win, c, level)                              # (the first one: drawn at once)
+        self.assertEqual(started, [])
+        moved = json.loads(json.dumps(c))
+        for node in moved["effects"][0]["graph"]["nodes"].values():             # (a node dragged in the node editor: the same picture)
+            node["x"] = node.get("x", 0.0) + 300.0
+        self.assertIs(MainWindow.layer_thumb(win, moved, level), pix)
+        self.assertEqual(started, [])
+        other = json.loads(json.dumps(c))
+        other["asset"] = dict(assets.make(assets.get("shape.circle"), "#0000ff", "", 1920, 1080), w=1080, h=1080)
+        self.assertIs(MainWindow.layer_thumb(win, other, level), pix)            # (changed: the old picture for now)
+        self.assertEqual((started, win._layer_thumbs_due), ([1], {"a1"}))
+        win._layer_thumbs_now = True                                             # (the timer's turn: draw_due_layer_thumbs)
+        new = MainWindow.layer_thumb(win, other, level)
+        self.assertEqual(new.toImage().pixelColor(23, 13).name(), "#0000ff")
 
 
 class PreviewDropTests(unittest.TestCase):
