@@ -60,5 +60,74 @@ class CutByShapes(unittest.TestCase):
             self.h.do("用形狀切開", lambda _p: edit.cut_by_shapes(self.comp, sl["a"]["id"], [sl["b"]["id"]], (1920, 1080)))
 
 
+class FixedDrawn(unittest.TestCase):
+    def test_a_fixed_section_is_drawn_at_its_own_pace(self):
+        """A cross-fade whose first half is 固定長度, over a 2 s overlap: 0.3 s in it is 30 % through (not 15 %)."""
+        from test_transitions_render import mix, proj
+        p = proj([solid("a", 0, 3 * S, RED), solid("b", 3 * S, 3 * S, BLUE)], length=2 * S)      # overlap 2 - 4 s
+        kid = edit.find(p, "b")[1][transitions.KEY]["id"]
+        comp = p["compounds"][kid]
+        edit.set_transition_fixed(comp, 0, transitions.UNIT_US // 2)
+        for r in (render.Renderer(None), glrender.GLRenderer(None)):
+            px = pixels(r.render(p, 23, W, H))[H // 2, W // 2]
+            want = mix(RED, BLUE, 0.3)
+            self.assertTrue(all(abs(int(g) - w) <= 3 for g, w in zip(px, want)), (type(r).__name__, px, want))
+
+
+class SlotNodes(unittest.TestCase):
+    def test_a_node_reads_the_outgoing_clip_through_transition_a(self):
+        """轉場 ▸ A as a source node: a layer of the transition whose node effect shows A, with A and B themselves 只當遮罩 (not drawn, read) -
+        where the transition is used it is the outgoing clip."""
+        from kiasecut import fx, nodegraph as ng
+        from test_transitions_render import proj
+        p = proj([solid("a", 0, 2 * S, RED), solid("b", 2 * S, 2 * S, BLUE)], make=None)
+        h = edit.History(p)
+        kid = h.do("新增轉場", edit.new_transition)
+        comp = p["compounds"][kid]
+        for c in transitions.slots(comp).values():
+            c["matte_only"] = True                            # (not drawn themselves: only read)
+        top = solid("top", 0, transitions.UNIT_US, (0, 0, 0))
+        comp["tracks"].append({"id": "txt", "kind": "video", "name": "top", "clips": [top]})
+        e = edit.put_effect(comp, "top", fx.GRAPH)
+        nid = edit.add_graph_node(comp, "top", e["id"], {"type": ng.SOURCE, "kind": "track", "slot": "a"})
+        self.assertEqual(e["sources"][nid]["clip_id"], transitions.slots(comp)["a"]["id"])
+        ng.connect(e["graph"], nid, "output", "src")
+        h.do("轉場", edit.add_transition, "b", kid, S, "center")
+        for r in (render.Renderer(None), glrender.GLRenderer(None)):
+            px = pixels(r.render(p, 20, W, H))[H // 2, W // 2]
+            self.assertTrue(px[0] > 180 and px[2] < 80, (type(r).__name__, px))
+        with self.assertRaises(edit.EditError):              # (not in a transition: no A)
+            edit.add_graph_node(p, "a", edit.put_effect(p, "a", fx.GRAPH)["id"], {"type": ng.SOURCE, "kind": "track", "slot": "a"})
+
+
+class SlotPreview(unittest.TestCase):
+    def test_a_picture_to_look_at_is_only_for_the_editor(self):
+        import tempfile
+        from PySide6.QtGui import QColor, QImage
+        from test_transitions_render import GREEN, proj
+        path = os.path.join(tempfile.mkdtemp(), "look.png")
+        im = QImage(32, 18, QImage.Format_RGB32)
+        im.fill(QColor(*GREEN))
+        im.save(path)
+        p = proj([solid("a", 0, 2 * S, RED), solid("b", 2 * S, 2 * S, BLUE)], make=None)
+        h = edit.History(p)
+        kid = h.do("新增轉場", edit.new_transition)
+        comp = p["compounds"][kid]
+        sl = transitions.slots(comp)
+        sl["b"]["transform"]["opacity"] = 0.0
+        h.do("預覽", lambda _p: edit.set_slot_preview(comp, sl["a"]["id"], {"kind": "image", "path": path, "width": 32, "height": 18}))
+        a = transitions.slots(comp)["a"]
+        self.assertEqual((a["type"], a["media"]["path"], a.get("asset")), ("image", path, None))
+        h.do("轉場", edit.add_transition, "b", kid, S, "center")
+        for r in (render.Renderer(None), glrender.GLRenderer(None)):
+            px = pixels(r.render(p, 20, W, H))[H // 2, W // 2]
+            self.assertTrue(px[0] > 180 and px[1] < 80, (type(r).__name__, px))        # the real clip, not the picture
+        h.do("預覽", lambda _p: edit.set_slot_preview(comp, sl["a"]["id"], None))
+        a = transitions.slots(comp)["a"]
+        self.assertEqual((a["type"], a["asset"]["family"]), ("image", "solid"))
+        with self.assertRaises(edit.EditError):
+            edit.set_slot_preview(p, "a", None)
+
+
 if __name__ == "__main__":
     unittest.main()

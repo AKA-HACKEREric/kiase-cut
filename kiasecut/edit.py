@@ -3317,6 +3317,7 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
         if node.get("kind") not in nodegraph.SOURCE_KINDS:
             raise EditError(tr("來源節點要是圖片、影片、複合片段、軌道、形狀、文字、波形、頻譜或頻譜資料"))
         shape = node.get("shape")
+        slot = node.get("slot")                          # 轉場 ▸ A / B (a transition's placeholder: a 軌道 source that reads it)
         preset = node.get("preset")                      # (a text node: looks to start with)
         asset = node.get("asset")                        # {"key": a shape preset of assets.py, "colors": (c1, c2)}
         colors = (asset or {}).get("colors")
@@ -3364,6 +3365,8 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
         e.setdefault("sources", {})[nid] = {"kind": "sound", "level": "", "channel": ""}
     elif node["type"] == nodegraph.SOURCE:
         set_effect_source(proj, clip_id, effect_id, nid, node["kind"])
+        if node["kind"] == "track" and slot in ("a", "b"):   # 轉場 ▸ A / B: the placeholder, wherever its layer goes
+            _slot_source(proj, e, nid, slot)
         if node["kind"] == "shape" and shape:
             set_effect_shape(proj, clip_id, effect_id, nid, shape)
         if node["kind"] == nodegraph.VECTOR:             # (its operation: a parameter of the effect)
@@ -3567,6 +3570,17 @@ def rename_graph_node(proj, clip_id, effect_id, nid, label):
         node["label"] = label
     else:
         node.pop("label", None)
+
+
+def _slot_source(level, e, nid, slot):
+    """Source node nid of effect e made to read placeholder slot ("a" / "b") of transition level: a 軌道 source of the clip
+    itself (its id: it stays that clip wherever it is moved), so A or B where the transition is used."""
+    layer = transitions.slots(level).get(slot) if transitions.is_transition(level) else None
+    if layer is None:
+        raise EditError(tr("只有在轉場裡才有 A 和 B"))
+    track = next(t for t in project.all_tracks(level["tracks"]) if layer in t["clips"])
+    e["sources"][nid].update(track_id=track["id"], clip_id=layer["id"], trk_w=int(level.get("width") or transitions.WIDTH),
+                             trk_h=int(level.get("height") or transitions.HEIGHT))
 
 
 def add_graph_node_feeding(proj, clip_id, effect_id, node, x, y, dst, socket):
@@ -6519,6 +6533,66 @@ def new_transition(root, name=None):
     kid = project.new_compound_id(root)
     root["compounds"][kid] = transitions.blank(name or tr("轉場"), new_clip_id)
     return kid
+
+
+def set_transition_fixed(comp, a_us, b_us, on=True):
+    """固定長度 in transition compound comp (the open level): from a_us to b_us of its own time made a section that keeps its
+    length in every overlap (on), or no longer (off: what of the fixed sections lies in it is freed)."""
+    if not transitions.is_transition(comp):
+        raise EditError(tr("只有轉場可以設定固定長度"))
+    length = max(comp.get("duration_us") or transitions.UNIT_US, 1)
+    a, b = sorted((int(a_us), int(b_us)))
+    a, b = max(0, a), min(length, b)
+    if b - a < 1:
+        raise EditError(tr("先用 I／O 標出一段"))
+    cut = []
+    for x, y in transitions.fixed(comp):                 # (what lies outside a - b is kept as it was)
+        if y <= a or x >= b:
+            cut.append((x, y))
+            continue
+        if x < a:
+            cut.append((x, a))
+        if y > b:
+            cut.append((b, y))
+    if on:
+        cut.append((a, b))
+    merged = []
+    for x, y in sorted(cut):
+        if merged and x <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], y)
+        else:
+            merged.append([x, y])
+    if merged:
+        comp[transitions.FIXED] = merged
+    else:
+        comp.pop(transitions.FIXED, None)
+    return comp
+
+
+def set_slot_preview(level, clip_id, media=None):
+    """What placeholder clip_id (a transition's A / B) shows while the transition is edited: a picture or video file
+    (media: {kind "image" | "video", path, width, height, duration_us}), or None - its plain colour again. Where the
+    transition is used the real clip shows whatever this is."""
+    _t, c = find(level, clip_id)
+    which = c.get(transitions.SLOT)
+    if which not in ("a", "b"):
+        raise EditError(tr("只有轉場的 A 和 B 有預覽用的畫面"))
+    for k in ("asset", "media", "volume"):
+        c.pop(k, None)
+    if media is None:
+        plain = transitions._slot(which, c["id"])
+        c.update(type="image", media=plain["media"], asset=plain["asset"], source_start_us=0)
+        return c
+    kind = media.get("kind")
+    if kind not in ("image", "video"):
+        raise EditError(tr("要用圖片或影片"))
+    c["type"] = kind
+    c["media"] = {"path": media["path"], "width": int(media["width"]), "height": int(media["height"])}
+    if kind == "video":
+        c["media"]["duration_us"] = int(media.get("duration_us") or 0)
+        c["volume"] = 0.0                                  # (heard nowhere: only to look at)
+    c["source_start_us"] = 0
+    return c
 
 
 def add_transition(level, clip_id, kid, duration_us=None, align="center"):

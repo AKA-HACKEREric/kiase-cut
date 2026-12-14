@@ -11,6 +11,8 @@ A transition (the thing in the Library) is a compound of project.compounds with 
   be moved, scaled, faded, masked and given effects like any layer; anything else can lie over or under them. Its
   parameters are a component's (components.py). Its layers are laid out on its own canvas and stretched to the
   canvas of the level it is used on (positions are in canvas units already; a built-in asset's size is scaled).
+  fixed (FIXED): [[from, to], ...] - its 固定長度 sections: each lasts in every overlap as long as it does in a one-second
+  one (a flash of 4 frames stays 4 frames); the rest stretches to fill the overlap (tau()).
 
 The built-in transitions (BUILTINS: 交叉淡化, 黑場, 白場) are such compounds too, made from the same blank one; one is put
 into the project (as "tx_<key>") the first time it is used there and is the project's own from then on.
@@ -41,7 +43,7 @@ HOW THE RENDERER LEARNS IT
 At time t on a track with the key, shown(track, t, ...) gives the clips to draw: the track's own, but while t is
 inside an overlap (joins(): each junction's a, b, overlap lo - hi) A and B are left out and one stand-in clip put
 in their place - a compound clip over lo - hi showing the transition compound at (t - lo) / (hi - lo) of its
-length, with its parameter values, in which each placeholder has become a compound clip showing a one-clip
+length (as tau() has it with fixed sections), with its parameter values, in which each placeholder has become a compound clip showing a one-clip
 level: A (or B) as it is at t. From there on it is an ordinary compound clip: both renderers, the preview and the
 export draw it with the code they have. sounding(track) does the same for the mixers: A and B lengthened into the
 overlap, each with a fade (ramp()).
@@ -69,6 +71,7 @@ KEY = "transition"               # the clip key (on the incoming clip)
 FLAG = "transitions"             # the track key (derived: settle)
 KIND = "transition"              # compound["kind"]
 SLOT = "slot"                    # a placeholder layer's key: "a" | "b"
+FIXED = "fixed"                  # a transition compound's 固定長度 sections: [[from, to], ...] (its own time, us)
 UNIT_US = 1_000_000              # a transition compound's own length: its 0 - 100 %
 DEFAULT_US = 1_000_000           # the length a new one is given (as much of it as fits)
 MIN_US = 1_000_000 // 60         # an overlap is never shorter (edit.MIN_US)
@@ -291,16 +294,17 @@ def _dip(colour):
 BUILTINS = {"fade": ("交叉淡化", _fade), "black": ("黑場", _dip("#000000")), "white": ("白場", _dip("#ffffff"))}
 
 
-def sample(comp, fps=30.0):
+def sample(comp, fps=30.0, compounds=None):
     """A small project-like view that shows transition compound comp between two plain colours (the placeholders' own),
-    its overlap the whole of it: frame n of round(fps) is n / round(fps) of the transition - for a thumbnail, a preview."""
+    its overlap the whole of it: frame n of round(fps) is n / round(fps) of the transition - for a thumbnail, a preview.
+    compounds: the project's, for the compounds comp shows."""
     half = US // 2
     a, b = _slot("a", "sample-a"), _slot("b", "sample-b")
     a.update(duration_us=half)
     b.update(start_us=half, duration_us=half, **{KEY: {"id": "sample", "duration_us": US, "align": "center"}})
     for c in (a, b):
         del c[SLOT]
-    return {"width": WIDTH, "height": HEIGHT, "fps": fps, "duration_us": US, "compounds": {"sample": comp},
+    return {"width": WIDTH, "height": HEIGHT, "fps": fps, "duration_us": US, "compounds": dict(compounds or {}, sample=comp),
             "tracks": [{"id": "sample", "kind": "video", "name": "", "clips": [a, b], FLAG: 1}]}
 
 
@@ -352,18 +356,63 @@ def shown(track, t_us, fps, W, H, comps):
     return track["clips"]
 
 
+def fixed(comp):
+    """[(from, to)] of transition compound comp's 固定長度 sections (its own time, us), in order, inside it and apart."""
+    length = max(comp.get("duration_us") or UNIT_US, 1)
+    out = []
+    for x in comp.get(FIXED) or ():
+        try:
+            a, b = max(0, int(x[0])), min(length, int(x[1]))
+        except (TypeError, ValueError, IndexError):
+            continue
+        if b - a > 0:
+            out.append((a, b))
+    out.sort()
+    kept = []
+    for a, b in out:
+        if kept and a < kept[-1][1]:
+            a = kept[-1][1]
+        if b > a:
+            kept.append((a, b))
+    return kept
+
+
+def tau(comp, x, T):
+    """The transition's own time (us) at x us into an overlap T us long: all of it stretched alike, but a 固定長度 section
+    always lasts as long as it does in a one-second transition (UNIT_US: its own length) and the rest takes up what is
+    left; where the overlap is too short for the fixed sections, all of it is squeezed alike."""
+    length = max(comp.get("duration_us") or UNIT_US, 1)
+    parts = fixed(comp)
+    F = sum(b - a for a, b in parts)
+    if not parts or T <= F or length <= F:
+        return x * length / max(T, 1)
+    k = (T - F) / (length - F)                              # real time per transition time, out of the fixed sections
+    at, real = 0.0, 0.0
+    for a, b in parts + [(length, length)]:
+        free = (a - at) * k
+        if x <= real + free:
+            return at + (x - real) / k
+        real += free
+        if x <= real + (b - a):
+            return a + (x - real)
+        real += b - a
+        at = b
+    return float(length)
+
+
 def stand_in(j, comp, t_us, fps, W, H):
     """The clip drawn in place of the two clips of Join j at t_us: a compound clip over the overlap showing transition
-    compound comp, its placeholders showing A and B as they are at t_us."""
+    compound comp at the moment tau() gives, its placeholders showing A and B as they are at t_us."""
     length = max(comp.get("duration_us") or UNIT_US, 1)
-    rate = (j.hi - j.lo) / length                           # level time per transition time
+    rate = (j.hi - j.lo) / length                           # level time per transition time (on average)
     live = bool(j.tr.get("live"))
     subs = {"a": outgoing(j.a, t_us, fps, live), "b": incoming(j.b, t_us, fps, live)}
-    at = (t_us, (t_us - j.lo) / rate, W, H)
+    now = tau(comp, t_us - j.lo, j.hi - j.lo)
+    at = (t_us, now, W, H)
     kx, ky = W / (comp.get("width") or W), H / (comp.get("height") or H)
     view = dict(comp, width=W, height=H, tracks=_layers(comp["tracks"], subs, at, j.lo, rate, length, kx, ky))
     return {"id": j.b["id"] + ":transition", "type": "compound", "name": comp.get("name") or "", "start_us": j.lo,
-            "duration_us": j.hi - j.lo, "source_start_us": 0, "speed": 1.0 / rate, "compound": view,
+            "duration_us": j.hi - j.lo, "source_start_us": now - (t_us - j.lo) / rate, "speed": 1.0 / rate, "compound": view,
             "params": j.tr.get("params") or {}}
 
 
@@ -393,7 +442,7 @@ def _layers(tracks, subs, at, lo, rate, length, kx, ky):
                     k["transform"] = dict(tf, opacity=1.0)
                     inner = dict(inner, transform=dict(own, opacity=curves.value(own.get("opacity", 1.0), t_us - inner["start_us"])
                                                        * min(1.0, max(0.0, curves.value(tf.get("opacity", 1.0), tau - c["start_us"])))))
-                k.update(type="compound", compound=_level_of(inner, W, H), source_start_us=lo + c["start_us"] * rate, speed=rate)
+                k.update(type="compound", compound=_level_of(inner, W, H), source_start_us=t_us - (tau - c["start_us"]) * rate, speed=rate)
             elif project.is_group(c) and "tracks" in c:
                 k = dict(c, tracks=_layers(c["tracks"], subs, at, lo, rate, length, kx, ky))
                 if c.get("compound") is not None:

@@ -360,6 +360,7 @@ class Timeline(QWidget):
     replaceDropped = Signal(str, str)                # media id (library item, "cmp:<id>" or "asset:…"), clip id: Alt + drop
     newTrackRequested = Signal(str, int, bool)       # clip id, start us, on top (else bottom)
     besideRequested = Signal(str, int, str)          # clip id, start us, the track whose spot was taken: a new one next to it
+    fixedRequested = Signal(int, int, bool)          # 轉場's own tab: from, to (us of it), on - a 固定長度 section
     overlapRequested = Signal(str, int, str)         # clip id, start us, track id: Shift + drag laid it over a clip's head / tail (轉場)
     clipDragging = Signal(str, int, int)             # clip id, start us, duration us: while dragging
     grabCancelled = Signal()                         # a G grab was put back (Esc / right button)
@@ -1183,6 +1184,7 @@ class Timeline(QWidget):
             a.setCheckable(True)
             a.setChecked(now == key)
         menu.addSeparator()
+        menu.addAction(tr("編輯這個轉場"), lambda: self.transitionAction.emit("edit", cid, tr_.get("id")))
         menu.addAction(tr("移除轉場"), lambda: self.transitionAction.emit("remove", cid, None))
         menu.exec(global_pos)
 
@@ -1366,6 +1368,7 @@ class Timeline(QWidget):
         w = self.width()
         p.fillRect(0, 0, w, RULER_H, theme.q("tl_ruler"))
         p.fillRect(0, RULER_H - 1, w, 1, QColor("#000000"))
+        txc = self.transition_level()
         steps = sorted({n / self.fps for n in (1, 2, 5, 10, 20)} | {0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300})
         step = next(s for s in steps if s * self.px_per_s >= 70)
         p.setPen(QColor("#4a4a50"))
@@ -1387,9 +1390,18 @@ class Timeline(QWidget):
                 x = self._x(t)
                 if x >= self.header_w and self.paint_span[0] - RULER_LABEL_W <= x <= self.paint_span[1] + 2:     # (a moving playhead repaints only near it; 2: a line's soft edge)
                     p.drawLine(int(x), RULER_H - 6, int(x), RULER_H)
-                    label = clock_code(t * US, self.fps)          # (the ruler keeps mm:ss whatever 時間顯示格式 is)
-                    p.drawText(int(x) + 3, RULER_H - 9, label if step < 1 else label[:5])
+                    if txc is not None:                  # 轉場's own tab: 0 - 100 % of it
+                        label = f"{t * US * 100 / max(txc.get('duration_us') or transitions.UNIT_US, 1):.0f}%"
+                    else:
+                        label = clock_code(t * US, self.fps)          # (the ruler keeps mm:ss whatever 時間顯示格式 is)
+                        label = label if step < 1 else label[:5]
+                    p.drawText(int(x) + 3, RULER_H - 9, label)
                 n += 1
+        for a, b in transitions.fixed(txc) if txc is not None else ():      # its 固定長度 sections: a band on the ruler
+            x0, x1 = max(self._x(a / US), self.header_w), self._x(b / US)
+            if x1 > x0:
+                p.fillRect(QRectF(x0, 0, x1 - x0, 5), QColor(255, 150, 40, 200))
+                p.fillRect(QRectF(x0, 5, x1 - x0, RULER_H - 5), QColor(255, 150, 40, 40))
         if self.mark_in is not None or self.mark_out is not None:
             a = self._x((self.mark_in or 0) / self.fps)
             b = self._x(((self.mark_out if self.mark_out is not None else
@@ -2979,7 +2991,7 @@ class Timeline(QWidget):
         if not self.proj:
             return
         if pos.y() < RULER_H and pos.x() >= self.header_w:      # the ruler: markers
-            self._marker_menu(self._marker_at(QPointF(pos)), global_pos)
+            self._marker_menu(self._marker_at(QPointF(pos)), global_pos, self._sec(pos.x()) * US)
             return
         tx = self._tx_hit(QPointF(pos))
         if tx is not None:                               # 轉場: its block's own menu
@@ -3060,6 +3072,9 @@ class Timeline(QWidget):
                 items = head + [None] + items
             if c.get("matte_only"):
                 items = [(tr("顯示這個片段（不再只當遮罩）"), "show_matte")] + [None] + items
+            if c.get(transitions.SLOT) in ("a", "b") and self.transition_level() is not None:     # 轉場's A / B
+                items = [(tr("預覽用的畫面…"), "slot_preview")] + \
+                    ([(tr("預覽用原本的顏色"), "slot_preview_clear")] if not c.get("asset") else []) + [None] + items
             items += [None, (tr("建立群組"), "group")]                  # (sounds too: on sound tracks of the group)
             if all(k["type"] != "audio" for k in self.selected_clips()):
                 items += [None, (tr("建立靜態片段"), "make_static"), (tr("建立靜態元件"), "make_static_component"),
@@ -3123,7 +3138,27 @@ class Timeline(QWidget):
             a.setEnabled(bool(tids))
         menu.addAction(tr("選取所有軌道"), lambda: self.select_tracks({t["id"] for t in self.rows}, tid))
 
-    def _marker_menu(self, mk, global_pos):
+    def transition_level(self):
+        """The transition compound the open level is (its own tab), or None."""
+        comp = self.proj.get("open_component") if self.proj else None
+        return comp if transitions.is_transition(comp) else None
+
+    def _fixed_menu(self, menu, t_us):
+        """轉場's own tab: the ruler's 固定長度 items - the In / Out range made one, or the section clicked freed."""
+        txc = self.transition_level()
+        if txc is None:
+            return
+        menu.addSeparator()
+        if self.mark_in is not None and self.mark_out is not None and self.mark_out > self.mark_in:
+            a, b = round(self.mark_in / self.fps * US), round(self.mark_out / self.fps * US)
+            menu.addAction(tr("In／Out 範圍設成固定長度"), lambda: self.fixedRequested.emit(a, b, True))
+        else:
+            menu.addAction(tr("In／Out 範圍設成固定長度（先用 I、O 標出一段）")).setEnabled(False)
+        hit = next(((a, b) for a, b in transitions.fixed(txc) if a <= t_us <= b), None)
+        if hit is not None:
+            menu.addAction(tr("取消這段的固定長度"), lambda: self.fixedRequested.emit(hit[0], hit[1], False))
+
+    def _marker_menu(self, mk, global_pos, t_us=None):
         menu = Menu(self)
         if mk is not None:
             mid = mk["id"]
@@ -3144,6 +3179,8 @@ class Timeline(QWidget):
         menu.addAction(tr("在播放頭新增標記（M）"), lambda: self.markerAdd.emit(t))
         if self.markers():
             menu.addAction(tr("刪除所有標記"), lambda: self.markerAction.emit("delete", ""))
+        if t_us is not None:
+            self._fixed_menu(menu, t_us)
         menu.exec(global_pos)
 
     def mouseDoubleClickEvent(self, e):

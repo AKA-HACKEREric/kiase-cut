@@ -408,6 +408,36 @@ class InTheWindow(unittest.TestCase):
         self.assertEqual(w.proj["tracks"][0].get(transitions.FLAG), 1)
         self.assertEqual(transitions.overlaps(w.proj["tracks"][0]), [(1_500_000, 2_500_000)])
 
+    def test_project_tab_edit_page_fixed_sections_and_overlap(self):
+        """第二階段 in the window: 本專案 lists the project's transitions; 編輯 opens one in a tab of its own (a built-in: the
+        project's copy) whose ruler is in %; its 固定長度 comes from the In / Out range; Shift + drag lays a clip over another."""
+        w, (a, b, c) = self.win, self.ids
+        page = w.project_transitions_page.get()
+        w.new_transition()
+        wait(0.1)
+        kid = next(k for k, comp in w.proj["compounds"].items() if transitions.is_transition(comp))
+        self.assertEqual(page.list.count(), 1)
+        self.assertEqual(w.timeline.transition_level(), w.proj["compounds"][kid])          # (opened in its tab)
+        w.timeline.grab()                                                                  # (the % ruler paints)
+        w.timeline.mark_in, w.timeline.mark_out = 0, 6                                     # 0 - 0.2 s of it
+        w.timeline.fixedRequested.emit(0, 200_000, True)
+        wait(0.05)
+        self.assertEqual(w.proj["compounds"][kid][transitions.FIXED], [[0, 200_000]])
+        w.timeline.grab()
+        self.assertTrue(w.nodes.in_transition)
+        w.edit_transition(transitions.BUILTIN + "black")                                  # a built-in: into the project, opened
+        wait(0.1)
+        self.assertIn("tx_black", w.proj["compounds"])
+        self.assertIs(w.timeline.transition_level(), w.proj["compounds"]["tx_black"])
+        self.assertEqual(page.list.count(), 2)
+        w.open_tab(project.timelines(w.proj)[0][0])                                        # back to the timeline
+        wait(0.1)
+        self.assertIsNone(w.timeline.transition_level())
+        w.timeline.overlapRequested.emit(b, int(1.5 * S), w.proj["tracks"][0]["id"])     # b laid 0.5 s over a's tail
+        wait(0.05)
+        x = self.tx(b)
+        self.assertEqual((x["id"], x["align"], x["live"], x["duration_us"]), ("tx_fade", "end", True, S // 2))
+
 
 if __name__ == "__main__":
     unittest.main()

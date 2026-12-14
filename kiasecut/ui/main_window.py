@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpin
 
 from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gizmos, gpu, i18n, keybatch, layouts, lfo, library, lights, mesh, models, parenting, prewarm, project, recovery, winjob,
                mapping, nodegraph, rack, racklinks, relink, render, renderexport, sysmem, textlayout, textpresets, thumbnail, toolsdata, userlib, viz, waveform, workspace)
-from .. import features, keysets, liveedit, mousemap, shortcuts, theme
+from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transitions
 from ..client import EngineClient
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
 from ..i18n import N_, tr
@@ -492,6 +492,7 @@ class MainWindow(QMainWindow):
         self.vfx_page = LazyPage(self._make_vfx)        # (self.vfx and self.assets make them when first asked for)
         self.assets_page = LazyPage(self._make_assets)
         self.transitions_page = LazyPage(self._make_transitions)     # 轉場: the built-in ones (transition_library.py)
+        self.project_transitions_page = LazyPage(self._make_project_transitions)     # 轉場 ▸ 本專案: the project's own
         # the browser panels by kind (問17): each with 本專案 / 我的 Library / 內建, the Library's categories spread among them
         ul, cats = self.ulpanel.panels, dict(userlib.CATEGORIES)
 
@@ -507,7 +508,8 @@ class MainWindow(QMainWindow):
                                  "builtin"),
             "compounds": SourceBrowser("compounds", {"project": self.compounds, "mine": self.mine_pages["compounds"]}, store,
                                        "project"),
-            "transitions": SourceBrowser("transitions", {"builtin": self.transitions_page}, store, "builtin")}
+            "transitions": SourceBrowser("transitions", {"project": self.project_transitions_page, "builtin": self.transitions_page},
+                                         store, "builtin")}
 
         splash.step(60, "Building the preview and properties")
         self.preview = Preview()
@@ -979,6 +981,7 @@ class MainWindow(QMainWindow):
         tl.newTrackRequested.connect(
             lambda cid, start, top: self.apply("移到新軌道", edit.move_to_new_track, cid, start, top))
         tl.besideRequested.connect(lambda cid, start, tid: self.apply("移到新軌道", edit.move_beside, cid, start, tid))
+        tl.fixedRequested.connect(lambda a, b, on: self.apply("固定長度", edit.set_transition_fixed, a, b, on))
         tl.overlapRequested.connect(lambda cid, start, tid: self.apply("疊成轉場", edit.overlap_move, cid, start, tid))
         # timelines (as in DaVinci Resolve: several per project, one open), as tabs
         tabs_row = QHBoxLayout()
@@ -2140,6 +2143,8 @@ class MainWindow(QMainWindow):
                 names.append(c.get("name") or tr("複合片段"))
         self.crumb.setText(" › ".join(names) if self.path_ids else "")
         self.compounds.set_project(self.proj, self.path_ids)
+        if self.project_transitions_page.widget is not None:
+            self.project_transitions_page.widget.set_project(self.proj)
         self._update_library_tabs()
         self.back_btn.setVisible(bool(self.path_ids) and not (len(self.path_ids) == 1 and self.path_ids[0].startswith(OPEN_PREFIX)))
         key = self.level_key()
@@ -2356,6 +2361,19 @@ class MainWindow(QMainWindow):
         from .transition_library import TransitionLibrary
         panel = TransitionLibrary()
         panel.chosen.connect(self.use_transition)
+        panel.editRequested.connect(self.edit_transition)
+        return panel
+
+    def _make_project_transitions(self):
+        from .transition_library import ProjectTransitions
+        panel = ProjectTransitions()
+        panel.chosen.connect(self.use_transition)
+        panel.editRequested.connect(self.edit_transition)
+        panel.newRequested.connect(self.new_transition)
+        panel.duplicateRequested.connect(lambda kid: self.apply_root("建立副本", edit.clone_compound, kid))
+        panel.renameRequested.connect(self.rename_transition)
+        panel.deleteRequested.connect(self.delete_transition)
+        panel.set_project(self.proj)
         return panel
 
     def _make_assets(self):
@@ -4372,6 +4390,7 @@ class MainWindow(QMainWindow):
         if self.proj is not None:
             self.effects.set_media(images, videos, comps, tracks)
             self.nodes.set_media(images, videos, comps, tracks)
+            self.nodes.set_transition(transitions.is_transition(self.container()))
         if self.proj is not None:
             sounds = self.node_sounds()
             self.effects.set_sounds(sounds)
@@ -6133,6 +6152,20 @@ class MainWindow(QMainWindow):
             self.export_stills([(c.get("name") or c["compound"].get("name"), c["compound"], c)
                                 for c in sorted(sel, key=lambda c: c["start_us"]) if project.is_static(c)])
             return
+        if action == "slot_preview":                        # 轉場's A / B: a picture or a video to look at while it is made
+            fn, _ = QFileDialog.getOpenFileName(self, tr("預覽用的畫面"), self.root or "",
+                                                tr("圖片或影片") + " (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.mov *.mkv *.webm *.avi)")
+            if fn:
+                try:
+                    info = library.probe(fn)
+                except edit.EditError as exc:
+                    self.statusBar().showMessage(str(exc), 5000)
+                    return
+                self.apply("預覽用的畫面", edit.set_slot_preview, cid, dict(info, path=fn))
+            return
+        if action == "slot_preview_clear":
+            self.apply("預覽用的畫面", edit.set_slot_preview, cid, None)
+            return
         if action == "show_matte":                          # 只當遮罩 off (the selection's, or the clip's)
             sel = [c["id"] for c in self.timeline.selected_clips() if c.get("matte_only")]
             self.apply_each("顯示遮罩形狀", edit.set_matte_only, sel if cid in sel else [cid], False)
@@ -6916,6 +6949,43 @@ class MainWindow(QMainWindow):
         if self.apply("加入轉場", edit.add_transition, cid, ref) is not None:
             self.timeline.pick_transition(cid)
 
+    def new_transition(self):
+        """轉場 ▸ 本專案 ▸ 新增轉場: a blank transition, opened in a tab of its own to be made."""
+        if not self.proj:
+            return
+        kid = self.apply_root("新增轉場", edit.new_transition)
+        if kid:
+            self.open_in_tab(kid)
+
+    def edit_transition(self, ref):
+        """Open a transition in a tab of its own: the project's compound of it (a built-in is put into the project first)."""
+        if not self.proj:
+            return
+        kid = ref
+        if isinstance(ref, str) and ref.startswith(transitions.BUILTIN):
+            kid = self.apply_root("加入轉場", lambda root: transitions.ensure(root, ref, edit.new_clip_id))
+        if kid and transitions.is_transition(self.proj.get("compounds", {}).get(kid)):
+            self.open_in_tab(kid)
+
+    def rename_transition(self, kid):
+        comp = self.proj and self.proj.get("compounds", {}).get(kid)
+        if not comp:
+            return
+        name, ok = QInputDialog.getText(self, tr("重新命名"), tr("名稱"), text=comp.get("name") or "")
+        if ok and name.strip() and name != comp.get("name"):
+            self.apply_root("重新命名", edit.rename_compound, kid, name)
+
+    def delete_transition(self, kid):
+        """A transition of the project goes, and with it from every junction that uses it (the clips stay)."""
+        comp = self.proj and self.proj.get("compounds", {}).get(kid)
+        if not comp:
+            return
+        uses = sum(1 for c in project.all_clips(self.proj) if (c.get(transitions.KEY) or {}).get("id") == kid)
+        msg = tr("刪除「{name}」？").format(name=comp.get("name") or tr("轉場")) + \
+            (tr("\n有 {n} 個接點在使用它，那些轉場也會拿掉（片段不動）。").format(n=uses) if uses else "")
+        if questions.question(self, "delete_transition", tr("刪除轉場"), msg):
+            self.apply_root("刪除轉場", edit.delete_compound, kid)
+
     def use_transition(self, ref):
         """A transition double-clicked in the Library: onto the junction whose block is picked, or the one the selected clip
         starts at."""
@@ -6936,6 +7006,8 @@ class MainWindow(QMainWindow):
             self.apply("轉場參數", edit.set_transition_param, cid, value[0], value[1], merge=f"transition:param:{cid}:{value[0]}")
         elif action == "remove":
             self.apply("移除轉場", edit.remove_transition, cid)
+        elif action == "edit":
+            self.edit_transition(value)
 
     def show_transition_props(self):
         """The inspector shows the transition whose block is picked on the timeline, in place of the clips' form."""

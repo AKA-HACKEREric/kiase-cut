@@ -110,3 +110,42 @@ class TimelineSpan(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Fixed(unittest.TestCase):
+    """固定長度: a section of a transition keeps its length (as in a one-second transition) whatever the overlap's."""
+    U = transitions.UNIT_US
+
+    def comp(self, *parts):
+        c = transitions.blank("t", edit.new_clip_id)
+        for a, b in parts:
+            edit.set_transition_fixed(c, a, b)
+        return c
+
+    def test_without_fixed_sections_it_stretches_alike(self):
+        c = self.comp()
+        self.assertAlmostEqual(transitions.tau(c, 1.5 * S, 3 * S), self.U / 2)
+
+    def test_a_fixed_flash_keeps_its_length(self):
+        c = self.comp((self.U * 4 // 10, self.U * 6 // 10))     # 40 - 60 %: 0.2 s in every overlap
+        T = 3 * S                                                # 2.8 s for the other 80 %: 3.5 s per transition second
+        k = (T - 0.2 * S) / (0.8 * self.U)
+        self.assertAlmostEqual(transitions.tau(c, 0, T), 0)
+        self.assertAlmostEqual(transitions.tau(c, 0.4 * self.U * k, T), self.U * 0.4, delta=1)
+        self.assertAlmostEqual(transitions.tau(c, 0.4 * self.U * k + 0.1 * S, T), self.U * 0.5, delta=1)    # 0.1 s into the flash: its middle
+        self.assertAlmostEqual(transitions.tau(c, 0.4 * self.U * k + 0.2 * S, T), self.U * 0.6, delta=1)
+        self.assertAlmostEqual(transitions.tau(c, T, T), self.U, delta=1)
+
+    def test_too_short_an_overlap_squeezes_all_alike(self):
+        c = self.comp((0, self.U // 2))
+        self.assertAlmostEqual(transitions.tau(c, 0.2 * S, 0.4 * S), self.U / 2)
+
+    def test_sections_merge_and_free_again(self):
+        c = self.comp((100, 300), (250, 500))
+        self.assertEqual(c[transitions.FIXED], [[100, 500]])
+        edit.set_transition_fixed(c, 200, 300, on=False)
+        self.assertEqual(c[transitions.FIXED], [[100, 200], [300, 500]])
+        edit.set_transition_fixed(c, 0, self.U, on=False)
+        self.assertNotIn(transitions.FIXED, c)
+        with self.assertRaises(edit.EditError):
+            edit.set_transition_fixed({"kind": "compound"}, 0, 10)
