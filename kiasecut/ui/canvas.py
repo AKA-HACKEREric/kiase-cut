@@ -35,6 +35,8 @@ MARGIN = 0.25            # how much of what lies round the canvas a StaticFrameS
 WHOLE_PX = 4096          # the widest the whole canvas is drawn; a sharp source draws only what the screen shows past it
 PART_SHARE = 0.5         # (sharp) ... and below it too, when that is less than this much of the whole (by area): cheaper
 PART_PAD = 64            # (sharp) device px drawn round what the screen shows: a small pan needs no picture at once
+AIM_MS = 40              # (sharp) a glide's resting place is drawn for once it has stayed the same this long
+AIM_PX = 3               # (sharp) a glide's resting place this far from the one a picture was drawn for: another picture
 BUSY_MS = 15             # a picture that cannot be drawn now (another thread is drawing) is tried again this much later
 MOVE_SHARE = 0.8         # (sharp) ... and while it still moves, once the part drawn covers less than this much of the view,
 MOVE_MS = 30             # ... at most this often
@@ -69,8 +71,12 @@ class FrameSource(QObject):
         self.settle.timeout.connect(self.draw)
         self.back_timer = QTimer(self, singleShot=True, interval=BACK_MS)
         self.back_timer.timeout.connect(self._draw_back)
+        self.aim = QTimer(self, singleShot=True, interval=AIM_MS)
+        self.aim.timeout.connect(self.draw)
         self.drawn_part = None                          # (sharp) the part the picture shown holds, or None (the whole)
         self.drawn_at, self.draw_s = -1e9, 0.0          # when a picture was last drawn (time.monotonic) and how long it took
+        self._aimed = None                              # (zoom, pan x, pan y) the view glides to that a picture was asked for (_aim)
+        self._width_drawn = None                        # the width (device px of the canvas) the picture shown was drawn at
 
     def attach(self, preview):
         self.preview = preview
@@ -93,12 +99,35 @@ class FrameSource(QObject):
         if w != self.width:
             self.width = w
             self.moved_at = time.monotonic()
-            self.settle.start() if self.sharp else self.request()      # (sharp: a zoom step only moves and scales the last picture)
+            if self.sharp:                              # (a zoom step only moves and scales the last picture)
+                self.settle.start()
+                self._aim()
+            else:
+                self.request()
+
+    def _aim(self):
+        """(sharp) Whether the view is gliding (a smooth zoom, the inertia of a pan). The picture is then drawn at once for
+        where it will rest (Preview.view_target) - once for each place it glides to - and shown scaled into the view
+        until it gets there: it was drawn only once the glide had ended and the view had rested."""
+        pv = self.preview
+        target = pv.view_target() if self.sharp and hasattr(pv, "view_target") else None
+        if target is None:
+            self._aimed = None
+            self.aim.stop()
+            return False
+        z, pan = target
+        was = self._aimed
+        if was is None or abs(z / was[0] - 1.0) > 1e-3 or abs(pan.x() - was[1]) > AIM_PX or abs(pan.y() - was[2]) > AIM_PX:
+            self._aimed = (z, pan.x(), pan.y())
+            self.aim.start()                            # (once it has been the place for AIM_MS: each notch of a wheel still
+        return True                                     #  turning moves it - a picture for each made the wheel itself slow)
 
     def _region(self, _region):
         if self.sharp:                                  # (the part to draw follows the view, once it rests)
             self.moved_at = time.monotonic()
             self.settle.start()
+            if self._aim():                             # (gliding: drawn for where it will rest)
+                return
             # ... and while it moves too, once the part drawn has slid mostly out of sight (a pan with the wheel showed
             # only the small picture under it, blurred, until the hand rested): as often as drawing leaves half the time
             # to the moving itself.
@@ -106,7 +135,8 @@ class FrameSource(QObject):
             # made the pan itself jerky - there it waits for the rest, as before;
             # ... tried again every MOVE_SLOW_MS: the last one may have been slow for drawing layers not drawn before.)
             wait = max(MOVE_MS / 1000, 2 * self.draw_s) if self.draw_s <= MOVE_DRAW_S else MOVE_SLOW_MS / 1000
-            if self.drawn_part is not None and self.moved_at - self.drawn_at >= wait and self._in_sight() < MOVE_SHARE:
+            if self.drawn_part is not None and self.width == self._width_drawn \
+                    and self.moved_at - self.drawn_at >= wait and self._in_sight() < MOVE_SHARE:      # (a pan: at the size drawn)
                 self.timer.start()
 
     def _in_sight(self):
@@ -154,17 +184,25 @@ class FrameSource(QObject):
             return                                      #  the picture shown stays, moved and scaled, a little longer)
         began = time.monotonic()
         try:
-            self._draw()
+            pv = self.preview
+            if self._aimed is not None and hasattr(pv, "at_target"):
+                with pv.at_target() as aimed:           # (gliding: the picture of where the view will rest)
+                    self._draw(aimed)
+            else:
+                self._draw()
         finally:
             gpu.ui_lock.release()
             self.timer.setInterval(0)
             self.drawn_at = time.monotonic()
             self.draw_s = self.drawn_at - began
 
-    def _draw(self):
+    def _draw(self, aimed=False):
         self.timer.stop()
-        self.settle.stop()
-        width = self.width or self.preview.width()
+        if aimed:                                       # (drawn again where it rests - mostly from what is kept by then)
+            width = round(self.preview.canvas_rect().width() * self.preview.devicePixelRatioF())
+        else:
+            self.settle.stop()
+            width = self.width or self.preview.width()
         got = self.part() if self.sharp else None
         if got is not None and (width > WHOLE_PX or self._share(got) < PART_SHARE):
             part, w, h = got
@@ -177,6 +215,7 @@ class FrameSource(QObject):
                 else:
                     self.back_timer.start(BACK_MS)      # (start(0) above set the interval: say it again)
                 self.drawn_part = part
+                self._width_drawn = None if aimed else self.width
                 self.preview.show_image(img)
             return
         img = self.picture(max(64, min(WHOLE_PX, width)))

@@ -210,12 +210,12 @@ class SharpZoomTests(unittest.TestCase):
                 while getattr(pv, "_zoom_glide", None) is not None and pv._zoom_glide.timer.isActive():
                     QTest.qWait(8)                             # (the glide's frames: each one moves and scales the picture)
                     frames += 1
-                    self.assertEqual(renders, [], "nothing drawn while the zoom glides")
+                    self.assertLessEqual(len(renders), 2, "while the zoom glides: only the picture of where it will rest")
                     self.assertLess(frames, 1000)
                 QTest.qWait(canvas.SETTLE_MS + 300)
                 shots.settle()
                 if ctrl:
-                    self.assertLessEqual(len(renders), 2, "once it rests: the part (and the whole, smaller, under it)")
+                    self.assertLessEqual(len(renders), 4, "once it rests: the part (and the whole, smaller, under it)")
 
     def test_a_pan_draws_the_part_again_once_it_has_slid_out_of_sight(self):
         pv = self.zoom_on(640, 420, 1200)
@@ -250,6 +250,63 @@ class SharpZoomTests(unittest.TestCase):
         QTest.qWait(canvas.SETTLE_MS + 100)
         shots.settle()
         self.assertGreater(src._in_sight(), 0.99)
+
+    def wheel(self, pv, notches):
+        at = QPointF(pv.width() / 2 + 40, pv.height() / 2 - 25)
+        for _ in range(abs(notches)):
+            e = QWheelEvent(at, pv.mapToGlobal(at), QPoint(), QPoint(0, 120 if notches > 0 else -120), Qt.NoButton,
+                            Qt.ControlModifier, Qt.NoScrollPhase, False)
+            QApplication.sendEvent(pv, e)
+
+    def test_a_gliding_zoom_says_where_it_will_rest(self):
+        from kiasecut.ui import inertia
+        pv = self.zoom_on(640, 420, 300)
+        was = dict(inertia.state)
+        self.addCleanup(lambda: inertia.state.update(was))
+        inertia.state.update({"separate": False, "all": 200})
+        self.assertIsNone(pv.view_target())
+        self.wheel(pv, 3)
+        target = pv.view_target()
+        self.assertIsNotNone(target)
+        with pv.at_target() as gliding:
+            self.assertTrue(gliding)
+            self.assertAlmostEqual(pv.zoom, target[0])
+        self.assertNotAlmostEqual(pv.zoom, target[0], places=3)             # (as it was, outside)
+        end = time.monotonic() + 5
+        while pv._zoom_glide.timer.isActive() and time.monotonic() < end:
+            QTest.qWait(8)
+        self.assertIsNone(pv.view_target())
+        self.assertAlmostEqual(pv.zoom / target[0], 1.0, places=4)
+        self.assertLess(abs(pv.pan.x() - target[1].x()) + abs(pv.pan.y() - target[1].y()), 1.0)
+        inertia.state.update({"separate": False, "all": 0})                 # (no glide: nowhere it is on its way to)
+        self.wheel(pv, 2)
+        self.assertIsNone(pv.view_target())
+
+    def test_the_picture_of_where_a_glide_rests_is_drawn_while_it_glides(self):
+        from kiasecut.ui import inertia
+        pv = self.zoom_on(640, 420, 600)
+        src = self.w.canvas.source
+        was = dict(inertia.state)
+        self.addCleanup(lambda: inertia.state.update(was))
+        inertia.state.update({"separate": False, "all": 400})               # (a long glide: 1.5 s and more)
+        first = src.drawn_part
+        self.wheel(pv, 2)
+        with pv.at_target():
+            want = src.part()[0]
+        end = time.monotonic() + 1.0
+        while src.drawn_part == first and time.monotonic() < end:
+            QTest.qWait(5)
+        self.assertTrue(pv._zoom_glide.timer.isActive(), "still gliding")
+        self.assertNotEqual(src.drawn_part, first)
+        for a, b in zip(src.drawn_part, want):
+            self.assertAlmostEqual(a, b, places=2)                           # (the part the view will show where it rests)
+        end = time.monotonic() + 6
+        while pv._zoom_glide.timer.isActive() and time.monotonic() < end:
+            QTest.qWait(8)
+        QTest.qWait(canvas.SETTLE_MS + 80)
+        shots.settle()
+        for a, b in zip(src.drawn_part, src.part()[0]):
+            self.assertAlmostEqual(a, b, places=3)                           # (and at rest: exactly what is shown)
 
     def test_zoomed_out_the_whole_artboard_with_its_margin_is_drawn_as_before(self):
         pv = self.w.preview

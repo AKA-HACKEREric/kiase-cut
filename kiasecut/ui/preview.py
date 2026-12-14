@@ -121,6 +121,7 @@ G, R and S with the mouse over the preview (Blender's grab, rotate, scale): the 
 follows the pointer - R turns about the pivot, S scales by how far the pointer is from it - till a click or Enter keeps
 it; Esc or the right button puts it back. X / Y keep a G to one way; a typed number (px, degrees, times) says how much.
 """
+import contextlib
 import bisect
 import copy
 import json
@@ -802,6 +803,44 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         r = self._rect()
         self.pan += at - QPointF(r.x() + cx / self.W * r.width(), r.y() + cy / self.H * r.height())
         self._view_changed()
+
+    def view_target(self):
+        """(zoom, pan) the view will rest at while it glides - a smooth zoom's notches still to spend (平滑縮放), the
+        inertia after a middle-button drag - or None when it is not gliding. (What draws the picture can draw it for
+        there at once: it was only drawn once the glide had ended, a blurred picture all the way.)"""
+        zoom, pan, gliding = self.zoom, QPointF(self.pan), False
+        g = getattr(self, "_zoom_glide", None)
+        if g is not None and g.timer.isActive() and g.left:
+            z = min(self.zoom_range[1], max(self.zoom_range[0], zoom * ZOOM_STEP ** g.left))
+            at = QPointF(self.width() / 2, self.height() / 2) if g.anchor is None else QPointF(g.anchor)
+            cx, cy = self._to_canvas(at)                 # (as zoom_to: the canvas point under the pointer stays there)
+            self.zoom = z
+            try:
+                r = self._rect()
+            finally:
+                self.zoom = zoom
+            pan += at - QPointF(r.x() + cx / self.W * r.width(), r.y() + cy / self.H * r.height())
+            zoom, gliding = z, True
+        dx, dy = self.glide.left()
+        if dx or dy:
+            pan += QPointF(dx, dy)
+            gliding = True
+        return (zoom, pan) if gliding else None
+
+    @contextlib.contextmanager
+    def at_target(self):
+        """While inside: the view's zoom and place are those it glides to (view_target) - for working out what will be
+        seen there; nothing is told, nothing painted. Gives whether it is gliding (False: left as it is)."""
+        target = self.view_target()
+        if target is None:
+            yield False
+            return
+        was = self.zoom, self.pan
+        self.zoom, self.pan = target[0], QPointF(target[1])
+        try:
+            yield True
+        finally:
+            self.zoom, self.pan = was
 
     def view_fit(self):
         self.zoom, self.pan = 1.0, QPointF(0, 0)

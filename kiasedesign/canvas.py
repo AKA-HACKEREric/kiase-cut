@@ -362,6 +362,11 @@ class LevelSource(StaticFrameSource):
         return out
 
 
+def pvmod_aim_ms():
+    from kiasecut.ui.canvas import AIM_MS
+    return AIM_MS
+
+
 def reachable(root, tracks):
     """{id: compound} of the compounds the clips of tracks show, and those these show (what a view of them needs)."""
     comps, out = root.get("compounds") or {}, {}
@@ -405,6 +410,8 @@ class Painter(QObject):
         img = None
         try:
             with gpu.ui_lock:
+                if canvas._wanted.get(kid) != key:      # (... while it waited for its turn)
+                    return
                 if self.renderer is None:
                     from kiasecut.ui.layerpictures import Layered
                     self.renderer = render.Renderer()
@@ -703,6 +710,7 @@ class Canvas(SessionCanvas):
         self._eat_release = False
         self.todo = []
         self._wanted = {}                                  # level id -> the key of the picture asked of the thread (BACKGROUND)
+        self._aimed = None                                 # (zoom, pan x, pan y) the view glides to that they were asked for (_aim)
         self.stamp = 0                                     # goes up at every change of the document (before anything is drawn of it)
         session.changed.connect(self._changed_first)       # (connected before SessionCanvas's refresh: it runs first)
         session.levelChanged.connect(self._changed_first)  # (... and this one comes before `changed`)
@@ -713,6 +721,8 @@ class Canvas(SessionCanvas):
         self.settle.timeout.connect(self.queue)
         self.worker = QTimer(self, singleShot=True, interval=0)
         self.worker.timeout.connect(self._draw_next)
+        self.aim = QTimer(self, singleShot=True, interval=pvmod_aim_ms())
+        self.aim.timeout.connect(self._ask_ahead)
         self._ready = True
         pv.paint_under, pv.paint_over = self.paint_under, self.paint_over
         pv.extra_snap = self.grid_snap                     # (佈局指南: drags settle on the open artboard's columns and rows)
@@ -875,8 +885,34 @@ class Canvas(SessionCanvas):
         if self._shown is not None and self._shown == self._shown_now():
             self._read_view()
         self.settle.start()
-        self._wanted.clear()                               # (what the thread has not begun: for a size already left)
+        if not self._aim():
+            self._wanted.clear()                           # (what the thread has not begun: for a size already left)
         self._place_editor()
+
+    def _aim(self):
+        """Whether the view is gliding (Preview.view_target) with the thread at hand: the other levels' pictures are asked
+        of it for where the view will rest - once for each such place - and are there, or on their way, when it gets there."""
+        pv = self.preview
+        target = pv.view_target() if BACKGROUND and pv is not None else None
+        if target is None:
+            self._aimed = None
+            return False
+        z, pan = target
+        was = self._aimed
+        if was is None or abs(z / was[0] - 1.0) > 1e-3 or abs(pan.x() - was[1]) > 3 or abs(pan.y() - was[2]) > 3:
+            self._aimed = (z, pan.x(), pan.y())
+            self._wanted.clear()
+            self.aim.start()                               # (once it has been the place for a while: a wheel still turning)
+        return True
+
+    def _ask_ahead(self):
+        pv = self.preview
+        if pv is None or not BACKGROUND or self._aimed is None:
+            return
+        with pv.at_target() as gliding:
+            if gliding:
+                under, over = self.others()
+                self._ask([kid for kid in under + over if self.pictures.stale(kid)])
 
     def _read_view(self):
         _kid, bx, by, _w, _h = self._shown
@@ -1025,7 +1061,7 @@ class Canvas(SessionCanvas):
 
     def stop(self):
         """The canvas is going (its tab closed): nothing more is drawn."""
-        for t in (self.settle, self.worker, self.source.timer, self.source.settle, self.source.back_timer):
+        for t in (self.settle, self.worker, self.aim, self.source.timer, self.source.settle, self.source.back_timer, self.source.aim):
             t.stop()
         self._wanted.clear()
         self.end_rename(False)
