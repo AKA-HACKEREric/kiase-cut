@@ -53,6 +53,12 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(it.out_colour(""), SOCKET_COLORS["string"])             # (on: 真)
         self.assertEqual(ed.view.items_by_id[m["sw"]].in_colour("param:use_true"), SOCKET_COLORS["bool"])   # (its own setting stays what it is)
 
+    def test_a_switchs_output_is_called_output(self):
+        for ref in ng.SWITCH_REFS:
+            node = {"type": ng.FILTER, "ref": ref}
+            outs = [s for s in ng.nodetypes.of(node).outputs(node) if not s.name.startswith("sel_")]
+            self.assertEqual([s.label for s in outs], ["輸出"], ref)
+
     def test_words_go_through_a_switch_into_a_text(self):
         g = ng.new_graph()
         e = {"id": "e1", "graph": g, "params": {}, "sources": {}}

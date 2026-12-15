@@ -4,6 +4,7 @@
 // @dynamic index_switch
 // @source "0"
 // @input i2 "1"
+// @socket out - image "輸出"
 // @param index int 0 0 1000 "索引"
 // @use src index == 0
 // @use i2 index == 1
