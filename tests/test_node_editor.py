@@ -1904,6 +1904,48 @@ class NodeEditorTests(unittest.TestCase):
         QTest.mouseRelease(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(target))
         self.assertEqual(got, [])
 
+    def test_a_value_node_lights_a_link_of_its_kind(self):
+        made = {}
+
+        def build(e):
+            g = e["graph"]
+            made["s"] = ng.add_node(g, {"type": ng.STRING, "value": "ab"}, -400, 300)
+            made["t"] = ng.add_node(g, {"type": ng.SOURCE, "kind": "text"}, 200, 300)
+            ng.connect(g, made["s"], made["t"], ng.TEXT_SOCKET)
+            made["r"] = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/str_repeat"}, -60, 600)
+        ed = self.make(build)
+        got = []
+        ed.insertRequested.connect(lambda *a: got.append(a))
+        v = ed.view
+        a, b = v.items_by_id[made["s"]].output_pos(), v.items_by_id[made["t"]].input_pos(ng.TEXT_SOCKET)
+        it = v.items_by_id[made["r"]]
+        grab = it.mapToScene(40, 12)
+        target = grab + ((a + b) / 2 - QPointF(it.w / 2, 30) - it.pos())
+        QTest.mousePress(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(grab))
+        QTest.mouseMove(v.viewport(), v.mapFromScene(target))
+        self.assertIsNotNone(v.over)                                     # (重複字串 on a link of words: lit)
+        QTest.mouseRelease(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(target))
+        self.assertEqual(len(got), 1)
+
+    def test_a_dragged_link_dims_the_sockets_it_would_be_red_at(self):
+        made = {}
+
+        def build(e):
+            made["t"] = ng.add_node(e["graph"], {"type": ng.SOURCE, "kind": "text"}, 200, 300)
+            made["x"] = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/exposure"}, 200, -300)
+        ed = self.make(build)
+        v = ed.view
+        start = v.items_by_id["input"].output_pos()
+        QTest.mousePress(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(start))
+        QTest.mouseMove(v.viewport(), v.mapFromScene(start + QPointF(60, 40)))
+        self.assertIsNotNone(v.rubber)
+        dim = v._unfit()
+        self.assertIn(v.items_by_id[made["t"]].input_pos(ng.TEXT_SOCKET), dim)      # (a picture does not go into words)
+        self.assertNotIn(v.items_by_id[made["x"]].input_pos("src"), dim)
+        self.assertTrue(v.cancel_drag())                                  # (let go in the empty would open the add menu)
+        self.assertIsNone(v.link_fit)
+        QTest.mouseRelease(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(start + QPointF(60, 40)))
+
     def test_a_loop_zones_sockets_take_the_colour_of_what_is_linked_in(self):
         from kiasecut.ui.node_style import SOCKET_COLORS
         made = {}

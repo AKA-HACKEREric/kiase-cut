@@ -1667,6 +1667,13 @@ def socket_kind(graph, nid, socket):
 SINGLE_NODES = ("value", "integer", "boolean", "rgb", "vector", "integer_vector", "menu", "curve", "random_value", "index")      # builtin:nodes/<these> give one value
 
 
+def is_fixed_value(node):
+    """Whether node is a constant that takes nothing in (數值, 整數, 顏色, 向量, 選單, 曲線 ...: what it gives is typed on it)."""
+    ref = node.get("ref", "")
+    return node["type"] == FILTER and ref.startswith("builtin:nodes/") and ref.rpartition("/")[2] in SINGLE_NODES \
+        and ref.rpartition("/")[2] not in ("random_value", "index")
+
+
 def is_constant(node):
     """Whether node is a constant (builtin:nodes/value, integer, boolean, rgb, vector, menu, curve ...): it gives a value, it reads no picture."""
     ref = node.get("ref", "")
@@ -2061,16 +2068,18 @@ def move_exposed(graph, name, delta):
 
 def insert_socket(graph, nid, src, dst, socket, out=None):
     """The input of node nid the link src -> dst (socket) would go through, were the node put in the middle of it: its first one
-    (parameters left out) that what src gives can go into, the node's own output going on into dst. None when the node cannot be
+    (parameters left out, unless it has only those: a value node) that what src gives can go into, the node's own output going on into dst. None when the node cannot be
     there: it has no such input or no output, it has links already, or either half would be a wrong link."""
     from . import validate
     nodes = graph["nodes"]
     node = nodes.get(nid)
-    if node is None or src not in nodes or dst not in nodes or not has_output(node):
+    if node is None or src not in nodes or dst not in nodes or not has_output(node) or is_fixed_value(node) or node["type"] in WORDS:
         return None
     if any(l["from"] == nid or l["to"] == nid for l in graph["links"]):
         return None
-    for s in [s for s, _ in sockets(node) if not s.startswith(PARAM)]:
+    names = [s for s, _ in sockets(node)]
+    main = [s for s in names if not s.startswith(PARAM)]
+    for s in main or names:                                    # (a value node's inputs are all parameters: through those)
         trial = dict(graph, links=[dict(l) for l in graph["links"]])
         try:
             connect(trial, src, nid, s, out)
@@ -2088,8 +2097,7 @@ def insert_on_link(graph, nid, src, dst, socket, out=None):
     its output."""
     nodes = graph["nodes"]
     node = nodes[nid]
-    ins = [s for s, _ in sockets(node) if not s.startswith(PARAM)]
-    if not ins or not has_output(node):
+    if not sockets(node) or not has_output(node):
         raise GraphError(tr("這個節點不能放在連線上"))
     if any(l["from"] == nid or l["to"] == nid for l in graph["links"]):
         raise GraphError(tr("節點已經有連線"))

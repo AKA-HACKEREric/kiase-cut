@@ -168,6 +168,16 @@ class WiringTests(unittest.TestCase):
         g, (v, lim) = graph("value", "limiter")
         self.assertFalse(soundnodes.can_link(g, v, 0, lim, "param:lk"))
 
+    def test_a_number_node_goes_into_a_number_wire(self):
+        g, (v, gain, m, fx_) = graph("value", "gain", "math", "gain")
+        soundnodes.connect(g, v, 0, gain, "param:gain")
+        self.assertEqual(soundnodes.insert_socket(g, m, [v, 0, gain, "param:gain"]), "param:a")
+        soundnodes.insert_on_link(g, m, [v, 0, gain, "param:gain"])
+        self.assertEqual(sorted(tuple(l) for l in g["links"] if l[0] != "in"), sorted([(v, 0, m, "param:a"), (m, 0, gain, "param:gain")]))
+        g2, (v2, gain2, other) = graph("value", "gain", "gain")
+        soundnodes.connect(g2, v2, 0, gain2, "param:gain")
+        self.assertIsNone(soundnodes.insert_socket(g2, other, [v2, 0, gain2, "param:gain"]))   # (a sound node: not into a number's wire)
+
     def test_insert_remove_copy(self):
         g, (v, m, gain) = graph("value", "math", "gain")
         soundnodes.connect(g, v, 0, m, "param:a")

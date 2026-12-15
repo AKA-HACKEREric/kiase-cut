@@ -183,6 +183,7 @@ class GraphView(QGraphicsView):
         self.cancelled = False                   # Esc ended a drag: the button's release is not one
         self.snapped = None                      # the socket a dragged link has jumped onto: (kind, node id, socket, point)
         self.snap_ring = None
+        self.link_fit = None                          # while a link is dragged: ("in" / "out", fits(node, socket)) - the sockets it could go to without being red
         self.rubber = None                       # a link being dragged: (Link, source node, old (dst, socket) or None, output name)
         self.reverse = None                      # a link dragged from an input towards an output: (Link, node, socket)
         self.cut = None                          # a Ctrl + right button cut: (the line, its points)
@@ -433,6 +434,7 @@ class GraphView(QGraphicsView):
                     ln = Link(DRAG_W)
                     self.scene().addItem(ln)
                     self.rubber = (ln, nid, old, out)
+                    self._fit_start("in", nid, out, old)
                     if old:                              # (picked up: the link itself is what is dragged, not a second one beside it)
                         self.lifted = [l for l, _a, b, sk, _o in self.link_items if (b, sk) == old]
                         for l in self.lifted:
@@ -443,6 +445,7 @@ class GraphView(QGraphicsView):
                     ln = Link(DRAG_W)
                     self.scene().addItem(ln)
                     self.reverse = (ln, nid, sock)
+                    self._fit_start("out", nid, sock)
                     ln.style(*[self.items_by_id[nid].in_colour(sock)] * 2)
                     ln.route(pos, self.items_by_id[nid].input_pos(sock))
                     return
@@ -583,6 +586,9 @@ class GraphView(QGraphicsView):
         release that ends the drag does nothing. Whether there was a drag."""
         if not (self.rubber or self.reverse or self.cut):
             return False
+        if self.link_fit is not None:
+            self.link_fit = None
+            self.viewport().update()
         if self.rubber:
             self.scene().removeItem(self.rubber[0])
             self.rubber = None
@@ -599,8 +605,61 @@ class GraphView(QGraphicsView):
         self.cancelled = True
         return True
 
+    def _fit_start(self, kind, nid, sock, lifted=None):
+        """A link starts being dragged from output `sock` of nid (kind "in": it goes to an input; lifted: where it was picked up
+        from) or from input `sock` of nid (kind "out"): the sockets it would be red at are drawn dim until it is let go."""
+        self.link_fit = None
+        graph = self.editor.graph
+        try:
+            if nid in (PORT_IN, PORT_OUT) or sock in (GHOST, GHOST_ITEM) or not graph or nid not in graph["nodes"]:
+                return
+            if lifted and lifted[0] in (PORT_IN, PORT_OUT):
+                lifted = None
+            fn = ng.validate.fits_into(graph, nid, sock, lifted) if kind == "in" else ng.validate.fits_from(graph, nid, sock)
+        except Exception:                                # (a hint only: never in the way of the drag)
+            return
+        self.link_fit = (kind, fn)
+        self.viewport().update()
+
+    def _unfit(self):
+        """[scene point] of the sockets the link being dragged would be red at."""
+        if self.link_fit is None or not (self.rubber or self.reverse):
+            self.link_fit = None
+            return []
+        kind, fn = self.link_fit[:2]
+        if len(self.link_fit) > 2:                            # (worked out once a drag: the nodes do not move under it)
+            return self.link_fit[2]
+        got = []
+        for nid, it in self.items_by_id.items():
+            if nid in (PORT_IN, PORT_OUT) or nid.startswith("\0") or not isinstance(it, NodeItem):
+                continue
+            try:
+                for sock, at in (it.sockets() if kind == "in" else it.outputs()):
+                    if sock not in (GHOST, GHOST_ITEM) and not fn(nid, sock):
+                        got.append(at)
+            except Exception:
+                continue
+        self.link_fit = (kind, fn, got)
+        return got
+
+    def _paint_unfit(self, painter):
+        spots = self._unfit()
+        if not spots:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(110, 110, 110, 200), 1))
+        painter.setBrush(QColor(28, 28, 28, 235))
+        r = SOCKET_R + 0.5
+        for at in spots:
+            painter.drawEllipse(at, r, r)
+        painter.restore()
+
     def end_snap(self):
         """The socket the link was snapped to as it is let go (None: not snapped); the ring goes."""
+        if self.link_fit is not None:
+            self.link_fit = None
+            self.viewport().update()
         hit, self.snapped = self.snapped, None
         ring = getattr(self, "snap_ring", None)
         if ring is not None:
@@ -734,6 +793,8 @@ class GraphView(QGraphicsView):
     def drawForeground(self, painter, rect):
         """The handles of the selected node (編輯控制點) over the preview picture behind the nodes."""
         super().drawForeground(painter, rect)
+        if self.link_fit is not None:                         # (a link being dragged: the sockets it would be red at, dim)
+            self._paint_unfit(painter)
         if self.transform().m11() >= FAR:                # (why a link is wrong, at its middle - over the nodes, so it can be read)
             for ln, *_ in self.link_items:
                 if ln.problem and ln.isVisible():
@@ -939,9 +1000,9 @@ class GraphView(QGraphicsView):
         if len(sel) != 1:
             return None
         nid, it = sel[0]
-        if any(nid in (l["from"], l["to"]) for l in self.editor.graph["links"]) or not it.has_out or ng.is_constant(it.node) or it.node["type"] in ng.WORDS:
+        if any(nid in (l["from"], l["to"]) for l in self.editor.graph["links"]) or not it.has_out or it.node["type"] in ng.WORDS:
             return None
-        if not [s for s, _ in ng.sockets(it.node) if not s.startswith(ng.PARAM)] or it.node["type"] == ng.PARAMS:
+        if not ng.sockets(it.node) or it.node["type"] == ng.PARAMS or ng.is_fixed_value(it.node):    # (any node with an input: a value node's are parameters)
             return None
         if self.press_at.get(nid) in (None, (it.pos().x(), it.pos().y())):
             return None
@@ -1304,7 +1365,7 @@ class GraphView(QGraphicsView):
                         ("node.group", ed.group_selected), ("node.ungroup", ed.ungroup_selected),
                         ("node.rename", ed.rename_selected), ("node.tab", ed.tab),
                         ("node.panel", lambda: ed.set_panel(not ed.panel_btn.isChecked())),
-                        ("node.frame", ed.frame_selected), ("node.fit", self.fit),
+                        ("node.frame", ed.frame_selected), ("node.fit", self.link_fit),
                         ("node.backdrop_out", lambda: self.zoom_backdrop(1 / 1.2)),
                         ("node.backdrop_in", lambda: self.zoom_backdrop(1.2)), ("node.add_menu", self._add_menu_here)):
             if shortcuts.matches(cid, key, mods):

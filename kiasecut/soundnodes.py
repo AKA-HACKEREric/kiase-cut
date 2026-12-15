@@ -228,14 +228,39 @@ def add(graph, node):
     return nid
 
 
+def insert_socket(graph, nid, link):
+    """The input of node nid a link (from, output, to, input) would go through, were the node put in the middle of it (its first
+    output going on); None when it cannot: a sound wire goes through the first sound input, a number wire through the first number
+    input that takes a wire (the one a muted node passes on first)."""
+    nodes = graph["nodes"]
+    node = nodes.get(nid)
+    if node is None or list(link) not in graph["links"] or nid in (link[0], link[2]) or not outputs(node):
+        return None
+    if any(nid in (l[0], l[2]) for l in graph["links"]):
+        return None
+    if not is_param(link[3]):
+        return 0 if inputs(node) and outputs(node)[0][1] != "num" and node["type"] not in soundnumbers.HEARING else None
+    if outputs(node)[0][1] != "num":
+        return None
+    names = [p["name"] for p in wire_specs(node)]
+    first = soundnumbers.THROUGH.get(node["type"])
+    if first in names:
+        names.remove(first)
+        names.insert(0, first)
+    rest = dict(graph, links=[l for l in graph["links"] if l != list(link)])
+    for name in names:
+        if can_link(rest, link[0], link[1], nid, PARAM + name) and can_link(rest, nid, 0, link[2], link[3]):
+            return PARAM + name
+    return None
+
+
 def insert_on_link(graph, nid, link):
-    """Put node nid (its first input and output) into a link."""
-    node = graph["nodes"][nid]
-    if list(link) not in graph["links"] or not inputs(node) or not outputs(node) or nid in (link[0], link[2]) \
-            or is_param(link[3]) or outputs(node)[0][1] == "num":
+    """Put node nid into a link: through insert_socket's input and its first output."""
+    socket = insert_socket(graph, nid, link)
+    if socket is None:
         raise ValueError(tr("這個節點不能插進這條線"))
-    graph["links"] = [l for l in graph["links"] if l[0] != nid and l[2] != nid and l != list(link)]
-    connect(graph, link[0], link[1], nid, 0)
+    graph["links"] = [l for l in graph["links"] if l != list(link)]
+    connect(graph, link[0], link[1], nid, socket)
     connect(graph, nid, 0, link[2], link[3])
 
 
