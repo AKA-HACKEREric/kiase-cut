@@ -440,8 +440,8 @@ class LibraryPanel(QWidget):
                            lambda: self.deleteRequested.emit(gone))
             menu.addAction(tr("在檔案總管中顯示"), lambda: self.revealRequested.emit(ident))
             menu.addSeparator()
-        menu.addAction(tr("新資料夾"), lambda: self.newFolderRequested.emit(self.current_folder()))
         menu.addAction(tr("匯入素材…"), lambda: self.importRequested.emit(self.current_folder()))
+        menu.addAction(tr("新資料夾"), lambda: self.newFolderRequested.emit(self.current_folder()))
         if self.extra_menu:
             menu.addSeparator()
             self.extra_menu(menu, node.data(0, ROLE_ID) if node is not None else None)
