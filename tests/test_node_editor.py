@@ -632,10 +632,10 @@ class NodeEditorTests(unittest.TestCase):
     def test_links_are_coloured_by_their_sockets_with_a_gradient_between_types(self):
         from kiasecut.ui import node_editor as ne
         def build(e):
-            m = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/math"}, 300, 150)
+            m = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/clamp"}, 300, 150, base="math")
             r = ng.add_node(e["graph"], {"type": ng.REROUTE}, 150, 150)
             ng.connect(e["graph"], "input", r, "src")
-            ng.connect(e["graph"], r, m, "b")
+            ng.connect(e["graph"], r, m, "src")         # (限制: a number socket that keeps its own colour - 數學's takes the picture's)
         ed = self.make(build)
         v = ed.view
         r = next(i for i in v.items_by_id.values() if isinstance(i, ne.RerouteItem))
@@ -1956,7 +1956,7 @@ class NodeEditorTests(unittest.TestCase):
             made["s"] = ng.add_node(g, {"type": ng.STRING, "value": "x"}, -200, 200)
         ed = self.make(build)
         a, b = ed.view.items_by_id[made["a"]], ed.view.items_by_id[made["b"]]
-        self.assertEqual([a.in_colour("src"), a.out_colour("element"), b.out_colour("")], [SOCKET_COLORS["image"]] * 3)
+        self.assertEqual([a.in_colour("src"), a.out_colour("element"), b.out_colour("")], [SOCKET_COLORS["other"]] * 3)     # (nothing linked: takes anything)
         ng.connect(ed.graph, made["s"], made["a"], "src")
         ed.view.colour_links()
         self.assertEqual([a.in_colour("src"), a.out_colour("element"), a.out_colour("prev"), b.in_colour("src"), b.out_colour("")],

@@ -2092,6 +2092,27 @@ def insert_socket(graph, nid, src, dst, socket, out=None):
     return None
 
 
+MIX_REF = "builtin:nodes/mix"
+_MIX_TYPES = {"vec2": "向量", "vec3": "向量", "float": "浮點", "int": "浮點", "bool": "浮點", "menu": "浮點",
+              "image": "顏色", "color": "顏色", "outline": "顏色"}
+
+
+def adapt_mix(graph, params, nid, socket):
+    """A link was just made into `socket` of node nid: a 混合's 資料型態 follows what it brings (a vector: 向量, a number: 浮點, a
+    picture or a colour: 顏色) - the user's choice (2026-12-16); its own menu still changes it by hand. Anything else: nothing."""
+    node = graph["nodes"].get(nid)
+    if node is None or node.get("type") != FILTER or node.get("ref") != MIX_REF or canonical(graph, nid, socket) not in ("src", "b"):
+        return
+    from . import validate
+    link = next((l for l in graph["links"] if l["to"] == nid and l["socket"] in spellings(graph, nid, socket)), None)
+    if link is None:
+        return
+    got = validate.reader(graph).source(link["from"], link.get("out") or "")
+    want = _MIX_TYPES.get(got[1].kind) if got else None
+    if want is not None:
+        params[param_key(nid, "data_type")] = want
+
+
 def insert_on_link(graph, nid, src, dst, socket, out=None):
     """Put node nid in the middle of the link src -> dst (socket): through its first input that takes what the link carries, and
     its output."""

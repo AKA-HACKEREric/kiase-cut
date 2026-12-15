@@ -87,8 +87,8 @@ class _Reader:
             got = [g for g in (self.source(a, o, seen) for a, o in ins) if g is not None]
             if not got:
                 return None
-            if all(g[1].outline or g[1].kind == K.OUTLINE for g in got):
-                return got[0]
+            if all(g[1].outline or g[1].kind == K.OUTLINE for g in got) or len({g[1].kind for g in got}) == 1:
+                return got[0]                                      # (all of one kind: that kind; else each keeps its own - _into_why)
         item = self.item_socket(nid, out, node)                    # (取第幾項: of the kind the list holds)
         if item is not None:
             return nid, item
@@ -367,9 +367,33 @@ def _cycle_links(graph):
     return [l for l in graph["links"] if l["from"] in comp and comp.get(l["to"]) == comp[l["from"]]] if comp else []
 
 
-def _into_why(rd, src, single, held, to, socket):
+def _switch_alts(rd, snid, seen=()):
+    """[(node, Socket)] of what a switch whose inputs are of different kinds may hand on: each input's own (through switches)."""
+    node = rd.nodes.get(snid)
+    if node is None or not G.is_switch(node) or snid in seen:
+        return []
+    got = []
+    for s, _l in G.sockets(node):
+        up = rd.feed.get((snid, s)) if not s.startswith(G.PARAM) else None
+        src = rd.source(*up) if up else None
+        if src is None:
+            continue
+        if src[1].kind == NT.ANY and G.is_switch(rd.nodes.get(src[0]) or {}):
+            got += _switch_alts(rd, src[0], seen + (snid,))
+        else:
+            got.append(src)
+    return got
+
+
+def _into_why(rd, src, single, held, to, socket, snid=None):
     """Why what output Socket src gives (single: one value; held: (kind, outline) of a list's items) cannot go into `socket` of
-    node `to`; None when it can."""
+    node `to`; None when it can. snid: the node src is of - a switch with inputs of different kinds (each keeps its own, the
+    user's choice 2026-12-16) is wrong where one of them would be."""
+    if snid is not None and src.kind == NT.ANY:
+        for anid, alt in _switch_alts(rd, snid):
+            why = _into_why(rd, alt, single, rd.items(anid, alt.name) if alt.kind == K.LIST else None, to, socket)
+            if why:
+                return why
     for _dnid, dst in rd.sinks(to, socket):
         if held is not None and held[0] != K.FLOAT and dst.kind not in (K.LIST, NT.ANY):
             # (a list of things where one thing is taken: its first item - checked as that item)
@@ -425,7 +449,7 @@ def fits_into(graph, src, out="", lifted=None):
             return False
         key = (to, socket)
         if key not in memo:
-            memo[key] = _into_why(rd, s, single, held, to, socket) is None
+            memo[key] = _into_why(rd, s, single, held, to, socket, snid) is None
         return memo[key]
     return fits
 
@@ -449,7 +473,7 @@ def fits_from(graph, to, socket):
             else:
                 snid, s = got
                 held = rd.items(snid, s.name) if s.kind == K.LIST else None
-                memo[key] = _into_why(rd, s, rd.single(src, out or ""), held, to, socket) is None
+                memo[key] = _into_why(rd, s, rd.single(src, out or ""), held, to, socket, snid) is None
         return memo[key]
     return fits
 
@@ -476,7 +500,7 @@ def problems(graph, sources=None):
         snid, src = got
         single = rd.single(l["from"], l.get("out") or "")
         held = rd.items(snid, src.name) if src.kind == K.LIST else None
-        why = _into_why(rd, src, single, held, l["to"], l["socket"])
+        why = _into_why(rd, src, single, held, l["to"], l["socket"], snid)
         if why:
             out.append(Problem(why, link=link_key(l)))
     for nid, n in nodes.items():                                   # (組成列表: every item of the kind the first one is)

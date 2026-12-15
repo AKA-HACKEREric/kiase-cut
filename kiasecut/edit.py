@@ -3787,22 +3787,24 @@ def add_graph_node_feeding(proj, clip_id, effect_id, node, x, y, dst, socket):
 
 def connect_graph(proj, clip_id, effect_id, src, dst, socket, out=None):
     _, c = find(proj, clip_id)
-    _, g = _graph(c, effect_id)
+    e, g = _graph(c, effect_id)
     try:
         nodegraph.connect(g, src, dst, socket, out or None)
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
+    nodegraph.adapt_mix(g, e["params"], dst, socket)
 
 
 def relink_graph(proj, clip_id, effect_id, src, dst, socket, out, old_dst, old_socket):
     """Connect src -> dst.socket and free the place the link was picked up from (old_dst.old_socket): the link moves."""
     _, c = find(proj, clip_id)
-    _, g = _graph(c, effect_id)
+    e, g = _graph(c, effect_id)
     try:
         nodegraph.disconnect(g, old_dst, old_socket)
         nodegraph.connect(g, src, dst, socket, out or None)
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
+    nodegraph.adapt_mix(g, e["params"], dst, socket)
 
 
 def set_effect_overscan(proj, clip_id, effect_id, value):
@@ -4121,11 +4123,13 @@ def move_exposed_param(proj, clip_id, effect_id, name, delta):
 def insert_graph_node(proj, clip_id, effect_id, nid, src, dst, socket, out=None):
     """A node dropped on a link: the link goes through it."""
     _, c = find(proj, clip_id)
-    _, g = _graph(c, effect_id)
+    e, g = _graph(c, effect_id)
     try:
         nodegraph.insert_on_link(g, nid, src, dst, socket, out or None)
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
+    for l in [l for l in g["links"] if l["to"] == nid]:
+        nodegraph.adapt_mix(g, e["params"], nid, l["socket"])
 
 
 def add_graph_reroutes(proj, clip_id, effect_id, spots):
