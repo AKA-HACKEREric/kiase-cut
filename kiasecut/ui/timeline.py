@@ -184,6 +184,7 @@ ALL_SWITCHES = {"locked": ("全部鎖定", "全部解除鎖定"), "muted": ("全
 PAINTS = itertools.count()                           # a number for each drag over header buttons
 REF_COLOR = "#e0a84a"                                # 參考 tracks: their badge and row lines
 MIN_H, MAX_H = 22, 240                               # track heights
+MIN_ZOOM_FLOOR = 0.005                             # px per second: the widest the timeline zooms out, whatever the project (min_zoom)
 EDGE_PX, SNAP_PX, DRAG_PX = 6, 8, 3
 PLAYHEAD_PX = 4                 # how near the playhead line the mouse grabs it
 BEAT_PX = 5                                          # beat grid lines at least this far apart show
@@ -491,7 +492,7 @@ class Timeline(QWidget):
         if self.proj is None:
             return
         dur = max(self.proj["duration_us"] / US, 1)
-        self.px_per_s = min(self.max_zoom(), max(2.0, (self.width() - self.header_w - 20) / dur))
+        self.px_per_s = min(self.max_zoom(), max(min(2.0, self.min_zoom()), (self.width() - self.header_w - 20) / dur))
         self.scroll_s = 0
         self.update()
 
@@ -501,7 +502,7 @@ class Timeline(QWidget):
         x = self._x(at_s)
         if not self.header_w <= x <= self.width():
             x = self.header_w + (self.width() - self.header_w) * 0.2
-        self.px_per_s = min(self.max_zoom(), max(1.0, self.px_per_s * k))
+        self.px_per_s = min(self.max_zoom(), max(self.min_zoom(), self.px_per_s * k))
         self.scroll_s = max(0.0, at_s - (x - self.header_w) / self.px_per_s)
         self.update()
 
@@ -593,12 +594,18 @@ class Timeline(QWidget):
         """Px per second at the closest zoom: 40 px per frame, at least 2000."""
         return max(2000.0, 40.0 * self.fps)
 
+    def min_zoom(self):
+        """Px per second at the widest zoom: 1, or less for a long project, down to the whole of it in view (a 3 hour film
+        is 10800 px at 1 px/s: it could not be seen at once)."""
+        dur = self.proj["duration_us"] / US if self.proj else 0
+        return min(1.0, max(MIN_ZOOM_FLOOR, (self.width() - self.header_w - 20) / max(dur * 1.05, 1)))
+
     def set_view_state(self, v):
         """Put the view back where view_state() was (missing parts stay as they are)."""
         if not v:
             return
         self.scroll_s = max(0.0, float(v.get("scroll_s", self.scroll_s)))
-        self.px_per_s = min(self.max_zoom(), max(1.0, float(v.get("px_per_s", self.px_per_s))))
+        self.px_per_s = min(self.max_zoom(), max(MIN_ZOOM_FLOOR, float(v.get("px_per_s", self.px_per_s))))
         if isinstance(v.get("heights"), dict):
             self.heights = {k: min(MAX_H, max(MIN_H, int(h))) for k, h in v["heights"].items()
                             if isinstance(h, (int, float))}
@@ -1441,8 +1448,8 @@ class Timeline(QWidget):
         p.fillRect(0, 0, w, RULER_H, theme.q("tl_ruler"))
         p.fillRect(0, RULER_H - 1, w, 1, QColor("#000000"))
         txc = self.transition_level()
-        steps = sorted({n / self.fps for n in (1, 2, 5, 10, 20)} | {0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300})
-        step = next(s for s in steps if s * self.px_per_s >= 70)
+        steps = sorted({n / self.fps for n in (1, 2, 5, 10, 20)} | {0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200})
+        step = next((s for s in steps if s * self.px_per_s >= 70), steps[-1])
         p.setPen(QColor("#4a4a50"))
         if self.px_per_s / self.fps >= 6:                # a mark for every frame (時間線精度)
             f = math.floor(self.scroll_s * self.fps)
@@ -1466,7 +1473,7 @@ class Timeline(QWidget):
                         label = f"{t * US * 100 / max(txc.get('duration_us') or transitions.UNIT_US, 1):.0f}%"
                     else:
                         label = clock_code(t * US, self.fps)          # (the ruler keeps mm:ss whatever 時間顯示格式 is)
-                        label = label if step < 1 else label[:5]
+                        label = label if step < 1 else label.split(".")[0]
                     p.drawText(int(x) + 3, RULER_H - 9, label)
                 n += 1
         for a, b in transitions.fixed(txc) if txc is not None else ():      # its 固定長度 sections: a band on the ruler
@@ -2585,7 +2592,7 @@ class Timeline(QWidget):
             return
         if d["mode"] == "zoom":                                 # around the press (or the place 使用習慣 sets); right / up: in
             v = pos - d["pos"]
-            self.px_per_s = min(self.max_zoom(), max(1.0, d["px"] * 2 ** (v.x() / 200)))
+            self.px_per_s = min(self.max_zoom(), max(self.min_zoom(), d["px"] * 2 ** (v.x() / 200)))
             self.scroll_s = max(0.0, d["at"] - (d["zx"] - self.header_w) / self.px_per_s)
             self.heights, self.vzoom = dict(d["heights"]), d["vz"]   # from the press: no rounding creep
             self.set_vzoom(d["vz"] * 2 ** (-v.y() / 200))
@@ -3393,7 +3400,7 @@ class Timeline(QWidget):
     def zoom_time(self, f, x):
         """Zoom time by f around x."""
         anchor = self._sec(x)
-        self.px_per_s = min(self.max_zoom(), max(1.0, self.px_per_s * f))
+        self.px_per_s = min(self.max_zoom(), max(self.min_zoom(), self.px_per_s * f))
         self.scroll_s = max(0.0, anchor - (x - self.header_w) / self.px_per_s)
 
     def event(self, e):
