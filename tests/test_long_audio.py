@@ -135,7 +135,11 @@ class FilledInPieces(unittest.TestCase):
         want = raw(self.file, 8)
         n = min(len(want), len(pcm))
         edge = 2000                                                   # (the first samples: ffmpeg's start-of-file handling, as in any decode with -ss)
-        self.assertLess(abs(want[edge:n].astype(int) - np.asarray(pcm[edge:n]).astype(int)).max(), 400)   # (a piece's start is the resampler's: ~ -50 dB)
+        diff = abs(want[edge:n].astype(int) - np.asarray(pcm[edge:n]).astype(int))
+        # (a piece's start is the resampler's: ~ -50 dB, a few samples at a joint louder on some ffmpeg versions: 6.1 gives 1640;
+        # a shifted or missing piece would differ nearly everywhere)
+        self.assertLess((diff > 400).mean(), 0.001)
+        self.assertLess(diff.max(), 6000)
         self.assertGreater(audiomix._samples_in(audiomix.cache_path(self.cache, self.key)), 0)
         self.assertEqual(offset, 0)
         again, _ = audiomix.decode(self.cache, self.key)               # (finished: read as any cached sound, no ffmpeg)
