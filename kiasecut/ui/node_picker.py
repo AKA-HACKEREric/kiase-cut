@@ -2,6 +2,7 @@
 It does not replace Shift + A: the menu builds the list (node_editor._add_menu_build), this shows it as a tree."""
 import json
 from PySide6.QtCore import QMimeData, Qt, Signal
+from PySide6.QtGui import QDrag, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ..i18n import tr
@@ -26,6 +27,18 @@ class _Tree(QTreeWidget):
 
     def supportedDragActions(self):
         return Qt.CopyAction
+
+    def startDrag(self, actions):
+        """The drag shows nothing of its own: over the graph the node itself is there (NodeView.dragEnterEvent)."""
+        md = self.mimeData(self.selectedItems())
+        if md is None:
+            return
+        drag = QDrag(self)
+        drag.setMimeData(md)
+        blank = QPixmap(1, 1)
+        blank.fill(Qt.transparent)
+        drag.setPixmap(blank)
+        drag.exec(Qt.CopyAction, Qt.CopyAction)
 
 
 class NodePicker(QWidget):

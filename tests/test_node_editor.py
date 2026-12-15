@@ -15,7 +15,7 @@ QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, tempfile.mkdtemp(
 QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, tempfile.mkdtemp())
 
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QDropEvent, QImage, QWheelEvent  # noqa: E402
+from PySide6.QtGui import QColor, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QImage, QWheelEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit, QTabBar  # noqa: E402
 
@@ -1298,6 +1298,56 @@ class NodeEditorTests(unittest.TestCase):
         self.assertEqual((eid, node["ref"], node["drop"]), ("e1", "builtin:nodes/mix", True))
         self.assertAlmostEqual(x + 105, 300, delta=22)               # (its middle is at the pointer, on the grid)
         self.assertAlmostEqual(y + 12, 200, delta=22)
+
+    def picker_drag(self, ed):
+        """What the main window does with addRequested (on_node_add): make the node, then carry it unless it was dropped."""
+        def add(eid, node, x, y):
+            node = dict(node)
+            dropped = node.pop("drop", False)
+            nid = ng.add_node(ed.graph, node, x, y)
+            ed.rebuild()
+            if not dropped:
+                ed.carry([nid])
+        ed.addRequested.connect(add)
+
+    def test_a_node_dragged_from_the_picker_is_there_while_it_is_dragged_and_lights_the_link_it_is_over(self):
+        from kiasecut.ui.node_picker import NODE_MIME
+        ed = self.make()
+        self.picker_drag(ed)
+        md = QMimeData()
+        md.setData(NODE_MIME, json.dumps({"type": ng.FILTER, "ref": "builtin:nodes/exposure"}).encode())
+        v = ed.view
+        a, b = v.items_by_id["input"].output_pos(), v.items_by_id["output"].input_pos("src")
+        before = set(v.items_by_id)
+        far, mid = QPointF(300, -300), (a + b) / 2
+        v.dragEnterEvent(QDragEnterEvent(QPoint(v.mapFromScene(far)), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+        new = set(v.items_by_id) - before
+        self.assertEqual(len(new), 1)                                  # (the node itself, panel and sockets, is in the graph)
+        self.assertIsNotNone(v.carrying)
+        self.assertIsNone(v.over)
+        v.dragMoveEvent(QDragMoveEvent(QPoint(v.mapFromScene(mid)), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+        self.assertIsNotNone(v.over)                                   # (the link under it is lit)
+        got = []
+        ed.insertRequested.connect(lambda *x: got.append(x))
+        v.dropEvent(QDropEvent(QPointF(v.mapFromScene(mid)), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+        self.assertIsNone(v.carrying)
+        self.assertEqual(len(got), 1)                                  # (let go on the link: it goes into it)
+        self.assertEqual(got[0][1], next(iter(new)))
+
+    def test_a_node_dragged_out_of_the_graph_again_is_taken_back(self):
+        from kiasecut.ui.node_picker import NODE_MIME
+        ed = self.make()
+        self.picker_drag(ed)
+        removed = []
+        ed.removeRequested.connect(lambda eid, ids: removed.append(ids))
+        md = QMimeData()
+        md.setData(NODE_MIME, json.dumps({"type": ng.FILTER, "ref": "builtin:nodes/exposure"}).encode())
+        v = ed.view
+        v.dragEnterEvent(QDragEnterEvent(QPoint(v.mapFromScene(QPointF(300, -300))), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+        nid = v.carrying["ids"][0]
+        v.dragLeaveEvent(QDragLeaveEvent())
+        self.assertIsNone(v.carrying)
+        self.assertEqual(removed, [[nid]])
 
     def test_blender_mark_is_not_shown_in_the_node_editor(self):
         self.assertEqual(ng.short_name("[Blender] Color Ramp"), "Color Ramp")

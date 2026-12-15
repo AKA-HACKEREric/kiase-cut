@@ -207,6 +207,7 @@ class GraphView(QGraphicsView):
         self.grabbed = None                      # the id of the node the left button went down on
         self.swallow = False                     # the release after the click that put carried nodes down
         self.carrying = None                     # nodes just made, stuck to the pointer till a click: {ids, off, remove}
+        self.picker_drag = False                 # the carried node is one dragged out of the 節點選擇器 (the drop puts it down)
         self.wrap = WrapDrag(self.viewport(), lambda: self.viewport().rect())    # (G and dragged nodes: endless, the pointer wraps at the view's edges as in a middle-button drag)
         self.plain_pos = None                    # where a dragged node's pointer is, wraps counted
         touch.enable(self.viewport(), glide_scale=GLIDE_SCALE)
@@ -225,6 +226,13 @@ class GraphView(QGraphicsView):
         if self.editor.eid and self._takes(e.mimeData()):
             e.setDropAction(Qt.CopyAction)
             e.accept()
+            from .node_picker import NODE_MIME
+            md = e.mimeData()
+            if md.hasFormat(NODE_MIME) and not self.carrying:      # (a node of the 節點選擇器: made now and carried, see add_dragged)
+                self.picker_drag = True
+                self.editor.add_dragged(json.loads(bytes(md.data(NODE_MIME)).decode("utf-8")), self.mapToScene(e.position().toPoint()))
+                if not self.carrying:                              # (not made: the drop tries again)
+                    self.picker_drag = False
         else:
             super().dragEnterEvent(e)
 
@@ -233,8 +241,18 @@ class GraphView(QGraphicsView):
         if self.editor.eid and self._takes(e.mimeData()):
             e.setDropAction(Qt.CopyAction)
             e.accept()
+            if self.picker_drag and self.carrying:
+                self._carry_to(self.mapToScene(e.position().toPoint()), bool(e.modifiers() & Qt.ControlModifier))
         else:
             super().dragMoveEvent(e)
+
+    @guarded
+    def dragLeaveEvent(self, e):
+        if self.picker_drag:                                       # (taken out again: a node that was only passing over)
+            self.picker_drag = False
+            if self.carrying:
+                self._put_down(True)
+        super().dragLeaveEvent(e)
 
     @guarded
     def dropEvent(self, e):
@@ -247,6 +265,12 @@ class GraphView(QGraphicsView):
         if md.hasFormat(NODE_MIME):                        # (a node of the 節點選擇器: put down where it is let go)
             e.setDropAction(Qt.CopyAction)
             e.accept()
+            if self.picker_drag and self.carrying:         # (it is here already: where it is let go, into the link it is over)
+                self.picker_drag = False
+                self._carry_to(at, bool(e.modifiers() & Qt.ControlModifier))
+                self._put_down(False)
+                return
+            self.picker_drag = False
             self.editor.add_dropped(json.loads(bytes(md.data(NODE_MIME)).decode("utf-8")), at)
             return
         if md.hasFormat(MEDIA_MIME):

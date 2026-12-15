@@ -382,6 +382,19 @@ class NodeEditor(QWidget):
             node["group"] = self.level
         self.addRequested.emit(self.eid, node, x, y)
 
+    def add_dragged(self, node, at):
+        """A node of the picker dragged onto the graph: made at once, stuck to the pointer as a pasted one is (so it is seen as it
+        is - its panel and sockets - and the link it would go into is lit); the drop puts it down, leaving takes it back."""
+        if not self.eid:
+            return
+        x, y = at.x() - WIDTH / 2, at.y() - HEAD / 2
+        if self.view.snap:
+            x, y = round(x / GRID) * GRID, round(y / GRID) * GRID
+        node = dict(node)
+        if self.level:
+            node["group"] = self.level
+        self.addRequested.emit(self.eid, node, x, y)
+
     def set_panel(self, on):
         """Show or hide the 參數 panel (N)."""
         self.panel_btn.blockSignals(True)
