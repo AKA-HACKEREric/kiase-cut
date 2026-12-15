@@ -711,6 +711,7 @@ def soundpic_of(node, nid, params, t, bound=None, get=None):
 TEXT_ALIGNS = (("靠左", "left"), ("置中", "center"), ("靠右", "right"), ("齊頭尾", "justify"))
 TEXT_VALIGNS = (("上", "top"), ("中", "middle"), ("下", "bottom"))
 TEXT_STROKE_ALIGNS = (("內側", "inside"), ("居中", "center"), ("外側", "outside"))
+TEXT_JOINS = (("圓轉角", "round"), ("尖轉角", "miter"), ("斜轉角", "bevel"))
 TEXT_CASES = (("原樣", "none"), ("全部大寫", "upper"), ("全部小寫", "lower"), ("每字首大寫", "title"))
 TEXT_SCRIPTS = (("一般", "none"), ("上標", "super"), ("下標", "sub"))
 TEXT_CONTENT = "輸入文字"
@@ -751,6 +752,8 @@ TEXT_FIELDS = (
     ("stroke_color", "color", "外框顏色", [0.0, 0.0, 0.0, 1.0], None, None, "外框"),
     ("stroke", "float", "外框粗細 px", 2.0, 0.0, 100.0, "外框"),
     ("stroke_align", "menu", "外框位置", TEXT_STROKE_ALIGNS, None, None, "外框"),
+    ("stroke_join", "menu", "外框轉角", TEXT_JOINS, None, None, "外框"),
+    ("stroke_feather", "float", "外框柔邊 px", 0.0, 0.0, 50.0, "外框"),
     ("stroke_dash", "menu", "外框線型", dashes.STYLES, None, None, "外框"),
     ("stroke_dash_len", "float", "虛線長度 px", 12.0, 0.0, 200.0, "外框"),
     ("stroke_dash_gap", "float", "虛線間隔 px", 8.0, 0.0, 200.0, "外框"),
@@ -784,7 +787,7 @@ _ANIM = (("on", "bool", "啟用", False, None, None), ("based", "menu", "範圍�
          ("rotation", "float", "字的旋轉 °", 0.0, -3600.0, 3600.0), ("opacity", "float", "字的不透明度", 1.0, 0.0, 1.0),
          ("tracking", "float", "字的字距", 0.0, -2.0, 5.0), ("blur", "float", "字的模糊 px", 0.0, 0.0, 200.0))
 TEXT_FIELDS += tuple((f"an{n}_{a[0]}",) + a[1:] + (f"動畫器 {n}",) for n in range(1, NODE_ANIMATORS + 1) for a in _ANIM)
-TEXT_MENUS = {"align": TEXT_ALIGNS, "valign": TEXT_VALIGNS, "stroke_align": TEXT_STROKE_ALIGNS, "text_case": TEXT_CASES, "script": TEXT_SCRIPTS,
+TEXT_MENUS = {"align": TEXT_ALIGNS, "valign": TEXT_VALIGNS, "stroke_align": TEXT_STROKE_ALIGNS, "stroke_join": TEXT_JOINS, "text_case": TEXT_CASES, "script": TEXT_SCRIPTS,
               "stroke_dash": dashes.STYLES, "stroke_cap": dashes.CAPS,
               **{f"an{n}_{k}": v for n in range(1, NODE_ANIMATORS + 1) for k, v in (("based", TEXT_BASED), ("shape", TEXT_SHAPES))}}
 TEXT_MENU_DEFAULTS = {"align": "置中"}                      # (the first choice otherwise)

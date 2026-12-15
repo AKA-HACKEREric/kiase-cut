@@ -44,7 +44,8 @@ DECOR = {"shadow_on": False, "shadow_color": [0.0, 0.0, 0.0, 0.6], "shadow_x": 4
          "shadow_blur": 6.0, "bg_on": False, "bg_color": [0.0, 0.0, 0.0, 0.6], "bg_pad": 12.0, "bg_radius": 0.0,
          "bg_pad_l": 12.0, "bg_pad_r": 12.0, "bg_pad_t": 12.0, "bg_pad_b": 12.0,
          "stroke_dash": "solid", "stroke_dash_len": 12.0, "stroke_dash_gap": 8.0, "stroke_dash_offset": 0.0,     # (虛線邊框, dashes.py)
-         "stroke_cap": "round",
+         "stroke_cap": "round", "stroke_join": "round", "stroke_feather": 0.0,       # (外框轉角, 外框柔邊)
+         "borders": [],                                                              # (更多外框: BORDER_DEFAULTS, below the first one in the list)
          "baseline": 0.0, "scale_h": 1.0, "scale_v": 1.0, "small_caps": False, "script": "none",      # 字元排版
          "indent": 0.0, "space_before": 0.0, "space_after": 0.0,                                      # 段落
          "underline": False, "strike": False, "stroke_below": False, "autofit": False,                # 線條與裝飾, 自動縮字
@@ -56,6 +57,40 @@ DECOR = {"shadow_on": False, "shadow_color": [0.0, 0.0, 0.0, 0.6], "shadow_x": 4
          "stroke_color2": [0.0, 0.0, 0.0, 1.0]}
 DECOR.update(textanim.DEFAULTS)                  # (文字動畫器: an1_start ... an3_blur, textanim.py)
 CASES = ("none", "upper", "lower", "title")
+JOINS = ("round", "miter", "bevel")         # 外框轉角: a round brush, a square one (sharp corners), a cut one (an octagon)
+MAX_BORDERS = 8                             # (更多外框: the ones after the first, which is the flat stroke_* fields)
+# one of 更多外框 (the "borders" field), what each field is when not given: lengths in px of a 1080-high canvas at scale 1
+BORDER_DEFAULTS = {"on": True, "color": [0.0, 0.0, 0.0, 1.0], "width": 2.0, "align": "outside", "join": "round", "feather": 0.0,
+                   "dash": "solid", "dash_len": 12.0, "dash_gap": 8.0, "dash_offset": 0.0, "cap": "round", "below": False}
+
+
+def clean_borders(value):
+    """A list of 更多外框 as stored: at most MAX_BORDERS dicts with the known fields, each of a sane kind (what a file,
+    a script or an undo gives is not trusted)."""
+    out = []
+    for b in (value if isinstance(value, (list, tuple)) else [])[:MAX_BORDERS]:
+        if not isinstance(b, dict):
+            continue
+        q = {}
+        for k, d in BORDER_DEFAULTS.items():
+            v = b.get(k, d)
+            if isinstance(d, bool):
+                v = bool(v)
+            elif isinstance(d, str):
+                ok = {"align": ("inside", "center", "outside"), "join": JOINS, "dash": ("solid", "dash", "dot", "dashdot"),
+                      "cap": ("round", "butt")}[k]
+                v = v if v in ok else d
+            elif isinstance(d, list):
+                v = [min(1.0, max(0.0, float(x))) if isinstance(x, (int, float)) and math.isfinite(x) else 0.0
+                     for x in (v if isinstance(v, (list, tuple)) else d)][:4]
+                v += [0.0] * (3 - len(v))
+                v += [1.0] * (4 - len(v))
+            else:
+                v = float(v) if isinstance(v, (int, float)) and math.isfinite(v) else d
+                v = min(max(v, 0.0 if k != "dash_offset" else -500.0), 100.0 if k in ("width", "feather") else 500.0)
+            q[k] = v
+        out.append(q)
+    return out
 # OpenType features that work on one letter at a time - what a text laid out letter by letter can take (連字 cannot: it joins
 # several); the font draws the letter it has for them, and one without them draws its own
 OT_FEATURES = ("tnum", "pnum", "onum", "lnum", "smcp", "c2sc", "zero", "case", "salt", "sups", "subs", "ordn", "swsh",
@@ -335,7 +370,7 @@ def _layout_at(spec, scale, canvas_h):
             ch, em = ch.upper(), em * 0.8
         f = with_fallback(font(st.get("font_path") or path, em, feats), ch, em)
         col = st.get("color") or spec.get("color") or [1, 1, 1]
-        rgba = tuple(int(round(v * 255)) for v in col[:3]) + (255,)
+        rgba = _rgba(col)                        # (the fill's own A: a colour with three numbers is not see-through)
         # unhinted advance: small sizes round each glyph and drift across a long line
         adv = font(face_name(f), 1000, feats).getlength(ch) / 1000 * em * sx_h
         x = width(cur) + (ls + (ws if cur[-1][1] == " " else 0.0)) * base_em if cur else 0.0
@@ -980,15 +1015,88 @@ def _dilate(a, r):
     return out
 
 
+def _run_max(a, n):
+    """a (uint8) with every pixel the largest of itself and the n - 1 after it along the rows (n - 1 pixels shorter): the doubling
+    trick, log n passes."""
+    out, w = a, 1
+    while w * 2 <= n:
+        out = np.maximum(out[:, :-w], out[:, w:])
+        w *= 2
+    if w < n:
+        out = np.maximum(out[:, :-(n - w)], out[:, n - w:])
+    return out
+
+
+def _dilate_square(a, r):
+    """a (uint8, H x W) grown by a square brush of radius r px (sharp corners stay sharp)."""
+    if r <= 0:
+        return a
+    n = 2 * r + 1
+    return _run_max(_run_max(np.pad(a, r), n).T, n).T
+
+
+def _dilate_diamond(a, r):
+    """a grown by a diamond brush of radius r px (every pixel takes the largest of its four neighbours, r times)."""
+    out = a
+    for _ in range(r):
+        n = np.pad(out, 1)
+        out = np.maximum.reduce([out, n[:-2, 1:-1], n[2:, 1:-1], n[1:-1, :-2], n[1:-1, 2:]])
+    return out
+
+
+def _grow(a, r, join):
+    """a grown by r px with the corners join says: a round brush, a square one (miter: sharp corners) or an octagon (bevel: cut)."""
+    if join == "miter":
+        return _dilate_square(a, r)
+    if join == "bevel" and r >= 2:                  # (a square and a diamond make a regular octagon of radius r)
+        s = int(round(r * (math.sqrt(2) - 1)))
+        return _dilate_diamond(_dilate_square(a, s), r - s)
+    return _dilate(a, r)
+
+
+def _borders(spec, px):
+    """Every outline of a text spec, the top of the list first: the flat stroke_* fields (its first) and then 更多外框.
+    Each {width (px, whole), align, join, feather (px), dash (dashes.Dash or None), color (0 - 255 RGBA), grad (painted with the
+    gradient of stroke_*), below (behind the fill)}; those that are off or have no width are left out."""
+    out = []
+    width = max(0, int(round(spec.get("stroke", 2.0) * px)))
+    if spec.get("stroke_on", False) and width:
+        join = spec.get("stroke_join", "round")
+        out.append(dict(width=width, align=spec.get("stroke_align", "inside"), join=join if join in JOINS else "round",
+                        feather=max(0.0, float(spec.get("stroke_feather", 0.0) or 0.0)) * px, dash=dash_of(spec, px),
+                        color=_rgba(spec.get("stroke_color") or [0.0, 0.0, 0.0]), grad=spec.get("stroke_type") == "gradient",
+                        below=bool(spec.get("stroke_below"))))
+    for b in clean_borders(spec.get("borders")):
+        width = int(round(b["width"] * px))
+        if b["on"] and width:
+            got = dashes.of({f"stroke_{k}": b[k] for k in ("dash", "dash_len", "dash_gap", "dash_offset", "cap")})
+            out.append(dict(width=width, align=b["align"], join=b["join"], feather=b["feather"] * px,
+                            dash=got and got.scaled(px), color=_rgba(b["color"]), grad=False, below=b["below"]))
+    return out
+
+
+def _border_alpha(g, b):
+    """The coverage (uint8) of one outline round the letters' mask g."""
+    if b["dash"]:
+        outline = dashes.mask(g, b["dash"], b["width"], b["align"])
+    else:
+        radius = b["width"] if b["align"] != "center" else (b["width"] + 1) // 2
+        expanded = _grow(g, radius, b["join"]) if b["align"] != "inside" else g
+        contracted = 255 - _grow(255 - g, radius, b["join"]) if b["align"] != "outside" else g
+        outline = np.clip(expanded.astype(np.int16) - contracted, 0, 255).astype(np.uint8)
+    if b["feather"] > 0:                                    # 柔邊: the edge fades out
+        outline = np.asarray(Image.fromarray(outline, "L").filter(ImageFilter.GaussianBlur(b["feather"])))
+    return outline
+
+
 def _margins(spec, scale, canvas_h, lay):
     """What render draws round the laid-out text, and the size (W, H) of the image it makes for that."""
     base_em = lay["base_em"]
     shear = math.tan(math.radians(spec.get("italic_deg", 0.0)))
-    stroke_width = max(0, int(round(spec.get("stroke", 2.0) * canvas_h / 1080 * scale))) \
-        if spec.get("stroke_on", False) else 0
-    stroke_align = spec.get("stroke_align", "inside")
-    pad = int(base_em * (0.3 + abs(shear))) + (stroke_width if stroke_align != "inside" else 0) + 4
     px = canvas_h / 1080 * scale
+    borders = _borders(spec, px)
+    pad = int(base_em * (0.3 + abs(shear))) + max([b["width"] if b["align"] != "inside" else 0 for b in borders] + [0]) \
+        + max([int(math.ceil(3 * b["feather"])) for b in borders] + [0]) + 4
     pad += textanim.pad(spec, base_em, px) if lay.get("gstate") else 0
     d = {k: spec.get(k, v) for k, v in DECOR.items()}
     shadow = d["shadow_on"] and _rgba(d["shadow_color"])[3] > 0
@@ -1015,7 +1123,7 @@ def _margins(spec, scale, canvas_h, lay):
     else:
         W = int(math.ceil(2 * lay["half_w"])) + 2 * pad
         H = int(math.ceil(2 * lay["half_h"])) + 2 * pad
-    return dict(W=W + W % 2, H=H + H % 2, shear=shear, stroke_width=stroke_width, stroke_align=stroke_align, px=px,
+    return dict(W=W + W % 2, H=H + H % 2, shear=shear, borders=borders, px=px,
                 d=d, shadow=shadow, sx=sx, sy=sy, blur=blur, pads=pads, geo=geo)
 
 
@@ -1150,14 +1258,14 @@ def render(spec, scale, canvas_h=1080):
     lay = _layout(spec, scale, canvas_h)
     lines, base_em, fw = lay["lines"], lay["base_em"], lay["fw"]
     m = _margins(spec, scale, canvas_h, lay)
-    W, H, shear, stroke_width, stroke_align = (m[k] for k in ("W", "H", "shear", "stroke_width", "stroke_align"))
+    W, H, shear, borders = (m[k] for k in ("W", "H", "shear", "borders"))
     px, d, shadow, sx, sy, blur, pads, geo = (m[k] for k in ("px", "d", "shadow", "sx", "sy", "blur", "pads", "geo"))
     moved = [0.0 if geo else line_slant(spec, lay, li) for li in range(len(lines))]
     extra = int(math.ceil(max(map(abs, moved)))) + 2 if any(moved) else 0      # (room at the sides until the slant is made)
     W += 2 * extra
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     dr = ImageDraw.Draw(im)
-    glyph_mask = Image.new("L", im.size, 0) if stroke_width else None
+    glyph_mask = Image.new("L", im.size, 0) if borders else None
     mask_draw = ImageDraw.Draw(glyph_mask) if glyph_mask else None
     align = spec.get("align") or "center"
     fill_on = spec.get("fill", True)
@@ -1198,23 +1306,26 @@ def render(spec, scale, canvas_h=1080):
         im = grad
     if glyph_mask:
         g = np.asarray(glyph_mask)
-        dash = dash_of(spec, px)
-        if dash:
-            outline = dashes.mask(g, dash, stroke_width, stroke_align)
-        else:
-            radius = stroke_width if stroke_align != "center" else (stroke_width + 1) // 2
-            expanded = _dilate(g, radius) if stroke_align != "inside" else g
-            contracted = 255 - _dilate(255 - g, radius) if stroke_align != "outside" else g
-            outline = np.clip(expanded.astype(np.int16) - contracted, 0, 255).astype(np.uint8)
-        stroke_color = tuple(int(round(v * 255)) for v in (spec.get("stroke_color") or [0, 0, 0])[:3]) + (255,)
-        stroke_layer = Image.new("RGBA", im.size, stroke_color)
-        if spec.get("stroke_type") == "gradient":
-            stroke_layer = _gradient_layer(spec, "stroke", lay, W, H)
-            a = np.asarray(stroke_layer.getchannel("A"), dtype=np.uint16) * outline // 255
-            stroke_layer.putalpha(Image.fromarray(a.astype(np.uint8), "L"))
-        else:
-            stroke_layer.putalpha(Image.fromarray(outline, "L"))
-        im = Image.alpha_composite(stroke_layer, im) if spec.get("stroke_below") else Image.alpha_composite(im, stroke_layer)             # (the outline over the fill: inside and centre show)
+        over, under = [], []                                # (each top of the list first: painted from the bottom up)
+        for b in borders:
+            outline = _border_alpha(g, b)
+            if b["grad"]:
+                layer = _gradient_layer(spec, "stroke", lay, W, H)
+                a = np.asarray(layer.getchannel("A"), dtype=np.uint16) * outline // 255
+            else:
+                layer = Image.new("RGBA", im.size, b["color"][:3] + (255,))
+                a = outline.astype(np.uint16)
+            if b["color"][3] < 255:                         # (the colour's own A)
+                a = a * b["color"][3] // 255
+            layer.putalpha(Image.fromarray(a.astype(np.uint8), "L"))
+            (under if b["below"] else over).append(layer)
+        for layer in reversed(over):                        # (the outline over the fill: inside and centre show)
+            im = Image.alpha_composite(im, layer)
+        if under:
+            behind = under[-1]
+            for layer in reversed(under[:-1]):
+                behind = Image.alpha_composite(behind, layer)
+            im = Image.alpha_composite(behind, im)
     if spec.get("editing"):                                      # (before the slant and the shadow: they are on these too)
         im = _draw_editing(spec, lay, geo, im, W, H)
     if shear:

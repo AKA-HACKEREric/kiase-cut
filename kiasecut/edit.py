@@ -894,7 +894,7 @@ TEXT_FIELDS = ("content", "font_path", "size", "color", "fill", "stroke_on", "st
 TEXT_ALIGNS = ("left", "center", "right", "justify")      # 對齊 (justify: 齊頭尾)
 TEXT_VALIGNS = ("top", "middle", "bottom")               # 垂直對齊 in a 文字框
 TEXT_STROKE_ALIGNS = ("inside", "center", "outside")
-TEXT_DASH_CHOICES = {"stroke_dash": ("solid", "dash", "dot", "dashdot"), "stroke_cap": ("round", "butt"), "text_case": textlayout.CASES, "script": textlayout.SCRIPTS, **textanim.CHOICE_KEYS}
+TEXT_DASH_CHOICES = {"stroke_dash": ("solid", "dash", "dot", "dashdot"), "stroke_cap": ("round", "butt"), "stroke_join": textlayout.JOINS, "text_case": textlayout.CASES, "script": textlayout.SCRIPTS, **textanim.CHOICE_KEYS}
 TEXT_BOX_MODES = ("auto", "auto_h", "fixed")             # 自動寬度 / 自動高度 / 固定大小 (Lunacy's)
 TRANSFORM_FIELDS = ("x", "y", "scale", "scale_y", "rotation", "opacity", "pivot_x", "pivot_y",
                     "anchor_x", "anchor_y", "path_progress", "path_shift", "z", "rot_x", "rot_y") + project.CORNERS   # (pivot: 中心點, anchor: 錨點; 圓角)
@@ -1234,7 +1234,7 @@ BLEND_MODES = ("normal", "multiply", "screen", "overlay", "darken", "lighten", "
                "hard_light", "soft_light", "difference", "exclusion", "add", "pass_through")
 DISCRETE_DEFAULTS = {"font_path": project.DEFAULT_FONT, "kind": "rectangle", "invert": False, "blend": "normal",
                      "align": "center", "valign": "top", "fill": True, "stroke_on": False, "italic_each": True,
-                     "stroke_align": "inside", "text_case": "none", "script": "none", "ellipsis": True, "small_caps": False, "underline": False, "strike": False, "stroke_below": False, "autofit": False, **{k: v for k, v in textanim.DEFAULTS.items() if isinstance(v, (str, bool))}, "stroke_dash": "solid", "stroke_cap": "round", "shadow_on": False, "bg_on": False, "path_loop": False,
+                     "stroke_align": "inside", "text_case": "none", "script": "none", "ellipsis": True, "small_caps": False, "underline": False, "strike": False, "stroke_below": False, "autofit": False, **{k: v for k, v in textanim.DEFAULTS.items() if isinstance(v, (str, bool))}, "stroke_dash": "solid", "stroke_cap": "round", "stroke_join": "round", "shadow_on": False, "bg_on": False, "path_loop": False,
                      **{k: v for k, v in textlayout.PATH.items() if isinstance(v, (str, bool))}}
 KEY_TOL_US = 1_000_000 // 120      # half a 60 fps frame
 
@@ -1586,6 +1586,9 @@ def set_param(proj, clip_id, group, key, value, t=None):
         return c
     if group == "text" and key == "box_mode":
         return set_text_box(proj, clip_id, value, t)
+    if group == "text" and key == "borders":                    # 更多外框: the whole list at once (no keyframes)
+        h[key] = textlayout.clean_borders(value)
+        return c
     if group == "text" and key in ("box_w", "box_h"):
         value = max(0.0, float(value))
     if group == "asset":
@@ -1632,6 +1635,10 @@ def _set_one(c, h, group, key, value, t):
         p["keys"].sort(key=lambda k: k[0])
     else:
         p["keys"][i][1] = value
+    if group == "text" and key in ("color", "stroke_color") and any(isinstance(k[1], list) and len(k[1]) > 3 for k in p["keys"]):
+        for k in p["keys"]:                      # (keys from before the A: opaque - lists of another length would not blend)
+            if isinstance(k[1], list) and len(k[1]) == 3:
+                k[1] = k[1] + [1.0]
     return c
 
 

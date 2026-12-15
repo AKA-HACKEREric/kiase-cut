@@ -86,6 +86,7 @@ PARAMS = {
              ("max_chars", "最多字數（0＝不限）", 0.0, 10000.0, 1.0, 0, 1, 0.0),
              ("max_lines", "最多行數（0＝不限）", 0.0, 1000.0, 1.0, 0, 1, 0.0),
              ("stroke", "邊框粗細 px", 0.0, 100.0, 0.1, 1, 1, 2.0),
+             ("stroke_feather", "外框柔邊 px", 0.0, 50.0, 0.1, 1, 1, 0.0),
              ("stroke_dash_len", "虛線長度 px", 0.0, 200.0, 0.5, 1, 1, 12.0),
              ("stroke_dash_gap", "虛線間隔 px", 0.0, 200.0, 0.5, 1, 1, 8.0),
              ("stroke_dash_offset", "虛線偏移 px", -500.0, 500.0, 1.0, 1, 1, 0.0),
@@ -173,7 +174,7 @@ ANIM_RE = re.compile(r"^an\d+_")
 # dragging stays in PARAMS' min / max (the soft limits). None: no limit that way; not listed:
 # none at all.
 HARD = {("text", "size"): (0.0, None), ("text", "italic_deg"): (-89.0, 89.0),
-        ("text", "stroke"): (0.0, None),
+        ("text", "stroke"): (0.0, None), ("text", "stroke_feather"): (0.0, None),
         ("text", "stroke_dash_len"): (0.0, None), ("text", "stroke_dash_gap"): (0.0, None),
         ("text", "stroke_dash_offset"): (None, None),
         ("text", "scale_h"): (0.01, None), ("text", "scale_v"): (0.0, None), ("text", "space_before"): (0.0, None), ("text", "space_after"): (0.0, None),
@@ -212,6 +213,7 @@ TEXT_SWITCHES = (("small_caps", N_("小型大寫"), N_("小寫字變成較小的
 CASE_NAMES = (("原樣", "none"), ("全部大寫", "upper"), ("全部小寫", "lower"), ("每字首大寫", "title"))      # (textlayout.CASES)
 DASH_NAMES = (("實線", "solid"), ("虛線", "dash"), ("點線", "dot"), ("點劃線", "dashdot"))       # (dashes.STYLES / CAPS)
 CAP_NAMES = (("圓頭", "round"), ("平頭", "butt"))
+JOIN_NAMES = (("圓轉角", "round"), ("尖轉角", "miter"), ("斜轉角", "bevel"))       # (textlayout.JOINS)
 BOX_KEYS = ("box_w", "box_h")
 DECOR_ROWS = {"shadow": ("shadow_x", "shadow_y", "shadow_blur"),
               "bg": ("bg_pad_t", "bg_pad_b", "bg_pad_l", "bg_pad_r", "bg_radius")}
@@ -829,6 +831,16 @@ class Inspector(QWidget):
                 lambda i: self._emit_now(self.paramEdited, "text", "stroke_align", stroke_align.itemData(i)))
             self.widgets["stroke_align"] = stroke_align
             form.addRow(tr("外框位置"), self._with_key(stroke_align, "text", "stroke_align"))
+            stroke_join = ComboBox()
+            for name, value in JOIN_NAMES:
+                stroke_join.addItem(tr(name, "inspector"), value)
+            stroke_join.setToolTip(tr("外框轉角的樣子：圓角、尖角（轉角保持尖的）、斜角（轉角切掉）；虛線外框不受影響"))
+            stroke_join.activated.connect(
+                lambda i: self._emit_now(self.paramEdited, "text", "stroke_join", stroke_join.itemData(i)))
+            self.widgets["stroke_join"] = stroke_join
+            form.addRow(tr("外框轉角"), self._with_key(stroke_join, "text", "stroke_join"))
+            feather = next(r for r in PARAMS["text"] if r[0] == "stroke_feather")
+            form.addRow(tr(feather[1], "inspector"), self._param_row("text", *feather))
             self._dash_rows = []                     # (shown for a dashed outline only)
             for key, label, names in (("stroke_dash", N_("外框線型"), DASH_NAMES), ("stroke_cap", N_("虛線端點"), CAP_NAMES)):
                 combo = ComboBox()
@@ -848,6 +860,7 @@ class Inspector(QWidget):
                 else:
                     self._dash_rows.append(row)
             self._dash_form = form
+            self._build_borders(form)
             for part, label, tip in (("shadow", N_("陰影"), N_("文字（和外框）的陰影：顏色可以有透明度")),
                                      ("bg", N_("背景"), N_("文字框後面的底色：內間隔可以是負數（比文字範圍小）"))):
                 row = QWidget()
@@ -883,7 +896,7 @@ class Inspector(QWidget):
                         form.addRow(tr(r[1], "inspector"), self._param_row("text", *r))
             form.cat = "params"
             for r in PARAMS["text"]:
-                if r[0] not in BOX_KEYS and r[0] not in DECOR_KEYS and r[0] != "stroke" and not r[0].startswith(("path_", "stroke_dash_")) \
+                if r[0] not in BOX_KEYS and r[0] not in DECOR_KEYS and r[0] not in ("stroke", "stroke_feather") and not r[0].startswith(("path_", "stroke_dash_")) \
                         and not ANIM_RE.match(r[0]) and r[0] not in ADV_KEYS:
                     form.addRow(tr(r[1], "inspector"), self._param_row("text", *r))
                 if r[0] == "italic_deg":
@@ -2980,6 +2993,7 @@ class Inspector(QWidget):
             self._show_text_color("stroke_color",
                                   [curves.value(k["text"].get("stroke_color", [0, 0, 0]), t) for k, t in zip(clips, ts)],
                                   clips, ts)
+            self._show_borders([k["text"].get("borders") for k in clips])
             for key in ("shadow_color", "bg_color"):
                 self._show_text_color(key, [curves.value(k["text"].get(key, textlayout.DECOR[key]), t)
                                             for k, t in zip(clips, ts)], clips, ts)
@@ -2988,7 +3002,7 @@ class Inspector(QWidget):
             self._key_state(w[("key", "text", "stroke_align")],
                             [k["text"].get("stroke_align", "inside") for k in clips], clips, ts)
             dashed = False
-            for key in ("stroke_dash", "stroke_cap", "text_case", "script", *textanim.CHOICE_KEYS):
+            for key in ("stroke_dash", "stroke_cap", "stroke_join", "text_case", "script", *textanim.CHOICE_KEYS):
                 if key not in w:
                     continue
                 got = {curves.value(k["text"].get(key, textlayout.DECOR[key]), t) for k, t in zip(clips, ts)}
@@ -3349,6 +3363,140 @@ class Inspector(QWidget):
         if self.clip_ids:
             signal.emit(list(self.clip_ids), *args)
 
+    # -- 更多外框: the outlines of a text after the first (textlayout.BORDER_DEFAULTS), each a block of its own ---------
+    def _build_borders(self, form):
+        form.addRow(section(tr("更多外框")))
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.borders_list = QVBoxLayout()
+        self.borders_list.setSpacing(6)
+        lay.addLayout(self.borders_list)
+        add = QPushButton(tr("＋ 新增外框"))
+        add.setToolTip(tr("在上面的外框後面再加一條外框（越上面的越在前面）"))
+        add.clicked.connect(self._border_add)
+        self.widgets["borders_add"] = add
+        lay.addWidget(add)
+        self.borders_now = []                    # (what the panel shows: the list of the selected texts when they all have the same one)
+        self.borders_shown = None
+        form.addRow(box)
+
+    def _show_borders(self, values):
+        vals = [textlayout.clean_borders(v) for v in values]
+        mixed = any(v != vals[0] for v in vals[1:])
+        shown = None if mixed else vals[0]
+        key = "mixed" if mixed else repr(shown)
+        self.widgets["borders_add"].setEnabled(not mixed and len(shown) < textlayout.MAX_BORDERS)
+        if key == self.borders_shown:
+            return
+        self.borders_shown = key
+        self.borders_now = shown or []
+        while self.borders_list.count():
+            item = self.borders_list.takeAt(0)
+            if item.widget() is not None:
+                item.widget().hide()
+                item.widget().deleteLater()
+        if mixed:
+            note = QLabel(tr("選到的文字，更多外框不一樣"))
+            note.setStyleSheet(f"color: {theme.hex('text_muted')};")
+            self.borders_list.addWidget(note)
+            return
+        for i, b in enumerate(shown):
+            self.borders_list.addWidget(self._border_block(i, b, len(shown)))
+
+    def _border_block(self, i, b, n):
+        block = QWidget()
+        lay = QVBoxLayout(block)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(3)
+        head = QHBoxLayout()
+        on = QCheckBox(tr("外框 {n}").format(n=i + 2))
+        on.setChecked(b["on"])
+        on.clicked.connect(lambda v, i=i: self._border_set(i, "on", bool(v)))
+        head.addWidget(on)
+        col = QPushButton()
+        self._paint_color(col, b["color"])
+        col.clicked.connect(lambda _=False, i=i, col=col: self._border_color(i, col))
+        head.addWidget(col, 1)
+        for text, tip, step, enabled in (("↑", N_("往上移（更前面）"), -1, i > 0), ("↓", N_("往下移（更後面）"), 1, i < n - 1),
+                                         ("×", N_("刪掉這條外框"), 0, True)):
+            btn = QPushButton(text)
+            btn.setFixedWidth(28)
+            btn.setToolTip(tr(tip, "inspector"))
+            btn.setEnabled(enabled)
+            btn.clicked.connect(lambda _=False, i=i, step=step: self._border_move(i, step))
+            head.addWidget(btn)
+        lay.addLayout(head)
+        grid = QFormLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+
+        def spin(key, lo, hi, step, label):
+            sp = SpinBox()
+            sp.set_limits(lo, hi, lo, None)
+            sp.setSingleStep(step)
+            sp.setDecimals(1)
+            sp.setKeyboardTracking(False)
+            sp.setValue(b[key])
+            sp.edited.connect(lambda v, i=i, key=key: self._border_set(i, key, v))
+            grid.addRow(tr(label, "inspector"), sp)
+            return sp
+
+        def combo(key, names, label):
+            cb = ComboBox()
+            for name, value in names:
+                cb.addItem(tr(name, "inspector"), value)
+            cb.setCurrentIndex(max(0, cb.findData(b[key])))
+            cb.activated.connect(lambda k, i=i, key=key, cb=cb: self._border_set(i, key, cb.itemData(k)))
+            grid.addRow(tr(label, "inspector"), cb)
+            return cb
+        spin("width", 0.0, 100.0, 0.1, N_("粗細 px"))
+        combo("align", STROKE_ALIGN_NAMES, N_("位置"))
+        combo("join", JOIN_NAMES, N_("轉角"))
+        spin("feather", 0.0, 50.0, 0.1, N_("柔邊 px"))
+        combo("dash", DASH_NAMES, N_("線型"))
+        if b["dash"] != "solid":
+            spin("dash_len", 0.0, 200.0, 0.5, N_("虛線長度 px"))
+            spin("dash_gap", 0.0, 200.0, 0.5, N_("虛線間隔 px"))
+        below = QCheckBox(tr("在填色下面"))
+        below.setChecked(b["below"])
+        below.clicked.connect(lambda v, i=i: self._border_set(i, "below", bool(v)))
+        grid.addRow("", below)
+        lay.addLayout(grid)
+        return block
+
+    @staticmethod
+    def _paint_color(button, col):
+        r, g, b, a = (int(round(min(1, max(0, v)) * 255)) for v in (list(col) + [1.0])[:4])
+        button.setText(f"#{r:02x}{g:02x}{b:02x}" + (f"{a:02x}" if a < 255 else ""))
+        look.set_sheet(button, f"background: rgb({r},{g},{b}); color: {'#000' if r + g + b > 380 else '#fff'};")
+
+    def _border_color(self, i, button):
+        cur = QColor.fromRgbF(*[min(1.0, max(0.0, v)) for v in self.borders_now[i]["color"]])
+        col = pick_color(self, cur, tr("外框顏色"), alpha=True, anchor=button)
+        if col is not None:
+            self._border_set(i, "color", [col.redF(), col.greenF(), col.blueF(), col.alphaF()])
+
+    def _border_set(self, i, key, value):
+        if 0 <= i < len(self.borders_now):
+            self._border_emit([{**b, key: value} if j == i else b for j, b in enumerate(self.borders_now)])
+
+    def _border_emit(self, borders):
+        self._emit_now(self.paramEdited, "text", "borders", [dict(b) for b in borders])
+
+    def _border_add(self):
+        last = self.borders_now[-1] if self.borders_now else None
+        new = {**textlayout.BORDER_DEFAULTS, "width": (last["width"] if last else 2.0) + 2.0, "color": [1.0, 1.0, 1.0, 1.0]}
+        self._border_emit([*self.borders_now, new])
+
+    def _border_move(self, i, step):
+        rows = list(self.borders_now)
+        if step == 0:
+            del rows[i]
+        elif 0 <= i + step < len(rows):
+            rows[i], rows[i + step] = rows[i + step], rows[i]
+        self._border_emit(rows)
+
     def _show_text_color(self, key, values, clips, ts):
         cols = [tuple(int(round(min(1, max(0, v)) * 255)) for v in col[:4]) for col in values]
         button = self.widgets[key]
@@ -3368,8 +3516,8 @@ class Inspector(QWidget):
         cur = QColor("white") if text == "--" else QColor("#" + text[7:9] + text[1:7]) if len(text) == 9 else QColor(text)
         ids = list(self.clip_ids)
         label = {"stroke_color": tr("外框顏色"), "shadow_color": tr("陰影顏色"), "bg_color": tr("背景顏色", "inspector")}.get(key, tr("填充顏色"))
-        n = 4 if key in ("shadow_color", "bg_color") else 3          # (these can be see-through)
-        col = pick_color(self, cur, label, alpha=n == 4,
+        n = 4                                                        # (all of them can be see-through)
+        col = pick_color(self, cur, label, alpha=True,
                          live=lambda c: self.liveEdited.emit(ids, "text", key, rgba(c)[:n]),
                          cancel=self.liveCancelled.emit, anchor=self.widgets[key])
         if col is not None:

@@ -55,6 +55,9 @@ clip     {id, type: image | video | audio | text | compound, name,
                  stroke_on defaults off, stroke is the outline width in 1080-high canvas px;
                  stroke_align: inside | center | outside, defaults inside;
                  stroke_dash...: a dashed outline (dashes.py, textlayout.DECOR);
+                 stroke_join (round | miter | bevel) and stroke_feather (px: the edge fades out) of that outline; borders: more
+                 outlines under it, [{on, color, width, align, join, feather, dash..., below}] (textlayout.BORDER_DEFAULTS);
+                 color, stroke_color: [r, g, b(, a)], a = 1 when not there;
                 box_w / box_h: the 文字框 (textlayout.py; absent or 0: as big as the words)
           volume, fade_in_us, fade_out_us                   clips with sound
           sound_effects                                     optional: the clip's 聲音效果 (soundfx.py,

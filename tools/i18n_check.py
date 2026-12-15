@@ -219,7 +219,7 @@ def inspector_tables():
     from kiasecut import assets, lights, menugroups, textvars, viz
     from kiasecut.ui import inspector as ins
     texts = [r[1] for rows in ins.PARAMS.values() for r in rows] + [r[1] for r in ins.PLACE_ROWS]
-    for table in (ins.ALIGN_NAMES, ins.VALIGN_NAMES, ins.STROKE_ALIGN_NAMES, ins.DASH_NAMES, ins.CASE_NAMES, ins.SCRIPT_NAMES, ins.BASED_NAMES, ins.SHAPE_NAMES, ins.CAP_NAMES, ins.EASING_NAMES, ins.BLEND_NAMES,
+    for table in (ins.ALIGN_NAMES, ins.VALIGN_NAMES, ins.STROKE_ALIGN_NAMES, ins.DASH_NAMES, ins.CASE_NAMES, ins.SCRIPT_NAMES, ins.BASED_NAMES, ins.SHAPE_NAMES, ins.CAP_NAMES, ins.JOIN_NAMES, ins.EASING_NAMES, ins.BLEND_NAMES,
                   (ins.PASS_THROUGH,), ins.MATTE_NAMES):
         texts += [name for name, _v in table]
     texts += [t for name, _k, tip in ins.BOX_NAMES for t in (name, tip)]
