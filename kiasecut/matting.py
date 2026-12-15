@@ -619,6 +619,11 @@ def fit_loop(pts, tol, flat=0.5, least=4):
     return nodes
 
 
+def _normalised(nodes, w, h):
+    """Nodes in pixels as nodes across the picture (0 - 1), to five decimals: a hundredth of a pixel of a 1000 pixel picture, and half the file."""
+    return [[round(x / w, 5), round(y / h, 5), round(a / w, 5), round(b / h, 5), round(c / w, 5), round(d / h, 5)] for x, y, a, b, c, d in nodes]
+
+
 def paths_of(loops, size, opts):
     """Pen paths [{"nodes", "closed"}] (across the picture, 0 - 1, y down) from loops found by loops_of() on a picture size = (w, h)."""
     w, h = size
@@ -627,7 +632,7 @@ def paths_of(loops, size, opts):
     for pts in sorted(loops, key=lambda q: -abs(signed_area(q))):
         nodes = fit_loop(pts, tol)
         if len(nodes) >= 3:
-            out.append({"nodes": [[x / w, y / h, a / w, b / h, c / w, d / h] for x, y, a, b, c, d in nodes], "closed": True})
+            out.append({"nodes": _normalised(nodes, w, h), "closed": True})
     return out
 
 
@@ -721,7 +726,9 @@ class Tracker:
         pulled to their neighbours' (the networks do not agree with themselves from frame to frame; this takes the shiver out)."""
         w, h = self.size
         per_track = []
-        for tr_ in self.tracks:
+        life = lambda t: sum(p is not None for p in t["points"])
+        tracks = [t for t in self.tracks if life(t) >= 2] if self.frames >= 3 else self.tracks       # (a speck that was there for one frame is noise)
+        for tr_ in tracks or self.tracks:
             pts, first = list(tr_["points"]), next(i for i, p in enumerate(tr_["points"]) if p is not None)
             for i, p in enumerate(pts):        # (before it is there, and when it is gone, a track is a point where it was)
                 if p is None:
@@ -736,8 +743,7 @@ class Tracker:
         for f in range(self.frames):
             frame = []
             for arr in per_track:
-                nodes = catmull(arr[f])
-                frame.append({"nodes": [[x / w, y / h, a / w, b / h, c / w, d / h] for x, y, a, b, c, d in nodes], "closed": True})
+                frame.append({"nodes": _normalised(catmull(arr[f]), w, h), "closed": True})
             out.append(frame)
         return out
 

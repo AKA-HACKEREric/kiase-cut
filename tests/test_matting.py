@@ -143,6 +143,14 @@ class Video(unittest.TestCase):
         self.assertEqual([len(f) for f in per], [2, 2])
         self.assertLess(render(per[0]).sum(), 0.6 * render(per[1]).sum())            # (before it came, the rectangle was a point)
 
+    def test_a_speck_of_one_frame_is_noise(self):
+        opts = matting.Options(clean=0)
+        tracker = matting.Tracker((W, H), opts)
+        for i in range(4):
+            tracker.add(matting.loops_of(soft(lambda d, i=i: (d.ellipse((50 + 10 * i, 50, 150 + 10 * i, 150), fill=255),
+                                                              d.ellipse((400, 200, 412, 212), fill=255) if i == 2 else None)), opts)[0])
+        self.assertEqual({len(f) for f in tracker.paths()}, {1})
+
     def test_hide_path_shows_nothing(self):
         self.assertEqual(int(render(matting.hide_path()).sum()), 0)
 

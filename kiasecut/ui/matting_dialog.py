@@ -514,6 +514,7 @@ class MattingDialog(QDialog):
             self.accept()
 
     def done(self, code):
+        self.token += 1                                  # (what a thread says after this is not heard)
         if self.task and self.task.isRunning():
             self.task.stop = True
             self.task.wait(15000)

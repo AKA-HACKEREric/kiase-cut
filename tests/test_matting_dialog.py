@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import numpy as np
@@ -17,7 +18,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QSettings, Qt  # noqa: E402
 QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, tempfile.mkdtemp())
 QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, tempfile.mkdtemp())
-from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import build, curves, edit, matting  # noqa: E402
@@ -73,10 +73,10 @@ class Dialog(unittest.TestCase):
         return clip("c1", 0, 2 * S, media={"path": self.path, "width": W, "height": H})
 
     def wait(self, cond, ms=15000):
-        step = 0
-        while not cond() and step < ms:
-            QTest.qWait(20)
-            step += 20
+        end = time.monotonic() + ms / 1000
+        while not cond() and time.monotonic() < end:
+            app.processEvents()                          # (not QTest.qWait: it holds the GIL, and the thread under test crawls)
+            time.sleep(0.01)
         self.assertTrue(cond(), "timed out")
 
     def dialog(self, c=None, t=0):
