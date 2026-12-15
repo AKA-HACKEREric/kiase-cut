@@ -590,6 +590,13 @@ def _outside(proj, root):
     return out
 
 
+def outside_items(proj, root):
+    """The ids of the library items whose file is outside Media (still where it was found: not copied into the project)."""
+    mroot = norm(mroot_of(root))
+    return {it["id"] for it in lib(proj)["items"]
+            if it.get("path") and it["kind"] in ("image", "video", "audio") and not within(slash(it["path"]), mroot) and not in_user_library(it["path"])}
+
+
 def external_count(proj, root):
     """How many files from outside Media the project uses that could be copied in (they exist)."""
     return sum(1 for p in _outside(proj, root) if os.path.exists(p))

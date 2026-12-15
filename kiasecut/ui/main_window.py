@@ -3366,7 +3366,8 @@ class MainWindow(QMainWindow):
         if any(assets.FOLDER in p for p in self.gone):    # (.內建素材 deleted while the project is open)
             self.redraw_builtin()
             self.gone = relink.missing(self.proj)
-        self.library.set_library(library.lib(self.proj) if self.proj else {}, self.gone)
+        self.library.set_library(library.lib(self.proj) if self.proj else {}, self.gone,
+                                 library.outside_items(self.proj, self.root) if self.proj and self.root else ())
         self.timeline.set_missing(*relink.broken(self.proj, self.gone) if self.gone else (set(), set()))
         self.library.set_external(library.external_count(self.proj, self.root) if self.proj and self.root else 0)
 

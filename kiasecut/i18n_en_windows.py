@@ -1333,6 +1333,7 @@ TEXTS = {
     "選擇放緩存的資料夾": "Choose the cache folder",
     "緩存位置": "Cache location",
     "緩存大小上限": "Cache size limit",
+    "還沒複製進專案的素材資料夾（只是連到原檔）：{path}": "Not copied into the project's Media folder yet (only linked to the original file): {path}",
     "不限制": "No limit",
     "緩存放不下（硬碟剩 {v}，還需要 {need}）：這段聲音先沒有，可以到 設定 > 緩存位置 換一個大的磁碟，或清除專案緩存": "The cache has no room (the disk has {v} left, {need} needed): this sound is silent for now. Move the cache to a bigger disk in Settings > Cache location, or clear the project cache.",
     "使用 GPU 加速": "Use GPU acceleration",

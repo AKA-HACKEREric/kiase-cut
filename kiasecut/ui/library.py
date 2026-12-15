@@ -253,6 +253,7 @@ class LibraryPanel(QWidget):
         super().__init__(parent)
         self.extra_menu = None                  # fn(menu, ident or None): more context menu entries
         self.lost = set()                       # ids of the items whose file is not there
+        self.outside = set()                    # ids of the items whose file is not in the project's Media folder (marked: not copied in yet)
         self.link_only = None                   # fn(ids) -> True when removing them deletes no file (a project's own panel)
         self.setMinimumWidth(240)
         lay = QVBoxLayout(self)
@@ -296,6 +297,26 @@ class LibraryPanel(QWidget):
         self.head.setText(text)
         self.head.setToolTip(tip)
 
+    def _badged(self, icon):
+        """icon with a small link mark in its corner: the item is only linked to a file outside the project."""
+        size = self.tree.iconSize()
+        pm = icon.pixmap(size)
+        out = QPixmap(pm)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.Antialiasing)
+        d = max(10, size.height() // 2 + 2)
+        p.setPen(QColor("#1b1b1f"))
+        p.setBrush(theme.q("warning"))
+        p.drawEllipse(out.width() - d - 1, out.height() - d - 1, d, d)
+        p.setPen(QColor("#1b1b1f"))
+        f = QFont(p.font())
+        f.setBold(True)
+        f.setPixelSize(max(7, d - 3))
+        p.setFont(f)
+        p.drawText(out.width() - d - 1, out.height() - d - 1, d, d, Qt.AlignCenter, "↗")
+        p.end()
+        return QIcon(out)
+
     def set_external(self, n):
         """n media files used from outside the Media folder: the copy button shows while n > 0."""
         self.collect_btn.setVisible(n > 0)
@@ -331,11 +352,13 @@ class LibraryPanel(QWidget):
         while it.value():
             node = it.value()
             if node.toolTip(0) == path and not node.data(0, ROLE_ID).startswith("f"):
-                node.setIcon(0, icon)
+                node.setIcon(0, self._badged(icon) if node.data(0, ROLE_ID) in self.outside else icon)
             it += 1
 
-    def set_library(self, lib, gone=()):
-        """Show lib; gone: the paths that are not there, whose items are marked."""
+    def set_library(self, lib, gone=(), outside=()):
+        """Show lib; gone: the paths that are not there, whose items are marked; outside: the ids of the items whose file is
+        not in the project's Media folder (another mark: warm colour, a link badge on the icon)."""
+        self.outside = set(outside)
         self.lost = {i["id"] for i in lib.get("items", []) if i.get("path") in gone} if gone else set()
         expanded = {self.tree.topLevelItem(i).data(0, ROLE_ID) for i in range(self.tree.topLevelItemCount())
                     if self.tree.topLevelItem(i).isExpanded()}
@@ -370,6 +393,11 @@ class LibraryPanel(QWidget):
                 for col in (0, 1):
                     node.setForeground(col, QColor("#ff6b6b"))
                 node.setToolTip(0, tr("找不到這個檔案：{path}").format(path=it["path"]))
+            elif it["id"] in self.outside:
+                node.setIcon(0, self._badged(self._icon(it)))
+                for col in (0, 1):
+                    node.setForeground(col, theme.q("warning"))
+                node.setToolTip(0, tr("還沒複製進專案的素材資料夾（只是連到原檔）：{path}").format(path=it["path"]))
             parent = nodes.get(it.get("folder"))
             (parent.addChild(node) if parent else self.tree.addTopLevelItem(node))
             nodes[it["id"]] = node
