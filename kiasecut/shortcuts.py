@@ -58,7 +58,7 @@ _ROWS = (
     ("edit.paste_text", N_("貼上為文字"), EDIT, ()),
     ("edit.duplicate", N_("建立副本"), EDIT, ("Ctrl+Shift+C", "Shift+D", "Alt+D")),
     ("edit.mask_by_shape", N_("用路徑／形狀當遮罩"), EDIT, ()),
-    ("edit.split", N_("分割"), EDIT, ("Ctrl+B",)),
+    ("edit.split", N_("分割"), EDIT, ("Ctrl+B", "S")),
     ("edit.trim_left_ripple", N_("波紋向左裁剪（後面的片段補上）"), EDIT, ("Q",)),
     ("edit.trim_right_ripple", N_("波紋向右裁剪（後面的片段補上）"), EDIT, ("W",)),
     ("edit.trim_left", N_("向左裁剪（刪掉播放頭之前）"), EDIT, ("Shift+Q",)),

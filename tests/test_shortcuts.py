@@ -228,6 +228,9 @@ class RegistryTests(unittest.TestCase):
     def setUpClass(cls):
         with open(FIXTURE, encoding="utf-8") as fh:
             cls.old = json.load(fh)
+        for entry in cls.old:
+            if entry[0] == "分割":
+                entry[1].append("S")                             # (added since: S cuts too, as in Shotcut)
         cls.win = MainWindow()
 
     @classmethod
@@ -281,7 +284,7 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("Shift+Space", bare)
         self.assertNotIn("Space", bare)
         shortcuts.set_changes({})
-        self.assertEqual(keys_of(tr("分割")), {"Ctrl+B"})
+        self.assertEqual(keys_of(tr("分割")), {"Ctrl+B", "S"})
 
     def test_matches_and_clashes(self):
         self.assertTrue(shortcuts.matches("edit.split", Qt.Key_B, Qt.ControlModifier))
@@ -291,7 +294,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(shortcuts.clashes("edit.copy", "Ctrl+C"), [])      # (its own)
 
     def test_changes_equal_to_default_are_dropped(self):
-        shortcuts.set_changes({"edit.split": ("Ctrl+B",), "nonsense": ("A",), "edit.copy": ("garbage key",)})
+        shortcuts.set_changes({"edit.split": ("Ctrl+B", "S"), "nonsense": ("A",), "edit.copy": ("garbage key",)})
         self.assertEqual(shortcuts.changes(), {"edit.copy": ()})
 
 

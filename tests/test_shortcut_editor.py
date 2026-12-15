@@ -61,7 +61,7 @@ class EditorTests(Base):
         dlg, ed = self.make()
         self.assertIn("shortcuts", dlg.keys)
         self.assertEqual(set(ed.items), {c.id for c in shortcuts.COMMANDS})
-        self.assertEqual(ed.items["edit.split"].text(1), "Ctrl+B")
+        self.assertEqual(ed.items["edit.split"].text(1), "Ctrl+B, S")
         self.assertEqual(ed.items["edit.split"].parent().text(0), "編輯" if True else "")
 
     def test_search_by_name_and_by_key(self):
@@ -84,18 +84,18 @@ class EditorTests(Base):
         self.name = "Mine"
         self.assertTrue(ed.assign("edit.split", "Ctrl+Alt+K"))
         self.assertEqual(ed.active, "user:Mine")
-        self.assertEqual(ed.keys_of("edit.split"), ("Ctrl+B", "Ctrl+Alt+K"))
+        self.assertEqual(ed.keys_of("edit.split"), ("Ctrl+B", "S", "Ctrl+Alt+K"))
         self.assertEqual(ed.items["edit.split"].text(2), "●")
-        self.assertEqual(shortcuts.keys("edit.split"), ("Ctrl+B",))     # (not before OK)
+        self.assertEqual(shortcuts.keys("edit.split"), ("Ctrl+B", "S"))     # (not before OK)
 
     def test_ok_writes_the_set_and_uses_it(self):
         dlg, ed = self.make()
         ed.assign("edit.split", "Ctrl+Alt+K")
         dlg._accept()
-        self.assertEqual(shortcuts.keys("edit.split"), ("Ctrl+B", "Ctrl+Alt+K"))
+        self.assertEqual(shortcuts.keys("edit.split"), ("Ctrl+B", "S", "Ctrl+Alt+K"))
         with open(os.path.join(self.sets_dir(), "Mine.json"), encoding="utf-8") as fh:
             data = json.load(fh)
-        self.assertEqual(data["keys"], {"edit.split": ["Ctrl+B", "Ctrl+Alt+K"]})
+        self.assertEqual(data["keys"], {"edit.split": ["Ctrl+B", "S", "Ctrl+Alt+K"]})
         self.assertEqual(QSettings(self.ini, QSettings.IniFormat).value("shortcut_set"), "user:Mine")
         self.assertEqual(keysets.load_active(self.sets_dir(), QSettings(self.ini, QSettings.IniFormat)), "user:Mine")
 
@@ -103,7 +103,7 @@ class EditorTests(Base):
         dlg, ed = self.make()
         ed.assign("edit.split", "Ctrl+Alt+K")
         dlg.reject()
-        self.assertEqual(shortcuts.keys("edit.split"), ("Ctrl+B",))
+        self.assertEqual(shortcuts.keys("edit.split"), ("Ctrl+B", "S"))
         self.assertFalse(os.path.exists(self.sets_dir()))
 
     def test_a_key_in_use_is_asked_about(self):
@@ -111,10 +111,10 @@ class EditorTests(Base):
         self.reassign = False
         self.assertFalse(ed.assign("edit.copy", "Ctrl+B"))
         self.assertEqual(ed.active, keysets.BUILTIN)
-        self.assertEqual(ed.keys_of("edit.split"), ("Ctrl+B",))
+        self.assertEqual(ed.keys_of("edit.split"), ("Ctrl+B", "S"))
         self.reassign = True
         self.assertTrue(ed.assign("edit.copy", "Ctrl+B"))
-        self.assertEqual(ed.keys_of("edit.split"), ())
+        self.assertEqual(ed.keys_of("edit.split"), ("S",))
         self.assertEqual(ed.keys_of("edit.copy"), ("Ctrl+C", "Ctrl+B"))
         self.assertEqual(shortcuts.clashes("edit.copy", "Ctrl+B", ed.full()), [])
 
@@ -326,9 +326,9 @@ class KeyboardPictureTests(Base):
 
     def test_picking_a_command_shows_its_layer_and_clicking_a_key_picks_it(self):
         dlg, ed = self.make()
-        ed.select("edit.split")
+        ed.select("edit.copy")                                  # (only Ctrl+C: the Ctrl layer; edit.split has a bare S, on the layer shown)
         self.assertEqual(ed.keyboard.mods(), ("Ctrl",))
-        self.assertEqual(ed.current_id(), "edit.split")
+        self.assertEqual(ed.current_id(), "edit.copy")
         ed.select("play.toggle")
         self.assertEqual(ed.keyboard.mods(), ())
         ed.keyboard.picked.emit("edit.copy")
@@ -347,9 +347,9 @@ class KeyboardPictureTests(Base):
     def test_drop_on_a_key_gives_it_and_a_drag_between_keys_moves_it(self):
         dlg, ed = self.make()
         ed._dropped("edit.split", "Ctrl+Alt+K", "")
-        self.assertEqual(ed.keys_of("edit.split"), ("Ctrl+B", "Ctrl+Alt+K"))
+        self.assertEqual(ed.keys_of("edit.split"), ("Ctrl+B", "S", "Ctrl+Alt+K"))
         ed._dropped("edit.split", "Ctrl+Alt+J", "Ctrl+Alt+K")
-        self.assertEqual(ed.keys_of("edit.split"), ("Ctrl+B", "Ctrl+Alt+J"))
+        self.assertEqual(ed.keys_of("edit.split"), ("Ctrl+B", "S", "Ctrl+Alt+J"))
         self.assertEqual(ed.keyboard.parse_drop(ed.tree.mimeData([ed.items["edit.split"]])), ("edit.split", ""))
 
     def test_undo_and_redo(self):
@@ -361,7 +361,7 @@ class KeyboardPictureTests(Base):
         ed.assign("edit.copy", "Ctrl+Alt+J")
         ed.undo()
         self.assertEqual(ed.keys_of("edit.copy"), ("Ctrl+C",))
-        self.assertEqual(ed.keys_of("edit.split"), ("Ctrl+B", "Ctrl+Alt+K"))
+        self.assertEqual(ed.keys_of("edit.split"), ("Ctrl+B", "S", "Ctrl+Alt+K"))
         ed.undo()                                               # (back before the set was made)
         self.assertEqual(ed.active, keysets.BUILTIN)
         self.assertEqual(ed.sets, {})
