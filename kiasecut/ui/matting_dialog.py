@@ -10,8 +10,8 @@ What it makes comes back as cutReady({"mode": "frame", "paths", "t_us", "feather
 "feather"}); the main window puts it in the clip's mask and opens the path for editing with the pen. The models are downloaded by the
 download manager (downloads.py) when first needed: with a progress bar here, and 在背景下載 to close the window meanwhile."""
 import numpy as np
-from PySide6.QtCore import QRectF, QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRectF, QThread, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import (QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSlider, QSpinBox,
                                QVBoxLayout, QWidget)
 
@@ -46,19 +46,35 @@ class Task(QThread):
 
 class CutView(QWidget):
     """The frame with what is cut out of it: the rest dimmed, or on a chessboard, or only the outline drawn. A click says keep
-    (left button) or take away (right button, or Alt + left) at that place of the picture (clicked(x, y, keep), picture pixels)."""
+    (left button) or take away (right button, or Alt + left) at that place of the picture (clicked(x, y, keep), picture pixels).
+    The wheel zooms (at the pointer), a drag of any button pans, Ctrl + 0 fits the picture again."""
     clicked = Signal(float, float, bool)
+    ZOOM_MAX = 40.0
+    DRAG_PX = 4                                      # (a press that moves this far is a pan, not a click)
 
     def __init__(self):
         super().__init__()
         self.image, self.path, self.mode, self.note = None, QPainterPath(), "dim", ""
+        self.zoom, self.pan = 1.0, QPointF(0, 0)     # (zoom: times the fitted size; pan: screen pixels from the centred place)
+        self.press = None                            # (the button, where it went down, the pan then, dragging yet)
         self.setMinimumSize(520, 320)
         self.setCursor(Qt.CrossCursor)
+        fit = QShortcut(QKeySequence("Ctrl+0"), self)
+        fit.setContext(Qt.WidgetWithChildrenShortcut)
+        fit.activated.connect(self.fit)
+        self.setFocusPolicy(Qt.ClickFocus)
         self.setToolTip(tr("左鍵：這個東西要留下來；右鍵（或 Alt + 左鍵）：這個東西要去掉"))
 
     def set_image(self, rgb):
         h, w = rgb.shape[:2]
+        new = self.image is None or (self.image.width(), self.image.height()) != (w, h)
         self.image = QImage(np.ascontiguousarray(rgb).data, w, h, 3 * w, QImage.Format_RGB888).copy()
+        if new:
+            self.fit()
+        self.update()
+
+    def fit(self):
+        self.zoom, self.pan = 1.0, QPointF(0, 0)
         self.update()
 
     def set_paths(self, paths):
@@ -75,8 +91,40 @@ class CutView(QWidget):
 
     def where(self):
         """(scale, x, y) of the picture inside the widget."""
-        s = min((self.width() - 16) / self.image.width(), (self.height() - 16) / self.image.height())
-        return s, (self.width() - self.image.width() * s) / 2, (self.height() - self.image.height() * s) / 2
+        s = min((self.width() - 16) / self.image.width(), (self.height() - 16) / self.image.height()) * self.zoom
+        return (s, (self.width() - self.image.width() * s) / 2 + self.pan.x(),
+                (self.height() - self.image.height() * s) / 2 + self.pan.y())
+
+    def zoom_to(self, zoom, at):
+        """Zoom to `zoom` (times the fitted size) keeping the picture point under `at` (widget pixels) where it is."""
+        zoom = max(1.0, min(self.ZOOM_MAX, zoom))
+        if zoom == self.zoom:
+            return
+        s, ox, oy = self.where()
+        x, y = (at.x() - ox) / s, (at.y() - oy) / s
+        self.zoom = zoom
+        s2, ox2, oy2 = self.where()
+        self.pan += QPointF(at.x() - (ox2 + x * s2), at.y() - (oy2 + y * s2))
+        self.limit_pan()
+        self.update()
+
+    def limit_pan(self):
+        """Keep some of the picture on the screen: it can not be pushed out of the widget."""
+        if self.zoom <= 1.0:
+            self.pan = QPointF(0, 0)
+            return
+        s = self.where()[0]
+        w, h = self.image.width() * s, self.image.height() * s
+        mx, my = max(0.0, (w - self.width()) / 2 + 40), max(0.0, (h - self.height()) / 2 + 40)
+        self.pan = QPointF(min(max(self.pan.x(), -mx), mx), min(max(self.pan.y(), -my), my))
+
+    def wheelEvent(self, e):
+        if self.image is None:
+            return
+        d = e.angleDelta().y() or e.angleDelta().x()
+        if d:
+            self.zoom_to(self.zoom * 1.25 ** (d / 120), e.position())
+        e.accept()
 
     def paintEvent(self, _e):
         p = QPainter(self)
@@ -120,12 +168,34 @@ class CutView(QWidget):
             p.drawText(16, self.height() - 13, self.note)
 
     def mousePressEvent(self, e):
-        if self.image is None or e.button() not in (Qt.LeftButton, Qt.RightButton):
+        if self.image is None or e.button() not in (Qt.LeftButton, Qt.RightButton, Qt.MiddleButton):
+            return
+        self.setFocus()
+        self.press = [e.button(), e.position(), QPointF(self.pan), False, bool(e.modifiers() & Qt.AltModifier)]
+
+    def mouseMoveEvent(self, e):
+        if self.press is None:
+            return
+        d = e.position() - self.press[1]
+        if not self.press[3] and abs(d.x()) + abs(d.y()) >= self.DRAG_PX:
+            self.press[3] = True
+            self.setCursor(Qt.ClosedHandCursor)
+        if self.press[3]:
+            self.pan = self.press[2] + d
+            self.limit_pan()
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        press, self.press = self.press, None
+        if press is None or e.button() != press[0]:
+            return
+        self.setCursor(Qt.CrossCursor)
+        if press[3] or press[0] == Qt.MiddleButton:
             return
         s, ox, oy = self.where()
-        x, y = (e.position().x() - ox) / s, (e.position().y() - oy) / s
+        x, y = (press[1].x() - ox) / s, (press[1].y() - oy) / s
         if 0 <= x < self.image.width() and 0 <= y < self.image.height():
-            self.clicked.emit(x, y, e.button() == Qt.LeftButton and not e.modifiers() & Qt.AltModifier)
+            self.clicked.emit(x, y, press[0] == Qt.LeftButton and not press[4])
 
 
 class MattingDialog(QDialog):

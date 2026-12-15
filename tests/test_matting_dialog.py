@@ -193,5 +193,47 @@ class Dialog(unittest.TestCase):
         self.assertAlmostEqual(min(n[0] for n in mid[0]["nodes"]) * W, 20 + 45, delta=5)
 
 
+class CutViewZoom(unittest.TestCase):
+    def view(self):
+        from PySide6.QtCore import QPointF
+        v = matting_dialog.CutView()
+        v.resize(800, 500)
+        v.set_image(np.zeros((400, 600, 3), np.uint8))
+        self.got = []
+        v.clicked.connect(lambda x, y, keep: self.got.append((round(x), round(y), keep)))
+        return v, QPointF
+
+    def test_wheel_zoom_keeps_the_point_under_the_pointer(self):
+        v, P = self.view()
+        at = P(500, 300)
+        s, ox, oy = v.where()
+        was = ((at.x() - ox) / s, (at.y() - oy) / s)
+        v.zoom_to(4.0, at)
+        s, ox, oy = v.where()
+        self.assertAlmostEqual((at.x() - ox) / s, was[0], 3)
+        self.assertAlmostEqual((at.y() - oy) / s, was[1], 3)
+        self.assertEqual(v.zoom, 4.0)
+        v.zoom_to(0.2, at)                                  # (not smaller than the fitted size)
+        self.assertEqual((v.zoom, v.pan.x(), v.pan.y()), (1.0, 0.0, 0.0))
+        v.zoom_to(1000, at)
+        self.assertEqual(v.zoom, v.ZOOM_MAX)
+
+    def test_a_drag_pans_and_a_click_clicks(self):
+        from PySide6.QtTest import QTest
+        v, P = self.view()
+        v.zoom_to(4.0, P(400, 250))
+        QTest.mouseClick(v, Qt.LeftButton, Qt.NoModifier, P(400, 250).toPoint())
+        self.assertEqual(len(self.got), 1)
+        pan = v.pan
+        QTest.mousePress(v, Qt.LeftButton, Qt.NoModifier, P(300, 300).toPoint())
+        QTest.mouseMove(v, P(320, 310).toPoint())
+        QTest.mouseRelease(v, Qt.LeftButton, Qt.NoModifier, P(320, 310).toPoint())
+        self.assertEqual(len(self.got), 1)                  # (the drag was no click)
+        self.assertAlmostEqual(v.pan.x() - pan.x(), 20)
+        self.assertAlmostEqual(v.pan.y() - pan.y(), 10)
+        v.fit()
+        self.assertEqual((v.zoom, v.pan.x()), (1.0, 0.0))
+
+
 if __name__ == "__main__":
     unittest.main()
