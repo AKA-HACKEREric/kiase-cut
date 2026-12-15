@@ -682,6 +682,8 @@ class Timeline(QWidget):
 
     def extra_lanes(self, track):
         """Lanes a track needs under it: the most any of its open groups takes."""
+        if not self.open_groups:
+            return 0                                     # (row_h asks this for every clip drawn: not a walk over the track each time)
         return max((self.group_lanes(c) for c in track["clips"] if self.is_open(c)), default=0)
 
     def group_lanes(self, g):
@@ -1564,7 +1566,7 @@ class Timeline(QWidget):
                 if c["start_us"] > seen_hi or c["start_us"] + c["duration_us"] < seen_lo:
                     continue
                 if copying or (c is not dragged and c["id"] not in group and c["id"] not in trims):
-                    self._draw_clip(p, c, y, c["start_us"], c["duration_us"], track=track, h=base_h, dim=dim)
+                    self._draw_clip(p, c, y, c["start_us"], c["duration_us"], track=track, h=base_h, dim=dim, row=i)
             self._draw_lanes(p, i, dim)
             if transitions.FLAG in track:                      # 轉場: the blocks on its junctions
                 self._draw_transitions(p, i)
@@ -1851,7 +1853,7 @@ class Timeline(QWidget):
         p.drawPolygon(QPolygonF(pts))
         p.restore()
 
-    def _draw_clip(self, p, c, y, start, dur, ghost=False, track=None, h=TRACK_H, dim=False, lead=0):
+    def _draw_clip(self, p, c, y, start, dur, ghost=False, track=None, h=TRACK_H, dim=False, lead=0, row=None):
         w = self.width()
         x0, x1 = self._x(start / US), self._x((start + dur) / US)
         lo, hi = self.paint_span
@@ -1877,6 +1879,9 @@ class Timeline(QWidget):
         fill.setAlpha(FILL_ALPHA * (3 if sel else 2) // 2 * (3 if ghost else 4) // 4)
         edge = QColor(col)
         edge.setAlpha(190 if ghost else 255)
+        if r.width() < 4 and not (sel or ghost or lost or c["id"] == self.lit_id or c.get("beat", {}).get("on")):
+            p.fillRect(near, edge)                       # (a sliver - a long project zoomed out: its outline would be all there is to it)
+            return
         p.setBrush(fill)
         p.setPen(Qt.NoPen)
         p.drawRect(near)
@@ -1934,7 +1939,7 @@ class Timeline(QWidget):
         if not audio and r.height() > 40:                # tall video rows: a bigger strip
             wt, wh = r.top() + r.height() / 2, r.height() / 2 - 1
         wt, wh = round(wt), round(wh)
-        if wx1 - wx0 >= 2:
+        if wx1 - wx0 >= 6:                               # (narrower: no waveform to see; 237 clips seen at once)
             tiles = self._wave(self._led(c, lead, dur), x0, wx0, wx1, wh) if wh >= 4 and (audio or r.height() >= 24) else []
             if tiles:
                 p.save()
@@ -1974,8 +1979,9 @@ class Timeline(QWidget):
                 lr.setBottom(wt - 1 if r.height() > 40 else r.bottom() - 9)
             if lr.left() <= hi + SEEN_PAD and lr.left() + len(label) * LABEL_CHAR_W >= lo - SEEN_PAD:     # (its words reach what is repainted)
                 p.drawText(lr, Qt.AlignVCenter, label)
-        row = next((i for i, t in enumerate(self.rows) if c in t["clips"]), None)
-        if row is not None and not ghost and abs(self.tops[row] - y) < 0.5:
+        if row is None:
+            row = next((i for i, t in enumerate(self.rows) if c in t["clips"]), None)
+        if row is not None and not ghost and abs(self.tops[row] - y) < 0.5 and r.width() >= 6:     # (a line of a few px: not worth a clip state)
             self._draw_volume(p, c, row, r)
         if c.get("beat", {}).get("on") and r.height() > 10:
             # BPM alignment: a tick per grid line along the top, longer and yellow on the beat

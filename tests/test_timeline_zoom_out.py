@@ -69,5 +69,49 @@ class ZoomOutTests(unittest.TestCase):
         self.assertEqual(tl.px_per_s, 0.1)
 
 
+class ManyClipsTests(unittest.TestCase):
+    """A track of hundreds of clips zoomed out: every clip is a few pixels, and drawing each must not walk the whole track."""
+
+    def make(self, n=300):
+        tl = Timeline()
+        tl.resize(1300, 300)
+        p = proj()
+        clips = [{"id": f"k{i}", "type": "audio", "name": f"k{i}", "start_us": i * 4 * S, "duration_us": 3 * S, "source_start_us": 0,
+                  "media": {"path": "x.wav", "duration_us": 3 * S}, "volume": 1.0, "transform": {}} for i in range(n)]
+        p["tracks"] = [{"id": "a", "kind": "audio", "name": "a", "clips": clips}]
+        p["duration_us"] = n * 4 * S
+        tl.set_project(p)
+        return tl
+
+    def test_no_open_group_means_no_extra_lanes_and_no_walk(self):
+        tl = self.make()
+        self.assertEqual(tl.extra_lanes(tl.rows[0]), 0)
+        calls = []
+        real = tl.is_open
+        tl.is_open = lambda c: calls.append(1) or real(c)
+        tl.row_h(0)
+        self.assertEqual(calls, [])
+
+    def test_slivers_paint_and_a_selected_one_still_gets_its_outline(self):
+        tl = self.make()
+        tl.px_per_s, tl.scroll_s = tl.min_zoom(), 0.0
+        plain = tl.grab().toImage()
+        tl.set_selection({"k3"}, "k3")
+        sel = tl.grab().toImage()
+        self.assertNotEqual(plain, sel)
+
+    def test_a_clip_with_its_row_given_is_the_same_as_one_found(self):
+        tl = self.make(5)
+        tl.px_per_s = 60.0
+        before = tl.grab().toImage()
+        real = tl._draw_clip
+        seen = []
+        tl._draw_clip = lambda *a, **k: (seen.append(k.get("row")), real(*a, **k))[1]
+        tl.update()
+        tl.grab()
+        self.assertTrue(seen and all(r == 0 for r in seen))
+        self.assertEqual(tl.grab().toImage(), before)
+
+
 if __name__ == "__main__":
     unittest.main()
