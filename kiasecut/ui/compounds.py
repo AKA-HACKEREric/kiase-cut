@@ -376,6 +376,8 @@ class CompoundPanel(QWidget):
                                 (tr("新增元件"), "component", tr("空白的元件：帶參數的複合片段，每個使用它的片段可以設定自己的文字、"
                                                         "顏色、圖片和顯示開關")),
                                 (tr("新增靜態元件"), "static_component", tr("空白的靜態元件：帶參數的靜態片段（像圖片）"))):
+            if kind == "component":
+                menu.addSeparator()                      # (the components after the plain ones)
             a = menu.addAction(text, lambda k=kind: self.createRequested.emit(k))
             a.setToolTip(tip)
         menu.setToolTipsVisible(True)
