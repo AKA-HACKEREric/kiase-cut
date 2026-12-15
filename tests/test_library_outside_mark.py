@@ -1,4 +1,4 @@
-"""Library items whose file is not in the project's Media folder (not copied in yet) are marked: warm colour and a badge on the icon."""
+"""Library items whose file is not in the project's Media folder (not copied in yet) are marked: their words in the warning colour (the picture is not touched)."""
 import os
 import shutil
 import sys
@@ -42,7 +42,7 @@ class OutsideMark(unittest.TestCase):
         nodes = {panel.tree.topLevelItem(i).data(0, ROLE_ID): panel.tree.topLevelItem(i) for i in range(panel.tree.topLevelItemCount())}
         plain, marked = nodes["i1"], nodes["i2"]
         self.assertNotEqual(plain.foreground(0).color(), marked.foreground(0).color())
-        self.assertNotEqual(plain.icon(0).pixmap(40, 24).toImage(), marked.icon(0).pixmap(40, 24).toImage())
+        self.assertEqual(plain.icon(0).pixmap(40, 24).toImage(), marked.icon(0).pixmap(40, 24).toImage())     # (the picture is left as it is)
         self.assertIn(self.out, marked.toolTip(0))
         self.assertNotIn("複製", plain.toolTip(0))
 
