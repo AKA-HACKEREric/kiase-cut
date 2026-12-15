@@ -365,6 +365,7 @@ class CompoundPanel(QWidget):
             menu.addSeparator()
         self._create_actions(menu)
         here = d[1] if d and d[0] == "folder" else self.tree._folder_at(self.tree.viewport().mapFromGlobal(at)) if d else None
+        menu.addSeparator()
         menu.addAction(tr("新資料夾"), lambda: self.newFolderRequested.emit(here))
         menu.exec(at)
 
