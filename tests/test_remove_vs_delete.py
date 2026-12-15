@@ -83,5 +83,38 @@ class RemoveVsDelete(unittest.TestCase):
         self.assertFalse(lb.link_only([self.inside_id]))
 
 
+class NoProjectFolderYet(unittest.TestCase):
+    """A new project that is not saved has no folder: its media are all links, 移除 works (and takes only the link)."""
+
+    def test_remove_works_before_the_first_save(self):
+        from kiasecut import project
+        from kiasecut.ui.main_window import MainWindow
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        w = MainWindow()
+
+        def close():
+            w.dirty = False
+            w.proj = None
+            w.close()
+        self.addCleanup(close)
+        w.proj, w.root, w.path = project.new(640, 360, 30), None, None
+        f = png(os.path.realpath(tmp.name) + "/a/one.png")
+        library.add_files(w.proj, [f])
+        ident = library.lib(w.proj)["items"][0]["id"]
+        self.assertTrue(w.library_link_only([ident]))
+        self.assertTrue(w.library.link_only([ident]))
+        got = {}
+
+        def question(_parent, key, title, text):
+            got.update(key=key, title=title)
+            return True
+        with mock.patch("kiasecut.ui.main_window.questions.question", question):
+            w.delete_library([ident])
+        self.assertEqual((got["key"], got["title"]), ("remove_media", "移除"))
+        self.assertEqual(library.lib(w.proj)["items"], [])
+        self.assertTrue(os.path.exists(f))
+
+
 if __name__ == "__main__":
     unittest.main()

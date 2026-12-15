@@ -6576,11 +6576,13 @@ class MainWindow(QMainWindow):
 
     def library_link_only(self, idents):
         """Whether taking these library entries out deletes no file (all of them are links to files elsewhere)."""
+        if self.proj and not self.root:
+            return bool(idents)                          # (no project folder yet: nothing is in Media, all of it are links)
         return bool(self.proj and self.root and idents) and all(library.link_only(self.proj, self.root, i) for i in idents)
 
     def delete_library(self, idents):
         folders = any(i.startswith("f") for i in idents)
-        links = sum(1 for i in idents if library.link_only(self.proj, self.root, i)) if self.root else 0
+        links = sum(1 for i in idents if library.link_only(self.proj, self.root, i)) if self.root else len(idents)
         link_only = links == len(idents)
         what = tr("資料夾和裡面所有的檔案") if folders else tr("素材檔案")
         gone = set()
@@ -6605,8 +6607,16 @@ class MainWindow(QMainWindow):
         if questions.question(self, "remove_media" if link_only else "delete_media", tr("移除") if link_only else tr("刪除"), ask):
             def run():
                 for ident in idents:
-                    library.delete_on_disk(self.proj, self.root, ident, self.trash)
-            ok, _ = self.library_do("移除" if link_only else "刪除", run)
+                    if self.root:
+                        library.delete_on_disk(self.proj, self.root, ident, self.trash)
+                    elif any(i["id"] == ident for i in library.lib(self.proj)["items"] + library.lib(self.proj)["folders"]):
+                        library.unlink(self.proj, ident)
+            if self.root:
+                ok, _ = self.library_do("移除" if link_only else "刪除", run)
+            else:
+                run()
+                self.refresh_library()
+                ok = True
             if ok:
                 self.after_edit("移除素材" if link_only else "刪除素材")
                 self.request_sync(300)

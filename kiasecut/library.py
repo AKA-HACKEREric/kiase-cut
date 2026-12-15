@@ -750,6 +750,18 @@ def link_only(proj, root, ident):
     return not ident.startswith("f") and not within(item(proj, ident)["path"], norm(mroot_of(root)))
 
 
+def unlink(proj, ident):
+    """Take a library item (or, with a folder, everything in it) out of the project and leave every file where it is - all that
+    can be done while the project has no folder yet (nothing of it is in Media)."""
+    L = lib(proj)
+    if ident.startswith("f"):
+        gone = descendants(proj, ident)
+        L["items"] = [it for it in L["items"] if it.get("folder") not in gone]
+        L["folders"] = [f for f in L["folders"] if f["id"] not in gone]
+    else:
+        L["items"].remove(item(proj, ident))
+
+
 def delete_on_disk(proj, root, ident, trash=None):
     """Delete a file, or a folder with everything in it (trash(path) puts it in the recycle bin).
     Clips that used the files stay on the timeline, offline."""
