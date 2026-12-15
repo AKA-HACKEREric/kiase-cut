@@ -1,5 +1,9 @@
 # 版本紀錄
 
+## Beta 0.6.1b1 （2026 12 15）
+### 自動字幕和字幕列表、AI 去背（這兩個還沒測得很完整）、轉場第二階段和 [KILO] 的轉場、遮罩顯示被遮住的部分、節點編輯器速度
+### 詳細請看這個[Release](https://github.com/kiasenolo/kiase-cut/releases/tag/v0.6.1b1)
+
 ## Beta 0.6.0b1 （2026 12 14）
 ### 鋼筆和鉛筆、轉場、影片硬體解碼和預覽代理檔、節點選擇器、路徑運算改用 Clipper、按鍵行為設定
 ### 詳細請看這個[Release](https://github.com/kiasenolo/kiase-cut/releases/tag/v0.6.0b1)
