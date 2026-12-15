@@ -1837,4 +1837,14 @@ TEXTS = {
     "選取的片段（{n} 個）": "Selected clips ({n})",
     "整條軌道（{n} 個片段）": "The whole track ({n} clips)",
     "辨識中… {p}%": "Recognising… {p}%",
+    # AI 去背 (matting.py)
+    "AI 去背只能用在圖片和影片片段": "AI background removal works on pictures and videos only",
+    "AI 去背模型（BiRefNet lite）": "AI background removal model (BiRefNet lite)",
+    "AI 去背點選微調（MobileSAM 編碼器）": "AI background removal, click to refine (MobileSAM encoder)",
+    "AI 去背點選微調（MobileSAM 解碼器）": "AI background removal, click to refine (MobileSAM decoder)",
+    "下載的模型檔不對（校驗碼不符），已丟掉": "The downloaded model file is wrong (checksum mismatch); it was thrown away",
+    "模型還沒下載": "The model is not downloaded yet",
+    "沒有可以放的畫面": "There is no picture to put in",
+    "讀不到影片的這一格": "Could not read this frame of the video",
+    "需要 onnxruntime（這個系統沒有）": "onnxruntime is needed (this system has none)",
 }

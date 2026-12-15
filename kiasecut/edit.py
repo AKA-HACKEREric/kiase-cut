@@ -1937,6 +1937,36 @@ def set_mask_path(proj, clip_id, paths):
     return c
 
 
+def set_mask_cut(proj, clip_id, paths, t=None, feather=None):
+    """AI 去背 of one picture: its subject's `paths` become the clip's 路徑 mask. A mask whose path already has keyframes gets this one
+    at clip time t (or the one there changed); otherwise the clip's mask is replaced. feather (the mask's 羽化) is set when given."""
+    _, c = find(proj, clip_id)
+    m = c.get("mask") or {}
+    if t is not None and m.get("kind") == masks.PATH and curves.is_animated(m.get("paths")):
+        set_param(proj, clip_id, "mask", "paths", [{"nodes": sub["nodes"], "closed": bool(sub.get("closed", True))} for sub in paths], t)
+    else:
+        set_mask_path(proj, clip_id, paths)
+    if feather is not None and not curves.is_animated(c["mask"].get("feather")):
+        c["mask"]["feather"] = max(0.0, float(feather))
+    return c
+
+
+def set_mask_cut_keys(proj, clip_id, frames, feather=None):
+    """AI 去背 of a video clip: frames [(clip time us, paths)] become keyframes of the clip's 路徑 mask (every frame the same
+    paths with the same numbers of nodes, so the keyframes blend into each other)."""
+    frames = sorted(frames, key=lambda f: f[0])
+    if not frames:
+        raise EditError(tr("沒有可以放的畫面"))
+    set_mask_path(proj, clip_id, frames[0][1])
+    _, c = find(proj, clip_id)
+    c["mask"].pop("paths", None)
+    set_keys(proj, clip_id, "mask", "paths", [[t, [{"nodes": sub["nodes"], "closed": bool(sub.get("closed", True))} for sub in paths],
+                                                0.0, 0.0, 0.0, 0.0] for t, paths in frames])
+    if feather is not None and not curves.is_animated(c["mask"].get("feather")):
+        c["mask"]["feather"] = max(0.0, float(feather))
+    return c
+
+
 def set_mask_compound(proj, clip_id, compound_id=None, comp=None, matte=None):
     """A compound mask's compound (compound_id, its entry comp: the mask takes the compound's
     proportions, fitted into the clip) and / or what of its picture cuts: "alpha" or "luma"."""
