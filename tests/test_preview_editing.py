@@ -29,6 +29,77 @@ def preview(p, selected, t=S // 2):
     return pv
 
 
+class DragWhileViewMoves(unittest.TestCase):
+    """The left button holds a clip and drags it; the wheel zooms (or the middle button moves) the view meanwhile: the clip stays
+    with the pointer - it is not thrown off by the new view."""
+
+    def setUp(self):
+        from PySide6.QtCore import QEvent, QPointF
+        self.QPointF, self.QEvent = QPointF, QEvent
+        self.pv = preview(proj(), "c1")
+        self.pv.show()
+        APP.processEvents()
+
+    def send(self, kind, pos, button, buttons):
+        from PySide6.QtGui import QMouseEvent
+        pos = self.QPointF(pos)
+        APP.sendEvent(self.pv, QMouseEvent(kind, pos, self.QPointF(self.pv.mapToGlobal(pos.toPoint())), button, buttons, NONE))
+        APP.processEvents()
+
+    def wheel(self, pos, delta):
+        import time
+        from PySide6.QtGui import QWheelEvent
+        pos = self.QPointF(pos)
+        APP.sendEvent(self.pv, QWheelEvent(pos, self.QPointF(self.pv.mapToGlobal(pos.toPoint())), QPoint(0, 0), QPoint(0, delta),
+                                           Qt.LeftButton, NONE, Qt.NoScrollPhase, False))
+        end = time.monotonic() + 0.6                                   # (the zoom glides)
+        while time.monotonic() < end:
+            APP.processEvents()
+            time.sleep(0.01)
+
+    def held_x(self):
+        return self.pv.live[1]["x"]
+
+    def start_drag(self):
+        E, L = self.QEvent, Qt.LeftButton
+        a = self.QPointF(480, 270)
+        self.send(E.MouseButtonPress, a, L, L)
+        self.send(E.MouseMove, a + self.QPointF(30, 10), Qt.NoButton, L)
+        p = a + self.QPointF(60, 20)
+        self.send(E.MouseMove, p, Qt.NoButton, L)
+        return p
+
+    def test_zooming_meanwhile_keeps_the_clip_with_the_pointer(self):
+        E, L = self.QEvent, Qt.LeftButton
+        p = self.start_drag()
+        x0 = self.held_x()
+        self.wheel(p, 120)
+        self.wheel(p, 120)
+        self.assertAlmostEqual(self.held_x(), x0, places=4)                         # (zooming under the pointer moves nothing)
+        self.assertGreater(self.pv.zoom, 1.4)
+        self.send(E.MouseMove, p + self.QPointF(40, 0), Qt.NoButton, L)
+        k = 40 / (self.pv.zoom * 960 / 1920 * 960)                                   # (40 screen px at this zoom, in the unit of x)
+        self.assertAlmostEqual(self.held_x() - x0, k, delta=0.003)
+        self.send(E.MouseButtonRelease, p + self.QPointF(40, 0), L, Qt.NoButton)
+
+    def test_the_middle_button_moving_the_view_meanwhile_keeps_the_clip_where_it_is(self):
+        E, L, Mi = self.QEvent, Qt.LeftButton, Qt.MiddleButton
+        p = self.start_drag()
+        x0, y0 = self.held_x(), self.pv.live[1]["y"]
+        self.send(E.MouseButtonPress, p, Mi, L | Mi)
+        for k in range(1, 4):
+            self.send(E.MouseMove, p + self.QPointF(25 * k, 12 * k), Qt.NoButton, L | Mi)
+        self.assertNotEqual(self.pv.pan, self.QPointF(0, 0))
+        self.assertAlmostEqual(self.held_x(), x0, places=4)
+        self.assertAlmostEqual(self.pv.live[1]["y"], y0, places=4)
+        self.send(E.MouseButtonRelease, p + self.QPointF(75, 36), Mi, L)
+        self.assertIsNotNone(self.pv.drag)                                           # (the left button still holds it)
+        self.send(E.MouseMove, p + self.QPointF(95, 36), Qt.NoButton, L)
+        self.assertAlmostEqual(self.held_x() - x0, 20 / (960 * self.pv.zoom * 0.5), delta=0.003)
+        self.send(E.MouseButtonRelease, p + self.QPointF(95, 36), L, Qt.NoButton)
+        self.assertIsNone(self.pv.drag)
+
+
 class EffectMaskTests(unittest.TestCase):
     def setUp(self):
         self.p = proj()

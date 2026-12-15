@@ -782,7 +782,8 @@ class CurveCanvas(QWidget):
                 self._set_sel({ref})
             self.drag = {"kind": "keys", "pos": pos, "moved": False, "bounds": self._bounds(),
                          "orig": {ci: copy.deepcopy(self.curves[ci]["keys"]) for ci, _ in self.sel},
-                         "sel": set(self.sel), "ref": ref}
+                         "sel": set(self.sel), "ref": ref,
+                         "t_press": self.t_of(pos.x()), "p_press": self.p_of(pos.y(), ref[0])}     # (where it was pressed, in time and value: the wheel may zoom meanwhile)
             return
         if pos.y() > self.height() - self.B:               # the time ruler: scrub
             self.drag = {"kind": "seek"}
@@ -856,11 +857,11 @@ class CurveCanvas(QWidget):
                 return
             d["moved"] = True
             frame = US / self.fps
-            dt = round((self.t_of(pos.x()) - self.t_of(d["pos"].x())) / frame) * frame
+            dt = round((self.t_of(pos.x()) - d["t_press"]) / frame) * frame
             lo, hi = d["bounds"]
             dt = min(max(dt, lo), hi)
             rc = d["ref"][0]
-            dp = self.p_of(pos.y(), rc) - self.p_of(d["pos"].y(), rc)
+            dp = self.p_of(pos.y(), rc) - d["p_press"]
             if e.modifiers() & Qt.ShiftModifier:           # Shift: along the time only (the values stay)
                 dp = 0.0
             elif e.modifiers() & Qt.AltModifier:           # Alt: along the values only (the times stay)
