@@ -34,7 +34,7 @@ jobs:
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install PySide6 numpy Pillow moderngl pyclipper pyinstaller
+          .venv/bin/python -m pip install PySide6 numpy Pillow moderngl pyclipper onnxruntime pyinstaller
 
       - name: appimagetool
         run: |

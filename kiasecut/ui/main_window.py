@@ -80,7 +80,7 @@ from .browsers import CATEGORY_BROWSER as BROWSER_OF, LazyPage, MinePage, Source
 from .vfx_panel import VfxPanel, dropped_fx
 from .vfxnodes import dropped_vfx
 from .vfxnodes import VfxNodePanel
-from . import androidbar, androidfiles, appevents, autosub_dialog, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
+from . import androidbar, androidfiles, appevents, autosub_dialog, matting_dialog, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
 from .livesync import LiveSync
 from .rack_panel import RackPanel
 from .steadylabel import SteadyLabel
@@ -601,9 +601,11 @@ class MainWindow(QMainWindow):
         mp.maskKindChosen.connect(self.on_mask_kind)
         ins.canvasChosen.connect(self.on_canvas)
         mp.maskPathEdit.connect(lambda: (mp.set_mask_edit(True), self.preview.pen_edit_mask()))
+        mp.maskCutRequested.connect(self.do_ai_cut)
         mp.maskInvertChosen.connect(lambda ids, on: self.apply_each_timed("反轉遮罩", edit.set_mask_invert, ids, on))
         mp.maskEnabledChosen.connect(
             lambda ids, on: self.apply_each("啟用遮罩" if on else "停用遮罩", edit.set_mask_enabled, ids, on))
+        mp.maskHairChosen.connect(lambda ids, on: self.apply_each("髮絲", edit.set_mask_hair, ids, on))
         mp.maskCompoundChosen.connect(lambda ids, kid: self.apply_each(
             "遮罩複合片段", lambda lvl, cid: edit.set_mask_compound(lvl, cid, kid, self.proj["compounds"].get(kid)), ids))
         mp.maskMatteChosen.connect(lambda ids, matte: self.apply_each(
@@ -4147,6 +4149,36 @@ class MainWindow(QMainWindow):
                 return
             self.subtitles_made(self.apply("自動字幕", edit.add_subtitles, items, tid))
         dlg.resultReady.connect(made)
+        dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
+        dlg.exec()
+
+    def do_ai_cut(self):
+        """AI 去背…: the selected picture or video clip's subject cut out (matting.py) and put in as the clip's 路徑 mask (one frame: the
+        playhead's; or the whole clip as path keyframes); the path is then open for the pen, to be adjusted by hand."""
+        clip = next((c for c in self.timeline.selected_clips_primary_first()
+                     if c["type"] in ("image", "video") and c.get("media") and not c.get("asset") and not c.get("viz")), None)
+        if not self.proj or clip is None:
+            self.statusBar().showMessage(tr("先在時間軸上選取一個圖片或影片片段"), 3000)
+            return
+        self.watch_downloads()
+        cid = clip["id"]
+        at = min(max(self.clip_time(cid), 0), max(clip["duration_us"] - 1, 0))
+        dlg = matting_dialog.MattingDialog(copy.deepcopy(clip), at, self.fps, self)
+        proj, level = self.proj, list(self.path_ids)
+
+        def cut(result):
+            if self.proj is not proj or list(self.path_ids) != level:
+                self.statusBar().showMessage(tr("AI 去背做好了，但已經不在原本的時間線上，沒有放進去"), 10000)
+                return
+            if result["mode"] == "frame":
+                done = self.apply("AI 去背", edit.set_mask_cut, cid, result["paths"], result["t_us"], result["feather"],
+                                  result.get("hair"))
+            else:
+                done = self.apply("AI 去背", edit.set_mask_cut_keys, cid, result["frames"], result["feather"])
+            if done is not None:                                       # (the path is open for the pen: adjusting it by hand is next)
+                self.timeline.selected_id = cid
+                QTimer.singleShot(0, lambda: (self.mask_panel.set_mask_edit(True), self.preview.pen_edit_mask()))
+        dlg.cutReady.connect(cut)
         dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
         dlg.exec()
 

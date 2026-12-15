@@ -20,6 +20,7 @@ KiaseCut 本身是 GPL-3.0-or-later（見 `LICENSE`）。這份清單列出打�
 | moderngl | 5.13 | MIT | `LICENSES/third-party/moderngl-LICENSE.txt` |
 | glcontext | 3.1 | MIT | `LICENSES/third-party/glcontext-LICENSE.txt` |
 | pyclipper (with Angus Johnson's Clipper library inside it) | 1.4 | MIT (pyclipper), BSL-1.0 (Clipper) | `LICENSES/third-party/pyclipper-LICENSE.txt` |
+| onnxruntime (CPU; runs the AI 去背 networks) | 1.32 | MIT | `LICENSES/third-party/onnxruntime-LICENSE.txt`, its own third-party list: `LICENSES/third-party/onnxruntime-ThirdPartyNotices.txt` |
 | whisper.cpp (`whisper-cli`, built by `tools/build_whisper.py`; speech to text for 自動字幕) | 1.9.6 | MIT | `LICENSES/third-party/whisper.cpp-LICENSE.txt` |
 | Breeze icons (`kiasecut/look/icons/`, KDE) | 6.30 | LGPL-3.0-or-later | `LICENSES/LGPL-3.0-or-later.txt` |
 | Shaders from Blender (`kiasecut/filters/`) | 5.2 | GPL-2.0-or-later / CC0 (Blender Studio assets) | `LICENSES/GPL-2.0-or-later.txt`, `LICENSES/CC0-1.0.txt` |
@@ -47,6 +48,17 @@ version: unpack the AppImage (`./KiaseCut.AppImage --appimage-extract`) or open 
 folder, and swap the files in `PySide6/`. The source of Qt and PySide6 is at
 <https://code.qt.io/> and <https://pypi.org/project/PySide6/>.
 Qt 與 PySide6 是以獨立的動態函式庫帶著，可以自行換成同版本的其他建置；原始碼見上面的連結。
+
+## Downloaded when first used 第一次用才下載
+
+These are not in KiaseCut's download either. KiaseCut fetches them from Hugging Face the first time the feature is used (設定 ▸ 下載), checks them against a SHA-256 it carries, and keeps them in the app's data folder; their own licenses apply to them.
+這些也不在 KiaseCut 的下載裡：第一次用到那個功能時才下載（設定 ▸ 下載），用程式裡記著的 SHA-256 檢查，放在程式的資料夾。
+
+| Model | Used for | License | From |
+|---|---|---|---|
+| Whisper (small / medium / large-v3-turbo, whisper.cpp's quantised ggml files) and the Silero VAD | 自動字幕 | MIT | `ggerganov/whisper.cpp`, `ggml-org/whisper-vad` |
+| BiRefNet_lite, 512 × 512 ONNX export (Zheng Peng et al.) | AI 去背: cutting the subject out | MIT | `shozebDev/birefnet-lite-512-onnx` (from `ZhengPeng7/BiRefNet_lite`) |
+| MobileSAM, ONNX export (Chaoning Zhang et al.) | AI 去背: clicking to keep or take away a thing | Apache-2.0 | `HRusby/mobilesam-onnx` (from `ChaoningZhang/MobileSAM`) |
 
 ## Used, not carried 使用但沒有帶著
 

@@ -1,4 +1,4 @@
-"""下載管理: the files the program fetches when first needed (自動字幕's models), downloaded in the background. One manager
+"""下載管理: the files the program fetches when first needed (自動字幕's and AI 去背's models), downloaded in the background. One manager
 for the whole program (manager()): a download goes on when the dialog that started it closes (在背景下載), 設定 ▸ 下載 shows
 each one's progress and can start, stop or delete it, and the window says when one is done.
 
@@ -12,7 +12,7 @@ from PySide6.QtCore import QCoreApplication, QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QWidget
 
-from .. import autosub
+from .. import autosub, matting
 from ..i18n import tr
 
 RUNNING, DONE, FAILED, CANCELLED = "running", "done", "failed", "cancelled"
@@ -30,6 +30,10 @@ def _items():
         out[key] = Item(key, name, size, lambda m=model: autosub.model_path(m),
                         lambda progress, cancelled, m=model: autosub.download_model(m, progress, cancelled),
                         lambda m=model: autosub.has_model(m))
+    for key, name, size in matting.downloads():
+        out[matting_key(key)] = Item(matting_key(key), name, size, lambda k=key: matting.model_path(k),
+                                     lambda progress, cancelled, k=key: matting.download_model(k, progress, cancelled),
+                                     lambda k=key: matting.has_model(k))
     return out
 
 
@@ -141,6 +145,11 @@ def model_key(model):
     return "whisper:" + model
 
 
+def matting_key(model):
+    """The download key of an AI 去背 model ("birefnet", "sam-encoder", "sam-decoder")."""
+    return "matting:" + model
+
+
 def _mb(n):
     return f"{n / 1_000_000:.0f} MB" if n >= 1_000_000 else f"{n / 1_000_000:.1f} MB"
 
@@ -221,6 +230,6 @@ class DownloadsPage(QWidget):
                 QMessageBox.warning(self, tr("刪除"), str(exc))
 
     def _open_folder(self):
-        folder = autosub.data_dir()
+        folder = os.path.dirname(autosub.data_dir())            # (the models of every feature lie in folders of their own beside each other)
         os.makedirs(folder, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(folder))

@@ -22,8 +22,8 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-python -c "import PySide6,numpy,PIL,moderngl,pyclipper" 2>nul
-if errorlevel 1 python -m pip install PySide6 numpy Pillow moderngl pyclipper || goto :fail
+python -c "import PySide6,numpy,PIL,moderngl,pyclipper,onnxruntime" 2>nul
+if errorlevel 1 python -m pip install PySide6 numpy Pillow moderngl pyclipper onnxruntime || goto :fail
 python -c "import PyInstaller" 2>nul
 if errorlevel 1 python -m pip install pyinstaller || goto :fail
 
