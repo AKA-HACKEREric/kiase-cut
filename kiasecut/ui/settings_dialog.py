@@ -2,7 +2,7 @@
 each - a new category is a function with @page(key, title) that returns its widget). The KiaseCut root folder (where the Library, projects, autosaves, layouts and tools
 go unless set apart), where the Library lives, the default place for new projects, autosave (how
 often, how many are kept, where), where project caches go, GPU acceleration, a check that the
-filter engine works on this computer, and the questions answered for good (不再詢問, ask.py)."""
+filter engine works on this computer, the questions answered for good (不再詢問, ask.py), and the downloads (downloads.py)."""
 import os
 import sys
 import threading
@@ -382,10 +382,26 @@ def _questions(dlg):
         box.setCurrentIndex(max(0, box.findData(ask.remembered(key))))
         dlg.question_boxes[key] = box
         form.addRow(tr(name), box)
+    dlg.notice_boxes = {}
+    for key, name in ask.NOTICES.items():
+        box, row = _check(tr(name))
+        box.setChecked(ask.notice_on(key))
+        dlg.notice_boxes[key] = box
+        form.addRow(tr("提醒"), row)
     reset_all = QPushButton(tr("重置所有的「不再詢問」"))
     reset_all.clicked.connect(dlg._reset_questions)
     form.addRow("", reset_all)
     return form
+
+
+@page("downloads", N_("下載"))
+def _downloads(dlg):
+    from .downloads import DownloadsPage
+    lay = QVBoxLayout()
+    dlg.downloads = DownloadsPage()
+    lay.addWidget(dlg.downloads)
+    lay.addStretch(1)
+    return lay
 
 
 @page("system", N_("系統"))
@@ -661,6 +677,8 @@ class SettingsDialog(QDialog):
                 self._build(i)
         for key, box in self.question_boxes.items():
             ask.remember(key, box.currentData())
+        for key, box in self.notice_boxes.items():
+            ask.set_notice(key, box.isChecked())
         if self.adapter.isEnabled():
             _store().setValue(gpuselect.SETTING, self.adapter.currentData() or "")
         for name in self.EDITORS:
@@ -778,6 +796,8 @@ class SettingsDialog(QDialog):
         ask.reset()
         for box in self.question_boxes.values():
             box.setCurrentIndex(max(0, box.findData("")))
+        for box in self.notice_boxes.values():
+            box.setChecked(True)
         QMessageBox.information(self, tr("詢問"), tr("之後每個問題都會再問一次。"))
 
     def _new_size_changed(self, *_):

@@ -1,140 +1,110 @@
-"""字幕: the words of several text clips of one track as one line each, edited together."""
+"""字幕的後期編輯 (subtitles.py): character times, split / merge / explode, 重新斷句, 找與取代, 逐字時間."""
 import os
 import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
-from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
-
-from kiasecut import edit  # noqa: E402
-from kiasecut.ui.subtitle_panel import SubtitlePanel  # noqa: E402
-from kiasecut.ui.timeline import Timeline, US  # noqa: E402
+from kiasecut import autosub, edit, subtitles  # noqa: E402
 from test_edit import S, proj  # noqa: E402
 
-APP = QApplication.instance() or QApplication([])
+
+def chars(text, a, step):
+    """Times of text's characters, each step long, from a."""
+    return [[a + k * step, a + (k + 1) * step] for k in range(len(text))]
 
 
-def texts():
-    p = proj()
-    a = edit.add_text(p, 4 * S, "two")
-    b = edit.add_text(p, 0, "one")              # same text track, earlier
-    c = edit.add_text(p, 8 * S, "three\nlines")
-    return p, [b, a, c]
-
-
-def track_of(p, cid):
-    return edit.find(p, cid)[0]
-
-
-class LineTests(unittest.TestCase):
-    def test_round_trip_keeps_line_breaks(self):
-        words = ["one", "two\nlines", ""]
-        text = "\n".join(edit.subtitle_line(w) for w in words)
-        self.assertEqual(text, "one\ntwo\\nlines\n")
-        self.assertEqual(edit.subtitle_lines(text + "\n\n"), ["one", "two\nlines"])
-
-    def test_set_texts(self):
-        p, (b, a, c) = texts()
-        edit.set_texts(p, {a["id"]: "TWO", c["id"]: "THREE"})
-        self.assertEqual([k["text"]["content"] for k in (b, a, c)], ["one", "TWO", "THREE"])
-        self.assertEqual(a["name"], "TWO")
-
-
-class PanelTests(unittest.TestCase):
-    def test_lines_in_time_order_and_apply(self):
-        p, clips = texts()
-        rows = p["tracks"]
-        panel = SubtitlePanel()
-        got = []
-        panel.textsEdited.connect(got.append)
-        panel.show_selection(rows, {k["id"] for k in clips})
-        self.assertFalse(panel.body.isHidden())
-        self.assertEqual(panel.editor.toPlainText(), "one\ntwo\nthree\\nlines")
-        panel.editor.setPlainText("一\ntwo\n三\\n行\n")
-        self.assertTrue(panel.apply_btn.isEnabled())
-        panel.apply()
-        self.assertEqual(got, [{clips[0]["id"]: "一", clips[2]["id"]: "三\n行"}])
-
-    def test_line_count_must_match(self):
-        p, clips = texts()
-        panel = SubtitlePanel()
-        panel.show_selection(p["tracks"], {k["id"] for k in clips})
-        panel.editor.setPlainText("a\nb")
-        self.assertFalse(panel.apply_btn.isEnabled())
-        self.assertIn("3", panel.count.text())
-
-    def test_unapplied_changes_survive_refresh_until_selection_changes(self):
-        p, clips = texts()
-        ids = {k["id"] for k in clips}
-        panel = SubtitlePanel()
-        panel.show_selection(p["tracks"], ids)
-        panel.editor.setPlainText("x\ny\nz")
-        panel.show_selection(p["tracks"], ids)              # a frame later
-        self.assertEqual(panel.editor.toPlainText(), "x\ny\nz")
-        panel.show_selection(p["tracks"], ids - {clips[0]["id"]})
-        self.assertEqual(panel.editor.toPlainText(), "two\nthree\\nlines")
-        clips[1]["text"]["content"] = "undone"              # an undo, with nothing typed
-        panel.show_selection(p["tracks"], ids - {clips[0]["id"]})
-        self.assertEqual(panel.editor.toPlainText(), "undone\nthree\\nlines")
-
-    def test_only_text_clips_of_one_track(self):
-        p, clips = texts()
-        panel = SubtitlePanel()
-        panel.show_selection(p["tracks"], {clips[0]["id"], "c1"})   # c1: a picture on another track
-        self.assertTrue(panel.body.isHidden())
-        panel.show_selection(p["tracks"], set())
-        self.assertTrue(panel.body.isHidden())
-
-
-CTRL = Qt.ControlModifier
-
-
-class CtrlDragTests(unittest.TestCase):
-    """Ctrl + press on a clip and drag on: the clips the box reaches follow the first one."""
+class Subtitles(unittest.TestCase):
     def setUp(self):
-        self.p, self.clips = texts()
-        self.tl = Timeline()
-        self.tl.resize(1400, 300)
-        self.tl.set_project(self.p)
-        self.tl.px_per_s, self.tl.scroll_s = 100.0, 0.0
-        self.tl._layout()
-        self.row = next(i for i, t in enumerate(self.tl.rows) if any(c["type"] == "text" for c in t["clips"]))
+        self.p = proj()
+        self.clips = edit.add_subtitles(self.p, [(0, 2 * S, "今天天氣很好", chars("今天天氣很好", 0, S // 3)),
+                                                 (3 * S, 5 * S, "hello big world", None)])
+        self.a, self.b = self.clips
+        self.track = edit.find(self.p, self.a["id"])[0]
 
-    def at(self, c):
-        return QPoint(round(self.tl._x((c["start_us"] + c["duration_us"] / 2) / US)),
-                      round(self.tl.tops[self.row] + self.tl.row_h(self.row) / 2))
+    def content(self, c):
+        return edit.find(self.p, c["id"])[1]["text"]["content"]
 
-    def sweep(self, first, last):
-        tl = self.tl
-        QTest.mousePress(tl, Qt.LeftButton, CTRL, self.at(first))
-        QTest.mouseMove(tl, (self.at(first) + self.at(last)) / 2)
-        QTest.mouseMove(tl, self.at(last))
-        QTest.mouseRelease(tl, Qt.LeftButton, CTRL, self.at(last))
+    def test_times_kept_and_spread(self):
+        self.assertEqual(subtitles.times(self.a)[2], [2 * (S // 3), 3 * (S // 3)])
+        t = subtitles.times(self.b)
+        self.assertEqual(len(t), len("hello big world"))
+        self.assertEqual(t[0][0], 3 * S)
+        self.assertEqual(t[-1][1], 5 * S)
 
-    def test_first_unselected_selects_the_rest(self):
-        a, b, c = self.clips
-        self.tl.set_selection({b["id"]}, b["id"])
-        self.sweep(a, c)
-        self.assertEqual(self.tl.selected_ids, {a["id"], b["id"], c["id"]})
+    def test_times_follow_a_move_and_an_edit_elsewhere(self):
+        self.a["start_us"] += 10 * S
+        self.assertEqual(subtitles.times(self.a)[1][0], 10 * S + S // 3)
+        self.a["text"]["content"] = "今天天氣真的很好"            # (changed in 屬性: 很 keeps its time)
+        t = subtitles.times(self.a)
+        self.assertEqual(len(t), 8)
+        self.assertEqual(t[6][0], 10 * S + 4 * (S // 3))
 
-    def test_first_selected_deselects_the_rest(self):
-        a, b, c = self.clips
-        self.tl.set_selection({a["id"], c["id"]}, a["id"])
-        self.sweep(a, c)
-        self.assertEqual(self.tl.selected_ids, set())       # b was not selected: it stays out
+    def test_split_at_a_character(self):
+        right = subtitles.split_at(self.p, self.a["id"], 4)
+        self.assertEqual(self.content(self.a), "今天天氣")
+        self.assertEqual(self.content(right), "很好")
+        self.assertEqual(right["start_us"], 4 * (S // 3))
+        self.assertEqual(subtitles.times(right)[0][0], right["start_us"])
+        with self.assertRaises(edit.EditError):
+            subtitles.split_at(self.p, right["id"], 0)
 
-    def test_ctrl_click_still_toggles(self):
-        a, b, _ = self.clips
-        self.tl.set_selection({a["id"]}, a["id"])
-        QTest.mouseClick(self.tl, Qt.LeftButton, CTRL, self.at(b))
-        self.assertEqual(self.tl.selected_ids, {a["id"], b["id"]})
-        QTest.mouseClick(self.tl, Qt.LeftButton, CTRL, self.at(a))
-        self.assertEqual(self.tl.selected_ids, {b["id"]})
+    def test_split_with_typed_words(self):
+        right = subtitles.split_at(self.p, self.b["id"], 6, new_text="hello small world")
+        self.assertEqual(self.content(self.b), "hello")
+        self.assertEqual(self.content(right), "small world")
+
+    def test_merge(self):
+        c = subtitles.merge(self.p, self.a["id"], self.b["id"])
+        self.assertEqual(self.content(c), "今天天氣很好hello big world")
+        self.assertEqual(edit.end(c), 5 * S)
+        self.assertEqual(len([k for k in self.track["clips"] if k["type"] == "text"]), 1)
+        self.assertEqual(subtitles.times(c)[1][0], S // 3)
+        p2 = proj()
+        x, y = edit.add_subtitles(p2, [(0, S, "hello", None), (S, 2 * S, "world", None)])
+        self.assertEqual(subtitles.merge(p2, x["id"], y["id"])["text"]["content"], "hello world")
+
+    def test_explode(self):
+        pieces = subtitles.explode(self.p, self.a["id"], "char")
+        self.assertEqual([self.content(c) for c in pieces], list("今天天氣很好"))
+        self.assertEqual([c["start_us"] for c in pieces], [k * (S // 3) for k in range(6)])
+        words = subtitles.explode(self.p, self.b["id"], "word")
+        self.assertEqual([self.content(c) for c in words], ["hello", "big", "world"])
+
+    def test_regroup(self):
+        new = subtitles.regroup(self.p, [self.a["id"], self.b["id"]], max_chars=3, pause_us=10 * S)
+        self.assertEqual([self.content(c) for c in new], ["今天天", "氣很好", "hello", "big", "world"])
+        self.assertEqual(new[1]["start_us"], 3 * (S // 3))
+        new = subtitles.regroup(self.p, [c["id"] for c in new], max_chars=40, pause_us=10 * S)
+        self.assertEqual([self.content(c) for c in new], ["今天天氣很好hello big world"])
+
+    def test_replace_all(self):
+        n = subtitles.replace_all(self.p, [self.a["id"], self.b["id"]], "天氣", "天气")
+        self.assertEqual(n, 1)
+        self.assertEqual(self.content(self.a), "今天天气很好")
+        self.assertEqual(subtitles.times(self.a)[4][0], 4 * (S // 3))
+        with self.assertRaises(edit.EditError):
+            subtitles.replace_all(self.p, [self.a["id"]], "沒有", "x")
+
+    def test_set_char_times(self):
+        t = subtitles.times(self.a)
+        t[1] = [S // 2, S // 2 + 1000]
+        subtitles.set_char_times(self.p, self.a["id"], t)
+        self.assertEqual(subtitles.times(self.a)[1], [S // 2, S // 2 + 1000])
+        self.assertGreaterEqual(subtitles.times(self.a)[2][0], S // 2)     # (kept in order)
+
+    def test_srt_items(self):
+        srt = autosub.to_srt(subtitles.items(self.track))
+        self.assertIn("今天天氣很好", srt)
+        self.assertEqual(len(autosub.parse_srt(srt)), 2)
+
+    def test_lines_of_keeps_character_times(self):
+        toks = [(0, 300, "就"), (300, 600, "會"), (600, 700, "，"), (1000, 1400, " hi")]
+        out = autosub.lines_of(toks, 20, 10 ** 9)
+        self.assertEqual(out[0][3], [[0, 300], [300, 600]])
+        self.assertEqual(out[1][2], "hi")
+        self.assertEqual(len(out[1][3]), 2)
 
 
 if __name__ == "__main__":

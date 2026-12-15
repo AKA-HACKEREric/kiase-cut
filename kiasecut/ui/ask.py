@@ -1,6 +1,7 @@
 """Questions with 不再詢問: each yes / no question the program asks has a key; ticking 不再詢問
 remembers the answer given then (QSettings ask/<key>: "yes" or "no") and the question is not
 asked again. 設定 > 詢問 resets them all or sets each (每次詢問 / 一律「是」 / 一律「否」).
+Notices (NOTICES) are told, not asked: ticking 不再提醒 stops one (ask/notice_<key>: "off"); 設定 > 詢問 turns each on or off.
 Questions whose wrong remembered answer would lose work for good (unsaved changes, deleting
 for ever) are not here: they are always asked."""
 from PySide6.QtCore import QSettings
@@ -32,6 +33,9 @@ QUESTIONS = {                                    # key: what it asks, as the set
     "paste_svg": N_("貼上 SVG：「是」貼成向量圖、「否」貼成純文字（Ctrl+Shift+V 貼另一種）"),
     "delete_rack": N_("刪除還有片段在用的全局參數"),
     "kdesign_keep_layers": N_("KiaseDesign 刪掉的圖層在這裡有改動：「是」保留、「否」一起刪掉"),
+}
+NOTICES = {                                      # key: what it tells, as the settings list it
+    "background_download": N_("在背景下載時，告訴我去哪裡看進度"),
 }
 ANSWERS = (("", N_("每次詢問")), ("yes", N_("一律「是」")), ("no", N_("一律「否」")))
 
@@ -69,3 +73,27 @@ def question(parent, key, title, text):
     if again.isChecked():
         remember(key, "yes" if yes else "no")
     return yes
+
+
+def notice_on(key):
+    return QSettings(*SETTINGS).value("ask/notice_" + key, "") != "off"
+
+
+def set_notice(key, on):
+    s = QSettings(*SETTINGS)
+    if on:
+        s.remove("ask/notice_" + key)
+    else:
+        s.setValue("ask/notice_" + key, "off")
+
+
+def notice(parent, key, title, text):
+    """Tell text, unless 不再提醒 was ticked for key before."""
+    if not notice_on(key):
+        return
+    box = QMessageBox(QMessageBox.Information, title, text, QMessageBox.Ok, parent)
+    again = QCheckBox(tr("不再提醒"))
+    box.setCheckBox(again)
+    box.exec()
+    if again.isChecked():
+        set_notice(key, False)

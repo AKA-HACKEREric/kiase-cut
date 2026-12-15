@@ -37,10 +37,10 @@ from .menukeys import Menu
 LEFT = ("library", "assets", "vfx", "compounds", "transitions", "soundlib")    # the browsers by kind (browsers.py): 本專案 / 我的 Library / 內建 in each
 SIDE = ("inspector", "effects", "mask", "beats", "subtitles", "curves", "rack")
 TOOLS = ("tools",)                                    # the tool bar (toolstrip.py): the 製圖 layout's, a panel to open in the others
-WITH_TIMELINE = ("nodes", "keysheet")                  # side panels that sit with the timeline: they want room
+WITH_TIMELINE = ("nodes", "keysheet", "subtitle_list")  # side panels that sit with the timeline: they want room
 TITLES = {"library": N_("素材"), "assets": N_("基礎物件"), "vfx": "VFX", "compounds": N_("複合片段"), "transitions": N_("轉場"),
           "preview": N_("預覽"), "tools": N_("工具"), "layers": N_("圖層"), "inspector": N_("屬性"), "effects": N_("效果"), "soundlib": N_("聲音效果預設"), "mask": N_("遮罩"), "beats": N_("節拍"),
-          "subtitles": N_("字幕"), "curves": N_("關鍵幀曲線"), "rack": N_("全局參數架"), "nodes": N_("節點"), "keysheet": N_("關鍵幀"), "timeline": N_("時間線")}
+          "subtitles": N_("字幕"), "curves": N_("關鍵幀曲線"), "rack": N_("全局參數架"), "nodes": N_("節點"), "keysheet": N_("關鍵幀"), "subtitle_list": N_("字幕列表"), "timeline": N_("時間線")}
 ORDER = LEFT + ("preview",) + TOOLS + SIDE + WITH_TIMELINE + ("layers", "timeline")
 USED = SIDE + WITH_TIMELINE                  # the panels the one in use (Panels.active) can be
 NOTES = {"compounds": N_("這個專案沒有複合片段"), "layers": N_("開啟靜態片段（一張圖片）才有圖層"),
@@ -74,7 +74,7 @@ class Spec:
 
 def _arrange_main(ident):
     if ident == "design":                     # as the design programs have it: the picture big in the middle with the tool bar lying above it and the
-        closed = ("curves", "beats", "subtitles", "timeline", "keysheet", "transitions")    # nodes below, the browsers on the left, properties and layers on the
+        closed = ("curves", "beats", "subtitles", "timeline", "keysheet", "subtitle_list", "transitions")    # nodes below, the browsers on the left, properties and layers on the
         #                                                           right (no timeline: it would hold the column as wide as itself; 視窗 opens it)
         browsers = Split(V, [Group(["assets", "library", "vfx"], "assets"), Group(["compounds"])], [530, 350])
         middle = Split(V, [Group(["tools"]), Group(["preview"]), Group(["nodes"])], [54, 642, 187])
@@ -103,7 +103,7 @@ def family(key):
 
 
 MAIN = Spec(ORDER, TITLES, NOTES, USED, FAMILIES, _arrange_main, beside={"tools": ("preview", "left")}, active="inspector",
-            optional=TOOLS + ("soundlib",), bars=TOOLS)
+            optional=TOOLS + ("soundlib", "subtitle_list"), bars=TOOLS)
 
 
 class Dock(QWidget):

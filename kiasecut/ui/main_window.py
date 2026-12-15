@@ -74,12 +74,13 @@ from .project_manager import ProjectManager
 from .settings_dialog import SettingsDialog
 from .still_dialog import StillDialog
 from .subtitle_panel import SubtitlePanel
+from .subtitle_list import SubtitleList
 from .userlib_panel import UserLibraryPanel
 from .browsers import CATEGORY_BROWSER as BROWSER_OF, LazyPage, MinePage, SourceBrowser
 from .vfx_panel import VfxPanel, dropped_fx
 from .vfxnodes import dropped_vfx
 from .vfxnodes import VfxNodePanel
-from . import androidbar, androidfiles, appevents, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
+from . import androidbar, androidfiles, appevents, autosub_dialog, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
 from .livesync import LiveSync
 from .rack_panel import RackPanel
 from .steadylabel import SteadyLabel
@@ -807,6 +808,11 @@ class MainWindow(QMainWindow):
         beat_scroll.setWidgetResizable(True)
         self.subtitles = SubtitlePanel()
         self.subtitles.textsEdited.connect(lambda contents: self.apply("批量修改文字", edit.set_texts, contents))
+        self.subtitle_list = SubtitleList()             # 字幕列表 (subtitle_list.py): cut and join the lines of a track
+        self.subtitle_list.run = lambda label, fn, *a: self.apply(label, fn, *a)
+        self.subtitle_list.tracks_source = lambda: self.container()["tracks"] if self.proj else []
+        self.subtitle_list.seekRequested.connect(lambda us: self.seek(round(us / US * self.fps)))
+        self.subtitle_list.clipPicked.connect(self.pick_subtitle_clip)
 
         def tool(name, tip, fn, checkable=False):
             b = QPushButton()
@@ -1228,7 +1234,7 @@ class MainWindow(QMainWindow):
             "library": self.browsers["library"], "assets": self.browsers["assets"], "vfx": self.browsers["vfx"],
             "compounds": self.browsers["compounds"], "transitions": self.browsers["transitions"], "preview": center, "inspector": scroll, "effects": self.effects_host, "soundlib": self.clip_sound.library,
             "mask": mask_scroll, "beats": beat_scroll, "subtitles": self.subtitles, "curves": curve_scroll, "rack": self.rack_panel,
-            "nodes": self.nodes, "keysheet": self.keysheet, "timeline": lower, "layers": self.layers_dock,
+            "nodes": self.nodes, "keysheet": self.keysheet, "subtitle_list": self.subtitle_list, "timeline": lower, "layers": self.layers_dock,
             "tools": ToolStrip(self)})
         self.tool_strip = self.panels["tools"].widget()
         self.panels.set_usable("layers", False)
@@ -1242,6 +1248,7 @@ class MainWindow(QMainWindow):
         self.panels.maximizedChanged.connect(
             lambda key, on: nd.set_fullscreen_mode(on) if key == "nodes" else None)
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
+        self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
         for key, split in (("split/curves", cv.split), ("split/component", self.tl_split),
                            ("split/layers", self.layers.split)):     # where their lines were dragged to
             state = self.settings().value(key)
@@ -1459,6 +1466,7 @@ class MainWindow(QMainWindow):
         add(m, N_("全選片段"), lambda: self.timeline.select_all())
         add(m, N_("取消選取"), self.do_deselect)
         add(m, N_("新增文字"), self.do_text)
+        add(m, N_("自動字幕…"), self.do_auto_subtitles)
         viz_menu = m.addMenu(tr("新增 Audio Visualizer"))
         for kind, name in viz.KINDS.items():
             add(viz_menu, name, lambda _=False, k=kind: self.add_visualizer(k))
@@ -4122,6 +4130,54 @@ class MainWindow(QMainWindow):
     def do_text(self):
         if self.proj:
             self.apply("新增文字", edit.add_text, self.edge_us(), select=lambda c: c["id"])
+
+    def do_auto_subtitles(self):
+        """自動字幕…: the selected sound clip's speech written as text clips (autosub.py), on a track of the user's choice."""
+        clips = [c for c in self.timeline.selected_clips_primary_first() if edit.has_sound(c) and c.get("media")]
+        if not self.proj or not clips:
+            self.statusBar().showMessage(tr("先在時間軸上選取有聲音的片段"), 3000)
+            return
+        self.watch_downloads()
+        dlg = autosub_dialog.AutoSubDialog(clips, self.container()["tracks"], self)
+        proj, level = self.proj, list(self.path_ids)
+
+        def made(items, tid):
+            if self.proj is not proj or list(self.path_ids) != level:     # (在背景下載: the words came after leaving that timeline)
+                self.statusBar().showMessage(tr("自動字幕做好了，但已經不在原本的時間線上，沒有放進去"), 10000)
+                return
+            self.subtitles_made(self.apply("自動字幕", edit.add_subtitles, items, tid))
+        dlg.resultReady.connect(made)
+        dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
+        dlg.exec()
+
+    def watch_downloads(self):
+        """The status bar says when a download (downloads.py, 在背景下載 or 設定 ▸ 下載) ends."""
+        if getattr(self, "_watching_downloads", False):
+            return
+        self._watching_downloads = True
+        from . import downloads
+        m = downloads.manager()
+
+        def ended(key, state):
+            name, job = m.items[key].name, m.job(key)
+            if state == downloads.DONE:
+                self.statusBar().showMessage(tr("「{name}」下載好了").format(name=name), 8000)
+            elif state == downloads.FAILED and job:
+                self.statusBar().showMessage(tr("「{name}」下載失敗：{e}").format(name=name, e=job.error), 10000)
+        m.finished.connect(ended)
+
+    def subtitles_made(self, clips):
+        """自動字幕 is done: the 字幕列表 shows its track."""
+        if clips:
+            self.panels.show("subtitle_list")
+            self.subtitle_list.show_level(self.container()["tracks"], {clips[0]["id"]})
+
+    def pick_subtitle_clip(self, cid):
+        """A line clicked in the 字幕列表: its clip is the timeline's selection."""
+        self.timeline.selected_id = cid
+        self.timeline.selected_ids = {cid}
+        self.timeline.update()
+        self.refresh_inspector()
 
     def apply_each(self, label, fn, ids, *args, merge=None):
         """fn(level, clip id, *args) for every clip of a selection, as one undo step."""
@@ -7172,8 +7228,13 @@ class MainWindow(QMainWindow):
             panel.fadeChosen.connect(lambda cid, fade: self.on_transition_action("sound", cid, fade))
             panel.paramChosen.connect(lambda cid, pid, v: self.on_transition_action("param", cid, (pid, v)))
 
+    def refresh_subtitle_list(self):
+        if self.subtitle_list.isVisible():
+            self.subtitle_list.show_level(self.container()["tracks"] if self.proj else [], self.timeline.selected_ids)
+
     def refresh_inspector(self):
         sel = self.timeline.selected
+        self.refresh_subtitle_list()
         shown = frozenset(c["id"] for c in self.timeline.selected_clips() if (c.get("asset") or {}).get("family") == "empty") \
             if self.proj else frozenset()
         if shown != getattr(self, "_empties_shown", frozenset()):     # 空物體 show while they are selected: draw again
@@ -7816,6 +7877,8 @@ class MainWindow(QMainWindow):
             self.fullscreen.set_position(pos, self.length, self.fps)
         self.timeline.set_position(pos, follow=self.playing or getattr(self, "follow", True), playing=self.playing)
         self.show_time()
+        if self.subtitle_list.isVisible():
+            self.subtitle_list.set_playhead(round(self.playhead_us()))
         if self.audio_page_open():
             self.audio_page.after_frame(img)
         sel = self.timeline.selected
@@ -8790,6 +8853,7 @@ class MainWindow(QMainWindow):
                              **self.ram_cache_settings())
         if page:
             QTimer.singleShot(0, dlg, lambda: dlg.show_setting(page, field))
+        self.watch_downloads()
         rescale = []                                     # (界面縮放 changed: the offer to restart waits for the dialog to close)
         dlg.applied.connect(lambda v: rescale.append(self.apply_settings(v, offer_restart=False)))   # (確定, and 套用 with the dialog still open)
         dlg.exec()

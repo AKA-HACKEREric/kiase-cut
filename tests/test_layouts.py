@@ -81,7 +81,7 @@ class PanelTests(unittest.TestCase):
 
     def test_edit_layout_tabs(self):
         self.assertEqual(self.group("library").panels, ["library", "assets", "vfx", "compounds", "transitions", "soundlib"])
-        self.assertEqual(self.group("timeline").panels, ["timeline", "nodes", "keysheet"])   # (the layers of a picture take the timeline's place; no tab)
+        self.assertEqual(self.group("timeline").panels, ["timeline", "nodes", "keysheet", "subtitle_list"])   # (the layers of a picture take the timeline's place; no tab)
         self.assertEqual(self.group("preview").panels, ["preview"])
         self.assertTrue(self.pn["preview"].isVisible() and self.pn["library"].isVisible() and self.pn["timeline"].isVisible())
         self.assertFalse(self.pn["assets"].isVisible())                      # (behind the front tab)
@@ -90,7 +90,7 @@ class PanelTests(unittest.TestCase):
 
     def test_design_layout_closes_some(self):
         self.pn.arrange("design")
-        self.assertEqual(sorted(self.pn.closed()), ["beats", "curves", "keysheet", "subtitles", "timeline", "transitions"])
+        self.assertEqual(sorted(self.pn.closed()), ["beats", "curves", "keysheet", "subtitle_list", "subtitles", "timeline", "transitions"])
         self.assertEqual(self.group("tools").panels, ["tools"])              # (the tool bar is the 製圖 layout's own)
         self.assertEqual(self.group("layers").panels, ["layers"])
         self.assertEqual(self.group("nodes").panels, ["nodes"])
@@ -435,7 +435,7 @@ class PanelTests(unittest.TestCase):
         self.pn.float_dock(self.pn["nodes"])
         self.pn.dock_back(self.group("nodes"))
         QApplication.processEvents()
-        self.assertEqual(self.group("timeline").panels, ["timeline", "keysheet", "nodes"])
+        self.assertEqual(self.group("timeline").panels, ["timeline", "keysheet", "subtitle_list", "nodes"])
         self.assertEqual(self.group("timeline").current, "timeline")
         self.assertTrue(self.pn["timeline"].isVisible())
 

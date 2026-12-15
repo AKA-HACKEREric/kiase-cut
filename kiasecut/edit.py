@@ -845,6 +845,41 @@ def add_text(proj, at_us, content=None, duration_us=None, track_id=None, style=N
     return clip
 
 
+SUBTITLE_STYLE = {"size": 5.0, "stroke_on": True, "stroke": 3.0, "stroke_color": [0.0, 0.0, 0.0], "align": "center"}
+SUBTITLE_Y = -0.38                              # (canvas fractions, y is up: near the bottom)
+
+
+def add_subtitles(proj, items, track_id=None):
+    """自動字幕's result: one text clip for each (start_us, end_us, words[, times of its characters]) of items, all on one
+    picture track - track_id's when that is a free picture track, else a new one on top. Returns the clips."""
+    from . import subtitles
+    if not items:
+        raise EditError(tr("沒有辨識到任何話"))
+    track = None
+    if track_id is not None:
+        track = track_by_id(proj, track_id)
+        if track["kind"] == "audio" or project.locked(track):
+            raise EditError(tr("字幕要放在沒有鎖定的畫面軌道上"))
+    else:
+        track = add_track(proj, "video")
+        track["name"] = tr("字幕")
+    clips = []
+    for a, b, words, *more in items:
+        if free_range(track, int(a), int(b)) is None:
+            continue                                # (taken by something else: that line is left out)
+        if b - a < MIN_US:
+            continue
+        c = add_text(proj, a, words, b - a, track["id"], SUBTITLE_STYLE)
+        c["transform"]["y"] = SUBTITLE_Y
+        if c["duration_us"] == b - a and c["text"]["content"] == words:
+            tms = more[0] if more and more[0] and len(more[0]) == len(words) else subtitles.spread(words, int(a), int(b))
+            subtitles.store(c, [[min(max(x, a), b), min(max(y, a), b)] for x, y in tms])
+        clips.append(c)
+    if not clips:
+        raise EditError(tr("那條軌道上沒有空位"))
+    return clips
+
+
 def new_track_id(proj):
     ids = {t["id"] for t in proj["tracks"]}
     n = len(ids)
