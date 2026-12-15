@@ -117,6 +117,16 @@ class SubtitleListWindow(unittest.TestCase):
         self.assertGreater(t[0][1], S // 2)
         self.assertEqual(t[0][1], t[1][0])
 
+    def test_the_picked_row_is_not_the_accent_colour_and_the_editor_hides_the_words_under_it(self):
+        from PySide6.QtGui import QPalette
+        from kiasecut import theme
+        pal = self.panel.table.palette()
+        self.assertEqual(pal.color(QPalette.Highlight).name(), theme.q("panel").name())     # (the sheet's faint fill is all that shows)
+        self.assertEqual(pal.color(QPalette.HighlightedText).name(), theme.q("text").name())
+        ed = self.edit_row(0, 2)
+        self.assertIn("background", ed.styleSheet())
+        self.assertNotIn("transparent", ed.styleSheet())
+
 
 if __name__ == "__main__":
     unittest.main()

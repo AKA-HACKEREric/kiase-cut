@@ -17,13 +17,13 @@ Every change is one undo step through the main window (run: MainWindow.apply).
 """
 import os
 
-from PySide6.QtCore import QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QEvent, QRectF, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QHeaderView, QLineEdit, QMenu, QPushButton, QSpinBox, QStyledItemDelegate,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
-from .. import autosub, edit, subtitles
+from .. import autosub, edit, subtitles, theme
 from ..i18n import N_, tr
 
 US = 1_000_000
@@ -82,6 +82,7 @@ class Delegate(QStyledItemDelegate):
 
     def createEditor(self, parent, option, index):
         ed = LineEditor(parent)
+        ed.setStyleSheet(f"QLineEdit {{ background: {theme.css('raised')}; }}")      # (opaque: the cell's own words are not seen through it)
         row = index.row()
         p = self.panel
         ed.cut.connect(lambda pos: p.key_action(row, ed, "cut", pos))
@@ -326,6 +327,7 @@ class SubtitleList(QWidget):
         self.table.verticalHeader().setDefaultSectionSize(26)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
+        self._tint()
         self.delegate = Delegate(self)
         self.table.setItemDelegateForColumn(2, self.delegate)
         self.table.itemSelectionChanged.connect(self._picked)
@@ -337,6 +339,19 @@ class SubtitleList(QWidget):
         self.strip.seek.connect(self.seekRequested.emit)
         self.strip.cutAt.connect(lambda cid, i: self._cut(cid, i))
         lay.addWidget(self.strip)
+
+    def _tint(self):
+        """The picked row as every list of the window shows it: the style sheet lays the text colour faintly over the row, but
+        over the palette's accent colour here (a light accent made the white words unreadable): that one is made the list's own."""
+        pal = self.table.palette()
+        pal.setColor(QPalette.Highlight, theme.q("panel"))
+        pal.setColor(QPalette.HighlightedText, theme.q("text"))
+        self.table.setPalette(pal)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.PaletteChange and hasattr(self, "table"):
+            self._tint()
 
     # -- what is shown --------------------------------------------------------------------------
     def show_level(self, tracks, selected_ids=()):

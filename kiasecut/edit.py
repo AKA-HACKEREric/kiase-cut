@@ -281,6 +281,40 @@ def move(proj, clip_id, start_us, track_id=None):
     return c
 
 
+def _room(t, c):
+    """free_range around clip c on track t - but a text clip's neighbours that are text too (subtitle lines) do not count:
+    stretching it over them overwrites them (_overwrite)."""
+    if c.get("type") != "text":
+        return free_range(t, c["start_us"], end(c), ignore=c)
+    view = {"clips": [k for k in t["clips"] if k is c or k.get("type") != "text"]}
+    return free_range(view, c["start_us"], end(c), ignore=c)
+
+
+def _overwrite(proj, t, c, lo, hi):
+    """Text clip c now covers [lo, hi) of its track t: the other text clips there are cut back to it, and the ones inside it
+    are removed (a subtitle line stretched over the next one takes its place)."""
+    if c.get("type") != "text" or hi <= lo:
+        return
+    for k in list(t["clips"]):
+        if k is c or k.get("type") != "text":
+            continue
+        a, b = k["start_us"], end(k)
+        if b <= lo or a >= hi:
+            continue
+        if a < lo and b > hi:                                   # (c lies inside it: not what a trim of c's edge makes)
+            continue
+        if a >= lo and b <= hi or (a < lo and lo - a < MIN_US) or (b > hi and b - hi < MIN_US):
+            delete(proj, k["id"])
+        elif a < lo:                                            # its tail is under c
+            k["duration_us"] = int(lo - a)
+        else:                                                   # its head is under c
+            d = int(hi - a)
+            k["start_us"] = int(hi)
+            k["duration_us"] = int(b - hi)
+            k["source_start_us"] = max(0, round(k.get("source_start_us", 0) + d * project.speed(k)))
+            shift_keys(k, d)
+
+
 def trim_start(proj, clip_id, new_start_us):
     """Move the clip's left edge, keeping its right edge and its content in place."""
     t, c = find(proj, clip_id)
@@ -291,7 +325,7 @@ def trim_start(proj, clip_id, new_start_us):
             new_start_us = max(new_start_us, c["start_us"] - c.get("source_start_us", 0) / project.speed(c))
         new_start_us += _grow_group_left(proj, g, new_start_us)
     e = end(c)
-    rng = free_range(t, c["start_us"], e, ignore=c)
+    rng = _room(t, c)
     lo = rng[0]
     if c["type"] in ("video", "audio", "compound", "group") and not project.is_static(c):
         lo = max(lo, c["start_us"] - c.get("source_start_us", 0) / project.speed(c))    # not before the source
@@ -300,6 +334,7 @@ def trim_start(proj, clip_id, new_start_us):
     hi = e - MIN_US
     new_start_us = int(min(max(new_start_us, lo), hi))
     d = new_start_us - c["start_us"]
+    _overwrite(proj, t, c, new_start_us, c["start_us"])
     c["start_us"] = new_start_us
     c["duration_us"] = e - new_start_us
     c["source_start_us"] = max(0, round(c.get("source_start_us", 0) + d * project.speed(c)))
@@ -310,7 +345,7 @@ def trim_start(proj, clip_id, new_start_us):
 def trim_end(proj, clip_id, new_end_us):
     """Move the clip's right edge."""
     t, c = find(proj, clip_id)
-    rng = free_range(t, c["start_us"], end(c), ignore=c)
+    rng = _room(t, c)
     hi = rng[1]
     src_len = source_length(c)
     if src_len is not None and project.frozen(c) is None:      # (a frozen clip can be any length)
@@ -321,6 +356,7 @@ def trim_end(proj, clip_id, new_end_us):
         hi = min(hi, group_end(g))                               # (not out of it)
     lo = c["start_us"] + MIN_US
     new_end_us = int(max(min(new_end_us, hi), lo))
+    _overwrite(proj, t, c, end(c), new_end_us)
     c["duration_us"] = new_end_us - c["start_us"]
     return c
 

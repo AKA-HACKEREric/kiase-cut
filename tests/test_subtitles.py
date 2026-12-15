@@ -26,6 +26,35 @@ class Subtitles(unittest.TestCase):
     def content(self, c):
         return edit.find(self.p, c["id"])[1]["text"]["content"]
 
+    def test_stretching_a_line_over_the_next_one_overwrites_it(self):
+        before = subtitles.times(self.b)
+        edit.trim_end(self.p, self.a["id"], 4 * S)
+        self.assertEqual(edit.find(self.p, self.a["id"])[1]["duration_us"], 4 * S)
+        b = edit.find(self.p, self.b["id"])[1]
+        self.assertEqual((b["start_us"], edit.end(b)), (4 * S, 5 * S))              # (its head is under the first one now)
+        for (x0, x1), (y0, y1) in zip(subtitles.times(b), before):
+            self.assertEqual((x0, x1), (min(max(y0, 4 * S), 5 * S), min(max(y1, 4 * S), 5 * S)))   # (what is said is said when it was)
+        edit.trim_end(self.p, self.a["id"], 6 * S)                                   # (all of it: gone)
+        self.assertEqual([c["id"] for c in subtitles.lines(self.track)], [self.a["id"]])
+        self.assertEqual(edit.end(edit.find(self.p, self.a["id"])[1]), 6 * S)
+
+    def test_stretching_a_line_back_over_the_one_before_cuts_its_tail(self):
+        edit.trim_start(self.p, self.b["id"], 1 * S)
+        a = edit.find(self.p, self.a["id"])[1]
+        self.assertEqual(edit.end(a), 1 * S)
+        b = edit.find(self.p, self.b["id"])[1]
+        self.assertEqual((b["start_us"], edit.end(b)), (1 * S, 5 * S))
+
+    def test_only_other_text_is_overwritten(self):
+        edit.trim_end(self.p, self.b["id"], 9 * S)
+        self.assertEqual(edit.end(edit.find(self.p, self.b["id"])[1]), 9 * S)         # (nothing else on the subtitle track)
+        track = edit.find(self.p, self.a["id"])[0]
+        track["clips"].append({"id": "pic", "type": "video", "name": "v", "start_us": 10 * S, "duration_us": S,
+                               "source_start_us": 0, "media": {"path": "x.mp4", "duration_us": 10 * S}})
+        edit.trim_end(self.p, self.b["id"], 12 * S)
+        self.assertEqual(edit.end(edit.find(self.p, self.b["id"])[1]), 10 * S)        # (a picture on the same track stops it)
+        self.assertIsNotNone(edit.find(self.p, "pic"))
+
     def test_times_kept_and_spread(self):
         self.assertEqual(subtitles.times(self.a)[2], [2 * (S // 3), 3 * (S // 3)])
         t = subtitles.times(self.b)
