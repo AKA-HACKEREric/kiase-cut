@@ -288,6 +288,22 @@ class GraphEditTests(unittest.TestCase):
         for n in (s, g, c):
             self.assertEqual((self.e["sources"][n]["w"], self.e["sources"][n]["h"]), (1.0, 1.0))
 
+    def test_dropped_particle_setting_makes_a_particle_system_node(self):
+        import types
+        from kiasecut import assets
+        from kiasecut.ui.main_window import MainWindow
+        p, eid = self.p, self.e["id"]
+        h = types.SimpleNamespace(node_clip=lambda: "c1", apply=lambda _n, fn: fn(p) or True, proj=p,
+                                  nodes=types.SimpleNamespace(level=None, select=lambda _n: None),
+                                  statusBar=lambda: types.SimpleNamespace(showMessage=lambda *a: None))
+        a = next(a for a in assets.ASSETS if a.cat == "particle")
+        MainWindow.on_node_media(h, eid, [assets.ident(a.key, "#fff", "#000"), assets.ident("shape.star", "#fff", "#000")], [], 10, 20)
+        ps = [n for n, node in self.e["graph"]["nodes"].items() if node.get("ref") == "builtin:particle_system"]
+        self.assertEqual(len(ps), 1)
+        for k, v in assets.particle_values(a.key.split(".", 1)[1]).items():
+            if ps[0] + "." + k in self.e["params"] and not isinstance(v, (list, tuple, dict)):
+                self.assertEqual(self.e["params"][ps[0] + "." + k], v, k)
+
     def test_dropped_text_preset_makes_a_text_node_with_its_looks(self):
         import types
         from kiasecut import textpresets

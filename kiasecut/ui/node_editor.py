@@ -1970,7 +1970,7 @@ class NodeEditor(QWidget):
                     sub = target.addMenu(tr("粒子"))
                     for a in assets.ASSETS:               # a 粒子系統 node that starts with the setting (all its parameters are the node's)
                         if a.cat == "particle":
-                            n = {"type": ng.FILTER, "ref": "builtin:particle_system", "set": assets.particle_values(a.key.split(".", 1)[1])}
+                            n = ng.particle_node(a.key)
                             sub.addAction(tr(a.name), lambda _=False, n=n: ask(n))
                             entries.add(path + " ▸ " + tr("粒子"), tr(a.name), n, also=(zh + " ▸ 粒子", a.name))
                 elif isinstance(it, str):

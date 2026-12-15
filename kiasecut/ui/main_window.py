@@ -10017,6 +10017,8 @@ class MainWindow(QMainWindow):
                 parsed = assets.parse(ident)
                 if parsed and parsed[0].cat in assets.NODE_CATS:      # (a shape, a solid or a gradient)
                     found.append(("asset", {"key": parsed[0].key, "colors": parsed[1:3]}))
+                elif parsed and parsed[0].cat == "particle":         # (a 粒子 setting: a 粒子系統 node that starts with it)
+                    found.append(("filter", nodegraph.particle_node(ident)))
                 continue
             if ident.startswith(assets.TEST_PREFIX):
                 it = self.test_picture(ident)
@@ -10052,7 +10054,7 @@ class MainWindow(QMainWindow):
             if info.get("kind") in ("image", "video") and info.get("width"):
                 found.append((info["kind"], self._node_media(info["kind"], path.replace("\\", "/"), info)))
         if not found:
-            self.statusBar().showMessage(tr("節點編輯器只收圖片、影片、複合片段、內建形狀、純色、漸變色和文字"), 4000)
+            self.statusBar().showMessage(tr("節點編輯器只收圖片、影片、複合片段、內建形狀、純色、漸變色、粒子和文字"), 4000)
             return
         made = []
         level = self.nodes.level
@@ -10062,6 +10064,9 @@ class MainWindow(QMainWindow):
                 if kind == "text":
                     nid = edit.add_graph_node(lvl, cid, eid, {"type": nodegraph.SOURCE, "kind": "text", "preset": media, **({"group": level} if level else {})}, x + 40 * i, y + 40 * i)
                     made.append(nid)
+                    continue
+                if kind == "filter":
+                    made.append(edit.add_graph_node(lvl, cid, eid, {**media, **({"group": level} if level else {})}, x + 40 * i, y + 40 * i))
                     continue
                 if kind == "asset":
                     nid = edit.add_graph_node(lvl, cid, eid, {"type": nodegraph.SOURCE, "kind": "shape", "asset": media, **({"group": level} if level else {})}, x + 40 * i, y + 40 * i)

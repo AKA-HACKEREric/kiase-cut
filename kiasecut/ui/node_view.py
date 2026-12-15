@@ -223,8 +223,12 @@ class GraphView(QGraphicsView):
         """The node a drag carries as a node of its own (made at once, carried, put down where it is let go): a node of the
         節點選擇器, or an effect of the VFX tab / a VFX Node (node_of_fx); else None."""
         from .node_picker import NODE_MIME
+        from .timeline import MEDIA_MIME
         from .vfx_panel import FX_MIME
         try:
+            if md.hasFormat(MEDIA_MIME):                   # (one 粒子 of 基礎物件 > 內建: a 粒子系統 node that starts with it)
+                ids = [i for i in bytes(md.data(MEDIA_MIME)).decode("utf-8").split(",") if i]
+                return ng.particle_node(ids[0]) if len(ids) == 1 and not ng.is_path_graph(self.editor.graph) else None
             if md.hasFormat(NODE_MIME):
                 return json.loads(bytes(md.data(NODE_MIME)).decode("utf-8"))
             if md.hasFormat(FX_MIME):

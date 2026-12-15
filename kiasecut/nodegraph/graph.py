@@ -328,6 +328,14 @@ def place_params():
 _asset_defs = {}
 
 
+def particle_node(ident):
+    """The 粒子系統 node a 粒子 setting of 基礎物件 > 內建 (assets.ident, or its preset key "particle.…") starts as, else None."""
+    parsed = assets.parse(ident) if str(ident).startswith(assets.PREFIX) else ((assets.get(ident),) if assets.get(ident) else None)
+    if not parsed or parsed[0].cat != "particle":
+        return None
+    return {"type": FILTER, "ref": fx.BUILTIN + assets.PT_FILE, "set": assets.particle_values(parsed[0].key.split(".", 1)[1])}
+
+
 def is_asset(node):
     return node.get("type") == SOURCE and node.get("kind") == "shape" and bool((node.get("asset") or {}).get("key"))
 

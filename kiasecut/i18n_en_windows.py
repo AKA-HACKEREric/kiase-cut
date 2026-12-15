@@ -1147,7 +1147,7 @@ TEXTS = {
     "軌道\u3000": "Track",
     "框選聲音": "Select sound area",
     "新增節點": "Add node",
-    "節點編輯器只收圖片、影片、複合片段、內建形狀、純色、漸變色和文字": "The node editor only takes pictures, videos, compounds, built-in shapes, solids, gradients and text",
+    "節點編輯器只收圖片、影片、複合片段、內建形狀、純色、漸變色、粒子和文字": "The node editor only takes pictures, videos, compounds, built-in shapes, solids, gradients, particles and text",
     "拖入節點": "Drag in node",
     "群組節點": "Group nodes",
     "拆開群組": "Ungroup nodes",

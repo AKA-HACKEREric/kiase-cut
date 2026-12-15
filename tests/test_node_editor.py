@@ -1360,6 +1360,22 @@ class NodeEditorTests(unittest.TestCase):
             md.setData(FX_MIME, payload)
             self.assertFalse(v._takes(md), payload)
 
+    def test_a_particle_setting_dragged_in_is_requested_as_a_particle_system_node(self):
+        from kiasecut.ui.timeline import MEDIA_MIME
+        ed = self.make()
+        got, media = [], []
+        ed.addRequested.connect(lambda *a: got.append(a))
+        ed.mediaDropped.connect(lambda *a: media.append(a))
+        a = next(a for a in assets.ASSETS if a.cat == "particle")
+        md = QMimeData()
+        md.setData(MEDIA_MIME, assets.ident(a.key, "#ffffff", "#000000").encode())
+        v = ed.view
+        v.dropEvent(QDropEvent(QPointF(v.mapFromScene(QPointF(50, 60))), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual(media, [])
+        self.assertEqual(len(got), 1)
+        self.assertEqual((got[0][1]["type"], got[0][1]["ref"]), (ng.FILTER, "builtin:particle_system"))
+        self.assertEqual(got[0][1]["set"], assets.particle_values(a.key.split(".", 1)[1]))
+
     def test_the_node_picker_is_off_to_begin_with_and_lists_the_add_menus_nodes(self):
         ed = self.make()
         self.assertFalse(ed.picker.isVisible())
