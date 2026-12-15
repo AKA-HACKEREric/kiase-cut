@@ -1181,6 +1181,40 @@ def apply_text_style(proj, clip_id, style):
     return c
 
 
+LOOK_TRANSFORM = ("x", "y", "scale", "scale_y", "rotation", "opacity")      # (a subtitle's place and size go with its look)
+
+
+def sync_text_look(level, source_id, target_ids):
+    """字幕 同步外觀: every text clip of target_ids gets the look of the text clip source_id - its font, size, colours, outline,
+    shadow, background, bold ... (STYLE_TEXT_FIELDS: what it has not, the target loses too) and where it stands and how big
+    (LOOK_TRANSFORM). The words, the times and what the clips are called stay. Locked tracks' clips are left. Returns the clips
+    changed."""
+    _, src = find(level, source_id)
+    if src["type"] != "text":
+        raise EditError(tr("先選一句文字"))
+    want = [i for i in dict.fromkeys(target_ids) if i != source_id]
+    done = []
+    for track, c in find_all(level, want) if want else ():
+        if c["type"] != "text" or project.locked(track):
+            continue
+        for k in STYLE_TEXT_FIELDS:
+            if k in src["text"]:
+                c["text"][k] = copy.deepcopy(src["text"][k])
+            else:
+                c["text"].pop(k, None)
+        c["text"].pop("styles", None)                   # (a look of some letters only: it is of this clip's words)
+        if c.get("transform") is not None and src.get("transform") is not None:
+            for k in LOOK_TRANSFORM:
+                if k in src["transform"]:
+                    c["transform"][k] = copy.deepcopy(src["transform"][k])
+                else:
+                    c["transform"].pop(k, None)
+        done.append(c)
+    if not done:
+        raise EditError(tr("沒有可以同步的文字片段"))
+    return done
+
+
 def text_box_mode(tx):
     """A text's 文字框 (TEXT_BOX_MODES): as big as its words, a fixed width it wraps in (the
     height follows), or a fixed width and height."""

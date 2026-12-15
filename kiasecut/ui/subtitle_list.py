@@ -276,6 +276,16 @@ class SubtitleList(QWidget):
         regroup = QPushButton(tr("重新斷句…"))
         regroup.clicked.connect(self.ask_regroup)
         top.addWidget(regroup)
+        self.sync_btn = QToolButton()
+        self.sync_btn.setText(tr("同步外觀"))
+        self.sync_btn.setToolTip(tr("把目前這一句的外觀（字體、大小、顏色、外框、陰影、背景、粗體、位置…）套用到其他字幕；文字和時間不變"))
+        self.sync_btn.setPopupMode(QToolButton.InstantPopup)
+        sm = QMenu(self.sync_btn)
+        self.sync_all = sm.addAction(tr("套用到這條軌道所有字幕"), lambda: self.sync_look(self.current_id(), "all"))
+        self.sync_sel = sm.addAction(tr("套用到選取的字幕"), lambda: self.sync_look(self.current_id(), "selected"))
+        sm.aboutToShow.connect(self._sync_menu)
+        self.sync_btn.setMenu(sm)
+        top.addWidget(self.sync_btn)
         imp = QPushButton(tr("匯入…"))
         imp.setToolTip(tr("讀入 .srt / .vtt 字幕，放在新的軌道上"))
         imp.clicked.connect(self.import_file)
@@ -527,8 +537,22 @@ class SubtitleList(QWidget):
         if row + 1 < len(self.clips):
             m.addAction(tr("和下一句合併"), lambda: self._run(N_("合併字幕"), subtitles.merge, cid, self.clips[row + 1]["id"]))
         m.addSeparator()
+        if len(self.clips) > 1:
+            m.addAction(tr("用這一句的外觀套用到整條軌道"), lambda: self.sync_look(cid, "all"))
         m.addAction(tr("刪除"), lambda: self._run(N_("刪除字幕"), edit.delete_many, ids))
         m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _sync_menu(self):
+        have = self.current_id() is not None
+        self.sync_all.setEnabled(have and len(self.clips) > 1)
+        self.sync_sel.setEnabled(have and len(self.selected_ids()) > 1)
+
+    def sync_look(self, source_id, scope):
+        """字幕 同步外觀: the look of the line source_id on the track's lines (scope "all") or the lines selected ("selected")."""
+        ids = [c["id"] for c in self.clips] if scope == "all" else self.selected_ids()
+        ids = [i for i in ids if i != source_id]
+        if source_id and ids:
+            self._run(N_("同步字幕外觀"), edit.sync_text_look, source_id, ids)
 
     def _each(self, ids, by):
         def each(level):

@@ -130,6 +130,7 @@ GUIDES_BASIC = {
 <li>Right-click: split into words, split into characters (a clip each, for animated text), join, delete.</li>
 <li>The strip under the list shows the line's characters: drag a character's edge to move its time, click one to go there, double-click one to cut before it.</li>
 <li>Split lines again… cuts the whole track (or the selected lines) again by how many characters a line may have and how long a pause starts a new one, without listening again.</li>
+<li>Sync look: set <b>one</b> line up the way you want it in the properties (font, size, colours, outline, shadow, background, bold, position), select that line, then press Sync look to give the whole track (or only the selected lines) the same look. The words and times stay. Right-clicking a line has the same choice.</li>
 <li>Find / Replace with: next, replace in this line, replace all. Changed words keep the times of the characters around them.</li>
 <li>Import… reads .srt / .vtt subtitles onto a new track; Export writes .srt or .vtt.</li>
 </ul>
