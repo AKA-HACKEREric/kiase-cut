@@ -180,6 +180,72 @@ class Editing(unittest.TestCase):
             edit.set_mask_cut_keys(p, "c1", [])
 
 
+class Hair(unittest.TestCase):
+    def strands(self):
+        """A dark head with fine hairs on a light wall, and a cut of it that is blurry (a small network's)."""
+        rng = np.random.default_rng(3)
+        W_, H_ = 512, 320
+        t = Image.new("L", (W_, H_), 0)
+        d = ImageDraw.Draw(t)
+        d.ellipse((190, 100, 320, 260), fill=255)
+        for _ in range(30):
+            x, y = rng.uniform(210, 300), 150
+            pts = [(x, y)]
+            for _k in range(6):
+                x += rng.normal(0, 5) + (x - 255) * 0.1
+                y -= rng.uniform(6, 11)
+                pts.append((x, y))
+            d.line(pts, fill=255, width=1)
+        truth = np.asarray(t, np.float32) / 255
+        rgb = (truth[..., None] * np.array([40, 30, 25]) + (1 - truth[..., None]) * np.array([200, 190, 170])).astype(np.uint8)
+        soft = np.clip(np.asarray(t.filter(ImageFilter.GaussianBlur(2.5)), np.float32) / 255, 0, 1)
+        return rgb, soft
+
+    def test_a_fringe_is_found_round_the_subject(self):
+        rgb, soft = self.strands()
+        hair = matting.hair_matte(rgb, soft)
+        self.assertIsNotNone(hair)
+        self.assertEqual(hair.shape, soft.shape)
+        self.assertEqual(hair.dtype, np.uint8)
+        self.assertEqual(int(hair[soft > 0.99].max()), 0)                       # (what the path covers needs none)
+        self.assertEqual(int(hair[290:, :].max()), 0)                           # (far from the subject: none)
+        self.assertGreater(int(hair[40:100, 200:310].max()), 100)               # (where the hairs go: there is)
+
+    def test_hard_edges_have_no_fringe(self):
+        rgb = np.full((100, 160, 3), 120, np.uint8)
+        soft = np.zeros((100, 160), np.float32)
+        soft[20:80, 40:120] = 1.0
+        self.assertIsNone(matting.hair_matte(rgb, soft))
+
+    def test_it_goes_into_the_mask_picture(self):
+        rgb, soft = self.strands()
+        hair = matting.hair_png(matting.hair_matte(rgb, soft))
+        paths = [{"nodes": [[0.4, 0.4, 0, 0, 0, 0], [0.6, 0.4, 0, 0, 0, 0], [0.6, 0.6, 0, 0, 0, 0], [0.4, 0.6, 0, 0, 0, 0]], "closed": True}]
+
+        def alpha(h):
+            im = masks.path_picture(paths, 256, 160, 0.0, h)
+            return np.ndarray((160, 256, 4), np.uint8, buffer=im.bits(), strides=(im.bytesPerLine(), 4, 1))[..., 3].copy()
+        plain, withhair = alpha(None), alpha(hair)
+        self.assertTrue((withhair >= plain).all())                              # (it only adds)
+        self.assertGreater(int((withhair != plain).sum()), 50)
+
+    def test_the_mask_shows_it_unless_it_is_off(self):
+        from kiasecut import render
+        rgb, soft = self.strands()
+        hair = matting.hair_png(matting.hair_matte(rgb, soft))
+        p = proj()
+        paths = [{"nodes": [[0.4, 0.4, 0, 0, 0, 0], [0.6, 0.4, 0, 0, 0, 0], [0.6, 0.6, 0, 0, 0, 0], [0.4, 0.6, 0, 0, 0, 0]], "closed": True}]
+        edit.set_mask_cut(p, "c1", paths, None, 0.0, hair)
+        c = edit.find(p, "c1")[1]
+        r = render.Renderer.__new__(render.Renderer)
+        self.assertEqual(r.matte_compound(c["mask"], 0)["hair"]["png"], hair["png"])
+        edit.set_mask_hair(p, "c1", False)
+        self.assertIsNone(r.matte_compound(c["mask"], 0)["hair"])
+        edit.set_mask_hair(p, "c1", True)
+        self.assertIsNotNone(r.matte_compound(c["mask"], 0)["hair"])
+        self.assertEqual(copy.deepcopy(c["mask"])["hair"]["png"], hair["png"])  # (it is plain data: copies, saves, undoes)
+
+
 class Models(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

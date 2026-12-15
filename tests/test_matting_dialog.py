@@ -123,6 +123,74 @@ class Dialog(unittest.TestCase):
         edit.set_mask_cut(p, "c1", got[0]["paths"], got[0]["t_us"], got[0]["feather"])
         self.assertEqual(c["mask"]["kind"], "path")
 
+    def area(self, dlg):
+        return sum(abs(matting.signed_area(p)) for p in dlg.loops)
+
+    def test_brush_paints_and_takes_away(self):
+        dlg = self.dialog()
+        before = self.area(dlg)
+        dlg.tool.setCurrentIndex(dlg.tool.findData("brush"))
+        self.assertTrue(dlg.form.isRowVisible(dlg.brush.row) or not dlg.isVisible())
+        self.assertEqual(dlg.view.tool, "brush")
+        dlg.on_stroke([(215, 60), (215, 110)], 12.0, True)                   # (paint a bar on the grey: kept)
+        self.assertEqual(len(dlg.edits), 1)
+        self.assertEqual(len(dlg.paths), 2)
+        self.assertGreater(self.area(dlg), before)
+        dlg.on_stroke([(30, 90), (150, 90)], 20.0, False)                    # (rub a stripe out of the red box: it splits in two)
+        self.assertEqual(len(dlg.edits), 2)
+        self.assertEqual(len(dlg.paths), 3)
+        dlg.undo_click()
+        dlg.undo_click()
+        self.assertEqual(len(dlg.paths), 1)
+        self.assertAlmostEqual(self.area(dlg), before, delta=1)
+
+    def test_a_mark_finds_the_thing_and_covers_what_it_goes_over(self):
+        dlg = self.dialog()
+        dlg.tool.setCurrentIndex(dlg.tool.findData("mark"))
+        dlg.on_stroke([(210, 60), (240, 85), (270, 110)], 4.0, True)         # (a line over the blue block)
+        self.wait(lambda: len(dlg.edits) == 1 and not dlg.running())
+        points, labels = self.fake.refines[-1]
+        self.assertGreater(len(points), 2)                                   # (the AI is told of several points of the line)
+        self.assertEqual(set(labels), {1})
+        self.assertEqual(len(dlg.paths), 2)
+        dlg.on_stroke([(210, 60), (270, 110)], 4.0, False)                   # (and taken away again, by the same kind of line)
+        self.wait(lambda: len(dlg.edits) == 2 and not dlg.running())
+        self.assertEqual(len(dlg.paths), 1)
+
+    def test_hair_is_made_for_a_soft_cut_and_goes_with_it(self):
+        from PIL import ImageFilter
+        soft = lambda rgb: np.asarray(Image.fromarray((red_boxes(rgb) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(5)),
+                                      np.float32) / 255.0
+        self.fake.segment = soft
+        dlg = self.dialog()
+        self.wait(lambda: dlg.hair is not None, 20000)
+        self.assertTrue(dlg.view.hair is not None)
+        got = []
+        dlg.cutReady.connect(got.append)
+        dlg.go.click()
+        hair = got[0]["hair"]
+        self.assertEqual((hair["w"], hair["h"]), (W, H))
+        p = proj()
+        c = edit.find(p, "c1")[1]
+        edit.set_mask_cut(p, "c1", got[0]["paths"], got[0]["t_us"], got[0]["feather"], hair)
+        self.assertEqual(c["mask"]["hair"]["png"], hair["png"])
+        edit.set_mask_hair(p, "c1", False)
+        self.assertIs(c["mask"]["hair_on"], False)
+        edit.set_mask_cut(p, "c1", got[0]["paths"], got[0]["t_us"], got[0]["feather"])      # (cut again, with none: no old fringe stays)
+        self.assertNotIn("hair", c["mask"])
+        self.assertNotIn("hair_on", c["mask"])
+
+    def test_no_hair_when_it_is_off(self):
+        from PIL import ImageFilter
+        self.fake.segment = lambda rgb: np.asarray(Image.fromarray((red_boxes(rgb) * 255).astype(np.uint8)).filter(
+            ImageFilter.GaussianBlur(5)), np.float32) / 255.0
+        dlg = self.dialog()
+        dlg.hair_on.setChecked(False)
+        got = []
+        dlg.cutReady.connect(got.append)
+        dlg.go.click()
+        self.assertIsNone(got[0]["hair"])
+
     def test_sliders_trace_again(self):
         dlg = self.dialog()
         n = sum(len(s["nodes"]) for s in dlg.paths)
@@ -233,6 +301,39 @@ class CutViewZoom(unittest.TestCase):
         self.assertAlmostEqual(v.pan.y() - pan.y(), 10)
         v.fit()
         self.assertEqual((v.zoom, v.pan.x()), (1.0, 0.0))
+
+    def test_a_stroke_tool_draws_and_the_middle_button_pans(self):
+        from PySide6.QtTest import QTest
+        v, P = self.view()
+        v.set_tool("brush", 10.0)
+        strokes = []
+        v.stroked.connect(lambda pts, r, keep: strokes.append((pts, r, keep)))
+        QTest.mousePress(v, Qt.LeftButton, Qt.NoModifier, P(300, 200).toPoint())
+        QTest.mouseMove(v, P(340, 220).toPoint())
+        QTest.mouseMove(v, P(380, 240).toPoint())
+        QTest.mouseRelease(v, Qt.LeftButton, Qt.NoModifier, P(380, 240).toPoint())
+        self.assertEqual(self.got, [])                       # (no click: a stroke)
+        self.assertEqual(len(strokes), 1)
+        self.assertGreaterEqual(len(strokes[0][0]), 3)
+        self.assertEqual((strokes[0][1], strokes[0][2]), (10.0, True))
+        QTest.mousePress(v, Qt.RightButton, Qt.NoModifier, P(300, 200).toPoint())
+        QTest.mouseRelease(v, Qt.RightButton, Qt.NoModifier, P(300, 200).toPoint())
+        self.assertEqual(len(strokes), 2)
+        self.assertFalse(strokes[1][2])                      # (the right button takes away; a dot is a stroke too)
+        v.zoom_to(4.0, P(400, 250))
+        pan = v.pan
+        QTest.mousePress(v, Qt.MiddleButton, Qt.NoModifier, P(300, 300).toPoint())
+        QTest.mouseMove(v, P(330, 300).toPoint())
+        QTest.mouseRelease(v, Qt.MiddleButton, Qt.NoModifier, P(330, 300).toPoint())
+        self.assertEqual(len(strokes), 2)
+        self.assertAlmostEqual(v.pan.x() - pan.x(), 30)
+
+    def test_it_draws_with_hair(self):
+        v, _P = self.view()
+        v.set_hair(np.full((400, 600), 128, np.uint8))
+        for mode in ("dim", "checker", "outline"):
+            v.set_mode(mode)
+            self.assertFalse(v.grab().isNull())
 
 
 if __name__ == "__main__":

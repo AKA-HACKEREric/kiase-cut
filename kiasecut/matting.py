@@ -24,7 +24,7 @@ import urllib.request
 import numpy as np
 from PIL import Image
 
-from . import project
+from . import masks, project
 from .autosub import Cancelled
 from .build import find_ffmpeg
 from .i18n import tr
@@ -746,6 +746,54 @@ class Tracker:
                 frame.append({"nodes": _normalised(catmull(arr[f]), w, h), "closed": True})
             out.append(frame)
         return out
+
+
+# ----- 髮絲: the soft fringe round the path
+
+HAIR_REACH = 0.06                # how far from the subject (of the picture's long side) a bit of fringe may be
+HAIR_FLOOR = 0.04                # a fringe fainter than this is noise
+
+
+def _box2(a, r):
+    return masks._box_blur(masks._box_blur(a, r, 0), r, 1)
+
+
+def guided(guide, a, r, eps=1e-3):
+    """a (float32 h x w, 0 - 1) made to follow the edges of guide (float32 h x w): He et al.'s guided filter. A blurry cut of fine hair
+    gets its strands back where the picture itself shows them."""
+    mi, mp = _box2(guide, r), _box2(a, r)
+    cov = _box2(guide * a, r) - mi * mp
+    var = _box2(guide * guide, r) - mi * mi
+    k = cov / (var + eps)
+    return _box2(k, r) * guide + _box2(mp - k * mi, r)
+
+
+def hair_matte(rgb, soft, threshold=0.5, reach=HAIR_REACH):
+    """The fringe of the cut that a path cannot hold: soft (float32 h x w, the cut) as the picture's edges say it is, where it is part way
+    (below ~0.98: the path covers the rest) and not further than `reach` of the picture's long side from the subject. uint8 h x w, or None
+    when there is hardly any."""
+    h, w = soft.shape
+    long = max(w, h)
+    r = max(2, round(long / 220))
+    grey = (np.asarray(rgb, np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)) / 255.0
+    part = (soft > 0.02) & (soft < 0.98)
+    near = _box2(part.astype(np.float32), r * 2) > 0.001               # (only where the cut was unsure is it looked at again)
+    a = np.where(near & (soft < 0.98), np.clip(guided(grey, soft, r), 0.0, 1.0), soft)
+    inside = soft >= threshold
+    reach_px = max(2, round(long * reach))
+    band = _box2(_box2(inside.astype(np.float32), reach_px // 2 or 1), reach_px - reach_px // 2) > 0.001
+    out = np.where(band & (a < 0.98) & (a >= HAIR_FLOOR), a, 0.0)
+    if float((out > 0).mean()) < 1e-4:
+        return None
+    return np.clip(out * 255 + 0.5, 0, 255).astype(np.uint8)
+
+
+def hair_png(matte):
+    """hair_matte() as the mask's data: {"png": base64 of the 8-bit PNG, "w", "h"} (masks.hair_array reads it)."""
+    import base64
+    buf = io.BytesIO()
+    Image.fromarray(matte, "L").save(buf, "PNG", optimize=True)
+    return {"png": base64.b64encode(buf.getvalue()).decode("ascii"), "w": int(matte.shape[1]), "h": int(matte.shape[0])}
 
 
 def hide_path():

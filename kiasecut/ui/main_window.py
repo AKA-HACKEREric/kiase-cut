@@ -605,6 +605,7 @@ class MainWindow(QMainWindow):
         mp.maskInvertChosen.connect(lambda ids, on: self.apply_each_timed("反轉遮罩", edit.set_mask_invert, ids, on))
         mp.maskEnabledChosen.connect(
             lambda ids, on: self.apply_each("啟用遮罩" if on else "停用遮罩", edit.set_mask_enabled, ids, on))
+        mp.maskHairChosen.connect(lambda ids, on: self.apply_each("髮絲", edit.set_mask_hair, ids, on))
         mp.maskCompoundChosen.connect(lambda ids, kid: self.apply_each(
             "遮罩複合片段", lambda lvl, cid: edit.set_mask_compound(lvl, cid, kid, self.proj["compounds"].get(kid)), ids))
         mp.maskMatteChosen.connect(lambda ids, matte: self.apply_each(
@@ -4170,7 +4171,8 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(tr("AI 去背做好了，但已經不在原本的時間線上，沒有放進去"), 10000)
                 return
             if result["mode"] == "frame":
-                done = self.apply("AI 去背", edit.set_mask_cut, cid, result["paths"], result["t_us"], result["feather"])
+                done = self.apply("AI 去背", edit.set_mask_cut, cid, result["paths"], result["t_us"], result["feather"],
+                                  result.get("hair"))
             else:
                 done = self.apply("AI 去背", edit.set_mask_cut_keys, cid, result["frames"], result["feather"])
             if done is not None:                                       # (the path is open for the pen: adjusting it by hand is next)

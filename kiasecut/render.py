@@ -1143,7 +1143,8 @@ class Renderer:
         if kind == masks.PATH:                           # 路徑: the path drawn as a picture over the mask's frame
             paths = curves.value(mask.get("paths"), t)
             w, h = mask.get("pth_w") or 1000, mask.get("pth_h") or 1000
-            return {"path": paths or [], "width": w, "height": h,
+            hair = mask.get("hair") if mask.get("hair_on", True) else None          # (髮絲: the soft fringe AI 去背 made)
+            return {"path": paths or [], "width": w, "height": h, "hair": hair,
                     "feather": max(0.0, curves.value(mask.get("feather", 0.0), t))} if paths else None
         if kind == "image":
             path, w, h = mask.get("image"), mask.get("img_w"), mask.get("img_h")
@@ -1195,7 +1196,7 @@ class Renderer:
         if comp.get("path") is not None:
             k = min(k, self.MATTE_MAX_PX / max(comp["width"], comp["height"]))
             return masks.path_picture(comp["path"], math.ceil(comp["width"] * k), math.ceil(comp["height"] * k),
-                                      comp["feather"])
+                                      comp["feather"], comp.get("hair"))
         if comp.get("video"):
             w, h = max(1, round(comp["width"] * k)), max(1, round(comp["height"] * k))
             pic = self.video_image(comp["video"], matte_time(comp, t + mask.get("t_off", 0), fps), w, h)

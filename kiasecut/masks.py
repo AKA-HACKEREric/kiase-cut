@@ -6,6 +6,9 @@ The clip transform (position, uniform scale, clockwise rotation) then maps it to
 Verified against a Jianying export: line keeps the side above the line, circle sizes are
 diameters, invert flips the result.
 """
+import base64
+import functools
+import io
 import math
 
 import numpy as np
@@ -56,9 +59,35 @@ def _box_blur(a, r, axis):
     return ((hi - lo) / n).astype(np.float32)
 
 
-def path_picture(paths, w, h, feather):
+def hair_array(hair):
+    """A path mask's 髮絲 (mask["hair"] = {"png": base64 of an 8-bit grey PNG, "w", "h"}: the soft fringe round the path over the same
+    frame, as AI 去背 made it) as a uint8 h x w array. Read once (the PNG is kept by its text)."""
+    return _hair_array(hair["png"])
+
+
+@functools.lru_cache(maxsize=6)
+def _hair_array(png):
+    from PIL import Image
+    arr = np.asarray(Image.open(io.BytesIO(base64.b64decode(png))).convert("L"))
+    arr.flags.writeable = False
+    return arr
+
+
+@functools.lru_cache(maxsize=6)
+def _hair_sized(png, w, h):
+    from PIL import Image
+    a = _hair_array(png)
+    if a.shape == (h, w):
+        return a
+    out = np.asarray(Image.fromarray(a).resize((w, h), Image.BILINEAR))
+    out.flags.writeable = False
+    return out
+
+
+def path_picture(paths, w, h, feather, hair=None):
     """The path mask's picture: a w x h QImage, white where the path is (alpha), its edge softened over feather (a fraction
-    of half the frame's smaller side, as the shapes' feather) by three box blurs (close to a Gaussian)."""
+    of half the frame's smaller side, as the shapes' feather) by three box blurs (close to a Gaussian). hair (see hair_array)
+    is added to what the path covers: the larger of the two shows."""
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QImage, QPainter
     w, h = max(1, int(w)), max(1, int(h))
@@ -69,14 +98,17 @@ def path_picture(paths, w, h, feather):
     p.fillPath(qpath(paths, w, h), QColor("white"))
     p.end()
     soft = feather * min(w, h) / 2
-    if soft < 0.5:
+    if soft < 0.5 and hair is None:
         return im
     arr = np.ndarray((h, w, 4), np.uint8, buffer=im.bits(), strides=(im.bytesPerLine(), 4, 1))
     a = arr[..., 3].astype(np.float32)
-    r = max(1, int(round(soft / 1.7)))                 # (three boxes of 2r + 1: about the shapes' ramp of 2 x soft)
-    for _ in range(3):
-        a = _box_blur(_box_blur(a, r, 0), r, 1)
+    if soft >= 0.5:
+        r = max(1, int(round(soft / 1.7)))             # (three boxes of 2r + 1: about the shapes' ramp of 2 x soft)
+        for _ in range(3):
+            a = _box_blur(_box_blur(a, r, 0), r, 1)
     a8 = np.clip(a + 0.5, 0, 255).astype(np.uint8)
+    if hair is not None:
+        a8 = np.maximum(a8, _hair_sized(hair["png"], w, h))
     arr[...] = a8[..., None]                           # (premultiplied white: every channel is the alpha)
     return im
 

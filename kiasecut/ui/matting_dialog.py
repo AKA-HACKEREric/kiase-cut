@@ -12,7 +12,7 @@ download manager (downloads.py) when first needed: with a progress bar here, and
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
-from PySide6.QtWidgets import (QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSlider, QSpinBox,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSlider, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from .. import masks, matting, theme
@@ -21,6 +21,9 @@ from . import downloads
 from .inspector import ComboBox
 
 VIEWS = (("dim", N_("遮住背景")), ("checker", N_("棋盤格")), ("outline", N_("只看輪廓")))
+TOOLS = (("click", N_("點選"), N_("點一下：AI 找出點到的整個東西。左鍵留下，右鍵（或 Alt + 左鍵）去掉")),
+         ("mark", N_("標記"), N_("畫一條線圈出要留（左鍵）或要去掉（右鍵）的地方：AI 會找出線經過的整個東西，線蓋到的地方一定算")),
+         ("brush", N_("筆刷"), N_("直接畫上去修邊：左鍵畫的地方留下，右鍵（或 Alt + 左鍵）畫的地方去掉。按住中鍵或空白鍵拖曳可平移")))
 TOO_BIG = 0.6                    # a click whose thing is more than this of the picture is the background: not taken
 
 
@@ -47,8 +50,10 @@ class Task(QThread):
 class CutView(QWidget):
     """The frame with what is cut out of it: the rest dimmed, or on a chessboard, or only the outline drawn. A click says keep
     (left button) or take away (right button, or Alt + left) at that place of the picture (clicked(x, y, keep), picture pixels).
-    The wheel zooms (at the pointer), a drag of any button pans, Ctrl + 0 fits the picture again."""
+    The tool 標記 / 筆刷 draws with the same buttons: a stroke (stroked(points, radius, keep), picture pixels) instead of a click.
+    The wheel zooms (at the pointer), a drag pans (with a stroke tool: the middle button, or Space + drag), Ctrl + 0 fits the picture again."""
     clicked = Signal(float, float, bool)
+    stroked = Signal(list, float, bool)
     ZOOM_MAX = 40.0
     DRAG_PX = 4                                      # (a press that moves this far is a pan, not a click)
 
@@ -56,13 +61,17 @@ class CutView(QWidget):
         super().__init__()
         self.image, self.path, self.mode, self.note = None, QPainterPath(), "dim", ""
         self.zoom, self.pan = 1.0, QPointF(0, 0)     # (zoom: times the fitted size; pan: screen pixels from the centred place)
-        self.press = None                            # (the button, where it went down, the pan then, dragging yet)
+        self.press = None                            # (the button, where it went down, the pan then, dragging yet, Alt, panning)
+        self.tool, self.radius = "click", 12.0       # (radius: of the stroke tools, picture pixels)
+        self.stroke = None                           # (the stroke being drawn: [points in picture pixels, keep])
+        self.hair, self.hover, self.space = None, None, False
+        self.setMouseTracking(True)
         self.setMinimumSize(520, 320)
         self.setCursor(Qt.CrossCursor)
         fit = QShortcut(QKeySequence("Ctrl+0"), self)
         fit.setContext(Qt.WidgetWithChildrenShortcut)
         fit.activated.connect(self.fit)
-        self.setFocusPolicy(Qt.ClickFocus)
+        self.setFocusPolicy(Qt.StrongFocus)
         self.setToolTip(tr("左鍵：這個東西要留下來；右鍵（或 Alt + 左鍵）：這個東西要去掉"))
 
     def set_image(self, rgb):
@@ -75,6 +84,26 @@ class CutView(QWidget):
 
     def fit(self):
         self.zoom, self.pan = 1.0, QPointF(0, 0)
+        self.update()
+
+    def set_tool(self, tool, radius):
+        self.tool, self.radius = tool, float(radius)
+        self.setCursor(Qt.CrossCursor if tool == "click" else Qt.BlankCursor)
+        self.update()
+
+    def set_hair(self, hair):
+        """The 髮絲 (uint8 h x w, as long as the picture) drawn over the cut, or None."""
+        if hair is None or self.image is None:
+            self.hair = None
+        else:
+            rgb = np.ndarray((self.image.height(), self.image.width(), 3), np.uint8,
+                             buffer=self.image.constBits(), strides=(self.image.bytesPerLine(), 3, 1))
+            a = hair.astype(np.uint16)
+            out = np.empty((hair.shape[0], hair.shape[1], 4), np.uint8)            # (premultiplied ARGB32: B G R A in memory)
+            for i in range(3):
+                out[..., i] = (rgb[..., 2 - i].astype(np.uint16) * a // 255).astype(np.uint8)
+            out[..., 3] = hair
+            self.hair = QImage(out.data, out.shape[1], out.shape[0], 4 * out.shape[1], QImage.Format_ARGB32_Premultiplied).copy()
         self.update()
 
     def set_paths(self, paths):
@@ -150,31 +179,66 @@ class CutView(QWidget):
             p.setClipPath(self.path)
             p.drawImage(0, 0, self.image)
             p.restore()
+            if self.hair is not None:
+                p.drawImage(QRectF(0, 0, w, h), self.hair)
         else:
             p.drawImage(0, 0, self.image)
             if self.mode == "dim":
                 whole = QPainterPath()
                 whole.addRect(0, 0, w, h)
                 p.fillPath(whole.subtracted(self.path), QColor(0, 0, 0, 165))
+                if self.hair is not None:
+                    p.drawImage(QRectF(0, 0, w, h), self.hair)
         pen = QPen(theme.q("accent"), 1.5)
         pen.setCosmetic(True)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
         p.drawPath(self.path)
+        if self.stroke:
+            pts, keep = self.stroke
+            col = QColor(60, 200, 90, 150) if keep else QColor(230, 60, 60, 150)
+            brush_pen = QPen(col, self.radius * 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            p.setPen(brush_pen)
+            p.drawPolyline([QPointF(x, y) for x, y in pts] if len(pts) > 1 else [QPointF(*pts[0]), QPointF(pts[0][0] + 0.01, pts[0][1])])
         p.restore()
+        if self.hover is not None and self.tool != "click":
+            ring = QPen(QColor("white"), 1)
+            p.setPen(ring)
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(self.hover, self.radius * s, self.radius * s)
         if self.note:
             p.setPen(QColor("white"))
             p.fillRect(QRectF(8, self.height() - 30, self.fontMetrics().horizontalAdvance(self.note) + 16, 24), QColor(0, 0, 0, 170))
             p.drawText(16, self.height() - 13, self.note)
 
+    def picture_point(self, pos):
+        s, ox, oy = self.where()
+        return (pos.x() - ox) / s, (pos.y() - oy) / s
+
+    def inside(self, x, y):
+        return 0 <= x < self.image.width() and 0 <= y < self.image.height()
+
     def mousePressEvent(self, e):
         if self.image is None or e.button() not in (Qt.LeftButton, Qt.RightButton, Qt.MiddleButton):
             return
         self.setFocus()
-        self.press = [e.button(), e.position(), QPointF(self.pan), False, bool(e.modifiers() & Qt.AltModifier)]
+        alt = bool(e.modifiers() & Qt.AltModifier)
+        pans = self.tool == "click" or e.button() == Qt.MiddleButton or self.space
+        self.press = [e.button(), e.position(), QPointF(self.pan), False, alt, pans]
+        if not pans:
+            x, y = self.picture_point(e.position())
+            self.stroke = [[(x, y)], e.button() == Qt.LeftButton and not alt]
+            self.update()
 
     def mouseMoveEvent(self, e):
+        self.hover = e.position()
         if self.press is None:
+            if self.tool != "click":
+                self.update()
+            return
+        if not self.press[5]:
+            self.stroke[0].append(self.picture_point(e.position()))
+            self.update()
             return
         d = e.position() - self.press[1]
         if not self.press[3] and abs(d.x()) + abs(d.y()) >= self.DRAG_PX:
@@ -185,16 +249,38 @@ class CutView(QWidget):
             self.limit_pan()
             self.update()
 
+    def leaveEvent(self, _e):
+        self.hover = None
+        self.update()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Space and not e.isAutoRepeat():
+            self.space = True
+            return
+        super().keyPressEvent(e)
+
+    def keyReleaseEvent(self, e):
+        if e.key() == Qt.Key_Space and not e.isAutoRepeat():
+            self.space = False
+            return
+        super().keyReleaseEvent(e)
+
     def mouseReleaseEvent(self, e):
         press, self.press = self.press, None
         if press is None or e.button() != press[0]:
             return
-        self.setCursor(Qt.CrossCursor)
+        self.setCursor(Qt.CrossCursor if self.tool == "click" else Qt.BlankCursor)
+        if not press[5]:
+            pts, keep = self.stroke
+            self.stroke = None
+            self.update()
+            if any(self.inside(x, y) for x, y in pts):
+                self.stroked.emit(pts, self.radius, keep)
+            return
         if press[3] or press[0] == Qt.MiddleButton:
             return
-        s, ox, oy = self.where()
-        x, y = (press[1].x() - ox) / s, (press[1].y() - oy) / s
-        if 0 <= x < self.image.width() and 0 <= y < self.image.height():
+        x, y = self.picture_point(press[1])
+        if self.inside(x, y):
             self.clicked.emit(x, y, press[0] == Qt.LeftButton and not press[4])
 
 
@@ -210,6 +296,8 @@ class MattingDialog(QDialog):
         self.rgb = self.base = self.embed = None
         self.edits, self.undone = [], []             # clicks: [(keep, soft picture of the thing)]
         self.paths, self.loops, self.trace_wh = [], [], (1, 1)
+        self.hair, self.hair_key, self.hair_task = None, None, None      # (髮絲 of what is shown; what it was made from; the thread making it)
+        self.hair_tasks = []                                              # (every thread still going: Qt must not lose one that runs)
         self.task, self.token, self.working, self.cutting = None, 0, False, False
         self.waiting, self.own, self.then, self.behind = [], [], None, False
         self.setWindowTitle(tr("AI 去背"))
@@ -218,6 +306,7 @@ class MattingDialog(QDialog):
         root = QHBoxLayout(self)
         self.view = CutView()
         self.view.clicked.connect(self.on_click)
+        self.view.stroked.connect(self.on_stroke)
         root.addWidget(self.view, 1)
         side = QVBoxLayout()
         root.addLayout(side)
@@ -228,6 +317,14 @@ class MattingDialog(QDialog):
             self.show_as.addItem(tr(name), key)
         self.show_as.currentIndexChanged.connect(lambda _i: self.view.set_mode(self.show_as.currentData()))
         form.addRow(tr("顯示"), self.show_as)
+        self.tool = ComboBox()
+        for key, name, tip in TOOLS:
+            self.tool.addItem(tr(name), key)
+            self.tool.setItemData(self.tool.count() - 1, tr(tip), Qt.ToolTipRole)
+        self.tool.currentIndexChanged.connect(self.tool_changed)
+        form.addRow(tr("工具"), self.tool)
+        self.brush = self.slider(form, tr("筆刷大小"), 2, 200, 30, tr("標記、筆刷的粗細（以一張 1000 像素寬的圖計）"), live=False)
+        self.brush.valueChanged.connect(self.tool_changed)
         self.precision = self.slider(form, tr("精細度"), 0, 100, 60, tr("越高，路徑的點越多、越貼著邊；越低越平滑簡單"))
         self.threshold = self.slider(form, tr("門檻"), 10, 90, 50, tr("AI 覺得「這裡是主體」到幾成才算：高一點邊會縮進去，低一點會胖一點"))
         self.grow = QSpinBox()
@@ -237,6 +334,11 @@ class MattingDialog(QDialog):
         self.grow.valueChanged.connect(self.later)
         form.addRow(tr("擴張／收縮"), self.grow)
         self.clean = self.slider(form, tr("去除小區塊"), 0, 100, 20, tr("比這個小的獨立小塊和小洞會被丟掉"))
+        self.hair_on = QCheckBox(tr("保留髮絲"))
+        self.hair_on.setChecked(True)
+        self.hair_on.setToolTip(tr("路徑邊緣一根根的細毛、半透明的部分：另外存成一張很小的灰階圖，疊在路徑旁邊（專案裡只有這一張點陣）；關掉就只有路徑"))
+        self.hair_on.toggled.connect(self.hair_toggled)
+        form.addRow("", self.hair_on)
         self.feather = QDoubleSpinBox()
         self.feather.setRange(0, 30)
         self.feather.setDecimals(1)
@@ -263,7 +365,7 @@ class MattingDialog(QDialog):
             self.smoothing = self.slider(form, tr("跨格平滑"), 0, 100, 60, tr("把一格一格之間的抖動抹平"), live=False)
             self.scope_changed()
         row = QHBoxLayout()
-        self.undo = QPushButton(tr("復原點選"))
+        self.undo = QPushButton(tr("復原上一步"))
         self.undo.clicked.connect(self.undo_click)
         self.redo = QPushButton(tr("重做"))
         self.redo.clicked.connect(self.redo_click)
@@ -297,8 +399,11 @@ class MattingDialog(QDialog):
         buttons.addWidget(self.cancel)
         buttons.addWidget(self.go)
         side.addLayout(buttons)
+        self.hair_timer = QTimer(self, singleShot=True, interval=350)
+        self.hair_timer.timeout.connect(self.start_hair)
         self.retimer = QTimer(self, singleShot=True, interval=90)       # (a slider is dragged: traced again when it rests)
         self.retimer.timeout.connect(self.retrace)
+        self.tool_changed()
         self.enable()
         QTimer.singleShot(0, self.begin)
 
@@ -347,6 +452,8 @@ class MattingDialog(QDialog):
         whole = self.scope.currentData() == "clip"
         self.form.setRowVisible(self.interval, whole)
         self.form.setRowVisible(self.smoothing.row, whole)
+        self.form.setRowVisible(self.hair_on, not whole)
+        self.make_hair()
 
     def run_task(self, fn, done):
         """fn(task) in a thread, then done(result) here (unless the dialog has moved on since)."""
@@ -472,6 +579,7 @@ class MattingDialog(QDialog):
     def loaded(self, result):
         self.rgb, self.base = result
         self.view.set_image(self.rgb)
+        self.tool_changed()
         self.retrace()
         self.say(tr("左鍵點一個東西：留下；右鍵：去掉。調整好按「套用」。"))
 
@@ -483,6 +591,8 @@ class MattingDialog(QDialog):
         """The soft picture with the clicks put in: a thing to keep is added, a thing to take away is cut off."""
         p = self.base
         for keep, region in self.edits:
+            if region.dtype == np.uint8:                  # (a stroke: kept small)
+                region = region.astype(np.float32) / 255.0
             p = np.maximum(p, region) if keep else np.minimum(p, 1.0 - region)
         return p
 
@@ -493,6 +603,7 @@ class MattingDialog(QDialog):
         self.loops, self.trace_wh = matting.loops_of(self.current(), opts)
         self.paths = matting.paths_of(self.loops, self.trace_wh, opts)
         self.view.set_paths(self.paths)
+        self.make_hair()
         self.count.setText(tr("{n} 條路徑，{k} 個點").format(n=len(self.paths), k=sum(len(s["nodes"]) for s in self.paths)))
         self.enable()
 
@@ -531,6 +642,117 @@ class MattingDialog(QDialog):
             self.edits.append(self.undone.pop())
             self.retrace()
 
+    # ----- strokes: 標記 (the thing the line goes through is found) and 筆刷 (what is painted is it)
+
+    def tool_changed(self, *_):
+        tool = self.tool.currentData()
+        self.form.setRowVisible(self.brush.row, tool != "click")
+        self.view.set_tool(tool, self.brush_radius())
+
+    def brush_radius(self):
+        if self.rgb is None:
+            return float(self.brush.value())
+        return self.brush.value() * max(self.rgb.shape[:2]) / 1000.0
+
+    def stroke_region(self, pts, radius):
+        """What a stroke covers: uint8 h x w (255 inside the round brush's track, soft at the edge)."""
+        h, w = self.base.shape
+        im = QImage(w, h, QImage.Format_Grayscale8)
+        im.fill(0)
+        p = QPainter(im)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(255, 255, 255), radius * 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        if len(pts) == 1:
+            pts = [pts[0], (pts[0][0] + 0.01, pts[0][1])]
+        p.drawPolyline([QPointF(x, y) for x, y in pts])
+        p.end()
+        return np.ndarray((h, w), np.uint8, buffer=im.constBits(), strides=(im.bytesPerLine(), 1)).copy()
+
+    @staticmethod
+    def along(pts, n=6):
+        """At most n points spread along the line (by its length): what the AI is told is on the thing."""
+        if len(pts) <= n:
+            return list(pts)
+        a = np.asarray(pts, np.float64)
+        d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(a, axis=0), axis=1))])
+        if d[-1] <= 0:
+            return [tuple(a[0])]
+        at = np.linspace(0, d[-1], n)
+        return [(float(np.interp(v, d, a[:, 0])), float(np.interp(v, d, a[:, 1]))) for v in at]
+
+    def on_stroke(self, pts, radius, keep):
+        if self.rgb is None or self.running() or self.waiting:
+            return
+        stroke = self.stroke_region(pts, radius)
+        if self.tool.currentData() == "brush":
+            self.edits.append((keep, stroke))
+            self.undone.clear()
+            self.retrace()
+            return
+        marks = self.along(pts)
+        self.ensure(matting.CLICK, lambda: self.mark(marks, stroke, keep))
+
+    def mark(self, marks, stroke, keep):
+        self.say(tr("找出線經過的東西…"))
+
+        def work(_task):
+            if self.embed is None:
+                self.embed = matting.engine().embed(self.rgb)
+            return matting.engine().refine(self.embed, marks, [1] * len(marks))
+        self.run_task(work, lambda region: self.marked(region, stroke, keep))
+
+    def marked(self, region, stroke, keep):
+        if float((region > 0.5).mean()) > TOO_BIG:
+            self.say(tr("線圈到的範圍太大（像是整個背景），只留線蓋到的地方"))
+            region = np.zeros_like(region)
+        self.edits.append((keep, np.maximum(region, stroke.astype(np.float32) / 255.0)))
+        self.undone.clear()
+        self.retrace()
+        self.say(tr("留下了標記的地方") if keep else tr("去掉了標記的地方"))
+
+    # ----- 髮絲: worked out in a thread once what is cut rests, shown over the cut
+
+    def hair_wanted(self):
+        return self.hair_on.isChecked() and not (self.video and self.scope.currentData() == "clip")
+
+    def hair_toggled(self, *_):
+        self.make_hair()
+
+    def make_hair(self):
+        """The 髮絲 is looked at again once what is cut has rested for a moment."""
+        if not self.hair_wanted() or self.base is None:
+            self.hair, self.hair_key = None, None
+            self.view.set_hair(None)
+            return
+        self.hair_timer.start()
+
+    def start_hair(self):
+        if not self.hair_wanted() or self.base is None:
+            return
+        key = (len(self.edits), id(self.edits[-1][1]) if self.edits else 0, self.threshold.value())
+        if key == self.hair_key:
+            return
+        self.hair_key = key
+        soft, rgb, thr = self.current(), self.rgb, self.threshold.value() / 100.0
+        task = self.hair_task = Task(lambda _t: matting.hair_matte(rgb, soft, thr))
+
+        def got(hair):
+            if task is self.hair_task and key == self.hair_key:
+                self.hair = hair
+                self.view.set_hair(hair)
+        task.done.connect(got)
+        self.hair_tasks = [t for t in self.hair_tasks if t.isRunning()] + [task]
+        task.start()
+
+    def hair_now(self):
+        """The 髮絲 for the cut as it is (made now when it is not there yet)."""
+        if not self.hair_wanted():
+            return None
+        if self.hair is None or self.hair_key != (len(self.edits), id(self.edits[-1][1]) if self.edits else 0, self.threshold.value()):
+            self.hair_task = None
+            self.hair = matting.hair_matte(self.rgb, self.current(), self.threshold.value() / 100.0)
+        return matting.hair_png(self.hair) if self.hair is not None else None
+
     # ----- done
 
     def feather_value(self):
@@ -543,7 +765,8 @@ class MattingDialog(QDialog):
         if self.video and self.scope.currentData() == "clip":
             self.cut_clip()
             return
-        self.cutReady.emit({"mode": "frame", "paths": self.paths, "t_us": self.t, "feather": self.feather_value()})
+        self.cutReady.emit({"mode": "frame", "paths": self.paths, "t_us": self.t, "feather": self.feather_value(),
+                            "hair": self.hair_now()})
         self.accept()
 
     def sample_times(self):
@@ -585,6 +808,10 @@ class MattingDialog(QDialog):
 
     def done(self, code):
         self.token += 1                                  # (what a thread says after this is not heard)
+        self.hair_timer.stop()
+        self.hair_task = None
+        for t in self.hair_tasks:
+            t.wait(15000)
         if self.task and self.task.isRunning():
             self.task.stop = True
             self.task.wait(15000)

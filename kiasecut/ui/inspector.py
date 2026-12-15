@@ -568,6 +568,7 @@ class Inspector(QWidget):
     fontRescanRequested = Signal()                  # 重新掃描字體, from the font list
     maskInvertChosen = Signal(list, bool)           # clip ids, invert
     maskEnabledChosen = Signal(list, bool)          # clip ids, on
+    maskHairChosen = Signal(list, bool)             # clip ids, show the 髮絲 of a 路徑 mask
     maskCompoundChosen = Signal(list, str)          # clip ids, compound id (a compound mask's)
     maskImageChosen = Signal(list, str)             # clip ids, picture file (an image mask's; "" : browse)
     maskVideoChosen = Signal(list, str)             # clip ids, video file (a video mask's; "" : browse)
@@ -1412,7 +1413,7 @@ class Inspector(QWidget):
         form.addRow("", ed)
         if c["type"] in ("image", "video") and c.get("media") and not c.get("asset") and not c.get("viz"):
             cut = QPushButton(tr("AI 去背…"))
-            cut.setToolTip(tr("用 AI 把這一格（或整段影片）的主體摳出來，變成路徑遮罩（不會存點陣圖）；之後可以點選微調，也可以用鋼筆改點"))
+            cut.setToolTip(tr("用 AI 把這一格（或整段影片）的主體摳出來，變成路徑遮罩（路徑為主，髮絲另存一張很小的灰階圖）；之後可以點選、標記、筆刷微調，也可以用鋼筆改點"))
             cut.clicked.connect(self.maskCutRequested.emit)
             form.addRow("", cut)
         if not c.get("mask"):
@@ -1422,6 +1423,12 @@ class Inspector(QWidget):
             edit_path.setToolTip(tr("用鋼筆編輯遮罩的點（滑鼠在預覽上按 P 或 Enter 也可以）；在預覽上按 P 也能直接畫一個新的"))
             edit_path.clicked.connect(self.maskPathEdit.emit)
             form.addRow(tr("路徑"), self._with_key(edit_path, "mask", "paths"))
+            if c["mask"].get("hair"):
+                hair = QCheckBox(tr("髮絲"))
+                hair.setToolTip(tr("AI 去背留下的、路徑旁邊半透明的細毛（一張很小的灰階圖）；關掉就只有路徑"))
+                hair.toggled.connect(lambda v: self._emit_now(self.maskHairChosen, v))
+                self.widgets["mask_hair"] = hair
+                form.addRow("", hair)
         if compound:
             pick = ComboBox()
             pick.setPlaceholderText(tr("選擇複合片段…"))
@@ -3199,6 +3206,12 @@ class Inspector(QWidget):
             w["mask_on"].setCheckState(Qt.PartiallyChecked if len(on) > 1 else
                                        (Qt.Checked if on.pop() else Qt.Unchecked))
             w["mask_on"].blockSignals(False)
+        if "mask_hair" in w:
+            on = {k["mask"].get("hair_on", True) for k in clips if k.get("mask")}
+            w["mask_hair"].blockSignals(True)
+            w["mask_hair"].setTristate(len(on) > 1)
+            w["mask_hair"].setCheckState(Qt.PartiallyChecked if len(on) > 1 else (Qt.Checked if on.pop() else Qt.Unchecked))
+            w["mask_hair"].blockSignals(False)
         if "normalize_on" in w:
             targets = {k.get("normalize") for k in clips}
             w["normalize_on"].setTristate(len({t is None for t in targets}) > 1)
