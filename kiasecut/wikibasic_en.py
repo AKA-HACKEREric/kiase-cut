@@ -132,6 +132,7 @@ GUIDES_BASIC = {
 <li>Find / Replace with: next, replace in this line, replace all. Changed words keep the times of the characters around them.</li>
 <li>Import… reads .srt / .vtt subtitles onto a new track; Export writes .srt or .vtt.</li>
 </ul>
+<p>A model is downloaded the first time it is used. While it downloads, <b>Download in background</b> closes the window so you can go on working; the progress, cancelling and deleting downloaded models are in [[set:downloads|Settings ▸ Downloads]], and the status bar says when it is done.</p>
 <h3>Good to know</h3>
 <ul>
 <li>The Subtitles panel only changes <b>text clips</b> on <b>one track</b>; when other clips or other tracks are selected, it says so.</li>

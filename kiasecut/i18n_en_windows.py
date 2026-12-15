@@ -1749,6 +1749,22 @@ TEXTS = {
     "這個變體裡面有這個實例所在的元件，不能切換成它": "This variant holds the component this instance is in: it cannot switch to it",
     "回到片段本身的元件（不再切換變體）": "Back to the clip's own component (no more variant switching)",
     "自動字幕…": "Auto subtitles…",
+    # 下載管理 (ui/downloads.py, 設定 ▸ 下載, 在背景下載)
+    "「{name}」下載失敗：{e}": "Download of “{name}” failed: {e}",
+    "「{name}」下載好了": "“{name}” is downloaded",
+    "下載中": "Downloading",
+    "下載中 {p}%": "downloading {p}%",
+    "下載失敗：{e}": "Download failed: {e}",
+    "不再提醒": "Don't remind me again",
+    "人聲偵測（Silero VAD）": "Voice finder (Silero VAD)",
+    "刪除已下載的「{name}」？要用時會再下載一次。": "Delete the downloaded “{name}”? It will be downloaded again when needed.",
+    "在背景下載": "Download in background",
+    "在背景下載時，告訴我去哪裡看進度": "When downloading in the background, tell me where to see the progress",
+    "提醒": "Reminders",
+    "未下載": "Not downloaded",
+    "模型會在背景繼續下載，可以在「設定 ▸ 下載」看進度。下載好之後再開一次「自動字幕」就能用。":
+        "The model keeps downloading in the background; see its progress in Settings ▸ Downloads. Once it is done, open Auto subtitles again to use it.",
+    "關掉這個視窗，模型繼續下載；進度在「設定 ▸ 下載」": "Close this window and keep downloading the model; progress is in Settings ▸ Downloads",
     # 字幕列表 (ui/subtitle_list.py, subtitles.py)
     "字幕列表": "Subtitle list",
     "下一個": "Next",

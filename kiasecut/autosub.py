@@ -82,7 +82,8 @@ def model_path(name):
 
 def has_model(name):
     p = model_path(name)
-    return os.path.exists(p) and os.path.getsize(p) > 1_000_000
+    size = (VAD if name == "vad" else MODELS[name])[1]
+    return os.path.exists(p) and os.path.getsize(p) >= size // 2       # (the speech finder is under 1 MB)
 
 
 def download_model(name, progress=None, cancelled=None):
@@ -116,6 +117,12 @@ def download_model(name, progress=None, cancelled=None):
         if os.path.exists(part):
             os.remove(part)
     return dst
+
+
+def downloads():
+    """What 設定 ▸ 下載 lists of this module: [(key, name, bytes, model name)]."""
+    out = [("whisper:" + k, "Whisper " + k, size, k) for k, (_, size) in MODELS.items()]
+    return out + [("whisper:vad", tr("人聲偵測（Silero VAD）"), VAD[1], "vad")]
 
 
 def extract_wav(path, stream, src_us, dur_us, dst):

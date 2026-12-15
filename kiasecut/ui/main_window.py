@@ -4137,9 +4137,26 @@ class MainWindow(QMainWindow):
         if not self.proj or not clips:
             self.statusBar().showMessage(tr("先在時間軸上選取有聲音的片段"), 3000)
             return
+        self.watch_downloads()
         dlg = autosub_dialog.AutoSubDialog(clips, self.container()["tracks"], self)
         dlg.resultReady.connect(lambda items, tid: self.subtitles_made(self.apply("自動字幕", edit.add_subtitles, items, tid)))
         dlg.exec()
+
+    def watch_downloads(self):
+        """The status bar says when a download (downloads.py, 在背景下載 or 設定 ▸ 下載) ends."""
+        if getattr(self, "_watching_downloads", False):
+            return
+        self._watching_downloads = True
+        from . import downloads
+        m = downloads.manager()
+
+        def ended(key, state):
+            name, job = m.items[key].name, m.job(key)
+            if state == downloads.DONE:
+                self.statusBar().showMessage(tr("「{name}」下載好了").format(name=name), 8000)
+            elif state == downloads.FAILED and job:
+                self.statusBar().showMessage(tr("「{name}」下載失敗：{e}").format(name=name, e=job.error), 10000)
+        m.finished.connect(ended)
 
     def subtitles_made(self, clips):
         """自動字幕 is done: the 字幕列表 shows its track."""
@@ -8828,6 +8845,7 @@ class MainWindow(QMainWindow):
                              **self.ram_cache_settings())
         if page:
             QTimer.singleShot(0, dlg, lambda: dlg.show_setting(page, field))
+        self.watch_downloads()
         rescale = []                                     # (界面縮放 changed: the offer to restart waits for the dialog to close)
         dlg.applied.connect(lambda v: rescale.append(self.apply_settings(v, offer_restart=False)))   # (確定, and 套用 with the dialog still open)
         dlg.exec()

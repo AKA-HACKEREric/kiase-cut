@@ -1,10 +1,12 @@
 """自動字幕…: asks which sound of the selected clip to listen to, the language, the model and the track the words go to, then
-recognises it in the background (autosub.py) and hands the words back as resultReady([(start_us, end_us, words)], track id)."""
+recognises it in the background (autosub.py) and hands the words back as resultReady([(start_us, end_us, words)], track id).
+A model not there yet is downloaded first by the download manager (downloads.py): 在背景下載 closes the dialog and lets it go on."""
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
 from .. import autosub, build, edit
 from ..i18n import tr
+from . import ask, downloads
 from .inspector import ComboBox
 
 
@@ -15,7 +17,7 @@ class Worker(QThread):
 
     def __init__(self, clips, stream, lang, model, prompt="", vad=True):
         super().__init__()
-        self.clips, self.stream, self.lang, self.model, self.prompt, self.vad = clip, stream, lang, model, prompt, vad
+        self.clips, self.stream, self.lang, self.model, self.prompt, self.vad = clips, stream, lang, model, prompt, vad
         self.stop = False
 
     def run(self):
@@ -40,6 +42,7 @@ class AutoSubDialog(QDialog):
         picked = {c["id"] for c in clips}
         self.clips = [c for c in self.track_clips if c["id"] in picked] or clips      # (the sounds of one track: on two they would overlap)
         self.worker = None
+        self.waiting, self.own = [], []                  # download keys this dialog waits for, and those of them it started
         self.setWindowTitle(tr("自動字幕"))
         self.setModal(True)
         self.resize(420, 0)
@@ -63,7 +66,10 @@ class AutoSubDialog(QDialog):
         form.addRow(tr("語言"), self.lang)
         self.model = ComboBox()
         for k, (_, size) in autosub.MODELS.items():
-            state = tr("已下載") if autosub.has_model(k) else tr("第一次使用要下載 {m} MB").format(m=size // 1_000_000)
+            job = downloads.manager().job(downloads.model_key(k))
+            state = (tr("已下載") if autosub.has_model(k) else
+                     tr("下載中 {p}%").format(p=job.percent()) if job and job.state == downloads.RUNNING else
+                     tr("第一次使用要下載 {m} MB").format(m=size // 1_000_000))
             self.model.addItem(f"{k}（{state}）", k)
         form.addRow(tr("模型"), self.model)
         self.prompt = QLineEdit()
@@ -85,6 +91,11 @@ class AutoSubDialog(QDialog):
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
         row = QHBoxLayout()
+        self.background = QPushButton(tr("在背景下載"))
+        self.background.setToolTip(tr("關掉這個視窗，模型繼續下載；進度在「設定 ▸ 下載」"))
+        self.background.clicked.connect(self.to_background)
+        self.background.hide()
+        row.addWidget(self.background)
         row.addStretch(1)
         self.cancel = QPushButton(tr("取消"))
         self.cancel.clicked.connect(self.reject)
@@ -98,9 +109,70 @@ class AutoSubDialog(QDialog):
             self.status.setText(tr("找不到 whisper.cpp 的 whisper-cli：放在程式的 tools 資料夾，或設定環境變數 KIASECUT_WHISPER。"))
             self.go.setEnabled(False)
 
+    FIELDS = ("stream", "scope", "lang", "model", "prompt", "vad", "track", "go")
+
+    def _lock(self, on):
+        for name in self.FIELDS:
+            getattr(self, name).setEnabled(not on)
+
     def start(self):
-        for w in (self.stream, self.scope, self.lang, self.model, self.prompt, self.vad, self.track, self.go):
-            w.setEnabled(False)
+        self._lock(True)
+        need = [self.model.currentData()] + (["vad"] if self.vad.isChecked() else [])
+        self.waiting = [downloads.model_key(n) for n in need if not autosub.has_model(n)]
+        if not self.waiting:
+            self.recognise()
+            return
+        m = downloads.manager()
+        m.changed.connect(self._download_progress)
+        m.finished.connect(self._download_ended)
+        self.own = [k for k in self.waiting if not m.running(k)]      # (one already going, started before: left going on 取消)
+        for key in self.waiting:
+            m.start(key)
+        self.background.show()
+        self._download_progress()
+
+    def _download_progress(self, *_):
+        m = downloads.manager()
+        jobs = [m.job(k) for k in self.waiting if m.job(k)]
+        if jobs:
+            done, total = sum(j.done for j in jobs), sum(j.total for j in jobs)
+            self.status.setText(tr("下載模型… {p}%").format(p=100 * done // max(total, 1)))
+
+    def _stop_watching(self):
+        m = downloads.manager()
+        for sig, slot in ((m.changed, self._download_progress), (m.finished, self._download_ended)):
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self.background.hide()
+
+    def _download_ended(self, key, state):
+        if key not in self.waiting:
+            return
+        if state == downloads.DONE:
+            self.waiting.remove(key)
+            if not self.waiting:
+                self._stop_watching()
+                self.recognise()
+            return
+        m = downloads.manager()
+        for k in self.own:
+            m.cancel(k)
+        self.waiting = []
+        self._stop_watching()
+        self._lock(False)
+        self.status.setText(m.job(key).error if state == downloads.FAILED else "")
+
+    def to_background(self):
+        """在背景下載: the dialog closes, the downloads go on (the manager has them)."""
+        self.waiting = []
+        self._stop_watching()
+        ask.notice(self, "background_download", tr("在背景下載"),
+                   tr("模型會在背景繼續下載，可以在「設定 ▸ 下載」看進度。下載好之後再開一次「自動字幕」就能用。"))
+        super().reject()
+
+    def recognise(self):
         self.worker = Worker(self.track_clips if self.scope.currentData() == "track" else self.clips, self.stream.currentData(), self.lang.currentData(), self.model.currentData(), self.prompt.text(), self.vad.isChecked())
         self.worker.step.connect(self.status.setText)
         self.worker.done.connect(self._done)
@@ -116,10 +188,15 @@ class AutoSubDialog(QDialog):
             self.reject()
             return
         self.status.setText(msg)
-        for w in (self.stream, self.scope, self.lang, self.model, self.prompt, self.vad, self.track, self.go):
-            w.setEnabled(True)
+        self._lock(False)
 
     def reject(self):
+        if self.waiting:                                 # (取消 while downloading: the download stops too)
+            m = downloads.manager()
+            for k in self.own:
+                m.cancel(k)
+            self.waiting = []
+            self._stop_watching()
         if self.worker and self.worker.isRunning():
             self.worker.stop = True
             self.worker.wait(5000)
