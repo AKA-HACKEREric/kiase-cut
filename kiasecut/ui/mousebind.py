@@ -58,11 +58,14 @@ def pick(area, e, can, gesture=None):
     不做事, a remap or a command: None (the watcher does those)."""
     if e.type() == QEvent.Wheel:
         button, gesture = "wheel", "wheel"
-    else:
-        button = button_name(e.button())
-        gesture = gesture or "drag"
-        if button is None:
-            return None
+        act = pick_mods(area, button, e.modifiers(), gesture, can)
+        if act == "scroll" and "zoom" in can and area != "timeline" and e.buttons() & Qt.LeftButton:
+            return "zoom"                  # (the left button holds something being dragged: there the wheel zooms - the thing goes on, whichever way the wheel scrolls otherwise)
+        return act
+    button = button_name(e.button())
+    gesture = gesture or "drag"
+    if button is None:
+        return None
     return pick_mods(area, button, e.modifiers(), gesture, can)
 
 

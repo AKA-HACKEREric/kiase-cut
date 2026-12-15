@@ -770,6 +770,30 @@ class NodeEditorTests(unittest.TestCase):
         self.assertAlmostEqual(h0 - v.horizontalScrollBar().value(), 20, delta=1)          # (before the release: the glide goes on after it)
         self._mouse(v, QEvent.MouseButtonRelease, at + QPointF(20, 0), Qt.MiddleButton, Qt.NoButton)
 
+    def test_the_wheel_zooms_while_something_is_dragged_whatever_it_does_otherwise(self):
+        import time
+        from PySide6.QtGui import QWheelEvent
+        from kiasecut import mousemap
+        self.addCleanup(mousemap.state.set, mousemap.BUILTIN, mousemap.default())
+        mousemap.state.set("user:x", [b for b in mousemap.default() if b.area != "node"] + list(mousemap.NODE_SCROLL["node"]))
+        ed = self.make()
+        v = ed.view
+        at = QPointF(300, 200)
+
+        def wheel(buttons):
+            APP.sendEvent(v.viewport(), QWheelEvent(at, QPointF(v.viewport().mapToGlobal(at.toPoint())), QPoint(), QPoint(0, 120),
+                                                    buttons, Qt.NoModifier, Qt.NoScrollPhase, False))
+            end = time.monotonic() + 0.5
+            while time.monotonic() < end:
+                APP.processEvents()
+                time.sleep(0.01)
+        z, y = v.transform().m11(), v.verticalScrollBar().value()
+        wheel(Qt.NoButton)                                     # (the wheel scrolls in this setting)
+        self.assertEqual(v.transform().m11(), z)
+        self.assertNotEqual(v.verticalScrollBar().value(), y)
+        wheel(Qt.LeftButton)                                   # (but while the left button holds something it zooms)
+        self.assertGreater(v.transform().m11(), z)
+
     def test_dragged_nodes_snap_to_the_grid(self):
         from kiasecut.ui import node_editor
         ed = self.make()
