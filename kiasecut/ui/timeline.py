@@ -102,6 +102,7 @@ ruler, so a clip at the very start can still be grabbed by its edge down on the 
 G with the mouse over the timeline (Blender's grab): the selected clips move with the pointer as when dragged, till a click
 or Enter keeps them; Esc or the right button puts them back.
 """
+import bisect
 import copy
 import itertools
 import math
@@ -530,7 +531,8 @@ class Timeline(QWidget):
         here = {k["id"] for k in self.level_clips()}
         return {c["id"] for t in self.rows if project.locked(t) for c in project.walk_clips([t]) if c["id"] in here}
 
-    def set_selection(self, ids, primary=None):
+    def set_selection(self, ids, primary=None, notify=True):
+        """notify False: the panels are not told (a selection box on its way: they are told once, as it is let go)."""
         ids = set(ids) - self.locked_ids()
         if primary not in ids:
             primary = next((c["id"] for c in self.selected_clips() if c["id"] in ids), None) \
@@ -539,7 +541,8 @@ class Timeline(QWidget):
         self.selected_ids = ids if primary else set()
         if self.selected_ids:
             self.selected_tracks = set()
-        self.clipSelected.emit(self.selected)
+        if notify:
+            self.clipSelected.emit(self.selected)
         self.update()
 
     def select_all(self):
@@ -1247,20 +1250,50 @@ class Timeline(QWidget):
         x = self._x(m["t_us"] / US)
         return QRect(int(x) - MARKER_PX, 0, 160, RULER_H) if self.header_w <= x <= self.width() else None
 
+    def _snap_markers(self):
+        return [m["t_us"] for m in self.markers() if not (self.drag and self.drag.get("marker") is m)]
+
+    def _snap_clip_times(self, exclude, fresh=False):
+        """Every other clip's start, end, keyframes and beats (see _snap_targets), sorted. Gathering them walks every clip's
+        keyframes, which a drag of a long timeline asked for on every move (and again to paint): so a drag keeps them once -
+        the clips do not change until it lets go; a zoom asks again (the beats that show depend on it)."""
+        memo = None if fresh or not isinstance(self.drag, dict) else self.drag.setdefault("snap_memo", {})
+        key = (frozenset(exclude) if isinstance(exclude, set) else id(exclude), self.px_per_s)
+        if memo is not None and key in memo:
+            return memo[key]
+        out = []
+        for tr in self.rows:
+            for c in tr["clips"]:
+                if c is not exclude and not (isinstance(exclude, set) and c["id"] in exclude):
+                    s = c["start_us"]
+                    out += [s, s + c["duration_us"]]
+                    out += [s + k for k in edit.key_times(c) if 0 <= k <= c["duration_us"]]
+                    out += [t for t, _ in self._beat_lines(c)]
+        out.sort()
+        if memo is not None:
+            memo[key] = out
+        return out
+
     def _snap_targets(self, exclude, playhead=True):
         """Times a drag snaps to: 0, the playhead (unless it is what moves), and every other
         clip's start, end, keyframes and beats (BPM alignment); exclude is a clip or a set of
         clip ids (a moving group)."""
         cands = [0, self.pos / self.fps * US] if playhead else [0]
-        cands += [m["t_us"] for m in self.markers() if not (self.drag and self.drag.get("marker") is m)]
-        for tr in self.rows:
-            for c in tr["clips"]:
-                if c is not exclude and not (isinstance(exclude, set) and c["id"] in exclude):
-                    s = c["start_us"]
-                    cands += [s, s + c["duration_us"]]
-                    cands += [s + k for k in edit.key_times(c) if 0 <= k <= c["duration_us"]]
-                    cands += [t for t, _ in self._beat_lines(c)]
-        return cands
+        cands += self._snap_markers()
+        return cands + self._snap_clip_times(exclude, fresh=True)
+
+    def _snap_near(self, t_us, limit, exclude, playhead=True):
+        """The target nearest t_us closer than limit (strictly), or None: what _snap_targets gives, without making the list."""
+        best = None
+        for k in (0, self.pos / self.fps * US, *self._snap_markers()) if playhead else (0, *self._snap_markers()):
+            if abs(k - t_us) < limit:
+                best, limit = k, abs(k - t_us)
+        times = self._snap_clip_times(exclude)
+        i = bisect.bisect_left(times, t_us)
+        for k in times[max(0, i - 1):i + 1]:
+            if abs(k - t_us) < limit:
+                best, limit = k, abs(k - t_us)
+        return best
 
     def _beat_lines(self, c, lo=None, hi=None, bars=False):
         """A clip's beat grid lines [(time us, place in the beat)] that are far enough apart
@@ -1288,11 +1321,12 @@ class Timeline(QWidget):
         are left as they are."""
         if not self.snapping:
             return t_us
-        best, limit = t_us, SNAP_PX / self.px_per_s * US
-        for t in self._snap_targets(exclude, playhead) + [g for g in (self._grid_line(t_us),) if g is not None]:
-            if abs(t - t_us) < limit:
-                best, limit = t, abs(t - t_us)
-        return best
+        limit = SNAP_PX / self.px_per_s * US
+        near = self._snap_near(t_us, limit, exclude, playhead)
+        grid = self._grid_line(t_us)
+        if grid is not None and abs(grid - t_us) < (limit if near is None else abs(near - t_us)):
+            return grid
+        return t_us if near is None else near
 
     def _grid_line(self, t_us):
         """With a BPM timebase (時基): the ruler's beat line nearest t_us, as FL's grid - the finest of its steps (a part of a
@@ -1334,7 +1368,7 @@ class Timeline(QWidget):
         d = self.drag
         if self.snapping and d and d["mode"] == "seek" and "t" in d:
             t = d["t"]
-            return [t] if any(abs(t - k) < 1 for k in self._snap_targets(None, playhead=False)) else []
+            return [t] if self._snap_near(t, 1, None, playhead=False) is not None else []
         if not (self.snapping and d and d.get("moved") and d.get("clip")):
             return []
         c = d["clip"]
@@ -1348,8 +1382,7 @@ class Timeline(QWidget):
             exclude = c
         else:
             return []
-        targets = self._snap_targets(exclude)
-        return sorted({e for e in edges if any(abs(e - t) < 1 for t in targets)})
+        return sorted({e for e in edges if self._snap_near(e, 1, exclude) is not None})
 
     # -- painting -------------------------------------------------------------------------------
     def paintEvent(self, e):
@@ -1517,9 +1550,14 @@ class Timeline(QWidget):
                     self._draw_button(p, flag, r, bool(track.get(flag)))
             dim = (project.sounds(track, tracks, level) <= 0) if track["kind"] == "audio" else not project.visible(track, level)
             copying = bool(self.drag and self.drag.get("dup"))      # (Alt: the clips stay, copies move)
+            seen_lo = self._sec(max(self.header_w, self.paint_span[0] - 12 - 1)) * US      # (the clips outside what is painted are not even asked: a
+            seen_hi = self._sec(min(self.width(), self.paint_span[1] + 12 + 1)) * US      # long timeline has hundreds, _draw_clip says no to each)
+            base_h = self.base_h(i)
             for c in track["clips"]:
+                if c["start_us"] > seen_hi or c["start_us"] + c["duration_us"] < seen_lo:
+                    continue
                 if copying or (c is not dragged and c["id"] not in group and c["id"] not in trims):
-                    self._draw_clip(p, c, y, c["start_us"], c["duration_us"], track=track, h=self.base_h(i), dim=dim)
+                    self._draw_clip(p, c, y, c["start_us"], c["duration_us"], track=track, h=base_h, dim=dim)
             self._draw_lanes(p, i, dim)
             if transitions.FLAG in track:                      # 轉場: the blocks on its junctions
                 self._draw_transitions(p, i)
@@ -2599,7 +2637,13 @@ class Timeline(QWidget):
                                                   max(top - d["y0"], 0, d["y0"] - bottom))
             if d["remove"] is None and hit:              # the first clip reached: was it selected?
                 d["remove"] = min(hit, key=hit.get) in d["base"]
-            self.set_selection(d["base"] - hit.keys() if d["remove"] else d["base"] | hit.keys())
+            ids = d["base"] - hit.keys() if d["remove"] else d["base"] | hit.keys()
+            if ids != self.selected_ids - self.locked_ids() and ids != d.get("last_ids"):
+                d["last_ids"] = ids                      # (the inspector, curves and preview follow once, on letting go)
+                d["told"] = False
+                self.set_selection(ids, notify=False)
+            else:
+                self.update()
             return
         if d["mode"] in ("group", "body"):
             d["dup"] = bool(e.modifiers() & Qt.AltModifier)        # Alt: copies are dragged, the clips stay
@@ -2792,6 +2836,8 @@ class Timeline(QWidget):
             return
         if d["mode"] == "band":
             self.band = None
+            if d.get("told") is False:
+                self.clipSelected.emit(self.selected)
             if not d["moved"] and d["clip"] is None:
                 if not d["base"]:
                     self.select(None)

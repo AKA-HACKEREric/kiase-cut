@@ -92,6 +92,8 @@ def has_parents(root):
 def candidates(tracks, clip_id):
     """[(id, clip)] of what clip clip_id can be bound to: the others of its level that are not bound to it."""
     by = scope_of(tracks, clip_id) or {}
+    if not any(c.get("parent") for c in by.values()):          # (nothing is bound here: nothing can be bound to it, no need to follow chains)
+        return [(k, c) for k, c in by.items() if k != clip_id and can_bind(c)]
     return [(k, c) for k, c in by.items() if k != clip_id and can_bind(c) and all(u["id"] != clip_id for u in chain(c, by))]
 
 
