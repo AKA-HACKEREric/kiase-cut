@@ -1,0 +1,175 @@
+{
+ "format": "kiasecut-compound",
+ "version": 13,
+ "root": "k3",
+ "name": "[KILO] 拉近淡化",
+ "compounds": {
+  "k3": {
+   "name": "[KILO] 拉近淡化",
+   "kind": "transition",
+   "width": 1920,
+   "height": 1080,
+   "duration_us": 1000000,
+   "component": true,
+   "params": [],
+   "tracks": [
+    {
+     "id": "txb",
+     "kind": "video",
+     "name": "B",
+     "clips": [
+      {
+       "id": "c8c37c7c42a",
+       "type": "image",
+       "name": "B",
+       "slot": "b",
+       "start_us": 0,
+       "duration_us": 1000000,
+       "source_start_us": 0,
+       "transform": {
+        "x": 0.0,
+        "y": 0.0,
+        "scale": {
+         "keys": [
+          [
+           0,
+           0.82,
+           0.0,
+           0.0,
+           383499.87,
+           -0.06
+          ],
+          [
+           983333,
+           1.0,
+           -983333,
+           -0.0,
+           0.0,
+           0.0
+          ]
+         ]
+        },
+        "rotation": 0.0,
+        "opacity": {
+         "keys": [
+          [
+           0,
+           0.0,
+           0.0,
+           0.0,
+           383499.87,
+           0.24
+          ],
+          [
+           983333,
+           1.0,
+           -983333,
+           0.0,
+           0.0,
+           0.0
+          ]
+         ]
+        }
+       },
+       "media": {
+        "path": "",
+        "width": 1920,
+        "height": 1080
+       },
+       "asset": {
+        "key": "solid.custom",
+        "family": "solid",
+        "w": 1920.0,
+        "h": 1080.0,
+        "color": [
+         0.6901960784313725,
+         0.40784313725490196,
+         0.22745098039215686,
+         1.0
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "id": "txa",
+     "kind": "video",
+     "name": "A",
+     "clips": [
+      {
+       "id": "cd9ba461c9b",
+       "type": "image",
+       "name": "A",
+       "slot": "a",
+       "start_us": 0,
+       "duration_us": 1000000,
+       "source_start_us": 0,
+       "transform": {
+        "x": 0.0,
+        "y": 0.0,
+        "scale": {
+         "keys": [
+          [
+           0,
+           1.0,
+           0.0,
+           0.0,
+           383499.87,
+           0.06
+          ],
+          [
+           983333,
+           1.25,
+           -983333,
+           0.0,
+           0.0,
+           0.0
+          ]
+         ]
+        },
+        "rotation": 0.0,
+        "opacity": {
+         "keys": [
+          [
+           0,
+           1.0,
+           0.0,
+           0.0,
+           383499.87,
+           -0.24
+          ],
+          [
+           983333,
+           0.0,
+           -983333,
+           -0.0,
+           0.0,
+           0.0
+          ]
+         ]
+        }
+       },
+       "media": {
+        "path": "",
+        "width": 1920,
+        "height": 1080
+       },
+       "asset": {
+        "key": "solid.custom",
+        "family": "solid",
+        "w": 1920.0,
+        "h": 1080.0,
+        "color": [
+         0.22745098039215686,
+         0.43137254901960786,
+         0.6470588235294118,
+         1.0
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -58,6 +58,7 @@ except (SystemExit, subprocess.CalledProcessError, OSError) as _why:
 app = Analysis([os.path.join(SPECPATH, "entry.py")], pathex=[ROOT],
                hiddenimports=["kiasecut.fxthumbs", "kiasecut.prewarm", "kiasecut.wikibuild"],
                datas=[(os.path.join(ROOT, "kiasecut", "filters"), "kiasecut/filters"),
+                      (os.path.join(ROOT, "kiasecut", "builtin_transitions"), "kiasecut/builtin_transitions"),     # ([KILO]'s transitions)
                       (os.path.join(ROOT, "kiasecut", "look"), "kiasecut/look"),
                       (os.path.join(ROOT, "kiasecut", "wikishots"), "kiasecut/wikishots"),     # (the help's screenshots)
                       (os.path.join(ROOT, "images"), "images"),

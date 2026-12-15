@@ -406,6 +406,13 @@ TEXTS = {
     "transition|擦除 →": "Wipe →",
     "transition|擦除 ↑": "Wipe ↑",
     "transition|擦除 ↓": "Wipe ↓",
+    "transition|[KILO] 拉遠淡化": "[KILO] Pull-back dissolve",
+    "transition|[KILO] 拉近淡化": "[KILO] Push-in dissolve",
+    "transition|[KILO] 斜掃 ↗": "[KILO] Diagonal sweep ↗",
+    "transition|[KILO] 斜掃 ↖": "[KILO] Diagonal sweep ↖",
+    "transition|[KILO] 斜掃 ↘": "[KILO] Diagonal sweep ↘",
+    "transition|[KILO] 斜掃 ↙": "[KILO] Diagonal sweep ↙",
+    "transition|[KILO] 圓形展開": "[KILO] Circle reveal",
     "transition|顏色": "Color",
     "把轉場拖到兩個片段的接點上": "Drag the transition onto the junction of two clips",
 }
