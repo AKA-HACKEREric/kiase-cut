@@ -1,6 +1,7 @@
 """自動字幕…: asks which sound of the selected clip to listen to, the language, the model and the track the words go to, then
 recognises it in the background (autosub.py) and hands the words back as resultReady([(start_us, end_us, words)], track id).
-A model not there yet is downloaded first by the download manager (downloads.py): 在背景下載 closes the dialog and lets it go on."""
+A model not there yet is downloaded first by the download manager (downloads.py): 在背景下載 hides the dialog, and once the
+download is done the recognition starts by itself, its steps said through note(text) (the window's status bar)."""
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
@@ -31,6 +32,7 @@ class Worker(QThread):
 
 class AutoSubDialog(QDialog):
     resultReady = Signal(list, object)
+    note = Signal(str)                               # (behind: what it is doing, for the status bar)
 
     def __init__(self, clips, tracks, parent=None):
         """clips: the selected sound clips (the first one is the primary); tracks: the level's tracks (the picture ones can
@@ -42,6 +44,7 @@ class AutoSubDialog(QDialog):
         picked = {c["id"] for c in clips}
         self.clips = [c for c in self.track_clips if c["id"] in picked] or clips      # (the sounds of one track: on two they would overlap)
         self.worker = None
+        self.behind = False                              # (在背景下載 pressed: hidden, going on by itself)
         self.waiting, self.own = [], []                  # download keys this dialog waits for, and those of them it started
         self.setWindowTitle(tr("自動字幕"))
         self.setModal(True)
@@ -92,7 +95,7 @@ class AutoSubDialog(QDialog):
         lay.addWidget(self.status)
         row = QHBoxLayout()
         self.background = QPushButton(tr("在背景下載"))
-        self.background.setToolTip(tr("關掉這個視窗，模型繼續下載；進度在「設定 ▸ 下載」"))
+        self.background.setToolTip(tr("關掉這個視窗，下載好之後自動開始辨識；進度在「設定 ▸ 下載」"))
         self.background.clicked.connect(self.to_background)
         self.background.hide()
         row.addWidget(self.background)
@@ -136,7 +139,12 @@ class AutoSubDialog(QDialog):
         jobs = [m.job(k) for k in self.waiting if m.job(k)]
         if jobs:
             done, total = sum(j.done for j in jobs), sum(j.total for j in jobs)
-            self.status.setText(tr("下載模型… {p}%").format(p=100 * done // max(total, 1)))
+            self.say(tr("下載模型… {p}%").format(p=100 * done // max(total, 1)))
+
+    def say(self, text):
+        self.status.setText(text)
+        if self.behind:
+            self.note.emit(text)
 
     def _stop_watching(self):
         m = downloads.manager()
@@ -162,28 +170,36 @@ class AutoSubDialog(QDialog):
         self.waiting = []
         self._stop_watching()
         self._lock(False)
-        self.status.setText(m.job(key).error if state == downloads.FAILED else "")
+        self._failed(m.job(key).error if state == downloads.FAILED else "")
 
     def to_background(self):
-        """在背景下載: the dialog closes, the downloads go on (the manager has them)."""
-        self.waiting = []
-        self._stop_watching()
+        """在背景下載: the dialog is hidden (its exec() returns), the download goes on, and the recognition starts once it is done."""
         ask.notice(self, "background_download", tr("在背景下載"),
-                   tr("模型會在背景繼續下載，可以在「設定 ▸ 下載」看進度。下載好之後再開一次「自動字幕」就能用。"))
-        super().reject()
+                   tr("模型會在背景繼續下載，可以在「設定 ▸ 下載」看進度。下載好之後會自動開始辨識，做好的字幕會放到時間軸上。"))
+        self.behind = True
+        self.background.hide()
+        self.hide()
 
     def recognise(self):
         self.worker = Worker(self.track_clips if self.scope.currentData() == "track" else self.clips, self.stream.currentData(), self.lang.currentData(), self.model.currentData(), self.prompt.text(), self.vad.isChecked())
-        self.worker.step.connect(self.status.setText)
+        self.worker.step.connect(self.say)
         self.worker.done.connect(self._done)
         self.worker.failed.connect(self._failed)
         self.worker.start()
 
     def _done(self, items):
         self.resultReady.emit(items, self.track.currentData())
-        self.accept()
+        if self.behind:
+            self.deleteLater()
+        else:
+            self.accept()
 
     def _failed(self, msg):
+        if self.behind:
+            if msg:
+                self.note.emit(tr("自動字幕失敗：{e}").format(e=msg))
+            self.deleteLater()
+            return
         if not msg:
             self.reject()
             return

@@ -163,13 +163,12 @@ class DownloadsPage(QWidget):
             bar = QProgressBar()
             bar.setRange(0, 100)
             bar.setTextVisible(True)
-            go = QPushButton()
-            go.clicked.connect(lambda _=False, k=key: self._go(k))
-            delete = QPushButton(tr("刪除"))
-            delete.clicked.connect(lambda _=False, k=key: self._delete(k))
-            for c, w in enumerate((name, size, state, bar, go, delete)):
+            act = QPushButton()                      # (one button a row - 下載 / 取消 / 刪除 - so they line up)
+            act.setMinimumWidth(act.fontMetrics().horizontalAdvance("M") * 7)
+            act.clicked.connect(lambda _=False, k=key: self._act(k))
+            for c, w in enumerate((name, size, state, bar, act)):
                 grid.addWidget(w, r, c)
-            self.rows[key] = (state, bar, go, delete)
+            self.rows[key] = (state, bar, act)
             self._show(key)
         folder = QPushButton(tr("開啟資料夾"))
         folder.clicked.connect(self._open_folder)
@@ -179,7 +178,7 @@ class DownloadsPage(QWidget):
     def _show(self, key):
         if key not in self.rows:
             return
-        state, bar, go, delete = self.rows[key]
+        state, bar, act = self.rows[key]
         item, j = self.m.items[key], self.m.job(key)
         running = bool(j and j.state == RUNNING)
         present = item.present()
@@ -189,19 +188,19 @@ class DownloadsPage(QWidget):
             bar.setFormat(f"{_mb(j.done)} / {_mb(j.total)}")
             state.setText(tr("下載中"))
         elif present:
-            state.setText(tr("已下載"))
+            state.setText(tr("已下載", "download"))
         elif j and j.state == FAILED:
             state.setText(tr("下載失敗：{e}").format(e=j.error))
         else:
             state.setText(tr("未下載"))
         state.setToolTip(state.text())
-        go.setText(tr("取消") if running else tr("下載"))
-        go.setVisible(running or not present)
-        delete.setVisible(present and not running)
+        act.setText(tr("取消") if running else tr("刪除") if present else tr("下載", "action"))
 
-    def _go(self, key):
+    def _act(self, key):
         if self.m.running(key):
             self.m.cancel(key)
+        elif self.m.items[key].present():
+            self._delete(key)
         else:
             self.m.start(key)
 

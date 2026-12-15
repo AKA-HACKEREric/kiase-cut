@@ -4139,7 +4139,15 @@ class MainWindow(QMainWindow):
             return
         self.watch_downloads()
         dlg = autosub_dialog.AutoSubDialog(clips, self.container()["tracks"], self)
-        dlg.resultReady.connect(lambda items, tid: self.subtitles_made(self.apply("自動字幕", edit.add_subtitles, items, tid)))
+        proj, level = self.proj, list(self.path_ids)
+
+        def made(items, tid):
+            if self.proj is not proj or list(self.path_ids) != level:     # (在背景下載: the words came after leaving that timeline)
+                self.statusBar().showMessage(tr("自動字幕做好了，但已經不在原本的時間線上，沒有放進去"), 10000)
+                return
+            self.subtitles_made(self.apply("自動字幕", edit.add_subtitles, items, tid))
+        dlg.resultReady.connect(made)
+        dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
         dlg.exec()
 
     def watch_downloads(self):

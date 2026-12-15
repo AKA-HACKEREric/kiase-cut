@@ -1,5 +1,5 @@
-"""下載管理: a download runs in the background and can be stopped; 設定 ▸ 下載 shows it; 自動字幕's 在背景下載 closes the
-dialog with the download going on, tells where to find it once (不再提醒), and 取消 stops only what the dialog started."""
+"""下載管理: a download runs in the background and can be stopped; 設定 ▸ 下載 shows it; 自動字幕's 在背景下載 hides the
+dialog with the download going on and recognises once it is done, tells where to find it once (不再提醒), and 取消 stops only what the dialog started."""
 import os
 import sys
 import tempfile
@@ -101,16 +101,16 @@ class Manager(Base):
         f = self.fake("t:a")
         f.go = False
         page = downloads.DownloadsPage()
-        state, bar, go, delete = page.rows["t:a"]
-        self.assertEqual((state.text(), go.isHidden(), delete.isHidden()), ("未下載", False, True))
-        go.click()
+        state, bar, act = page.rows["t:a"]                    # (one button a row, in one column)
+        self.assertEqual((state.text(), act.text()), ("未下載", "下載"))
+        act.click()
         self.assertTrue(wait_for(lambda: self.m.running("t:a")))
-        self.assertEqual((state.text(), go.text(), bar.isHidden()), ("下載中", "取消", False))
+        self.assertEqual((state.text(), act.text(), bar.isHidden()), ("下載中", "取消", False))
         f.go = True
         self.assertTrue(wait_for(lambda: state.text() == "已下載"))
-        self.assertEqual((go.isHidden(), delete.isHidden(), bar.isHidden()), (True, False, True))
+        self.assertEqual((act.text(), bar.isHidden()), ("刪除", True))
         with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
-            delete.click()
+            act.click()
         self.assertFalse(os.path.exists(f.path))
         self.assertEqual(state.text(), "未下載")
 
@@ -149,10 +149,12 @@ class Dialog(Base):
         dlg.recognise = mock.Mock()
         return dlg
 
-    def test_background_keeps_the_download_going(self):
+    def test_background_keeps_the_download_going_then_recognises(self):
         dlg = self.make()
         dlg.show()
         dlg.start()
+        notes = []
+        dlg.note.connect(notes.append)
         self.assertTrue(self.m.running("whisper:small") and self.m.running("whisper:vad"))
         self.assertFalse(dlg.background.isHidden())
         told = []
@@ -165,7 +167,9 @@ class Dialog(Base):
             f.go = True
         self.assertTrue(wait_for(lambda: not self.m.running()))
         self.assertEqual(self.m.job("whisper:small").state, downloads.DONE)
-        dlg.recognise.assert_not_called()
+        self.assertTrue(wait_for(lambda: dlg.recognise.called))      # (by itself, the dialog still hidden)
+        self.assertTrue(any("下載模型" in n for n in notes))         # (the progress went to the status bar)
+        self.assertFalse(dlg.isVisible())
 
     def test_waits_then_recognises_and_cancel_stops_only_its_own(self):
         dlg = self.make()
