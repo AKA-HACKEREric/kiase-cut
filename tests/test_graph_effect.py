@@ -243,7 +243,7 @@ class GraphEditTests(unittest.TestCase):
         src = self.e["sources"][nid]
         self.assertAlmostEqual(src["h"] / src["w"], 300 / 480, 3)               # the preset's proportions
         with self.assertRaises(edit.EditError):
-            edit.add_graph_node(self.p, "c1", self.e["id"], {"type": "source", "kind": "shape", "asset": {"key": "solid.0"}})
+            edit.add_graph_node(self.p, "c1", self.e["id"], {"type": "source", "kind": "shape", "asset": {"key": "empty.small"}})
         edit.remove_graph_node(self.p, "c1", self.e["id"], nid)
         self.assertFalse([k for k in self.e["params"] if k.startswith(nid + ".")])
 
@@ -259,12 +259,34 @@ class GraphEditTests(unittest.TestCase):
                                   statusBar=lambda: types.SimpleNamespace(showMessage=lambda *a: None))
         MainWindow.on_node_media(h, eid, [assets.ident("shape.star", "#ff8800", "#00ff00"), assets.ident("solid.0", "#fff", "#000")],
                                  [], 10, 20)
-        self.assertEqual(len(picked), 1)                                          # (a solid is no shape)
-        nid = picked[0]
+        self.assertEqual(len(picked), 1)
+        nid = next(n for n, node in self.e["graph"]["nodes"].items() if ng.is_asset(node) and node["asset"]["key"] == "shape.star")
         self.assertEqual(self.e["graph"]["nodes"][nid]["asset"]["key"], "shape.star")
         self.assertEqual(self.e["params"][nid + ".color"], list(assets.to_rgba("#ff8800")))
         self.assertEqual(self.e["params"][nid + ".stroke_color"], list(assets.to_rgba("#00ff00")))
         self.assertEqual(self.e["params"][nid + ".points"], 5.0)
+
+    def test_dropped_solid_and_gradient_fill_the_frame_with_their_own_colours(self):
+        """純色 and 漸變色 of the 內建 tab become shape nodes too: the whole frame, in the preset's colours (as on the timeline)."""
+        import types
+        from kiasecut import assets
+        from kiasecut.ui.main_window import MainWindow
+        p, eid = self.p, self.e["id"]
+        h = types.SimpleNamespace(node_clip=lambda: "c1", apply=lambda _n, fn: fn(p) or True, proj=p,
+                                  nodes=types.SimpleNamespace(level=None, select=lambda _n: None),
+                                  statusBar=lambda: types.SimpleNamespace(showMessage=lambda *a: None))
+        solid = next(a for a in assets.ASSETS if a.cat == "solid" and a.colors)
+        grad = next(a for a in assets.ASSETS if a.cat == "gradient" and a.colors)
+        MainWindow.on_node_media(h, eid, [assets.ident(solid.key, "#ff0000", "#00ff00"), assets.ident(grad.key, "#ff0000", "#00ff00"),
+                                          assets.ident("gradient.custom.0", "#ff0000", "#00ff00")], [], 10, 20)
+        made = {node["asset"]["key"]: n for n, node in self.e["graph"]["nodes"].items() if ng.is_asset(node)}
+        self.assertEqual(set(made), {solid.key, grad.key, "gradient.custom.0"})
+        s, g, c = made[solid.key], made[grad.key], made["gradient.custom.0"]
+        self.assertEqual(self.e["params"][s + ".color"], assets.to_rgba(solid.colors[0]))
+        self.assertEqual((self.e["params"][g + ".color"], self.e["params"][g + ".color2"]), (assets.to_rgba(grad.colors[0]), assets.to_rgba(grad.colors[1])))
+        self.assertEqual((self.e["params"][c + ".color"], self.e["params"][c + ".color2"]), (assets.to_rgba("#ff0000"), assets.to_rgba("#00ff00")))
+        for n in (s, g, c):
+            self.assertEqual((self.e["sources"][n]["w"], self.e["sources"][n]["h"]), (1.0, 1.0))
 
     def test_dropped_text_preset_makes_a_text_node_with_its_looks(self):
         import types

@@ -10013,9 +10013,9 @@ class MainWindow(QMainWindow):
                 if style is not None:
                     found.append(("text", style))
                 continue
-            if ident.startswith(assets.PREFIX):                # a built-in shape (內建素材): a shape node with all its parameters
+            if ident.startswith(assets.PREFIX):                # a built-in shape, solid or gradient (內建素材): a shape node with all its parameters
                 parsed = assets.parse(ident)
-                if parsed and parsed[0].cat == "shape":
+                if parsed and parsed[0].cat in assets.NODE_CATS:      # (a shape, a solid or a gradient)
                     found.append(("asset", {"key": parsed[0].key, "colors": parsed[1:3]}))
                 continue
             if ident.startswith(assets.TEST_PREFIX):
@@ -10052,7 +10052,7 @@ class MainWindow(QMainWindow):
             if info.get("kind") in ("image", "video") and info.get("width"):
                 found.append((info["kind"], self._node_media(info["kind"], path.replace("\\", "/"), info)))
         if not found:
-            self.statusBar().showMessage(tr("節點編輯器只收圖片、影片、複合片段、內建形狀和文字"), 4000)
+            self.statusBar().showMessage(tr("節點編輯器只收圖片、影片、複合片段、內建形狀、純色、漸變色和文字"), 4000)
             return
         made = []
         level = self.nodes.level

@@ -364,6 +364,32 @@ class NodeEditor(QWidget):
         self.picker.fill(box)
         menu.deleteLater()
 
+    def node_of_fx(self, payload):
+        """The node a drag of the effects' format (FX_MIME) becomes in this graph, or None: a filter of the VFX tab (its
+        settings too when it is an effect dragged off a clip), or a VFX Node of the group kind."""
+        try:
+            if payload.startswith('{"vfx"'):
+                vid = json.loads(payload)["vfx"]
+                m = self.vfx_trees.get(vid)
+                return {"type": ng.GROUP, "vfx": vid} if m is not None and vfxtree.is_tree(m) else None
+            if payload.startswith("{"):
+                d = json.loads(payload)
+                ref, values = d["effect"]["filter"], dict(d["effect"].get("params") or {})
+            else:
+                ref, values = payload, {}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+        if ng.is_path_graph(self.graph) or ref in fx.GRAPHS or ref == ng.PICTURE:
+            return None
+        known = set(fx.builtin_refs(nodes=True)) | set(node_refs()) | {path for _name, path in self.user_filters}
+        if ref not in known:
+            return None
+        node = {"type": ng.FILTER, "ref": ref}
+        values = {k: v for k, v in values.items() if isinstance(k, str) and "." not in k}
+        if values:
+            node["set"] = values
+        return node
+
     def add_here(self, node):
         """A node of the picker double-clicked: added in the middle of the view, where it is put down at once."""
         if self.eid:

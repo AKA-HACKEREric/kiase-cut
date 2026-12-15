@@ -219,22 +219,37 @@ class GraphView(QGraphicsView):
         self.setAcceptDrops(True)
 
     # -- media dragged in (the library's pictures / videos / compounds, or files): source nodes
-    @staticmethod
-    def _takes(md):
+    def _picked(self, md):
+        """The node a drag carries as a node of its own (made at once, carried, put down where it is let go): a node of the
+        節點選擇器, or an effect of the VFX tab / a VFX Node (node_of_fx); else None."""
         from .node_picker import NODE_MIME
+        from .vfx_panel import FX_MIME
+        try:
+            if md.hasFormat(NODE_MIME):
+                return json.loads(bytes(md.data(NODE_MIME)).decode("utf-8"))
+            if md.hasFormat(FX_MIME):
+                payload = bytes(md.data(FX_MIME)).decode("utf-8")
+                seen = getattr(self, "_fx_seen", None)
+                if seen is None or seen[0] != (payload, self.editor.eid):   # (asked again on every move of the drag: once is enough)
+                    seen = self._fx_seen = ((payload, self.editor.eid), self.editor.node_of_fx(payload))
+                return dict(seen[1]) if seen[1] is not None else None
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return None
+
+    def _takes(self, md):
         from .timeline import MEDIA_MIME
-        return md.hasFormat(MEDIA_MIME) or md.hasFormat(NODE_MIME) or md.hasUrls()
+        return md.hasFormat(MEDIA_MIME) or md.hasUrls() or self._picked(md) is not None
 
     @guarded
     def dragEnterEvent(self, e):
         if self.editor.eid and self._takes(e.mimeData()):
             e.setDropAction(Qt.CopyAction)
             e.accept()
-            from .node_picker import NODE_MIME
-            md = e.mimeData()
-            if md.hasFormat(NODE_MIME) and not self.carrying:      # (a node of the 節點選擇器: made now and carried, see add_dragged)
+            node = self._picked(e.mimeData())
+            if node is not None and not self.carrying:      # (a node of the 節點選擇器 or an effect: made now and carried, see add_dragged)
                 self.picker_drag = True
-                self.editor.add_dragged(json.loads(bytes(md.data(NODE_MIME)).decode("utf-8")), self.mapToScene(e.position().toPoint()))
+                self.editor.add_dragged(node, self.mapToScene(e.position().toPoint()))
                 if not self.carrying:                              # (not made: the drop tries again)
                     self.picker_drag = False
         else:
@@ -265,8 +280,8 @@ class GraphView(QGraphicsView):
         if not (self.editor.eid and self._takes(md)):
             return super().dropEvent(e)
         at = self.mapToScene(e.position().toPoint())
-        from .node_picker import NODE_MIME
-        if md.hasFormat(NODE_MIME):                        # (a node of the 節點選擇器: put down where it is let go)
+        node = self._picked(md)
+        if node is not None:                               # (a node of the 節點選擇器 or an effect: put down where it is let go)
             e.setDropAction(Qt.CopyAction)
             e.accept()
             if self.picker_drag and self.carrying:         # (it is here already: where it is let go, into the link it is over)
@@ -275,7 +290,7 @@ class GraphView(QGraphicsView):
                 self._put_down(False)
                 return
             self.picker_drag = False
-            self.editor.add_dropped(json.loads(bytes(md.data(NODE_MIME)).decode("utf-8")), at)
+            self.editor.add_dropped(node, at)
             return
         if md.hasFormat(MEDIA_MIME):
             ids = [i for i in bytes(md.data(MEDIA_MIME)).decode("utf-8").split(",") if i]

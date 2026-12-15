@@ -1341,6 +1341,25 @@ class NodeEditorTests(unittest.TestCase):
         self.assertAlmostEqual(x, 50, delta=2)
         self.assertAlmostEqual(y, 60, delta=2)
 
+    def test_an_effect_of_the_vfx_tab_dragged_in_is_requested_as_a_filter_node(self):
+        import json
+        from kiasecut.ui.vfx_panel import FX_MIME
+        ed = self.make()
+        got = []
+        ed.addRequested.connect(lambda *a: got.append(a))
+        v = ed.view
+        at = QPointF(v.mapFromScene(QPointF(50, 60)))
+        for payload in (b"builtin:emboss", json.dumps({"effect": {"filter": "builtin:emboss", "params": {"strength": 2.0}}, "clip": "c1"}).encode()):
+            md = QMimeData()
+            md.setData(FX_MIME, payload)
+            v.dropEvent(QDropEvent(at, Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual([(a[0], a[1]["type"], a[1]["ref"]) for a in got], [("e1", ng.FILTER, "builtin:emboss")] * 2)
+        self.assertEqual(got[1][1]["set"], {"strength": 2.0})                     # (an effect off a clip: its settings come along)
+        for payload in (fx.GRAPH.encode(), b"builtin:no_such_thing", b'{"vfx": "nope"}'):
+            md = QMimeData()
+            md.setData(FX_MIME, payload)
+            self.assertFalse(v._takes(md), payload)
+
     def test_the_node_picker_is_off_to_begin_with_and_lists_the_add_menus_nodes(self):
         ed = self.make()
         self.assertFalse(ed.picker.isVisible())
