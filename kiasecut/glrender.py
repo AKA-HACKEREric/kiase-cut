@@ -17,6 +17,7 @@ at v = 0 and frame buffers are read back first row first, so nothing is ever fli
 import json
 import math
 import os
+import sys
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF
@@ -37,6 +38,27 @@ FREE_LAYER_MOST = sysmem.scaled(1536 << 20, 192 << 20)       # (... while a fram
                                                              #  than FREE_LAYER_BYTES at once made its layers anew every frame, ~25 ms each on an Intel card)
 GRAPH_CACHE_BYTES = sysmem.scaled(384 << 20, 128 << 20)        # (the pictures of node effects' costly nodes kept between frames: nodegraph.Cache)
 TEX_CACHE_BYTES = sysmem.scaled(768 << 20, 96 << 20)          # (of the card's memory: animated texts are a new picture every frame)
+_budgets_fitted = False
+
+
+def fit_budgets(info):
+    """On a card with no memory of its own (sysmem.shared_gpu: an Intel chip in the processor...) every texture and layer is the
+    system's memory, on top of the pictures they were made from: the caches sized for a card of its own are made smaller (between
+    those and a tablet's). Done once, at the first context."""
+    global _budgets_fitted, FREE_LAYER_BYTES, FREE_LAYER_MOST, GRAPH_CACHE_BYTES, TEX_CACHE_BYTES
+    if _budgets_fitted:
+        return
+    _budgets_fitted = True
+    if not sysmem.shared_gpu(info):
+        return
+    FREE_LAYER_BYTES, FREE_LAYER_MOST = 128 << 20, 512 << 20
+    GRAPH_CACHE_BYTES, TEX_CACHE_BYTES = 192 << 20, 256 << 20
+    render.IMAGE_CACHE_BYTES, render.TEXT_CACHE_BYTES = 384 << 20, 96 << 20
+    fx.TARGET_SIZES, fx.LEVEL_TARGETS, fx.LEVEL_BYTES = 5, 64, 256 << 20
+    pics = sys.modules.get(__package__ + ".ui.layerpictures")       # (the window's layer list; not there in an export)
+    if pics is not None:
+        pics.CACHE_BYTES = 256 << 20
+
 
 VERTEX = """#version 330
 uniform vec2 size;
@@ -269,6 +291,10 @@ class GL:
         self.vbo = ctx.buffer(reserve=4 * 2 * 4, dynamic=True)
         self.vao = {id(p): ctx.vertex_array(p, [(self.vbo, "2f", "pos")])
                     for p in (self.composite, self.mixer, self.coverer, self.edger, self.yuv) if p is not None}
+        try:
+            fit_budgets(ctx.info)
+        except Exception:
+            pass
         self.fx = fx.Engine(mgl, ctx)
         self.solids = None              # mesh3d.Drawer, made when a 立體 object is first drawn
         self.shadows = None             # shadows.Maps, made when a light first casts shadows
@@ -395,6 +421,16 @@ class GL:
                 break
             self._drop_free(key)
         self._trim(FREE_LAYER_MOST)
+
+    def end_frame(self):
+        """After a frame: the layers of the sizes it did not draw in go past FREE_LAYER_BYTES now, not at the next frame's new_frame()
+        (a preview at rest kept those of the frame before - a zoom, a bigger compound - up to FREE_LAYER_MOST until the next one);
+        what nothing holds any more is freed (fx.sweep)."""
+        for key in [k for k in self.free if k not in self.frame_keys]:
+            if self.free_bytes <= FREE_LAYER_BYTES:
+                break
+            self._drop_free(key)
+        fx.sweep(self.ctx)
 
     def _drop_free(self, key):
         for gone in self.free.pop(key):
@@ -625,6 +661,7 @@ class GLRenderer(render.Renderer):
                 tgt.fbo.read_into(img.bits(), components=4)      # (straight into the picture: reading to bytes and copying took ~2.5 ms more at 1080p)
             finally:
                 gl.release(tgt)
+                gl.end_frame()
         if region:
             img.setText("rect", repr(_rect))
         return img
@@ -650,6 +687,8 @@ class GLRenderer(render.Renderer):
             except BaseException:
                 gl.release(tgt)
                 raise
+            finally:
+                gl.end_frame()
         out = GpuFrame(tgt, full_w, full_h, margin, rect if region else None)
         self.shown.append(out)
         while len(self.shown) > SHOWN:

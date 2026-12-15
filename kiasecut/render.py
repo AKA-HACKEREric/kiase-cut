@@ -151,6 +151,13 @@ def pivot_choice(name):
     return {nodegraph.ROTATE_ABOUT[1]: True, nodegraph.ROTATE_ABOUT[2]: "anchor"}.get(name, False)
 
 
+def raster_side(w, h):
+    """The long side a vector picture (a shape, an SVG) is drawn at for about w x h px: the next step at or above it, steps
+    of the square root of 2 from 64 (a power of two each time was up to twice too big each way, four times the memory:
+    a shape 4200 px across was made 8192)."""
+    return math.ceil(2 ** (max(12, math.ceil(2 * math.log2(max(w, h, 1)) - 1e-9)) / 2))
+
+
 def frame_geometry(width, height, margin=0.0, region=None):
     """(w, h of the frame in px, where the canvas's top left is in it, rect): a canvas drawn width x height with margin (a
     fraction of it more on every side) or only the part region (left, top, right, bottom: fractions of the canvas); rect is the
@@ -214,8 +221,8 @@ class Renderer:
 
     def asset(self, p, w, h):
         """A built-in asset with parameters p (assets.at) drawn for about w x h px: at the next
-        power of two at or above it, so it stays sharp (as SVG files are)."""
-        side = 2 ** max(6, math.ceil(math.log2(max(w, h, 1))))
+        step at or above it (raster_side), so it stays sharp (as SVG files are)."""
+        side = raster_side(w, h)
         text = assets.svg(p, self.editing)
         key = ("asset", text, side, round(assets.fade_distance(p), 3))      # (邊緣淡出 is not in the SVG's text)
         im = self.images.get(key)
@@ -977,10 +984,10 @@ class Renderer:
         """The image at the smallest mip level at least w x h; the painter scales it the rest
         of the way (less than 2x, so bilinear stays clean). Decoding and smooth scaling happen
         once per file: animated sizes (zooming compounds) used to redo them every frame.
-        An SVG is drawn afresh at the next power of two at or above the size asked for, so it
+        An SVG is drawn afresh at the next step (raster_side) at or above the size asked for, so it
         stays sharp however far it is zoomed."""
         if svgimage.is_svg(path):
-            side = 2 ** max(6, math.ceil(math.log2(max(w, h, 1))))
+            side = raster_side(w, h)
             key = (path, side)
             im = self.images.get(key)
             if im is None:
