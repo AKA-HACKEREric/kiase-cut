@@ -190,6 +190,7 @@ class GraphView(QGraphicsView):
         self.fits = {}                           # (node, link) -> whether the node could go into the link, for the drag going on
         self.press_at = {}
         self.panning = None                      # the point of a middle-button drag moving the view
+        self.pan_rest = QPointF(0, 0)            # (the part of a pixel the view did not move yet)
         self.zooming = None                      # a Ctrl + middle-button drag zooming it (按鍵行為): (the point, the press)
         self.nav_button = Qt.MiddleButton        # the button of that drag
         self.backdrop = None                      # preview image shown behind the nodes
@@ -363,6 +364,12 @@ class GraphView(QGraphicsView):
             self.editor.moveRequested.emit(self.editor.eid, moved)
         self.editor.selection_changed()
 
+    def _held_items(self):
+        """{item: position} of the selected items while one is being dragged by the left button, else {}."""
+        if self.grabbed is None or self.scene().mouseGrabberItem() is None:
+            return {}
+        return {it: QPointF(it.pos()) for it in self.items_by_id.values() if it.isSelected()}
+
     def _glide_pan(self, dx, dy):
         """The view goes on after a middle-button drag by the pixels the pointer would have moved it."""
         self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - dx)
@@ -391,6 +398,7 @@ class GraphView(QGraphicsView):
             return
         if nav == "pan":                                 # (the wheel pressed and dragged moves the view)
             self.panning = e.position()
+            self.pan_rest = QPointF(0, 0)
             self.setCursor(Qt.ClosedHandCursor)
             return
         if nav == "zoom":
@@ -624,10 +632,15 @@ class GraphView(QGraphicsView):
             self.zoom_by(1.005 ** -dy, self.zooming[1])
             return
         if self.panning is not None:
-            d = e.position() - self.panning
+            d = e.position() - self.panning + self.pan_rest              # (what a whole pixel left over before is not lost: no creep from the rounding)
             self.panning = e.position()
-            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - round(d.x()))
-            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(d.y()))
+            dx, dy = round(d.x()), round(d.y())
+            self.pan_rest = QPointF(d.x() - dx, d.y() - dy)
+            held = self._held_items() if e.buttons() & Qt.LeftButton else {}
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - dx)
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - dy)
+            for it, at in held.items():                                  # (a node dragged by the left button meanwhile: the scroll made the scene replay the
+                it.setPos(at)                                            # pointer's last move on it, and it slid away; it stays where it is in the graph)
             self.glide.sample(e.position().x(), e.position().y())
             return
         pos = self.mapToScene(e.position().toPoint())

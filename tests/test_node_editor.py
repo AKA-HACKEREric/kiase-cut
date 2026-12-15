@@ -732,6 +732,44 @@ class NodeEditorTests(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertEqual(list(got[0][1]), ["input"])
 
+    def _mouse(self, v, kind, pos, button, buttons):
+        from PySide6.QtGui import QMouseEvent
+        vp = v.viewport()
+        APP.sendEvent(vp, QMouseEvent(kind, QPointF(pos), QPointF(vp.mapToGlobal(pos.toPoint())), button, buttons, Qt.NoModifier))
+        APP.processEvents()
+
+    def test_a_node_dragged_while_the_view_is_panned_stays_where_it_is(self):
+        from PySide6.QtCore import QEvent
+        ed = self.make()
+        v = ed.view
+        it = v.items_by_id["input"]
+        L, Mi, N = Qt.LeftButton, Qt.MiddleButton, Qt.NoButton
+        P, M, R = QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonRelease
+        start = QPointF(v.mapFromScene(it.mapToScene(40, 12)))
+        self._mouse(v, P, start, L, L)
+        p = start + QPointF(30, 20)
+        self._mouse(v, M, p, N, L)
+        at = QPointF(it.pos())
+        self._mouse(v, P, p, Mi, L | Mi)
+        for k in range(1, 4):                                 # (the middle button moves the view meanwhile: the node does not slide with it)
+            self._mouse(v, M, p + QPointF(30 * k, 17 * k), N, L | Mi)
+            self.assertEqual(it.pos(), at)
+        self.assertNotEqual(v.horizontalScrollBar().value(), 0)
+        self._mouse(v, R, p + QPointF(90, 51), Mi, L)
+        self._mouse(v, R, p + QPointF(90, 51), L, N)
+
+    def test_panning_by_fractions_of_a_pixel_does_not_lose_them(self):
+        from PySide6.QtCore import QEvent
+        ed = self.make()
+        v = ed.view
+        h0 = v.horizontalScrollBar().value()
+        at = QPointF(200.0, 200.0)
+        self._mouse(v, QEvent.MouseButtonPress, at, Qt.MiddleButton, Qt.MiddleButton)
+        for k in range(1, 51):                                # (50 moves of 0.4 px: 20 px in all, not 0 as each one rounds to)
+            self._mouse(v, QEvent.MouseMove, at + QPointF(0.4 * k, 0), Qt.NoButton, Qt.MiddleButton)
+        self.assertAlmostEqual(h0 - v.horizontalScrollBar().value(), 20, delta=1)          # (before the release: the glide goes on after it)
+        self._mouse(v, QEvent.MouseButtonRelease, at + QPointF(20, 0), Qt.MiddleButton, Qt.NoButton)
+
     def test_dragged_nodes_snap_to_the_grid(self):
         from kiasecut.ui import node_editor
         ed = self.make()
