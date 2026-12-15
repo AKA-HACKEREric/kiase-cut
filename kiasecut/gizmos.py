@@ -4,7 +4,8 @@ swirl, the radius of a bulge, the angle of a spin blur, where a Translate moves 
 Everything here is in the clip's own frame: the origin at the middle of the picture the effects work on, bw x bh canvas px,
 y down - the preview maps it to the canvas with the clip's box. A spec says which parameter is what:
 
-  point   a vec2 in the picture's uv (0 - 1, y down; "up": y from the bottom, as Blender's Sun Beams)
+  point   a vec2 in the picture's uv (0 - 1, y down; "up": y from the bottom, as Blender's Sun Beams); "input": the @input socket whose
+          link takes its place (in a node graph), so no handle while it is linked
   offset  a vec2 in px that moves the picture ("origin": the point param it is measured from; else the middle)
   radius  a float in picture heights, round the point param "about"
   angle   a float in degrees, round "about": the handle sits on the circle of "reach" picture heights (of the param "reach_of"
@@ -20,6 +21,11 @@ from .i18n import tr
 
 def point(param, up=False, label=""):
     return {"kind": "point", "param": param, "up": up, "label": label}
+
+
+def corner(param, socket, label):
+    """A corner of 透視: a point (Y up), gone while a link feeds its socket."""
+    return dict(point(param, up=True, label=label), input=socket)
 
 
 def offset(param, origin=None):
@@ -49,6 +55,7 @@ SPECS = {
     "builtin:translate": [offset("offset")],
     "builtin:nodes/split": [point("position", up=True)],
     "builtin:transform": [offset("position", "anchor"), angle("rotation", "anchor", start=-90.0, reach=0.35)],
+    "builtin:nodes/corner_pin": [corner("p_ul", "ul", "左上"), corner("p_ur", "ur", "右上"), corner("p_ll", "ll", "左下"), corner("p_lr", "lr", "右下")],
 }
 
 
@@ -262,7 +269,8 @@ def node_effect(e, nid, clip=None):
         return {"id": e["id"], "filter": VECTOR_POINTS, "params": own, "effect": e, "nid": nid, "clip": clip}
     if node is None or node.get("type") != nodegraph.FILTER or not has_gizmo(node["ref"]):
         return None
-    taken = {l["socket"][len(nodegraph.PARAM):] for l in g.get("links") or [] if l["to"] == nid and l["socket"].startswith(nodegraph.PARAM)}
+    linked = [l["socket"] for l in g.get("links") or [] if l["to"] == nid]
+    taken = {s[len(nodegraph.PARAM):] if s.startswith(nodegraph.PARAM) else "@" + s for s in linked}      # ("@ul": the input ul is linked)
     own = {k[len(nid) + 1:]: v for k, v in e["params"].items() if k.startswith(nid + ".")}
     out = {"id": e["id"], "filter": node["ref"], "params": own, "taken": taken}
     return out
@@ -343,7 +351,7 @@ def handles(e, t, bw, bh):
     d = fx.def_of(e)
     out = []
     for item in spec_of(e["filter"]):
-        if not shown(e, item) or item["param"] in e.get("taken", ()):
+        if not shown(e, item) or item["param"] in e.get("taken", ()) or (item.get("input") and "@" + item["input"] in e.get("taken", ())):
             continue
         v, p = _value(e, d, item["param"], t)
         if p is None or v is None:

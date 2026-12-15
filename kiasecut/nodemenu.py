@@ -113,7 +113,7 @@ TEXTURE = [menu("圖樣", ["nodes/tex_brick", "nodes/tex_checker", "nodes/tex_gr
            menu("格子和細胞", ["nodes/tex_cells", "nodes/tex_hex", "nodes/tex_points", "nodes/tex_voronoi", "nodes/tex_voronoi_edge", "nodes/tex_worley"]),
            menu("顆粒和抖動", ["nodes/tex_bayer", "nodes/tex_blue_noise", "nodes/tex_ign", "nodes/tex_white_noise", "blender_sensor_noise"])]
 
-TRANSFORM = ["nodes/rotate", "scale", "nodes/transform", "translate", SEP, "nodes/crop", SEP, "nodes/flip", "nodes/map_uv", SEP, "blender_lens_distortion"]
+TRANSFORM = ["nodes/rotate", "scale", "nodes/transform", "translate", SEP, "nodes/crop", SEP, "nodes/flip", "nodes/map_uv", "nodes/corner_pin", SEP, "blender_lens_distortion"]
 
 POINTS = ["nodes/two_points", "nodes/coords", "nodes/curve_point"]      # 兩點關係, 座標轉換, 曲線上取點
 N_("點與曲線")                             # (the name of their menu: translated as the other words of the interface are)
@@ -234,6 +234,7 @@ ALIASES = {
     "nodes/crop": "cut trim 裁切 剪裁 裁剪",
     "nodes/flip": "mirror reverse 翻轉 鏡像 水平 垂直",
     "nodes/map_uv": "displace warp uv 貼圖 扭曲",
+    "nodes/corner_pin": "corner pin perspective plane homography warp unwarp 四角定位 四角 透視 平面 對齊 貼上 拉平 反向 螢幕 角點",
     "nodes/dilate_erode": "grow shrink expand contract mask edge 擴張 侵蝕 膨脹 收縮 邊緣",
     "nodes/filter": "filter 濾鏡 sharpen soften sobel laplace prewitt kirsch shadow edge 銳化 柔化 邊緣 陰影 濾波",
     "nodes/rounded_square_mask": "box mask rectangle 方形 矩形 遮罩 圓角",

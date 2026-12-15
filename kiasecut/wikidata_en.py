@@ -181,6 +181,8 @@ USAGE = {
     "nodes/flip": ("Flips left to right and top to bottom; both can be on at once.", ["Picture → ＊ → Viewer"]),
     "nodes/map_uv": ("A UV picture decides where in the image each pixel takes its color: the UV's red and green are the coordinates (0 to 1, 0,0 is the bottom left) and blue is the alpha. Use it for distortion, refraction and warping textures. With no UV connected everything is transparent.",
                      ["Picture → ＊ (Image); UV picture → ＊ (UV) → Viewer", "Image Coordinates (Normalize) → Vector Math (add noise) → ＊ (UV): a picture distorted by noise"]),
+    "nodes/corner_pin": ("Pins the whole picture onto the quadrilateral of four corners, as if laid on a slanted plane (a screen, a wall, a table top). With Edit handles on (in the node editor: with this node selected) you can drag the four corners on the preview. Reverse stretches that quadrilateral flat to fill the frame: flatten with Reverse, place things on the flat picture, then pin it back with the same four corners, and they line up along the plane. Link one set of Vector nodes to the corners of several Perspective nodes and they share one plane.",
+                         ["Picture → ＊ → Viewer: drag the four corners onto the corners of a screen", "Video → ＊ (Reverse) → Mix (text over it) → ＊ (Corner Pin, the same four corners) → Mix (back over the video) → Viewer"]),
     "blender_lens_distortion": ("The barrel or pincushion distortion of a lens, and dispersion (color fringes at the edges). \"Horizontal\" is the left-right dispersion of a projector.", ["Picture → ＊ → Viewer"]),
     # -- utilities
     "nodes/clamp": ("Holds a value between the minimum and maximum, and outputs a grayscale picture.", ["Mask → ＊ → Viewer"]),
