@@ -793,6 +793,10 @@ class NodeEditorTests(unittest.TestCase):
         self.assertNotEqual(v.verticalScrollBar().value(), y)
         wheel(Qt.LeftButton)                                   # (but while the left button holds something it zooms)
         self.assertGreater(v.transform().m11(), z)
+        z, y = v.transform().m11(), v.verticalScrollBar().value()
+        wheel(Qt.MiddleButton)                                 # (and while the view is moved with the middle button)
+        self.assertGreater(v.transform().m11(), z)
+        self.assertEqual(v.verticalScrollBar().value(), y)
 
     def test_the_node_list_is_left_of_the_graph_and_the_param_panel_right_of_it(self):
         ed = self.make()

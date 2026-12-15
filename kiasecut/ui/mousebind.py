@@ -59,8 +59,8 @@ def pick(area, e, can, gesture=None):
     if e.type() == QEvent.Wheel:
         button, gesture = "wheel", "wheel"
         act = pick_mods(area, button, e.modifiers(), gesture, can)
-        if act == "scroll" and "zoom" in can and area != "timeline" and e.buttons() & Qt.LeftButton:
-            return "zoom"                  # (the left button holds something being dragged: there the wheel zooms - the thing goes on, whichever way the wheel scrolls otherwise)
+        if act == "scroll" and "zoom" in can and area != "timeline" and e.buttons() & (Qt.LeftButton | Qt.MiddleButton):
+            return "zoom"                  # (a button is held down for a drag - something dragged, or the view moved with the middle button: there the wheel zooms, whichever way it scrolls otherwise)
         return act
     button = button_name(e.button())
     gesture = gesture or "drag"
