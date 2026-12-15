@@ -10,7 +10,7 @@ import time
 
 from PySide6.QtCore import QCoreApplication, QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QGridLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QWidget
 
 from .. import autosub
 from ..i18n import tr
@@ -160,13 +160,22 @@ class DownloadsPage(QWidget):
             size = QLabel(_mb(item.size))
             size.setStyleSheet("color: #9a9aa0;")
             state = QLabel()
-            bar = QProgressBar()
+            bar = QProgressBar()                     # (long, beside the state; its numbers are the state's text, not drawn on it)
             bar.setRange(0, 100)
-            bar.setTextVisible(True)
+            bar.setTextVisible(False)
+            bar.setMinimumWidth(bar.fontMetrics().horizontalAdvance("M") * 12)
+            state.setMinimumWidth(state.fontMetrics().horizontalAdvance("888 MB / 888 MB") + 4)   # (the bar stays put as the numbers change)
+            cell = QWidget()
+            line = QHBoxLayout(cell)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(8)
+            line.addWidget(state)
+            line.addWidget(bar, 1)
+            line.addStretch(0)
             act = QPushButton()                      # (one button a row - 下載 / 取消 / 刪除 - so they line up)
             act.setMinimumWidth(act.fontMetrics().horizontalAdvance("M") * 7)
             act.clicked.connect(lambda _=False, k=key: self._act(k))
-            for c, w in enumerate((name, size, state, bar, act)):
+            for c, w in enumerate((name, size, cell, act)):
                 grid.addWidget(w, r, c)
             self.rows[key] = (state, bar, act)
             self._show(key)
@@ -185,8 +194,7 @@ class DownloadsPage(QWidget):
         bar.setVisible(running)
         if running:
             bar.setValue(j.percent())
-            bar.setFormat(f"{_mb(j.done)} / {_mb(j.total)}")
-            state.setText(tr("下載中"))
+            state.setText(f"{_mb(j.done)} / {_mb(j.total)}")
         elif present:
             state.setText(tr("已下載", "download"))
         elif j and j.state == FAILED:

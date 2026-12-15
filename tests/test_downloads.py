@@ -105,7 +105,8 @@ class Manager(Base):
         self.assertEqual((state.text(), act.text()), ("未下載", "下載"))
         act.click()
         self.assertTrue(wait_for(lambda: self.m.running("t:a")))
-        self.assertEqual((state.text(), act.text(), bar.isHidden()), ("下載中", "取消", False))
+        self.assertTrue(wait_for(lambda: state.text().endswith("/ 0.0 MB")))     # (how much of how much, beside the bar)
+        self.assertEqual((act.text(), bar.isHidden(), bar.isTextVisible()), ("取消", False, False))
         f.go = True
         self.assertTrue(wait_for(lambda: state.text() == "已下載"))
         self.assertEqual((act.text(), bar.isHidden()), ("刪除", True))

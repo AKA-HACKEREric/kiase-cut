@@ -1752,7 +1752,6 @@ TEXTS = {
     # 下載管理 (ui/downloads.py, 設定 ▸ 下載, 在背景下載)
     "「{name}」下載失敗：{e}": "Download of “{name}” failed: {e}",
     "「{name}」下載好了": "“{name}” is downloaded",
-    "下載中": "Downloading",
     "action|下載": "Download",
     "download|已下載": "Downloaded",
     "下載中 {p}%": "downloading {p}%",
