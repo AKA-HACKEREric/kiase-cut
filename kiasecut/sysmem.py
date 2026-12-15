@@ -114,6 +114,30 @@ def scaled(desktop_bytes, phone_bytes):
     return phone_bytes if sys.platform == "android" else desktop_bytes
 
 
+def shared_gpu(info):
+    """Whether the card a GL context (its ctx.info) draws on has no memory of its own - an Intel or AMD chip in the processor,
+    or drawn by the CPU (llvmpipe...) - so that its textures and layers are the system's memory: the caches sized for a
+    card of its own are then too big (all of it is RAM)."""
+    if sys.platform == "android" or not info:
+        return False                             # (scaled() already sized them for a tablet)
+    r = (info.get("GL_RENDERER") or "").lower()
+    v = (info.get("GL_VENDOR") or "").lower()
+    if any(k in r for k in ("llvmpipe", "softpipe", "swrast", "software", "basic render", "gdi generic")):
+        return True
+    if "intel" in r or "intel" in v:
+        return not ("arc(tm) a" in r or "arc a" in r or "arc(tm) b" in r or "arc b" in r)    # (Arc A / B series: cards of their own)
+    if "apple" in v or "apple m" in r:
+        return True
+    if "amd" in r or "radeon" in r or "ati" in v:
+        # (Radeon Graphics / Vega 8 / 680M... in a Ryzen: no model number of a card; mesa names the chip in brackets)
+        apu = ("renoir", "cezanne", "rembrandt", "phoenix", "raphael", "barcelo", "lucienne", "picasso", "raven",
+               "mendocino", "vangogh", "van gogh", "hawk point", "strix", "krackan", "granite ridge")
+        if any(k in r for k in apu):
+            return True
+        return "radeon(tm) graphics" in r or "radeon graphics" in r or "radeon vega" in r
+    return False
+
+
 def used():
     """Bytes of memory this process and the processes it started hold; None if unknown."""
     try:

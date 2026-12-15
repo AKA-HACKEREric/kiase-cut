@@ -110,5 +110,9 @@ def make_context():
     if not qc.create() or not qc.makeCurrent(_surface):
         raise RuntimeError("cannot make the shared OpenGL context")
     ctx = detect()
+    try:
+        ctx.gc_mode = "context_gc"              # (what is dropped without release() is freed at fx.sweep: moderngl's default never frees it)
+    except Exception:
+        pass
     _kept[threading.get_ident()] = qc
     return moderngl, ctx

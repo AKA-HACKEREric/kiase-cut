@@ -1318,6 +1318,28 @@ def use_gles():
     return sys.platform == "android" or os.environ.get("KIASECUT_GLES") == "1"
 
 
+def own_garbage(ctx):
+    """Have a moderngl context free what nothing holds any more at sweep(ctx). moderngl's own default (gc_mode None) never
+    frees an object dropped without release(): the filters' targets let go of (_targets...) stayed on the card - the system's
+    memory on a chip without memory of its own - for as long as the program ran. (gles.py frees them itself.)"""
+    try:
+        if getattr(ctx, "gc_mode", "context_gc") is None:
+            ctx.gc_mode = "context_gc"
+    except Exception:
+        pass
+    return ctx
+
+
+def sweep(ctx):
+    """Free the objects of ctx that were dropped since the last sweep (own_garbage); ctx must be current (this thread's)."""
+    gc = getattr(ctx, "gc", None)
+    if gc is not None and getattr(ctx, "gc_mode", None) == "context_gc":
+        try:
+            gc()
+        except Exception:
+            pass
+
+
 def make_context():
     """(moderngl or gles, a hidden OpenGL 3.3 / ES 3 context of this thread); FilterError when there is none."""
     if use_gles():
@@ -1336,7 +1358,7 @@ def make_context():
     last = None
     for backend in order:
         try:
-            return moderngl, (moderngl.create_standalone_context(backend=backend) if backend else moderngl.create_standalone_context())
+            return moderngl, own_garbage(moderngl.create_standalone_context(backend=backend) if backend else moderngl.create_standalone_context())
         except Exception as exc:
             last = exc
     raise FilterError(tr("無法建立 OpenGL（{last}）").format(last=last)) from last
@@ -1383,6 +1405,7 @@ class Prog:
 _NO_SCENE = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
 TARGET_SIZES = sysmem.scaled(7, 4)       # sizes the working targets are kept for (the preview's size changes with the layout: the old ones are dead weight)
 LEVEL_TARGETS = sysmem.scaled(96, 40)   # passes of @levels filters kept
+LEVEL_BYTES = sysmem.scaled(768 << 20, 160 << 20)    # ... and at most this much of them (32-bit floats: 16 bytes a px; a zoomed-in preview's passes are big)
 LEVEL_DTYPE = sysmem.scaled("f4", "f2")    # (32-bit floats are 33 MB each at 1080p: half of that on a tablet)
 
 
@@ -1470,6 +1493,7 @@ class Engine:
         else:
             while len(self.targets) >= TARGET_SIZES:
                 self.targets.pop(next(iter(self.targets)))           # (what is still drawing into them keeps them; the rest goes when nothing holds them)
+            sweep(self.ctx)
             t = []
             for _ in range(3):              # the input can stay one of them while two take turns
                 tex = self.ctx.texture((w, h), 4)
@@ -1487,6 +1511,7 @@ class Engine:
         else:
             while len(self.mid_targets) >= TARGET_SIZES:
                 self.mid_targets.pop(next(iter(self.mid_targets)))
+            sweep(self.ctx)
             t = []
             for _ in range(2):
                 tex = self.ctx.texture((w, h), 4, dtype="f2")
@@ -1502,8 +1527,13 @@ class Engine:
         if t is not None:
             self.level_targets[key] = t
         else:
-            while len(self.level_targets) >= LEVEL_TARGETS:
-                self.level_targets.pop(next(iter(self.level_targets)))
+            px = 16 if LEVEL_DTYPE == "f4" else 8
+            held = sum(k[2] * k[3] for k in self.level_targets) * px
+            while self.level_targets and (len(self.level_targets) >= LEVEL_TARGETS or held + w * h * px > LEVEL_BYTES):
+                gone = next(iter(self.level_targets))
+                self.level_targets.pop(gone)
+                held -= gone[2] * gone[3] * px
+            sweep(self.ctx)
             tex = self.ctx.texture((w, h), 4, dtype=LEVEL_DTYPE)
             tex.filter = (self.mgl.LINEAR, self.mgl.LINEAR)
             tex.repeat_x = tex.repeat_y = False
