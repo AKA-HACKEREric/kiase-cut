@@ -45,7 +45,7 @@ class Dialog(unittest.TestCase):
                          {"root": d, "autosave_dir": "", "library": d, "copy_library": False, "project_dir": d,
                           "autosave_min": 7, "autosave_limit": 12, "ui_scale": 120, "language": "en", "gpu": False,
                           "node_gl": False, "preview_gl": True, "preview_direct": False, "menu_anim": False,
-                          "preview_proxy": False, "ram_cache": True, "ram_idle": False, "ram_share": 40,
+                          "preview_proxy": False, "ram_cache": True, "ram_idle": False, "ram_share": 40, "cache_limit": 10,
                           "cache_mode": "project", "cache_custom": "", "new_size": (1080, 1920), "new_fps": 30,
                           "export_dir": d, "snap_on": False, "splash_extra": 0})
         self.assertEqual(set(v["inertia"]), {"separate", "all", *dict(inertia.CHANNELS)})

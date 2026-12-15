@@ -59,7 +59,7 @@ from .effects_panel import EffectsPanel
 from . import node_editor, node_style, searchbox
 from .. import gpuselect, proxies, sharedgl, vfxtree
 from . import inputstate, pentool, qtlang, splash, statusbar, systempaste
-from .. import pathfollow
+from .. import cachelimit, pathfollow
 from .. import textvars, vector, soundedit
 from .node_editor import NodeEditor
 from .export_dialog import QUALITY, ExportDialog, ExportProgress, InputLock
@@ -1320,6 +1320,8 @@ class MainWindow(QMainWindow):
         w.cacheChanged.connect(self.timeline.set_cached)
         w.skipped.connect(self.on_skipped)
         self.apply_ram_cache()
+        cachelimit.limit_bytes = self.cache_limit_gb() << 30
+        cachelimit.say = lambda text: self.taskCall.emit(lambda t: self.statusBar().showMessage(t, 15000), text)
         self.preview_lock = previewlock.PreviewLock(self)            # (CapsLock: no new preview picture is computed)
         self.preview_lock.changed.connect(self.on_preview_lock)
         for panel in (self.inspector, self.mask_panel, self.effects):    # (no edit while the mouse is still down)
@@ -8867,6 +8869,18 @@ class MainWindow(QMainWindow):
             share = 25
         return {"ram_cache": on("ram_cache"), "ram_idle": on("ram_idle"), "ram_share": share}
 
+    def cache_limit_gb(self):
+        """設定 > 緩存大小上限 in GB (0: none)."""
+        try:
+            return min(9999, max(0, int(self.settings().value("cache_limit", cachelimit.DEFAULT_GB))))
+        except (TypeError, ValueError):
+            return cachelimit.DEFAULT_GB
+
+    def apply_cache_limit(self):
+        cachelimit.limit_bytes = self.cache_limit_gb() << 30
+        cachelimit.say = lambda text: self.taskCall.emit(lambda t: self.statusBar().showMessage(t, 15000), text)
+        cachelimit.maybe_trim(self.cache_dir(), force=True)
+
     def apply_ram_cache(self):
         v = self.ram_cache_settings()
         self.player.worker.set_cache(v["ram_cache"], v["ram_idle"], v["ram_share"] / 100)
@@ -8892,7 +8906,7 @@ class MainWindow(QMainWindow):
                              menu_anim=menuanim.enabled, splash_extra=splash.extra_seconds(), preview_proxy=proxies.enabled,
                              language=str(self.settings().value("language", i18n.SOURCE)), new_size=default_format()[:2],
                              new_fps=default_format()[2], export_dir=self.default_export_dir(), snap_on=self.snap_default(),
-                             **self.ram_cache_settings())
+                             cache_limit=self.cache_limit_gb(), **self.ram_cache_settings())
         if page:
             QTimer.singleShot(0, dlg, lambda: dlg.show_setting(page, field))
         self.watch_downloads()
@@ -8926,6 +8940,8 @@ class MainWindow(QMainWindow):
         for k in ("ram_cache", "ram_idle", "ram_share"):
             s.setValue(k, v[k])
         self.apply_ram_cache()
+        s.setValue("cache_limit", v["cache_limit"])
+        self.apply_cache_limit()
         s.setValue("language", v["language"])
         s.setValue("new_width", v["new_size"][0])
         s.setValue("new_height", v["new_size"][1])

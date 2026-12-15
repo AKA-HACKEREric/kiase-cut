@@ -11,6 +11,7 @@ silent until they are.
 A project that processes its sound (soundfx.used: effects, buses, sends, pans) is mixed by
 soundgraph.Engine, which takes each clip's sound from mix_window here and sends it through.
 """
+import errno
 import hashlib
 import os
 import re
@@ -20,7 +21,7 @@ import time
 
 import numpy as np
 
-from . import curves, normalize, project, soundfx, soundgraph, stretch, transitions
+from . import cachelimit, curves, normalize, project, soundfx, soundgraph, stretch, transitions
 from .build import audio_stream, audio_streams, find_ffmpeg, media_start
 
 RATE, CHANNELS = 48000, 2
@@ -187,6 +188,13 @@ def _decode_to_file(cmd, dest, timeout):
     return n
 
 
+def _touch(path):
+    try:
+        os.utime(path)
+    except OSError:
+        pass
+
+
 def decode(cache_dir, key):
     """(int16 [n, 2] pcm, samples of leading silence) of a source range (key_of). The cache's audio folder keeps one
     copy of each stretch of a source: a range inside one it holds (a clip split or trimmed) is read from that, and a
@@ -203,6 +211,7 @@ def decode(cache_dir, key):
     held = covering(cache_dir, key)
     if held is not None:
         try:
+            _touch(cache_path(cache_dir, held))                 # (used just now: the last to go when the caches are over their limit)
             if held == key:
                 return _open_pcm(cache_path(cache_dir, key)), offset
             i = _cut(lead, held[1:3], key)
@@ -216,6 +225,9 @@ def decode(cache_dir, key):
            "-i", path, "-map", f"0:a:{stream}", "-vn", "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
     timeout = 120 + dur_us / US / 5                        # (an hour off a USB drive)
     cached = cache_path(cache_dir, key)
+    long = dur_us > RAM_MAX_US
+    if not cachelimit.make_room(cache_dir, round((dur_us / US + 0.1) * RATE) * CHANNELS * 2, warn=long) and long:
+        raise OSError(errno.ENOSPC, "no room in the cache")     # (a short one is kept in memory instead)
     try:
         n = _decode_to_file(cmd, cached + ".part", timeout)
         os.replace(cached + ".part", cached)
@@ -238,6 +250,7 @@ def decode(cache_dir, key):
             pass
         raise
     _forget_covered(cache_dir, key, lead)
+    cachelimit.maybe_trim(cache_dir)
     if not n:
         return np.zeros((0, CHANNELS), np.int16), offset
     return _open_pcm(cached), offset
@@ -312,6 +325,8 @@ def decode_progressive(cache_dir, key, opened, where):
         start = max(src_us / US, lead)
         n = round((dur_us / US + 0.1) * RATE)
         os.makedirs(os.path.dirname(cached), exist_ok=True)
+        if not cachelimit.make_room(cache_dir, n * CHANNELS * 2):
+            raise OSError(errno.ENOSPC, "no room in the cache")
         with open(cached, "wb") as fh:
             fh.write(_npy_header(0))
             fh.truncate(NPY_HEADER + n * CHANNELS * 2)
@@ -332,6 +347,7 @@ def decode_progressive(cache_dir, key, opened, where):
             fh.seek(0)
             fh.write(_npy_header(n))
         _forget_covered(cache_dir, key, lead)
+        cachelimit.maybe_trim(cache_dir)
         return pcm, offset
     except BaseException:
         try:
@@ -432,6 +448,7 @@ class Mixer:
         self.dir = os.path.join(cache_dir, "audio")
         os.makedirs(self.dir, exist_ok=True)
         drop_stale_parts(self.dir)
+        cachelimit.maybe_trim(cache_dir)
         self.decoded = {}                     # key -> (pcm, offset)
         self.stamps = {}                      # key -> its file's stamp when it was read
         self.failed = {}                      # key -> (its file's stamp, when) of the sources whose file has no sound (a silent video)
