@@ -126,14 +126,20 @@ def clip_gain(c, key, pcm):
 
 
 def peak_of(pcm):
-    return float(np.abs(pcm.astype(np.int32)).max()) / 32768 if len(pcm) else 0.0
+    top = 0
+    for a in range(0, len(pcm), 1 << 22):                       # (a piece at a time: a long recording is not copied whole)
+        part = np.asarray(pcm[a:a + (1 << 22)])
+        top = max(top, int(part.max()), -int(part.min()))
+    return top / 32768
 
 
 def remember(key, pcm, clip=None):
     """The mixer decoded key's range (off the sound's own thread): its peak is known from now on, and for a clip
     normalized by loudness its loudness too (a long one takes a moment: not while the sound plays)."""
+    if clip is not None and target(clip) is None:
+        return                                         # (not normalized: reading all of a long sound for a number nobody asks for)
     peak(key, pcm)
-    if clip is not None and target(clip) is not None and mode(clip) == "lufs":
+    if clip is not None and mode(clip) == "lufs":
         measured(key, pcm)
 
 

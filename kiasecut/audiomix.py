@@ -113,11 +113,66 @@ def covering(cache_dir, key):
     return None
 
 
+NPY_HEADER = 128                                # (the header of the .npy files written here: a fixed size, filled in at the end)
+RAM_MAX_US = 20 * 60 * US                       # a range this short may be kept in memory when the cache folder cannot be written
+KEEP_IN_RAM_BYTES = 4 << 20                      # sound up to this size (20 s) is read into memory; longer sound is read from the cache file as needed
+
+
+def _open_pcm(file):
+    """The sound of a cache file: small ones in memory, others as a read-only map of the file - only the parts played are read,
+    so a 3 hour recording is not 2 GB of memory."""
+    pcm = np.load(file, mmap_mode="r")
+    return np.array(pcm) if pcm.nbytes <= KEEP_IN_RAM_BYTES else pcm
+
+
+def _decode_to_file(cmd, dest, timeout):
+    """Run ffmpeg cmd (it writes s16le stereo to its stdout) into the .npy file dest, a piece at a time: the memory used is
+    one piece, not the whole sound. Returns the samples written. Raises RuntimeError when ffmpeg failed with nothing."""
+    import struct
+    import tempfile
+    n = 0
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with tempfile.TemporaryFile() as err, open(dest, "wb") as out:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        late = []
+        timer = threading.Timer(timeout, lambda: (late.append(1), proc.kill()))
+        timer.start()
+        try:
+            out.write(b"\0" * NPY_HEADER)
+            rest = b""
+            while True:
+                buf = proc.stdout.read(1 << 20)
+                if not buf:
+                    break
+                buf = rest + buf
+                keep = len(buf) // (2 * CHANNELS) * (2 * CHANNELS)
+                out.write(buf[:keep])
+                n += keep // (2 * CHANNELS)
+                rest = buf[keep:]
+            proc.wait()
+        finally:
+            timer.cancel()
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        if late:
+            raise RuntimeError("ffmpeg timed out")
+        if proc.returncode != 0 and not n:
+            err.seek(0)
+            raise RuntimeError(err.read().decode(errors="replace")[-300:])
+        head = ("{'descr': '<i2', 'fortran_order': False, 'shape': (%d, %d), }" % (n, CHANNELS)).ljust(NPY_HEADER - 11) + "\n"
+        out.seek(0)
+        out.write(b"\x93NUMPY\x01\x00" + struct.pack("<H", NPY_HEADER - 10) + head.encode("latin1"))
+    return n
+
+
 def decode(cache_dir, key):
     """(int16 [n, 2] pcm, samples of leading silence) of a source range (key_of). The cache's audio folder keeps one
     copy of each stretch of a source: a range inside one it holds (a clip split or trimmed) is read from that, and a
     range read from the file takes the place of the ones inside it. (Every range used to be kept on its own: cutting
-    a half-hour recording up filled tens of GB.)"""
+    a half-hour recording up filled tens of GB.) The sound of a long range is written to the cache file as it comes from
+    ffmpeg and read from there as it plays (a map of the file): a 3 hour clip used to be read into memory three times over."""
     path, src_us, dur_us, stream = key
     lead = media_start(path, stream)                    # the stream's first sample time
     offset = max(0, round((lead - src_us / US) * RATE))
@@ -125,39 +180,65 @@ def decode(cache_dir, key):
     if held is not None:
         try:
             if held == key:
-                return np.load(cache_path(cache_dir, key)), offset
+                return _open_pcm(cache_path(cache_dir, key)), offset
             i = _cut(lead, held[1:3], key)
             pcm = np.load(cache_path(cache_dir, held), mmap_mode="r")
-            return np.array(pcm[i:i + round((dur_us / US + 0.1) * RATE)]), offset
+            part = pcm[i:i + round((dur_us / US + 0.1) * RATE)]
+            return (np.array(part) if part.nbytes <= KEEP_IN_RAM_BYTES else part), offset
         except (OSError, ValueError):                   # gone or half written: read from the file
             pass
     start = max(src_us / US, lead)
-    r = subprocess.run([find_ffmpeg(), "-v", "error", "-ss", f"{start:.6f}", "-t", f"{dur_us / US + 0.1:.6f}",
-                        "-i", path, "-map", f"0:a:{stream}", "-vn", "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"],
-                       capture_output=True, timeout=120 + dur_us / US / 5,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))   # (an hour off a USB drive)
-    if r.returncode != 0 and not r.stdout:
-        raise RuntimeError(r.stderr.decode(errors="replace")[-300:])
-    pcm = np.frombuffer(r.stdout, np.int16)
-    pcm = pcm[: len(pcm) // CHANNELS * CHANNELS].reshape(-1, CHANNELS).copy()
-    _keep(cache_dir, key, lead, pcm)
-    return pcm, offset
-
-
-def _keep(cache_dir, key, lead, pcm):
-    """Write key's sound to the cache folder, and drop the ranges it holds all of. A full disk leaves it unkept."""
+    cmd = [find_ffmpeg(), "-v", "error", "-ss", f"{start:.6f}", "-t", f"{dur_us / US + 0.1:.6f}",
+           "-i", path, "-map", f"0:a:{stream}", "-vn", "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
+    timeout = 120 + dur_us / US / 5                        # (an hour off a USB drive)
     cached = cache_path(cache_dir, key)
     try:
-        os.makedirs(os.path.dirname(cached), exist_ok=True)  # (the project's cache may have been cleared)
-        with open(cached + ".part", "wb") as fh:
-            np.save(fh, pcm)
+        n = _decode_to_file(cmd, cached + ".part", timeout)
         os.replace(cached + ".part", cached)
-    except OSError:
+    except OSError:                                        # the cache folder cannot be written: a short one is kept in memory
         try:
             os.remove(cached + ".part")
         except OSError:
             pass
+        if dur_us > RAM_MAX_US:
+            raise
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0 and not r.stdout:
+            raise RuntimeError(r.stderr.decode(errors="replace")[-300:])
+        pcm = np.frombuffer(r.stdout, np.int16)
+        return pcm[: len(pcm) // CHANNELS * CHANNELS].reshape(-1, CHANNELS).copy(), offset
+    except BaseException:
+        try:
+            os.remove(cached + ".part")
+        except OSError:
+            pass
+        raise
+    _forget_covered(cache_dir, key, lead)
+    if not n:
+        return np.zeros((0, CHANNELS), np.int16), offset
+    return _open_pcm(cached), offset
+
+
+def drop_stale_parts(folder, older_s=120):
+    """A .part file is a sound being written: one nobody has written to for a while is what a closed or crashed run left (a
+    half-written 3 hour sound is 2 GB)."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
         return
+    now = time.time()
+    for n in names:
+        if n.endswith(".part"):
+            try:
+                f = os.path.join(folder, n)
+                if now - os.stat(f).st_mtime > older_s:
+                    os.remove(f)
+            except OSError:
+                pass
+
+
+def _forget_covered(cache_dir, key, lead):
+    """key's sound is in the cache folder: drop the ranges of it holds all of."""
     for src, dur in _kept(cache_dir, key):
         if (src, dur) != (key[1], key[2]) and _cut(lead, key[1:3], (key[0], src, dur, key[3])) is not None:
             try:
@@ -214,11 +295,14 @@ def _stamp(path):
 
 class Mixer:
     engine = None                             # soundgraph.Engine while the view processes its sound
+    next_frame = None                         # the frame mix() would be asked for if the playhead went on: another is a jump
+    warming = None                            # the thread reading ahead of a jump (warm)
 
     def __init__(self, cache_dir):
         self.cache_dir = cache_dir
         self.dir = os.path.join(cache_dir, "audio")
         os.makedirs(self.dir, exist_ok=True)
+        drop_stale_parts(self.dir)
         self.decoded = {}                     # key -> (pcm, offset)
         self.stamps = {}                      # key -> its file's stamp when it was read
         self.failed = {}                      # key -> (its file's stamp, when) of the sources whose file has no sound (a silent video)
@@ -352,12 +436,41 @@ class Mixer:
     def _decode(self, s):
         return decode(self.cache_dir, s.key())
 
+    def warm(self, srcs, t_us, seconds=6.0):
+        """After a jump: have the file read ahead of t_us for the sources whose sound is read from its cache file (a long
+        one, see _open_pcm), so playing does not wait for the disk one frame at a time. One byte of each page of the next
+        seconds is touched, on a thread of its own."""
+        if self.warming is not None and self.warming.is_alive():
+            return
+        todo = []
+        for s in srcs:
+            pcm = s.pcm
+            if pcm is None or pcm.nbytes <= KEEP_IN_RAM_BYTES or not (s.win[0] <= t_us < s.win[1]):
+                continue
+            sp = 1.0 if s.pitched else project.speed(s.clip)
+            i0 = round((t_us - s.start_us) * s.rate * sp / US * RATE) - s.offset
+            todo.append((pcm, max(0, i0), max(0, i0) + round(seconds * RATE * max(1.0, s.rate * sp))))
+        if not todo:
+            return
+
+        def touch():
+            for pcm, lo, hi in todo:
+                try:
+                    pcm[lo:min(hi, len(pcm)):1024].max(initial=0)       # (1024 rows of 4 bytes: a page)
+                except (ValueError, OSError):
+                    pass
+        self.warming = threading.Thread(target=touch, daemon=True)
+        self.warming.start()
+
     def mix(self, frame, fps):
         """PCM bytes (s16 stereo) for one frame."""
         a = round(frame * RATE / fps)
         b = round((frame + 1) * RATE / fps)
+        jumped, self.next_frame = frame != self.next_frame, frame + 1
         with self.lock:
             srcs = list(self.sources)
+            if jumped:
+                self.warm(srcs, frame / fps * US)
             if self.engine is not None:
                 acc = self.engine.render(a, b) * (32768.0 * self.master)
                 return np.clip(acc, -32768, 32767).astype(np.int16).tobytes()

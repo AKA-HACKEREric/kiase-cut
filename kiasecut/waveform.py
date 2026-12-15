@@ -66,14 +66,33 @@ class Peaks:
         cached = os.path.join(self.dir, name + ".npy")
         start = media_start(path, stream)
         if os.path.exists(cached):
-            return np.load(cached), start
-        r = subprocess.run([find_ffmpeg(), "-v", "error", "-i", path, "-map", f"0:a:{stream}", "-vn", "-ac", "1", "-ar", str(RATE),
-                            "-f", "s16le", "-"], capture_output=True, timeout=600,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        pcm = np.frombuffer(r.stdout, np.int16)          # (bins found on the samples: no float copy of it all)
+            return np.load(cached, mmap_mode="r"), start
         n = round(RATE * BIN_S)
-        pcm = pcm[: len(pcm) // n * n].reshape(-1, n)
-        peaks = np.stack([pcm.max(axis=1), pcm.min(axis=1)], axis=1).astype(np.float32) / 32768.0
+        proc = subprocess.Popen([find_ffmpeg(), "-v", "error", "-i", path, "-map", f"0:a:{stream}", "-vn", "-ac", "1", "-ar", str(RATE),
+                                 "-f", "s16le", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        timer = threading.Timer(3600, proc.kill)
+        timer.start()
+        parts, rest = [], b""                            # (read a piece at a time: the sound of a 3 hour video is half a GB as it comes)
+        try:
+            while True:
+                buf = proc.stdout.read(n * 2 * 4096)
+                if not buf:
+                    break
+                buf = rest + buf
+                keep = len(buf) // (2 * n) * (2 * n)
+                rest = buf[keep:]
+                if keep:
+                    pcm = np.frombuffer(buf, np.int16, keep // 2).reshape(-1, n)
+                    parts.append(np.stack([pcm.max(axis=1), pcm.min(axis=1)], axis=1))
+            proc.wait()
+        finally:
+            timer.cancel()
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        peaks = (np.concatenate(parts) if parts else np.zeros((0, 2), np.int16)).astype(np.float32) / 32768.0
         os.makedirs(self.dir, exist_ok=True)            # (the project's cache may have been cleared)
         np.save(cached, peaks)
         return peaks, start
