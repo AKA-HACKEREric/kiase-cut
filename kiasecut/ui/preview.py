@@ -139,6 +139,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, 
 from .. import assets, camera, components, curves, edit, fonts, gizmos, masks, mesh3d, nodegraph, project, render, shortcuts, sharedgl, textlayout, textvars
 from ..i18n import N_, tr
 from .. import theme
+from . import escapekey
 from . import appevents, icons, motion, mousebind, randomdialog, touch, typecaret, viewglide, wheel
 from ..canvasgeo import (ANGLE_SNAP, ROT_PX, Box, CanvasFrame, GroupBox, LayerFrame, MaskGeo, _text_sizes, base_size,  # noqa: F401
                          disp_size, gap_snaps, grabs, group_xf, inner_xf, is_identity, lift, snap_angle, snap_others, text_frame,
@@ -1056,9 +1057,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         return super().event(e)
 
     def _typing(self):
-        w = QApplication.focusWidget()
-        return isinstance(w, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit)) or (
-            isinstance(w, QComboBox) and w.isEditable())
+        return escapekey.typing() is not None            # (a node's words too: the focus is then the node editor's view)
 
     def _view_key(self, e):
         """The view action of key event e, or None: only while the mouse is over the preview, as

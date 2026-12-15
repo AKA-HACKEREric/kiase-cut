@@ -45,6 +45,18 @@ def typing():
     return w if inner is not None and is_field(inner) else None
 
 
+def typed_in():
+    """The field words or a number are being typed in (inside a graphics view too: a node's words), else None."""
+    w = QApplication.focusWidget()
+    if isinstance(w, QGraphicsView) and w.scene() is not None:
+        item = w.scene().focusItem()
+        if isinstance(item, QGraphicsProxyWidget) and item.widget() is not None:
+            w = item.widget().focusWidget() or item.widget()
+    if isinstance(w, QComboBox):
+        return w.lineEdit() if w.isEditable() else None
+    return w if w is not None and is_field(w) else None
+
+
 def leave(w):
     """Take the focus out of w if it is still there."""
     if not shiboken6.isValid(w) or QApplication.focusWidget() is not w:

@@ -1654,8 +1654,7 @@ class MainWindow(QMainWindow):
             return False
         if not (self.timeline.underMouse() or self.preview.underMouse()) or self.preview.text_box is not None:
             return False
-        w = QApplication.focusWidget()
-        if isinstance(w, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit)) or (isinstance(w, QComboBox) and w.isEditable()):
+        if escapekey.typing() is not None:
             return False
         if e.type() == QEvent.KeyPress:
             self.tab_level()
@@ -1749,7 +1748,7 @@ class MainWindow(QMainWindow):
         key, mods = e.key(), e.modifiers()
         if not mods & Qt.ControlModifier or key not in (Qt.Key_Z, Qt.Key_Y) or QApplication.activeModalWidget() is not None:
             return False
-        w = QApplication.focusWidget()
+        w = escapekey.typed_in() or QApplication.focusWidget()          # (a node's words: the field inside the node editor's view)
         if isinstance(w, QAbstractSpinBox):
             w = w.lineEdit()
         redo = key == Qt.Key_Y or bool(mods & Qt.ShiftModifier)
@@ -3784,8 +3783,8 @@ class MainWindow(QMainWindow):
 
     def _typing_widget(self):
         """The text field with the keyboard focus, if any: copy / paste then belong to it."""
-        fw = QApplication.focusWidget()
-        return fw if isinstance(fw, (QLineEdit, QPlainTextEdit)) else None
+        fw = escapekey.typed_in()                        # (a node's words too, inside the node editor's view)
+        return fw if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit)) else None
 
     def do_copy(self, cut=False):
         fw = self._typing_widget()
@@ -8007,10 +8006,9 @@ class MainWindow(QMainWindow):
 
     def _editing_shortcut_field(self):
         """Bare J / K / L must not steal letters from a text or number field."""
-        w = QApplication.focusWidget()
-        if isinstance(w, QAbstractSpinBox):
-            w = w.lineEdit()
-        return isinstance(w, (QLineEdit, QPlainTextEdit, QTextEdit, QComboBox))
+        if escapekey.typing() is not None:               # (a node's words too, inside the node editor's view)
+            return True
+        return isinstance(QApplication.focusWidget(), QComboBox)
 
     def pause_playback(self):
         if self.proj is not None:

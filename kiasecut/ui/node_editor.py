@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QHBoxLayout, Q
 from .. import assets, curves, dynamic, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, soundmeter, vfxtree
 from .. import theme
 from ..i18n import N_, tr
+from . import escapekey
 from . import appevents, icons
 from .groupmenu import GroupMenu
 from .searchbox import SearchBox
@@ -310,8 +311,7 @@ class NodeEditor(QWidget):
         if (e.key() != Qt.Key_N or e.modifiers() & ~Qt.KeypadModifier or self.eid is None or not self.isVisible()
                 or not self.underMouse() or not isinstance(obj, QWidget) or obj.window() is not self.window()):
             return False
-        w = QApplication.focusWidget()
-        if isinstance(w, (QLineEdit, QPlainTextEdit, QDoubleSpinBox)) or (isinstance(w, QComboBox) and w.isEditable()):
+        if escapekey.typing() is not None:               # (a node's own words too: N is a letter there)
             return False
         if e.type() == QEvent.KeyPress:
             self.set_panel(not self.panel_btn.isChecked())
