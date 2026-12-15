@@ -568,6 +568,8 @@ class Worker(QObject):
                     self.audio_f, self.peaks, self.rate_carry, self.stretcher, self.pending = None, {}, 0.0, None, b""
                 if want is not None:
                     self.pos = min(want, self.length - 1)
+                    if self.mixer is not None and self.view is not None:
+                        self.mixer.at_frame(self.pos, self.view["fps"])      # (a long sound is filled from here first)
                 self.fill_pending = True                # (once it rests again: draw ahead from where it is)
                 if self.view is None:
                     continue

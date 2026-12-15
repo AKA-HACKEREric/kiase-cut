@@ -13,6 +13,7 @@ soundgraph.Engine, which takes each clip's sound from mix_window here and sends 
 """
 import hashlib
 import os
+import re
 import subprocess
 import threading
 import time
@@ -94,10 +95,24 @@ def _kept(cache_dir, key):
         if n.startswith(start) and n.endswith(".npy"):
             try:
                 src, dur = n[len(start):-4].split("_")
-                out.append((int(src), int(dur)))
+                if _samples_in(os.path.join(cache_dir, "audio", n)):        # (not one still being filled: its header says 0)
+                    out.append((int(src), int(dur)))
             except ValueError:
                 pass
     return out
+
+
+_SHAPE = re.compile(rb"'shape': \((\d+),")
+
+
+def _samples_in(path):
+    """The samples an .npy file of sound says it holds (0: it is still being filled, or silent), None when unreadable."""
+    try:
+        with open(path, "rb") as fh:
+            m = _SHAPE.search(fh.read(256))
+    except OSError:
+        return None
+    return int(m.group(1)) if m else None
 
 
 def covering(cache_dir, key):
@@ -125,10 +140,16 @@ def _open_pcm(file):
     return np.array(pcm) if pcm.nbytes <= KEEP_IN_RAM_BYTES else pcm
 
 
+def _npy_header(n):
+    """The NPY_HEADER bytes of an .npy file of n samples of s16 stereo."""
+    import struct
+    head = ("{'descr': '<i2', 'fortran_order': False, 'shape': (%d, %d), }" % (n, CHANNELS)).ljust(NPY_HEADER - 11) + "\n"
+    return b"\x93NUMPY\x01\x00" + struct.pack("<H", NPY_HEADER - 10) + head.encode("latin1")
+
+
 def _decode_to_file(cmd, dest, timeout):
     """Run ffmpeg cmd (it writes s16le stereo to its stdout) into the .npy file dest, a piece at a time: the memory used is
     one piece, not the whole sound. Returns the samples written. Raises RuntimeError when ffmpeg failed with nothing."""
-    import struct
     import tempfile
     n = 0
     os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -161,9 +182,8 @@ def _decode_to_file(cmd, dest, timeout):
         if proc.returncode != 0 and not n:
             err.seek(0)
             raise RuntimeError(err.read().decode(errors="replace")[-300:])
-        head = ("{'descr': '<i2', 'fortran_order': False, 'shape': (%d, %d), }" % (n, CHANNELS)).ljust(NPY_HEADER - 11) + "\n"
         out.seek(0)
-        out.write(b"\x93NUMPY\x01\x00" + struct.pack("<H", NPY_HEADER - 10) + head.encode("latin1"))
+        out.write(_npy_header(n))
     return n
 
 
@@ -176,6 +196,10 @@ def decode(cache_dir, key):
     path, src_us, dur_us, stream = key
     lead = media_start(path, stream)                    # the stream's first sample time
     offset = max(0, round((lead - src_us / US) * RATE))
+    with _writing_lock:
+        busy = _writing.get(cache_path(cache_dir, key))
+    if busy is not None:
+        busy.wait(3600)                                 # (another thread is filling this very file: its sound, when it is done)
     held = covering(cache_dir, key)
     if held is not None:
         try:
@@ -219,6 +243,108 @@ def decode(cache_dir, key):
     return _open_pcm(cached), offset
 
 
+SEG_S = 300                                     # a long sound is filled in pieces of this many seconds
+OVERLAP_S = 1.0                                 # each piece but the first starts this much earlier, so its start is as the whole's would be
+PROGRESSIVE_US = 10 * 60 * US                   # ranges longer than this are heard while they are being filled (decode_progressive)
+_writing = {}                                   # cache file -> Event set when the thread filling it is done
+_writing_lock = threading.Lock()
+
+
+def _fill_piece(fh, cmd_of, k, n, start, timeout):
+    """Piece k of the sound of n samples starting at source time start: ffmpeg's output into the file at its place."""
+    lo = k * SEG_S * RATE
+    count = min(SEG_S * RATE, n - lo)
+    ov = OVERLAP_S if k else 0.0
+    skip = round(ov * RATE) * CHANNELS * 2
+    cmd = cmd_of(start + k * SEG_S - ov, count / RATE + ov)
+    import tempfile
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        wrote, left, at = 0, count * CHANNELS * 2, NPY_HEADER + lo * CHANNELS * 2
+        try:
+            while left > 0:
+                buf = proc.stdout.read(1 << 20)
+                if not buf:
+                    break
+                if skip:
+                    cut = min(skip, len(buf))
+                    buf, skip = buf[cut:], skip - cut
+                buf = buf[:left]
+                if buf:
+                    fh.seek(at)
+                    fh.write(buf)
+                    at, left, wrote = at + len(buf), left - len(buf), wrote + len(buf)
+            proc.kill() if left <= 0 else proc.wait()
+        finally:
+            timer.cancel()
+            proc.stdout.close()
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+        if not wrote and proc.returncode not in (0, -9) and k == 0:
+            err.seek(0)
+            raise RuntimeError(err.read().decode(errors="replace")[-300:] or "ffmpeg failed")
+
+
+def decode_progressive(cache_dir, key, opened, where):
+    """decode() for a long range, heard while it is being filled: the cache file is made at its full size at once and
+    opened(pcm, offset) is called with it - a map of the file, silent where nothing is written yet - then ffmpeg fills it a
+    piece (SEG_S seconds) at a time, the piece at where() (seconds into the range) first, so a sound that has just been opened
+    plays from where the playhead is at once, and a jump is waited for one piece. Returns what decode() does. The header
+    says 0 samples until the end, so nothing else takes the file for a finished one."""
+    path, src_us, dur_us, stream = key
+    if covering(cache_dir, key) is not None:
+        return decode(cache_dir, key)                    # (read from what is there already)
+    cached = cache_path(cache_dir, key)
+    mine = threading.Event()
+    with _writing_lock:
+        busy = _writing.get(cached)
+        if busy is None:
+            _writing[cached] = mine
+    if busy is not None:
+        busy.wait(3600)
+        return decode(cache_dir, key)
+    try:
+        lead = media_start(path, stream)
+        offset = max(0, round((lead - src_us / US) * RATE))
+        start = max(src_us / US, lead)
+        n = round((dur_us / US + 0.1) * RATE)
+        os.makedirs(os.path.dirname(cached), exist_ok=True)
+        with open(cached, "wb") as fh:
+            fh.write(_npy_header(0))
+            fh.truncate(NPY_HEADER + n * CHANNELS * 2)
+        pcm = np.memmap(cached, np.int16, "r", offset=NPY_HEADER, shape=(n, CHANNELS))
+        opened(pcm, offset)
+
+        def cmd_of(ss, t):
+            return [find_ffmpeg(), "-v", "error", "-ss", f"{ss:.6f}", "-t", f"{t + 0.1:.6f}", "-i", path, "-map", f"0:a:{stream}",
+                    "-vn", "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
+        pieces = -(-n // (SEG_S * RATE))
+        todo = set(range(pieces))
+        with open(cached, "r+b", buffering=0) as fh:
+            while todo:
+                here = min(max(0, int(where() * RATE)) // (SEG_S * RATE), pieces - 1)
+                k = min((j for j in todo if j >= here), default=min(todo))
+                _fill_piece(fh, cmd_of, k, n, start, 120 + SEG_S / 5)
+                todo.discard(k)
+            fh.seek(0)
+            fh.write(_npy_header(n))
+        _forget_covered(cache_dir, key, lead)
+        return pcm, offset
+    except BaseException:
+        try:
+            os.remove(cached)
+        except OSError:
+            pass
+        raise
+    finally:
+        with _writing_lock:
+            _writing.pop(cached, None)
+        mine.set()
+
+
 def drop_stale_parts(folder, older_s=120):
     """A .part file is a sound being written: one nobody has written to for a while is what a closed or crashed run left (a
     half-written 3 hour sound is 2 GB)."""
@@ -228,11 +354,13 @@ def drop_stale_parts(folder, older_s=120):
         return
     now = time.time()
     for n in names:
-        if n.endswith(".part"):
+        if n.endswith(".part") or n.endswith(".npy"):
             try:
                 f = os.path.join(folder, n)
+                if n.endswith(".npy") and (_samples_in(f) != 0 or os.path.getsize(f) <= NPY_HEADER):
+                    continue                              # (a finished sound; or a silent one, a header only)
                 if now - os.stat(f).st_mtime > older_s:
-                    os.remove(f)
+                    os.remove(f)                          # (a sound filled in pieces that was never finished)
             except OSError:
                 pass
 
@@ -296,6 +424,7 @@ def _stamp(path):
 class Mixer:
     engine = None                             # soundgraph.Engine while the view processes its sound
     next_frame = None                         # the frame mix() would be asked for if the playhead went on: another is a jump
+    at_us = 0.0                               # where the playhead was last heard to be
     warming = None                            # the thread reading ahead of a jump (warm)
 
     def __init__(self, cache_dir):
@@ -434,7 +563,34 @@ class Mixer:
                         o.pcm, o.offset = pcm, offset
 
     def _decode(self, s):
-        return decode(self.cache_dir, s.key())
+        k = s.key()
+        if k[2] > PROGRESSIVE_US and not s.pitched and normalize.target(s.clip) is None:
+            stamp = _stamp(k[0])
+
+            def opened(pcm, offset):                       # (heard from now on, as far as it is filled)
+                with self.lock:
+                    self._take_in(s.dkey(), (pcm, offset), stamp)
+                    self.stamps[s.dkey()] = stamp
+                    for o in self.sources + [s]:
+                        if o.pcm is None and o.dkey() == s.dkey():
+                            o.pcm, o.offset = pcm, offset
+            try:
+                return decode_progressive(self.cache_dir, k, opened, lambda: self._where(s))
+            except BaseException:
+                with self.lock:
+                    self.decoded.pop(s.dkey(), None)
+                    self.stamps.pop(s.dkey(), None)
+                raise
+        return decode(self.cache_dir, k)
+
+    def at_frame(self, frame, fps):
+        """The playhead is at frame (a jump while stopped too): the sound being filled in pieces goes there first."""
+        self.at_us = frame / fps * US
+
+    def _where(self, s):
+        """Seconds into the source range of s that the playhead is at."""
+        sp = 1.0 if s.pitched else project.speed(s.clip)
+        return max(0.0, (self.at_us - s.start_us) * s.rate * sp / US)
 
     def warm(self, srcs, t_us, seconds=6.0):
         """After a jump: have the file read ahead of t_us for the sources whose sound is read from its cache file (a long
@@ -467,6 +623,7 @@ class Mixer:
         a = round(frame * RATE / fps)
         b = round((frame + 1) * RATE / fps)
         jumped, self.next_frame = frame != self.next_frame, frame + 1
+        self.at_us = frame / fps * US
         with self.lock:
             srcs = list(self.sources)
             if jumped:

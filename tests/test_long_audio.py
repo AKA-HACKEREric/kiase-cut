@@ -102,6 +102,106 @@ class StreamedDecode(unittest.TestCase):
         self.assertTrue(os.path.exists(new))
 
 
+def noise_aac(path, seconds):
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"anoisesrc=d={seconds}:c=pink:r=44100:a=0.3,aformat=channel_layouts=stereo",
+                    "-c:a", "aac", "-b:a", "128k", path], check=True, timeout=60)
+    return path
+
+
+class FilledInPieces(unittest.TestCase):
+    """A long sound is heard while it is being filled: the file is there at once, the piece at the playhead first."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.file = noise_aac(os.path.join(self.tmp.name, "n.m4a"), 9.0)
+        self.cache = os.path.join(self.tmp.name, "cache")
+        self.key = (self.file, 0, 8 * US, 0)
+        patch = mock.patch.object(audiomix, "SEG_S", 2)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_it_is_what_one_decode_gives_and_heard_before_the_end(self):
+        seen = {}
+
+        def opened(pcm, offset):
+            seen["samples"] = audiomix._samples_in(audiomix.cache_path(self.cache, self.key))
+            seen["silent"] = not np.asarray(pcm).any()
+            seen["n"] = len(pcm)
+        pcm, offset = audiomix.decode_progressive(self.cache, self.key, opened, lambda: 0.0)
+        self.assertEqual(seen["samples"], 0)                         # (not a finished file while it is filled)
+        self.assertTrue(seen["silent"])
+        self.assertEqual(seen["n"], len(pcm))
+        want = raw(self.file, 8)
+        n = min(len(want), len(pcm))
+        edge = 2000                                                   # (the first samples: ffmpeg's start-of-file handling, as in any decode with -ss)
+        self.assertLess(abs(want[edge:n].astype(int) - np.asarray(pcm[edge:n]).astype(int)).max(), 400)   # (a piece's start is the resampler's: ~ -50 dB)
+        self.assertGreater(audiomix._samples_in(audiomix.cache_path(self.cache, self.key)), 0)
+        self.assertEqual(offset, 0)
+        again, _ = audiomix.decode(self.cache, self.key)               # (finished: read as any cached sound, no ffmpeg)
+        with mock.patch.object(audiomix.subprocess, "Popen", side_effect=AssertionError("ffmpeg started")):
+            audiomix.decode(self.cache, self.key)
+        self.assertTrue(np.array_equal(np.asarray(again), np.asarray(pcm)))
+
+    def test_the_piece_at_the_playhead_goes_first_then_the_rest(self):
+        order = []
+        real = audiomix._fill_piece
+        with mock.patch.object(audiomix, "_fill_piece", lambda fh, cmd_of, k, *a: (order.append(k), real(fh, cmd_of, k, *a))[1]):
+            audiomix.decode_progressive(self.cache, self.key, lambda *a: None, lambda: 5.0)     # (5 s: piece 2 of 0..4)
+        self.assertEqual(order, [2, 3, 4, 0, 1])
+
+    def test_a_file_still_being_filled_is_not_taken_for_a_finished_one(self):
+        folder = os.path.join(self.cache, "audio")
+        os.makedirs(folder)
+        half = audiomix.cache_path(self.cache, self.key)
+        with open(half, "wb") as fh:
+            fh.write(audiomix._npy_header(0))
+            fh.truncate(audiomix.NPY_HEADER + 4 * 48000)
+        self.assertIsNone(audiomix.covering(self.cache, self.key))
+        os.utime(half, (time.time() - 3600,) * 2)
+        audiomix.drop_stale_parts(folder)                            # (what a closed run left)
+        self.assertFalse(os.path.exists(half))
+
+    def test_a_failure_leaves_no_file_and_the_mixer_forgets_it(self):
+        cache = os.path.join(self.tmp.name, "c2")
+        gone = (os.path.join(self.tmp.name, "gone.m4a"), 0, 8 * US, 0)
+        with self.assertRaises(Exception):
+            audiomix.decode_progressive(cache, gone, lambda *a: None, lambda: 0.0)
+        folder = os.path.join(cache, "audio")
+        self.assertEqual([n for n in (os.listdir(folder) if os.path.isdir(folder) else []) if n.endswith(".npy")], [])
+
+    def test_the_mixer_hands_a_source_its_sound_before_it_is_all_there(self):
+        clip = {"id": "c", "type": "audio", "media": {"path": self.file}, "start_us": 0, "duration_us": 8 * US,
+                "source_start_us": 0}
+        mix = audiomix.Mixer(self.cache)
+        src = audiomix.Source(clip, 0, (0, 8 * US))
+        mix.sources = [src]
+        mix.at_frame(150, 30)                                         # (5 s in)
+        seen = {}
+        real = audiomix._fill_piece
+
+        def spy(fh, cmd_of, k, *a):
+            if "first" not in seen:
+                seen["first"], seen["had_sound"] = k, src.pcm is not None
+            return real(fh, cmd_of, k, *a)
+        with mock.patch.object(audiomix, "PROGRESSIVE_US", 1 * US), mock.patch.object(audiomix, "_fill_piece", spy):
+            pcm, _ = mix._decode(src)
+        self.assertTrue(seen["had_sound"])
+        self.assertEqual(seen["first"], 2)
+        self.assertIs(src.pcm, pcm)
+        self.assertIn(src.dkey(), mix.decoded)
+
+    def test_a_normalized_clip_is_read_whole_not_in_pieces(self):
+        clip = {"id": "c", "type": "audio", "media": {"path": self.file}, "start_us": 0, "duration_us": 8 * US,
+                "source_start_us": 0, "normalize": -1.0}
+        mix = audiomix.Mixer(self.cache)
+        src = audiomix.Source(clip, 0, (0, 8 * US))
+        with mock.patch.object(audiomix, "PROGRESSIVE_US", 1 * US), \
+                mock.patch.object(audiomix, "decode_progressive", side_effect=AssertionError("in pieces")):
+            pcm, _ = mix._decode(src)
+        self.assertGreater(len(pcm), 0)
+
+
 class OtherLongReads(unittest.TestCase):
     def test_the_peak_a_piece_at_a_time(self):
         a = np.random.default_rng(1).integers(-20000, 20000, (9_000_000, 2)).astype(np.int16)
