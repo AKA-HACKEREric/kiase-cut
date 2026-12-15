@@ -431,6 +431,7 @@ class FrameItem(QGraphicsItem):
 
 class GraphView(QGraphicsView):
     mouse_area = "sound_node"                                # (按鍵行為: mousemap.py)
+    own_middle_drag = True                                   # (its own middle-button pan and zoom, not middledrag.py's)
     def __init__(self, editor):
         super().__init__()
         self.editor = editor

@@ -149,6 +149,7 @@ class Keeper:
 
 class GraphView(QGraphicsView):
     mouse_area = "node"                          # (按鍵行為: mousemap.py)
+    own_middle_drag = True                       # (the middle button moves this view here, as in the preview - not middledrag.py's scroll-area drag, where the wheel scrolls)
     backdropToggled = Signal()                   # the preview picture behind the nodes was shown or hidden
     backdropWidth = Signal(int)                  # px the preview picture is wide on screen (0: not seen)
     gizmoLive = Signal(str, str, dict)           # clip id, group, {key: value}: a handle of the preview picture is dragged
@@ -191,6 +192,7 @@ class GraphView(QGraphicsView):
         self.press_at = {}
         self.panning = None                      # the point of a middle-button drag moving the view
         self.pan_rest = QPointF(0, 0)            # (the part of a pixel the view did not move yet)
+        self.pan_wraps = False                   # (this pan started the endless drag, and ends it)
         self.zooming = None                      # a Ctrl + middle-button drag zooming it (按鍵行為): (the point, the press)
         self.nav_button = Qt.MiddleButton        # the button of that drag
         self.backdrop = None                      # preview image shown behind the nodes
@@ -632,16 +634,20 @@ class GraphView(QGraphicsView):
             self.zoom_by(1.005 ** -dy, self.zooming[1])
             return
         if self.panning is not None:
-            d = e.position() - self.panning + self.pan_rest              # (what a whole pixel left over before is not lost: no creep from the rounding)
-            self.panning = e.position()
+            if not self.wrap.on:                                         # (endless as the preview's: the pointer wraps at the view's edges)
+                self.wrap.start()
+                self.pan_wraps = True
+            at = self.wrap.pos(e)
+            d = at - self.panning + self.pan_rest                        # (what a whole pixel left over before is not lost: no creep from the rounding)
+            self.panning = at
             dx, dy = round(d.x()), round(d.y())
             self.pan_rest = QPointF(d.x() - dx, d.y() - dy)
             held = self._held_items() if e.buttons() & Qt.LeftButton else {}
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - dx)
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - dy)
-            for it, at in held.items():                                  # (a node dragged by the left button meanwhile: the scroll made the scene replay the
-                it.setPos(at)                                            # pointer's last move on it, and it slid away; it stays where it is in the graph)
-            self.glide.sample(e.position().x(), e.position().y())
+            for it, was in held.items():                                 # (a node dragged by the left button meanwhile: the scroll made the scene replay the
+                it.setPos(was)                                           # pointer's last move on it, and it slid away; it stays where it is in the graph)
+            self.glide.sample(at.x(), at.y())
             return
         pos = self.mapToScene(e.position().toPoint())
         if self.rubber:
@@ -1003,7 +1009,10 @@ class GraphView(QGraphicsView):
             e.accept()
             return
         if self.panning is not None and e.button() == self.nav_button:
-            self.panning = None
+            back, self.panning = self.panning, None
+            if self.pan_wraps:                                           # (the pointer comes back where the pan ended up)
+                self.pan_wraps = False
+                self.wrap.stop(back)
             self.unsetCursor()
             self.glide.release()
             return

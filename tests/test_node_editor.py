@@ -735,8 +735,14 @@ class NodeEditorTests(unittest.TestCase):
     def _mouse(self, v, kind, pos, button, buttons):
         from PySide6.QtGui import QMouseEvent
         vp = v.viewport()
-        APP.sendEvent(vp, QMouseEvent(kind, QPointF(pos), QPointF(vp.mapToGlobal(pos.toPoint())), button, buttons, Qt.NoModifier))
+        glob = QPointF(vp.mapToGlobal(pos.toPoint())) + (QPointF(pos) - QPointF(pos.toPoint()))      # (a fraction of a pixel in both)
+        APP.sendEvent(vp, QMouseEvent(kind, QPointF(pos), glob, button, buttons, Qt.NoModifier))
         APP.processEvents()
+
+    def test_the_node_views_move_with_the_middle_button_themselves_not_as_a_scroll_area(self):
+        from kiasecut.ui import middledrag
+        ed = self.make()
+        self.assertIsNone(middledrag._area_at(ed.view.viewport()))          # (middledrag.py would scroll it, and the wheel meanwhile would scroll too)
 
     def test_a_node_dragged_while_the_view_is_panned_stays_where_it_is(self):
         from PySide6.QtCore import QEvent
