@@ -290,9 +290,9 @@ class SubtitleList(QWidget):
         top.addWidget(exp)
         lay.addLayout(top)
         find = QHBoxLayout()
-        self.find = QLineEdit()
-        self.find.setPlaceholderText(tr("找"))
-        self.find.returnPressed.connect(self.find_next)
+        self.find_box = QLineEdit()
+        self.find_box.setPlaceholderText(tr("找"))
+        self.find_box.returnPressed.connect(self.find_next)
         self.repl = QLineEdit()
         self.repl.setPlaceholderText(tr("取代為"))
         nxt = QPushButton(tr("下一個"))
@@ -302,7 +302,7 @@ class SubtitleList(QWidget):
         one.clicked.connect(lambda: self.replace(False))
         every = QPushButton(tr("全部取代"))
         every.clicked.connect(lambda: self.replace(True))
-        for w in (self.find, self.repl):
+        for w in (self.find_box, self.repl):
             find.addWidget(w, 1)
         for w in (nxt, one, every):
             find.addWidget(w)
@@ -557,7 +557,7 @@ class SubtitleList(QWidget):
 
     # -- find / replace -------------------------------------------------------------------------
     def find_next(self):
-        needle = self.find.text()
+        needle = self.find_box.text()
         if not needle or not self.clips:
             return
         start = self.table.currentRow()
@@ -575,7 +575,7 @@ class SubtitleList(QWidget):
         self.window().statusBar().showMessage(tr("找不到「{find}」").format(find=needle), 3000) if hasattr(self.window(), "statusBar") else None
 
     def replace(self, every):
-        needle = self.find.text()
+        needle = self.find_box.text()
         if not needle:
             return
         ids = [c["id"] for c in self.clips] if every else ([self.current_id()] if self.current_id() else [])

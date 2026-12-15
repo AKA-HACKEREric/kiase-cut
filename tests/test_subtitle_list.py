@@ -97,7 +97,7 @@ class SubtitleListWindow(unittest.TestCase):
         self.win.subtitle_list._run("重新斷句", subtitles.regroup, [c["id"] for c in self.panel.clips], 3, 10 * S)
         wait()
         self.assertEqual(self.words(), ["今天天", "氣很好"])
-        self.panel.find.setText("氣")
+        self.panel.find_box.setText("氣")
         self.panel.repl.setText("气")
         self.panel.replace(True)
         wait()
