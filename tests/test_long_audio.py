@@ -135,10 +135,16 @@ class FilledInPieces(unittest.TestCase):
         want = raw(self.file, 8)
         n = min(len(want), len(pcm))
         edge = 2000                                                   # (the first samples: ffmpeg's start-of-file handling, as in any decode with -ss)
-        diff = abs(want[edge:n].astype(int) - np.asarray(pcm[edge:n]).astype(int))
-        # (a piece's start is the resampler's: ~ -50 dB, a few samples at a joint louder on some ffmpeg versions: 6.1 gives 1640;
-        # a shifted or missing piece would differ nearly everywhere)
-        self.assertLess((diff > 400).mean(), 0.001)
+        got = np.asarray(pcm[edge:n]).astype(int)
+        w = want.astype(int)
+        # (a piece's start is the resampler's: ~ -50 dB; and some ffmpeg versions (CI's 6.1) place a piece a sample or two off:
+        # inaudible, so each sample may match the one-off-by-up-to-2 samples of the single decode; a missing or really shifted
+        # piece would differ nearly everywhere)
+        diffs = [abs(w[edge + k:n + k] - got[:len(w[edge + k:n + k])]) for k in range(-2, 3)]
+        m = min(len(d) for d in diffs)
+        diff = np.min([d[:m] for d in diffs], axis=0)
+        where = ", ".join(f"{a // 48000}s:{(diffs[2][a:a + 48000] > 400).mean():.2f}" for a in range(0, m, 48000))
+        self.assertLess((diff > 400).mean(), 0.001, "share of samples off by > 400, per second of the sound: " + where)
         self.assertLess(diff.max(), 6000)
         self.assertGreater(audiomix._samples_in(audiomix.cache_path(self.cache, self.key)), 0)
         self.assertEqual(offset, 0)
