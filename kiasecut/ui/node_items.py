@@ -901,7 +901,7 @@ class NodeItem(QGraphicsItem):
             return
         if kind in ("text", "font", "string", "fontvalue"):   # (the words, one line of them; the font's name)
             box = self.field_rect(r)
-            self._box(p, box, bg)
+            self._box(p, box, bg, self.typing == (r["y"], 0))
             if kind in ("string", "text"):                           # (the corner that drags it taller)
                 p.setPen(QPen(QColor(255, 255, 255, 170), 1.2))
                 for k in (4, 8):
@@ -928,7 +928,7 @@ class NodeItem(QGraphicsItem):
             return
         if q.type in ("float", "int"):
             box = self.field_rect(r)
-            self._box(p, box, bg)
+            self._box(p, box, bg, self.typing == (r["y"], 0))
             p.setPen(text if not dim else QColor(text.red(), text.green(), text.blue(), 110))
             if self.typing != (r["y"], 0):
                 self._number_text(p, box, self.hopped(box, r), number_text(q, v))
@@ -936,7 +936,7 @@ class NodeItem(QGraphicsItem):
             n = 3 if q.type == "vec3" else 2
             for i in range(n):
                 box = self.field_rect(r, i, n)
-                self._box(p, box, bg)
+                self._box(p, box, bg, self.typing == (r["y"], i))
                 p.setPen(text)
                 if self.typing != (r["y"], i):
                     self._number_text(p, box, self.hopped(box, r, i), number_text(q, (list(v) + [0.0] * 3)[i]))
@@ -955,7 +955,7 @@ class NodeItem(QGraphicsItem):
             p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
         elif q.type == "string":                            # (words: typed in the field - a value node's, valuenodes.py)
             box = self.field_rect(r)
-            self._box(p, box, bg)
+            self._box(p, box, bg, self.typing == (r["y"], 0))
             p.setPen(text)
             if self.typing != (r["y"], 0):
                 p.drawText(box.adjusted(6, 0, -6, 0), Qt.AlignVCenter | Qt.AlignLeft,
@@ -995,8 +995,18 @@ class NodeItem(QGraphicsItem):
         idx = lambda n: next((max(0, q.items.index(vals.named[n])) if vals.named.get(n) in q.items else 0) for q in d.params if q.name == n)
         return (RAMP_INTERP[idx("interp")] if idx("interp") < len(RAMP_INTERP) else 2, idx("mode"), idx("hue"))
 
-    def _box(self, p, box, colour):
-        """A field's box: flat, 1 px outline that is lighter under the mouse."""
+    def _box(self, p, box, colour, typing=False):
+        """A field's box: flat, 1 px outline that is lighter under the mouse. typing: it is being typed in - as any field of the
+        program then (motion.Frame): no outline, a grey wash over it and a white line under it (the same box: nothing moves)."""
+        if typing:
+            p.fillRect(box, colour)
+            p.save()
+            p.setCompositionMode(QPainter.CompositionMode_Lighten)
+            p.setOpacity(motion.WASH)
+            p.fillRect(box, motion.WASH_COLOUR)
+            p.restore()
+            p.fillRect(QRectF(box.left(), box.bottom() - motion.UNDER, box.width(), motion.UNDER), QColor(255, 255, 255))
+            return
         hot = self._hover is not None and box.contains(self._hover)
         p.setPen(QPen(QColor(FIELD_HOT if hot else FIELD_LINE), 1))
         p.setBrush(colour)

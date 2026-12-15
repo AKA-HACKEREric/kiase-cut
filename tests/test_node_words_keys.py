@@ -105,5 +105,27 @@ class NodeWordsKeys(unittest.TestCase):
         self.assertEqual(ed.panel_btn.isChecked(), was)
 
 
+    def test_the_field_being_typed_in_looks_like_any_field_being_typed_in(self):
+        ed = self.win.nodes
+        v = ed.view
+
+        def look():
+            item = v.items_by_id[self.nid]
+            row = next(r for r in item.rows if r.get("p") is not None and getattr(r["p"], "type", "") == "string")
+            box = item.field_rect(row)
+            v.centerOn(item)
+            wait(0.1)
+            img = v.viewport().grab().toImage()
+            dpr = img.devicePixelRatio()
+            spots = [v.mapFromScene(item.mapToScene(box.center().x(), box.bottom() - d)) for d in (0.5, 1.0, 1.5, 2.0)]
+            light = max(img.pixelColor(round(a.x() * dpr), round(a.y() * dpr)).lightness() for a in spots)
+            return light, (box.x(), box.y(), box.width(), box.height())
+        idle, before = look()
+        self.assertLess(idle, 200)
+        self.open_field()
+        typing, after = look()
+        self.assertGreater(typing, 240)                                  # (the white line under it, as motion.Frame's)
+        self.assertEqual(before, after)                                  # (the same box: nothing moves)
+
 if __name__ == "__main__":
     unittest.main()
