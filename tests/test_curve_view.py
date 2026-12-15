@@ -101,7 +101,12 @@ class DragLockTests(unittest.TestCase):
         a = self.press_key()
         self.move(a + QPoint(40, 0))
         t_press = self.cv.t_of(a.x())                                    # (where the key was grabbed, in time)
-        self.cv.zoom_time(0.5, a.x() + 40)                               # (what the wheel does)
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QWheelEvent
+        at = QPointF(a.x() + 40, a.y())
+        for _ in range(3):                                               # (Ctrl + the wheel zooms the time)
+            self.cv.wheelEvent(QWheelEvent(at, self.cv.mapToGlobal(at), QPoint(), QPoint(0, 120), Qt.LeftButton,
+                                           Qt.ControlModifier, Qt.NoScrollPhase, False))
         p = a + QPoint(70, 0)
         self.move(p)
         frame = S / 30.0
