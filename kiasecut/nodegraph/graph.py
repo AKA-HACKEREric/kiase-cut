@@ -727,6 +727,7 @@ TEXT_FIELDS = (
     ("letter_spacing", "float", "字距", 0.0, -0.5, 5.0, None),
     ("line_spacing", "float", "行距", 0.02, -0.5, 5.0, None),
     ("word_spacing", "float", "詞距", 0.0, -0.5, 5.0, None),
+    ("bold", "bool", "粗體", False, None, None, None),
     ("italic_deg", "float", "斜體角度", 0.0, -89.0, 89.0, None),
     ("italic_each", "bool", "逐行斜", True, None, None, None),
     ("align", "menu", "對齊", TEXT_ALIGNS, None, None, None),

@@ -48,6 +48,7 @@ DECOR = {"shadow_on": False, "shadow_color": [0.0, 0.0, 0.0, 0.6], "shadow_x": 4
          "borders": [],                                                              # (更多外框: BORDER_DEFAULTS, below the first one in the list)
          "baseline": 0.0, "scale_h": 1.0, "scale_v": 1.0, "small_caps": False, "script": "none",      # 字元排版
          "indent": 0.0, "space_before": 0.0, "space_after": 0.0,                                      # 段落
+         "bold": False,                                                                              # 粗體 (_BoldFont)
          "underline": False, "strike": False, "stroke_below": False, "autofit": False,                # 線條與裝飾, 自動縮字
          "text_case": "none", "word_spacing": 0.0, "reveal": 1.0, "max_chars": 0.0, "max_lines": 0.0, "ellipsis": True,   # (文字專屬: 大小寫, 詞距, 逐字顯示, 截斷)
          "ot_features": [], "kerning": False,     # OpenType 特性 (one letter at a time: OT_FEATURES), 字距調整 (the font's own, pair by pair)
@@ -138,6 +139,27 @@ class _OTFont(ImageFont.FreeTypeFont):
         return super().getmask2(text, mode, *a, **k)
 
 
+BOLD_EM = 0.017         # 粗體: how far (of the font size) each side of a stroke is moved out - a regular face's strokes are about 0.07 em
+#                         thick, a bold one's about 0.11
+
+
+class _BoldFont(_OTFont):
+    """A font that draws every letter thicker (粗體 for a font with no bold face to ask for, or when it is not known which is the
+    bold one of this: a letter's outline moved out by kc_bold px, as browsers do for a font without a bold face). The letters'
+    widths stay what the font says, so the line breaks and lengths do not change."""
+    kc_bold = 0.0
+
+    def getmask2(self, text, mode="", *a, **k):
+        a = list(a)
+        if len(a) >= 4:                                  # (PIL's ImageDraw asks by place: direction, features, language, stroke_width)
+            if not a[3]:
+                a[3] = self.kc_bold
+        elif not k.get("stroke_width"):
+            k["stroke_width"] = self.kc_bold
+        k.setdefault("stroke_filled", True)              # (the letter and its moved-out edge, not only the ring)
+        return super().getmask2(text, mode, *a, **k)
+
+
 def features_of(spec):
     """The OpenType features of a text spec this computer can use: a tuple of tags (() for none)."""
     got = spec.get("ot_features") or ()
@@ -146,14 +168,14 @@ def features_of(spec):
     return tuple(t for t in dict.fromkeys(got) if t in OT_FEATURES)
 
 
-def font(path, size, feats=()):
-    """The font of path at size (feats: OpenType features it draws with, features_of)."""
+def font(path, size, feats=(), bold=False):
+    """The font of path at size (feats: OpenType features it draws with, features_of; bold: _BoldFont)."""
     if not isinstance(path, (str, bytes, os.PathLike)):
         path = None                             # (PIL's built-in font has no file: its .path is a BytesIO)
     size = max(size, 0.01)                      # (字號 0: FreeType wants more than nothing; draws nothing seen)
     # (asked for once a character: no look at the disk unless the font is not open yet - hundreds of words took a fifth of a
     # second a layout for it)
-    key = (path, round(size * 100), fonts.map_key(), feats)
+    key = (path, round(size * 100), fonts.map_key(), feats, bool(bold))
     got = _fonts.pop(key, None)
     if got is None:
         path = fonts.resolve(path)              # a font this system lacks: its stand-in (font map)
@@ -161,7 +183,7 @@ def font(path, size, feats=()):
             del _fonts[next(iter(_fonts))]
         for p in [path] + FALLBACK_FONTS:
             if p and fonts.exists(p):
-                got = _open(p, size, feats)
+                got = _open(p, size, feats, bold)
                 break
         else:
             got = ImageFont.load_default(size)
@@ -169,11 +191,14 @@ def font(path, size, feats=()):
     return got
 
 
-def _open(name, size, feats=()):
+def _open(name, size, feats=(), bold=False):
     """The font a font's name ("path" or "path|N", fonts.py) stands for; its .kc_name says which
     face it is (face_name). A collection without that face any more gives its first. feats: an _OTFont drawing with them."""
     file, face = fonts.split(name)
-    make = (lambda i: _OTFont(file, size, index=i)) if feats else (lambda i: ImageFont.truetype(file, size, index=i))
+    if bold:
+        make = lambda i: _BoldFont(file, size, index=i)
+    else:
+        make = (lambda i: _OTFont(file, size, index=i)) if feats else (lambda i: ImageFont.truetype(file, size, index=i))
     try:
         f = make(face)
     except OSError:
@@ -183,6 +208,8 @@ def _open(name, size, feats=()):
     f.kc_name = fonts.join(file, face)
     if feats:
         f.kc_features = list(feats)
+    if bold:
+        f.kc_bold = size * BOLD_EM
     return f
 
 
@@ -227,7 +254,7 @@ def with_fallback(f, ch, em):
         if here is None:
             here = _fallbacks[p] = os.path.exists(p)
         if here and p != face_name(f):
-            g = font(p, em, tuple(getattr(f, "kc_features", None) or ()))
+            g = font(p, em, tuple(getattr(f, "kc_features", None) or ()), bool(f.kc_bold) if isinstance(f, _BoldFont) else False)
             if has_glyph(g, ch):
                 return g
     return f
@@ -368,7 +395,7 @@ def _layout_at(spec, scale, canvas_h):
             em *= 0.58
         if small and ch.islower() and len(ch.upper()) == 1:
             ch, em = ch.upper(), em * 0.8
-        f = with_fallback(font(st.get("font_path") or path, em, feats), ch, em)
+        f = with_fallback(font(st.get("font_path") or path, em, feats, bool(st.get("bold", spec.get("bold")))), ch, em)
         col = st.get("color") or spec.get("color") or [1, 1, 1]
         rgba = _rgba(col)                        # (the fill's own A: a colour with three numbers is not see-through)
         # unhinted advance: small sizes round each glyph and drift across a long line
@@ -1095,7 +1122,8 @@ def _margins(spec, scale, canvas_h, lay):
     shear = math.tan(math.radians(spec.get("italic_deg", 0.0)))
     px = canvas_h / 1080 * scale
     borders = _borders(spec, px)
-    pad = int(base_em * (0.3 + abs(shear))) + max([b["width"] if b["align"] != "inside" else 0 for b in borders] + [0]) \
+    bold = bool(spec.get("bold")) or any(st.get("bold") for st in spec.get("styles") or [])
+    pad = int(base_em * (0.3 + abs(shear))) + (int(math.ceil(base_em * BOLD_EM)) + 1 if bold else 0) + max([b["width"] if b["align"] != "inside" else 0 for b in borders] + [0]) \
         + max([int(math.ceil(3 * b["feather"])) for b in borders] + [0]) + 4
     pad += textanim.pad(spec, base_em, px) if lay.get("gstate") else 0
     d = {k: spec.get(k, v) for k, v in DECOR.items()}

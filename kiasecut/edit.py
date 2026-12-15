@@ -1234,7 +1234,7 @@ BLEND_MODES = ("normal", "multiply", "screen", "overlay", "darken", "lighten", "
                "hard_light", "soft_light", "difference", "exclusion", "add", "pass_through")
 DISCRETE_DEFAULTS = {"font_path": project.DEFAULT_FONT, "kind": "rectangle", "invert": False, "blend": "normal",
                      "align": "center", "valign": "top", "fill": True, "stroke_on": False, "italic_each": True,
-                     "stroke_align": "inside", "text_case": "none", "script": "none", "ellipsis": True, "small_caps": False, "underline": False, "strike": False, "stroke_below": False, "autofit": False, **{k: v for k, v in textanim.DEFAULTS.items() if isinstance(v, (str, bool))}, "stroke_dash": "solid", "stroke_cap": "round", "stroke_join": "round", "shadow_on": False, "bg_on": False, "path_loop": False,
+                     "stroke_align": "inside", "text_case": "none", "script": "none", "ellipsis": True, "small_caps": False, "bold": False, "underline": False, "strike": False, "stroke_below": False, "autofit": False, **{k: v for k, v in textanim.DEFAULTS.items() if isinstance(v, (str, bool))}, "stroke_dash": "solid", "stroke_cap": "round", "stroke_join": "round", "shadow_on": False, "bg_on": False, "path_loop": False,
                      **{k: v for k, v in textlayout.PATH.items() if isinstance(v, (str, bool))}}
 KEY_TOL_US = 1_000_000 // 120      # half a 60 fps frame
 

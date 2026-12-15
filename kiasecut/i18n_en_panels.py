@@ -371,6 +371,8 @@ TEXTS = {
     "小型大寫": "Small caps",
     "小寫字變成較小的大寫字": "Lowercase letters become smaller capitals",
     "底線": "Underline",
+    "粗體": "Bold",
+    "字加粗（字體本身沒有粗體版時也行）。字體有粗體版的話，直接選那個字體會更好看": "Makes the letters thicker (works for a font with no bold face too). If the font has a bold face, picking that font looks better",
     "文字超出固定寬高的文字框時，自動縮小字號到放得下": "When the text does not fit its fixed-size text box, the font size is made smaller until it does",
     "每個字下面一條線，顏色同字": "A line under every letter, in the letter's colour",
     "每個字中間一條線，顏色同字": "A line through every letter, in the letter's colour",

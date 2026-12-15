@@ -70,7 +70,7 @@ TEXT_CHOICE_LABELS = {          # the choices, switches and colours of a text th
     "path_style": N_("路徑文字 樣式"), "path_fit": N_("路徑文字 貼合"), "path_overflow": N_("路徑文字 超出"),
     "path_side": N_("路徑文字 側邊"), "path_reverse": N_("路徑文字 反向"), "shadow_on": N_("陰影 開關"),
     "shadow_color": N_("陰影顏色"), "bg_on": N_("背景 開關"), "bg_color": N_("背景顏色"), "stroke_dash": N_("外框線型"),
-    "stroke_join": N_("外框轉角"), "stroke_cap": N_("虛線端點"), "small_caps": N_("小型大寫"), "script": N_("上下標"), "underline": N_("底線"),
+    "stroke_join": N_("外框轉角"), "stroke_cap": N_("虛線端點"), "small_caps": N_("小型大寫"), "script": N_("上下標"), "bold": N_("粗體"), "underline": N_("底線"),
     "strike": N_("刪除線"), "stroke_below": N_("外框在填色下面"), "autofit": N_("自動縮字"), "text_case": N_("大小寫"),
     "ellipsis": N_("截斷加「…」")}
 ANIMATOR_CHOICE_LABELS = {"on": N_("啟用"), "based": N_("範圍單位"), "shape": N_("範圍形狀"), "random": N_("隨機順序")}

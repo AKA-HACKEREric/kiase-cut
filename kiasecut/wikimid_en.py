@@ -64,6 +64,7 @@ GUIDES_MID = {
 <h3>Spacing and slant</h3>
 <ul>
 <li><b>Font size</b>: how big the letters are. <b>Letter spacing</b>: between letters; <b>Line spacing</b>: between lines. Titles often get a little more letter spacing.</li>
+<li><b>Bold</b>: makes the letters thicker, even for a font with no bold face (the outline is moved out a little; the letters' widths stay the same). If the font has a bold face, picking that font looks better.</li>
 <li><b>Italic angle</b>: slants the letters (the font needs no italic). With Slant each line on, every line slants on its own; off, the whole text slants as one block.</li>
 <li><b>Align</b>: left, centre, right, justified; <b>Vertical align</b> only matters when the text box has a fixed height.</li>
 </ul>

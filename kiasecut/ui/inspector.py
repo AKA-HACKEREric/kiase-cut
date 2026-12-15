@@ -205,7 +205,8 @@ BOX_NAMES = (("自動寬度", "auto", "文字框跟著文字長大，不換行")
 STROKE_ALIGN_NAMES = (("內邊框", "inside"), ("中邊框", "center"), ("外邊框", "outside"))
 SCRIPT_NAMES = (("一般", "none"), ("上標", "super"), ("下標", "sub"))
 # the check boxes of a text (key, label, what it does): after 逐行斜 / 大小寫 in the panel
-TEXT_SWITCHES = (("small_caps", N_("小型大寫"), N_("小寫字變成較小的大寫字")),
+TEXT_SWITCHES = (("bold", N_("粗體"), N_("字加粗（字體本身沒有粗體版時也行）。字體有粗體版的話，直接選那個字體會更好看")),
+                 ("small_caps", N_("小型大寫"), N_("小寫字變成較小的大寫字")),
                  ("underline", N_("底線"), N_("每個字下面一條線，顏色同字")),
                  ("strike", N_("刪除線"), N_("每個字中間一條線，顏色同字")),
                  ("stroke_below", N_("外框在填色下面"), N_("外框畫在填色後面（預設在前面）")),
@@ -896,6 +897,8 @@ class Inspector(QWidget):
                         form.addRow(tr(r[1], "inspector"), self._param_row("text", *r))
             form.cat = "params"
             for r in PARAMS["text"]:
+                if r[0] == "italic_deg":
+                    self._text_switch(form, "bold", *{k: (label, tip) for k, label, tip in TEXT_SWITCHES}["bold"])
                 if r[0] not in BOX_KEYS and r[0] not in DECOR_KEYS and r[0] not in ("stroke", "stroke_feather") and not r[0].startswith(("path_", "stroke_dash_")) \
                         and not ANIM_RE.match(r[0]) and r[0] not in ADV_KEYS:
                     form.addRow(tr(r[1], "inspector"), self._param_row("text", *r))

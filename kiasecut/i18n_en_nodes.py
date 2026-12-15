@@ -525,6 +525,7 @@ TEXTS = {
     "node|字高": "Letter height",
     "node|小型大寫": "Small caps",
     "node|底線": "Underline",
+    "node|粗體": "Bold",
     "node|段前間距 px": "Space before paragraph (px)",
     "node|段後間距 px": "Space after paragraph (px)",
     "node|段落": "Paragraph",
