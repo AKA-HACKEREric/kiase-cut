@@ -794,6 +794,11 @@ class NodeEditorTests(unittest.TestCase):
         wheel(Qt.LeftButton)                                   # (but while the left button holds something it zooms)
         self.assertGreater(v.transform().m11(), z)
 
+    def test_the_node_list_is_left_of_the_graph_and_the_param_panel_right_of_it(self):
+        ed = self.make()
+        order = [ed.split.widget(i) for i in range(ed.split.count())]
+        self.assertEqual(order, [ed.picker, ed.view, ed.panel])
+
     def test_dragged_nodes_snap_to_the_grid(self):
         from kiasecut.ui import node_editor
         ed = self.make()

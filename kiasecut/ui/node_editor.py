@@ -278,7 +278,6 @@ class NodeEditor(QWidget):
         lay.addWidget(self.note)
         self.split = QSplitter(Qt.Horizontal)                # (the line between the graph and the 參數 panel is dragged to size it)
         self.split.setChildrenCollapsible(False)
-        self.split.addWidget(self.view)
         self.panel = ParamPanel()
         self.panel.edited.connect(lambda name, f: self.eid and (self.groupSocketEdited.emit(self.eid, self.level, *name.split(":", 1), f)
                                                                  if self.panel.group else self.exposedEdited.emit(self.eid, name, f)))
@@ -292,12 +291,13 @@ class NodeEditor(QWidget):
         self.picker.picked.connect(lambda node: self.add_here(node))
         self.picker.hide()
         self._picker_sig = None
-        self.split.addWidget(self.picker)
+        self.split.addWidget(self.picker)                    # (the node list, the graph, the 參數 panel: in this order)
+        self.split.addWidget(self.view)
         self.split.addWidget(self.panel)
-        self.split.setStretchFactor(0, 1)
-        self.split.setStretchFactor(1, 0)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
         self.split.setStretchFactor(2, 0)
-        self.split.setSizes([900, 260, 300])
+        self.split.setSizes([260, 900, 300])
         lay.addWidget(self.split, 1)
         self.panel_btn.setChecked(self._side_open())         # (as it was left)
         self.picker_btn.setChecked(self._picker_open())
@@ -606,7 +606,8 @@ class NodeEditor(QWidget):
         w = d.get("panel_w")
         if isinstance(w, (int, float)) and self.panel.isVisible():
             total = max(self.split.width(), 1000)
-            self.split.setSizes([max(100, total - int(w)), int(w)])
+            side = self.picker.width() if self.picker.isVisible() else 0
+            self.split.setSizes([side, max(100, total - side - int(w)), int(w)])
         tabs = d.get("tabs")
         if isinstance(tabs, list):
             self.tabs = [k for k in tabs if isinstance(k, str) and k in self.tab_names]
