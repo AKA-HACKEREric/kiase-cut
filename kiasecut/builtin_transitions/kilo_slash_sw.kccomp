@@ -2,10 +2,10 @@
  "format": "kiasecut-compound",
  "version": 13,
  "root": "k7",
- "name": "[KILO] 斜掃 ↙",
+ "name": "[KILO] 斜掃 左下",
  "compounds": {
   "k7": {
-   "name": "[KILO] 斜掃 ↙",
+   "name": "[KILO] 斜掃 左下",
    "kind": "transition",
    "width": 1920,
    "height": 1080,
