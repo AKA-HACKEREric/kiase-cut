@@ -357,6 +357,15 @@ With two or more selected, "Space evenly" makes the gaps between neighboring cli
 <li>Dragging the mask's box, corners or rotation handle moves, scales and rotates the whole path; feather and invert work as for other shapes.</li>
 <li>The ◆ beside "Path" keyframes the path: change the points at different times and they move gradually, point by point. When two keyframes have different numbers of points there is no gradual change; the path switches at the next keyframe.</li>
 </ul>
+<h3>AI background removal</h3>
+<p>Select a picture or video clip and press "AI background removal…" in the Mask panel: the AI cuts the subject out of the picture and makes it the clip's <b>path mask</b>. What the project keeps is a pen path, not a bitmap, so you can move its points with the pen like any other path. When it is done the path is opened for you to adjust.</p>
+<ul>
+<li>The window first cuts <b>the frame under the playhead</b> (the first time the models are downloaded: about 98 MB for the cut, and about 22 MB more the first time you click to refine; progress is in Settings ▸ Downloads, and "Download in background" lets you close the window meanwhile). Everything is computed on your computer; nothing is uploaded.</li>
+<li><b>Click to refine</b>: left-click a thing = keep this (a piece that was missed is added); right-click (or Alt + left-click) a thing = take this away. "Undo click" and "Redo" step back and forth. A click on something too big, such as the whole background, is not taken.</li>
+<li>Higher <b>Detail</b> means more points on the path, closer to the edge; <b>Threshold</b> is how sure the AI must be that a place is the subject; <b>Grow / shrink</b> pushes the outline out or in; <b>Remove small bits</b> throws away separate specks and small holes; <b>Feather</b> goes into the mask. The outline is redrawn at once as you drag them.</li>
+<li>A video clip can be cut as "The whole clip": a frame is cut every "Sampling interval", the outline is followed from frame to frame and kept as path keyframes (every outline keeps its number of points, so the frames between are blended). "Smoothing across frames" evens out the shiver from frame to frame. The frame you refined with clicks in the window is used as you left it. It takes a while: a frame takes a few seconds.</li>
+<li>Applying is one undo step. To redo one frame later, put the playhead there and press "AI background removal…" again; that frame becomes a keyframe of the path. A path can only make hard edges, so for soft edges such as fine hair use "Feather".</li>
+</ul>
 <h3>Using a path as a mask</h3>
 <p>Select a shape or path, Ctrl+click the clips to cut, and use Edit ▸ Use path / shape as mask (or right-click). Those clips are masked by it, and the path itself becomes "mask only": it is not drawn, is dimmed on the timeline and marked "Mask only", while other clips on its track show as usual. To make it appear again, right-click it on the timeline or preview ▸ Show this clip.</p>
 <h3>Path animation</h3>

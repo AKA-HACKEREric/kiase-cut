@@ -71,6 +71,12 @@ if ! { [ -x "$VPY" ] && "$VPY" -c "import PySide6, numpy, PIL, moderngl, pyclipp
     fi
 fi
 
+# AI 去背 runs its networks with onnxruntime: fetched when it is missing (not needed to start, so a failed install does not stop anything)
+if ! "$VPY" -c "import onnxruntime" 2>/dev/null; then
+    echo "Installing onnxruntime (for AI 去背)..."
+    "$VPY" -m pip install -q --retries 1 --timeout 15 onnxruntime || echo "Warning: onnxruntime did not install; AI 去背 will not work"
+fi
+
 # ffmpeg and MLT 7 are needed for export and video previews: install what is missing (asks first)
 need=""
 command -v ffmpeg >/dev/null 2>&1 || need="$need ffmpeg"

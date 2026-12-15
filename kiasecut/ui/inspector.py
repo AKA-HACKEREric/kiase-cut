@@ -564,6 +564,7 @@ class Inspector(QWidget):
     easingChosen = Signal(list, str, list)          # clip ids, easing name, parameter groups
     maskKindChosen = Signal(list, object)           # clip ids, kind or None
     maskPathEdit = Signal()                         # 編輯路徑: the pen on the selected clip's 路徑 mask
+    maskCutRequested = Signal()                     # AI 去背…: cut the selected picture / video clip out (matting_dialog.py)
     fontRescanRequested = Signal()                  # 重新掃描字體, from the font list
     maskInvertChosen = Signal(list, bool)           # clip ids, invert
     maskEnabledChosen = Signal(list, bool)          # clip ids, on
@@ -1409,6 +1410,11 @@ class Inspector(QWidget):
         ed.toggled.connect(self.set_mask_edit)
         self.widgets["mask_edit"] = ed
         form.addRow("", ed)
+        if c["type"] in ("image", "video") and c.get("media") and not c.get("asset") and not c.get("viz"):
+            cut = QPushButton(tr("AI 去背…"))
+            cut.setToolTip(tr("用 AI 把這一格（或整段影片）的主體摳出來，變成路徑遮罩（不會存點陣圖）；之後可以點選微調，也可以用鋼筆改點"))
+            cut.clicked.connect(self.maskCutRequested.emit)
+            form.addRow("", cut)
         if not c.get("mask"):
             return
         if kind_tag(c.get("mask")) == "path":

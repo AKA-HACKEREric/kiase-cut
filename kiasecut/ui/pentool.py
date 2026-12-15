@@ -441,7 +441,9 @@ class PenMixin:
         if pen is None or pen["edit"] is None or pen["drag"] is not None or pen["cur"] is not None:
             return
         box = next((b for b in self.visible_boxes() if b.clip["id"] == pen["edit"]), None)
-        if box is None or box.clip["id"] != self.selected_id:
+        m = box.clip.get("mask") if box is not None else None
+        if box is None or box.clip["id"] != self.selected_id or (
+                pen.get("mask") and not (m and curves.value(m.get("kind"), box.t) == masks.PATH)):       # (a mask undone or removed under the pen)
             self.pen_end()
             return
         self._pen_load(box)
