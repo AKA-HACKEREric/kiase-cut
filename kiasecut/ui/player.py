@@ -690,9 +690,7 @@ class Worker(QObject):
         if small:                                       # (the small view's own size, whatever 預覽畫質 says)
             w, margin = max(2, min(small, v["width"])), 0.0
         else:
-            # (1×, 1/2×, 1/4×: never more than the preview shows - render_w is its width on the screen, zoom and HiDPI in it -
-            # pixels past that are never seen: a 5030 px canvas at 1× drew every frame 5030 wide in a preview 1000 wide, GBs)
-            w = max(2, min(round(v["width"] * self.quality), self.render_w)) if self.quality else max(2, min(self.render_w, v["width"]))
+            w = max(2, round(v["width"] * self.quality)) if self.quality else max(2, min(self.render_w, v["width"]))
             if not self.quality:
                 w = max(2, round(w * (self.play_scale if self.playing else PLAY_SCALES[-1] if self.rough else 1.0)))
             margin = self.overflow
