@@ -1,6 +1,6 @@
 """自動字幕: speech to text with whisper.cpp, offline. Chinese and English only.
 
-The program is whisper.cpp's command line (whisper-cli): found next to the app (tools/), through KIASECUT_WHISPER, or on PATH. No
+The program is whisper.cpp's command line (whisper-cli): found next to the app (tools/), where tools/build_whisper.py puts it (.cache/whisper/), through KIASECUT_WHISPER, or on PATH. No
 Python is involved. The models are Whisper's small and medium in whisper.cpp's quantised form; they are not packed with the
 app, they are downloaded from Hugging Face the first time one is used, into the app's data folder.
 
@@ -66,7 +66,7 @@ def program():
     exe = ".exe" if sys.platform == "win32" else ""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for name in ("whisper-cli", "whisper-cpp"):
-        for folder in (os.path.join(here, "tools"), os.path.join(here, "whisper")):
+        for folder in (os.path.join(here, "tools"), os.path.join(here, "whisper"), os.path.join(here, ".cache", "whisper")):
             p = os.path.join(folder, name + exe)
             if os.path.exists(p):
                 return p
