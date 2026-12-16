@@ -26,14 +26,15 @@ import datetime
 import os
 import re
 
-from PySide6.QtCore import QFile, QPointF, QRectF, QSettings, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QFile, QRectF, QSettings, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QSplitter,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import shortcuts, theme
-from .. import thumbnail, workspace
+from .. import shortcuts
+from .. import logo, thumbnail, workspace
 from ..i18n import N_, tr
 from . import ask, branchdrag, inplace
 from .viewmode import list_toggle
@@ -79,26 +80,39 @@ STAMP = re.compile(r" \d{4}-\d\d-\d\d \d\d-\d\d-\d\d$")      # (the time in an a
 
 def card(path):
     """The picture of a project's card: its thumbnail fitted in, or a blank one."""
+    img = thumbnail.load(path)
+    if img is None:
+        return blank_card()
     pix = QPixmap(CARD)
     pix.fill(QColor("#26262a"))
     p = QPainter(pix)
-    img = thumbnail.load(path)
-    if img is not None:
-        img = img.scaled(CARD, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        p.drawImage((CARD.width() - img.width()) // 2, (CARD.height() - img.height()) // 2, img)
-    else:                               # (no thumbnail: a faint frame, quieter than words)
-        ink = theme.q("text_faint")
-        ink.setAlphaF(0.35)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(ink)
-        w, h = 44, 30
-        x, y = (CARD.width() - w) / 2, (CARD.height() - h) / 2
-        p.drawRoundedRect(QRectF(x, y, w, h), 4, 4)
-        p.setBrush(ink)
-        p.setPen(Qt.NoPen)
-        p.drawPolygon([QPointF(x + 18, y + 9), QPointF(x + 18, y + 21), QPointF(x + 28, y + 15)])
+    img = img.scaled(CARD, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    p.drawImage((CARD.width() - img.width()) // 2, (CARD.height() - img.height()) // 2, img)
     p.end()
     return pix
+
+
+_blank = None
+
+
+def blank_card():
+    """A card without a thumbnail: black with the KiaseCut logo faint in the middle (the stable one: no IN DEV on every card;
+    drawn once)."""
+    global _blank
+    if _blank is None:
+        _blank = QPixmap(CARD)
+        _blank.fill(QColor("#000000"))
+        file = logo.path("kiase-cut", "app-Icon-stable.svg") or logo.path("kiase-cut")
+        if file:
+            r = QSvgRenderer(file)
+            size = r.defaultSize().scaled(QSize(64, 64), Qt.KeepAspectRatio)
+            p = QPainter(_blank)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setOpacity(0.3)
+            r.render(p, QRectF((CARD.width() - size.width()) / 2, (CARD.height() - size.height()) / 2,
+                               size.width(), size.height()))
+            p.end()
+    return _blank
 
 
 def label(path):
