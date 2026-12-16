@@ -23,9 +23,9 @@ def point(param, up=False, label=""):
     return {"kind": "point", "param": param, "up": up, "label": label}
 
 
-def corner(param, socket, label):
-    """A corner of 透視: a point (Y up), gone while a link feeds its socket."""
-    return dict(point(param, up=True, label=label), input=socket)
+def corner(param, label):
+    """A corner of 透視: a point (Y up), gone while a link feeds it."""
+    return point(param, up=True, label=label)
 
 
 def offset(param, origin=None):
@@ -55,7 +55,7 @@ SPECS = {
     "builtin:translate": [offset("offset")],
     "builtin:nodes/split": [point("position", up=True)],
     "builtin:transform": [offset("position", "anchor"), angle("rotation", "anchor", start=-90.0, reach=0.35)],
-    "builtin:nodes/corner_pin": [corner("p_ul", "ul", "左上"), corner("p_ur", "ur", "右上"), corner("p_ll", "ll", "左下"), corner("p_lr", "lr", "右下")],
+    "builtin:nodes/corner_pin": [corner("p_ul", "左上"), corner("p_ur", "右上"), corner("p_ll", "左下"), corner("p_lr", "右下")],
 }
 
 
@@ -278,14 +278,14 @@ def node_effect(e, nid, clip=None):
         fed = {}
         for l in g.get("links") or []:
             src = nodes.get(l["from"]) or {}
-            if l["to"] == nid and l["socket"] in CORNER_SOCKETS and src.get("ref") == VECTOR_NODE:
-                fed["p_" + l["socket"]] = e["params"].get(l["from"] + ".vector", [0.0, 0.0, 0.0])
+            if l["to"] == nid and l["socket"][len(nodegraph.PARAM):] in CORNERS and src.get("ref") == VECTOR_NODE:
+                fed[l["socket"][len(nodegraph.PARAM):]] = e["params"].get(l["from"] + ".vector", [0.0, 0.0, 0.0])
         out["fed"] = fed
     return out
 
 
 CORNER_PIN, VECTOR_NODE = "builtin:nodes/corner_pin", "builtin:nodes/vector"
-CORNER_SOCKETS = ("ul", "ur", "ll", "lr")
+CORNERS = ("p_ll", "p_lr", "p_ur", "p_ul")
 
 
 def square_to_quad(p0, p1, p2, p3):
@@ -311,8 +311,8 @@ def plane_handle(e, d, t, bw, bh):
     if e["params"].get("mode", "四角定位") != "四角定位" or "position" in e.get("taken", ()):
         return None
     fed, corners = e.get("fed") or {}, []
-    for name, sock in (("p_ll", "ll"), ("p_lr", "lr"), ("p_ur", "ur"), ("p_ul", "ul")):
-        if "@" + sock in e.get("taken", ()):
+    for name in CORNERS:
+        if name in e.get("taken", ()):
             if name not in fed:
                 return None
             v = _vec(curves.value(fed[name], t))
