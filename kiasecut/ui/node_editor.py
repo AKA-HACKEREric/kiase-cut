@@ -1408,8 +1408,8 @@ class NodeEditor(QWidget):
         return proxy, finish
 
     def _type_words(self, item, row, old, done):
-        """The words of a string or a text typed in right in the node: Enter keeps them (Shift+Enter makes a new line), Esc
-        or leaving does not, a press elsewhere in the editor does."""
+        """The words of a string or a text typed in right in the node: Enter keeps them (Shift+Enter makes a new line), so does a
+        press anywhere outside the box (in the editor or elsewhere); Esc puts them back. A press inside the box only moves the cursor."""
         from PySide6.QtWidgets import QPlainTextEdit
         from .node_panel import FieldWords
         ed = FieldWords(ROW)
@@ -1422,7 +1422,7 @@ class NodeEditor(QWidget):
             finish(on, lambda: done(got) if got != old else None)
         ed.confirmed.connect(lambda: keep(True))
         ed.cancelled.connect(lambda: keep(False))
-        ed.lost.connect(lambda: keep(False))
+        ed.lost.connect(lambda: keep(True))
         self.edit_finish = keep
         ed.selectAll()
         ed.setFocus()

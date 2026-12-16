@@ -27,7 +27,7 @@ from PySide6.QtCore import (QEvent, QFile, QFileSystemWatcher, QMimeData, QObjec
                             QThread, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import (QAction, QColor, QCursor, QDesktopServices, QDrag, QGuiApplication, QIcon, QImage, QKeySequence,
                            QPainter, QPixmap)
-from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDockWidget, QDialogButtonBox, QFileDialog, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDockWidget, QDialogButtonBox, QFileDialog, QGraphicsView, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenuBar, QPlainTextEdit, QMessageBox, QProgressDialog, QSpinBox, QTextBrowser, QMenu, QToolButton, QWidgetAction,
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QStackedWidget, QTabBar, QTextEdit, QToolBar,
                                QVBoxLayout,
@@ -1719,6 +1719,8 @@ class MainWindow(QMainWindow):
             return False                                    # (the words typed on the preview, clicked in the picture)
         if w is None or obj is w or w.isAncestorOf(obj)                 or obj.window() is w.window() and w.rect().contains(w.mapFromGlobal(e.globalPosition().toPoint())):
             return False
+        if self._on_proxied_field(w, obj, e):
+            return False
         o = obj
         while o is not None:
             if isinstance(o, (QMenuBar, QMenu, androidbar.AndroidBar)):
@@ -1726,6 +1728,20 @@ class MainWindow(QMainWindow):
             o = o.parentWidget()
         w.clearFocus()
         self._focus_panel(obj)
+        return False
+
+    @staticmethod
+    def _on_proxied_field(w, obj, _e):
+        """Whether obj is inside a widget shown through a proxy in view w's scene (a node's words box: escapekey.typing() gives the
+        view for it, and a click in the box reaches the box's own widgets, which are no children of the view)."""
+        if not isinstance(w, QGraphicsView) or w.scene() is None:
+            return False
+        o = obj
+        while o is not None:
+            proxy = o.graphicsProxyWidget()
+            if proxy is not None:
+                return proxy.scene() is w.scene()
+            o = o.parentWidget()
         return False
 
     def _esc_out_of_field(self, _obj, e):
