@@ -1175,6 +1175,7 @@ TEXTS = {
     "年/月/日": "Y/M/D",
     "兩點關係": "Two Points",
     "四角定位": "Corner Pin",
+    "在平面上": "On the plane",
     "反向（拉平）": "Reverse (unwarp)",
     "座標轉換": "Convert Coordinates",
     "曲線上取點": "Point on Curve",

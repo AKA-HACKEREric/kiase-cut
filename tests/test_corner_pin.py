@@ -118,7 +118,7 @@ class CornerPinTests(unittest.TestCase):
         d, v = self.values()
         e = {"id": "e", "filter": REF, "params": dict(QUAD)}
         hs = gizmos.handles(e, 0.0, 200.0, 100.0)
-        self.assertEqual([h["param"] for h in hs], ["p_ul", "p_ur", "p_ll", "p_lr"])
+        self.assertEqual([h["param"] for h in hs], ["p_ul", "p_ur", "p_ll", "p_lr", "position"])
         self.assertEqual(hs[0]["local"], ((0.2 - 0.5) * 200.0, (0.5 - 0.9) * 100.0))       # (Y up: the upper left is above the middle)
         moved = gizmos.dragged(hs[3], (50.0, 40.0), 200.0, 100.0, {})
         self.assertEqual(moved, {"p_lr": [0.75, 0.1]})
@@ -128,7 +128,62 @@ class CornerPinTests(unittest.TestCase):
         ng.connect(g, vec, n, "ur")
         eff = {"id": "e", "graph": g, "params": ng.default_params(g)}
         own = gizmos.node_effect(eff, n)
-        self.assertEqual([h["param"] for h in gizmos.handles(own, 0.0, 200.0, 100.0)], ["p_ul", "p_ll", "p_lr"])
+        self.assertEqual([h["param"] for h in gizmos.handles(own, 0.0, 200.0, 100.0)], ["p_ul", "p_ll", "p_lr"])      # (the 矢量 is 0,0,0: the plane folds over, no place handle)
+
+    # 在平面上: the picture's place on the plane
+
+    def test_a_place_on_a_flat_plane_is_a_move(self):
+        """With the corners as they come the plane is the frame: 位置 moves the picture by that many px (Y up), as 變換 does."""
+        self.need_gl()
+        d, v = self.values(position=[20.0, 10.0])
+        out = self.eng.run(d, v, picture()).astype(int)
+        self.assertLessEqual(np.abs(out[20:60, 40:120] - picture()[30:70, 20:100]).max(), 2)
+        self.assertEqual(out[H - 5, 5, 3], 0)                          # (the bottom left the picture left)
+
+    def test_far_along_the_plane_is_small_and_never_cut(self):
+        """A floor going away to a vanishing line above the frame: the picture moved far along it (much more than any 延伸範圍) is
+        drawn small near the top, not cut away - only its own picture is read."""
+        self.need_gl()
+        floor = {"p_ll": [-1.0, 0.0], "p_lr": [2.0, 0.0], "p_ul": [0.4, 0.8], "p_ur": [0.6, 0.8]}
+        d, v = self.values(**floor)
+        near = self.eng.run(d, v, picture())[..., 3]
+        v["position"] = [0.0, 1000.0]                                  # (ten frames up the floor)
+        far = self.eng.run(d, v, picture())[..., 3]
+        rows = np.nonzero(far.max(axis=1))[0]
+        self.assertGreater(len(rows), 0)
+        self.assertLess(np.count_nonzero(far), np.count_nonzero(near) // 10)
+        self.assertLess(rows.max(), H * 0.25)                          # (high up, near the vanishing line at 0.8 + a bit)
+        v["mode"] = 1
+        self.assertEqual(np.abs(self.eng.run(d, v, picture()).astype(int)
+                                - self.eng.run(d, dict(v, position=[0.0, 0.0]), picture())).max(), 0)    # (反向 has no place on the plane)
+
+    def test_the_place_handle_rides_on_the_plane(self):
+        e = {"id": "e", "filter": REF, "params": dict(QUAD, position=[30.0, -12.0])}
+        h = next(h for h in gizmos.handles(e, 0.0, 200.0, 100.0) if h["param"] == "position")
+        self.assertEqual(gizmos.dragged(h, h["local"], 200.0, 100.0, {}), {"position": [30.0, -12.0]})
+        e["params"]["position"] = [0.0, 0.0]
+        h = next(h for h in gizmos.handles(e, 0.0, 200.0, 100.0) if h["param"] == "position")
+        m = gizmos.square_to_quad(QUAD["p_ll"], QUAD["p_lr"], QUAD["p_ur"], QUAD["p_ul"]) @ np.array([0.5, 0.5, 1.0])
+        self.assertAlmostEqual(h["local"][0], (m[0] / m[2] - 0.5) * 200.0)
+        self.assertAlmostEqual(h["local"][1], (0.5 - m[1] / m[2]) * 100.0)
+        e["params"]["mode"] = "反向（拉平）"
+        self.assertNotIn("position", [h["param"] for h in gizmos.handles(e, 0.0, 200.0, 100.0)])
+
+    def test_the_place_handle_reads_corners_from_a_vector_node(self):
+        g = ng.new_graph()
+        n = ng.add_node(g, {"type": ng.FILTER, "ref": REF})
+        vec = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/vector"})
+        other = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/value"})
+        ng.connect(g, vec, n, "ll")
+        params = ng.default_params(g)
+        params[vec + ".vector"] = [0.3, 0.2, 0.0]
+        own = gizmos.node_effect({"id": "e", "graph": g, "params": params}, n)
+        h = next(h for h in gizmos.handles(own, 0.0, 200.0, 100.0) if h["param"] == "position")
+        m = gizmos.square_to_quad([0.3, 0.2], [1, 0], [1, 1], [0, 1]) @ np.array([0.5, 0.5, 1.0])
+        self.assertAlmostEqual(h["local"][0], (m[0] / m[2] - 0.5) * 200.0)
+        ng.connect(g, other, n, "ur")                                  # (a corner from something else: the plane is not known here)
+        own = gizmos.node_effect({"id": "e", "graph": g, "params": ng.default_params(g)}, n)
+        self.assertNotIn("position", [h["param"] for h in gizmos.handles(own, 0.0, 200.0, 100.0)])
 
 
 if __name__ == "__main__":

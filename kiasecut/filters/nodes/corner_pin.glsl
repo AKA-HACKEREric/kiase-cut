@@ -1,7 +1,7 @@
 // @filter 透視
 // @category 變換
 // @library 變形
-// @description 把畫面沿著一個斜的平面擺：四個角（0~1，左下角是 0,0，Y 向上，像 Blender 的「四角定位」Corner Pin）是畫面的四個角要貼到哪裡，畫面外面的部分（延伸範圍裡的）也跟著同一個透視變形，角也可以拉到畫面外。反向是倒過來：把四個角圍住的那塊拉平成整個畫面。先反向拉平、在平的畫面上擺東西、再用同樣的四個角貼回去，東西就沿著那個平面對齊
+// @description 把畫面沿著一個斜的平面擺：四個角（0~1，左下角是 0,0，Y 向上，像 Blender 的「四角定位」Corner Pin）是畫面的四個角要貼到哪裡，畫面外面的部分（延伸範圍裡的）也跟著同一個透視變形，角也可以拉到畫面外。在平面上的位置、角度、縮放是把圖像放在那個平面上（平面當成跟畫面一樣大的一張紙，以畫布像素為單位，Y 向上，像「變換」），移到很遠也只會越來越小、跑向地平線，不會被延伸範圍切掉；幾個透視接同一組四角，東西就都貼在同一個平面上。反向是倒過來：把四個角圍住的那塊拉平成整個畫面
 // @source 圖像
 // @input ul "左上"
 // @input ur "右上"
@@ -12,6 +12,14 @@
 // @param p_ur vec2 1,1 -10 10 "右上"
 // @param p_ll vec2 0,0 -10 10 "左下"
 // @param p_lr vec2 1,0 -10 10 "右下"
+// @panel 在平面上
+// @param position vec2 0,0 -100000 100000 "位置"
+// @param angle float 0 -3600 3600 "角度"
+// @param zoom float 1 0.001 1000 "縮放"
+// @enable position mode == 四角定位
+// @enable angle mode == 四角定位
+// @enable zoom mode == 四角定位
+// @px position
 // @param interp menu 雙線性 "最近點|雙線性|雙三次" "取樣"
 // @step 0.01 p_ul p_ur p_ll p_lr
 // @socket in ul vector
@@ -71,6 +79,11 @@ vec4 effect(vec2 uv) {
     vec3 w = mode == 0 ? inverse(m) * vec3(p, 1.0) : m * vec3(p, 1.0);   // (四角定位: where in the picture this point of the quad is; 反向: the other way)
     vec2 s = w.xy / (abs(w.z) < 1e-9 ? 1e-9 : w.z);
     vec2 q = vec2(s.x, 1.0 - s.y);
+    if (mode == 0) {                                                   // (在平面上: undo the place the picture has on the plane, as 變換 does - in
+        vec2 d = (q - 0.5) * resolution - vec2(position.x, -position.y);  //  the plane's own px, so it may go as far off as it likes: only its own
+        float a = radians(angle), cs = cos(a), sn = sin(a);              //  picture is read, never a moved copy that the 延伸範圍 would cut)
+        q = vec2(cs * d.x - sn * d.y, sn * d.x + cs * d.y) / zoom / resolution + 0.5;
+    }
     vec2 fw = max(fwidth(q), vec2(1e-6));                              // (before any return: a soft edge a pixel wide where the picture ends)
     vec2 lo = -ov_off / ov_scale, hi = (1.0 - ov_off) / ov_scale;      // (the picture with its 延伸範圍, as in_picture)
     vec2 e = clamp(min(q - lo, hi - q) / fw + 0.5, 0.0, 1.0);

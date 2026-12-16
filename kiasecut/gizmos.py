@@ -273,7 +273,75 @@ def node_effect(e, nid, clip=None):
     taken = {s[len(nodegraph.PARAM):] if s.startswith(nodegraph.PARAM) else "@" + s for s in linked}      # ("@ul": the input ul is linked)
     own = {k[len(nid) + 1:]: v for k, v in e["params"].items() if k.startswith(nid + ".")}
     out = {"id": e["id"], "filter": node["ref"], "params": own, "taken": taken}
+    if node["ref"] == CORNER_PIN:              # (a corner fed by a 矢量 node: its value, so the 在平面上 handle knows the plane)
+        nodes = g.get("nodes") or {}
+        fed = {}
+        for l in g.get("links") or []:
+            src = nodes.get(l["from"]) or {}
+            if l["to"] == nid and l["socket"] in CORNER_SOCKETS and src.get("ref") == VECTOR_NODE:
+                fed["p_" + l["socket"]] = e["params"].get(l["from"] + ".vector", [0.0, 0.0, 0.0])
+        out["fed"] = fed
     return out
+
+
+CORNER_PIN, VECTOR_NODE = "builtin:nodes/corner_pin", "builtin:nodes/vector"
+CORNER_SOCKETS = ("ul", "ur", "ll", "lr")
+
+
+def square_to_quad(p0, p1, p2, p3):
+    """3x3 (numpy, rows) taking the unit square (Y up) to the quad: (0,0) -> p0 lower left, (1,0) -> p1, (1,1) -> p2, (0,1) -> p3 -
+    as corner_pin.glsl's."""
+    import numpy as np
+    d1, d2 = (p1[0] - p2[0], p1[1] - p2[1]), (p3[0] - p2[0], p3[1] - p2[1])
+    d3 = (p0[0] - p1[0] + p2[0] - p3[0], p0[1] - p1[1] + p2[1] - p3[1])
+    g = h = 0.0
+    det = d1[0] * d2[1] - d2[0] * d1[1]
+    if abs(d3[0]) + abs(d3[1]) > 1e-7 and abs(det) > 1e-12:
+        g = (d3[0] * d2[1] - d2[0] * d3[1]) / det
+        h = (d1[0] * d3[1] - d3[0] * d1[1]) / det
+    a = (p1[0] - p0[0] + g * p1[0], p1[1] - p0[1] + g * p1[1])
+    b = (p3[0] - p0[0] + h * p3[0], p3[1] - p0[1] + h * p3[1])
+    return np.array([[a[0], b[0], p0[0]], [a[1], b[1], p0[1]], [g, h, 1.0]])
+
+
+def plane_handle(e, d, t, bw, bh):
+    """透視's 在平面上 handle: where the picture's middle is on the plane (its 位置 through the four corners); dragged, the point under the
+    pointer is taken back onto the plane. None in 反向, while 位置 is linked, or while a corner is linked to something not a 矢量 node."""
+    import numpy as np
+    if e["params"].get("mode", "四角定位") != "四角定位" or "position" in e.get("taken", ()):
+        return None
+    fed, corners = e.get("fed") or {}, []
+    for name, sock in (("p_ll", "ll"), ("p_lr", "lr"), ("p_ur", "ur"), ("p_ul", "ul")):
+        if "@" + sock in e.get("taken", ()):
+            if name not in fed:
+                return None
+            v = _vec(curves.value(fed[name], t))
+        else:
+            v = _vec(_value(e, d, name, t)[0])
+        if not v:
+            return None
+        corners.append(v)
+    m = square_to_quad(*corners)
+    try:
+        inv = np.linalg.inv(m)
+    except np.linalg.LinAlgError:
+        return None
+    pos = _vec(_value(e, d, "position", t)[0])
+    if not pos:
+        return None
+    w = m @ np.array([pos[0] / bw + 0.5, pos[1] / bh + 0.5, 1.0])
+    if w[2] <= 1e-9:                                           # (past the vanishing line: not on the picture)
+        return None
+    at = ((w[0] / w[2] - 0.5) * bw, (0.5 - w[1] / w[2]) * bh)
+    lo, hi = next(((p.lo, p.hi) for p in d.params if p.name == "position"), (-1e5, 1e5))
+
+    def apply(pt, st, snap):
+        s = inv @ np.array([pt[0] / bw + 0.5, 0.5 - pt[1] / bh, 1.0])
+        if s[2] <= 1e-9:                                       # (the pointer is past the vanishing line: stays where it was)
+            return {"position": [round(pos[0], 1), round(pos[1], 1)]}
+        x, y = (s[0] / s[2] - 0.5) * bw, (s[1] / s[2] - 0.5) * bh
+        return {"position": [round(_clamp(x, lo, hi), 1), round(_clamp(y, lo, hi), 1)]}
+    return _custom("position", at, "round", tr("位置"), apply)
 
 
 def spec_of(ref):
@@ -385,6 +453,10 @@ def handles(e, t, bw, bh):
             out.append({"kind": "angle", "item": item, "param": item["param"], "centre": (cx, cy), "reach": reach * bh,
                         "local": (cx + math.cos(phi) * reach * bh, cy + math.sin(phi) * reach * bh), "value": float(v),
                         "range": (p.lo, p.hi)})
+    if e["filter"] == CORNER_PIN:
+        h = plane_handle(e, d, t, bw, bh)
+        if h:
+            out.append(h)
     return out
 
 
