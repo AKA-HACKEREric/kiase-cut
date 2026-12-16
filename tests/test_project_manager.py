@@ -16,7 +16,7 @@ from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import edit, project, thumbnail, workspace  # noqa: E402
-from kiasecut.ui.project_manager import ProjectManager, label  # noqa: E402
+from kiasecut.ui.project_manager import Crumb, ProjectManager, label  # noqa: E402
 from test_edit import S, clip  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -66,9 +66,9 @@ class FileManagerTests(Base):
         pm._tree_clicked(pm.tree.topLevelItem(0), 0)
         self.assertEqual(sorted(self.names(pm)), ["A", "Far"])
         pm._tree_clicked(pm.tree.topLevelItem(1).child(0), 0)    # Sub, from the tree
-        self.assertEqual(self.names(pm), ["上一層", "Inside"])
+        self.assertEqual(self.names(pm), ["Inside"])
         self.assertEqual(pm.tree.currentItem().text(0), "Sub")
-        crumbs = [pm.crumbs.itemAt(i).widget().text() for i in range(pm.crumbs.count()) if isinstance(pm.crumbs.itemAt(i).widget(), type(pm.up_btn))]
+        crumbs = [pm.crumbs.itemAt(i).widget().text() for i in range(pm.crumbs.count()) if isinstance(pm.crumbs.itemAt(i).widget(), Crumb)]
         self.assertEqual(crumbs, ["KiaseCut", "Sub"])
         pm.close()
 
@@ -191,13 +191,13 @@ class SortTests(Base):
 
 
 class LabelTests(Base):
-    def test_title_folder_time(self):
+    def test_name_and_time(self):
         proj, path = self.make("Folder A")
         proj["info"]["title"] = "我的影片"
         project.save(proj, path)
         lines = label(path).split("\n")
-        self.assertEqual(lines[:2], ["我的影片", "Folder A"])
-        self.assertRegex(lines[2], r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
+        self.assertEqual(lines[0], "我的影片")
+        self.assertRegex(lines[1], r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
         proj["info"]["title"] = "  "                                         # no title: folder and time
         project.save(proj, path)
         self.assertEqual(label(path).split("\n")[0], "Folder A")
@@ -208,6 +208,16 @@ class LabelTests(Base):
         with open(path, "w", encoding="utf-8") as fh:                        # unreadable: the same
             fh.write("{broken")
         self.assertEqual(label(path).split("\n")[0], "Folder A")
+
+    def test_an_auto_save_shows_its_project_name_without_the_time(self):
+        proj, _ = self.make("A")
+        proj.pop("info", None)                                               # (no title)
+        saves = os.path.join(self.home, workspace.AUTOSAVES)
+        os.makedirs(saves)
+        for stamp in ("00-10-45", "00-19-40"):
+            project.save(proj, os.path.join(saves, f"owo 2026-12-16 {stamp}" + workspace.EXT))
+        path = os.path.join(saves, "owo 2026-12-16 00-10-45" + workspace.EXT)
+        self.assertEqual(label(path).split("\n")[0], "owo")
 
 
 class DialogTests(Base):
@@ -287,8 +297,8 @@ class FolderTests(Base):
         folder_item = next(dlg.list.item(i) for i in range(dlg.list.count()) if kinds[i] == "folder")
         dlg.list.itemActivated.emit(folder_item)                                 # go in
         self.assertEqual(dlg.paths(), [b])
-        self.assertEqual(dlg.list.item(0).data(Qt.UserRole + 1), "up")
-        dlg.list.moveRequested.emit(b, self.home)                                # dragged onto 上一層
+        self.assertEqual(dlg.list.count(), 1)                                    # (no 上一層 card: the path and the tree go up)
+        dlg.list.moveRequested.emit(b, self.home)                                # dragged onto the path's first level
         self.assertEqual(dlg.paths(), [])
         dlg.go_up()
         self.assertEqual(sorted(workspace.project_name(p) for p in dlg.paths()), ["A", "B"])
@@ -302,6 +312,57 @@ class FolderTests(Base):
         self.assertEqual([workspace.project_name(p) for p in dlg.paths()], ["B"])
 
 
+
+class ProgramFoldersTests(Base):
+    """The projects folder also holds the program's own folders: the auto-saves are one card, the rest are not shown."""
+
+    def make_program_folders(self):
+        proj, a = self.make("A")
+        saves = os.path.join(self.home, workspace.AUTOSAVES)
+        os.makedirs(saves)
+        for i in range(3):
+            project.save(proj, os.path.join(saves, f"A 2026-12-16 00-0{i}-00" + workspace.EXT))
+        for name in workspace.PROGRAM:
+            os.makedirs(os.path.join(self.home, name))
+        project.save(proj, os.path.join(self.home, "auto-save-design", "x" + workspace.EXT))   # (even holding a project)
+        return a, saves
+
+    def test_auto_saves_are_one_folder_card_last_and_the_program_folders_are_not_shown(self):
+        a, saves = self.make_program_folders()
+        mine = workspace.new_folder(self.home, "zz")
+        dlg = ProjectManager(None, self.home, [])
+        rows = [(dlg.list.item(i).text().split("\n")[0], dlg.list.item(i).data(Qt.UserRole + 1)) for i in range(dlg.list.count())]
+        self.assertEqual(rows, [("zz", "folder"), ("自動存檔", "autosaves"), ("A", "project")])
+        tree = dlg.tree.topLevelItem(1)
+        self.assertEqual([tree.child(i).text(0) for i in range(tree.childCount())], ["zz", "自動存檔"])
+        dlg.open_folder(saves)
+        self.assertEqual(len(dlg.paths()), 3)
+        crumbs = [dlg.crumbs.itemAt(i).widget().text() for i in range(dlg.crumbs.count()) if isinstance(dlg.crumbs.itemAt(i).widget(), Crumb)]
+        self.assertEqual(crumbs[-1], "自動存檔")
+        self.assertEqual(dlg.tree.currentItem().text(0), "自動存檔")
+        dlg.search.setText("a")                                                   # search leaves the auto-saves out
+        self.assertEqual(dlg.paths(), [a])
+        self.assertTrue(os.path.isdir(mine))
+
+    def test_the_auto_save_card_takes_no_drops_and_is_not_renamed_or_deleted(self):
+        a, saves = self.make_program_folders()
+        dlg = ProjectManager(None, self.home, [])
+        item = next(dlg.list.item(i) for i in range(dlg.list.count()) if dlg.list.item(i).data(Qt.UserRole + 1) == "autosaves")
+        rect = dlg.list.visualItemRect(item)
+        self.assertIsNone(dlg.list._target(rect.center()))
+        dlg.list.setCurrentItem(item)
+        from unittest import mock
+        with mock.patch.object(dlg, "delete") as deleting:
+            dlg._on_current(dlg.delete)
+        self.assertFalse(deleting.called)
+        self.assertTrue(os.path.isdir(saves))
+
+    def test_a_program_folder_deeper_down_is_an_ordinary_folder(self):
+        group = workspace.new_folder(self.home, "G")
+        os.makedirs(os.path.join(group, "tools"))
+        self.assertEqual([os.path.basename(f) for f in workspace.browse(group, self.home)[0]], ["tools"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -309,11 +370,11 @@ if __name__ == "__main__":
 class SettingsButtonTests(Base):
     def test_button_and_key_open_the_settings_over_the_manager(self):
         pm = ProjectManager(None, self.home)
-        self.assertTrue(pm.settings_btn.isHidden())              # (nothing to open them with)
+        self.assertFalse(pm.settings_btn.isVisible())              # (nothing to open them with)
         seen = []
         pm = ProjectManager(None, self.home, open_settings=seen.append)
-        self.assertFalse(pm.settings_btn.isHidden())
-        pm.settings_btn.click()
+        self.assertTrue(pm.settings_btn.isVisible())
+        pm.settings_btn.trigger()
         self.assertEqual(seen, [pm])
         act = [a for a in pm.actions() if a.shortcuts()][0]
         self.assertEqual(act.shortcut().toString(), "Ctrl+,")

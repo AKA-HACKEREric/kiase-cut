@@ -4,15 +4,16 @@ Shown when the program starts without a project (and from 檔案 > 專案管理�
 file manager over the projects folder (the 新專案 location): the folders on the left as a tree
 (with 最近的專案 above it: the recent projects wherever they live, kept apart from the folders),
 the folder's path above as buttons that go back to any level, and on the right folders that
-group projects as cards first (double-click to go in, or 上一層), then the projects there, newest
-first - a project folder shows as its project. It opens in the folder it was left in. Typing in
-the search box looks through every folder. Under each card: the project's title (檔案 > 專案資訊), its folder's name
-and when it was last saved - without a title, just the folder and the time.
-Double-click (or 開啟) opens one; 新增專案… makes one in the folder shown, 新增資料夾 a folder,
+group projects as cards first (double-click to go in), then the projects there, newest
+first - a project folder shows as its project. In the projects folder itself the program's own folders are left out
+and the auto-saves are one folder card, 自動存檔, last (workspace.browse). It opens in the folder it was left in. Typing in
+the search box looks through every folder (not the auto-saves). Under each card two lines: the project's title
+(檔案 > 專案資訊) - without one its folder's or file's name - and when it was last saved.
+Double-click (or 開啟) opens one; 新增 ▾ makes a project or a folder in the folder shown,
 開啟其他專案… does what the 檔案 menu does. Right-click a card to rename it, copy it (建立副本),
-move it to another folder (or drag it onto a folder card / 上一層), delete it (to the recycle
+move it to another folder (or drag it onto a folder card / a level of the path), delete it (to the recycle
 bin: a project that owns its folder goes with the whole folder), open its folder or take its
-thumbnail away. The open project cannot be deleted, moved or renamed here: 關閉目前專案 closes it
+thumbnail away. The open project cannot be deleted, moved or renamed here: 關閉目前專案 (in the ⋯ menu) closes it
 first (the editor is then as before one is opened).
 排序 orders the folders and the projects (each among their own) by name, the time they were last
 changed or their size (a project that owns its folder: the whole folder), either way round; it is
@@ -23,15 +24,17 @@ The choice is left in `choice`: ("open", project file), ("new", folder) or ("bro
 """
 import datetime
 import os
+import re
 
-from PySide6.QtCore import QFile, QSettings, QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtCore import QFile, QRectF, QSettings, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QSplitter,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .. import shortcuts, theme
-from .. import thumbnail, workspace
+from .. import shortcuts
+from .. import logo, thumbnail, workspace
 from ..i18n import N_, tr
 from . import ask, branchdrag, inplace
 from .viewmode import list_toggle
@@ -69,43 +72,68 @@ def order(paths, how, projects=False):
 from .menukeys import Menu
 
 CARD = QSize(240, 135)
+GRID = QSize(CARD.width() + 24, CARD.height() + 52)       # (two lines under a card)
 WHEEL_STEP = 30                 # px of the cards' single step: a notch of the wheel moves three of them
-KIND = Qt.UserRole + 1          # "project", "folder" or "up" (the folder above)
+KIND = Qt.UserRole + 1          # "project", "folder" or "autosaves" (the auto-save folder: no drops, not renamed or deleted)
+STAMP = re.compile(r" \d{4}-\d\d-\d\d \d\d-\d\d-\d\d$")      # (the time in an auto-save's name: the card shows it already)
 
 
 def card(path):
     """The picture of a project's card: its thumbnail fitted in, or a blank one."""
+    img = thumbnail.load(path)
+    if img is None:
+        return blank_card()
     pix = QPixmap(CARD)
     pix.fill(QColor("#26262a"))
     p = QPainter(pix)
-    img = thumbnail.load(path)
-    if img is not None:
-        img = img.scaled(CARD, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        p.drawImage((CARD.width() - img.width()) // 2, (CARD.height() - img.height()) // 2, img)
-    else:
-        p.setPen(theme.q("text_faint"))
-        p.drawText(pix.rect(), Qt.AlignCenter, tr("沒有縮圖"))
+    img = img.scaled(CARD, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    p.drawImage((CARD.width() - img.width()) // 2, (CARD.height() - img.height()) // 2, img)
     p.end()
     return pix
 
 
+_blank = None
+
+
+def blank_card():
+    """A card without a thumbnail: black with the KiaseCut logo faint in the middle (the stable one: no IN DEV on every card;
+    drawn once)."""
+    global _blank
+    if _blank is None:
+        _blank = QPixmap(CARD)
+        _blank.fill(QColor("#000000"))
+        file = logo.path("kiase-cut", "app-Icon-stable.svg") or logo.path("kiase-cut")
+        if file:
+            r = QSvgRenderer(file)
+            size = r.defaultSize().scaled(QSize(64, 64), Qt.KeepAspectRatio)
+            p = QPainter(_blank)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setOpacity(0.3)
+            r.render(p, QRectF((CARD.width() - size.width()) / 2, (CARD.height() - size.height()) / 2,
+                               size.width(), size.height()))
+            p.end()
+    return _blank
+
+
 def label(path):
-    """A card's text: the project's title, its folder's name and when it was last saved, one
-    per line (no title: just the folder and the time)."""
+    """A card's text, two lines: the project's name and when it was last saved. The name: its title, else its folder's
+    name when it owns the folder, else its file's name (an auto-save's without the time in it)."""
     when = datetime.datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M")
-    folder = os.path.basename(workspace.root_of(path))
-    title = workspace.stored_title(path)
-    return "\n".join(([title] if title else []) + [folder, when])
+    name = workspace.stored_title(path)
+    if not name:
+        name = (os.path.basename(workspace.root_of(path)) if workspace.owns_folder(path)
+                else STAMP.sub("", workspace.project_name(path)))
+    return f"{name}\n{when}"
 
 
-def folder_card(up=False):
-    """The picture of a folder card (up: the way back to the folder above): look/glyphs/folder-card[-up].svg."""
+def folder_card():
+    """The picture of a folder card: look/glyphs/folder-card.svg."""
     from .icons import picture
-    return picture("folder-card-up" if up else "folder-card", CARD.width(), CARD.height())
+    return picture("folder-card", CARD.width(), CARD.height())
 
 
 class Cards(QListWidget):
-    """The cards; a card dragged onto a folder card (or 上一層) asks to go into that folder."""
+    """The cards; a card dragged onto a folder card asks to go into that folder."""
     moveRequested = Signal(str, str)        # dragged project file or folder, folder to go into
 
     def __init__(self):
@@ -117,7 +145,7 @@ class Cards(QListWidget):
 
     def _target(self, pos):
         it = self.itemAt(pos)
-        return it if it is not None and it.data(KIND) in ("folder", "up") else None
+        return it if it is not None and it.data(KIND) == "folder" else None
 
     def dragMoveEvent(self, e):
         if e.source() is self and self._target(e.position().toPoint()) is not None:
@@ -130,8 +158,34 @@ class Cards(QListWidget):
         target = self._target(e.position().toPoint())
         moving = self.currentItem()
         e.ignore()                          # (never let the view move the items itself)
-        if target is not None and moving is not None and moving is not target and moving.data(KIND) != "up":
+        if target is not None and moving is not None and moving is not target and moving.data(KIND) != "autosaves":
             self.moveRequested.emit(moving.data(Qt.UserRole), target.data(Qt.UserRole))
+
+
+class Crumb(QPushButton):
+    """A level of the path; a card dragged onto it goes into that folder."""
+
+    def __init__(self, text, cards, path, move):
+        super().__init__(text)
+        self.cards, self.path, self.move = cards, path, move
+        self.setAcceptDrops(path is not None)
+
+    def _moving(self, e):
+        it = self.cards.currentItem()
+        return it if e.source() is self.cards and it is not None and it.data(KIND) != "autosaves" else None
+
+    def dragEnterEvent(self, e):
+        if self._moving(e) is not None and self.isEnabled():
+            e.setDropAction(Qt.MoveAction)
+            e.accept()
+        else:
+            e.ignore()
+
+    def dropEvent(self, e):
+        it = self._moving(e)
+        e.ignore()                          # (never let the view move the items itself)
+        if it is not None:
+            self.move(it.data(Qt.UserRole), self.path)
 
 
 class ProjectManager(QDialog):
@@ -154,8 +208,6 @@ class ProjectManager(QDialog):
         self.moved, self.removed = [], []
         self.new_location = None                    # ✎: another projects folder was picked
         top = QHBoxLayout()
-        self.up_btn = QPushButton(tr("上一層"))
-        self.up_btn.clicked.connect(self.go_up)
         self.where = QWidget()                      # the path as buttons, one for each level
         self.crumbs = QHBoxLayout(self.where)
         self.crumbs.setContentsMargins(0, 0, 0, 0)
@@ -178,7 +230,6 @@ class ProjectManager(QDialog):
         self.sort.setToolTip(tr("排序（資料夾和專案各自排）"))
         self.sort.currentIndexChanged.connect(lambda _i: (QSettings(*SETTINGS).setValue("pm_sort", self.sort.currentData()),
                                                           self.fill()))
-        top.addWidget(self.up_btn)
         top.addWidget(self.where, 1)
         top.addWidget(pen)
         top.addWidget(self.sort)
@@ -187,7 +238,7 @@ class ProjectManager(QDialog):
         self.list = Cards()
         self.list.setViewMode(QListView.IconMode)
         self.list.setIconSize(CARD)
-        self.list.setGridSize(QSize(CARD.width() + 24, CARD.height() + 72))       # (three lines under it)
+        self.list.setGridSize(GRID)
         self.list.setResizeMode(QListView.Adjust)
         self.list.setMovement(QListView.Snap)
         self.list.setWordWrap(True)
@@ -198,8 +249,7 @@ class ProjectManager(QDialog):
             lambda cur, _old: self.open_btn.setEnabled(cur is not None and cur.data(KIND) == "project"))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._menu)
-        self.view_top.addWidget(list_toggle("projects", self.list, CARD, QSize(CARD.width() + 24, CARD.height() + 72),
-                                            QSize(48, 27)))
+        self.view_top.addWidget(list_toggle("projects", self.list, CARD, GRID, QSize(48, 27)))
         self.list.moveRequested.connect(self._move_into)
         for key, fn in (("F2", self.rename), ("Delete", self.delete)):      # the current card
             QShortcut(QKeySequence(key), self.list, lambda fn=fn: self._on_current(fn), context=Qt.WidgetShortcut)
@@ -207,30 +257,35 @@ class ProjectManager(QDialog):
         self.empty.setAlignment(Qt.AlignCenter)
         self.empty.setStyleSheet("color: #777;")
         bottom = QHBoxLayout()
-        new = QPushButton(tr("新增專案…"))
-        new.clicked.connect(lambda: self._done(("new", self.folder)))
-        folder = QPushButton(tr("新增資料夾"))
-        folder.clicked.connect(self.make_folder)
+        new = QPushButton(tr("新增"))
+        add = Menu(new)
+        add.addAction(tr("新增專案…"), lambda: self._done(("new", self.folder)))
+        add.addAction(tr("新增資料夾"), self.make_folder)
+        new.setMenu(add)
         browse = QPushButton(tr("開啟其他專案…"))
         browse.clicked.connect(lambda: self._done(("browse",)))
-        self.close_btn = QPushButton(tr("關閉目前專案"))
+        more = QPushButton("⋯")                     # (the rarer ones: 關閉目前專案, 設定…)
+        more.setFixedWidth(30)
+        self.more = Menu(more)
+        more.setMenu(self.more)
+        self.close_btn = self.more.addAction(tr("關閉目前專案"), self.close_open_project)
         self.close_btn.setVisible(close_current is not None)
-        self.close_btn.clicked.connect(self.close_open_project)
         self.open_btn = QPushButton(tr("開啟"))
         self.open_btn.setDefault(True)
         self.open_btn.setEnabled(False)
         self.open_btn.clicked.connect(lambda: self.list.currentItem() and self._activated(self.list.currentItem()))
         close = QPushButton(tr("關閉"))
         close.clicked.connect(self.reject)
-        self.settings_btn = QPushButton(tr("設定…"))
+        self.settings_btn = self.more.addAction(tr("設定…"))
         self.settings_btn.setVisible(open_settings is not None)
         if open_settings is not None:
-            act = QAction(self.settings_btn)                # (the key of 設定… works here too)
-            act.triggered.connect(lambda: open_settings(self))
-            self.addAction(act)
-            shortcuts.bind("file.settings", act)
-            self.settings_btn.clicked.connect(act.trigger)
-        for b in (new, folder, browse, self.close_btn, self.settings_btn):
+            self.settings_btn.triggered.connect(lambda: open_settings(self))
+            self.addAction(self.settings_btn)               # (the key of 設定… works here too)
+            shortcuts.bind("file.settings", self.settings_btn)
+        more.setVisible(close_current is not None or open_settings is not None)
+        self.more_btn = more
+        self.view_top.addWidget(more)
+        for b in (new, browse):
             bottom.addWidget(b)
         bottom.addStretch(1)
         bottom.addWidget(self.open_btn)
@@ -287,13 +342,22 @@ class ProjectManager(QDialog):
     def _load(self, item):
         """The folders under a tree item (a project folder is a project, not a folder here)."""
         item.takeChildren()
-        for f in workspace.browse(item.data(0, Qt.UserRole))[0]:
-            sub = QTreeWidgetItem([os.path.basename(f)])
+        for f in self.folders_in(item.data(0, Qt.UserRole)):
+            sub = QTreeWidgetItem([self.name_of(f)])
             sub.setData(0, Qt.UserRole, f)
             sub.setToolTip(0, f)
-            if workspace.browse(f)[0]:
+            if self.folders_in(f):
                 sub.addChild(QTreeWidgetItem())              # (an arrow: its own folders load when it opens)
             item.addChild(sub)
+
+    def name_of(self, folder):
+        """A folder's name as shown (the auto-save folder: 自動存檔)."""
+        return tr("自動存檔") if workspace.is_autosaves(folder, self.location) else os.path.basename(folder.rstrip("/\\"))
+
+    def folders_in(self, folder):
+        """The folders shown in folder: by name, the auto-save folder last (the projects folder's own folders left out)."""
+        folders = workspace.browse(folder, self.location)[0]
+        return sorted(folders, key=lambda f: workspace.is_autosaves(f, self.location))
 
     def _expanded(self, item):
         if item.childCount() == 1 and item.child(0).data(0, Qt.UserRole) is None:
@@ -318,10 +382,13 @@ class ProjectManager(QDialog):
         else:
             item = self.tree.topLevelItem(1)
             rel = os.path.relpath(self.folder, self.location)
+            at = self.location
             for part in [] if rel == "." else rel.replace("\\", "/").split("/"):
+                at = os.path.join(at, part)
                 self._expanded(item)
                 item.setExpanded(True)
-                item = next((item.child(i) for i in range(item.childCount()) if item.child(i).text(0) == part), None)
+                item = next((item.child(i) for i in range(item.childCount())
+                             if os.path.abspath(item.child(i).data(0, Qt.UserRole) or "") == os.path.abspath(at)), None)
                 if item is None:
                     break
             if item is not None:
@@ -336,23 +403,20 @@ class ProjectManager(QDialog):
         self.list.clear()
         text = self.search.text().strip().lower()
         searching = bool(text)
-        if searching:
+        if searching:                       # (not the auto-saves: their folder card is the way to them)
             folders, projects = [], workspace.find_all(self.location)
-            projects += [p for p in workspace.find_projects(self.location, self.recent) if p not in projects]
+            projects += [p for p in workspace.find_projects(self.location, self.recent)
+                         if p not in projects and not workspace.in_program_folder(p, self.location)]
         elif self.show_recent:              # the recent ones, wherever they live
             folders, projects = [], [os.path.abspath(p).replace("\\", "/") for p in self.recent if os.path.isfile(p)]
         else:
-            folders, projects = workspace.browse(self.folder)
-            if not self.at_top():
-                it = QListWidgetItem(QIcon(folder_card(up=True)), tr("上一層"))
-                it.setData(Qt.UserRole, os.path.dirname(self.folder))
-                it.setData(KIND, "up")
-                self.list.addItem(it)
+            folders, projects = workspace.browse(self.folder, self.location)
         folders, projects = order(folders, self.sort.currentData()), order(projects, self.sort.currentData(), True)
+        folders.sort(key=lambda f: workspace.is_autosaves(f, self.location))       # (自動存檔 last)
         for f in folders:
-            it = QListWidgetItem(QIcon(folder_card()), os.path.basename(f))
+            it = QListWidgetItem(QIcon(folder_card()), self.name_of(f))
             it.setData(Qt.UserRole, f)
-            it.setData(KIND, "folder")
+            it.setData(KIND, "autosaves" if workspace.is_autosaves(f, self.location) else "folder")
             it.setToolTip(f)
             self.list.addItem(it)
         for path in projects:
@@ -373,7 +437,6 @@ class ProjectManager(QDialog):
             self.list.setCurrentRow(first)
         self.fill_crumbs()
         self.sync_tree()
-        self.up_btn.setEnabled(not self.at_top() and not searching)
 
     def fill_crumbs(self):
         """The path above as buttons: each goes back to that level."""
@@ -389,9 +452,9 @@ class ProjectManager(QDialog):
             at = self.location
             for part in [] if rel == "." else rel.replace("\\", "/").split("/"):
                 at = os.path.join(at, part).replace("\\", "/")
-                names.append((part, at))
+                names.append((self.name_of(at), at))
         for i, (text, path) in enumerate(names):
-            b = QPushButton(text if i else f"{os.path.basename(text.rstrip('/')) or text}")
+            b = Crumb(text if i else f"{os.path.basename(text.rstrip('/')) or text}", self.list, path, self._move_into)
             b.setFlat(True)
             b.setToolTip(path or "")
             b.setEnabled(path is not None and i < len(names) - 1)
@@ -456,7 +519,8 @@ class ProjectManager(QDialog):
     def project_closed(self):
         """The editor's project is closed (by this button, or the editor window was closed by hand): there is nothing to close now."""
         self.close_current = self.current = None
-        self.close_btn.hide()
+        self.close_btn.setVisible(False)
+        self.more_btn.setVisible(self.settings_btn.isVisible())
         self.refresh()                       # (saved just now: its time and thumbnail)
 
     # -- file operations --------------------------------------------------------------------------
@@ -468,7 +532,7 @@ class ProjectManager(QDialog):
 
     def _refuse_open(self, path):
         if self._is_open(path):
-            QMessageBox.information(self, tr("專案管理器"), tr("這個專案正在編輯中：先關閉它（下面的「關閉目前專案」）再做這件事。"))
+            QMessageBox.information(self, tr("專案管理器"), tr("這個專案正在編輯中：先關閉它（右上角 ⋯ 的「關閉目前專案」）再做這件事。"))
             return True
         return False
 
@@ -495,7 +559,7 @@ class ProjectManager(QDialog):
 
     def _on_current(self, fn):
         it = self.list.currentItem()
-        if it is not None and it.isSelected() and it.data(KIND) != "up":
+        if it is not None and it.isSelected() and it.data(KIND) != "autosaves":
             fn(it)
 
     def remove_thumbnail(self, it, path):
@@ -591,7 +655,7 @@ class ProjectManager(QDialog):
     def _menu(self, pos):
         it = self.list.itemAt(pos)
         menu = Menu(self)
-        if it is None or it.data(KIND) == "up":
+        if it is None:
             menu.addAction(tr("新增資料夾"), self.make_folder)
             menu.addAction(tr("新增專案…"), lambda: self._done(("new", self.folder)))
             menu.exec(self.list.viewport().mapToGlobal(pos))
@@ -610,6 +674,9 @@ class ProjectManager(QDialog):
         else:
             menu.addAction(tr("開啟"), lambda: self.open_folder(path))
             menu.addAction(tr("在檔案總管中開啟"), lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(path)))
+            if kind == "autosaves":                  # (the program writes here: not renamed, moved or deleted)
+                menu.exec(self.list.viewport().mapToGlobal(pos))
+                return
             menu.addSeparator()
             menu.addAction(tr("重新命名…"), lambda: self.rename(it))
             menu.addAction(tr("移到資料夾…"), lambda: self.move_to(path))
