@@ -332,14 +332,14 @@ def plane_handle(e, d, t, bw, bh):
     w = m @ np.array([pos[0] / bw + 0.5, pos[1] / bh + 0.5, 1.0])
     if w[2] <= 1e-9:                                           # (past the vanishing line: not on the picture)
         return None
-    at = ((w[0] / w[2] - 0.5) * bw, (0.5 - w[1] / w[2]) * bh)
+    at = (float((w[0] / w[2] - 0.5) * bw), float((0.5 - w[1] / w[2]) * bh))
     lo, hi = next(((p.lo, p.hi) for p in d.params if p.name == "position"), (-1e5, 1e5))
 
     def apply(pt, st, snap):
         s = inv @ np.array([pt[0] / bw + 0.5, 0.5 - pt[1] / bh, 1.0])
         if s[2] <= 1e-9:                                       # (the pointer is past the vanishing line: stays where it was)
             return {"position": [round(pos[0], 1), round(pos[1], 1)]}
-        x, y = (s[0] / s[2] - 0.5) * bw, (s[1] / s[2] - 0.5) * bh
+        x, y = float((s[0] / s[2] - 0.5) * bw), float((s[1] / s[2] - 0.5) * bh)
         return {"position": [round(_clamp(x, lo, hi), 1), round(_clamp(y, lo, hi), 1)]}
     return _custom("position", at, "round", tr("位置"), apply)
 
