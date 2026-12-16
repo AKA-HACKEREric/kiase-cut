@@ -4,7 +4,7 @@ import math
 import time
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QByteArray, QDataStream, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
@@ -49,9 +49,23 @@ def line_through(path, xs, ys):
     path.connectPath(_polyline(xs, ys))
 
 
+def polygon(xs, ys):
+    """QPolygonF of the points (xs, ys: arrays), read in one go from the bytes QDataStream keeps one in (a count, then
+    each point's two doubles, big-endian): a QPointF made for each point was most of what painting a spectrum cost."""
+    n = len(xs)
+    if not n:
+        return QPolygonF()
+    data = np.empty(2 * n, ">f8")
+    data[0::2], data[1::2] = xs, ys
+    raw = QByteArray(np.array([n], ">u4").tobytes() + data.tobytes())
+    out = QPolygonF()
+    QDataStream(raw) >> out
+    return out
+
+
 def _polyline(xs, ys):
     out = QPainterPath()
-    out.addPolygon(QPolygonF([QPointF(x, y) for x, y in zip(xs.tolist(), ys.tolist())]))
+    out.addPolygon(polygon(np.asarray(xs, np.float64), np.asarray(ys, np.float64)))
     return out
 
 
@@ -83,11 +97,14 @@ class Analysis:
         self.window = np.hanning(self.N).astype(np.float32)
         edges = np.geomspace(LO, HI, bands + 1) * self.N / RATE
         self.bins = [(int(a), max(int(a) + 1, int(math.ceil(b)))) for a, b in zip(edges, edges[1:])]
+        widest = max(b - a for a, b in self.bins)          # (each band's bins as a row, its last one repeated to fill it)
+        self.rows = np.array([[min(a + k, b - 1) for k in range(widest)] for a, b in self.bins])
+        self._path = (None, None)           # (what it was made for, the path): painted more often than fed
 
     def feed(self, mono):
         """Take in N samples; True when what is shown changed."""
         mag = np.abs(np.fft.rfft(mono * self.window)) / (self.N / 4)
-        now = np.array([20 * math.log10(max(float(mag[a:b].max()), 1e-6)) for a, b in self.bins])
+        now = 20 * np.log10(np.maximum(mag[self.rows].max(axis=1).astype(np.float64), 1e-6))
         shown = np.clip(np.maximum(now, self.levels - FALL_DB_S * self.since()), self.FLOOR, 6.0)     # (up at once, down slowly)
         if np.abs(shown - self.levels).max() <= 0.05:
             return False
@@ -95,10 +112,14 @@ class Analysis:
         return True
 
     def path(self, w, h, top=6.0):
+        made_for = (w, h, top, id(self.levels))
+        if self._path[0] == made_for:
+            return self._path[1]
         n = len(self.levels)
         path = QPainterPath(QPointF(0, h))
         line_through(path, w * (np.arange(n) + 0.5) / n, h * (top - self.levels) / (top - self.FLOOR))
         path.lineTo(QPointF(w, h))
+        self._path = (made_for, path, self.levels)          # (levels kept: its id stays its own)
         return path
 
 
