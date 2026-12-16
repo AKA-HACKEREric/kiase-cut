@@ -63,11 +63,11 @@ class Closing(unittest.TestCase):
         self.addCleanup(dlg.deleteLater)
         dlg.show()
         self.win._manager = dlg
-        self.assertFalse(dlg.close_btn.isHidden())
+        self.assertTrue(dlg.close_btn.isVisible())
         self.win.close()                                      # (not through the manager's own button)
         wait(0.1)
         self.assertIsNone(self.win.proj)
-        self.assertTrue(dlg.close_btn.isHidden())
+        self.assertFalse(dlg.close_btn.isVisible())
         self.assertIsNone(dlg.current)
         self.win._manager = None
 
@@ -177,7 +177,7 @@ class Closing(unittest.TestCase):
                                                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
         wait(0.8)                                            # (the glide comes to rest)
         self.assertTrue(0 < bar.value() <= WHEEL_STEP * QApplication.wheelScrollLines(), bar.value())
-        dlg.close_btn.click()
+        dlg.close_btn.trigger()
         wait()
         self.assertIsNone(w.proj)
         self.assertFalse(w.isVisible())
