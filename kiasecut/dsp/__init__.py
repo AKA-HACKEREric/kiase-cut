@@ -210,7 +210,9 @@ def defaults(kind):
 
 
 def _ptr(a):
-    return a.ctypes.data_as(ctypes.c_void_p)
+    """The address of a's data, for an argument the library takes as void * (a.ctypes.data_as was most of what a call
+    cost: it imports as it goes). The caller keeps a alive through the call."""
+    return a.__array_interface__["data"][0]
 
 
 def _block(a, n=None):

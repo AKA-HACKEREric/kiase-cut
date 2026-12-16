@@ -388,8 +388,10 @@ def followed(e, name, v, t_us, names):
     """v, the number parameter name of entry e holds at t_us, as e's expression for it (or a
     global parameter it is bound to) makes it, kept within the parameter's limits."""
     text = (e.get("expr") or {}).get(name)
+    if not text:                            # (first: spec() is a search, and this is asked for every parameter of
+        return v                            # every effect each block of sound)
     p = spec(e, name)
-    if not text or p is None:
+    if p is None:
         return v
     from . import propexpr
     env = {"time": t_us / 1_000_000}
