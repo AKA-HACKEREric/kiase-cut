@@ -1859,6 +1859,7 @@ TEXTS = {
     "沒有可以放的畫面": "There is no picture to put in",
     "讀不到影片的這一格": "Could not read this frame of the video",
     "需要 onnxruntime（這個系統沒有）": "onnxruntime is needed (this system has none)",
+    "onnxruntime 太舊（{v}），AI 去背要 {need} 以上": "onnxruntime is too old ({v}): AI background removal needs {need} or newer",
     # AI 去背 (ui/matting_dialog.py)
     "AI 去背": "AI background removal",
     "undo|AI 去背": "AI background removal",

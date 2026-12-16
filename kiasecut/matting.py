@@ -17,6 +17,7 @@ import hashlib
 import io
 import math
 import os
+import re
 import subprocess
 import threading
 import urllib.request
@@ -32,13 +33,17 @@ from .i18n import tr
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 HF = "https://huggingface.co/"
 MODELS = {                       # key: (file, bytes, sha256, url): pinned to one commit of the repository, and checked after the download
-    "birefnet": ("birefnet-lite-512-fp16.onnx", 98_451_949, "cdcc278ab17011c8507c83f368935527a7cde826dec4dff7f3dc6e18474f4a81",
-                 HF + "shozebDev/birefnet-lite-512-onnx/resolve/a1ef059c89d8982b4b5f801915024d8e2d55ea87/onnx/model_fp16.onnx"),
+    # (BiRefNet: shozebDev/birefnet-lite-512-onnx model_fp16.onnx rewritten by tools/birefnet_fast.py: its deformable convolutions
+    #  as DeformConv, about 2.6 times faster on the CPU and 2.1 → 0.8 GB, the same answer; needs onnxruntime 1.25)
+    "birefnet": ("birefnet-lite-512-deform.onnx", 92_240_544, "c422086e36262271393ae655934d12947f86414decabe8834ae58d42644589bf",
+                 "https://github.com/kiasenolo/kiase-cut/releases/download/models-1/birefnet-lite-512-deform.onnx"),
     "sam-encoder": ("mobilesam-encoder-fp16.onnx", 14_134_124, "32f3b49e514c029b42e8468c5aa520c2042f8a04c68bc671474a45ba27781070",
                     HF + "HRusby/mobilesam-onnx/resolve/c67a738797c29b09d4eb593e46578719e67a926f/onnx/vision_encoder_fp16.onnx"),
     "sam-decoder": ("mobilesam-decoder-fp16.onnx", 8_315_766, "dbb173ef25ef066f8ecdc7b476d0ad3c4d074ea27bed038353b8d7ad945705ce",
                     HF + "HRusby/mobilesam-onnx/resolve/c67a738797c29b09d4eb593e46578719e67a926f/onnx/prompt_encoder_mask_decoder_fp16.onnx"),
 }
+OLD_FILES = ("birefnet-lite-512-fp16.onnx",)   # models no longer used: removed when their replacement has come
+ORT_LEAST = (1, 25)             # (DeformConv on the CPU)
 CUT = ("birefnet",)              # what cutting a picture out needs
 CLICK = ("sam-encoder", "sam-decoder")      # what a click needs
 BIREFNET_SIZE = 512             # (the network looks at the picture squeezed to this many pixels square)
@@ -114,6 +119,9 @@ def download_model(key, progress=None, cancelled=None):
         if h.hexdigest() != digest:
             raise MattingError(tr("下載的模型檔不對（校驗碼不符），已丟掉"))
         os.replace(part, dst)
+        for old in OLD_FILES:
+            if os.path.exists(os.path.join(data_dir(), old)):
+                os.remove(os.path.join(data_dir(), old))
     except (OSError, ValueError) as exc:
         raise MattingError(tr("下載模型失敗：{e}").format(e=exc)) from exc
     finally:
@@ -168,6 +176,9 @@ class Engine:
                 if not has_model(key):
                     raise MattingError(tr("模型還沒下載"))
                 import onnxruntime as ort
+                if tuple(int(x) for x in re.findall(r"\d+", ort.__version__)[:2]) < ORT_LEAST:
+                    raise MattingError(tr("onnxruntime 太舊（{v}），AI 去背要 {need} 以上").format(
+                        v=ort.__version__, need=".".join(map(str, ORT_LEAST))))
                 so = ort.SessionOptions()
                 so.log_severity_level = 3
                 so.intra_op_num_threads = threads()

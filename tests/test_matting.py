@@ -272,6 +272,20 @@ class Models(unittest.TestCase):
         self.assertEqual(seen[-1], (len(data), len(data)))
         self.assertFalse(any(f.endswith(".part") for f in os.listdir(matting.data_dir())))
 
+    def test_the_old_model_goes_when_the_new_one_has_come(self):
+        os.makedirs(matting.data_dir())
+        old = os.path.join(matting.data_dir(), matting.OLD_FILES[0])
+        with open(old, "wb") as f:
+            f.write(b"old")
+        self.serve(os.urandom(1000), digest="0" * 64)
+        with self.assertRaises(matting.MattingError):
+            matting.download_model("birefnet")
+        self.assertTrue(os.path.exists(old))                 # (a failed download keeps the old one)
+        self.serve(os.urandom(1000))
+        matting.download_model("birefnet")
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(matting.has_model("birefnet"))
+
     def test_a_wrong_file_is_thrown_away(self):
         self.serve(os.urandom(1000), digest="0" * 64)
         with self.assertRaises(matting.MattingError):
@@ -288,7 +302,7 @@ class Models(unittest.TestCase):
     def test_the_registry(self):
         for key, (name, size, digest, url) in self.saved.items():
             self.assertEqual(len(digest), 64)
-            self.assertRegex(url, r"/resolve/[0-9a-f]{40}/")                         # (pinned to a commit)
+            self.assertRegex(url, r"/resolve/[0-9a-f]{40}/|/releases/download/models-\d+/")   # (pinned to a commit, or our own release)
             self.assertGreater(size, 1_000_000)
         self.assertEqual([k for k, _, _ in matting.downloads()], list(self.saved))
 
