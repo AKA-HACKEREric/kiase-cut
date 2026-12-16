@@ -149,6 +149,7 @@ class Keeper:
 
 class GraphView(QGraphicsView):
     mouse_area = "node"                          # (按鍵行為: mousemap.py)
+    own_middle_drag = True                       # (the middle button moves this view here, as in the preview - not middledrag.py's scroll-area drag, where the wheel scrolls)
     backdropToggled = Signal()                   # the preview picture behind the nodes was shown or hidden
     backdropWidth = Signal(int)                  # px the preview picture is wide on screen (0: not seen)
     gizmoLive = Signal(str, str, dict)           # clip id, group, {key: value}: a handle of the preview picture is dragged
@@ -182,6 +183,7 @@ class GraphView(QGraphicsView):
         self.cancelled = False                   # Esc ended a drag: the button's release is not one
         self.snapped = None                      # the socket a dragged link has jumped onto: (kind, node id, socket, point)
         self.snap_ring = None
+        self.link_fit = None                          # while a link is dragged: ("in" / "out", fits(node, socket)) - the sockets it could go to without being red
         self.rubber = None                       # a link being dragged: (Link, source node, old (dst, socket) or None, output name)
         self.reverse = None                      # a link dragged from an input towards an output: (Link, node, socket)
         self.cut = None                          # a Ctrl + right button cut: (the line, its points)
@@ -190,6 +192,8 @@ class GraphView(QGraphicsView):
         self.fits = {}                           # (node, link) -> whether the node could go into the link, for the drag going on
         self.press_at = {}
         self.panning = None                      # the point of a middle-button drag moving the view
+        self.pan_rest = QPointF(0, 0)            # (the part of a pixel the view did not move yet)
+        self.pan_wraps = False                   # (this pan started the endless drag, and ends it)
         self.zooming = None                      # a Ctrl + middle-button drag zooming it (按鍵行為): (the point, the press)
         self.nav_button = Qt.MiddleButton        # the button of that drag
         self.backdrop = None                      # preview image shown behind the nodes
@@ -215,22 +219,41 @@ class GraphView(QGraphicsView):
         self.setAcceptDrops(True)
 
     # -- media dragged in (the library's pictures / videos / compounds, or files): source nodes
-    @staticmethod
-    def _takes(md):
+    def _picked(self, md):
+        """The node a drag carries as a node of its own (made at once, carried, put down where it is let go): a node of the
+        節點選擇器, or an effect of the VFX tab / a VFX Node (node_of_fx); else None."""
         from .node_picker import NODE_MIME
         from .timeline import MEDIA_MIME
-        return md.hasFormat(MEDIA_MIME) or md.hasFormat(NODE_MIME) or md.hasUrls()
+        from .vfx_panel import FX_MIME
+        try:
+            if md.hasFormat(MEDIA_MIME):                   # (one 粒子 of 基礎物件 > 內建: a 粒子系統 node that starts with it)
+                ids = [i for i in bytes(md.data(MEDIA_MIME)).decode("utf-8").split(",") if i]
+                return ng.particle_node(ids[0]) if len(ids) == 1 and not ng.is_path_graph(self.editor.graph) else None
+            if md.hasFormat(NODE_MIME):
+                return json.loads(bytes(md.data(NODE_MIME)).decode("utf-8"))
+            if md.hasFormat(FX_MIME):
+                payload = bytes(md.data(FX_MIME)).decode("utf-8")
+                seen = getattr(self, "_fx_seen", None)
+                if seen is None or seen[0] != (payload, self.editor.eid):   # (asked again on every move of the drag: once is enough)
+                    seen = self._fx_seen = ((payload, self.editor.eid), self.editor.node_of_fx(payload))
+                return dict(seen[1]) if seen[1] is not None else None
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return None
+
+    def _takes(self, md):
+        from .timeline import MEDIA_MIME
+        return md.hasFormat(MEDIA_MIME) or md.hasUrls() or self._picked(md) is not None
 
     @guarded
     def dragEnterEvent(self, e):
         if self.editor.eid and self._takes(e.mimeData()):
             e.setDropAction(Qt.CopyAction)
             e.accept()
-            from .node_picker import NODE_MIME
-            md = e.mimeData()
-            if md.hasFormat(NODE_MIME) and not self.carrying:      # (a node of the 節點選擇器: made now and carried, see add_dragged)
+            node = self._picked(e.mimeData())
+            if node is not None and not self.carrying:      # (a node of the 節點選擇器 or an effect: made now and carried, see add_dragged)
                 self.picker_drag = True
-                self.editor.add_dragged(json.loads(bytes(md.data(NODE_MIME)).decode("utf-8")), self.mapToScene(e.position().toPoint()))
+                self.editor.add_dragged(node, self.mapToScene(e.position().toPoint()))
                 if not self.carrying:                              # (not made: the drop tries again)
                     self.picker_drag = False
         else:
@@ -261,8 +284,8 @@ class GraphView(QGraphicsView):
         if not (self.editor.eid and self._takes(md)):
             return super().dropEvent(e)
         at = self.mapToScene(e.position().toPoint())
-        from .node_picker import NODE_MIME
-        if md.hasFormat(NODE_MIME):                        # (a node of the 節點選擇器: put down where it is let go)
+        node = self._picked(md)
+        if node is not None:                               # (a node of the 節點選擇器 or an effect: put down where it is let go)
             e.setDropAction(Qt.CopyAction)
             e.accept()
             if self.picker_drag and self.carrying:         # (it is here already: where it is let go, into the link it is over)
@@ -271,7 +294,7 @@ class GraphView(QGraphicsView):
                 self._put_down(False)
                 return
             self.picker_drag = False
-            self.editor.add_dropped(json.loads(bytes(md.data(NODE_MIME)).decode("utf-8")), at)
+            self.editor.add_dropped(node, at)
             return
         if md.hasFormat(MEDIA_MIME):
             ids = [i for i in bytes(md.data(MEDIA_MIME)).decode("utf-8").split(",") if i]
@@ -363,6 +386,12 @@ class GraphView(QGraphicsView):
             self.editor.moveRequested.emit(self.editor.eid, moved)
         self.editor.selection_changed()
 
+    def _held_items(self):
+        """{item: position} of the selected items while one is being dragged by the left button, else {}."""
+        if self.grabbed is None or self.scene().mouseGrabberItem() is None:
+            return {}
+        return {it: QPointF(it.pos()) for it in self.items_by_id.values() if it.isSelected()}
+
     def _glide_pan(self, dx, dy):
         """The view goes on after a middle-button drag by the pixels the pointer would have moved it."""
         self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - dx)
@@ -391,6 +420,7 @@ class GraphView(QGraphicsView):
             return
         if nav == "pan":                                 # (the wheel pressed and dragged moves the view)
             self.panning = e.position()
+            self.pan_rest = QPointF(0, 0)
             self.setCursor(Qt.ClosedHandCursor)
             return
         if nav == "zoom":
@@ -423,6 +453,7 @@ class GraphView(QGraphicsView):
                     ln = Link(DRAG_W)
                     self.scene().addItem(ln)
                     self.rubber = (ln, nid, old, out)
+                    self._fit_start("in", nid, out, old)
                     if old:                              # (picked up: the link itself is what is dragged, not a second one beside it)
                         self.lifted = [l for l, _a, b, sk, _o in self.link_items if (b, sk) == old]
                         for l in self.lifted:
@@ -433,6 +464,7 @@ class GraphView(QGraphicsView):
                     ln = Link(DRAG_W)
                     self.scene().addItem(ln)
                     self.reverse = (ln, nid, sock)
+                    self._fit_start("out", nid, sock)
                     ln.style(*[self.items_by_id[nid].in_colour(sock)] * 2)
                     ln.route(pos, self.items_by_id[nid].input_pos(sock))
                     return
@@ -573,6 +605,9 @@ class GraphView(QGraphicsView):
         release that ends the drag does nothing. Whether there was a drag."""
         if not (self.rubber or self.reverse or self.cut):
             return False
+        if self.link_fit is not None:
+            self.link_fit = None
+            self.viewport().update()
         if self.rubber:
             self.scene().removeItem(self.rubber[0])
             self.rubber = None
@@ -589,8 +624,61 @@ class GraphView(QGraphicsView):
         self.cancelled = True
         return True
 
+    def _fit_start(self, kind, nid, sock, lifted=None):
+        """A link starts being dragged from output `sock` of nid (kind "in": it goes to an input; lifted: where it was picked up
+        from) or from input `sock` of nid (kind "out"): the sockets it would be red at are drawn dim until it is let go."""
+        self.link_fit = None
+        graph = self.editor.graph
+        try:
+            if nid in (PORT_IN, PORT_OUT) or sock in (GHOST, GHOST_ITEM) or not graph or nid not in graph["nodes"]:
+                return
+            if lifted and lifted[0] in (PORT_IN, PORT_OUT):
+                lifted = None
+            fn = ng.validate.fits_into(graph, nid, sock, lifted) if kind == "in" else ng.validate.fits_from(graph, nid, sock)
+        except Exception:                                # (a hint only: never in the way of the drag)
+            return
+        self.link_fit = (kind, fn)
+        self.viewport().update()
+
+    def _unfit(self):
+        """[scene point] of the sockets the link being dragged would be red at."""
+        if self.link_fit is None or not (self.rubber or self.reverse):
+            self.link_fit = None
+            return []
+        kind, fn = self.link_fit[:2]
+        if len(self.link_fit) > 2:                            # (worked out once a drag: the nodes do not move under it)
+            return self.link_fit[2]
+        got = []
+        for nid, it in self.items_by_id.items():
+            if nid in (PORT_IN, PORT_OUT) or nid.startswith("\0") or not isinstance(it, NodeItem):
+                continue
+            try:
+                for sock, at in (it.sockets() if kind == "in" else it.outputs()):
+                    if sock not in (GHOST, GHOST_ITEM) and not fn(nid, sock):
+                        got.append(at)
+            except Exception:
+                continue
+        self.link_fit = (kind, fn, got)
+        return got
+
+    def _paint_unfit(self, painter):
+        spots = self._unfit()
+        if not spots:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(110, 110, 110, 200), 1))
+        painter.setBrush(QColor(28, 28, 28, 235))
+        r = SOCKET_R + 0.5
+        for at in spots:
+            painter.drawEllipse(at, r, r)
+        painter.restore()
+
     def end_snap(self):
         """The socket the link was snapped to as it is let go (None: not snapped); the ring goes."""
+        if self.link_fit is not None:
+            self.link_fit = None
+            self.viewport().update()
         hit, self.snapped = self.snapped, None
         ring = getattr(self, "snap_ring", None)
         if ring is not None:
@@ -624,11 +712,20 @@ class GraphView(QGraphicsView):
             self.zoom_by(1.005 ** -dy, self.zooming[1])
             return
         if self.panning is not None:
-            d = e.position() - self.panning
-            self.panning = e.position()
-            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - round(d.x()))
-            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - round(d.y()))
-            self.glide.sample(e.position().x(), e.position().y())
+            if not self.wrap.on:                                         # (endless as the preview's: the pointer wraps at the view's edges)
+                self.wrap.start()
+                self.pan_wraps = True
+            at = self.wrap.pos(e)
+            d = at - self.panning + self.pan_rest                        # (what a whole pixel left over before is not lost: no creep from the rounding)
+            self.panning = at
+            dx, dy = round(d.x()), round(d.y())
+            self.pan_rest = QPointF(d.x() - dx, d.y() - dy)
+            held = self._held_items() if e.buttons() & Qt.LeftButton else {}
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - dx)
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - dy)
+            for it, was in held.items():                                 # (a node dragged by the left button meanwhile: the scroll made the scene replay the
+                it.setPos(was)                                           # pointer's last move on it, and it slid away; it stays where it is in the graph)
+            self.glide.sample(at.x(), at.y())
             return
         pos = self.mapToScene(e.position().toPoint())
         if self.rubber:
@@ -715,6 +812,8 @@ class GraphView(QGraphicsView):
     def drawForeground(self, painter, rect):
         """The handles of the selected node (編輯控制點) over the preview picture behind the nodes."""
         super().drawForeground(painter, rect)
+        if self.link_fit is not None:                         # (a link being dragged: the sockets it would be red at, dim)
+            self._paint_unfit(painter)
         if self.transform().m11() >= FAR:                # (why a link is wrong, at its middle - over the nodes, so it can be read)
             for ln, *_ in self.link_items:
                 if ln.problem and ln.isVisible():
@@ -920,9 +1019,9 @@ class GraphView(QGraphicsView):
         if len(sel) != 1:
             return None
         nid, it = sel[0]
-        if any(nid in (l["from"], l["to"]) for l in self.editor.graph["links"]) or not it.has_out or ng.is_constant(it.node) or it.node["type"] in ng.WORDS:
+        if any(nid in (l["from"], l["to"]) for l in self.editor.graph["links"]) or not it.has_out or it.node["type"] in ng.WORDS:
             return None
-        if not [s for s, _ in ng.sockets(it.node) if not s.startswith(ng.PARAM)] or it.node["type"] == ng.PARAMS:
+        if not ng.sockets(it.node) or it.node["type"] == ng.PARAMS or ng.is_fixed_value(it.node):    # (any node with an input: a value node's are parameters)
             return None
         if self.press_at.get(nid) in (None, (it.pos().x(), it.pos().y())):
             return None
@@ -990,7 +1089,10 @@ class GraphView(QGraphicsView):
             e.accept()
             return
         if self.panning is not None and e.button() == self.nav_button:
-            self.panning = None
+            back, self.panning = self.panning, None
+            if self.pan_wraps:                                           # (the pointer comes back where the pan ended up)
+                self.pan_wraps = False
+                self.wrap.stop(back)
             self.unsetCursor()
             self.glide.release()
             return
@@ -1282,7 +1384,7 @@ class GraphView(QGraphicsView):
                         ("node.group", ed.group_selected), ("node.ungroup", ed.ungroup_selected),
                         ("node.rename", ed.rename_selected), ("node.tab", ed.tab),
                         ("node.panel", lambda: ed.set_panel(not ed.panel_btn.isChecked())),
-                        ("node.frame", ed.frame_selected), ("node.fit", self.fit),
+                        ("node.frame", ed.frame_selected), ("node.fit", self.link_fit),
                         ("node.backdrop_out", lambda: self.zoom_backdrop(1 / 1.2)),
                         ("node.backdrop_in", lambda: self.zoom_backdrop(1.2)), ("node.add_menu", self._add_menu_here)):
             if shortcuts.matches(cid, key, mods):

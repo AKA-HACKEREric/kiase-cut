@@ -57,13 +57,26 @@ class Fx:
     def __init__(self, key, entry, proc, name):
         self.key, self.entry, self.proc, self.name = key, entry, proc, name
         self.side = None                    # the channel id of its side-chain, if one counts
+        given = entry.get("params") or {}   # (nothing keyframed or following anything: the same values every block)
+        self.fixed = not any((entry.get("expr") or {}).values()) and not any(curves.is_animated(v) for v in given.values())
+        self._values = None                 # those values, once worked out
+        self.sent = {}                      # name -> what the processor was last given (each block gives it only changes)
 
     def apply(self, t_us, names=None, wired=None):
         """wired: {name: number} wired in a node graph, in place of what the entry holds."""
         if self.proc is not None:
-            values = soundfx.values(self.entry, t_us, names)
+            values = self._values
+            if values is None:
+                values = soundfx.values(self.entry, t_us, names)
+                if self.fixed:
+                    self._values = values
+            sent = self.sent
             for name, v in values.items():
-                self.proc.set(name, wired.get(name, v) if wired else v)
+                if wired:
+                    v = wired.get(name, v)
+                if sent.get(name) != v:
+                    self.proc.set(name, v)
+                    sent[name] = v
             if self.entry.get("effect") == "convolver":         # (its impulse: when what it asks for changes)
                 from . import impulse
                 impulse.prepare(self.proc, self.entry, wired.get("ir", values["ir"]) if wired else values["ir"])

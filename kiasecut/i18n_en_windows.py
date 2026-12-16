@@ -1147,7 +1147,7 @@ TEXTS = {
     "軌道\u3000": "Track",
     "框選聲音": "Select sound area",
     "新增節點": "Add node",
-    "節點編輯器只收圖片、影片、複合片段、內建形狀和文字": "The node editor only takes pictures, videos, compounds, built-in shapes and text",
+    "節點編輯器只收圖片、影片、複合片段、內建形狀、純色、漸變色、粒子和文字": "The node editor only takes pictures, videos, compounds, built-in shapes, solids, gradients, particles and text",
     "拖入節點": "Drag in node",
     "群組節點": "Group nodes",
     "拆開群組": "Ungroup nodes",
@@ -1859,6 +1859,7 @@ TEXTS = {
     "沒有可以放的畫面": "There is no picture to put in",
     "讀不到影片的這一格": "Could not read this frame of the video",
     "需要 onnxruntime（這個系統沒有）": "onnxruntime is needed (this system has none)",
+    "onnxruntime 太舊（{v}），AI 去背要 {need} 以上": "onnxruntime is too old ({v}): AI background removal needs {need} or newer",
     # AI 去背 (ui/matting_dialog.py)
     "AI 去背": "AI background removal",
     "undo|AI 去背": "AI background removal",

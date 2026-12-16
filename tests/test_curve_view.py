@@ -97,6 +97,22 @@ class DragLockTests(unittest.TestCase):
         self.assertNotEqual(k[0], S)
         self.assertNotEqual(k[1], 50.0)
 
+    def test_zooming_meanwhile_does_not_throw_the_key_off_the_pointer(self):
+        a = self.press_key()
+        self.move(a + QPoint(40, 0))
+        t_press = self.cv.t_of(a.x())                                    # (where the key was grabbed, in time)
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QWheelEvent
+        at = QPointF(a.x() + 40, a.y())
+        for _ in range(3):                                               # (Ctrl + the wheel zooms the time)
+            self.cv.wheelEvent(QWheelEvent(at, self.cv.mapToGlobal(at), QPoint(), QPoint(0, 120), Qt.LeftButton,
+                                           Qt.ControlModifier, Qt.NoScrollPhase, False))
+        p = a + QPoint(70, 0)
+        self.move(p)
+        frame = S / 30.0
+        self.assertAlmostEqual(self.key()[0], S + (self.cv.t_of(p.x()) - t_press), delta=frame)
+        QTest.mouseRelease(self.cv, Qt.LeftButton, NONE, p)
+
     def test_shift_keeps_to_the_time_and_alt_to_the_values(self):
         a = self.press_key()
         self.move(a + QPoint(60, -40), Qt.ShiftModifier)

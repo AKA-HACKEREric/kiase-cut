@@ -782,7 +782,8 @@ class CurveCanvas(QWidget):
                 self._set_sel({ref})
             self.drag = {"kind": "keys", "pos": pos, "moved": False, "bounds": self._bounds(),
                          "orig": {ci: copy.deepcopy(self.curves[ci]["keys"]) for ci, _ in self.sel},
-                         "sel": set(self.sel), "ref": ref}
+                         "sel": set(self.sel), "ref": ref,
+                         "t_press": self.t_of(pos.x()), "p_press": self.p_of(pos.y(), ref[0])}     # (where it was pressed, in time and value: the wheel may zoom meanwhile)
             return
         if pos.y() > self.height() - self.B:               # the time ruler: scrub
             self.drag = {"kind": "seek"}
@@ -994,9 +995,17 @@ class CurveCanvas(QWidget):
                 lo, hi = self.vrange
                 dv = dy / ph * (hi - lo)
                 self.vrange = (lo + dv, hi + dv)
+        self._reanchor_drag()
         self._paths = None
         self.update()
         e.accept()
+
+    def _reanchor_drag(self):
+        """The view was zoomed or scrolled by the wheel while a key is dragged: where the key was pressed is where it is in the view now
+        (the drag counts the pointer's way from there), so the key stays with the pointer."""
+        d = self.drag
+        if d is not None and d["kind"] == "keys" and "t_press" in d:
+            d["pos"] = QPointF(self.x(d["t_press"]), self.y(d["p_press"], d["ref"][0]))
 
     def zoom_time(self, f, x):
         """Zoom time by f (below 1: in) around x."""
@@ -1009,6 +1018,7 @@ class CurveCanvas(QWidget):
         f = wheel.pinch(e)
         if f is not None:                                    # a touchpad's pinch zooms time
             self.zoom_time(1 / f, e.position().x())
+            self._reanchor_drag()
             self._paths = None
             self.update()
             return True

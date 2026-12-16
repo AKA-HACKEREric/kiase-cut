@@ -84,6 +84,7 @@ def index_switch(items):
             "// @dynamic index_switch",
             '// @source "0"']
     head += [f'// @input {s} "{k}"' for k, (s, _) in enumerate(items) if k]
+    head += ['// @socket out - image "輸出"']                                    # (it hands on whatever is linked in: not only a picture)
     head += ['// @param index int 0 0 1000 "索引"']
     head += [f"// @use {s} index == {k}" for k, (s, _) in enumerate(items)]
     body = ["", "vec4 effect(vec2 uv) {", "    switch (index) {"]

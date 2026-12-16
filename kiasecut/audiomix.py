@@ -533,9 +533,9 @@ class Mixer:
             return self._cut_out(s)
 
     def pending(self):
-        """How many sources' sound is still to be read."""
-        with self.lock:
-            return len(self.queue) + self.decoding
+        """How many sources' sound is still to be read. Without the lock: the status bar asks while playing, and the
+        lock is held through each frame's sound being mixed (a count a moment old does)."""
+        return len(self.queue) + self.decoding
 
     def _decode_all(self):
         while True:

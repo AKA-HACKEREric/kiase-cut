@@ -58,6 +58,7 @@ TEST_PICTURES = ("example-filter", "example-wiki-scene", "example-wiki-scene2", 
                  "example-wiki-badge", "example-wiki-mask", "image-not-found")
 TEST_SIZE = (3200, 1800)
 TEST_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "images", "hq")
+NODE_CATS = ("shape", "solid", "gradient")     # what a node effect's shape node can be (dragged into the node editor: 基礎物件 > 內建)
 CATEGORIES = [("solid", "純色"), ("gradient", "漸變色"), ("shape", "基礎形狀"), ("empty", "空物體"), ("particle", "粒子")]
 DEFAULT_COLORS = ("#ffffff", "#000000")
 SHAPE_PX = 400                             # a new shape's size on a 1080-high canvas

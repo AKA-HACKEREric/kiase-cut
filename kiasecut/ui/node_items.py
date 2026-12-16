@@ -414,7 +414,7 @@ class NodeItem(QGraphicsItem):
     def out_colour(self, out=""):
         """The colour of the output `out`: Blender's socket types - a picture, a string, a font, or what a parameter holds."""
         t = self.node["type"]
-        zone = self._zone_colour(out=out)
+        zone = self._adapt_colour(out=out)
         if zone is not None:
             return zone
         held = self._list_colour(out=out)
@@ -430,8 +430,6 @@ class NodeItem(QGraphicsItem):
                 return type_color(r["p"]["type"])
             if t == ng.INPUT and ng.is_path_graph(self.editor.graph):      # (a 路徑效果's: the outline of the clip)
                 return SOCKET_COLORS["outline"]
-        if t == ng.FILTER and ng.is_switch(self.node) and ng.is_path_graph(self.editor.graph) and not out.startswith("sel_"):
-            return SOCKET_COLORS["outline"]                              # (a 路徑效果's switch passes on outlines)
         if t == ng.FILTER:
             return type_color(fx.for_node(self.node).socket_type("out", out))
         if ng.is_number_node(self.node):
@@ -459,8 +457,11 @@ class NodeItem(QGraphicsItem):
         d = fx.for_node(node)
         if out is not None:
             if getattr(d, "item_of", None):
-                got = reader.source(self.nid, out) if reader else None
-                return ("item", got[1].kind) if got else ("item", "float")
+                up = reader.feed.get((self.nid, ng.PARAM + d.item_of)) if reader else None
+                if up is None:                                   # (nothing linked in: an item of anything)
+                    return "item", None
+                got = reader.source(self.nid, out)
+                return ("item", got[1].kind) if got else ("item", None)
             if d.socket_types.get(("out", out)) != "list":
                 return None
             return "list", (reader.items(self.nid, out)[0] if reader else "float")
@@ -475,6 +476,8 @@ class NodeItem(QGraphicsItem):
         got = self._list_kind(out, sock)
         if got is None or (got[0] == "list" and got[1] == "float"):  # (a list of numbers keeps the list's own colour)
             return None if got is None else SOCKET_COLORS["list"]
+        if got[1] is None:                                          # (取第幾項 with no list linked in: takes the kind of what comes)
+            return SOCKET_COLORS["other"]
         return SOCKET_COLORS["outline"] if got[1] == "outline" else type_color(got[1])
 
     def sock_shape_of(self, out=None, sock=None):
@@ -484,27 +487,77 @@ class NodeItem(QGraphicsItem):
             return "list"
         return self.out_shape(out) if out is not None else self.in_shape(sock)
 
-    def _zone_colour(self, out=None, sock=None):
-        """The colour of output `out` / input `sock` of a 迴圈區域's end, which carries whatever is linked in: that of what really
-        comes there (the view's reader); a picture's - in a 路徑效果 an outline's - with nothing linked yet. None for any other
-        node or socket."""
+    ADAPT_MATH = ("builtin:nodes/math", "builtin:nodes/stats")      # (one number or a picture: the colour of what is linked in)
+
+    def _adapt_colour(self, out=None, sock=None):
+        """The colour of output `out` / input `sock` of a node whose sockets take the kind of what is linked in (the user's
+        choice, 2026-12-16): a 迴圈區域's ends, 切換 / 索引切換 / 選單切換 (each input its own, the output the one picked), 數學 and
+        多輸入統計 (a picture linked in: a picture). With nothing linked: the colour of a socket that takes anything (格式化字串's).
+        None for any other node or socket."""
         node = self.node
-        if node["type"] != ng.FILTER or node.get("ref") not in (ng.LOOP_IN, ng.LOOP_OUT):
+        if node["type"] != ng.FILTER or getattr(self, "_adapting", False):
             return None
+        ref = node.get("ref")
+        self._adapting = True                                   # (a loop of links would ask round and round)
+        try:
+            if ref in (ng.LOOP_IN, ng.LOOP_OUT):
+                return self._zone_colour(out, sock)
+            if ng.is_switch(node):
+                if sock is not None:
+                    return None if sock.startswith(ng.PARAM) else self._feed_colour(sock) or SOCKET_COLORS["other"]
+                if out.startswith("sel_"):
+                    return None
+                ins = [s for s, _l in ng.sockets(node) if not s.startswith(ng.PARAM)]
+                pick = self._switch_pick()
+                for s_ in ([pick] if pick in ins else []) + ins:
+                    got = self._feed_colour(s_)
+                    if got is not None:
+                        return got
+                return SOCKET_COLORS["other"]
+            if ref in self.ADAPT_MATH:
+                if sock is not None:
+                    return self._feed_colour(sock)
+                return SOCKET_COLORS["image"] if self.out_shape(out) == "field" else None
+        except Exception:                                       # (a colour only: never in the way of drawing)
+            return None
+        finally:
+            self._adapting = False
+        return None
+
+    def _feed_colour(self, sock):
+        """The colour of what is linked into `sock` (None: nothing is)."""
+        link = self.editor.link_at(self.nid, sock)
+        if link is None and sock.startswith(ng.PARAM):
+            alt = ng.canonical(self.editor.graph, self.nid, sock)
+            link = self.editor.link_at(self.nid, alt) if alt != sock else None
+        if link is None or link["from"] not in self.editor.view.items_by_id:
+            return None
+        return self.editor.view.colour_up(link["from"], link.get("out") or "")
+
+    def _switch_pick(self):
+        """The input a switch passes on now, by its settings (None: not known - a setting linked in)."""
+        d = fx.for_node(self.node)
+        vals = self.editor.node_values(self.nid)
+        return next((sock for sock, conds in d.input_use.items() if fx._holds(conds, {q.name: vals.get(q.name) for q in d.params})), None)
+
+    def _zone_colour(self, out=None, sock=None):
+        """A 迴圈區域's end carries whatever is linked in: both ends take the colour of what goes into the input's 輸入 (else of
+        what goes into the output's 結果); with nothing linked, a socket that takes anything."""
         if (sock is not None and sock != "src") or out in ("index", "total"):
             return None
         reader = getattr(self.editor.view, "reader", None)
-        got = None
-        if reader is not None and self.nid in reader.nodes:
-            if sock is not None:
-                up = reader.feed.get((self.nid, "src"))
-                got = reader.source(*up) if up else None
-            else:
-                got = reader.source(self.nid, out or "")
-        if got is None:
-            return SOCKET_COLORS["outline" if ng.is_path_graph(self.editor.graph) else "image"]
-        kind = got[1].kind
-        return SOCKET_COLORS["outline"] if kind == "outline" or got[1].outline and ng.is_path_graph(self.editor.graph) else type_color(kind)
+        if reader is None or self.nid not in reader.nodes:
+            return SOCKET_COLORS["other"]
+        graph = self.editor.graph
+        zin = self.nid if self.node.get("ref") == ng.LOOP_IN else ng.zones.partner(graph, self.nid)
+        zout = self.nid if self.node.get("ref") == ng.LOOP_OUT else ng.zones.partner(graph, self.nid)
+        for end in (zin, zout):
+            up = reader.feed.get((end, "src")) if end else None
+            got = reader.source(*up) if up else None
+            if got is not None and got[1].kind != "any":
+                kind = got[1].kind
+                return SOCKET_COLORS["outline"] if kind == "outline" or got[1].outline and ng.is_path_graph(graph) else type_color(kind)
+        return SOCKET_COLORS["other"]
 
     def _paint_lfo(self, p, box):
         """An LFO node's wave over two seconds from the clip's start (the playhead a line on it), as the LFO dialog draws it."""
@@ -535,7 +588,7 @@ class NodeItem(QGraphicsItem):
 
     def in_colour(self, sock):
         """The colour of input `sock`."""
-        zone = self._zone_colour(sock=sock)
+        zone = self._adapt_colour(sock=sock)
         if zone is not None:
             return zone
         held = self._list_colour(sock=sock)
@@ -548,9 +601,6 @@ class NodeItem(QGraphicsItem):
         if self.node["type"] == ng.OUTPUT and ng.is_path_graph(self.editor.graph):
             return SOCKET_COLORS["outline"]
         if ng.is_vecop(self.node) and (sock == GHOST_ITEM or sock in ng.vecop_sockets(self.node)):
-            return SOCKET_COLORS["outline"]
-        if ng.is_switch(self.node) and ng.is_path_graph(self.editor.graph) and not sock.startswith(ng.PARAM) \
-                and (sock == GHOST_ITEM or sock in fx.for_node(self.node).input_use):
             return SOCKET_COLORS["outline"]
         if self.node["type"] in ng.WORDS:
             return SOCKET_COLORS["string" if self.node["type"] == ng.STRING else "font"]
@@ -651,7 +701,7 @@ class NodeItem(QGraphicsItem):
             extra = ed.vfx_users.get(node.get("vfx"), 0)
         thumbs = tuple(img.cacheKey() if img is not None else None
                        for img in (ed.thumb_image(self.nid, r["p"]) for r in self.rows if r["kind"] == "thumb")) if ed.show_thumbs else ()
-        if self.sock_look is None:
+        if self.sock_look is None or ng.is_switch(node):           # (a switch's output: the colour of the input picked now)
             self.sock_look = self.socket_look()
         return (getattr(view, "look", 0), self.sock_look, self._laid, self.w, self.h, self.isSelected(), self.error, self.hover_key(self._hover), self.typing, hops,
                 repr(vals.vals), vals.shape, repr(vals.color), repr(src) if src else None,
@@ -901,7 +951,7 @@ class NodeItem(QGraphicsItem):
             return
         if kind in ("text", "font", "string", "fontvalue"):   # (the words, one line of them; the font's name)
             box = self.field_rect(r)
-            self._box(p, box, bg)
+            self._box(p, box, bg, self.typing == (r["y"], 0))
             if kind in ("string", "text"):                           # (the corner that drags it taller)
                 p.setPen(QPen(QColor(255, 255, 255, 170), 1.2))
                 for k in (4, 8):
@@ -928,7 +978,7 @@ class NodeItem(QGraphicsItem):
             return
         if q.type in ("float", "int"):
             box = self.field_rect(r)
-            self._box(p, box, bg)
+            self._box(p, box, bg, self.typing == (r["y"], 0))
             p.setPen(text if not dim else QColor(text.red(), text.green(), text.blue(), 110))
             if self.typing != (r["y"], 0):
                 self._number_text(p, box, self.hopped(box, r), number_text(q, v))
@@ -936,7 +986,7 @@ class NodeItem(QGraphicsItem):
             n = 3 if q.type == "vec3" else 2
             for i in range(n):
                 box = self.field_rect(r, i, n)
-                self._box(p, box, bg)
+                self._box(p, box, bg, self.typing == (r["y"], i))
                 p.setPen(text)
                 if self.typing != (r["y"], i):
                     self._number_text(p, box, self.hopped(box, r, i), number_text(q, (list(v) + [0.0] * 3)[i]))
@@ -955,7 +1005,7 @@ class NodeItem(QGraphicsItem):
             p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
         elif q.type == "string":                            # (words: typed in the field - a value node's, valuenodes.py)
             box = self.field_rect(r)
-            self._box(p, box, bg)
+            self._box(p, box, bg, self.typing == (r["y"], 0))
             p.setPen(text)
             if self.typing != (r["y"], 0):
                 p.drawText(box.adjusted(6, 0, -6, 0), Qt.AlignVCenter | Qt.AlignLeft,
@@ -995,8 +1045,18 @@ class NodeItem(QGraphicsItem):
         idx = lambda n: next((max(0, q.items.index(vals.named[n])) if vals.named.get(n) in q.items else 0) for q in d.params if q.name == n)
         return (RAMP_INTERP[idx("interp")] if idx("interp") < len(RAMP_INTERP) else 2, idx("mode"), idx("hue"))
 
-    def _box(self, p, box, colour):
-        """A field's box: flat, 1 px outline that is lighter under the mouse."""
+    def _box(self, p, box, colour, typing=False):
+        """A field's box: flat, 1 px outline that is lighter under the mouse. typing: it is being typed in - as any field of the
+        program then (motion.Frame): no outline, a grey wash over it and a white line under it (the same box: nothing moves)."""
+        if typing:
+            p.fillRect(box, colour)
+            p.save()
+            p.setCompositionMode(QPainter.CompositionMode_Lighten)
+            p.setOpacity(motion.WASH)
+            p.fillRect(box, motion.WASH_COLOUR)
+            p.restore()
+            p.fillRect(QRectF(box.left(), box.bottom() - motion.UNDER, box.width(), motion.UNDER), QColor(255, 255, 255))
+            return
         hot = self._hover is not None and box.contains(self._hover)
         p.setPen(QPen(QColor(FIELD_HOT if hot else FIELD_LINE), 1))
         p.setBrush(colour)

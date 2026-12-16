@@ -362,6 +362,9 @@ def _filter_sockets(d):
     if d.ref in ZONE_REFS:                                   # (a 迴圈區域 carries whatever is linked in - a picture, outlines, a number, words, a list)
         ins = [Socket(s.name, s.label, ANY, s.shape, s.param) if s.name == "src" else s for s in ins]
         outs = [s if s.name in ("index", "total") else Socket(s.name, s.label, ANY, s.shape) for s in outs]
+    if d.ref in G.SWITCH_REFS:                               # (切換 / 索引切換 / 選單切換 pass on whatever is linked into the one picked: each
+        ins = [Socket(s.name, s.label, ANY, s.shape) if s.param is None else s for s in ins]      # input keeps its own kind - the user's choice, 2026-12-16)
+        outs = [s if s.name.startswith("sel_") else Socket(s.name, s.label, ANY, s.shape) for s in outs]
     d._sockets = (ins, outs)
     return d._sockets
 

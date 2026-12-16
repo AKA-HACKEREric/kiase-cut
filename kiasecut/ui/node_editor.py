@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QHBoxLayout, Q
 from .. import assets, curves, dynamic, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, soundmeter, vfxtree
 from .. import theme
 from ..i18n import N_, tr
+from . import escapekey
 from . import appevents, icons
 from .groupmenu import GroupMenu
 from .searchbox import SearchBox
@@ -278,7 +279,6 @@ class NodeEditor(QWidget):
         lay.addWidget(self.note)
         self.split = QSplitter(Qt.Horizontal)                # (the line between the graph and the 參數 panel is dragged to size it)
         self.split.setChildrenCollapsible(False)
-        self.split.addWidget(self.view)
         self.panel = ParamPanel()
         self.panel.edited.connect(lambda name, f: self.eid and (self.groupSocketEdited.emit(self.eid, self.level, *name.split(":", 1), f)
                                                                  if self.panel.group else self.exposedEdited.emit(self.eid, name, f)))
@@ -292,12 +292,13 @@ class NodeEditor(QWidget):
         self.picker.picked.connect(lambda node: self.add_here(node))
         self.picker.hide()
         self._picker_sig = None
-        self.split.addWidget(self.picker)
+        self.split.addWidget(self.picker)                    # (the node list, the graph, the 參數 panel: in this order)
+        self.split.addWidget(self.view)
         self.split.addWidget(self.panel)
-        self.split.setStretchFactor(0, 1)
-        self.split.setStretchFactor(1, 0)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
         self.split.setStretchFactor(2, 0)
-        self.split.setSizes([900, 260, 300])
+        self.split.setSizes([260, 900, 300])
         lay.addWidget(self.split, 1)
         self.panel_btn.setChecked(self._side_open())         # (as it was left)
         self.picker_btn.setChecked(self._picker_open())
@@ -310,8 +311,7 @@ class NodeEditor(QWidget):
         if (e.key() != Qt.Key_N or e.modifiers() & ~Qt.KeypadModifier or self.eid is None or not self.isVisible()
                 or not self.underMouse() or not isinstance(obj, QWidget) or obj.window() is not self.window()):
             return False
-        w = QApplication.focusWidget()
-        if isinstance(w, (QLineEdit, QPlainTextEdit, QDoubleSpinBox)) or (isinstance(w, QComboBox) and w.isEditable()):
+        if escapekey.typing() is not None:               # (a node's own words too: N is a letter there)
             return False
         if e.type() == QEvent.KeyPress:
             self.set_panel(not self.panel_btn.isChecked())
@@ -363,6 +363,32 @@ class NodeEditor(QWidget):
         menu, box = self._add_menu_build(lambda _node: None)
         self.picker.fill(box)
         menu.deleteLater()
+
+    def node_of_fx(self, payload):
+        """The node a drag of the effects' format (FX_MIME) becomes in this graph, or None: a filter of the VFX tab (its
+        settings too when it is an effect dragged off a clip), or a VFX Node of the group kind."""
+        try:
+            if payload.startswith('{"vfx"'):
+                vid = json.loads(payload)["vfx"]
+                m = self.vfx_trees.get(vid)
+                return {"type": ng.GROUP, "vfx": vid} if m is not None and vfxtree.is_tree(m) else None
+            if payload.startswith("{"):
+                d = json.loads(payload)
+                ref, values = d["effect"]["filter"], dict(d["effect"].get("params") or {})
+            else:
+                ref, values = payload, {}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+        if ng.is_path_graph(self.graph) or ref in fx.GRAPHS or ref == ng.PICTURE:
+            return None
+        known = set(fx.builtin_refs(nodes=True)) | set(node_refs()) | {path for _name, path in self.user_filters}
+        if ref not in known:
+            return None
+        node = {"type": ng.FILTER, "ref": ref}
+        values = {k: v for k, v in values.items() if isinstance(k, str) and "." not in k}
+        if values:
+            node["set"] = values
+        return node
 
     def add_here(self, node):
         """A node of the picker double-clicked: added in the middle of the view, where it is put down at once."""
@@ -606,7 +632,8 @@ class NodeEditor(QWidget):
         w = d.get("panel_w")
         if isinstance(w, (int, float)) and self.panel.isVisible():
             total = max(self.split.width(), 1000)
-            self.split.setSizes([max(100, total - int(w)), int(w)])
+            side = self.picker.width() if self.picker.isVisible() else 0
+            self.split.setSizes([side, max(100, total - side - int(w)), int(w)])
         tabs = d.get("tabs")
         if isinstance(tabs, list):
             self.tabs = [k for k in tabs if isinstance(k, str) and k in self.tab_names]
@@ -1943,7 +1970,7 @@ class NodeEditor(QWidget):
                     sub = target.addMenu(tr("粒子"))
                     for a in assets.ASSETS:               # a 粒子系統 node that starts with the setting (all its parameters are the node's)
                         if a.cat == "particle":
-                            n = {"type": ng.FILTER, "ref": "builtin:particle_system", "set": assets.particle_values(a.key.split(".", 1)[1])}
+                            n = ng.particle_node(a.key)
                             sub.addAction(tr(a.name), lambda _=False, n=n: ask(n))
                             entries.add(path + " ▸ " + tr("粒子"), tr(a.name), n, also=(zh + " ▸ 粒子", a.name))
                 elif isinstance(it, str):

@@ -1654,8 +1654,7 @@ class MainWindow(QMainWindow):
             return False
         if not (self.timeline.underMouse() or self.preview.underMouse()) or self.preview.text_box is not None:
             return False
-        w = QApplication.focusWidget()
-        if isinstance(w, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit)) or (isinstance(w, QComboBox) and w.isEditable()):
+        if escapekey.typing() is not None:
             return False
         if e.type() == QEvent.KeyPress:
             self.tab_level()
@@ -1749,7 +1748,7 @@ class MainWindow(QMainWindow):
         key, mods = e.key(), e.modifiers()
         if not mods & Qt.ControlModifier or key not in (Qt.Key_Z, Qt.Key_Y) or QApplication.activeModalWidget() is not None:
             return False
-        w = QApplication.focusWidget()
+        w = escapekey.typed_in() or QApplication.focusWidget()          # (a node's words: the field inside the node editor's view)
         if isinstance(w, QAbstractSpinBox):
             w = w.lineEdit()
         redo = key == Qt.Key_Y or bool(mods & Qt.ShiftModifier)
@@ -3784,8 +3783,8 @@ class MainWindow(QMainWindow):
 
     def _typing_widget(self):
         """The text field with the keyboard focus, if any: copy / paste then belong to it."""
-        fw = QApplication.focusWidget()
-        return fw if isinstance(fw, (QLineEdit, QPlainTextEdit)) else None
+        fw = escapekey.typed_in()                        # (a node's words too, inside the node editor's view)
+        return fw if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit)) else None
 
     def do_copy(self, cut=False):
         fw = self._typing_widget()
@@ -8007,10 +8006,9 @@ class MainWindow(QMainWindow):
 
     def _editing_shortcut_field(self):
         """Bare J / K / L must not steal letters from a text or number field."""
-        w = QApplication.focusWidget()
-        if isinstance(w, QAbstractSpinBox):
-            w = w.lineEdit()
-        return isinstance(w, (QLineEdit, QPlainTextEdit, QTextEdit, QComboBox))
+        if escapekey.typing() is not None:               # (a node's words too, inside the node editor's view)
+            return True
+        return isinstance(QApplication.focusWidget(), QComboBox)
 
     def pause_playback(self):
         if self.proj is not None:
@@ -10015,10 +10013,12 @@ class MainWindow(QMainWindow):
                 if style is not None:
                     found.append(("text", style))
                 continue
-            if ident.startswith(assets.PREFIX):                # a built-in shape (內建素材): a shape node with all its parameters
+            if ident.startswith(assets.PREFIX):                # a built-in shape, solid or gradient (內建素材): a shape node with all its parameters
                 parsed = assets.parse(ident)
-                if parsed and parsed[0].cat == "shape":
+                if parsed and parsed[0].cat in assets.NODE_CATS:      # (a shape, a solid or a gradient)
                     found.append(("asset", {"key": parsed[0].key, "colors": parsed[1:3]}))
+                elif parsed and parsed[0].cat == "particle":         # (a 粒子 setting: a 粒子系統 node that starts with it)
+                    found.append(("filter", nodegraph.particle_node(ident)))
                 continue
             if ident.startswith(assets.TEST_PREFIX):
                 it = self.test_picture(ident)
@@ -10054,7 +10054,7 @@ class MainWindow(QMainWindow):
             if info.get("kind") in ("image", "video") and info.get("width"):
                 found.append((info["kind"], self._node_media(info["kind"], path.replace("\\", "/"), info)))
         if not found:
-            self.statusBar().showMessage(tr("節點編輯器只收圖片、影片、複合片段、內建形狀和文字"), 4000)
+            self.statusBar().showMessage(tr("節點編輯器只收圖片、影片、複合片段、內建形狀、純色、漸變色、粒子和文字"), 4000)
             return
         made = []
         level = self.nodes.level
@@ -10064,6 +10064,9 @@ class MainWindow(QMainWindow):
                 if kind == "text":
                     nid = edit.add_graph_node(lvl, cid, eid, {"type": nodegraph.SOURCE, "kind": "text", "preset": media, **({"group": level} if level else {})}, x + 40 * i, y + 40 * i)
                     made.append(nid)
+                    continue
+                if kind == "filter":
+                    made.append(edit.add_graph_node(lvl, cid, eid, {**media, **({"group": level} if level else {})}, x + 40 * i, y + 40 * i))
                     continue
                 if kind == "asset":
                     nid = edit.add_graph_node(lvl, cid, eid, {"type": nodegraph.SOURCE, "kind": "shape", "asset": media, **({"group": level} if level else {})}, x + 40 * i, y + 40 * i)

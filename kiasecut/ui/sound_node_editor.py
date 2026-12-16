@@ -14,7 +14,7 @@ It looks and works as KiaseCut's node editor (and qpwgraph-kc, whose behaviours 
 import math
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QCursor, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PySide6.QtGui import QBrush, QColor, QCursor, QPainter, QPainterPath, QPainterPathStroker, QPen, QPolygonF
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsPathItem, QGraphicsProxyWidget, QGraphicsScene, QGraphicsView,
                                QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
@@ -431,6 +431,7 @@ class FrameItem(QGraphicsItem):
 
 class GraphView(QGraphicsView):
     mouse_area = "sound_node"                                # (按鍵行為: mousemap.py)
+    own_middle_drag = True                                   # (its own middle-button pan and zoom, not middledrag.py's)
     def __init__(self, editor):
         super().__init__()
         self.editor = editor
@@ -442,9 +443,12 @@ class GraphView(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setTransformationAnchor(QGraphicsView.NoAnchor)
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
-        self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
+        # (only what changed is painted again: the pictures in the nodes move at the screen's rate while playing, and a
+        # whole viewport each time - every node, link and the grid - was what made dragging while playing stutter)
+        self.setViewportUpdateMode(QGraphicsView.MinimalViewportUpdate)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
+        self._dots = (None, None)           # (columns, rows) -> QPolygonF of the grid's dots from (0, 0): drawBackground
         self.drag = None                    # {"mode": ..., ...}
         self.curve = None                   # the CurveField last pressed: Delete is for its selected keys
         self.nodes = {}                     # nid -> NodeItem / FrameItem
@@ -459,9 +463,15 @@ class GraphView(QGraphicsView):
             return
         p.setPen(QPen(QColor(255, 255, 255, 22), 2))
         x0, y0 = math.floor(rect.left() / GRID) * GRID, math.floor(rect.top() / GRID) * GRID
-        points = [QPointF(x0 + i * GRID, y0 + j * GRID) for i in range(int(rect.width() / GRID) + 2)
-                  for j in range(int(rect.height() / GRID) + 2)]
-        p.drawPoints(points)
+        z = self.zoom()                                     # (made once for the whole view at this zoom and moved where
+        view = self.viewport().rect()                       # they go; the part painted again is clipped)
+        size = (max(int(rect.width() / GRID), int(view.width() / z / GRID)) + 2,
+                max(int(rect.height() / GRID), int(view.height() / z / GRID)) + 2)
+        if self._dots[0] is None or size[0] > self._dots[0][0] or size[1] > self._dots[0][1]:
+            self._dots = (size, QPolygonF([QPointF(i * GRID, j * GRID) for i in range(size[0]) for j in range(size[1])]))
+        p.translate(x0, y0)
+        p.drawPoints(self._dots[1])
+        p.translate(-x0, -y0)
 
     # -- building --------------------------------------------------------------------------------
     def build(self, graph):
@@ -504,8 +514,10 @@ class GraphView(QGraphicsView):
     def set_selected(self, ids):
         self.editor.selected = set(ids)
         for nid, item in self.nodes.items():
-            item.selected_look = nid in self.editor.selected
-            item.update()
+            look = nid in self.editor.selected
+            if look != item.selected_look:                  # (a box dragged asks at every move: only what changed is painted)
+                item.selected_look = look
+                item.update()
 
     # -- finding -----------------------------------------------------------------------------------
     def zoom(self):
@@ -544,11 +556,12 @@ class GraphView(QGraphicsView):
         local = pos - item.pos()
         return next((r for r in getattr(item, "rows", ()) if r.rect.contains(local)), None)
 
-    def link_hit(self, pos, width=10.0, skip=()):
+    def link_hit(self, pos, width=10.0, skip=(), fits=None):
+        """The key of the link at pos (fits(key): only one it says yes to)."""
         stroker = QPainterPathStroker()
         stroker.setWidth(width / max(self.zoom(), 0.1))
         for key, link in self.links.items():
-            if key[0] not in skip and key[2] not in skip and stroker.createStroke(link.path()).contains(pos):
+            if key[0] not in skip and key[2] not in skip and (fits is None or fits(key)) and stroker.createStroke(link.path()).contains(pos):
                 return key
         return None
 
@@ -677,6 +690,48 @@ class GraphView(QGraphicsView):
         self.scene_.addItem(wire)
         self.drag = {"mode": "wire", "start": start, "wire": wire, "held": held, "to": None, "end": pos}
         self.move_wire(pos)
+        self.viewport().update()                            # (the sockets it cannot go to are drawn dim: drawForeground)
+
+    def unfit_sockets(self):
+        """[scene point] of the sockets the wire being dragged cannot be let go on (a sound into a number, a loop ...)."""
+        d = self.drag
+        if not d or d.get("mode") != "wire":
+            return []
+        if "unfit" in d:                                    # (worked out once a drag: the nodes do not move under it)
+            return d["unfit"]
+        graph = self.editor.graph()
+        if d["held"] is not None:
+            graph = dict(graph, links=[l for l in graph["links"] if l != d["held"]])
+        nid, is_input, i = d["start"]
+        got = []
+        for other, item in self.nodes.items():
+            if item.kind == "frame" or other == nid:
+                continue
+            if is_input:                                    # (to be let go on an output)
+                spots = [(j, item.socket_pos(False, j)) for j in range(len(item.out_at))]
+            else:
+                spots = [(j, item.socket_pos(True, j)) for j in range(len(item.in_at))] + \
+                        [(soundnodes.PARAM + row.name, item.pos() + row.dot) for row in getattr(item, "rows", ()) if row.dot is not None]
+            for j, at in spots:
+                link = (other, j, nid, i) if is_input else (nid, i, other, j)
+                if not soundnodes.can_link(graph, *link):
+                    got.append(at)
+        d["unfit"] = got
+        return got
+
+    def drawForeground(self, p, rect):
+        super().drawForeground(p, rect)
+        spots = self.unfit_sockets()
+        if not spots:
+            return
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(110, 110, 110, 200), 1))
+        p.setBrush(QColor(28, 28, 28, 235))
+        r = SOCKET_R + 0.5
+        for at in spots:
+            p.drawEllipse(at, r, r)
+        p.restore()
 
     def move_wire(self, pos):
         d = self.drag
@@ -741,11 +796,9 @@ class GraphView(QGraphicsView):
             nid = next(iter(d["start"]))
             item = self.nodes[nid]
             graph = self.editor.graph()
-            if item.kind != "frame" and soundnodes.inputs(item.node) and soundnodes.outputs(item.node) \
-                    and not any(nid in (l[0], l[2]) for l in graph["links"]):
-                d["over"] = self.link_hit(item.pos() + QPointF(item.w / 2, min(item.h / 2, 30)), 24.0, skip=(nid,))
-                if d["over"] and (soundnodes.is_param(d["over"][3]) or item.kind in soundnumbers.HEARING):  # (nothing goes into a number's wire)
-                    d["over"] = None
+            if item.kind != "frame" and soundnodes.outputs(item.node) and not any(nid in (l[0], l[2]) for l in graph["links"]):
+                d["over"] = self.link_hit(item.pos() + QPointF(item.w / 2, min(item.h / 2, 30)), 24.0, skip=(nid,),
+                                          fits=lambda key: soundnodes.insert_socket(graph, nid, key) is not None)
                 if d["over"]:
                     self.links[d["over"]].light(LINK_W)
 
@@ -834,6 +887,8 @@ class GraphView(QGraphicsView):
             self.finish_move()
             return
         self.drag = None
+        if mode == "wire":
+            self.viewport().update()
         if mode in ("pan", "zoom"):
             self.unsetCursor()
             if mode == "pan":

@@ -3507,7 +3507,7 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
         colors = (asset or {}).get("colors")
         if asset:
             preset = assets.get(asset.get("key", ""))
-            if node["kind"] != "shape" or preset is None or preset.cat != "shape":
+            if node["kind"] != "shape" or preset is None or preset.cat not in assets.NODE_CATS:
                 raise EditError(tr("這不是內建形狀"))
             asset = {"key": preset.key, "family": preset.family}
         node = {"type": nodegraph.SOURCE, "kind": node["kind"], **({"asset": asset} if asset else {}),
@@ -3571,12 +3571,17 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
             for q in d.params:
                 e["params"][nodegraph.param_key(nid, q.name)] = copy.deepcopy(q.default)
             c1, c2 = colors or ("#ffffff", "#000000")
-            e["params"][nodegraph.param_key(nid, "color")] = assets.to_rgba(c1)
-            if any(q.name == "stroke_color" for q in d.params):
-                e["params"][nodegraph.param_key(nid, "stroke_color")] = assets.to_rgba(c2, (0.0, 0.0, 0.0, 1.0))
-            made = assets.make(assets.get(asset["key"]), "#ffffff", "#000000", 1920, 1080)
+            preset = assets.get(asset["key"])
+            made = assets.make(preset, c1, c2, 1920, 1080)       # (a solid or gradient of the tab keeps its own colours, as on the timeline)
+            names = {q.name for q in d.params}
+            for k in ("color", "color2", "stroke_color"):
+                if k in names and k in made:
+                    e["params"][nodegraph.param_key(nid, k)] = assets.to_rgba(made[k], (0.0, 0.0, 0.0, 1.0))
             src = e["sources"][nid]
-            src["h"] = round(min(1.0, src["w"] * made["h"] / max(made["w"], 1)), 4)
+            if preset.cat == "shape":
+                src["h"] = round(min(1.0, src["w"] * made["h"] / max(made["w"], 1)), 4)
+            else:                                        # (a solid or gradient fills the clip's frame, as it fills the canvas on the timeline)
+                src["w"] = src["h"] = 1.0
     other = nodegraph.pair_of(node)
     if other is not None:                                # (a zone's input: its output comes with it, as Blender adds a zone)
         if inside:
@@ -3787,22 +3792,24 @@ def add_graph_node_feeding(proj, clip_id, effect_id, node, x, y, dst, socket):
 
 def connect_graph(proj, clip_id, effect_id, src, dst, socket, out=None):
     _, c = find(proj, clip_id)
-    _, g = _graph(c, effect_id)
+    e, g = _graph(c, effect_id)
     try:
         nodegraph.connect(g, src, dst, socket, out or None)
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
+    nodegraph.adapt_mix(g, e["params"], dst, socket)
 
 
 def relink_graph(proj, clip_id, effect_id, src, dst, socket, out, old_dst, old_socket):
     """Connect src -> dst.socket and free the place the link was picked up from (old_dst.old_socket): the link moves."""
     _, c = find(proj, clip_id)
-    _, g = _graph(c, effect_id)
+    e, g = _graph(c, effect_id)
     try:
         nodegraph.disconnect(g, old_dst, old_socket)
         nodegraph.connect(g, src, dst, socket, out or None)
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
+    nodegraph.adapt_mix(g, e["params"], dst, socket)
 
 
 def set_effect_overscan(proj, clip_id, effect_id, value):
@@ -4121,11 +4128,13 @@ def move_exposed_param(proj, clip_id, effect_id, name, delta):
 def insert_graph_node(proj, clip_id, effect_id, nid, src, dst, socket, out=None):
     """A node dropped on a link: the link goes through it."""
     _, c = find(proj, clip_id)
-    _, g = _graph(c, effect_id)
+    e, g = _graph(c, effect_id)
     try:
         nodegraph.insert_on_link(g, nid, src, dst, socket, out or None)
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
+    for l in [l for l in g["links"] if l["to"] == nid]:
+        nodegraph.adapt_mix(g, e["params"], nid, l["socket"])
 
 
 def add_graph_reroutes(proj, clip_id, effect_id, spots):

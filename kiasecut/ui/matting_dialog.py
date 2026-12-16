@@ -9,6 +9,7 @@ bitmap is kept. The frame at the playhead is cut first and shown with the result
 What it makes comes back as cutReady({"mode": "frame", "paths", "t_us", "feather"}) or ({"mode": "video", "frames": [(clip time, paths)],
 "feather"}); the main window puts it in the clip's mask and opens the path for editing with the pen. The models are downloaded by the
 download manager (downloads.py) when first needed: with a progress bar here, and 在背景下載 to close the window meanwhile."""
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
@@ -786,14 +787,23 @@ class MattingDialog(QDialog):
 
         def work(task):
             tracker = None
-            for i, t in enumerate(times):
-                if task.stop:
-                    raise matting.Cancelled()
-                task.step.emit(tr("整個片段去背 {i} / {n}…").format(i=i + 1, n=len(times)), i, len(times))
-                prob = shown if t == self.t else matting.engine().segment(matting.clip_frame(self.clip, t))
-                loops, size = matting.loops_of(prob, opts)
-                tracker = tracker or matting.Tracker(size, opts)
-                tracker.add(loops)
+            pool = ThreadPoolExecutor(1)                 # (the next frame is read while this one is cut: ffmpeg's seek + decode hide behind the network)
+            read = lambda t: None if t == self.t else matting.clip_frame(self.clip, t)
+            try:
+                ahead = pool.submit(read, times[0])
+                for i, t in enumerate(times):
+                    if task.stop:
+                        raise matting.Cancelled()
+                    task.step.emit(tr("整個片段去背 {i} / {n}…").format(i=i + 1, n=len(times)), i, len(times))
+                    rgb = ahead.result()
+                    if i + 1 < len(times):
+                        ahead = pool.submit(read, times[i + 1])
+                    prob = shown if rgb is None else matting.engine().segment(rgb)
+                    loops, size = matting.loops_of(prob, opts)
+                    tracker = tracker or matting.Tracker(size, opts)
+                    tracker.add(loops)
+            finally:
+                pool.shutdown(wait=True, cancel_futures=True)
             return [(t, paths or matting.hide_path()) for t, paths in zip(times, tracker.paths(smoothing))]
         self.run_task(work, self.clip_cut)
         self.cutting = True

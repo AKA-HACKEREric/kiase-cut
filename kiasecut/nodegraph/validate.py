@@ -87,8 +87,8 @@ class _Reader:
             got = [g for g in (self.source(a, o, seen) for a, o in ins) if g is not None]
             if not got:
                 return None
-            if all(g[1].outline or g[1].kind == K.OUTLINE for g in got):
-                return got[0]
+            if all(g[1].outline or g[1].kind == K.OUTLINE for g in got) or len({g[1].kind for g in got}) == 1:
+                return got[0]                                      # (all of one kind: that kind; else each keeps its own - _into_why)
         item = self.item_socket(nid, out, node)                    # (取第幾項: of the kind the list holds)
         if item is not None:
             return nid, item
@@ -367,6 +367,117 @@ def _cycle_links(graph):
     return [l for l in graph["links"] if l["from"] in comp and comp.get(l["to"]) == comp[l["from"]]] if comp else []
 
 
+def _switch_alts(rd, snid, seen=()):
+    """[(node, Socket)] of what a switch whose inputs are of different kinds may hand on: each input's own (through switches)."""
+    node = rd.nodes.get(snid)
+    if node is None or not G.is_switch(node) or snid in seen:
+        return []
+    got = []
+    for s, _l in G.sockets(node):
+        up = rd.feed.get((snid, s)) if not s.startswith(G.PARAM) else None
+        src = rd.source(*up) if up else None
+        if src is None:
+            continue
+        if src[1].kind == NT.ANY and G.is_switch(rd.nodes.get(src[0]) or {}):
+            got += _switch_alts(rd, src[0], seen + (snid,))
+        else:
+            got.append(src)
+    return got
+
+
+def _into_why(rd, src, single, held, to, socket, snid=None):
+    """Why what output Socket src gives (single: one value; held: (kind, outline) of a list's items) cannot go into `socket` of
+    node `to`; None when it can. snid: the node src is of - a switch with inputs of different kinds (each keeps its own, the
+    user's choice 2026-12-16) is wrong where one of them would be."""
+    if snid is not None and src.kind == NT.ANY:
+        for anid, alt in _switch_alts(rd, snid):
+            why = _into_why(rd, alt, single, rd.items(anid, alt.name) if alt.kind == K.LIST else None, to, socket)
+            if why:
+                return why
+    for _dnid, dst in rd.sinks(to, socket):
+        if held is not None and held[0] != K.FLOAT and dst.kind not in (K.LIST, NT.ANY):
+            # (a list of things where one thing is taken: its first item - checked as that item)
+            if mismatch(NT.Socket(src.name, src.label, held[0], NT.FIELD, outline=held[1]), dst, held[0] not in K.REF_KINDS):
+                return tr("{a}的列表不能接到{b}").format(a=kind_name(held[0]), b=kind_name(dst.kind))
+            continue
+        why = mismatch(src, dst, single)
+        if why:
+            return why
+    return None
+
+
+def _reach(graph, start, forward):
+    """The nodes start leads to along the links (forward) or that lead to it, start among them."""
+    nxt = {}
+    for l in graph["links"]:
+        a, b = (l["from"], l["to"]) if forward else (l["to"], l["from"])
+        nxt.setdefault(a, []).append(b)
+    seen, todo = {start}, [start]
+    while todo:
+        for m in nxt.get(todo.pop(), ()):
+            if m not in seen:
+                seen.add(m)
+                todo.append(m)
+    return seen
+
+
+def _without(graph, lifted):
+    """graph with the link into (node, socket) lifted taken out (a link picked up and being dragged)."""
+    if not lifted:
+        return graph
+    to, socket = lifted
+    names = G.spellings(graph, to, socket)
+    return dict(graph, links=[l for l in graph["links"] if not (l["to"] == to and l["socket"] in names)])
+
+
+def fits_into(graph, src, out="", lifted=None):
+    """For a link being dragged from output `out` of node src (lifted: the (node, socket) it was picked up from): fits(node,
+    socket) - whether letting it go on that input would make a good link (not a red one: the kinds go together, no loop)."""
+    graph = _without(graph, lifted)
+    rd = _Reader(graph)
+    got = rd.source(src, out or "")
+    up = _reach(graph, src, False)
+    if got is None:
+        return lambda to, socket: to not in up
+    snid, s = got
+    single = rd.single(src, out or "")
+    held = rd.items(snid, s.name) if s.kind == K.LIST else None
+    memo = {}
+
+    def fits(to, socket):
+        if to in up:
+            return False
+        key = (to, socket)
+        if key not in memo:
+            memo[key] = _into_why(rd, s, single, held, to, socket, snid) is None
+        return memo[key]
+    return fits
+
+
+def fits_from(graph, to, socket):
+    """For a link being dragged out of input `socket` of node `to` (to be let go on an output): fits(node, output) - whether that
+    output would make a good link into it."""
+    graph = _without(graph, (to, socket))
+    rd = _Reader(graph)
+    down = _reach(graph, to, True)
+    memo = {}
+
+    def fits(src, out):
+        if src in down:
+            return False
+        key = (src, out or "")
+        if key not in memo:
+            got = rd.source(src, out or "")
+            if got is None:
+                memo[key] = True
+            else:
+                snid, s = got
+                held = rd.items(snid, s.name) if s.kind == K.LIST else None
+                memo[key] = _into_why(rd, s, rd.single(src, out or ""), held, to, socket, snid) is None
+        return memo[key]
+    return fits
+
+
 def problems(graph, sources=None):
     """Every Problem of graph (as stored: with its groups). sources: the effect's e["sources"]."""
     nodes = graph.get("nodes") or {}
@@ -389,18 +500,9 @@ def problems(graph, sources=None):
         snid, src = got
         single = rd.single(l["from"], l.get("out") or "")
         held = rd.items(snid, src.name) if src.kind == K.LIST else None
-        for dnid, dst in rd.sinks(l["to"], l["socket"]):
-            if held is not None and held[0] != K.FLOAT and dst.kind not in (K.LIST, NT.ANY):
-                # (a list of things where one thing is taken: its first item - checked as that item)
-                why = mismatch(NT.Socket(src.name, src.label, held[0], NT.FIELD, outline=held[1]), dst, held[0] not in K.REF_KINDS)
-                if why:
-                    out.append(Problem(tr("{a}的列表不能接到{b}").format(a=kind_name(held[0]), b=kind_name(dst.kind)), link=link_key(l)))
-                    break
-                continue
-            why = mismatch(src, dst, single)
-            if why:
-                out.append(Problem(why, link=link_key(l)))
-                break
+        why = _into_why(rd, src, single, held, l["to"], l["socket"], snid)
+        if why:
+            out.append(Problem(why, link=link_key(l)))
     for nid, n in nodes.items():                                   # (組成列表: every item of the kind the first one is)
         if n["type"] == G.FILTER and n.get("ref") == MAKE_LIST:
             out += _mixed_items(rd, graph, nid, n)

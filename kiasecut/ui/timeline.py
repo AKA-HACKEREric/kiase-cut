@@ -117,6 +117,7 @@ from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEd
 from .. import build, components, curves, edit, features, project, shortcuts, transitions, waveform
 from ..session import Selection
 from ..i18n import tr
+from . import escapekey
 from .. import theme
 from . import appevents, habits, inertia, mousebind, touch, touchsize, viewglide, wheel
 from .params import param_menu
@@ -2189,8 +2190,7 @@ class Timeline(QWidget):
         c = self.selected
         if not (self.proj and c and self.isVisible() and self.underMouse() and self.drag is None):
             return None
-        w = QApplication.focusWidget()
-        if isinstance(w, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit)) or (isinstance(w, QComboBox) and w.isEditable()):
+        if escapekey.typing() is not None:               # (a node's words too: the focus is then the node editor's view)
             return None
         row = next((i for i, t in enumerate(self.rows) if any(k["id"] == c["id"] for k in t["clips"])), None)
         return None if row is None or project.locked(self.rows[row]) else (c, row)

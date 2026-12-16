@@ -139,6 +139,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, 
 from .. import assets, camera, components, curves, edit, fonts, gizmos, masks, mesh3d, nodegraph, project, render, shortcuts, sharedgl, textlayout, textvars
 from ..i18n import N_, tr
 from .. import theme
+from . import escapekey
 from . import appevents, icons, motion, mousebind, randomdialog, touch, typecaret, viewglide, wheel
 from ..canvasgeo import (ANGLE_SNAP, ROT_PX, Box, CanvasFrame, GroupBox, LayerFrame, MaskGeo, _text_sizes, base_size,  # noqa: F401
                          disp_size, gap_snaps, grabs, group_xf, inner_xf, is_identity, lift, snap_angle, snap_others, text_frame,
@@ -449,6 +450,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.gap_hover = None                   # several clips selected, the mouse over them: "group" / "handle"
         self.live = None                        # (group, values) shown while dragging
         self.zoom = 1.0                         # view zoom (1 = canvas fits the widget)
+        self.nav_drag = None                    # a middle-button pan while the left button holds a drag (the drag's own is self.drag)
         self.pan = QPointF(0, 0)                # view offset, screen px
         self._flat_view = None                  # (zoom, pan) of the flat view while the 3D view is on
         self.box_zoom = False                   # Shift+B: the next left drag is a box to zoom into
@@ -794,14 +796,36 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         a = self.W / self.H
         return (h * a, h) if w / max(1, h) > a else (w, w / a)
 
+    def _drag_anchor(self):
+        """(drag, the canvas point it has the pointer at, where the pointer is) of a drag going on - moving, resizing, a handle,
+        a marquee: whatever the left button holds - or None. A drag counts on the view as it was when it began; the wheel or
+        a middle-button drag changing the view meanwhile must not move what it holds (_drag_reanchor)."""
+        d = self.drag
+        if d is None or d.get("modal") or d["kind"] in ("pan", "zoomdrag", "zoombox") or "wrap_pan" not in d or "live" not in d:
+            return None
+        return d, QPointF(*self._to_canvas(d["live"])), d["live"] - self.pan + d["wrap_pan"]
+
+    def _drag_reanchor(self, anchor, pointer=None):
+        """The view changed (zoom, scroll, pan): the drag goes on from the same canvas point under the pointer (at `pointer`, else
+        where it was) - what it holds stays with the pointer as it did - instead of being thrown off by the new view."""
+        if anchor is None:
+            return
+        d, c, pos = anchor
+        pos = pos if pointer is None else pointer
+        q = self.canvas_to_widget(c.x(), c.y())
+        d["wrap_pan"] = pos + self.pan - q
+        d["live"] = QPointF(q)
+
     def zoom_to(self, z, at=None):
         """Zoom the view to z, the canvas point under at (widget px; the middle) staying there."""
+        anchor = self._drag_anchor()
         z = min(self.zoom_range[1], max(self.zoom_range[0], z))
         at = QPointF(self.width() / 2, self.height() / 2) if at is None else QPointF(at)
         cx, cy = self._to_canvas(at)
         self.zoom = z
         r = self._rect()
         self.pan += at - QPointF(r.x() + cx / self.W * r.width(), r.y() + cy / self.H * r.height())
+        self._drag_reanchor(anchor)
         self._view_changed()
 
     def view_target(self):
@@ -1001,13 +1025,17 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 self.view3d.wheel(n, act == "scroll", act == "hscroll")
             return
         if wheel.touchpad(e) and not e.modifiers() & Qt.ControlModifier:   # two-finger scroll: moves the view
+            anchor = self._drag_anchor()
             self.pan += QPointF(e.pixelDelta())
+            self._drag_reanchor(anchor)
             self._view_changed()
             return
         n = wheel.notch(e)
         act = mousebind.pick("preview", e, ("zoom", "scroll", "hscroll"))     # (按鍵行為: the wheel zooms, whatever the keys)
         if act in ("scroll", "hscroll") and n:                             # (Lunacy / Figma: it scrolls; 60 px a notch)
+            anchor = self._drag_anchor()
             self.pan += QPointF(n * 60, 0) if act == "hscroll" else QPointF(0, n * 60)
+            self._drag_reanchor(anchor)
             self._view_changed()
             return
         if n and act == "zoom":
@@ -1029,9 +1057,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         return super().event(e)
 
     def _typing(self):
-        w = QApplication.focusWidget()
-        return isinstance(w, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit)) or (
-            isinstance(w, QComboBox) and w.isEditable())
+        return escapekey.typing() is not None            # (a node's words too: the focus is then the node editor's view)
 
     def _view_key(self, e):
         """The view action of key event e, or None: only while the mouse is over the preview, as
@@ -2680,6 +2706,10 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             return
         self.glide.stop()
         nav = mousebind.pick(self.mouse_area(), e, ("pan", "zoom")) if self.interactive else None
+        if nav == "pan" and self._drag_anchor() is not None:          # (the left button holds something: the view moves under it, it stays with the pointer)
+            self.nav_drag = {"button": e.button(), "pos": self.wrap.pos(e), "pan": QPointF(self.pan)}
+            self.setCursor(Qt.ClosedHandCursor)
+            return
         if nav is not None:                                           # (按鍵行為) the middle button: Ctrl: zoom, else move the view
             zoom = nav == "zoom"
             self.drag = {"kind": "zoomdrag" if zoom else "pan", "pos": e.position(), "pan": QPointF(self.pan),
@@ -3318,6 +3348,12 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self.wrap.start()
             d["wrap_pan"] = QPointF(self.pan)
         pos = self.wrap.pos(e)
+        n = self.nav_drag
+        if n is not None and d["kind"] not in ("pan", "zoomdrag", "zoombox"):    # (the view moved by the middle button meanwhile)
+            anchor = self._drag_anchor()
+            self.pan = n["pan"] + pos - n["pos"]
+            self._drag_reanchor(anchor, pos)
+            self._view_changed()
         if d["kind"] == "pan":
             self.pan = d["pan"] + pos - d["pos"]
             self.glide.sample(pos.x(), pos.y())
@@ -3461,6 +3497,12 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 self.clipPicked.emit(hit.clip)
             self.contextRequested.emit(e.globalPosition().toPoint(), hit.clip["id"] if hit is not None else None)
             return
+        if self.nav_drag is not None:
+            ended = e is not None and e.button() == self.nav_drag["button"]
+            self.nav_drag = None
+            self.setCursor(Qt.CrossCursor if self.box_zoom else Qt.ArrowCursor)
+            if ended:                                  # (the middle button let go: the left one still holds what it holds)
+                return
         d, self.drag = self.drag, None
         self.wrap.stop(d and d.get("live"))            # (the pointer where the drag ended up)
         if d and d["kind"] in ("pan", "zoomdrag"):

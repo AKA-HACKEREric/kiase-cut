@@ -632,10 +632,10 @@ class NodeEditorTests(unittest.TestCase):
     def test_links_are_coloured_by_their_sockets_with_a_gradient_between_types(self):
         from kiasecut.ui import node_editor as ne
         def build(e):
-            m = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/math"}, 300, 150)
+            m = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/clamp"}, 300, 150, base="math")
             r = ng.add_node(e["graph"], {"type": ng.REROUTE}, 150, 150)
             ng.connect(e["graph"], "input", r, "src")
-            ng.connect(e["graph"], r, m, "b")
+            ng.connect(e["graph"], r, m, "src")         # (限制: a number socket that keeps its own colour - 數學's takes the picture's)
         ed = self.make(build)
         v = ed.view
         r = next(i for i in v.items_by_id.values() if isinstance(i, ne.RerouteItem))
@@ -731,6 +731,83 @@ class NodeEditorTests(unittest.TestCase):
         QTest.mouseRelease(v.viewport(), Qt.LeftButton, Qt.NoModifier, start + QPoint(30, 40))
         self.assertEqual(len(got), 1)
         self.assertEqual(list(got[0][1]), ["input"])
+
+    def _mouse(self, v, kind, pos, button, buttons):
+        from PySide6.QtGui import QMouseEvent
+        vp = v.viewport()
+        glob = QPointF(vp.mapToGlobal(pos.toPoint())) + (QPointF(pos) - QPointF(pos.toPoint()))      # (a fraction of a pixel in both)
+        APP.sendEvent(vp, QMouseEvent(kind, QPointF(pos), glob, button, buttons, Qt.NoModifier))
+        APP.processEvents()
+
+    def test_the_node_views_move_with_the_middle_button_themselves_not_as_a_scroll_area(self):
+        from kiasecut.ui import middledrag
+        ed = self.make()
+        self.assertIsNone(middledrag._area_at(ed.view.viewport()))          # (middledrag.py would scroll it, and the wheel meanwhile would scroll too)
+
+    def test_a_node_dragged_while_the_view_is_panned_stays_where_it_is(self):
+        from PySide6.QtCore import QEvent
+        ed = self.make()
+        v = ed.view
+        it = v.items_by_id["input"]
+        L, Mi, N = Qt.LeftButton, Qt.MiddleButton, Qt.NoButton
+        P, M, R = QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonRelease
+        start = QPointF(v.mapFromScene(it.mapToScene(40, 12)))
+        self._mouse(v, P, start, L, L)
+        p = start + QPointF(30, 20)
+        self._mouse(v, M, p, N, L)
+        at = QPointF(it.pos())
+        self._mouse(v, P, p, Mi, L | Mi)
+        for k in range(1, 4):                                 # (the middle button moves the view meanwhile: the node does not slide with it)
+            self._mouse(v, M, p + QPointF(30 * k, 17 * k), N, L | Mi)
+            self.assertEqual(it.pos(), at)
+        self.assertNotEqual(v.horizontalScrollBar().value(), 0)
+        self._mouse(v, R, p + QPointF(90, 51), Mi, L)
+        self._mouse(v, R, p + QPointF(90, 51), L, N)
+
+    def test_panning_by_fractions_of_a_pixel_does_not_lose_them(self):
+        from PySide6.QtCore import QEvent
+        ed = self.make()
+        v = ed.view
+        h0 = v.horizontalScrollBar().value()
+        at = QPointF(200.0, 200.0)
+        self._mouse(v, QEvent.MouseButtonPress, at, Qt.MiddleButton, Qt.MiddleButton)
+        for k in range(1, 51):                                # (50 moves of 0.4 px: 20 px in all, not 0 as each one rounds to)
+            self._mouse(v, QEvent.MouseMove, at + QPointF(0.4 * k, 0), Qt.NoButton, Qt.MiddleButton)
+        self.assertAlmostEqual(h0 - v.horizontalScrollBar().value(), 20, delta=1)          # (before the release: the glide goes on after it)
+        self._mouse(v, QEvent.MouseButtonRelease, at + QPointF(20, 0), Qt.MiddleButton, Qt.NoButton)
+
+    def test_the_wheel_zooms_while_something_is_dragged_whatever_it_does_otherwise(self):
+        import time
+        from PySide6.QtGui import QWheelEvent
+        from kiasecut import mousemap
+        self.addCleanup(mousemap.state.set, mousemap.BUILTIN, mousemap.default())
+        mousemap.state.set("user:x", [b for b in mousemap.default() if b.area != "node"] + list(mousemap.NODE_SCROLL["node"]))
+        ed = self.make()
+        v = ed.view
+        at = QPointF(300, 200)
+
+        def wheel(buttons):
+            APP.sendEvent(v.viewport(), QWheelEvent(at, QPointF(v.viewport().mapToGlobal(at.toPoint())), QPoint(), QPoint(0, 120),
+                                                    buttons, Qt.NoModifier, Qt.NoScrollPhase, False))
+            end = time.monotonic() + 0.5
+            while time.monotonic() < end:
+                APP.processEvents()
+                time.sleep(0.01)
+        z, y = v.transform().m11(), v.verticalScrollBar().value()
+        wheel(Qt.NoButton)                                     # (the wheel scrolls in this setting)
+        self.assertEqual(v.transform().m11(), z)
+        self.assertNotEqual(v.verticalScrollBar().value(), y)
+        wheel(Qt.LeftButton)                                   # (but while the left button holds something it zooms)
+        self.assertGreater(v.transform().m11(), z)
+        z, y = v.transform().m11(), v.verticalScrollBar().value()
+        wheel(Qt.MiddleButton)                                 # (and while the view is moved with the middle button)
+        self.assertGreater(v.transform().m11(), z)
+        self.assertEqual(v.verticalScrollBar().value(), y)
+
+    def test_the_node_list_is_left_of_the_graph_and_the_param_panel_right_of_it(self):
+        ed = self.make()
+        order = [ed.split.widget(i) for i in range(ed.split.count())]
+        self.assertEqual(order, [ed.picker, ed.view, ed.panel])
 
     def test_dragged_nodes_snap_to_the_grid(self):
         from kiasecut.ui import node_editor
@@ -1263,6 +1340,41 @@ class NodeEditorTests(unittest.TestCase):
         self.assertEqual((eid, ids, paths), ("e1", ["m1", "cmp:k1"], []))
         self.assertAlmostEqual(x, 50, delta=2)
         self.assertAlmostEqual(y, 60, delta=2)
+
+    def test_an_effect_of_the_vfx_tab_dragged_in_is_requested_as_a_filter_node(self):
+        import json
+        from kiasecut.ui.vfx_panel import FX_MIME
+        ed = self.make()
+        got = []
+        ed.addRequested.connect(lambda *a: got.append(a))
+        v = ed.view
+        at = QPointF(v.mapFromScene(QPointF(50, 60)))
+        for payload in (b"builtin:emboss", json.dumps({"effect": {"filter": "builtin:emboss", "params": {"strength": 2.0}}, "clip": "c1"}).encode()):
+            md = QMimeData()
+            md.setData(FX_MIME, payload)
+            v.dropEvent(QDropEvent(at, Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual([(a[0], a[1]["type"], a[1]["ref"]) for a in got], [("e1", ng.FILTER, "builtin:emboss")] * 2)
+        self.assertEqual(got[1][1]["set"], {"strength": 2.0})                     # (an effect off a clip: its settings come along)
+        for payload in (fx.GRAPH.encode(), b"builtin:no_such_thing", b'{"vfx": "nope"}'):
+            md = QMimeData()
+            md.setData(FX_MIME, payload)
+            self.assertFalse(v._takes(md), payload)
+
+    def test_a_particle_setting_dragged_in_is_requested_as_a_particle_system_node(self):
+        from kiasecut.ui.timeline import MEDIA_MIME
+        ed = self.make()
+        got, media = [], []
+        ed.addRequested.connect(lambda *a: got.append(a))
+        ed.mediaDropped.connect(lambda *a: media.append(a))
+        a = next(a for a in assets.ASSETS if a.cat == "particle")
+        md = QMimeData()
+        md.setData(MEDIA_MIME, assets.ident(a.key, "#ffffff", "#000000").encode())
+        v = ed.view
+        v.dropEvent(QDropEvent(QPointF(v.mapFromScene(QPointF(50, 60))), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual(media, [])
+        self.assertEqual(len(got), 1)
+        self.assertEqual((got[0][1]["type"], got[0][1]["ref"]), (ng.FILTER, "builtin:particle_system"))
+        self.assertEqual(got[0][1]["set"], assets.particle_values(a.key.split(".", 1)[1]))
 
     def test_the_node_picker_is_off_to_begin_with_and_lists_the_add_menus_nodes(self):
         ed = self.make()
@@ -1827,6 +1939,48 @@ class NodeEditorTests(unittest.TestCase):
         QTest.mouseRelease(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(target))
         self.assertEqual(got, [])
 
+    def test_a_value_node_lights_a_link_of_its_kind(self):
+        made = {}
+
+        def build(e):
+            g = e["graph"]
+            made["s"] = ng.add_node(g, {"type": ng.STRING, "value": "ab"}, -400, 300)
+            made["t"] = ng.add_node(g, {"type": ng.SOURCE, "kind": "text"}, 200, 300)
+            ng.connect(g, made["s"], made["t"], ng.TEXT_SOCKET)
+            made["r"] = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/str_repeat"}, -60, 600)
+        ed = self.make(build)
+        got = []
+        ed.insertRequested.connect(lambda *a: got.append(a))
+        v = ed.view
+        a, b = v.items_by_id[made["s"]].output_pos(), v.items_by_id[made["t"]].input_pos(ng.TEXT_SOCKET)
+        it = v.items_by_id[made["r"]]
+        grab = it.mapToScene(40, 12)
+        target = grab + ((a + b) / 2 - QPointF(it.w / 2, 30) - it.pos())
+        QTest.mousePress(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(grab))
+        QTest.mouseMove(v.viewport(), v.mapFromScene(target))
+        self.assertIsNotNone(v.over)                                     # (重複字串 on a link of words: lit)
+        QTest.mouseRelease(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(target))
+        self.assertEqual(len(got), 1)
+
+    def test_a_dragged_link_dims_the_sockets_it_would_be_red_at(self):
+        made = {}
+
+        def build(e):
+            made["t"] = ng.add_node(e["graph"], {"type": ng.SOURCE, "kind": "text"}, 200, 300)
+            made["x"] = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/exposure"}, 200, -300)
+        ed = self.make(build)
+        v = ed.view
+        start = v.items_by_id["input"].output_pos()
+        QTest.mousePress(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(start))
+        QTest.mouseMove(v.viewport(), v.mapFromScene(start + QPointF(60, 40)))
+        self.assertIsNotNone(v.rubber)
+        dim = v._unfit()
+        self.assertIn(v.items_by_id[made["t"]].input_pos(ng.TEXT_SOCKET), dim)      # (a picture does not go into words)
+        self.assertNotIn(v.items_by_id[made["x"]].input_pos("src"), dim)
+        self.assertTrue(v.cancel_drag())                                  # (let go in the empty would open the add menu)
+        self.assertIsNone(v.link_fit)
+        QTest.mouseRelease(v.viewport(), Qt.LeftButton, Qt.NoModifier, v.mapFromScene(start + QPointF(60, 40)))
+
     def test_a_loop_zones_sockets_take_the_colour_of_what_is_linked_in(self):
         from kiasecut.ui.node_style import SOCKET_COLORS
         made = {}
@@ -1837,7 +1991,7 @@ class NodeEditorTests(unittest.TestCase):
             made["s"] = ng.add_node(g, {"type": ng.STRING, "value": "x"}, -200, 200)
         ed = self.make(build)
         a, b = ed.view.items_by_id[made["a"]], ed.view.items_by_id[made["b"]]
-        self.assertEqual([a.in_colour("src"), a.out_colour("element"), b.out_colour("")], [SOCKET_COLORS["image"]] * 3)
+        self.assertEqual([a.in_colour("src"), a.out_colour("element"), b.out_colour("")], [SOCKET_COLORS["other"]] * 3)     # (nothing linked: takes anything)
         ng.connect(ed.graph, made["s"], made["a"], "src")
         ed.view.colour_links()
         self.assertEqual([a.in_colour("src"), a.out_colour("element"), a.out_colour("prev"), b.in_colour("src"), b.out_colour("")],

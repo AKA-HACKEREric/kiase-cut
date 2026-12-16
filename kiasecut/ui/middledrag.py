@@ -5,7 +5,7 @@ One watcher on the whole program does it for every scroll area - panels, lists, 
 dialogs - so none needs code of its own. The area dragged is the nearest one around the press
 that can scroll at all: a text box or list with nothing to scroll hands it on to the panel it
 sits in. Widgets that drag their own view with the middle button (the timeline, the preview, the
-curve editor) are not in a scroll area and keep it. Which button and keys drag is 按鍵行為's (mousemap.py): 平移畫面 in
+curve editor) are not in a scroll area and keep it; the node editors' views are, and say `own_middle_drag`. Which button and keys drag is 按鍵行為's (mousemap.py): 平移畫面 in
 the area of the scroll area (its `mouse_area`, else 面板・清單) - the middle button by default, any keys held; a scroll area
 whose own view does something else with them keeps the press (the node editor's Alt: its background picture). A press
 on a scroll bar is left to it.
@@ -79,6 +79,8 @@ def _area_at(w):
             area = make()
             if area is not None:
                 return area
+        if isinstance(w, QAbstractScrollArea) and inner is w.viewport() and getattr(w, "own_middle_drag", False):
+            return None                                    # (a view that moves itself with the middle button, as the preview does: wrapped, gliding, the wheel zooming)
         if isinstance(w, QAbstractScrollArea) and inner is w.viewport() and (
                 w.horizontalScrollBar().maximum() > w.horizontalScrollBar().minimum()
                 or w.verticalScrollBar().maximum() > w.verticalScrollBar().minimum()):
