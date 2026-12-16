@@ -1,14 +1,12 @@
 // @filter 透視
 // @category 變換
 // @library 變形
-// @description 把畫面沿著一個斜的平面擺：四個角（0~1，左下角是 0,0，Y 向上，像 Blender 的「四角定位」Corner Pin）決定整張圖貼到哪個四邊形上。反向是倒過來：把四個角圍住的那塊拉平成整個畫面。先反向拉平、在平的畫面上擺東西、再用同樣的四個角貼回去，東西就沿著那個平面對齊。平面輸出是貼上去的範圍
+// @description 把畫面沿著一個斜的平面擺：四個角（0~1，左下角是 0,0，Y 向上，像 Blender 的「四角定位」Corner Pin）是畫面的四個角要貼到哪裡，畫面外面的部分（延伸範圍裡的）也跟著同一個透視變形，角也可以拉到畫面外。反向是倒過來：把四個角圍住的那塊拉平成整個畫面。先反向拉平、在平的畫面上擺東西、再用同樣的四個角貼回去，東西就沿著那個平面對齊
 // @source 圖像
 // @input ul "左上"
 // @input ur "右上"
 // @input ll "左下"
 // @input lr "右下"
-// @output image "圖像"
-// @output plane "平面"
 // @param mode menu 四角定位 "四角定位|反向（拉平）" "模式"
 // @param p_ul vec2 0,1 -10 10 "左上"
 // @param p_ur vec2 1,1 -10 10 "右上"
@@ -20,7 +18,6 @@
 // @socket in ur vector
 // @socket in ll vector
 // @socket in lr vector
-// @socket out plane float
 
 // KiaseCut's own (the corners as Blender's Corner Pin takes them). gizmos.py gives the four corners handles on the preview.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -66,25 +63,18 @@ vec4 sample_(vec2 q) {                               // q: uv of the picture (y 
     return src(q);
 }
 
+// Both ways the whole picture goes through the one homography - the frame onto the quad, and what the picture has past the frame
+// (延伸範圍) on round it - so nothing is cut at the frame's edge; only what is behind the vanishing line is left out.
 vec4 effect(vec2 uv) {
     mat3 m = square_to_quad(corner(input_ll(uv), p_ll), corner(input_lr(uv), p_lr), corner(input_ur(uv), p_ur), corner(input_ul(uv), p_ul));
     vec2 p = vec2(uv.x, 1.0 - uv.y);                                   // (Y up)
-    float cover;
-    vec2 q;
-    if (mode == 0) {                                                   // 四角定位: where in the square this point of the quad is
-        vec3 s3 = inverse(m) * vec3(p, 1.0);
-        vec2 s = s3.xy / s3.z;
-        vec2 fw = max(fwidth(s), vec2(1e-6));                          // (a soft edge a pixel wide)
-        vec2 e = clamp(min(s, 1.0 - s) / fw + 0.5, 0.0, 1.0);
-        bool front = dot(vec3(m[0][2], m[1][2], 1.0), vec3(s, 1.0)) > 0.0;    // (not the mirror image behind the vanishing line)
-        cover = front && s3.z != 0.0 ? e.x * e.y : 0.0;
-        q = vec2(s.x, 1.0 - s.y);
-    } else {                                                           // 反向: the square is the frame, read from the quad
-        vec3 w = m * vec3(p, 1.0);
-        q = w.z > 0.0 ? vec2(w.x / w.z, 1.0 - w.y / w.z) : vec2(-1.0);
-        cover = w.z > 0.0 && in_picture(q) ? 1.0 : 0.0;
-    }
-    if (output_index == 1) return vec4(vec3(cover), 1.0);
-    if (cover <= 0.0) return vec4(0.0);
-    return sample_(mode == 0 ? clamp(q, 0.0, 1.0) : q) * cover;
+    vec3 w = mode == 0 ? inverse(m) * vec3(p, 1.0) : m * vec3(p, 1.0);   // (四角定位: where in the picture this point of the quad is; 反向: the other way)
+    vec2 s = w.xy / (abs(w.z) < 1e-9 ? 1e-9 : w.z);
+    vec2 q = vec2(s.x, 1.0 - s.y);
+    vec2 fw = max(fwidth(q), vec2(1e-6));                              // (before any return: a soft edge a pixel wide where the picture ends)
+    vec2 lo = -ov_off / ov_scale, hi = (1.0 - ov_off) / ov_scale;      // (the picture with its 延伸範圍, as in_picture)
+    vec2 e = clamp(min(q - lo, hi - q) / fw + 0.5, 0.0, 1.0);
+    vec2 at = mode == 0 ? s : p;                                       // (a point of the picture, Y up: on the side of the vanishing line the picture is on)
+    if (abs(w.z) < 1e-9 || dot(vec3(m[0][2], m[1][2], 1.0), vec3(at, 1.0)) <= 0.0 || e.x * e.y <= 0.0) return vec4(0.0);
+    return sample_(clamp(q, lo, hi)) * (e.x * e.y);
 }

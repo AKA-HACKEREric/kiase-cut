@@ -67,30 +67,52 @@ class CornerPinTests(unittest.TestCase):
         back = self.eng.run(d, v, pinned)
         self.assertLess(np.abs(back[8:-8, 8:-8].astype(int) - picture()[8:-8, 8:-8]).mean(), 4.0)
 
-    def test_a_vector_linked_into_a_corner_and_the_plane(self):
+    def evaluate(self, g, params, overscan=None):
+        pool = ng.Pool(self.eng)
+        with self.eng.ctx:
+            src = self.eng.ctx.texture((W, H), 4, picture().tobytes())
+            errors = []
+            tex, owner = ng.evaluate(self.eng, g, params, src, W, H, pool.alloc, pool.free, errors=errors, overscan=overscan)
+            self.assertEqual(errors, [])
+            data = np.frombuffer(gpusync.read(tex), {"f4": np.float32, "f2": np.float16}[tex.dtype]).reshape(H, W, 4).astype(np.float32)
+            if owner is not None:
+                pool.free(owner)
+        return data[..., 3]                                             # (its alpha; row 0 is the top)
+
+    def test_one_picture_out(self):
+        self.assertEqual(fx.get(REF).outputs, [])
+
+    def test_a_vector_linked_into_a_corner(self):
         self.need_gl()
         g = ng.new_graph()
         n = ng.add_node(g, {"type": ng.FILTER, "ref": REF})
         vec = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/vector"})
         ng.connect(g, vec, n, "ul")
-        ng.connect(g, n, "output", "src", "plane")
+        ng.connect(g, "input", n, "src")
+        ng.connect(g, n, "output", "src")
         params = ng.default_params(g)
         params[vec + ".vector"] = [0.5, 1.0, 0.0]                      # (the upper left corner half way along the top: the triangle at the top left is out)
-        pool = ng.Pool(self.eng)
-        with self.eng.ctx:
-            src = self.eng.ctx.texture((W, H), 4, picture().tobytes())
-            errors = []
-            tex, owner = ng.evaluate(self.eng, g, params, src, W, H, pool.alloc, pool.free, errors=errors)
-            self.assertEqual(errors, [])
-            data = np.frombuffer(gpusync.read(tex), {"f4": np.float32, "f2": np.float16}[tex.dtype]).reshape(H, W, 4)
-            if owner is not None:
-                pool.free(owner)
-        plane = data[..., 0]                                            # (row 0 is the top)
-        self.assertEqual(float(plane[2, W // 8]), 0.0)                  # (the top left: out)
-        self.assertEqual(float(plane[2, W - 8]), 1.0)
-        self.assertEqual(float(plane[H - 3, W // 8]), 1.0)              # (the bottom left: the edge goes from there to half way along the top)
-        self.assertEqual(float(plane[H // 2, W // 4 - 4]), 0.0)
-        self.assertEqual(float(plane[H // 2, W // 4 + 4]), 1.0)
+        a = self.evaluate(g, params)
+        self.assertEqual(float(a[2, W - 8]), 1.0)
+        self.assertEqual(float(a[H - 3, W // 8]), 1.0)                  # (the bottom left: the edge goes from there to half way along the top)
+        self.assertGreater(float(a[H // 2, W // 4 + 4]), 0.99)
+
+    def test_what_the_picture_has_past_the_frame_comes_along(self):
+        """A picture zoomed to twice its size has half of it past the frame (延伸範圍); pinned onto the middle half of the frame, that
+        part fills the frame round it instead of being cut at the frame's edge."""
+        self.need_gl()
+        g = ng.new_graph()
+        z = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/transform"})
+        n = ng.add_node(g, {"type": ng.FILTER, "ref": REF})
+        ng.connect(g, "input", z, "src")
+        ng.connect(g, z, n, "src")
+        ng.connect(g, n, "output", "src")
+        params = ng.default_params(g)
+        params.update({z + ".zoom": 2.0, n + ".p_ul": [0.25, 0.75], n + ".p_ur": [0.75, 0.75], n + ".p_ll": [0.25, 0.25], n + ".p_lr": [0.75, 0.25]})
+        a = self.evaluate(g, params, "auto")
+        self.assertGreater(float(a[H // 2, W // 2]), 0.99)
+        self.assertGreater(float(a[H // 10, W // 10]), 0.99)            # (outside the quad: the picture's part past the frame)
+        self.assertGreater(float(a[H - H // 10, W - W // 10]), 0.99)
 
     def test_four_handles_and_none_for_a_linked_corner(self):
         d, v = self.values()

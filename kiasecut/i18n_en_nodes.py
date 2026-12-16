@@ -1176,7 +1176,6 @@ TEXTS = {
     "兩點關係": "Two Points",
     "四角定位": "Corner Pin",
     "反向（拉平）": "Reverse (unwarp)",
-    "平面": "Plane",
     "座標轉換": "Convert Coordinates",
     "曲線上取點": "Point on Curve",
     "X／角度": "X / angle",
