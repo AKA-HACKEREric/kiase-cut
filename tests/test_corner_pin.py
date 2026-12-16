@@ -186,5 +186,56 @@ class CornerPinTests(unittest.TestCase):
         self.assertNotIn("position", [h["param"] for h in gizmos.handles(own, 0.0, 200.0, 100.0)])
 
 
+    # a source node's frame on the plane (編輯位置 of a text through 透視)
+
+    def test_pin_warp_is_where_the_shader_puts_a_point(self):
+        self.need_gl()
+        d = fx.get(REF)
+        for (px, py), pos, ang, z in (((0, 0), [0, 0], 0, 1), ((30, -15), [20, 10], 30, 1.5), ((-50, 25), [-30, -5], -45, 0.7)):
+            yy, xx = np.mgrid[0:H, 0:W]
+            pic = np.zeros((H, W, 4), np.uint8)
+            pic[(abs(xx - (W / 2 + px)) < 2) & (abs(yy - (H / 2 + py)) < 2)] = 255
+            _, v = self.values(**QUAD, position=[float(pos[0]), float(pos[1])], angle=float(ang), zoom=float(z))
+            a = self.eng.run(d, v, pic)[..., 3].astype(float)
+            ys, xs = np.nonzero(a)
+            w = a[ys, xs]
+            got = ((xs * w).sum() / w.sum() + 0.5 - W / 2, (ys * w).sum() / w.sum() + 0.5 - H / 2)
+            m = gizmos.pin_warp({"params": dict(QUAD, position=pos, angle=ang, zoom=z)}, d, 0.0, W, H) @ np.array([px, py, 1.0])
+            self.assertAlmostEqual(got[0], m[0] / m[2], delta=0.6)
+            self.assertAlmostEqual(got[1], m[1] / m[2], delta=0.6)
+
+    def graph_with_text(self):
+        g = ng.new_graph()
+        g["links"] = [l for l in g["links"] if l["to"] != "output"]
+        txt = ng.add_node(g, {"type": "source", "kind": "text"})
+        pin = ng.add_node(g, {"type": ng.FILTER, "ref": REF})
+        over = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/alpha_over"})
+        ng.connect(g, txt, pin, "src")
+        ng.connect(g, "input", over, "src")
+        ng.connect(g, pin, over, "b")
+        ng.connect(g, over, "output", "src")
+        params = ng.default_params(g)
+        params.update({pin + "." + k: v for k, v in QUAD.items()})
+        return {"id": "e", "graph": g, "params": params}, txt, pin, over
+
+    def test_a_source_through_one_pin_is_on_its_plane(self):
+        e, txt, pin, _over = self.graph_with_text()
+        w = gizmos.source_warp(e, txt, 0.0, 200.0, 100.0)
+        own = gizmos.node_effect(e, pin)
+        self.assertTrue(np.allclose(w, gizmos.pin_warp(own, fx.def_of(own), 0.0, 200.0, 100.0)))
+        self.assertIsNone(gizmos.source_warp(e, "input", 0.0, 200.0, 100.0))           # (the input goes round the pin: flat)
+
+    def test_no_plane_when_the_way_is_not_known(self):
+        e, txt, pin, over = self.graph_with_text()
+        e["params"][pin + ".mode"] = "反向（拉平）"
+        self.assertIsNone(gizmos.source_warp(e, txt, 0.0, 200.0, 100.0))
+        e, txt, pin, over = self.graph_with_text()
+        rot = ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/rotate"})
+        e["params"].update(ng.default_params(e["graph"]))
+        ng.connect(e["graph"], txt, rot, "src")                  # (a second way out of the text, turned: which of the two?)
+        ng.connect(e["graph"], rot, over, "src")
+        self.assertIsNone(gizmos.source_warp(e, txt, 0.0, 200.0, 100.0))
+
+
 if __name__ == "__main__":
     unittest.main()

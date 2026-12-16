@@ -681,6 +681,9 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             m = edit.holder(clip, self.mask_group)
         except (edit.EditError, KeyError):
             return None
+        warp = self._source_warp(clip)                   # (a node's source put through a 透視 after it: its frame on that plane)
+        if warp is not None:
+            m = dict(m, warp=warp)
         if m.get("kind") == "text":                      # (a text node's frame is what its words take up, as a text clip's box is)
             box = self.selected_box()
             info = box is not None and box.clip["id"] == clip["id"] and text_node(clip, self.mask_group, box.t)
@@ -694,6 +697,26 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                                         curves.value(m["fit"], box.t))
                 return dict(m, anchor_size=size)
         return m
+
+    def _source_warp(self, clip):
+        """The QTransform (clip px -> clip px, with perspective) a 透視 node puts the source node being placed through
+        (gizmos.source_warp), or None."""
+        if not self.mask_group.startswith("fxsrc:"):
+            return None
+        box = self.selected_box()
+        if box is None or box.clip["id"] != clip["id"]:
+            return None
+        eid, _, nid = self.mask_group[6:].partition(":")
+        e = next((x for x in clip.get("effects") or [] if x["id"] == eid), None)
+        if e is None or not isinstance(e.get("graph"), dict):
+            return None
+        try:
+            w = gizmos.source_warp(e, nid, box.t, box.dw, box.dh)
+        except Exception:
+            return None
+        if w is None:
+            return None
+        return QTransform(w[0][0], w[1][0], w[2][0], w[0][1], w[1][1], w[2][1], w[0][2], w[1][2], w[2][2])
 
     def _source_node(self, clip):
         """The source node (shape, text, picture, video...) whose place mask mode edits, or None: it has an anchor (錨點)."""
@@ -2901,7 +2924,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             a, b = QPointF(v * g.dw / 2, -reach), QPointF(v * g.dw / 2, reach)
         else:
             a, b = QPointF(-reach, -v * g.dh / 2), QPointF(reach, -v * g.dh / 2)
-        xf = box.xf()
+        xf = g.cxf
         return xf.map(a), xf.map(b)
 
     def _snap_mask(self, kind, vals, g, box, free, keep=None):
@@ -2914,6 +2937,16 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         k = self._kd()
         tx = SNAP_PX * k / max(g.dw / 2 * abs(box.s), 1e-6)       # canvas px -> half-material units
         ty = SNAP_PX * k / max(g.dh / 2 * abs(box.sy), 1e-6)
+        if g.m.get("warp") is not None:                          # (on a 透視's plane: as many px on the screen where it is, not on the flat picture)
+            c, bxf = g.local.map(QPointF(0, 0)), box.xf()
+            for i, step in enumerate((QPointF(1, 0), QPointF(0, 1))):
+                seen = g.cxf.map(c + step) - g.cxf.map(c)
+                flat = bxf.map(c + step) - bxf.map(c)
+                r = math.hypot(seen.x(), seen.y()) / max(math.hypot(flat.x(), flat.y()), 1e-9)
+                if i == 0:
+                    tx /= max(r, 1e-3)
+                else:
+                    ty /= max(r, 1e-3)
         upright = abs(g.rot) % 180 < 0.01                         # edges line up with the clip's
         guides = []
         if kind == "move":
@@ -3049,7 +3082,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             return "transform", {"scale": round(scale(box.s), 4), "scale_y": round(scale(box.sy), 4)}
         # mask handles work in the clip's own frame (they move and turn with the clip)
         g = d["geo"]
-        inv, _ = box.xf().inverted()
+        inv, _ = g.cxf.inverted()                              # (on a 透視's plane: back through it, to the flat picture)
         p0, p1 = inv.map(d["m0"]), inv.map(m)
         if kind == "move":
             ox, oy = g.off[0] / (g.dw / 2), -g.off[1] / (g.dh / 2)    # (the centre is what snaps; cx / cy place the anchor)

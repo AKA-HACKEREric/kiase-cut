@@ -304,11 +304,11 @@ def square_to_quad(p0, p1, p2, p3):
     return np.array([[a[0], b[0], p0[0]], [a[1], b[1], p0[1]], [g, h, 1.0]])
 
 
-def plane_handle(e, d, t, bw, bh):
-    """透視's 在平面上 handle: where the picture's middle is on the plane (its 位置 through the four corners); dragged, the point under the
-    pointer is taken back onto the plane. None in 反向, while 位置 is linked, or while a corner is linked to something not a 矢量 node."""
+def plane_of(e, d, t):
+    """透視's plane: the 3x3 (numpy) taking the unit square (Y up) to its four corners at clip time t, or None - in 反向, or while a corner
+    is linked to something not a 矢量 node (its value is not known here)."""
     import numpy as np
-    if e["params"].get("mode", "四角定位") != "四角定位" or "position" in e.get("taken", ()):
+    if e["params"].get("mode", "四角定位") != "四角定位":
         return None
     fed, corners = e.get("fed") or {}, []
     for name in CORNERS:
@@ -322,13 +322,38 @@ def plane_handle(e, d, t, bw, bh):
             return None
         corners.append(v)
     m = square_to_quad(*corners)
-    try:
-        inv = np.linalg.inv(m)
-    except np.linalg.LinAlgError:
+    return m if abs(np.linalg.det(m)) > 1e-12 else None
+
+
+def pin_warp(e, d, t, bw, bh):
+    """Where 透視 puts the points of the picture it is given: 3x3 (numpy, column vectors) taking a point of the bw x bh picture (px from its
+    middle, y down) to the picture it gives (the same) - its 在平面上 place, then the plane. None when not known (see plane_of, or 位置 /
+    角度 / 縮放 linked)."""
+    import numpy as np
+    m = plane_of(e, d, t)
+    if m is None or any(k in e.get("taken", ()) for k in ("position", "angle", "zoom")):
         return None
+    pos = _vec(_value(e, d, "position", t)[0]) or [0.0, 0.0]
+    a = math.radians(float(_value(e, d, "angle", t)[0] or 0.0))
+    z = float(_value(e, d, "zoom", t)[0] or 1.0)
+    cs, sn = math.cos(a), math.sin(a)
+    place = np.array([[cs * z, sn * z, pos[0]], [-sn * z, cs * z, -pos[1]], [0.0, 0.0, 1.0]])     # (as the shader undoes it: turned, sized, moved)
+    to_unit = np.array([[1.0 / bw, 0.0, 0.5], [0.0, -1.0 / bh, 0.5], [0.0, 0.0, 1.0]])            # (px, y down -> the square, Y up)
+    to_px = np.array([[bw, 0.0, -0.5 * bw], [0.0, -bh, 0.5 * bh], [0.0, 0.0, 1.0]])
+    return to_px @ m @ to_unit @ place
+
+
+def plane_handle(e, d, t, bw, bh):
+    """透視's 在平面上 handle: where the picture's middle is on the plane (its 位置 through the four corners); dragged, the point under the
+    pointer is taken back onto the plane. None in 反向, while 位置 is linked, or while a corner is linked to something not a 矢量 node."""
+    import numpy as np
+    if "position" in e.get("taken", ()):
+        return None
+    m = plane_of(e, d, t)
     pos = _vec(_value(e, d, "position", t)[0])
-    if not pos:
+    if m is None or not pos:
         return None
+    inv = np.linalg.inv(m)
     w = m @ np.array([pos[0] / bw + 0.5, pos[1] / bh + 0.5, 1.0])
     if w[2] <= 1e-9:                                           # (past the vanishing line: not on the picture)
         return None
@@ -342,6 +367,46 @@ def plane_handle(e, d, t, bw, bh):
         x, y = float((s[0] / s[2] - 0.5) * bw), float((s[1] / s[2] - 0.5) * bh)
         return {"position": [round(_clamp(x, lo, hi), 1), round(_clamp(y, lo, hi), 1)]}
     return _custom("position", at, "round", tr("位置"), apply)
+
+
+MOVERS = ("builtin:nodes/rotate", "builtin:nodes/transform", "builtin:nodes/map_uv", "builtin:transform", "builtin:scale",
+          "builtin:translate", "builtin:nodes/flip", "builtin:blender_lens_distortion")     # (what moves a picture in a way not followed here)
+
+
+def source_warp(e, nid, t, bw, bh):
+    """Where the picture of source node nid (a text, a shape, a picture... of node effect e) ends up through the 透視 nodes after it: 3x3
+    (numpy, px from the middle, y down), or None - when nothing after it moves the picture, or it is not known how: not every way from it
+    to the effect's output goes through the same one 透視 (四角定位, by its 圖像 input), or something else on the way moves pictures."""
+    g = e.get("graph") or {}
+    nodes, links = g.get("nodes") or {}, g.get("links") or []
+    found = set()
+
+    def walk(at, pins, seen):
+        if at == "output":
+            found.add(pins)
+            return
+        if at in seen or len(found) > 1:
+            return
+        for l in links:
+            if l["from"] != at:
+                continue
+            node = nodes.get(l["to"]) or {}
+            ref = node.get("ref")
+            if ref in MOVERS:
+                found.add(("?",))
+                continue
+            here = pins + ((l["to"],) if ref == CORNER_PIN and l["socket"] == "src" else ())
+            walk(l["to"], here, seen | {at})
+    walk(nid, (), frozenset())
+    if len(found) != 1:
+        return None
+    pins = next(iter(found))
+    if len(pins) != 1 or pins == ("?",):
+        return None
+    own = node_effect(e, pins[0])
+    if own is None:
+        return None
+    return pin_warp(own, fx.def_of(own), t, bw, bh)
 
 
 def spec_of(ref):
