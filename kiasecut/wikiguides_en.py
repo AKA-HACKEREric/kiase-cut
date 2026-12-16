@@ -225,7 +225,8 @@ GUIDES_EDIT = {
 <h3>Project manager</h3>
 <p>When KiaseCut starts without a project, you see the <b>project manager</b> first: each project is a card, with the most recently saved first. File ▸ Project manager ({{key:file.project_manager|Ctrl+Shift+O}}) opens it too.</p>
 <ul>
-<li>It has a search field at the top; projects can go into folders (double-click a folder card to go in, "Up one level" to come back), and "New folder" and "New project…" are here.</li>
+<li>It has a search field at the top; projects can go into folders (double-click a folder card to go in, click the path above or the folder tree on the left to come back), and "Add" at the bottom left makes a new project or folder.</li>
+<li>The "Auto-saves" folder card holds the backups the program saves by itself; the program's other own folders are not shown here. "Close current project" and "Settings…" are in the ⋯ at the top right.</li>
 <li>Right-click a card to rename it, duplicate it, move it to another folder (or just drag it onto a folder card), delete it (to the Recycle Bin) or show its folder.</li>
 <li>Double-click a card to open the project; "Open another project…" opens one that is not in the list.</li>
 <li>Project thumbnail: File ▸ Use this frame as project thumbnail saves the frame the preview is showing.</li>

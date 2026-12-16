@@ -14,7 +14,7 @@ It looks and works as KiaseCut's node editor (and qpwgraph-kc, whose behaviours 
 import math
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QCursor, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PySide6.QtGui import QBrush, QColor, QCursor, QPainter, QPainterPath, QPainterPathStroker, QPen, QPolygonF
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsPathItem, QGraphicsProxyWidget, QGraphicsScene, QGraphicsView,
                                QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
@@ -443,9 +443,12 @@ class GraphView(QGraphicsView):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setTransformationAnchor(QGraphicsView.NoAnchor)
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
-        self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
+        # (only what changed is painted again: the pictures in the nodes move at the screen's rate while playing, and a
+        # whole viewport each time - every node, link and the grid - was what made dragging while playing stutter)
+        self.setViewportUpdateMode(QGraphicsView.MinimalViewportUpdate)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMouseTracking(True)
+        self._dots = (None, None)           # (columns, rows) -> QPolygonF of the grid's dots from (0, 0): drawBackground
         self.drag = None                    # {"mode": ..., ...}
         self.curve = None                   # the CurveField last pressed: Delete is for its selected keys
         self.nodes = {}                     # nid -> NodeItem / FrameItem
@@ -460,9 +463,15 @@ class GraphView(QGraphicsView):
             return
         p.setPen(QPen(QColor(255, 255, 255, 22), 2))
         x0, y0 = math.floor(rect.left() / GRID) * GRID, math.floor(rect.top() / GRID) * GRID
-        points = [QPointF(x0 + i * GRID, y0 + j * GRID) for i in range(int(rect.width() / GRID) + 2)
-                  for j in range(int(rect.height() / GRID) + 2)]
-        p.drawPoints(points)
+        z = self.zoom()                                     # (made once for the whole view at this zoom and moved where
+        view = self.viewport().rect()                       # they go; the part painted again is clipped)
+        size = (max(int(rect.width() / GRID), int(view.width() / z / GRID)) + 2,
+                max(int(rect.height() / GRID), int(view.height() / z / GRID)) + 2)
+        if self._dots[0] is None or size[0] > self._dots[0][0] or size[1] > self._dots[0][1]:
+            self._dots = (size, QPolygonF([QPointF(i * GRID, j * GRID) for i in range(size[0]) for j in range(size[1])]))
+        p.translate(x0, y0)
+        p.drawPoints(self._dots[1])
+        p.translate(-x0, -y0)
 
     # -- building --------------------------------------------------------------------------------
     def build(self, graph):
@@ -505,8 +514,10 @@ class GraphView(QGraphicsView):
     def set_selected(self, ids):
         self.editor.selected = set(ids)
         for nid, item in self.nodes.items():
-            item.selected_look = nid in self.editor.selected
-            item.update()
+            look = nid in self.editor.selected
+            if look != item.selected_look:                  # (a box dragged asks at every move: only what changed is painted)
+                item.selected_look = look
+                item.update()
 
     # -- finding -----------------------------------------------------------------------------------
     def zoom(self):

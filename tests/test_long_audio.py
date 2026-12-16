@@ -34,6 +34,14 @@ def raw(path, seconds):
     return np.frombuffer(r.stdout, np.int16).reshape(-1, 2)
 
 
+def window_fit(a, b, size=960):
+    """How alike a and b are, 20 ms (size samples) at a time: the correlation of each window (1: the same up to a gain)."""
+    n = min(len(a), len(b)) // size * size
+    a, b = a[:n].reshape(-1, size), b[:n].reshape(-1, size)
+    a, b = a - a.mean(axis=1, keepdims=True), b - b.mean(axis=1, keepdims=True)
+    return (a * b).sum(axis=1) / np.sqrt((a * a).sum(axis=1) * (b * b).sum(axis=1) + 1e-9)
+
+
 class StreamedDecode(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -135,17 +143,21 @@ class FilledInPieces(unittest.TestCase):
         want = raw(self.file, 8)
         n = min(len(want), len(pcm))
         edge = 2000                                                   # (the first samples: ffmpeg's start-of-file handling, as in any decode with -ss)
-        got = np.asarray(pcm[edge:n]).astype(int)
-        w = want.astype(int)
-        # (a piece's start is the resampler's: ~ -50 dB; and some ffmpeg versions (CI's 6.1) place a piece a sample or two off:
-        # inaudible, so each sample may match the one-off-by-up-to-2 samples of the single decode; a missing or really shifted
-        # piece would differ nearly everywhere)
-        diffs = [abs(w[edge + k:n + k] - got[:len(w[edge + k:n + k])]) for k in range(-2, 3)]
-        m = min(len(d) for d in diffs)
-        diff = np.min([d[:m] for d in diffs], axis=0)
-        where = ", ".join(f"{a // 48000}s:{(diffs[2][a:a + 48000] > 400).mean():.2f}" for a in range(0, m, 48000))
-        self.assertLess((diff > 400).mean(), 0.001, "share of samples off by > 400, per second of the sound: " + where)
-        self.assertLess(diff.max(), 6000)
+        # (a piece's start is the resampler's: ~ -50 dB; and some ffmpeg versions (CI's 6.1) do not give quite the single decode for
+        # the first seconds - inaudible, but on noise a fifth of the samples then differ by hundreds, and moved by any part of a
+        # sample it still fits only 0.91-0.98. So it is compared 20 ms at a time, each against the single decode moved by the quarter
+        # sample (up to 2) that fits it best: a missing piece fits 0, one 10 or more samples out of place under 0.75)
+        got = np.asarray(pcm[:n]).astype(float)
+        fit = []
+        for ch in range(2):
+            x = want[:n, ch].astype(float)
+            spec = np.fft.rfft(x)
+            k = np.arange(len(spec))
+            moved = [np.fft.irfft(spec * np.exp(-2j * np.pi * k * d / n), n) for d in np.arange(-2.0, 2.01, 0.25)]
+            fit.append(np.max([window_fit(m[edge:n - edge], got[edge:n - edge, ch]) for m in moved], axis=0))
+        fit = np.minimum(*fit)
+        where = ", ".join(f"{(edge + i * 960) / 48000:.2f}s:{v:.3f}" for i, v in enumerate(fit) if v < 0.8)
+        self.assertLess((fit < 0.8).mean(), 0.001, "20 ms windows that fit the single decode worse than 0.8: " + where)
         self.assertGreater(audiomix._samples_in(audiomix.cache_path(self.cache, self.key)), 0)
         self.assertEqual(offset, 0)
         again, _ = audiomix.decode(self.cache, self.key)               # (finished: read as any cached sound, no ffmpeg)

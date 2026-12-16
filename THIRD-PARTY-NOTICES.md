@@ -57,7 +57,7 @@ These are not in KiaseCut's download either. KiaseCut fetches them from Hugging 
 | Model | Used for | License | From |
 |---|---|---|---|
 | Whisper (small / medium / large-v3-turbo, whisper.cpp's quantised ggml files) and the Silero VAD | 自動字幕 | MIT | `ggerganov/whisper.cpp`, `ggml-org/whisper-vad` |
-| BiRefNet_lite, 512 × 512 ONNX export (Zheng Peng et al.) | AI 去背: cutting the subject out | MIT | `shozebDev/birefnet-lite-512-onnx` (from `ZhengPeng7/BiRefNet_lite`) |
+| BiRefNet_lite, 512 × 512 ONNX export (Zheng Peng et al.) | AI 去背: cutting the subject out | MIT | `shozebDev/birefnet-lite-512-onnx` (from `ZhengPeng7/BiRefNet_lite`), rewritten by `tools/birefnet_fast.py` (same network, its deformable convolutions as DeformConv) and served from this repository's `models-1` release |
 | MobileSAM, ONNX export (Chaoning Zhang et al.) | AI 去背: clicking to keep or take away a thing | Apache-2.0 | `HRusby/mobilesam-onnx` (from `ChaoningZhang/MobileSAM`) |
 
 ## Used, not carried 使用但沒有帶著

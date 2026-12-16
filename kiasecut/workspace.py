@@ -189,6 +189,8 @@ def find_projects(location, extra=()):
 
 # -- the project manager's folders (專案管理器): folders that group projects ------------------------------
 SPECIAL = (MEDIA, CACHE, EXPORTS, BACKUP)
+AUTOSAVES = "auto-save"         # recovery.py's folder in the projects folder: shown as one folder (自動存檔), not its many projects
+PROGRAM = ("auto-save-design", "crashReport", "preset", "tools")   # the program's own folders in the projects folder: not shown
 
 
 def is_project_dir(path):
@@ -199,11 +201,13 @@ def is_project_dir(path):
         return False
 
 
-def browse(folder):
+def browse(folder, root=None):
     """(folders, project files) shown in a folder of the projects folder: sub-folders that
     hold no project file are folders that group projects (opened to see inside); a project
     folder shows as its project files, as do project files lying in folder itself. Folders by
-    name, projects newest first."""
+    name, projects newest first. root: the projects folder - in it the program's own folders
+    (PROGRAM) are left out and the auto-saves (AUTOSAVES) are a folder."""
+    top = root is not None and os.path.abspath(folder) == os.path.abspath(root)
     folders, found = [], []
     try:
         entries = sorted(os.scandir(folder), key=lambda e: e.name.lower()) if os.path.isdir(folder) else []
@@ -213,7 +217,9 @@ def browse(folder):
         if e.is_file() and e.name.endswith(EXTS):
             found.append(e.path)
         elif e.is_dir() and e.name not in SPECIAL and not e.name.startswith("."):
-            if is_project_dir(e.path):
+            if top and e.name in PROGRAM:
+                continue
+            if is_project_dir(e.path) and not (top and e.name == AUTOSAVES):
                 found += [os.path.join(e.path, f) for f in other_projects(e.path)]
             else:
                 folders.append(e.path.replace("\\", "/"))
@@ -222,15 +228,27 @@ def browse(folder):
 
 
 def find_all(location, depth=4):
-    """Every project file under location, into folders of folders (depth levels), newest first."""
+    """Every project file under location, into folders of folders (depth levels), newest first
+    (the auto-saves and the program's own folders left out)."""
     out, todo = [], [(location, 0)]
     while todo:
         folder, d = todo.pop()
-        folders, found = browse(folder)
+        folders, found = browse(folder, location)
         out += found
         if d < depth:
-            todo += [(f, d + 1) for f in folders]
+            todo += [(f, d + 1) for f in folders if not is_autosaves(f, location)]
     return sorted(set(out), key=lambda p: -os.path.getmtime(p))
+
+
+def is_autosaves(folder, root):
+    """Whether folder is the projects folder's auto-save folder."""
+    return os.path.abspath(folder) == os.path.abspath(os.path.join(root, AUTOSAVES))
+
+
+def in_program_folder(path, root):
+    """Whether a file lies in one of the projects folder's own folders of the program (auto-saves included)."""
+    rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root)).replace("\\", "/").split("/")
+    return len(rel) > 1 and rel[0] in PROGRAM + (AUTOSAVES,)
 
 
 def owns_folder(path):
