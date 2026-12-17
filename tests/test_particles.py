@@ -234,6 +234,15 @@ vec4 sprite(vec2 q, vec4 color, vec4 data) { return has_sprite_picture() ? sprit
         got = self.eng.run(d, {"n": 1, "pic": [1, 1, 1, 1]}, pic, time=0.0, unit=1.0, sources={"pic": (red, (1, 0, 0, 0, 1, 0, 0, 0, 1))})
         self.assertEqual(got[30, 20].tolist(), [255, 0, 0, 255])                 # (the picture)
 
+    def test_particle_object_numbers_can_be_typed_past_the_slider(self):
+        from kiasecut import assets
+        self.assertEqual(assets.clean("pt_life", 500), 500.0)                    # (壽命 and 時間偏移: no top, as the effect's are)
+        self.assertEqual(assets.clean("pt_time_offset", 3000), 3000.0)
+        self.assertEqual(assets.clean("pt_time_offset", -5), -5.0)
+        self.assertEqual(assets.clean("pt_life", 0.0), 0.1)                      # (a life of 0 would divide by it)
+        self.assertEqual(assets.clean("pt_alpha", 5), 1.0)                       # (a 0 - 1 amount stays in it)
+        self.assertEqual(assets.clean("pt_spread", 900), 360.0)
+
 
 if __name__ == "__main__":
     unittest.main()
