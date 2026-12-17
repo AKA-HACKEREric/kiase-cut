@@ -56,6 +56,7 @@ from .compounds import PREFIX as COMPOUND_PREFIX, CompoundPanel
 from .docks import Dock, Panels
 from .curve_editor import CurveEditor, param_rows as curve_param_rows
 from .keysheet import KeySheet
+from .scopes_panel import ScopesPanel
 from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style, searchbox
@@ -862,6 +863,8 @@ class MainWindow(QMainWindow):
         beat_scroll.setWidgetResizable(True)
         self.subtitles = SubtitlePanel()
         self.subtitles.textsEdited.connect(lambda contents: self.apply("批量修改文字", edit.set_texts, contents))
+        self.scopes = ScopesPanel(self.settings)        # 示波器 (scopes_panel.py): the preview's picture as waveforms, vectorscope, histogram
+        self.scopes.source = lambda: self.preview.canvas_image() or self.preview.image()
         self.subtitle_list = SubtitleList()             # 字幕列表 (subtitle_list.py): cut and join the lines of a track
         self.subtitle_list.run = lambda label, fn, *a: self.apply(label, fn, *a)
         self.subtitle_list.tracks_source = lambda: self.container()["tracks"] if self.proj else []
@@ -1288,7 +1291,7 @@ class MainWindow(QMainWindow):
             "library": self.browsers["library"], "assets": self.browsers["assets"], "vfx": self.browsers["vfx"],
             "compounds": self.browsers["compounds"], "transitions": self.browsers["transitions"], "preview": center, "inspector": scroll, "effects": self.effects_host, "soundlib": self.clip_sound.library,
             "mask": mask_scroll, "beats": beat_scroll, "subtitles": self.subtitles, "curves": curve_scroll, "rack": self.rack_panel,
-            "nodes": self.nodes, "keysheet": self.keysheet, "subtitle_list": self.subtitle_list, "timeline": lower, "layers": self.layers_dock,
+            "nodes": self.nodes, "keysheet": self.keysheet, "subtitle_list": self.subtitle_list, "scopes": self.scopes, "timeline": lower, "layers": self.layers_dock,
             "tools": ToolStrip(self)})
         self.tool_strip = self.panels["tools"].widget()
         self.panels.set_usable("layers", False)
@@ -7948,6 +7951,7 @@ class MainWindow(QMainWindow):
             return
         if self.player.worker.small is None:             # (one drawn for the 聲音 page's small view: not the editor's)
             self.preview.show_image(img)
+            self.scopes.frame_shown()
         self.after_frame(img, pos)
 
     def on_skipped(self, pos):
@@ -7989,6 +7993,7 @@ class MainWindow(QMainWindow):
             self.after_frame(None, pos)
             return
         self.preview.show_texture(frame)
+        self.scopes.frame_shown()
         if self.fullscreen:                          # (read back and sent up again for it, a 1080p picture held every frame up ~12 ms)
             self.fullscreen.canvas.show_texture(frame)
         seen = (self.nodes.view.backdrop_visible and self.nodes.view.isVisible()) \
