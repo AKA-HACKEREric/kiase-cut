@@ -57,6 +57,8 @@ from .docks import Dock, Panels
 from .curve_editor import CurveEditor, param_rows as curve_param_rows
 from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
+from .track_control import TrackControl
+from .track_panel import TrackPanel
 from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style, searchbox
@@ -865,6 +867,7 @@ class MainWindow(QMainWindow):
         self.subtitles.textsEdited.connect(lambda contents: self.apply("批量修改文字", edit.set_texts, contents))
         self.scopes = ScopesPanel(self.settings)        # 示波器 (scopes_panel.py): the preview's picture as waveforms, vectorscope, histogram
         self.scopes.source = lambda: self.preview.canvas_image() or self.preview.image()
+        self.track_panel = TrackPanel()                 # 追蹤 (track_panel.py, track_control.py): 動態追蹤 of the selected video clip
         self.subtitle_list = SubtitleList()             # 字幕列表 (subtitle_list.py): cut and join the lines of a track
         self.subtitle_list.run = lambda label, fn, *a: self.apply(label, fn, *a)
         self.subtitle_list.tracks_source = lambda: self.container()["tracks"] if self.proj else []
@@ -1291,7 +1294,7 @@ class MainWindow(QMainWindow):
             "library": self.browsers["library"], "assets": self.browsers["assets"], "vfx": self.browsers["vfx"],
             "compounds": self.browsers["compounds"], "transitions": self.browsers["transitions"], "preview": center, "inspector": scroll, "effects": self.effects_host, "soundlib": self.clip_sound.library,
             "mask": mask_scroll, "beats": beat_scroll, "subtitles": self.subtitles, "curves": curve_scroll, "rack": self.rack_panel,
-            "nodes": self.nodes, "keysheet": self.keysheet, "subtitle_list": self.subtitle_list, "scopes": self.scopes, "timeline": lower, "layers": self.layers_dock,
+            "nodes": self.nodes, "keysheet": self.keysheet, "subtitle_list": self.subtitle_list, "scopes": self.scopes, "track": self.track_panel, "timeline": lower, "layers": self.layers_dock,
             "tools": ToolStrip(self)})
         self.tool_strip = self.panels["tools"].widget()
         self.panels.set_usable("layers", False)
@@ -1306,6 +1309,8 @@ class MainWindow(QMainWindow):
             lambda key, on: nd.set_fullscreen_mode(on) if key == "nodes" else None)
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
+        self.track_control = TrackControl(self, self.track_panel, self.preview)
+        self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
             self.panels[key].visibilityChanged.connect(lambda on, k=key: on and self.fill_key_panels(k))
         for key, split in (("split/curves", cv.split), ("split/component", self.tl_split),
@@ -6486,6 +6491,9 @@ class MainWindow(QMainWindow):
                 root, self.container(root), ids)))
         elif action == "detach_audio":
             self.apply("分離音訊", edit.detach_audio, cid)
+        elif action == "track_motion":
+            self.panels.show("track")
+            self.track_control.refresh()
         elif action == "detach_all_audio":
             self.apply("分離所有音軌", edit.detach_audio, cid,
                        list(range(len(build.audio_streams(c["media"]["path"])))))
@@ -7381,6 +7389,8 @@ class MainWindow(QMainWindow):
     def refresh_inspector(self):
         sel = self.timeline.selected
         self.refresh_subtitle_list()
+        if getattr(self, "track_control", None) is not None:
+            self.track_control.refresh()
         shown = frozenset(c["id"] for c in self.timeline.selected_clips() if (c.get("asset") or {}).get("family") == "empty") \
             if self.proj else frozenset()
         if shown != getattr(self, "_empties_shown", frozenset()):     # 空物體 show while they are selected: draw again
@@ -8026,6 +8036,8 @@ class MainWindow(QMainWindow):
         self.show_time()
         if self.subtitle_list.isVisible():
             self.subtitle_list.set_playhead(round(self.playhead_us()))
+        if self.track_panel.isVisible():
+            self.track_control.refresh()
         if self.audio_page_open():
             self.audio_page.after_frame(img)
         sel = self.timeline.selected
@@ -10873,6 +10885,7 @@ class MainWindow(QMainWindow):
             self.panel_actions.append(a)
 
     def closeEvent(self, e):
+        self.track_control.shutdown()
         if self.proj is not None:
             if not self.close_project():
                 e.ignore()

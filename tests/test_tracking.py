@@ -103,20 +103,20 @@ class Following(unittest.TestCase):
         seen = []
         samples, why = tracking.track(c, tk, 0, (FRAMES - 1) * S / FPS, FPS, progress=lambda t, p: seen.append(t))
         self.assertEqual(why, "end")
-        self.check(samples, range(1, FRAMES))
+        self.check(samples, range(0, FRAMES))
         self.assertEqual(len(seen), FRAMES - 1)
 
     def test_backwards(self):
         c, tk = self.start(FRAMES - 1)
         samples, why = tracking.track(c, tk, (FRAMES - 1) * S / FPS, 0, FPS)
         self.assertEqual(why, "end")
-        self.check(samples, range(FRAMES - 2, -1, -1))
+        self.check(samples, range(FRAMES - 1, -1, -1))
 
     def test_cancel_keeps_what_was_found(self):
         c, tk = self.start(0)
         n = []
         samples, why = tracking.track(c, tk, 0, S, FPS, progress=lambda t, p: n.append(t), cancelled=lambda: len(n) >= 5)
-        self.assertEqual((why, len(samples)), ("cancelled", 5))
+        self.assertEqual((why, len(samples)), ("cancelled", 6))
 
     def test_not_a_video(self):
         c, tk = self.start(0)

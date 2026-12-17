@@ -43,7 +43,7 @@ WHATS = ("position", "transform", "mask", "corners")
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-class TrackError(Exception):
+class TrackError(edit.EditError):
     pass
 
 
@@ -249,14 +249,14 @@ def clip_frame_times(clip, t0_us, t1_us, fps):
 
 def track(clip, track_data, t0_us, t1_us, fps, progress=None, cancelled=None):
     """Follow the clip's points from clip time t0_us to t1_us (backwards when t1 < t0), one frame of the timeline at a time.
-    progress(t_us, [[u, v, score]]) after each frame; cancelled() -> True stops (what was found so far is kept).
+    The first frame's sample is where the points are there. progress(t_us, [[u, v, score]]) after each frame found; cancelled() -> True stops (what was found so far is kept).
     -> (samples [(t_us, [[u, v, score]])], why it stopped: "end" / "lost" / "cancelled" / "no_frame")."""
     media = clip.get("media") or {}
     if clip.get("type") != "video" or not media.get("path") or clip.get("asset"):
         raise TrackError(tr("動態追蹤只能用在影片片段"))
     t0_us = int(min(max(t0_us, 0), clip["duration_us"]))
     t1_us = int(min(max(t1_us, 0), clip["duration_us"]))
-    times = clip_frame_times(clip, t0_us, t1_us, fps)
+    times = [t for t in clip_frame_times(clip, t0_us, t1_us, fps) if t < clip["duration_us"]]     # (the clip's end is no frame of its own)
     if len(times) < 2:
         return [], "end"
     vw, vh, rate = probe(media["path"])
@@ -298,9 +298,10 @@ def track(clip, track_data, t0_us, t1_us, fps, progress=None, cancelled=None):
                 img = fr.get(srcs[k]) if frames is None else frames.get(k)
                 if img is None:
                     return out, "no_frame"
-                if first:                          # the frame the points were put on: the patterns
+                if first:                          # the frame the points were put on: the patterns (and a sample: where they are there)
                     patterns = [_crop(img, int(round(x)), int(round(y)), half) for x, y in pts]
                     first = False
+                    out.append((times[k], [[x / w, y / h, 1.0] for x, y in pts]))
                     continue
                 if not (a == chunks[0][0] or k != a):
                     continue                       # (a chunk's first frame is the last one of the chunk before)
@@ -366,7 +367,7 @@ def plan(level, src_id, target_id, what, ref_us, W, H):
     tk = src.get("track") or {}
     samples = tk.get("samples") or []
     if not samples:
-        raise TrackError(tr("還沒有追蹤資料：先按「往後追」或「往前追」"))
+        raise TrackError(tr("還沒有追蹤資料：先按 ▶▶ 或 ◀◀ 追蹤"))
     n = int(tk.get("n", 1))
     if what == "transform" and n < 2:
         raise TrackError(tr("跟著旋轉和縮放要兩個以上的追蹤點"))

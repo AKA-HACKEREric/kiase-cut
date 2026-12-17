@@ -38,10 +38,10 @@ LEFT = ("library", "assets", "vfx", "compounds", "transitions", "soundlib")    #
 SIDE = ("inspector", "effects", "mask", "beats", "subtitles", "curves", "rack")
 TOOLS = ("tools",)                                    # the tool bar (toolstrip.py): the 製圖 layout's, a panel to open in the others
 WITH_TIMELINE = ("nodes", "keysheet", "subtitle_list")  # side panels that sit with the timeline: they want room
-VIEWS = ("scopes",)                                   # what looks at the preview's picture (示波器, scopes_panel.py): it comes back with the side panels
+VIEWS = ("scopes", "track")                          # opened when wanted (示波器 scopes_panel.py, 追蹤 track_panel.py): they come back with the side panels
 TITLES = {"library": N_("素材"), "assets": N_("基礎物件"), "vfx": "VFX", "compounds": N_("複合片段"), "transitions": N_("轉場"),
           "preview": N_("預覽"), "tools": N_("工具"), "layers": N_("圖層"), "inspector": N_("屬性"), "effects": N_("效果"), "soundlib": N_("聲音效果預設"), "mask": N_("遮罩"), "beats": N_("節拍"),
-          "subtitles": N_("字幕"), "curves": N_("關鍵幀曲線"), "rack": N_("全局參數架"), "nodes": N_("節點"), "keysheet": N_("關鍵幀"), "subtitle_list": N_("字幕列表"), "scopes": N_("示波器"), "timeline": N_("時間線")}
+          "subtitles": N_("字幕"), "curves": N_("關鍵幀曲線"), "rack": N_("全局參數架"), "nodes": N_("節點"), "keysheet": N_("關鍵幀"), "subtitle_list": N_("字幕列表"), "scopes": N_("示波器"), "track": N_("追蹤"), "timeline": N_("時間線")}
 ORDER = LEFT + ("preview",) + TOOLS + SIDE + VIEWS + WITH_TIMELINE + ("layers", "timeline")
 USED = SIDE + WITH_TIMELINE                  # the panels the one in use (Panels.active) can be
 NOTES = {"compounds": N_("這個專案沒有複合片段"), "layers": N_("開啟靜態片段（一張圖片）才有圖層"),

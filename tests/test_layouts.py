@@ -95,7 +95,7 @@ class PanelTests(unittest.TestCase):
 
     def test_design_layout_closes_some(self):
         self.pn.arrange("design")
-        self.assertEqual(sorted(self.pn.closed()), ["beats", "curves", "keysheet", "scopes", "subtitle_list", "subtitles", "timeline", "transitions"])
+        self.assertEqual(sorted(self.pn.closed()), ["beats", "curves", "keysheet", "scopes", "subtitle_list", "subtitles", "timeline", "track", "transitions"])
         self.assertEqual(self.group("tools").panels, ["tools"])              # (the tool bar is the 製圖 layout's own)
         self.assertEqual(self.group("layers").panels, ["layers"])
         self.assertEqual(self.group("nodes").panels, ["nodes"])
@@ -175,7 +175,7 @@ class PanelTests(unittest.TestCase):
         self.pn.set_usable("mask", False)                # (says it has nothing to show: not saved as closed)
         QApplication.processEvents()
         state, closed = self.pn.state(), self.pn.closed()
-        self.assertEqual(closed, ["tools", "subtitles", "scopes", "layers"])
+        self.assertEqual(closed, ["tools", "subtitles", "scopes", "track", "layers"])
         self.pn.arrange("design")
         self.assertTrue(self.pn.restore(state, closed))
         QApplication.processEvents()
