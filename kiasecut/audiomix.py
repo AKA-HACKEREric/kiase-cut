@@ -481,6 +481,7 @@ class Mixer:
         self.stamps = {}                      # key -> its file's stamp when it was read
         self.failed = {}                      # key -> (its file's stamp, when) of the sources whose file has no sound (a silent video)
         self.sources = []
+        self.by_key = {}                      # dkey -> the sources of self.sources with it (one decoded sound feeds them all)
         self.lock = threading.Lock()
         self.queue = []
         self.decoding = False                 # one source is being decoded now
@@ -499,8 +500,10 @@ class Mixer:
             else:
                 srcs = sources(view["tracks"], only=only, level=project.level_tracks(view))
             self.engine = engine
+            by_key = {}
             for s in srcs:
                 k = s.dkey()
+                by_key.setdefault(k, []).append(s)
                 if k in self.decoded or self._cut_out(s):
                     s.pcm, s.offset = self.decoded[k]
                 elif k in self.failed:
@@ -511,7 +514,7 @@ class Mixer:
                         s.pcm, s.offset = np.zeros((0, CHANNELS), np.int16), 0
                     else:
                         del self.failed[k]
-            self.sources = srcs
+            self.sources, self.by_key = srcs, by_key
             self.queue = [s for s in srcs if s.pcm is None]
         if self.queue and (self.thread is None or not self.thread.is_alive()):
             self.thread = threading.Thread(target=self._decode_all, daemon=True)
@@ -565,6 +568,13 @@ class Mixer:
         lock is held through each frame's sound being mixed (a count a moment old does)."""
         return len(self.queue) + self.decoding
 
+    def _sharing(self, s, also=False):
+        """The view's sources with s's decoded sound (dkey), and s itself with also. Looked up (with the lock held): each
+        source read went through every source of the view, a timeline of ten thousand clips with sound held the program
+        for minutes after it opened."""
+        same = self.by_key.get(s.dkey(), [])
+        return same + [s] if also and not any(o is s for o in same) else same
+
     def _decode_all(self):
         while True:
             with self.lock:
@@ -581,9 +591,8 @@ class Mixer:
                 if self._read_held(s):
                     with self.lock:
                         pcm, offset = self.decoded[s.dkey()]
-                        for o in self.sources:
-                            if o.dkey() == s.dkey():
-                                o.pcm, o.offset = pcm, offset
+                        for o in self._sharing(s):
+                            o.pcm, o.offset = pcm, offset
                     normalize.remember(s.key(), pcm, s.clip)
                     continue
                 pcm, offset = self._decode(s)
@@ -593,8 +602,8 @@ class Mixer:
                 with self.lock:
                     if mute:
                         self.failed[s.dkey()] = (_stamp(path), time.monotonic())
-                    for o in self.sources + [s]:
-                        if o.pcm is None and o.dkey() == s.dkey():
+                    for o in self._sharing(s, also=True):
+                        if o.pcm is None:
                             o.pcm, o.offset = np.zeros((0, CHANNELS), np.int16), 0
                 continue
             normalize.remember(s.key(), pcm, s.clip)
@@ -603,9 +612,8 @@ class Mixer:
                 pcm, offset = stretch.stretch_all(pcm, sp), round(offset / sp)
             with self.lock:
                 self._take_in(s.dkey(), (pcm, offset), stamp)
-                for o in self.sources:
-                    if o.dkey() == s.dkey():
-                        o.pcm, o.offset = pcm, offset
+                for o in self._sharing(s):
+                    o.pcm, o.offset = pcm, offset
 
     def _decode(self, s):
         k = s.key()
@@ -616,8 +624,8 @@ class Mixer:
                 with self.lock:
                     self._take_in(s.dkey(), (pcm, offset), stamp)
                     self.stamps[s.dkey()] = stamp
-                    for o in self.sources + [s]:
-                        if o.pcm is None and o.dkey() == s.dkey():
+                    for o in self._sharing(s, also=True):
+                        if o.pcm is None:
                             o.pcm, o.offset = pcm, offset
             try:
                 return decode_progressive(self.cache_dir, k, opened, lambda: self._where(s))
