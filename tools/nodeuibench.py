@@ -19,7 +19,7 @@ import benchhome  # noqa: E402
 
 ZOOMS = (1.0, 0.5, 0.29, 0.15)
 OPS = ["nodes", "links"] + [f"draw at {z}" for z in ZOOMS] + [f"draw at {z} paint" for z in ZOOMS] + \
-      ["drag one node", "drag one node paint", "drag every node", "drag every node paint", "press on a node", "let go of a node",
+      ["drag one node", "drag one node paint", "drag every node", "drag every node paint", "draw after dragging all", "press on a node", "let go of a node",
        "move the view", "zoom step", "zoom: one frame", "pointer over nodes", "rebuild", "edit one node"]
 
 
@@ -74,6 +74,8 @@ def child(argv):
         if mine:
             prof_box[0].disable()
         res[name] = statistics.median(ts)
+        if os.environ.get("NODEBENCH_EACH"):
+            res[name + " each"] = [round(x, 1) for x in ts]
         res[name + " worst"] = max(ts)
         if paint:
             res[name + " paint"] = statistics.median(ps)
@@ -159,6 +161,8 @@ def child(argv):
         QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, at)
         settle()
         v.scene().clearSelection()
+        settle()
+        timed("draw after dragging all", lambda i: vp.update(), 30, True)
         h = v.horizontalScrollBar()
         timed("move the view", lambda i: h.setValue(h.value() + (7 if i % 20 < 10 else -7)), 60)
         timed("zoom step", lambda i: v.zoom_by(1.1 if i % 2 else 1 / 1.1, vp.rect().center()), 40)

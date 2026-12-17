@@ -1224,7 +1224,8 @@ class GraphView(QGraphicsView):
                  if self.press_at.get(i) not in (None, (it.pos().x(), it.pos().y()))}
         self.press_at = {}
         for ln, *_ in self.link_items:
-            ln.normal()
+            if ln.lit:
+                ln.normal()
         if over and lone and list(moved) == [lone[0]]:
             _ln, a, b, sock, out = over
             x, y = moved[lone[0]]
