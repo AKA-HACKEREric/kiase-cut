@@ -914,7 +914,7 @@ class NodeEditor(QWidget):
         v = self.view
         keep = {i for i, it in v.items_by_id.items() if it.isSelected()}
         sc = v.scene()
-        was = v.items_by_id
+        was, was_links = v.items_by_id, v.link_items
         self.edit_proxy = None
         v.items_by_id, v.link_items, v.links_of = {}, [], {}
         v.over = v.grabbed = None                          # (they pointed at items that go now)
@@ -946,8 +946,16 @@ class NodeEditor(QWidget):
         sigs = {nid: self._box_sig(nid, node, ins.get(nid, ())) for nid, node in here.items()}
         same = {nid: it for nid, it in was.items() if nid in sigs and sigs[nid] is not None and shiboken6.isValid(it)
                 and getattr(it, "box_sig", None) == sigs[nid][0] and getattr(it, "box_def", None) is sigs[nid][1]}
+        reuse = {}                                          # a link between two kept boxes is kept too (a graph of a thousand links)
         if same:
-            stay = {id(it) for it in same.values()}
+            wanted = set(links)
+            lifted = {id(l) for l in v.lifted}
+            for ln, a, b, sock, out in was_links:
+                key = (a, b, sock, out)
+                if a in same and b in same and key in wanted and key not in reuse and id(ln) not in lifted and shiboken6.isValid(ln):
+                    reuse[key] = ln
+        if same:
+            stay = {id(it) for it in same.values()} | {id(ln) for ln in reuse.values()}
             stay |= {id(x[0]) for x in (v.rubber, v.reverse, v.cut) if x} | {id(v.snap_ring)}      # (a link being dragged goes on)
             for item in sc.items():
                 if item.parentItem() is None and id(item) not in stay:
@@ -978,10 +986,20 @@ class NodeEditor(QWidget):
             a, b = v.items_by_id.get(a_id), v.items_by_id.get(b_id)
             if a is None or b is None or b.row_of(socket) is None or out not in [o for o, _ in a.outputs()]:
                 continue
-            ln = Link()
-            ln.route(a.output_pos(out), b.input_pos(socket))
-            sc.addItem(ln)
+            ln = reuse.pop((a_id, b_id, socket, out), None)
+            if ln is None:
+                ln = Link()
+                ln.route(a.output_pos(out), b.input_pos(socket))
+                sc.addItem(ln)
+            else:
+                ends = (a.output_pos(out), b.input_pos(socket))
+                if ends != ln.ends:
+                    ln.route(*ends)
+                if ln.lit:
+                    ln.normal()
             v.link_items.append((ln, a_id, b_id, socket, out))
+        for ln in reuse.values():                           # (kept for a link that is not drawn after all)
+            sc.removeItem(ln)
         v.index_links()
         v.colour_links()
         flat = {"nodes": here, "links": [l for l in self.graph["links"] if l["from"] in here and l["to"] in here]}

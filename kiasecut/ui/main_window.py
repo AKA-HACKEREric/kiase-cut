@@ -1303,6 +1303,8 @@ class MainWindow(QMainWindow):
             lambda key, on: nd.set_fullscreen_mode(on) if key == "nodes" else None)
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
+        for key in ("curves", "keysheet"):
+            self.panels[key].visibilityChanged.connect(lambda on, k=key: on and self.fill_key_panels(k))
         for key, split in (("split/curves", cv.split), ("split/component", self.tl_split),
                            ("split/layers", self.layers.split)):     # where their lines were dragged to
             state = self.settings().value(key)
@@ -3628,6 +3630,7 @@ class MainWindow(QMainWindow):
         return result
 
     def after_edit(self, label):
+        self.edits_done = getattr(self, "edits_done", 0) + 1
         self.dirty = True
         self._place_dropped_layers()
         self._centre_dropped()
@@ -3656,7 +3659,9 @@ class MainWindow(QMainWindow):
         if getattr(self, "beat_editor", None) is not None and not self.beat_editor.show_clip(self.container()):
             self.beat_editor.close()                               # (its clip is gone)
         self.statusBar().showMessage(tr(label, "undo"), 2000)      # (a name as written, or already put together)
+        shown = getattr(self, "_props_shown", None)
         self.rebuild()
+        self._props_shown = shown                       # (refresh_inspector above filled the panels for just this)
         self.sound_meter.request()
 
     def on_sound_measured(self):
@@ -4366,6 +4371,7 @@ class MainWindow(QMainWindow):
                 edit.toggle_key(lvl, cid, g, key, times[cid])
 
         self.apply(tr("關鍵幀") + (tr("（{n} 個片段）").format(n=len(todo)) if len(todo) > 1 else ""), toggle_all)
+        self.fill_key_panels("curves", force=True)
         self.curves.select_param(group, key)
 
     def add_key_at_playhead(self, cid, params):
@@ -4605,6 +4611,14 @@ class MainWindow(QMainWindow):
         self.beats.show_clips(clips)
         self.subtitles.show_selection(self.timeline.rows, self.timeline.selected_ids)
         self._update_side_tabs(clips)
+        self._props_shown = self._props_stamp()
+
+    def _props_stamp(self):
+        """What show_selection_props showed depends on: the playhead, the edits, the selection (None while values are held live:
+        they change without an edit)."""
+        if self.sync.holds:
+            return None
+        return (self.pos, getattr(self, "edits_done", 0), id(self.proj), self.timeline.selected_id, frozenset(self.timeline.selected_ids))
 
     @staticmethod
     def _nodes_shared(clips):
@@ -7340,6 +7354,23 @@ class MainWindow(QMainWindow):
             panel.fadeChosen.connect(lambda cid, fade: self.on_transition_action("sound", cid, fade))
             panel.paramChosen.connect(lambda cid, pid, v: self.on_transition_action("param", cid, (pid, v)))
 
+    def fill_key_panels(self, only=None, force=False):
+        """The curve editor and the 關鍵幀 panel shown what refresh_inspector last chose - each only while it can be seen (or
+        the window is not on screen, as a test's is): a clip with a node effect of a thousand nodes has thousands of rows, and
+        a hidden panel filled after every edit took most of that edit's time. A panel coming into view is filled then."""
+        held = getattr(self, "_key_panels", None)
+        if held is None:
+            return
+        args, sel = held
+        for key, w in (("curves", self.curves), ("keysheet", self.keysheet)):
+            if key not in self._key_panels_stale or only not in (None, key):
+                continue
+            if self.isVisible() and not self.panels[key].isVisible() and not force:
+                continue
+            self._key_panels_stale.discard(key)
+            w.set_clip(*args)
+            w.set_links(*self.curve_links(sel))
+
     def refresh_subtitle_list(self):
         if self.subtitle_list.isVisible():
             self.subtitle_list.show_level(self.container()["tracks"] if self.proj else [], self.timeline.selected_ids)
@@ -7355,11 +7386,9 @@ class MainWindow(QMainWindow):
         self.show_selection_props()
         self.show_transition_props()
         shown_sel = self.sync.holds.clip(sel, self.clip_time(sel["id"])) if sel else None
-        self.curves.set_clip(shown_sel, self.clip_time(sel["id"]) if sel else 0, self.fps)
-        links = self.curve_links(sel)
-        self.curves.set_links(*links)
-        self.keysheet.set_clip(shown_sel, self.clip_time(sel["id"]) if sel else 0, self.fps)
-        self.keysheet.set_links(*links)
+        self._key_panels = ((shown_sel, self.clip_time(sel["id"]) if sel else 0, self.fps), sel)
+        self._key_panels_stale = {"curves", "keysheet"}
+        self.fill_key_panels()
         self.preview.set_scene(self.preview_view(), self.playhead_us(),
                                sel["id"] if sel else None, self.timeline.selected_ids)
         self.view3d_btn.setVisible(bool(self.proj) and (self.preview.view3d.available() or self.scene_group() is not None))
@@ -7705,6 +7734,7 @@ class MainWindow(QMainWindow):
     def rebuild(self):
         """Hand the current project state to the live renderer: it shows on the next frame.
         (No MLT document is built for the preview; exports build one.)"""
+        self._props_shown = None                         # (what changed may show in the panels: they are filled again after the frame)
         if self.proj is None:
             return
         w = self.player.worker
@@ -7996,11 +8026,20 @@ class MainWindow(QMainWindow):
         sel = self.timeline.selected
         if sel is not None:
             if not self.playing:
-                self.show_selection_props()
+                stamp = self._props_stamp()
+                if stamp is None or stamp != getattr(self, "_props_shown", None):   # (the frame of an edit just shown: its panels already are - a second
+                    self.show_selection_props()                                      # time took ~150 ms with a node effect of a thousand nodes)
             elif not self.props_timer.isActive():     # (every frame cost playing its frame rate)
                 self.props_timer.start()
-            self.curves.set_time(sel, self.clip_time(sel["id"]))
-            self.keysheet.set_time(sel, self.clip_time(sel["id"]))
+            stale = getattr(self, "_key_panels_stale", ())
+            if "curves" not in stale:                  # (a hidden one is filled, at this time, when it is shown: fill_key_panels)
+                self.curves.set_time(sel, self.clip_time(sel["id"]))
+            if "keysheet" not in stale:
+                self.keysheet.set_time(sel, self.clip_time(sel["id"]))
+            held = getattr(self, "_key_panels", None)
+            if stale and held is not None and held[1] is not None and held[1]["id"] == sel["id"]:
+                (c, _t, fps), was = held
+                self._key_panels = ((c, self.clip_time(sel["id"]), fps), was)
         self.preview.set_scene(self.preview_view(), self.playhead_us(),
                                sel["id"] if sel else None, self.timeline.selected_ids)
 
