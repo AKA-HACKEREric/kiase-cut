@@ -207,6 +207,8 @@ class NodeItem(QGraphicsItem):
             if opened:
                 for p in meter_params("lo_hz", "hi_hz", "floor_db", "top_db"):
                     add("param", p.label, p=p)
+        elif ng.valuenodes.is_rack(node):                                # (全局參數: which parameter, picked from a menu)
+            add("rackpick", N_("參數"))
         elif node["type"] == ng.FILTER or ng.is_drawn(node):         # (a built-in shape, a text, a vector or a sound picture node: its fields)
             d = ng.node_def(node)
             socket = lambda p: ng.PARAM + p.name if ng.has_socket(p) else None
@@ -657,7 +659,7 @@ class NodeItem(QGraphicsItem):
             return not (r["socket"] and r["socket"] in self.linked) and r["p"].type not in ("curve", "gradient")
         if r["kind"] in ("text", "font", "sndchannel"):
             return r["socket"] not in self.linked                 # (a string / font node's value replaces the box)
-        return r["kind"] in ("shape", "shapecolor", "plot", "string", "fontvalue", "media", "live", "sndlevel")
+        return r["kind"] in ("shape", "shapecolor", "plot", "string", "fontvalue", "media", "live", "sndlevel", "rackpick")
 
     def field_at(self, pos):
         """(row, cell) of the field under pos (item coordinates), or the panel header row, else None."""
@@ -938,6 +940,18 @@ class NodeItem(QGraphicsItem):
             p.setPen(text if name else QColor(text.red(), text.green(), text.blue(), 130))
             p.drawText(box.adjusted(6, 0, -14, 0), Qt.AlignVCenter | Qt.AlignLeft,
                        p.fontMetrics().elidedText(name or tr("選擇…"), Qt.ElideRight, int(box.width() - 20)))
+            p.setPen(text)
+            p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
+            return
+        if kind == "rackpick":
+            box = self.field_rect(r)
+            self._box(p, box, bg)
+            name = str(self.node.get("value") or "")
+            gone = bool(name) and name not in {n for n, _k in self.editor.rack_source()}
+            shown = tr("{name}（已經不在）").format(name=name) if gone else name
+            p.setPen(text if name and not gone else QColor(text.red(), text.green(), text.blue(), 130))
+            p.drawText(box.adjusted(6, 0, -14, 0), Qt.AlignVCenter | Qt.AlignLeft,
+                       p.fontMetrics().elidedText(shown or tr("選擇…"), Qt.ElideRight, int(box.width() - 20)))
             p.setPen(text)
             p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
             return

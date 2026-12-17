@@ -3494,7 +3494,8 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
     if node["type"] == nodegraph.FILTER:
         d = fx.get(node["ref"])
         values = node.get("set") or {}                   # (a menu choice the node starts with: the search's 數學 ▸ 向下取整)
-        node = {"type": nodegraph.FILTER, "ref": node["ref"]}
+        rack_pick = {k: node[k] for k in ("value", "kind") if k in node} if nodegraph.valuenodes.is_rack(node) else {}
+        node = {"type": nodegraph.FILTER, "ref": node["ref"], **rack_pick}     # (全局參數: the parameter it reads, picked in the add menu)
     elif node["type"] == nodegraph.PARAMS and any(n.get("type") == nodegraph.PARAMS for n in g["nodes"].values()):
         node = {**node, "used_only": True}               # (another 參數輸入: it lists what it is used for, the first one lists them all)
     elif node["type"] == nodegraph.SOURCE:
@@ -4728,6 +4729,31 @@ def set_graph_string(proj, clip_id, effect_id, nid, value):
     if nodegraph.valuenodes.is_format(node):             # (格式化's template: an input whose {name} is gone loses its link)
         left = {s for s, _l in nodegraph.sockets(node)}
         g["links"] = [l for l in g["links"] if l["to"] != nid or l["socket"] in left]
+
+
+def set_graph_rack(proj, clip_id, effect_id, nid, name, kind):
+    """Which global parameter a 全局參數 node reads: its name and kind (its outputs are that kind's; links from outputs it no
+    longer has go)."""
+    _, c = find(proj, clip_id)
+    _, g = _graph(c, effect_id)
+    node = g["nodes"].get(nid) or {}
+    if not nodegraph.valuenodes.is_rack(node):
+        raise EditError(tr("這不是全局參數節點"))
+    if kind not in rack.KINDS:
+        raise EditError(tr("不認得的參數類型"))
+    node["value"], node["kind"] = str(name), kind
+    left = {o for o, _l in nodegraph.outputs(node)}
+    g["links"] = [l for l in g["links"] if l["from"] != nid or l.get("out", "") in left]
+
+
+def _rack_nodes(root):
+    """Every 全局參數 node of the project: in the clips' node effects (all timelines, compounds, groups) and in its VFX Nodes."""
+    graphs = [e.get("graph") for c in project.all_clips(root) for e in c.get("effects") or () if isinstance(e, dict)]
+    graphs += [m.get("graph") for m in (root.get("vfx_nodes") or {}).values() if isinstance(m, dict)]
+    for g in graphs:
+        for node in (g or {}).get("nodes", {}).values() if isinstance(g, dict) else ():
+            if nodegraph.valuenodes.is_rack(node):
+                yield node
 
 
 def set_graph_font(proj, clip_id, effect_id, nid, path):
@@ -6233,6 +6259,9 @@ def rename_rack_param(root, rid, name):
             c["expr"] = {k: rack.rename_expr(x, old, name) for k, x in c["expr"].items()}
         if c.get("links"):
             c["links"] = {k: name if x == old else x for k, x in c["links"].items()}
+    for node in _rack_nodes(root):                      # (全局參數 nodes read it by name)
+        if node.get("value") == old:
+            node["value"] = name
     return p
 
 

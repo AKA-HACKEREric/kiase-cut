@@ -739,7 +739,8 @@ class MainWindow(QMainWindow):
         ef = self.effects
         self.nodes = NodeEditor()                       # 節點 (nodegraph.py)
         nd = self.nodes
-        nd.rack_source = lambda: [p["name"] for p in rack.params(self.proj)] if self.proj else []
+        nd.rack_source = lambda: [(p["name"], rack.kind_of(p)) for p in rack.params(self.proj)] if self.proj else []
+        nd.rackChosen.connect(self.on_node_rack)
         nd.addRequested.connect(self.on_node_add)
         nd.tabRequested.connect(self.node_tab_requested)
         nd.tabAddRequested.connect(self.node_tab_menu)
@@ -10082,6 +10083,11 @@ class MainWindow(QMainWindow):
         kinds = {"track": tr("軌道　"), "bus": tr("Bus　"), "master": ""}
         return [(kid, comp.get("name") or kid, [(i, kinds[kind] + name) for i, kind, name in soundmeter.channels(comp)])
                 for kid, comp in (self.proj.get("compounds") or {}).items() if not comp.get("static")]
+
+    def on_node_rack(self, eid, nid, name, kind):
+        cid = self.node_clip()
+        if cid:
+            self.fx_each("全局參數節點", [cid], eid, lambda lvl, c, e: edit.set_graph_rack(lvl, c, e, nid, name, kind))
 
     def on_node_sound(self, eid, nid, level, channel):
         cid = self.node_clip()

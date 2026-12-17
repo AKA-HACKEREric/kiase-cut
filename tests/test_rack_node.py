@@ -29,8 +29,11 @@ class RackNode(unittest.TestCase):
         edit.set_rack_lfo(p, wob["id"], lfo.make(offset=1.0))
         self.e = edit.add_effect(p, "c1", fx.GRAPH)
 
-    def node(self, name):
-        return edit.add_graph_node(self.p, "c1", self.e["id"], {"type": "filter", "ref": N + "rack_value", "set": {"name": name}})
+    def node(self, name, kind=None):
+        node = {"type": "filter", "ref": N + "rack_value"}
+        if name is not None:
+            node.update(value=name, kind=kind or rack.kind_of(rack.by_name(self.p, name) or {}))
+        return edit.add_graph_node(self.p, "c1", self.e["id"], node)
 
     def at(self, t_us):
         r = render.Renderer()
@@ -38,19 +41,29 @@ class RackNode(unittest.TestCase):
         r.names = rack.values(self.p, t_us)
         return values.Values(r, self.e, ng.flatten(self.e["graph"]), t_us, (1920, 1080), 30.0)
 
-    def test_every_kind(self):
-        n, v, c, s, missing = (self.node(x) for x in ("speed", "where", "tint", "label", "nothing"))
-        self.assertEqual(validate.errors(self.e["graph"]), [])
+    def outs(self, nid):
+        return [o for o, _l in ng.outputs(self.e["graph"]["nodes"][nid])]
+
+    def test_only_the_kind_of_the_parameter_shows(self):
+        n, v, c, s, blank = self.node("speed"), self.node("where"), self.node("tint"), self.node("label"), self.node(None)
+        self.assertEqual([self.outs(x) for x in (n, v, c, s, blank)], [[""], ["", "x", "y"], [""], [""], [""]])
+        g = self.e["graph"]
+        from kiasecut.nodegraph import nodetypes
+        kind = lambda nid, out="": nodetypes.output_socket(g, nid, out).kind
+        self.assertEqual([kind(v), kind(v, "x"), kind(c), kind(s), kind(blank)], [K.VEC2, K.FLOAT, K.COLOR, K.STRING, K.FLOAT])
+        self.assertEqual(validate.errors(g), [])
+
+    def test_values(self):
+        n, v, c, s, blank = self.node("speed"), self.node("where"), self.node("tint"), self.node("label"), self.node(None)
         x = self.at(0)
         self.assertEqual(x.out(n), (K.FLOAT, 2.5))
-        self.assertEqual(x.out(v, "vector"), (K.VEC2, [10.0, -20.0]))
+        self.assertEqual(x.out(v), (K.VEC2, [10.0, -20.0]))
         self.assertEqual((x.out(v, "x"), x.out(v, "y")), ((K.FLOAT, 10.0), (K.FLOAT, -20.0)))
-        self.assertAlmostEqual(x.out(v)[1], 22.36068, places=4)          # (a vector's 數字: its length, as every vector linked into a number)
-        self.assertEqual(x.out(c, "color"), (K.COLOR, [1.0, 0.5, 0.0, 1.0]))
-        self.assertEqual(x.out(s, "text"), (K.STRING, "嗨"))
-        self.assertEqual(x.out(n, "text"), (K.STRING, "2.5"))
-        self.assertEqual(x.out(missing), (K.FLOAT, 0.0))
-        self.assertEqual(x.out(missing, "vector"), (K.VEC2, [0.0, 0.0]))
+        self.assertEqual(x.out(c), (K.COLOR, [1.0, 0.5, 0.0, 1.0]))
+        self.assertEqual(x.out(s), (K.STRING, "嗨"))
+        self.assertEqual(x.out(blank), (K.FLOAT, 0.0))
+        gone = self.node("nothing", "vec2")
+        self.assertEqual(self.at(0).out(gone), (K.VEC2, [0.0, 0.0]))
 
     def test_it_moves_with_the_frame(self):
         w = self.node("wobble")
@@ -62,6 +75,23 @@ class RackNode(unittest.TestCase):
         x = values.Values(None, self.e, ng.flatten(self.e["graph"]), 0, (1920, 1080), 30.0)
         self.assertEqual(x.out(n), (K.FLOAT, 0.0))
 
+    def test_choosing_another_parameter_drops_links_of_outputs_gone(self):
+        v = self.node("where")
+        m = edit.add_graph_node(self.p, "c1", self.e["id"], {"type": "filter", "ref": N + "math"})
+        edit.connect_graph(self.p, "c1", self.e["id"], v, m, "src", "y")
+        self.assertEqual(len([l for l in self.e["graph"]["links"] if l["from"] == v]), 1)
+        edit.set_graph_rack(self.p, "c1", self.e["id"], v, "speed", "number")
+        self.assertEqual(self.outs(v), [""])
+        self.assertEqual([l for l in self.e["graph"]["links"] if l["from"] == v], [])
+        with self.assertRaises(edit.EditError):
+            edit.set_graph_rack(self.p, "c1", self.e["id"], m, "speed", "number")
+
+    def test_renaming_the_parameter_follows(self):
+        v = self.node("where")
+        edit.rename_rack_param(self.p, rack.by_name(self.p, "where")["id"], "there")
+        self.assertEqual(self.e["graph"]["nodes"][v]["value"], "there")
+        self.assertEqual(self.at(0).out(v), (K.VEC2, [10.0, -20.0]))
+
     def test_in_the_menus(self):
         self.assertIn(valuenodes.RACK_REF, nodemenu.placed(nodemenu.ROOT + nodemenu.AFTER))
         self.assertIn(valuenodes.RACK_REF, nodemenu.placed(nodemenu.PATH_ROOT))
@@ -70,9 +100,10 @@ class RackNode(unittest.TestCase):
     def test_the_add_menu_lists_the_parameters(self):
         from kiasecut.ui.node_editor import NodeEditor
         ed = NodeEditor()
-        ed.rack_source = lambda: ["speed", "where"]
+        ed.rack_source = lambda: [("speed", "number"), ("where", "vec2")]
         picked = []
         menu, box = ed._add_menu_build(lambda node: picked.append(node))
+
         def every(m):
             for a in m.actions():
                 yield a
@@ -81,7 +112,7 @@ class RackNode(unittest.TestCase):
         found = [a for a in every(menu) if a.text() == "where"]
         self.assertTrue(found)
         found[0].trigger()
-        self.assertEqual(picked[-1], {"type": "filter", "ref": valuenodes.RACK_REF, "set": {"name": "where"}})
+        self.assertEqual(picked[-1], {"type": "filter", "ref": valuenodes.RACK_REF, "value": "where", "kind": "vec2"})
 
 
 class StillSpans(unittest.TestCase):

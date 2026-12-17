@@ -641,47 +641,75 @@ SOURCE_REFS = (fx.BUILTIN + "nodes/names", fx.BUILTIN + "nodes/timeline_time")
 
 
 # -- 全局參數: a value of the global parameter rack (rack.py) - an LFO's, a sound's, a 動態追蹤's, an expression's ------------------
-RACK_KINDS = {"number": K.FLOAT, "int": K.INT, "bool": K.BOOL, "menu": K.MENU, "vec2": K.VEC2, "vec3": K.VEC3, "color": K.COLOR,
+# The node keeps which parameter it reads: node["value"] its name, node["kind"] its kind (rack.KINDS) - chosen in the node
+# (edit.set_graph_rack), and its outputs are that kind's only: a number one 數字, a vector 向量 and its X, Y (Z), a colour 顏色, ...
+RACK_KINDS = {"number": K.FLOAT, "int": K.INT, "bool": K.BOOL, "menu": K.FLOAT, "vec2": K.VEC2, "vec3": K.VEC3, "color": K.COLOR,
               "text": K.STRING, "font": K.FONT}
-RACK_OUTS = {"": K.FLOAT, "vector": K.VEC2, "x": K.FLOAT, "y": K.FLOAT, "color": K.COLOR, "text": K.STRING}
+RACK_LABELS = {"number": N_("數字"), "int": N_("整數"), "bool": N_("開關"), "menu": N_("數字"), "vec2": N_("向量"), "vec3": N_("向量"),
+               "color": N_("顏色"), "text": N_("字串"), "font": N_("字體")}
+AXES = {"vec2": ("x", "y"), "vec3": ("x", "y", "z")}
 RACK_REF = fx.BUILTIN + "nodes/rack_value"
+RACK_NOTHING = {K.FLOAT: 0.0, K.INT: 0, K.BOOL: False, K.VEC2: [0.0, 0.0], K.VEC3: [0.0, 0.0, 0.0], K.COLOR: [0.0, 0.0, 0.0, 1.0],
+                K.STRING: "", K.FONT: ""}
 
 
-def _rack_out(kind, value, out):
-    """(kind, value) of output `out` of a 全局參數 node whose parameter is `value` of rack kind `kind`."""
-    src = RACK_KINDS.get(kind, K.FLOAT)
-    if kind == "menu":                                             # (a menu's value is the choice's number, as expressions read it)
-        src, value = K.FLOAT, float(value) if isinstance(value, (int, float)) else 0.0
-    if out in ("x", "y"):
-        if isinstance(value, (list, tuple)):
-            i = 0 if out == "x" else 1
-            return K.FLOAT, float(value[i]) if len(value) > i else 0.0
-        out = "" if out == "x" else None
-        if out is None:
-            return K.FLOAT, 0.0
-    dst = RACK_OUTS.get(out, K.FLOAT)
+def is_rack(node):
+    return node.get("type") == "filter" and node.get("ref") == RACK_REF
+
+
+def rack_outputs(kind):
+    """[(output, kind, label)] of a 全局參數 node reading a parameter of rack kind `kind` (None: not chosen yet - a number)."""
+    kind = kind if kind in RACK_KINDS else "number"
+    out = [("", RACK_KINDS[kind], RACK_LABELS[kind])]
+    return out + [(a, K.FLOAT, a.upper()) for a in AXES.get(kind, ())]
+
+
+def _rack_value(got, kind, out):
+    """(kind, value) of output `out` of a node set to rack kind `kind`; got: (kind, value) of the parameter now, None when it is gone."""
+    kind = kind if kind in RACK_KINDS else "number"
+    if out in ("x", "y", "z"):
+        v = got[1] if got is not None else None
+        i = "xyz".index(out)
+        return K.FLOAT, float(v[i]) if isinstance(v, (list, tuple)) and len(v) > i else 0.0
+    dst = RACK_KINDS[kind]
+    if got is None:
+        return dst, RACK_NOTHING[dst]
+    have, v = got
+    if have == "menu":                                             # (a menu's value is the choice's number, as expressions read it)
+        have, v = "number", 0.0
+    src = RACK_KINDS.get(have, K.FLOAT)
     if src == dst:
-        return dst, value
+        return dst, v
     try:
-        return dst, K.convert(value, src, dst)
-    except Exception:                                              # (no row for the pair, or a value it cannot read: the kind's nothing)
-        return dst, {K.FLOAT: 0.0, K.VEC2: [0.0, 0.0], K.COLOR: [0.0, 0.0, 0.0, 1.0], K.STRING: ""}[dst]
+        return dst, K.convert(v, src, dst)
+    except Exception:                                              # (the parameter changed kind: nothing of the node's)
+        return dst, RACK_NOTHING[dst]
 
 
 def _define_rack():
-    define("rack_value", N_("全局參數"), N_("節點用：全局參數架裡一個參數現在的值（寫它的名字）：數字、向量（和它的 X、Y）、顏色、字串。"
-                                         "LFO、聲音、動態追蹤、表達式做出來的值都拿得到"),
-           [text("name", N_("名稱"))],
-           [("", "float", N_("數字")), ("vector", "vec2", N_("向量")), ("x", "float", "X"), ("y", "float", "Y"),
-            ("color", "color", N_("顏色")), ("text", "string", N_("字串"))], lambda s, out: 0.0, category=N_("輸入"))
+    name = N_("全局參數")
+    about = N_("節點用：全局參數架裡一個參數現在的值，在節點裡選是哪一個。只顯示那個參數的類型：數字、向量（和它的 X、Y）、顏色、字串…。"
+               "LFO、聲音、動態追蹤、表達式做出來的值都拿得到")
+    made = {}
+
+    def variant(node):
+        kind = node.get("kind") if node.get("kind") in RACK_KINDS else "number"
+        d = made.get(kind)
+        if d is None:
+            d = fx.FilterDef(RACK_REF, name, fx.DEFAULT_EFFECT, [], N_("輸入"), about)
+            d.cpu_only = d.nodes_only = True
+            outs = rack_outputs(kind)
+            d.outputs = [(o, label) for o, _k, label in outs] if len(outs) > 1 else []
+            d.out_label = outs[0][2]
+            d.socket_types = {("out", o): k for o, k, _l in outs}
+            d.variant = variant
+            made[kind] = d
+        return d
+    base = define("rack_value", name, about, [], [("", "float", N_("數字"))], lambda s, out: 0.0, category=N_("輸入"))
+    base.variant = variant
 
     def run(v, nid, node, out):
-        s = v.filter_values(nid, fx.get(RACK_REF), strict=True)
-        got = v.rack().get(str(s["name"]).strip())
-        out = out if out in RACK_OUTS else ""
-        if got is None:
-            return _rack_out("number", 0.0, out)
-        return _rack_out(*got, out)
+        return _rack_value(v.rack().get(str(node.get("value") or "")), node.get("kind"), out or "")
     values.FILTERS["rack_value"] = run
 
 
