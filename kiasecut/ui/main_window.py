@@ -57,6 +57,7 @@ from .docks import Dock, Panels
 from .curve_editor import CurveEditor, param_rows as curve_param_rows
 from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
+from .. import scopes
 from .track_control import TrackControl
 from .track_panel import TrackPanel
 from .beat_panel import BeatPanel
@@ -868,7 +869,7 @@ class MainWindow(QMainWindow):
         self.subtitles = SubtitlePanel()
         self.subtitles.textsEdited.connect(lambda contents: self.apply("批量修改文字", edit.set_texts, contents))
         self.scopes = ScopesPanel(self.settings)        # 示波器 (scopes_panel.py): the preview's picture as waveforms, vectorscope, histogram
-        self.scopes.source = lambda: self.preview.canvas_image() or self.preview.image()
+        self.scopes.source = lambda: self.preview.small_image(scopes.READ_W)
         self.track_panel = TrackPanel()                 # 追蹤 (track_panel.py, track_control.py): 動態追蹤 of the selected video clip
         self.subtitle_list = SubtitleList()             # 字幕列表 (subtitle_list.py): cut and join the lines of a track
         self.subtitle_list.run = lambda label, fn, *a: self.apply(label, fn, *a)
