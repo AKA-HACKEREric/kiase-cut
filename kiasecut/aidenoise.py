@@ -3,7 +3,6 @@ the card OIDN finds). It is not packed with the app: the library is looked for w
 and in the app's data folder. Pure numpy + ctypes; a picture worked out is kept (by what it holds), so a stopped playhead, a frame
 seen again, or the same picture under another effect is not worked out again."""
 import ctypes
-import ctypes.util
 import glob
 import hashlib
 import os
@@ -31,7 +30,10 @@ def _names():
     else:
         pats = [os.path.join(d, "libOpenImageDenoise.so*") for d in (here, data, os.path.join(data, "lib"))]
     found = [p for pat in pats for p in sorted(glob.glob(pat))]
-    sys_name = ctypes.util.find_library("OpenImageDenoise")
+    sys_name = None
+    if sys.platform != "android":              # (Android's ctypes.util wants its `android` module, which the APK does not have)
+        from ctypes.util import find_library
+        sys_name = find_library("OpenImageDenoise")
     return found + ([sys_name] if sys_name else [])
 
 
