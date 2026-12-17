@@ -229,6 +229,45 @@ def group_lines(tokens):
     return [x[:3] for x in lines_of(tokens)]
 
 
+def _ansi(text):
+    """Whether Windows' own code page writes this text as it is."""
+    try:
+        return text.encode("mbcs", "replace").decode("mbcs") == text
+    except (LookupError, UnicodeError):
+        return text.isascii()
+
+
+def windows_path(path):
+    """A file's path as whisper-cli can open it on Windows: it takes its paths in the system's code page, and a folder named
+    in another script (a Chinese user name on an English Windows) is not found - then the folder's short (8.3) name."""
+    if _ansi(path):
+        return path
+    folder, name = os.path.split(path)
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(32768)
+        for whole in (path, folder):                    # (the file itself when it is there, else its folder)
+            if ctypes.windll.kernel32.GetShortPathNameW(whole, buf, len(buf)) and _ansi(buf.value):
+                return buf.value if whole == path else os.path.join(buf.value, name)
+    except (OSError, AttributeError, ValueError):
+        pass
+    return path
+
+
+def windows_command(cmd, args_file):
+    """whisper-cli's command on Windows: its arguments in a file (@file, a line each). The program reads the command line in
+    the system's code page, so a prompt in Chinese came to it as other bytes and was no prompt at all (Chinese came out
+    simplified, the user's 提示詞 did nothing); a file's lines are taken as they are - the prompt goes in as UTF-8, the
+    paths in the code page the program opens files with."""
+    after = {"-m", "-f", "-of", "-vm"}                  # (the options followed by a path)
+    lines = []
+    for prev, arg in zip([""] + cmd[1:], cmd[1:]):
+        lines.append(windows_path(arg).encode("mbcs", "replace") if prev in after else arg.encode("utf-8"))
+    with open(args_file, "wb") as f:
+        f.write(b"\n".join(lines) + b"\n")
+    return [cmd[0], "@" + windows_path(args_file)]
+
+
 def threads():
     """How many threads whisper-cli computes with (its own default is 4)."""
     n = os.cpu_count() or 4
@@ -253,6 +292,8 @@ def recognise(wav, model, lang, cancelled=None, prompt="", vad=False, progress=N
         cmd += ["--prompt", TRADITIONAL + words] + (["--carry-initial-prompt"] if words else [])
     elif words:
         cmd += ["--prompt", words, "--carry-initial-prompt"]
+    if sys.platform == "win32":
+        cmd = windows_command(cmd, base + ".args")
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
     tail = collections.deque(maxlen=8)
 

@@ -60,6 +60,32 @@ class AutoSub(unittest.TestCase):
         with self.assertRaises(edit.EditError):
             edit.add_subtitles(p, [])
 
+    @unittest.skipUnless(os.name == "nt", "Windows: whisper-cli reads its command line in the system's code page")
+    def test_on_windows_the_arguments_go_through_a_file_the_prompt_as_utf8(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = os.path.join(tmp, "sound.args")
+            wav = os.path.join(tmp, "sound.wav")
+            prompt = autosub.TRADITIONAL + "缺斤少兩"
+            cmd = autosub.windows_command(["whisper-cli", "-m", "C:\\m\\small.bin", "-f", wav, "-l", "zh", "--prompt", prompt], args)
+            self.assertEqual(cmd, ["whisper-cli", "@" + autosub.windows_path(args)])
+            with open(args, "rb") as f:
+                lines = f.read().split(b"\n")
+            self.assertEqual(lines[:2], [b"-m", b"C:\\m\\small.bin"])
+            self.assertEqual(lines[lines.index(b"--prompt") + 1], prompt.encode("utf-8"))      # (not the code page's bytes)
+            self.assertEqual(lines[lines.index(b"-f") + 1], autosub.windows_path(wav).encode("mbcs"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows: whisper-cli opens files by the system's code page")
+    def test_on_windows_a_folder_the_code_page_cannot_write_gets_its_short_name(self):
+        self.assertEqual(autosub.windows_path("C:\\plain\\sound.wav"), "C:\\plain\\sound.wav")
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "한국어 ñ ж")
+            os.makedirs(folder)
+            got = autosub.windows_path(os.path.join(folder, "sound.wav"))
+            if got.startswith(folder):
+                self.skipTest("this drive keeps no short (8.3) names")
+            self.assertTrue(got.isascii() and got.endswith("sound.wav"))
+            self.assertTrue(os.path.samefile(os.path.dirname(got), folder))
+
     @unittest.skipIf(os.name == "nt", "the stand-in whisper-cli is a shell script")
     def test_whole_way_with_stand_in(self):
         with tempfile.TemporaryDirectory() as tmp:
