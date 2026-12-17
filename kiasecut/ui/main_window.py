@@ -93,7 +93,7 @@ from .pentool import PenBar
 from .preview import GL_DEFAULT as PREVIEW_GL_DEFAULT, FullscreenPreview, Preview
 from .preview import base_size as preview_base_size
 from .timebase import button_text, edit_timebase
-from .timeline import MEDIA_MIME, US, Timeline, clock_code, time_text, timebase_of, timecode
+from .timeline import GL_DEFAULT as TIMELINE_GL_DEFAULT, MEDIA_MIME, US, Timeline, clock_code, time_text, timebase_of, timecode
 from .menukeys import Menu, keyed
 
 
@@ -6042,7 +6042,7 @@ class MainWindow(QMainWindow):
         def show(col):
             for h, _ in old:
                 h["color"] = col.name()
-            self.timeline.update()
+            self.timeline.content_changed()              # (the clips' colours, which the GPU timeline keeps)
 
         col = pick_color(self, initial, title, alpha=False, live=show, anchor=anchor)
         for h, was in old:
@@ -6050,7 +6050,7 @@ class MainWindow(QMainWindow):
                 h.pop("color", None)
             else:
                 h["color"] = was
-        self.timeline.update()
+        self.timeline.content_changed()
         return col
 
     SHAPE_FAMILIES_NOT = project.BOOLEAN_NOT
@@ -8969,6 +8969,7 @@ class MainWindow(QMainWindow):
                              root_dir=self.app_root(), autosave_custom=str(self.settings().value("autosave_dir") or ""),
                              ui_scale=ui_scale(), node_gl=str(self.settings().value("node_gl", True)).lower() not in ("false", "0"),
                              preview_gl=str(self.settings().value("preview_gl", PREVIEW_GL_DEFAULT)).lower() not in ("false", "0"),
+                             timeline_gl=str(self.settings().value("timeline_gl", TIMELINE_GL_DEFAULT)).lower() not in ("false", "0"),
                              preview_direct=str(self.settings().value("preview_direct", True)).lower() not in ("false", "0"),
                              menu_anim=menuanim.enabled, splash_extra=splash.extra_seconds(), preview_proxy=proxies.enabled,
                              language=str(self.settings().value("language", i18n.SOURCE)), new_size=default_format()[:2],
@@ -8998,6 +8999,7 @@ class MainWindow(QMainWindow):
         s.setValue("gpu", v["gpu"])
         s.setValue("node_gl", v["node_gl"])
         s.setValue("preview_gl", v["preview_gl"])
+        s.setValue("timeline_gl", v["timeline_gl"])
         s.setValue("preview_direct", v["preview_direct"])
         s.setValue("menu_anim", v["menu_anim"])
         s.setValue(splash.SETTING, v["splash_extra"])
