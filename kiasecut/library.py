@@ -235,9 +235,9 @@ def clip_from(it, start_us):
          "source_start_us": 0, "media": {"path": it["path"]}}
     if it["kind"] in ("image", "video"):
         c["media"].update(width=it["width"], height=it["height"])
+        c["transform"] = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}
     if it.get("raw"):                                    # (a RAW photo: the picture developed from it, and how - raw.py)
         c["media"]["raw"] = json.loads(json.dumps(it["raw"]))
-        c["transform"] = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}
     if it["kind"] in ("video", "audio"):
         c["media"]["duration_us"] = it.get("duration_us")
         c["volume"] = 1.0

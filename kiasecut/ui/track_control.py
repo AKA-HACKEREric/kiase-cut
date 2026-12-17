@@ -89,7 +89,9 @@ class TrackControl(QObject):
             self.preview.set_track_view(None)
             return
         data = c.get("track") or tracking.new_track(1)
-        self.panel.show_track(data, targets=self.targets(c), samples=len(data.get("samples") or []))
+        t = self.win.clip_time(c["id"])
+        away = None if 0 <= t < c["duration_us"] else tr("播放頭不在這個片段上：移到片段上才看得到追蹤點")
+        self.panel.show_track(data, away, targets=self.targets(c), samples=len(data.get("samples") or []))
         self.show_points(c["id"], data, self.frame_time(c))
 
     def show_points(self, cid, data, t):

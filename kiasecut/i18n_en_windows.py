@@ -1803,6 +1803,7 @@ TEXTS = {
     "追蹤中…": "Tracking…",
     "追蹤中… {n} 格": "Tracking… {n} frames",
     "選取一個影片片段": "Select a video clip",
+    "播放頭不在這個片段上：移到片段上才看得到追蹤點": "The playhead is not on this clip: move it onto the clip to see the track points",
     "{name}（這個片段）": "{name} (this clip)",
     "跟丟了：把追蹤點拖到正確的位置再繼續追": "Lost: drag the point to where it should be and track on",
     "讀不到下一格": "Could not read the next frame",

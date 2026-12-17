@@ -139,6 +139,20 @@ class TrackingWindow(unittest.TestCase):
         w.on_rack_action(rid, "track_off", None)
         self.assertNotIn("track", rack.by_name(w.proj, "track1_offset"))
 
+    def test_right_click_shows_the_points_whatever_was_selected_and_wherever_the_playhead_was(self):
+        w = self.win
+        c = self.clip(self.vid)
+        c["start_us"] = 2_000_000                       # (the video later on its track: the playhead at 0 is not on it)
+        w.rebuild()
+        self.select(self.gid)
+        w.seek(0)
+        wait(0.3)
+        w.on_clip_action("track_motion", self.vid)
+        self.assertTrue(wait(5, lambda: w.preview.track_view is not None and w.preview.selected_box() is not None
+                             and w.preview.selected_box().clip["id"] == self.vid))
+        self.assertEqual(w.timeline.selected["id"], self.vid)
+        self.assertFalse(w.track_panel.note.isVisible())
+
     def test_not_a_video(self):
         w = self.win
         w.panels.show("track")

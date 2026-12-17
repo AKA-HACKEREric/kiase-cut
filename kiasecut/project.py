@@ -1328,6 +1328,8 @@ def normalize(p):
             for c in t["clips"]:
                 if "timeline_id" in c:                   # a clip that showed a timeline shows that compound
                     c["compound_id"] = c.pop("timeline_id")
+                if c.get("type") in ("image", "video") and c.get("media") and not isinstance(c.get("transform"), dict):
+                    c["transform"] = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}   # (placed on 2026-12-18 without one: it could not be picked)
     for comp in list(comps.values()):                     # version 6: a group's clips are a compound's (canvas "parent")
         adopt_groups(p, comp["tracks"])
     if p.get("active_timeline") in comps:
