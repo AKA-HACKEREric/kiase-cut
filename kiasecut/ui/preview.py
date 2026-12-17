@@ -552,6 +552,60 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self._frame_img = img
         return self._frame_img
 
+    def small_image(self, most_w):
+        """The canvas shown now (without what lies round it), at most most_w px wide, as a QImage, or None - for the 示波器. A frame
+        left in a texture is made small on the GPU and only that is read back (the whole picture read back every frame held the
+        player up); a picture in memory is cut and scaled here."""
+        if self.frame is None:
+            img = self.canvas_image() or self.image()
+            if img is not None and img.width() > most_w:
+                img = img.scaledToWidth(most_w, Qt.FastTransformation)
+            return img
+        fr = self.frame
+        if fr.rect is not None:
+            u0 = v0 = 0.0
+        else:
+            u0 = v0 = fr.margin / (1 + 2 * fr.margin)
+        cw, ch = fr.w * (1 - 2 * u0), fr.h * (1 - 2 * v0)
+        k = min(1.0, most_w / max(cw, 1.0))
+        w, h = max(1, round(cw * k)), max(1, round(ch * k))
+        self.makeCurrent()
+        try:
+            import moderngl
+            import numpy as np
+            ctx, prog, vao, _cur, vbo, samplers = self._gl_objects()
+            key = ("small", w, h)
+            fbo = samplers.get(key)
+            if fbo is None:
+                for old in [x for x in samplers if isinstance(x, tuple) and x[0] == "small"]:
+                    samplers.pop(old).release()
+                fbo = samplers[key] = ctx.simple_framebuffer((w, h), components=4)
+            fbo.use()
+            ctx.viewport = (0, 0, w, h)
+            ctx.disable(moderngl.BLEND | moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+            u1, v1 = 1 - u0, 1 - v0               # (the texture's first row is the picture's top: put it where the read starts)
+            vbo.write(np.array([-1, -1, u0, v0, 1, -1, u1, v0, -1, 1, u0, v1, 1, 1, u1, v1], "f4").tobytes())
+            tex = ctx.external_texture(fr.glo, (fr.w, fr.h), 4, 0, "f1")
+            sm = samplers.get(True)
+            if sm is None:
+                sm = samplers[True] = ctx.sampler(filter=(moderngl.LINEAR, moderngl.LINEAR), repeat_x=False, repeat_y=False)
+            tex.use(0)
+            sm.use(0)
+            prog["t"].value = 0
+            vao.render(moderngl.TRIANGLE_STRIP)
+            data = fbo.read(components=4, alignment=1)
+            img = QImage(data, w, h, w * 4, QImage.Format_RGBA8888_Premultiplied).copy()
+        except Exception:                         # (a driver that will not: the whole picture read back, as before)
+            img = None
+        finally:
+            self._restore_gl_state()
+            self.doneCurrent()
+        if img is None:
+            img = self.canvas_image() or self.image()
+            if img is not None and img.width() > most_w:
+                img = img.scaledToWidth(most_w, Qt.FastTransformation)
+        return img
+
     def _restore_gl_state(self):
         """Put back what a moderngl read changes in this widget's context and Qt takes for granted (no painter resets it
         outside beginNativePainting): with rows 1-byte aligned, the letters Qt uploads from then on come out sheared."""

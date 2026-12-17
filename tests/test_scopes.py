@@ -86,8 +86,10 @@ class Panel(unittest.TestCase):
         p.resize(400, 300)
         p.show()
         for kind, _t in scopes_panel.KINDS:
-            p._kind(kind)
+            p.tabs._choose(kind)
+            p.settle()
             self.assertIsNotNone(p.view.data, kind)
+            self.assertTrue(p.view.pictures, kind)
             p.view.grab()                         # (paints without failing)
         arr = scopes_panel.to_array(img)
         self.assertEqual(arr.shape[1], scopes.READ_W)
@@ -101,6 +103,28 @@ class Panel(unittest.TestCase):
         p.refresh()
         self.assertEqual(calls, [])
         self.assertTrue(p.stale)
+
+    def test_histogram_picture(self):
+        h = scopes.histogram(picture(4, 4, (255, 0, 0)))
+        img = scopes_panel.histogram_image(h)
+        self.assertEqual((img.width(), img.height()), (scopes_panel.HIST_W, scopes_panel.HIST_H))
+        right = img.pixelColor(scopes_panel.HIST_W - 1, scopes_panel.HIST_H // 2)    # (red at 255: a full column at the right edge)
+        self.assertGreater(right.red(), right.green())
+
+    def test_only_the_newest_picture_is_shown(self):
+        p = scopes_panel.ScopesPanel()
+        p.resize(300, 200)
+        p.show()
+        shown = []
+        p.view.set_data = lambda kind, data, pics=None: shown.append(kind)
+        img = QImage(64, 36, QImage.Format_ARGB32_Premultiplied)
+        img.fill(QColor(10, 200, 30))
+        p.source = lambda: img
+        p.refresh()
+        p.tabs._choose("vector")             # (a job of the luma waveform may still be on its way: it is not shown)
+        p.settle()
+        self.assertEqual(shown[-1], "vector")
+        self.assertNotIn("luma", shown)
 
     def test_no_picture(self):
         p = scopes_panel.ScopesPanel()
