@@ -7,7 +7,7 @@ name: Linux AppImage
 on:
   workflow_dispatch:
   push:
-    tags: ["v*"]
+    tags: ["v*", "test-build"]    # (test-build: move this tag to a commit and push it to rebuild the 測試版 pre-release)
 
 permissions:
   contents: write          # (to add the AppImage to a release)
@@ -51,8 +51,8 @@ jobs:
           path: app-build-exec/KiaseCut-*-x86_64.AppImage
           if-no-files-found: error
 
-      - name: Put it on the 測試版 pre-release (a run started by hand)
-        if: github.event_name == 'workflow_dispatch'
+      - name: Put it on the 測試版 pre-release (a run started by hand, or the test-build tag moved)
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/tags/test-build'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -63,7 +63,7 @@ jobs:
             gh release delete-asset test-build "$f" --yes
           done
           gh release upload test-build app-build-exec/KiaseCut-*-x86_64.AppImage --clobber
-          gh release edit test-build --prerelease --notes "最新一次手動編譯的測試版，不是正式發行。編譯自 ${{ github.sha }} (${{ github.ref_name }} 分支)，$(date -u +%F' '%H:%M) UTC。每次手動編譯會換掉這裡同類型的檔案。"
+          gh release edit test-build --prerelease --notes "最新一次手動編譯的測試版，不是正式發行。編譯自 ${{ github.sha }} (${{ github.ref_name }})，$(date -u +%F' '%H:%M) UTC。每次手動編譯會換掉這裡同類型的檔案。"
 
       - name: Add it to the release of this tag (if there is one)
         if: startsWith(github.ref, 'refs/tags/v')
