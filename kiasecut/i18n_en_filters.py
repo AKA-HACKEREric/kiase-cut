@@ -248,6 +248,25 @@ TEXTS = {
     "魚眼": "Fisheye",
     "正值：中間鼓起來放大；負值：往中間縮": "Positive: the middle bulges out; negative: it pinches in",
 
+    # -- LUT, Log 轉換 (lut.glsl, log_convert.glsl, lut.py, logcurves.py) ------------------------------------------------
+    "LUT 檔": "LUT file",
+    "套用一個 .cube 色彩查找表（LUT）：相機廠商給的 Log 轉換、調色軟體匯出的風格。3D 和 1D 的 .cube 都可以。強度 0 是原本的顏色，1 是 LUT 的顏色":
+        "Applies a .cube colour look-up table (LUT): a camera maker's Log conversion, a look exported from a grading program. "
+        "3D and 1D .cube files both work. Strength 0 is the colour as it was, 1 the LUT's",
+    "Log 轉換": "Log conversion",
+    "Log 格式": "Log format",
+    "把相機拍的 Log 畫面（灰灰的、沒什麼對比）轉成一般的 Rec.709 畫面，不用另外找 LUT 檔：選相機的 Log 格式，照廠商公開的曲線和色域換算。曝光可以先調亮調暗（以檔為單位），亮部用柔和肩部慢慢收，不會一下子爆白；色域壓縮把相機拍到、Rec.709 卻顯示不出的鮮豔顏色慢慢收回來，不直接截掉。要照廠商的 LUT 調，就用「LUT」效果套他們的 .cube":
+        "Turns a camera's Log picture (grey, flat) into an ordinary Rec.709 picture without a LUT file: pick the camera's Log "
+        "format and it is converted with the curve and gamut its maker published. Exposure can be raised or lowered first (in "
+        "stops); a soft shoulder rolls the highlights off instead of clipping them at once, and gamut compression draws colours the "
+        "camera saw but Rec.709 cannot show back in gently instead of cutting them off. For the maker's own look, put their "
+        ".cube on with the LUT effect",
+    "曝光（檔）": "Exposure (stops)",
+    "無（直接裁切）": "None (clip)",
+    "柔和肩部": "Soft shoulder",
+    "輸出曲線": "Output curve",
+    "色域壓縮": "Gamut compression",
+
     # -- 防手震 (stabilize.glsl, stabilize.py) ---------------------------------------------------------------------------
     "防手震": "Stabilize",
     "讓晃動的影片變穩：在時間線上的影片片段按右鍵「防手震」會分析整段畫面（或用這個片段的追蹤點），之後這裡的設定都可以隨時改，不用重新分析。平滑：保留鏡頭本來的移動，只去掉抖動，秒數越大越穩；鎖定：像架在腳架上，停在第一格的位置。邊緣自動放大剛好蓋住露出來的空白，也可以選不放大（留空白）。片段自己的位置、縮放、旋轉不會被改，關掉這個效果就回到原本的樣子":

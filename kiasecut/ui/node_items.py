@@ -1032,6 +1032,15 @@ class NodeItem(QGraphicsItem):
             if self.typing != (r["y"], 0):
                 p.drawText(box.adjusted(6, 0, -6, 0), Qt.AlignVCenter | Qt.AlignLeft,
                            p.fontMetrics().elidedText(str(v if v is not None else "").replace("\n", " ⏎ "), Qt.ElideRight, int(box.width() - 12)))
+        elif q.type == "lut":                               # (a .cube file: its name, ▾ for the menu)
+            box = self.field_rect(r)
+            self._box(p, box, bg)
+            name = os.path.basename(str(v or ""))
+            p.setPen(text if name else QColor(text.red(), text.green(), text.blue(), 130))
+            p.drawText(box.adjusted(6, 0, -14, 0), Qt.AlignVCenter | Qt.AlignLeft,
+                       p.fontMetrics().elidedText(name or tr("選擇…"), Qt.ElideRight, int(box.width() - 20)))
+            p.setPen(text)
+            p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
         elif q.type == "color":
             box = self.field_rect(r)
             c = (list(v) + [1.0] * 4)[:4]

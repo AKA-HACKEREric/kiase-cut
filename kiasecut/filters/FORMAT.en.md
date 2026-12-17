@@ -131,6 +131,7 @@ Each parameter declared by `@param` grows a field in the Effects panel, and in t
 | `menu` | An option's name, or its number (from 0) | `int` (which one is picked, from 0) | Drop-down menu |
 | `curve` | `0,0,1,1` (a straight line; or the x1,y1,x2,y2 of a cubic-bezier, with x from 0 to 1) | `float[128]` | Curve editor |
 | `gradient` | `0:#000000,1:#ffffff` (`position:color`) | `float name_p[32]`, `vec4 name_c[32]`, `int name_n` | Gradient editor |
+| `lut` | `""` (a file path) | `vec3 name_apply(vec3 color)`: the color (0~1, not premultiplied) through the .cube; as it is when no file is chosen | A button that picks a .cube file (one per effect) |
 
 ### Writing them
 

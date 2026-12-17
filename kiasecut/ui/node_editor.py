@@ -1256,8 +1256,20 @@ class NodeEditor(QWidget):
         elif q.type == "color":
             self._pick(nid, v, lambda c: self.paramEdited.emit(self.eid, key, c), item, row,
                        live=lambda c: self.paramLive.emit(self.eid, "fx:" + self.eid, key, c))
+        elif q.type == "lut":                               # (a .cube file: picked from the files, or cleared)
+            menu = QMenu(self)
+            menu.addAction(tr("選擇 .cube 檔…"), lambda: self._pick_lut(key, str(v or "")))
+            if v:
+                menu.addAction(tr("清除"), lambda: self.paramEdited.emit(self.eid, key, ""))
+            self.popup(menu, gp)
         elif q.type in ("float", "int", "vec2", "vec3"):
             self._type_number(item, row, cell)
+
+    def _pick_lut(self, key, old):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, tr("選擇 LUT 檔"), os.path.dirname(old) if old else "", tr("LUT (*.cube)"))
+        if path:
+            self.paramEdited.emit(self.eid, key, path.replace("\\", "/"))
 
     def _pick(self, nid, colour, done, item, row, live=None):
         from .colorpick import pick_color, qcolor, rgba

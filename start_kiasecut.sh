@@ -77,6 +77,11 @@ if ! "$VPY" -c "import onnxruntime as o, sys; sys.exit(tuple(map(int, o.__versio
     echo "Installing onnxruntime (for AI 去背)..."
     "$VPY" -m pip install -q -U --retries 1 --timeout 15 "onnxruntime>=1.25" || echo "Warning: onnxruntime did not install; AI 去背 will not work"
 fi
+# RAW photos are developed with rawpy (LibRaw): fetched when it is missing (not needed to start)
+if ! "$VPY" -c "import rawpy" 2>/dev/null; then
+    echo "Installing rawpy (for RAW photos)..."
+    "$VPY" -m pip install -q --retries 1 --timeout 15 rawpy || echo "Warning: rawpy did not install; RAW photos cannot be imported"
+fi
 
 # ffmpeg and MLT 7 are needed for export and video previews: install what is missing (asks first)
 need=""

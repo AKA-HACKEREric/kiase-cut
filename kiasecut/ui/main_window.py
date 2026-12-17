@@ -4238,6 +4238,66 @@ class MainWindow(QMainWindow):
         dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
         dlg.exec()
 
+    def develop_raw(self, cid):
+        """RAW 沖洗…: the clip's RAW photo developed again with the settings of the dialog (raw_dialog.py) - a new picture in the
+        project's RAW/ folder, put on the clip as one undo step; the RAW file itself is never changed."""
+        from .. import raw
+        from .raw_dialog import RawDialog
+        try:
+            c = edit.find(self.container(), cid)[1]
+        except edit.EditError:
+            return
+        info = (c.get("media") or {}).get("raw")
+        if not info:
+            return
+        if not raw.available():
+            self.statusBar().showMessage(tr("沒有安裝 rawpy，讀不了 RAW 檔"), 8000)
+            return
+        if not os.path.isfile(info["source"]):
+            self.statusBar().showMessage(tr("找不到原本的 RAW 檔：{path}").format(path=info["source"]), 8000)
+            return
+        dlg = RawDialog(info["source"], info.get("settings"), self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        settings, folder = dlg.settings(), self.root or self.cache_dir()
+        job = object()
+        self.status.task(job, tr("沖洗 RAW"), 0.0)
+
+        def done(media):
+            self.status.task_done(job)
+            self.apply("RAW 沖洗", raw.set_raw, cid, media)
+
+        def failed(m):
+            self.status.task_done(job)
+            self.statusBar().showMessage(m, 8000)
+        self.run_task(lambda _progress: raw.media_of(info["source"], settings, folder), done, failed, lambda _p: None)
+
+    def export_lut(self, cid):
+        """匯出調色為 LUT…: the clip's colour effects (at the playhead) as a .cube - lut.grade_rows; effects that are no colour
+        grade (a blur, a glow…) cannot be in a LUT and are left out, said in the status bar."""
+        from .. import lut, render
+        try:
+            c = edit.find(self.container(), cid)[1]
+        except edit.EditError:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, tr("匯出調色為 LUT"), os.path.join(self.app_root(), (c.get("name") or "grade") + ".cube"),
+                                              tr("LUT (*.cube)"))
+        if not path:
+            return
+        if not path.lower().endswith(".cube"):
+            path += ".cube"
+        r = render.Renderer()
+        try:
+            rows, left = lut.grade_rows(r, c.get("effects") or [], self.clip_time(cid))
+            lut.write_cube(path, rows, lut.EXPORT_SIZE, c.get("name") or "KiaseCut")
+        except (OSError, ValueError) as exc:
+            self.statusBar().showMessage(tr("匯出 LUT 失敗：{exc}").format(exc=exc), 8000)
+            return
+        said = tr("LUT 存好了：{path}").format(path=path)
+        if left:
+            said += tr("（沒有放進去：{names}，它們不只改顏色）").format(names="、".join(tr(n) for n in left))
+        self.statusBar().showMessage(said, 10000)
+
     def do_stabilize(self, cid):
         """防手震…: the clip's camera path worked out (stabilize.analyse, on a thread, with a progress dialog that can stop it) and put
         into its 防手震 effect (one undo step); its settings are then the effect's, in the 效果 panel."""
@@ -6553,6 +6613,10 @@ class MainWindow(QMainWindow):
             self.track_control.refresh()
         elif action == "stabilize":
             self.do_stabilize(cid)
+        elif action == "export_lut":
+            self.export_lut(cid)
+        elif action == "develop_raw":
+            self.develop_raw(cid)
         elif action == "detach_all_audio":
             self.apply("分離所有音軌", edit.detach_audio, cid,
                        list(range(len(build.audio_streams(c["media"]["path"])))))
@@ -6634,11 +6698,19 @@ class MainWindow(QMainWindow):
         job = object()
         self.status.task(job, tr("匯入中"), 0.0)
 
+        raws = {}                                      # developed picture -> its RAW file and settings (raw.py)
+
         def work(progress):                            # probing reads the files: off the UI thread
+            from .. import raw
             probes, bad = {}, []
             for i, f in enumerate(files):
                 try:
-                    probes[library.norm(f)] = library.probe(f)
+                    if raw.is_raw(f):                  # (a RAW photo: developed into the project's RAW/, that picture imported)
+                        m = raw.media_of(f, raw.DEFAULT, root or self.cache_dir())
+                        probes[library.norm(m["path"])] = {"kind": "image", "width": m["width"], "height": m["height"]}
+                        raws[library.norm(m["path"])] = m["raw"]
+                    else:
+                        probes[library.norm(f)] = library.probe(f)
                 except Exception:
                     bad.append(os.path.basename(f))
                 progress((i + 1) / len(files))
@@ -6656,6 +6728,10 @@ class MainWindow(QMainWindow):
                 return
             before = {id(it) for it in library.lib(self.proj)["items"]}
             items = library.add_files(self.proj, list(probes), folder, probes, reuse=True)
+            for it in items:
+                if library.norm(it["path"]) in raws and not it.get("raw"):
+                    it["raw"] = raws[library.norm(it["path"])]
+                    it["name"] = os.path.basename(it["raw"]["source"])
             had = sum(1 for it in dict((id(i), i) for i in items).values() if id(it) in before)
             self.dirty = True
             self.fs_epoch += 1

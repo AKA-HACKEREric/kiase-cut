@@ -141,7 +141,7 @@ def uniforms(d):
 
 
 def can_fuse(d):
-    return not d.bakes and analyse(d) is not None          # (a baked setting is a constant of its own shader: nothing to fuse)
+    return not d.bakes and not any(p.type == "lut" for p in d.params) and analyse(d) is not None    # (a baked setting is a constant of its own shader: nothing to fuse; a LUT's 3D texture is bound for one filter)
 
 
 def _renames(d, i, names):

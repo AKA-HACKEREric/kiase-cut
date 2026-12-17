@@ -36,6 +36,15 @@ def media_files(paths):
                 out += [os.path.join(d, f) for f in sorted(files) if os.path.splitext(f)[1].lower() in MEDIA_EXT]
         elif os.path.splitext(p)[1].lower() in MEDIA_EXT:
             out.append(p)
+    from . import raw
+    if raw.available():                                  # (RAW photos too, where they can be developed: raw.py)
+        for p in paths:
+            if os.path.isdir(p):
+                for d, dirs, files in os.walk(p):
+                    dirs.sort()
+                    out += [os.path.join(d, f) for f in sorted(files) if raw.is_raw(f)]
+            elif raw.is_raw(p):
+                out.append(p)
     return out
 
 
@@ -226,6 +235,8 @@ def clip_from(it, start_us):
          "source_start_us": 0, "media": {"path": it["path"]}}
     if it["kind"] in ("image", "video"):
         c["media"].update(width=it["width"], height=it["height"])
+    if it.get("raw"):                                    # (a RAW photo: the picture developed from it, and how - raw.py)
+        c["media"]["raw"] = json.loads(json.dumps(it["raw"]))
         c["transform"] = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}
     if it["kind"] in ("video", "audio"):
         c["media"]["duration_us"] = it.get("duration_us")

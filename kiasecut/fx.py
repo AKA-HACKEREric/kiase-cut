@@ -49,7 +49,8 @@ MAX_PARTICLES = 200000
 PARTICLE_COUNT = re.compile(r"^(\w+)(?:\*\((\w+)\+1\))?(?:\+\1\*(\w+))?$")           # count, count*(trail+1), count*(trail+1)+count*sub
 BIG = 0                          # a filter longer than this is first compiled with Python's lock let go (precompile()): all of them - a cold
                                  # compile takes hundreds of ms for some short ones too, and moderngl keeps the lock for all of it
-TYPES = ("float", "int", "bool", "color", "vec2", "vec3", "menu", "curve", "gradient")
+TYPES = ("float", "int", "bool", "color", "vec2", "vec3", "menu", "curve", "gradient", "lut")
+LUT_UNIT = 14                     # the texture unit of a filter's "lut" parameter (one a filter; its @input pictures stop below it)
 VALUE_TYPES = ("string",)                 # (what only a node worked out on the CPU holds: register(), valuenodes.py - never a shader's uniform)
 RESERVED = {"extra", "extra_", "pass_px", "src_px", "extra_px", "source", "original_", "resolution", "scene_m", "scene_f", "scene_z", "time", "progress", "frame", "scale", "pass_index", "output_index", "src",
             "original", "effect", "curve_ease", "gradient_eval", "unpremultiply", "premultiply", "limit8", "out8_", "rand", "uv_", "fragColor", "main"}
@@ -165,6 +166,8 @@ def _param(rest):
             break
     if typ == "menu":
         return _menu_param(name, default, extra)
+    if typ == "lut":                                 # a .cube file (lut.py): its path; the shader gets <name>_apply(rgb)
+        return Param(name, typ, default, 0.0, 0.0, extra[0] if extra else None)
     if len(nums) >= 2:
         lo, hi = nums[0], nums[1]
     if extra:
@@ -1013,7 +1016,7 @@ def uniform_value(p, stored, t):
     v = curves.value(stored if stored is not None else p.default, t)
     if p.type == "menu":
         return menu_index(p, v)
-    if p.type == "string":
+    if p.type in ("string", "lut"):
         return "" if v is None else str(v)
     if p.type == "float":
         return float(v)
@@ -1232,7 +1235,13 @@ def _declarations(d, sampled=(), baked=()):
     decl = "\n".join((f"uniform float {p.name}_p[{GRADIENT_N}];\nuniform vec4 {p.name}_c[{GRADIENT_N}];\nuniform int {p.name}_n;"
                       if p.type == "gradient" else
                       f"uniform {GLSL_TYPES[p.type]} {p.name}" + (f"[{CURVE_N}]" if p.type == "curve" else "") + ";")
-                     for p in d.params if p.name not in sampled and p.name not in consts and p.type not in VALUE_TYPES)     # (words are no uniform: a value node's own, never drawn)
+                     for p in d.params if p.name not in sampled and p.name not in consts and p.type not in VALUE_TYPES and p.type != "lut")     # (words are no uniform: a value node's own, never drawn)
+    for p in d.params:
+        if p.type == "lut":                          # (a .cube file as a 3D texture; off: the colour as it came)
+            n = p.name
+            decl += (f"\nuniform sampler3D {n};\nuniform bool {n}_on_;\nuniform vec3 {n}_lo_;\nuniform vec3 {n}_hi_;\nuniform float {n}_n_;\n"
+                     f"vec3 {n}_apply(vec3 c) {{ if (!{n}_on_) return c; vec3 x = clamp((c - {n}_lo_) / max({n}_hi_ - {n}_lo_, vec3(1e-9)), 0.0, 1.0); "
+                     f"return texture({n}, (x * ({n}_n_ - 1.0) + 0.5) / {n}_n_).rgb; }}")
     for p in d.params:
         if p.name in consts:
             decl += f"\nconst {GLSL_TYPES[p.type]} {p.name} = " + ("true" if consts[p.name] else "false") * (p.type == "bool") + \
@@ -1523,6 +1532,33 @@ class Engine:
             t.filter = (self.mgl.NEAREST, self.mgl.NEAREST)
         return t
 
+    def lut_texture(self, path):
+        """(3D texture, lut.Table) of a .cube file - (an empty one, None) when there is none or it cannot be read; kept while the
+        file is unchanged."""
+        from . import lut
+        cache = self.__dict__.setdefault("lut_textures", {})
+        try:
+            table = lut.table(path) if path else None
+        except lut.LutError:
+            table = None
+        if table is None:
+            t = cache.get(None)
+            if t is None:
+                t = cache[None] = self.ctx.texture3d((1, 1, 1), 3, bytes(12), dtype="f4")
+            return t, None
+        got = cache.get(path)
+        if got is None or got[1] is not table:
+            if got is not None:
+                got[0].release()
+            if len(cache) > 8:
+                for k in [k for k in cache if k is not None]:
+                    cache.pop(k)[0].release()
+            tex = self.ctx.texture3d((table.size,) * 3, 3, table.data.tobytes(), dtype="f4")
+            tex.filter = (self.mgl.LINEAR, self.mgl.LINEAR)
+            tex.repeat_x = tex.repeat_y = tex.repeat_z = False
+            got = cache[path] = (tex, table)
+        return got
+
     def data_texture(self, name):
         """The texture of the numbers @data name asks for (noisedata.py), read a texel at a time; made once."""
         t = self.data_textures.get(name)
@@ -1686,6 +1722,15 @@ class Engine:
                         if u in prog:
                             prog[u].write(v.tobytes())
                     prog.put(p.name + "_n", n)
+                elif p.type == "lut":
+                    tex, table = self.lut_texture(values.get(p.name) or "")
+                    tex.use(LUT_UNIT)
+                    prog.put(p.name, LUT_UNIT)
+                    prog.put(p.name + "_on_", table is not None)
+                    if table is not None:
+                        prog.put(p.name + "_lo_", table.lo)
+                        prog.put(p.name + "_hi_", table.hi)
+                        prog.put(p.name + "_n_", float(table.size))
                 elif p.name in values:
                     prog.put(p.name, values[p.name])
             prog.put("source", 0)

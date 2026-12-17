@@ -48,7 +48,7 @@ UNIFORM_TYPES = {0x1406: ("f", 1), 0x8B50: ("f", 2), 0x8B51: ("f", 3), 0x8B52: (
                  0x8B56: ("i", 1), 0x8B57: ("i", 2), 0x8B58: ("i", 3), 0x8B59: ("i", 4),      # bool (and its vectors)
                  0x8B5E: ("i", 1), 0x8B5A: ("m", 4), 0x8B5B: ("m", 9), 0x8B5C: ("m", 16)}      # sampler2D, mat2 / 3 / 4
 
-ES_HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+ES_HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler3D;\n"
 # curve_ease(float c[128], x) reads its array by value; the Adreno compiler gets that wrong when x comes from a
 # texture fetch (duotone: +-3e38). The same lookup as a macro indexes the uniform itself.
 CURVE_EASE_FN = re.compile(r"float curve_ease\(float c\[128\], float x\) \{.*?\n\}\n", re.S)
