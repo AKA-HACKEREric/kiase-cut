@@ -3630,6 +3630,7 @@ class MainWindow(QMainWindow):
         return result
 
     def after_edit(self, label):
+        self.edits_done = getattr(self, "edits_done", 0) + 1
         self.dirty = True
         self._place_dropped_layers()
         self._centre_dropped()
@@ -3658,7 +3659,9 @@ class MainWindow(QMainWindow):
         if getattr(self, "beat_editor", None) is not None and not self.beat_editor.show_clip(self.container()):
             self.beat_editor.close()                               # (its clip is gone)
         self.statusBar().showMessage(tr(label, "undo"), 2000)      # (a name as written, or already put together)
+        shown = getattr(self, "_props_shown", None)
         self.rebuild()
+        self._props_shown = shown                       # (refresh_inspector above filled the panels for just this)
         self.sound_meter.request()
 
     def on_sound_measured(self):
@@ -4608,6 +4611,14 @@ class MainWindow(QMainWindow):
         self.beats.show_clips(clips)
         self.subtitles.show_selection(self.timeline.rows, self.timeline.selected_ids)
         self._update_side_tabs(clips)
+        self._props_shown = self._props_stamp()
+
+    def _props_stamp(self):
+        """What show_selection_props showed depends on: the playhead, the edits, the selection (None while values are held live:
+        they change without an edit)."""
+        if self.sync.holds:
+            return None
+        return (self.pos, getattr(self, "edits_done", 0), id(self.proj), self.timeline.selected_id, frozenset(self.timeline.selected_ids))
 
     @staticmethod
     def _nodes_shared(clips):
@@ -7723,6 +7734,7 @@ class MainWindow(QMainWindow):
     def rebuild(self):
         """Hand the current project state to the live renderer: it shows on the next frame.
         (No MLT document is built for the preview; exports build one.)"""
+        self._props_shown = None                         # (what changed may show in the panels: they are filled again after the frame)
         if self.proj is None:
             return
         w = self.player.worker
@@ -8014,7 +8026,9 @@ class MainWindow(QMainWindow):
         sel = self.timeline.selected
         if sel is not None:
             if not self.playing:
-                self.show_selection_props()
+                stamp = self._props_stamp()
+                if stamp is None or stamp != getattr(self, "_props_shown", None):   # (the frame of an edit just shown: its panels already are - a second
+                    self.show_selection_props()                                      # time took ~150 ms with a node effect of a thousand nodes)
             elif not self.props_timer.isActive():     # (every frame cost playing its frame rate)
                 self.props_timer.start()
             stale = getattr(self, "_key_panels_stale", ())

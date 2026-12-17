@@ -1403,6 +1403,7 @@ class Prog:
 
 
 _NO_SCENE = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+PROGRAMS = sysmem.scaled(1024, 256)     # compiled filter programs kept (each a filter with its baked settings)
 TARGET_SIZES = sysmem.scaled(7, 4)       # sizes the working targets are kept for (the preview's size changes with the layout: the old ones are dead weight)
 LEVEL_TARGETS = sysmem.scaled(96, 40)   # passes of @levels filters kept
 LEVEL_BYTES = sysmem.scaled(768 << 20, 160 << 20)    # ... and at most this much of them (32-bit floats: 16 bytes a px; a zoomed-in preview's passes are big)
@@ -1431,8 +1432,10 @@ class Engine:
 
     def _program(self, d, sampled=(), baked=()):
         key = (d.key(), sampled, baked)
-        prog = self.programs.get(key)
-        if prog is None:
+        prog = self.programs.pop(key, None)
+        if prog is not None:
+            self.programs[key] = prog                    # (least recently used first)
+        else:
             if d.error:
                 raise FilterError(d.error)
             for fn in compile_listeners:
@@ -1461,9 +1464,10 @@ class Engine:
                 except Exception as exc:
                     raise FilterError(tr("{name}：{exc}").format(name=d.name, exc=exc)) from exc
                 parts = (Prog(pprog), self.ctx.vertex_array(pprog, [(self.quad, "2f", "pos")]))
-            if len(self.programs) > 64:
-                self.programs.clear()
-                self.particle_progs.clear()
+            while len(self.programs) >= PROGRAMS:          # (the one used longest ago goes: a graph of a thousand nodes uses hundreds every
+                old = next(iter(self.programs))           # frame - all of them were thrown away at 64 and compiled again, 2.6 s a frame)
+                self.programs.pop(old)
+                self.particle_progs.pop(old, None)
             if parts:
                 self.particle_progs[key] = parts
             self.programs[key] = prog = (Prog(prog), vao)
