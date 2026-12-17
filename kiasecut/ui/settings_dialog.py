@@ -934,7 +934,7 @@ class SettingsDialog(QDialog):
                 "autosave_dir": library.norm(self.autosave_dir.text().strip()) if self.autosave_dir.text().strip() else "",
                 "library": library.norm(self.library.text().strip()),
                 "copy_library": not self.copy.isHidden() and self.copy.isChecked(),
-                "project_dir": self.projects.text().strip(), "autosave_min": self.autosave.value(),
+                "project_dir": library.norm(self.projects.text().strip()) if self.projects.text().strip() else "", "autosave_min": self.autosave.value(),
                 "autosave_limit": self.autosave_limit.value(),
                 "ui_scale": self.ui_scale.value(), "language": self.language.currentData(),
                 "inertia": {"separate": bool(self.inertia_mode.currentData()), "all": self.inertia_all.value(),

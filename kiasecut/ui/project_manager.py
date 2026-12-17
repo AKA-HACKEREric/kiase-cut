@@ -381,9 +381,11 @@ class ProjectManager(QDialog):
             self.tree.setCurrentItem(self.tree.topLevelItem(0))
         else:
             item = self.tree.topLevelItem(1)
-            rel = os.path.relpath(self.folder, self.location)
+            parts = workspace.parts_under(self.folder, self.location)
             at = self.location
-            for part in [] if rel == "." else rel.replace("\\", "/").split("/"):
+            if parts is None:               # (a folder outside the projects folder - on Windows another drive: no node to pick)
+                parts, item = [], None
+            for part in parts:
                 at = os.path.join(at, part)
                 self._expanded(item)
                 item.setExpanded(True)
@@ -447,10 +449,9 @@ class ProjectManager(QDialog):
         if self.show_recent:
             names = [(tr("最近的專案"), None)]
         else:
-            rel = os.path.relpath(self.folder, self.location)
             names = [(self.location, self.location)]
             at = self.location
-            for part in [] if rel == "." else rel.replace("\\", "/").split("/"):
+            for part in workspace.parts_under(self.folder, self.location) or []:
                 at = os.path.join(at, part).replace("\\", "/")
                 names.append((self.name_of(at), at))
         for i, (text, path) in enumerate(names):

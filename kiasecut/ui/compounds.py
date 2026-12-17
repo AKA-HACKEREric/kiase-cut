@@ -441,7 +441,7 @@ class CompoundPanel(QWidget):
                 if comp.get("static") and comp.get("name") == project.THUMBNAIL:
                     a = menu.addAction(tr("套用縮圖"), lambda: self.thumbnailRequested.emit(kid))
                     a.setToolTip(tr("用它的畫面當專案縮圖（在專案管理器拿掉縮圖之後，用這個用回來）"))
-                if not comp.get("static") and edit.steady(comp):
+                if not comp.get("static") and "tracks" in comp and edit.steady(comp):
                     menu.addAction(tr("轉為靜態元件") if components.is_component(comp) else tr("轉為靜態複合片段"),
                                    lambda: self.staticRequested.emit(kid))
             if fit and not self.uses.get(kid):
