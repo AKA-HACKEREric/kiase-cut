@@ -1,8 +1,8 @@
 // @filter 混合
 // @category 色彩
 // @description 節點用：照 Blender 的「混合」節點（Mix）：資料型態選顏色、浮點或向量。顏色：把 B 以選的混合模式（19 種）混到圖像上；浮點：圖進來是黑白的明度，結果是黑白的圖；向量：紅綠藍當 XYZ，係數可以是統一的一個數，也可以是向量（每個軸各自的係數，接到「係數（向量）」）。係數可以接一張圖當遮罩，不限制係數時可以超過 0~1（往外推）。「使用 B 的透明度」開著時 B 的透明度會乘上係數（常見的疊圖）；關掉就和 Blender 一樣直接算預乘後的四個通道：混合模式時透明度也跟著混，其他模式透明度用圖像的
-// @source 圖像
-// @input b "B"
+// @source "A" a_c a_f a_v
+// @input b "B" b_c b_f b_v
 // @input facv "係數（向量）"
 // @param data_type menu 顏色 "顏色|浮點|向量" "資料型態"
 // @param factor_mode menu 統一 "統一|非統一" "係數模式"
@@ -11,6 +11,22 @@
 // @param clamp_fac bool true "限制係數"
 // @param use_alpha bool false "使用 B 的透明度"
 // @param clamp_on bool false "限制結果"
+// @param a_c color 0,0,0,0 "A"
+// @param b_c color 0,0,0,0 "B"
+// @param a_f float 0 -1000000 1000000 "A"
+// @param b_f float 0 -1000000 1000000 "B"
+// @param a_v vec3 0,0,0 -1000000 1000000 "A"
+// @param b_v vec3 0,0,0 -1000000 1000000 "B"
+// @show a_c data_type == 顏色
+// @show b_c data_type == 顏色
+// @show a_f data_type == 浮點
+// @show b_f data_type == 浮點
+// @show a_v data_type == 向量
+// @show b_v data_type == 向量
+// @label out data_type == 浮點 "數值"
+// @label out data_type == 向量 "向量"
+// @socket in - image
+// @socket in b image
 // @show factor_mode data_type == 向量
 // @show blend data_type == 顏色
 // @show use_alpha data_type == 顏色
@@ -85,11 +101,12 @@ vec4 effect(vec2 uv) {
     float f = fac;
     if (clamp_fac) f = clamp(f, 0.0, 1.0);
     if (data_type == 1) {                                      // float: the brightness of each picture over black
-        float a = dot(src(uv).rgb, vec3(0.2126, 0.7152, 0.0722)), b = dot(input_b(uv).rgb, vec3(0.2126, 0.7152, 0.0722));
+        float a = has_src() ? dot(src(uv).rgb, vec3(0.2126, 0.7152, 0.0722)) : a_f;
+        float b = has_input_b() ? dot(input_b(uv).rgb, vec3(0.2126, 0.7152, 0.0722)) : b_f;
         return vec4(vec3(mix(a, b, f)), 1.0);
     }
     if (data_type == 2) {                                      // vector: red, green, blue are x, y, z
-        vec3 a = src(uv).rgb, b = input_b(uv).rgb;
+        vec3 a = has_src() ? src(uv).rgb : a_v, b = has_input_b() ? input_b(uv).rgb : b_v;
         vec3 k = vec3(f);
         if (factor_mode == 1) {
             k = has_input_facv() ? input_facv(uv).rgb : vec3(0.5);
@@ -97,14 +114,15 @@ vec4 effect(vec2 uv) {
         }
         return vec4(mix(a, b, k), 1.0);
     }
+    vec4 ca = has_src() ? src(uv) : vec4(a_c.rgb * a_c.a, a_c.a), cb = has_input_b() ? input_b(uv) : vec4(b_c.rgb * b_c.a, b_c.a);    // (the boxes' colours, premultiplied as a picture is)
     if (!use_alpha) {                                          // as Blender: the four channels as they are stored (premultiplied)
-        vec4 a = src(uv), b = input_b(uv);
+        vec4 a = ca, b = cb;
         vec3 r = blend_color(a.rgb, b.rgb, f);
         float alpha = blend == 0 ? mix(a.a, b.a, f) : a.a;
         if (clamp_on) { r = clamp(r, 0.0, 1.0); alpha = clamp(alpha, 0.0, 1.0); }
         return vec4(r, alpha);
     }
-    vec4 a = unpremultiply(src(uv)), b = unpremultiply(input_b(uv));
+    vec4 a = unpremultiply(ca), b = unpremultiply(cb);
     f *= b.a;
     vec3 r = blend_color(a.rgb, b.rgb, f);
     if (clamp_on) r = clamp(r, 0.0, 1.0);

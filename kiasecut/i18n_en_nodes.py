@@ -1004,6 +1004,7 @@ TEXTS = {
     "混音": "Mixer",
     "全局參數": "Global parameter",
     "全局參數（選一個）": "Global parameter (pick one)",
+    "極座標": "Polar",
     "節點用：全局參數架裡一個參數現在的值，在節點裡選是哪一個。只顯示那個參數的類型：數字、向量（和它的 X、Y）、顏色、字串…。LFO、聲音、動態追蹤、表達式做出來的值都拿得到": "For nodes: what a parameter of the global parameter rack is now, picked in the node. Only that parameter's kind shows: a number, a vector (and its X, Y), a colour, words… What an LFO, a sound, motion tracking or an expression makes comes through too",
     "nodes|節點用：全局參數架裡一個參數現在的值，在節點裡選是哪一個。只顯示那個參數的類型：數字、向量（和它的 X、Y）、顏色、字串…。LFO、聲音、動態追蹤、表達式做出來的值都拿得到": "For nodes: what a parameter of the global parameter rack is now, picked in the node. Only that parameter's kind shows: a number, a vector (and its X, Y), a colour, words… What an LFO, a sound, motion tracking or an expression makes comes through too",
     "{name}（已經不在）": "{name} (gone)",

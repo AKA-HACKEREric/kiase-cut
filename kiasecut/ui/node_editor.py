@@ -876,12 +876,13 @@ class NodeEditor(QWidget):
             for nid, node in e["graph"]["nodes"].items():
                 if node.get("type") == ng.FILTER or ng.is_soundpic(node):
                     d = ng.node_def(node)
-                    if d.input_show or any(p.show for p in d.params):
+                    if d.input_show or any(p.show for p in d.params) or getattr(d, "labels", None):
                         self._showers.append((nid, d))
         out = []
         for nid, d in self._showers:
             named = fx.named(d, {p.name: curves.value(e["params"].get(ng.param_key(nid, p.name), p.default), self.t) for p in d.params})
-            out.append((nid, [n for n in [x for x, _ in d.inputs] + [o for o, _ in d.outputs] + ["src"] + [p.name for p in d.params] if not fx.shown(d, n, named)]))
+            out.append((nid, [n for n in [x for x, _ in d.inputs] + [o for o, _ in d.outputs] + ["src"] + [p.name for p in d.params] if not fx.shown(d, n, named)]
+                        + [f"@{n}={fx.label_of(d, n, '', named)}" for n in getattr(d, "labels", {})]))       # (@label: a box whose names change is built again)
         self._hidden = {nid: tuple(names) for nid, names in out}
         return json.dumps(out)
 

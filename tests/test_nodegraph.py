@@ -105,7 +105,7 @@ class DataTest(unittest.TestCase):
         m = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/mix"})
         names = [s for s, _ in ng.sockets(g["nodes"][m])]
         self.assertEqual(names, ["src", "b", "facv", "param:data_type", "param:factor_mode", "param:blend", "param:fac", "param:clamp_fac",
-                                 "param:use_alpha", "param:clamp_on"])
+                                 "param:use_alpha", "param:clamp_on", "param:a_c", "param:b_c", "param:a_f", "param:b_f", "param:a_v", "param:b_v"])
         c = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/math"})
         self.assertIn("param:value", [s for s, _ in ng.sockets(g["nodes"][c])])
 

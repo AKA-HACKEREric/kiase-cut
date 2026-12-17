@@ -238,7 +238,7 @@ LONG_NODE_ROWS = 9                                          # (a filter node wit
 def long_node(d):
     """Whether a filter node of definition d is as long as LONG_NODE_ROWS rows: its picture input and the inputs, the parameters outside the
     panels (a curve or a ramp is two rows tall). A node added by hand starts collapsed then (edit.add_graph_node)."""
-    paired = set(d.input_param.values())
+    paired = set(d.param_input)
     top = [p for p in d.params if p.panel is None and p.name not in paired]
     return len(top) + 1 + len(d.inputs) + 2 * sum(p.type in ("curve", "gradient") for p in top) >= LONG_NODE_ROWS
 
@@ -1114,10 +1114,11 @@ def binds(graph, params=None):
     for (nid, sock), name in list(out.items()):               # (a number input: named here by the parameter it stands for, as its
         node = flat["nodes"].get(nid)                        # field is - 數學's A is stored at "src", bound as "param:value_a")
         if node is not None and node.get("type") == FILTER and not sock.startswith(PARAM):
-            pair = fx.for_node(node).input_param.get(sock)
-            if pair:
+            alts = fx.for_node(node).input_alts.get(sock)
+            if alts:
                 del out[(nid, sock)]
-                out[(nid, PARAM + pair)] = name
+                for pair in alts:                            # (混合's A: bound as whichever of its boxes is in use)
+                    out[(nid, PARAM + pair)] = name
     if params:
         for key, name in group_binds(graph, params).items():
             out.setdefault(key, name)
@@ -1755,9 +1756,9 @@ def canonical(graph, nid, socket):
     node = graph["nodes"].get(nid)
     if node is not None and node.get("type") == FILTER and socket.startswith(PARAM):
         name = socket[len(PARAM):]
-        for alias, pn in fx.for_node(node).input_param.items():
-            if pn == name:
-                return alias
+        alias = fx.for_node(node).param_input.get(name)
+        if alias is not None:
+            return alias
     return socket
 
 
@@ -1766,9 +1767,9 @@ def spellings(graph, nid, socket):
     socket = canonical(graph, nid, socket)
     node = graph["nodes"].get(nid)
     if node is not None and node.get("type") == FILTER and not socket.startswith(PARAM):
-        pair = fx.for_node(node).input_param.get(socket)
-        if pair:
-            return socket, PARAM + pair
+        alts = fx.for_node(node).input_alts.get(socket)
+        if alts:
+            return (socket,) + tuple(PARAM + pn for pn in alts)
     return (socket,)
 
 
@@ -2238,9 +2239,13 @@ def disconnect(graph, dst, socket):
     graph["links"] = [l for l in graph["links"] if not (l["to"] == dst and l["socket"] in names)]
 
 
-def migrate(graph):
+RANDOM_OUTS = {"浮點": "", "整數": "int", "向量": "vector", "布林": "bool"}     # (隨機值: an output for each 資料型態, as Blender's)
+
+
+def migrate(graph, params=None):
     """Make every link leave an output its node has: one made before the filter had @output pictures (or from a
-    picture it no longer gives) names none, and is the filter's first (what the editor draws and the renderer reads)."""
+    picture it no longer gives) names none, and is the filter's first (what the editor draws and the renderer reads) - a
+    隨機值's, the one of its 資料型態 (params: the effect's)."""
     nodes = graph.get("nodes") or {}
     from .zones import bracket_start
     for nid, n in nodes.items():                         # (an old 迴圈終點 finds its 迴圈起點 and they become one zone)
@@ -2257,7 +2262,11 @@ def migrate(graph):
         if src["type"] != FILTER:
             continue
         names = [o for o, _ in outputs(src)]
-        if names and (l.get("out") or "") not in names:
+        if src.get("ref") == "builtin:nodes/random_value" and not l.get("out"):     # (one output then: now the one of its 資料型態)
+            want = RANDOM_OUTS.get((params or {}).get(param_key(l["from"], "data_type"), "浮點"), "")
+            if want:
+                l["out"] = want
+        elif names and (l.get("out") or "") not in names:
             l["out"] = names[0]
 
 

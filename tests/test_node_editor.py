@@ -667,7 +667,7 @@ class NodeEditorTests(unittest.TestCase):
                 self.assertIn(kind, fx.SOCKET_TYPES, ref)
                 known = ["src"] + [n for n, _ in d.inputs] if way == "in" else [""] + [n for n, _ in d.outputs]
                 self.assertIn(name, known, f"{ref}: @socket {way} {name}")
-                if way == "out" and d.outputs:
+                if way == "out" and d.outputs and all(n for n, _ in d.outputs):     # (an @output - is the unnamed one among named ones: 隨機值)
                     self.assertNotEqual(name, "", ref)
         sep, comb = fx.get("builtin:nodes/separate_xyz"), fx.get("builtin:nodes/combine_xyz")
         self.assertEqual(sep.socket_type("in", "src"), "vector")
