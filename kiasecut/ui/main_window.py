@@ -3162,7 +3162,7 @@ class MainWindow(QMainWindow):
     def new_location_for_unsaved(self):
         """A project without a folder (made by a tool): ask where its folder goes."""
         dlg = NewProjectDialog(self, getattr(self, "new_location", None) or self.default_location(), tr("新專案", "name"),
-                               (self.proj["width"], self.proj["height"], self.proj["fps"]), tr("儲存專案"))
+                               (self.proj["width"], self.proj["height"], self.proj["fps"]), tr("儲存專案"), imported=False)
         if dlg.exec() != QDialog.Accepted:
             return False
         location, name = dlg.values()[:2]
