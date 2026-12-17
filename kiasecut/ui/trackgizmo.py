@@ -11,6 +11,8 @@ trackPointsMoved([[u, v], ...]).
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPen, QPolygonF
 
+from . import touch
+
 
 COLOURS = ("#ffd34d", "#4fc3f7", "#ff7ab6", "#8cf27a")
 
@@ -88,7 +90,7 @@ class TrackMixin:
         tv = self.track_view
         for i in reversed(range(len(tv["points"]))):
             u, v = tv["points"][i]
-            poly = self._track_poly(box, xf, u, v, max(tv["size"], 14 * self._k() / max(box.dw, 1.0)))
+            poly = self._track_poly(box, xf, u, v, max(tv["size"], 14 * touch.scale() * self._k() / max(box.dw, 1.0)))
             if poly.containsPoint(q, Qt.OddEvenFill):
                 return i
         return None
