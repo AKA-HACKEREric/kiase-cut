@@ -120,8 +120,9 @@ class DialogTests(unittest.TestCase):
         prog.finish()
 
     def test_guard_floor(self):
-        real = sysmem.available
+        real, platform = sysmem.available, sysmem.sys.platform
         try:
+            sysmem.sys.platform = "linux"                                # (a desktop's rule, also when this runs on the tablet)
             sysmem.available = lambda: (8 * 2 ** 30, 16 * 2 ** 30)
             g = sysmem.Guard()
             self.assertAlmostEqual(g.floor, 16 * 2 ** 30 * 0.05)         # 5%: 819 MB
@@ -135,7 +136,7 @@ class DialogTests(unittest.TestCase):
             sysmem.available = lambda: None
             self.assertIsNone(sysmem.Guard().low())
         finally:
-            sysmem.available = real
+            sysmem.available, sysmem.sys.platform = real, platform
 
     def test_guard_on_a_tablet_waits_for_the_memory_to_stay_low(self):
         """Android's free memory dips as it ends other apps and comes back: low only under 256 MB, and only when it stays there."""
