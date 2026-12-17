@@ -1774,6 +1774,11 @@ TEXTS = {
     "關掉這個視窗，下載好之後自動開始辨識；進度在「設定 ▸ 下載」": "Close this window; recognition starts once the download is done. Progress is in Settings ▸ Downloads",
     # 字幕列表 (ui/subtitle_list.py, subtitles.py)
     "字幕列表": "Subtitle list",
+    "示波器": "Scopes",
+    "亮度波形": "Luma waveform",
+    "RGB 分量": "RGB parade",
+    "向量示波器": "Vectorscope",
+    "直方圖": "Histogram",
     "下一個": "Next",
     "不是文字片段": "Not a text clip",
     "停頓多久換句": "New line after a pause of",
