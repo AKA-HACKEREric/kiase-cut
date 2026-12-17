@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import mousemap  # noqa: E402
 from kiasecut.mousemap import B  # noqa: E402
-from kiasecut.ui.mouse_editor import ACTION, MARK, MouseEditor  # noqa: E402
+from kiasecut.ui.mouse_editor import ACTION, AREA, GESTURE, MARK, MODS, MouseEditor  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 NONE = Qt.KeyboardModifier.NoModifier
@@ -52,20 +52,49 @@ class EditorTests(unittest.TestCase):
         self.addCleanup(ed.close)
         return ed
 
-    def test_boxes_of_the_rows_out_of_view_come_while_idle(self):
+    def click(self, r, col, mods=NONE, button=Qt.LeftButton, at=None):
+        """A click on the cell in row r of the table (at: a place in the viewport instead of the cell's left)."""
+        table = self.ed.table
+        pos = at if at is not None else table.visualRect(table.model().index(r, col)).topLeft() + QPoint(6, 6)
+        QTest.mouseClick(table.viewport(), button, mods, pos)
+
+    def test_the_rows_are_drawn_not_made_of_boxes(self):
+        """(a box in every cell made the page slow to open, to pick a row in and to scroll)"""
         self.ed.pick_button(None)
         table = self.ed.table
-        made = lambda: sum(1 for r in range(table.rowCount()) if table.cellWidget(r, ACTION))
         self.assertGreater(table.rowCount(), 12)
-        self.assertLess(made(), table.rowCount())                  # (the page opens with the rows in view)
-        self.assertTrue(table.cellWidget(0, ACTION) and table.cellWidget(0, 3))
-        for _ in range(50):
-            QApplication.processEvents()
-            QTest.qWait(5)
-        self.assertEqual(made(), table.rowCount())
-        self.ed.change(0, mods=frozenset({"ctrl"}))                # (a change makes the rows again: the same way)
-        self.ed.fill_all()
-        self.assertEqual(made(), table.rowCount())
+        for r in range(table.rowCount()):
+            self.assertTrue(all(table.cellWidget(r, col) is None for col in range(table.columnCount())))
+            self.assertTrue(table.item(r, AREA).text() and table.item(r, GESTURE).text() and table.item(r, ACTION).text())
+        b = self.ed.rows()[self.ed.shown[0]]
+        self.assertEqual(table.item(0, MODS).data(Qt.UserRole), ",".join(sorted(b.mods)))
+
+    def test_a_click_on_a_cell_opens_its_choices_and_one_is_taken(self):
+        self.ed.pick_button("middle")
+        i = self.ed.shown[1]
+        self.click(1, ACTION)
+        menu = self.ed.cell_menu
+        self.assertIsNotNone(menu)
+        self.assertEqual([a.text() for a in menu.actions() if a.isChecked()], [self.ed.table.item(1, ACTION).text()])
+        self.assertEqual([a.text() for a in menu.actions()], [t for _v, t in self.ed.action_choices(self.ed.rows()[i])])
+        next(a for a in menu.actions() if a.text() == "不做事").trigger()
+        menu.close()
+        self.assertEqual(self.ed.rows()[i].action, "none")
+        self.assertEqual(self.ed.table.item(1, ACTION).text(), "不做事")
+        self.ed.choose(1, AREA, "preview")
+        self.assertEqual(self.ed.rows()[i].area, "preview")
+
+    def test_a_click_on_a_key_cap_turns_it(self):
+        self.ed.pick_button("middle")
+        i = self.ed.shown[0]
+        was = self.ed.rows()[i].mods
+        self.click(0, MODS, at=self.ed.cap_rects(0)["alt"].center())
+        self.assertEqual(self.ed.rows()[i].mods, was ^ {"alt"})
+        self.click(0, MODS, at=self.ed.cap_rects(0)["alt"].center())
+        self.assertEqual(self.ed.rows()[i].mods, was)
+        last = self.ed.cap_rects(0)["meta"]
+        self.click(0, MODS, at=QPoint(last.right() + 3, last.center().y()))       # (beside the key caps: nothing)
+        self.assertEqual(self.ed.rows()[i].mods, was)
 
     def test_starts_on_kiasecut_default(self):
         self.assertEqual((self.ed.active, self.ed.rows()), (mousemap.BUILTIN, mousemap.default()))
@@ -121,7 +150,7 @@ class EditorTests(unittest.TestCase):
         self.ed.add_row()
         self.ed._action_picked(self.ed.shown[0], mousemap.COMMAND)
         self.assertEqual(self.ed.rows()[self.ed.shown[0]].action, "cmd:edit.undo")
-        self.assertEqual(self.ed.table.cellWidget(0, ACTION).currentText(), "指令：復原")
+        self.assertEqual(self.ed.table.item(0, ACTION).text(), "指令：復原")
 
     def test_the_test_pad_says_what_fires(self):
         self.ed.test_area.setCurrentIndex(self.ed.test_area.findData("timeline"))
@@ -189,26 +218,25 @@ class EditorTests(unittest.TestCase):
     def middle_rows(self):
         return [b for b in self.ed.rows() if b.button == "middle"]
 
-    def test_ctrl_and_shift_click_on_the_boxes_pick_many_rows(self):
+    def test_ctrl_and_shift_click_on_the_cells_pick_many_rows(self):
         self.ed.pick_button("middle")
-        self.ed.fill_all()                                         # (the boxes of the rows out of view come while idle)
         n = self.ed.table.rowCount()
         self.assertGreaterEqual(n, 3)
-        box = lambda r: self.ed.table.cellWidget(r, ACTION)
-        caps0 = self.ed.table.cellWidget(0, 3)
-        QTest.mouseClick(caps0, Qt.LeftButton, NONE, QPoint(caps0.width() - 2, 3))   # (beside the key caps)
+        last = self.ed.cap_rects(0)["meta"]
+        self.click(0, MODS, at=QPoint(last.right() + 3, last.center().y()))       # (beside the key caps)
         self.assertEqual(self.ed.picked(), [0])
-        QTest.mouseClick(box(2), Qt.LeftButton, Qt.ControlModifier, QPoint(5, 5))
+        self.ed.cell_menu = None
+        self.click(2, ACTION, Qt.ControlModifier)
         self.assertEqual(self.ed.picked(), [0, 2])
-        QTest.mouseClick(box(2), Qt.LeftButton, Qt.ControlModifier, QPoint(5, 5))
+        self.click(2, ACTION, Qt.ControlModifier)
         self.assertEqual(self.ed.picked(), [0])
-        QTest.mouseClick(box(n - 1), Qt.LeftButton, Qt.ShiftModifier, QPoint(5, 5))
-        self.assertEqual(self.ed.picked(), list(range(2, n)))        # (from the row clicked last)
-        caps = self.ed.table.cellWidget(1, 3).caps["alt"]
-        was = caps.isChecked()
-        QTest.mouseClick(caps, Qt.LeftButton, Qt.ControlModifier, QPoint(3, 3))
-        self.assertEqual(caps.isChecked(), was)                    # (a key cap Ctrl+clicked: the row, not the key)
-        self.assertEqual(self.ed.picked(), list(range(1, n)))
+        self.click(n - 1, ACTION, Qt.ShiftModifier)
+        self.assertEqual(self.ed.picked(), [0] + list(range(2, n)))  # (from the row clicked last, added to what was picked: as Qt's lists do)
+        self.assertIsNone(self.ed.cell_menu)                       # (Ctrl / Shift + click: the row, not the choices)
+        was = self.ed.rows()[self.ed.shown[1]].mods
+        self.click(1, MODS, Qt.ControlModifier, at=self.ed.cap_rects(1)["alt"].center())
+        self.assertEqual(self.ed.rows()[self.ed.shown[1]].mods, was)      # (a key cap Ctrl+clicked: the row, not the key)
+        self.assertEqual(self.ed.picked(), list(range(n)))
         self.assertEqual(self.ed.active, mousemap.BUILTIN)        # (picking changes nothing)
 
     def test_copy_all_of_the_middle_button_onto_side_button_1(self):
@@ -272,14 +300,15 @@ class EditorTests(unittest.TestCase):
         self.ed.remove_row()
         self.assertEqual(self.ed.table.rowCount(), n - 2)
 
-    def test_the_menu_comes_up_over_a_box(self):
+    def test_the_menu_comes_up_over_a_cell(self):
         from PySide6.QtGui import QContextMenuEvent
         self.ed.pick_button("middle")
-        box = self.ed.table.cellWidget(1, ACTION)
-        QTest.mousePress(box, Qt.RightButton, NONE, QPoint(5, 5))
+        table = self.ed.table
+        pos = table.visualRect(table.model().index(1, ACTION)).topLeft() + QPoint(5, 5)
+        QTest.mousePress(table.viewport(), Qt.RightButton, NONE, pos)
         self.assertEqual(self.ed.picked(), [1])
         self.ed.row_menu = None
-        APP.sendEvent(box, QContextMenuEvent(QContextMenuEvent.Mouse, QPoint(5, 5), box.mapToGlobal(QPoint(5, 5))))
+        APP.sendEvent(table.viewport(), QContextMenuEvent(QContextMenuEvent.Mouse, pos, table.viewport().mapToGlobal(pos)))
         self.assertIsNotNone(self.ed.row_menu)
         self.ed.row_menu.close()
 

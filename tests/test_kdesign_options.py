@@ -116,7 +116,6 @@ class OptionTests(Base):
         dlg._build(dlg.keys.index("mouse"))
         ed = dlg.mouse_editor
         self.assertEqual(ed.active, mousemap.preset_key("lunacy"))            # (not KiaseCut 預設: Lunacy's is what is in use)
-        ed.fill_all()
         rows = ed.rows()
         self.assertTrue(ed.shown)
         self.assertTrue(all(rows[i].area in prefs.MOUSE_AREAS for i in ed.shown))
