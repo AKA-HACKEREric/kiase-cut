@@ -263,6 +263,34 @@ _writing = {}                                   # cache file -> Event set when t
 _writing_lock = threading.Lock()
 
 
+def _set_size(fh, size):
+    """Make the open file fh size bytes long, the new part reading as zeros, without writing it. On Windows truncate()
+    writes every zero (2 GB for a 3 hour sound: 7 s before anything is heard) and a later write far into a file that is
+    not sparse zero-fills up to it once more, so the file is marked sparse and its end set directly."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            import msvcrt
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                                            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+            k32.SetFilePointerEx.argtypes = [wintypes.HANDLE, ctypes.c_longlong, ctypes.c_void_p, wintypes.DWORD]
+            k32.SetEndOfFile.argtypes = [wintypes.HANDLE]
+            fh.flush()
+            handle = msvcrt.get_osfhandle(fh.fileno())
+            got = wintypes.DWORD()
+            k32.DeviceIoControl(handle, 0x900C4, None, 0, None, 0, ctypes.byref(got), None)    # FSCTL_SET_SPARSE (FAT / exFAT: refused, the size is still set)
+            at = fh.tell()
+            done = k32.SetFilePointerEx(handle, size, None, 0) and k32.SetEndOfFile(handle)
+            fh.seek(at)
+            if done:
+                return
+        except (OSError, AttributeError, ValueError):
+            pass
+    fh.truncate(size)
+
+
 def _fill_piece(fh, cmd_of, k, n, start, timeout):
     """Piece k of the sound of n samples starting at source time start: ffmpeg's output into the file at its place."""
     lo = k * SEG_S * RATE
@@ -329,7 +357,7 @@ def decode_progressive(cache_dir, key, opened, where):
             raise OSError(errno.ENOSPC, "no room in the cache")
         with open(cached, "wb") as fh:
             fh.write(_npy_header(0))
-            fh.truncate(NPY_HEADER + n * CHANNELS * 2)
+            _set_size(fh, NPY_HEADER + n * CHANNELS * 2)
         pcm = np.memmap(cached, np.int16, "r", offset=NPY_HEADER, shape=(n, CHANNELS))
         opened(pcm, offset)
 

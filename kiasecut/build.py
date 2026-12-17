@@ -84,18 +84,36 @@ def find_ffprobe():
     return _ffprobe[0]
 
 
+def ffmpeg_snapshot(path):
+    """Whether an ffmpeg is a daily development build, told by the folder it lives in (the Windows builds are unpacked into a
+    folder named after their version: ffmpeg-N-125875-g5d4d3bdc61-win64-gpl, ffmpeg-master-latest-win64-gpl - what winget
+    installs as yt-dlp's FFmpeg). One of 2026-07 seeks sound wrongly: AAC starts 20-23 ms early after any -ss (-ss 0 too),
+    Vorbis 3 ms; the releases (8.1, 9.1) are exact to the sample."""
+    return bool(re.search(r"ffmpeg-(N-\d+-g[0-9a-f]+|master-|git-)", os.path.realpath(path).replace("\\", "/"), re.I))
+
+
 def find_ffmpeg():
-    """ffmpeg's path, or None. Searching PATH takes ~30 ms on Windows, so a find is kept."""
+    """ffmpeg's path, or None. Searching PATH takes ~30 ms on Windows, so a find is kept. The first on PATH, unless that is a
+    daily development build (ffmpeg_snapshot) and a release is there too: another on PATH, or Kdenlive's."""
     if not _ffmpeg and android_program("ffmpeg"):
         _ffmpeg.append(android_program("ffmpeg"))
     if not _ffmpeg:
         over = os.environ.get("KIASECUT_MLT")       # (Kdenlive's copy built in: build_exec.bat --bundle-mlt)
+        found = []
         for c in ("ffmpeg", *([os.path.join(over, "bin", "ffmpeg.exe")] if over else []),
                   r"C:\Program Files\Kdenlive\bin\ffmpeg.exe",
                   os.path.expandvars(r"%LOCALAPPDATA%\Programs\Kdenlive\bin\ffmpeg.exe"), "/usr/bin/ffmpeg"):
             if shutil.which(c) or os.path.exists(c):
-                _ffmpeg.append(shutil.which(c) or c)
-                break
+                found.append(shutil.which(c) or c)
+                if not ffmpeg_snapshot(found[-1]):
+                    break
+                if c == "ffmpeg":                    # (the others on PATH, in its order)
+                    found += [p for p in (shutil.which("ffmpeg", path=d) for d in os.environ.get("PATH", "").split(os.pathsep) if d)
+                              if p and p not in found]
+                    if not all(ffmpeg_snapshot(p) for p in found):
+                        break
+        if found:
+            _ffmpeg.append(next((p for p in found if not ffmpeg_snapshot(p)), found[0]))
     return _ffmpeg[0] if _ffmpeg else None
 
 
