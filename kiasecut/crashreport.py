@@ -13,7 +13,6 @@ import collections
 import datetime
 import faulthandler
 import os
-import platform
 import sys
 import threading
 import traceback
@@ -45,9 +44,20 @@ def _now():
     return datetime.datetime.now()
 
 
+def system_name():
+    """The system and its machine, as a report's "system:" line has them. Not platform's own on Windows: there it asks WMI,
+    80-110 ms of every start (and importing it is 30 more)."""
+    if sys.platform == "win32":
+        v = sys.getwindowsversion()
+        machine = os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ.get("PROCESSOR_ARCHITECTURE", "")
+        return f"Windows-{v.major}.{v.minor}.{v.build} ({machine})"          # (Windows 11 is 10.0 too, from build 22000)
+    import platform
+    return f"{platform.platform()} ({platform.machine()})"
+
+
 def system_info():
     lines = [f"KiaseCut {__version__}", f"time: {_now():%Y-%m-%d %H:%M:%S}", f"pid: {os.getpid()}",
-             f"system: {platform.platform()} ({platform.machine()})", f"python: {sys.version.split()[0]} ({sys.executable})"]
+             f"system: {system_name()}", f"python: {sys.version.split()[0]} ({sys.executable})"]
     try:
         import PySide6
         from PySide6.QtCore import qVersion

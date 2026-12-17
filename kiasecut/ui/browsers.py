@@ -35,8 +35,8 @@ class SourceBrowser(QWidget):
         row.addWidget(self.seg)
         self.row = QWidget()
         self.row.setLayout(row)
+        lay.addWidget(self.row)                         # (first: shown without a parent it was a window of its own, 180 ms at start on Windows)
         self.row.setVisible(len(self.pages) > 1)
-        lay.addWidget(self.row)
         self.stack = QStackedWidget()
         for w in self.pages.values():
             self.stack.addWidget(w)
