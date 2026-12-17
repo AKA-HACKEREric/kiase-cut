@@ -139,7 +139,7 @@ NUMBER_NODES = ("value", "integer", "vector", "integer_vector")                 
 MEASURE_NODES = ("coordinate", "time", "image_info", "integer_math", "two_points", "coords", "curve_point")                             # numbers that get big, or need their fraction (a whole number must stay whole)
 TOOL_NODES = ("stats", "math", "compare", "boolean_math", "vector_math", "map_range", "clamp", "float_curve", "vector_curves", "mix", "combine", "combine_xyz",
               "separate_xyz", "separate_color", "vector_rotate", "rgb_to_bw", "switch", "index_switch", "menu_switch",
-              "flip", "crop", "rotate", "transform")        # nodes whose result is as big as what they are given
+              "flip", "crop", "rotate", "transform", "corner_pin")        # nodes whose result is as big as what they are given
 FACTOR_PARAMS = ("fac",)                                    # (how much of which: it does not make the result big)
 
 
@@ -395,7 +395,7 @@ class Cache:
 
 
 OVERSCAN_STEPS = (0, 25, 50, 100)                           # 延伸範圍: % of the frame on each side; "auto": GEOMETRY_NODES have 50
-GEOMETRY_NODES = ("rotate", "transform", "map_uv")          # (builtin:nodes/...) and the filters below: what moves a picture, so the part that leaves the frame is wanted again
+GEOMETRY_NODES = ("rotate", "transform", "map_uv", "corner_pin")          # (builtin:nodes/...) and the filters below: what moves a picture, so the part that leaves the frame is wanted again
 GEOMETRY_FILTERS = ("transform", "scale", "translate")
 GLARE = "builtin:blender_glare"            # (reads by place on the card only for its grain's random seeds; Sun Beams reads every step under a margin, not its runs)
 OVERSCAN_IN, OVERSCAN_OUT = "builtin:_overscan_in", "builtin:_overscan_out"

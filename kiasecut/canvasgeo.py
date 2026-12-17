@@ -439,7 +439,9 @@ class MaskGeo:
         self.aw, self.ah = m.get("anchor_size") or (self.mw * self.dw, self.mh * self.dh)
         self.off = nodegraph.anchor_offset(m, self.aw, self.ah, t)       # the anchor's place -> the centre, clip px
         self.local = QTransform().translate(self.cx * self.dw / 2 + self.off[0], -self.cy * self.dh / 2 + self.off[1]).rotate(self.rot)
-        self.xf = self.local * box.xf()                         # mask frame -> canvas
+        warp = m.get("warp")                                    # (a node's source put through a 透視 after it: clip px -> clip px)
+        self.cxf = warp * box.xf() if warp is not None else box.xf()     # clip frame -> canvas
+        self.xf = self.local * self.cxf                         # mask frame -> canvas
 
     def is_picture(self):
         """A picture or shape placed like a clip (not a mask that cuts one)."""

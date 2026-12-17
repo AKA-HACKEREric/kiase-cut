@@ -94,9 +94,10 @@ def install():
         return False
 
     def override(obj, e):
-        # (Esc is a shortcut of the window - 返回上一層 - and a shortcut is made before a key press is: the field says it takes the key)
+        # (Esc is a shortcut of the window - 返回上一層 - and a shortcut is made before a key press is: the field says it takes the key;
+        # a field shown in a graphics view - a node's words box - too: the focus widget is the view then)
         if e.key() == Qt.Key_Escape and not e.modifiers():
-            w = QApplication.focusWidget()
+            w = typed_in()
             if w is not None and is_field(w) and QApplication.activePopupWidget() is None:
                 e.accept()
         return False

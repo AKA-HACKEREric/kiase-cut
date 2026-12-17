@@ -21,6 +21,7 @@ from kiasecut import assets, edit, fx, library, nodegraph as ng, project, worksp
 from kiasecut.ui import escapekey  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
+escapekey.install()                                  # (as main() does: Esc leaves a field)
 
 
 def wait(s=0.15):
@@ -104,6 +105,45 @@ class NodeWordsKeys(unittest.TestCase):
         self.assertEqual(box.toPlainText(), "n")
         self.assertEqual(ed.panel_btn.isChecked(), was)
 
+    def click(self, widget, pos):
+        QTest.mouseClick(widget, Qt.LeftButton, Qt.NoModifier, pos)
+        wait()
+
+    def field_point(self, fx_):
+        v = self.win.nodes.view
+        item = v.items_by_id[self.nid]
+        row = next(r for r in item.rows if r.get("p") is not None and getattr(r["p"], "type", "") == "string")
+        box = item.mapRectToScene(item.field_rect(row))
+        return v.mapFromScene(box.left() + box.width() * fx_, box.center().y())
+
+    def words(self):
+        e = edit.find(self.win.proj, self.cid)[1]["effects"][0]
+        return e["params"].get(self.nid + ".text")
+
+    def test_a_click_inside_the_box_moves_the_cursor_and_one_outside_keeps_the_words(self):
+        box = self.open_field()
+        box.insertPlainText("abc")
+        vp = self.win.nodes.view.viewport()
+        self.click(vp, self.field_point(0.2))                             # (inside the box: still typing)
+        self.assertIsNotNone(self.win.nodes.edit_proxy)
+        self.click(vp, self.field_point(0.6))
+        self.assertIsNotNone(self.win.nodes.edit_proxy)
+        self.click(vp, vp.rect().topLeft() + vp.rect().center() * 0.05)   # (the editor's empty space: kept)
+        self.assertIsNone(self.win.nodes.edit_proxy)
+        self.assertEqual(self.words(), "abc")
+
+    def test_a_click_in_another_panel_keeps_the_words_and_esc_puts_them_back(self):
+        box = self.open_field()
+        box.insertPlainText("xyz")
+        self.click(self.win.preview, self.win.preview.rect().topLeft() + self.win.preview.rect().center() * 0.1)
+        self.assertIsNone(self.win.nodes.edit_proxy)
+        self.assertEqual(self.words(), "xyz")
+        box = self.open_field()
+        box.insertPlainText("gone")
+        self.type(Qt.Key_Escape, "")                                       # (as the window gets it)
+        wait()
+        self.assertIsNone(self.win.nodes.edit_proxy)
+        self.assertEqual(self.words(), "xyz")
 
     def test_the_field_being_typed_in_looks_like_any_field_being_typed_in(self):
         ed = self.win.nodes
