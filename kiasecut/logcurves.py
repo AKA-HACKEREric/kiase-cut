@@ -115,18 +115,48 @@ CURVES = {"slog3": slog3, "vlog": vlog, "clog3": clog3, "logc3": logc3, "logc4":
 
 # ----- out: scene linear Rec.709 -> a picture ------------------------------------------------------------------------------------
 TONES = ("無（直接裁切）", "柔和肩部")
-SHOULDER = 0.6
+SHOULDER = 0.18                    # (the knee: an 18 % grey stays where it is; +5 stops reach about 0.9 - as Panasonic's V-709)
 OUTS = ("Rec.709", "sRGB", "Gamma 2.4")
 
 
 def tone(x, kind):
-    """Scene linear -> display linear: 無 clips at 1; 柔和肩部 keeps everything up to SHOULDER as it is and rolls what is brighter
-    off towards 1 (no hard clip in the highlights)."""
+    """Scene linear -> display linear: 無 clips at 1; 柔和肩部 keeps everything up to SHOULDER (grey) as it is and rolls what is
+    brighter off towards 1 (t / (1 + t) above the knee: as steep as the straight part there, white only far above - a highlight
+    5 stops over grey still has room)."""
     if kind == TONES[1]:
         k = SHOULDER
-        y = np.where(x <= k, x, k + (1 - k) * (1 - np.exp(-(x - k) / (1 - k))))
+        t = np.maximum(x - k, 0.0) / (1 - k)
+        y = np.where(x <= k, x, k + (1 - k) * t / (1 + t))
         return np.clip(y, 0.0, 1.0)
     return np.clip(x, 0.0, 1.0)
+
+
+# 色域壓縮: colours a Log camera saw that Rec.709 cannot show (negative there) are drawn in towards grey, gently, instead of being
+# cut off (ACES' Reference Gamut Compression, 2021: its thresholds, limits and power). Grey and the colours well inside Rec.709
+# do not change.
+RGC_THRESHOLD = (0.815, 0.803, 0.880)            # (of cyan, magenta, yellow: how far out a colour starts to be drawn in)
+RGC_LIMIT = (1.147, 1.264, 1.312)                # (what distance is drawn in to the edge of Rec.709)
+RGC_POWER = 1.2
+
+
+def _rgc_scale(thr, lim, p):
+    return (lim - thr) / (((1 - thr) / (lim - thr)) ** -p - 1) ** (1 / p)
+
+
+def compress_gamut(rgb):
+    """rgb (... x 3, linear Rec.709) with what lies past the gamut drawn in (see the note above)."""
+    rgb = np.asarray(rgb, np.float64)
+    a = rgb.max(axis=-1, keepdims=True)
+    safe = np.where(np.abs(a) > 1e-9, np.abs(a), 1.0)
+    d = np.where(a != 0, (a - rgb) / safe, 0.0)
+    out = np.empty_like(d)
+    for i in range(3):
+        thr, lim = RGC_THRESHOLD[i], RGC_LIMIT[i]
+        s = _rgc_scale(thr, lim, RGC_POWER)
+        x = d[..., i]
+        over = (x - thr) / s
+        out[..., i] = np.where(x < thr, x, thr + s * over / np.power(1 + np.power(np.maximum(over, 0.0), RGC_POWER), 1 / RGC_POWER))
+    return a - out * safe
 
 
 def encode(x, kind):
@@ -139,11 +169,13 @@ def encode(x, kind):
     return np.where(x < 0.018, 4.5 * x, 1.099 * np.power(x, 0.45) - 0.099)
 
 
-def convert(rgb, camera, exposure=0.0, tone_kind=TONES[1], out=OUTS[0]):
+def convert(rgb, camera, exposure=0.0, tone_kind=TONES[1], out=OUTS[0], compress=True):
     """Code values of `camera` (an index of CAMERAS) -> the picture: rgb (... x 3)."""
     _label, curve, gamut = CAMERAS[camera]
     lin = CURVES[curve](np.asarray(rgb, np.float64))
     lin = lin @ colour_matrix(gamut).T * (2.0 ** exposure)
+    if compress:
+        lin = compress_gamut(lin)
     return encode(tone(lin, tone_kind), out)
 
 

@@ -1,10 +1,11 @@
 // @filter Log 轉換
 // @category 色彩
-// @description 把相機拍的 Log 畫面（灰灰的、沒什麼對比）轉成一般的 Rec.709 畫面，不用另外找 LUT 檔：選相機的 Log 格式，照廠商公開的曲線和色域換算。曝光可以先調亮調暗（以檔為單位），亮部用柔和肩部慢慢收，不會一下子爆白。要照廠商的 LUT 調，就用「LUT」效果套他們的 .cube
+// @description 把相機拍的 Log 畫面（灰灰的、沒什麼對比）轉成一般的 Rec.709 畫面，不用另外找 LUT 檔：選相機的 Log 格式，照廠商公開的曲線和色域換算。曝光可以先調亮調暗（以檔為單位），亮部用柔和肩部慢慢收，不會一下子爆白；色域壓縮把相機拍到、Rec.709 卻顯示不出的鮮豔顏色慢慢收回來，不直接截掉。要照廠商的 LUT 調，就用「LUT」效果套他們的 .cube
 // @param camera menu "Sony S-Log3 / S-Gamut3.Cine" "Sony S-Log3 / S-Gamut3.Cine|Panasonic V-Log|Canon Log 3|ARRI LogC3 (EI 800)|ARRI LogC4|Fujifilm F-Log|Fujifilm F-Log2|Nikon N-Log|DJI D-Log|Apple Log" "Log 格式"
 // @param exposure float 0 -6 6 "曝光（檔）"
 // @param tone_map menu 柔和肩部 "無（直接裁切）|柔和肩部" "亮部"
 // @param out_curve menu Rec.709 "Rec.709|sRGB|Gamma 2.4" "輸出曲線"
+// @param compress bool true "色域壓縮"
 // @param amount float 1 0 1 "強度"
 // @bake camera
 
@@ -46,10 +47,22 @@ mat3 gamut(int i) {
     return mat3(1.0);
 }
 
+vec3 compress_gamut(vec3 c) {                          // (ACES' Reference Gamut Compression: logcurves.compress_gamut)
+    float a = max(c.r, max(c.g, c.b));
+    float s = abs(a) > 1e-9 ? abs(a) : 1.0;
+    vec3 d = a != 0.0 ? (vec3(a) - c) / s : vec3(0.0);
+    vec3 thr = vec3(0.815, 0.803, 0.88), sc = vec3(0.3273019, 0.285938, 0.1468215);
+    vec3 over = max((d - thr) / sc, vec3(0.0));
+    vec3 cd = thr + sc * over / pow(vec3(1.0) + pow(over, vec3(1.2)), vec3(1.0 / 1.2));
+    d = mix(d, cd, step(thr, d));
+    return vec3(a) - d * s;
+}
+
 float shoulder(float x) {
     if (tone_map == 0) return clamp(x, 0.0, 1.0);
-    float k = 0.6;
-    return clamp(x <= k ? x : k + (1.0 - k) * (1.0 - exp(-(x - k) / (1.0 - k))), 0.0, 1.0);
+    float k = 0.18;                                    // (logcurves.SHOULDER: grey stays; t / (1 + t) above it)
+    float t = max(x - k, 0.0) / (1.0 - k);
+    return clamp(x <= k ? x : k + (1.0 - k) * t / (1.0 + t), 0.0, 1.0);
 }
 
 float encode_out(float x) {
@@ -63,6 +76,7 @@ vec4 effect(vec2 uv) {
     vec4 c = unpremultiply(src(uv));
     vec3 lin = vec3(decode(c.r), decode(c.g), decode(c.b));
     lin = gamut(camera) * lin * exp2(exposure);
+    if (compress) lin = compress_gamut(lin);
     vec3 o = vec3(encode_out(shoulder(lin.r)), encode_out(shoulder(lin.g)), encode_out(shoulder(lin.b)));
     return premultiply(vec4(mix(c.rgb, o, amount), c.a));
 }

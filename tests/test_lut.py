@@ -62,6 +62,21 @@ class Files(unittest.TestCase):
 
 
 class Curves(unittest.TestCase):
+    def test_the_shoulder_keeps_grey_and_room_above(self):
+        x = np.array([0.0, 0.09, 0.18, 0.18 * 8, 0.18 * 32])
+        y = logcurves.tone(x, logcurves.TONES[1])
+        self.assertTrue(np.allclose(y[:3], x[:3]))                                   # (grey and below as they were)
+        self.assertLess(y[3], 0.8)                                                   # (3 stops over: not white yet)
+        self.assertGreater(y[4], 0.85)
+        self.assertTrue(np.all(np.diff(logcurves.tone(np.linspace(0, 20, 200), logcurves.TONES[1])) > 0))
+
+    def test_gamut_compression(self):
+        inside = np.array([[0.5, 0.4, 0.3], [0.18, 0.18, 0.18]])
+        self.assertTrue(np.allclose(logcurves.compress_gamut(inside), inside))       # (well inside: as it was)
+        out = logcurves.compress_gamut(np.array([[0.6, -0.1, 0.05]]))
+        self.assertGreaterEqual(out.min(), -1e-9)                                    # (drawn in: no negative light)
+        self.assertAlmostEqual(out[0, 0], 0.6)                                       # (the brightest channel stays)
+
     def test_grey_cards_where_the_makers_say(self):
         grey = {"slog3": 420 / 1023, "vlog": 0.4233, "logc3": 0.3910}
         for key, code in grey.items():

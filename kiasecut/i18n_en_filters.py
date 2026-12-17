@@ -255,15 +255,17 @@ TEXTS = {
         "3D and 1D .cube files both work. Strength 0 is the colour as it was, 1 the LUT's",
     "Log 轉換": "Log conversion",
     "Log 格式": "Log format",
-    "把相機拍的 Log 畫面（灰灰的、沒什麼對比）轉成一般的 Rec.709 畫面，不用另外找 LUT 檔：選相機的 Log 格式，照廠商公開的曲線和色域換算。曝光可以先調亮調暗（以檔為單位），亮部用柔和肩部慢慢收，不會一下子爆白。要照廠商的 LUT 調，就用「LUT」效果套他們的 .cube":
+    "把相機拍的 Log 畫面（灰灰的、沒什麼對比）轉成一般的 Rec.709 畫面，不用另外找 LUT 檔：選相機的 Log 格式，照廠商公開的曲線和色域換算。曝光可以先調亮調暗（以檔為單位），亮部用柔和肩部慢慢收，不會一下子爆白；色域壓縮把相機拍到、Rec.709 卻顯示不出的鮮豔顏色慢慢收回來，不直接截掉。要照廠商的 LUT 調，就用「LUT」效果套他們的 .cube":
         "Turns a camera's Log picture (grey, flat) into an ordinary Rec.709 picture without a LUT file: pick the camera's Log "
         "format and it is converted with the curve and gamut its maker published. Exposure can be raised or lowered first (in "
-        "stops); a soft shoulder rolls the highlights off instead of clipping them at once. For the maker's own look, put their "
+        "stops); a soft shoulder rolls the highlights off instead of clipping them at once, and gamut compression draws colours the "
+        "camera saw but Rec.709 cannot show back in gently instead of cutting them off. For the maker's own look, put their "
         ".cube on with the LUT effect",
     "曝光（檔）": "Exposure (stops)",
     "無（直接裁切）": "None (clip)",
     "柔和肩部": "Soft shoulder",
     "輸出曲線": "Output curve",
+    "色域壓縮": "Gamut compression",
 
     # -- 防手震 (stabilize.glsl, stabilize.py) ---------------------------------------------------------------------------
     "防手震": "Stabilize",
