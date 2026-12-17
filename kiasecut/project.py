@@ -1335,6 +1335,7 @@ def normalize(p):
     if p.get("active_timeline") in comps:
         p["tracks"] = comps[p["active_timeline"]]["tracks"]
     _sync(p)
+    refresh_duration(p)                                  # (a file whose stored length was out of date: the timeline was that short until an edit)
     for tracks in [c["tracks"] for c in comps.values()]:
         for t in all_tracks(tracks):                     # 文字 tracks (before 2026-11-24) are picture tracks
             if t.get("kind") == "text":

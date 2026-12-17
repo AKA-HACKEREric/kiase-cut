@@ -6652,9 +6652,8 @@ class MainWindow(QMainWindow):
             self.timeline.select(c)
             self.panels.show("track")
             start = edit.abs_start(self.container(), cid)
-            if not start <= self.playhead_us() < start + c["duration_us"]:     # (after the selection's own refresh: it asked for the frame
-                frame = int(math.ceil(start / US * self.fps - 1e-6))            #  where the playhead was, which would win over this)
-                QTimer.singleShot(0, lambda: self.seek(frame))
+            if not start <= self.playhead_us() < start + c["duration_us"]:
+                self.seek(int(math.ceil(start / US * self.fps - 1e-6)))
             self.track_control.refresh()
         elif action == "stabilize":
             self.do_stabilize(cid)

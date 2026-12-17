@@ -217,8 +217,10 @@ class Worker(QObject):
             self.cv.notify()
 
     def request_seek(self, pos):
+        """Go to frame pos. It is kept inside the timeline where it is used (after a new view that came with it: a seek just
+        after an edit that made the timeline longer, or after opening a project, used to be cut to the old length here)."""
         with self.cv:
-            self.want = max(0, min(pos, self.length - 1)) if self.length else max(0, pos)
+            self.want = max(0, pos)
             self.cv.notify()
 
     def set_render_width(self, w):
