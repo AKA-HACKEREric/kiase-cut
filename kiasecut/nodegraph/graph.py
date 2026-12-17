@@ -1043,8 +1043,8 @@ EXPOSE = "expose."
 
 def has_socket(p):
     """Whether parameter p can be fed by a link: a picture (a number or colour) or a bound effect parameter (all that a
-    curve or a gradient takes)."""
-    return True
+    curve or a gradient takes) - not a LUT's file, which is only picked."""
+    return p.type != "lut"
 
 
 def expose_key(name):

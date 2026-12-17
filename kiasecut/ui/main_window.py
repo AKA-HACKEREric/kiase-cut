@@ -4238,6 +4238,32 @@ class MainWindow(QMainWindow):
         dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
         dlg.exec()
 
+    def export_lut(self, cid):
+        """匯出調色為 LUT…: the clip's colour effects (at the playhead) as a .cube - lut.grade_rows; effects that are no colour
+        grade (a blur, a glow…) cannot be in a LUT and are left out, said in the status bar."""
+        from .. import lut, render
+        try:
+            c = edit.find(self.container(), cid)[1]
+        except edit.EditError:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, tr("匯出調色為 LUT"), os.path.join(self.app_root(), (c.get("name") or "grade") + ".cube"),
+                                              tr("LUT (*.cube)"))
+        if not path:
+            return
+        if not path.lower().endswith(".cube"):
+            path += ".cube"
+        r = render.Renderer()
+        try:
+            rows, left = lut.grade_rows(r, c.get("effects") or [], self.clip_time(cid))
+            lut.write_cube(path, rows, lut.EXPORT_SIZE, c.get("name") or "KiaseCut")
+        except (OSError, ValueError) as exc:
+            self.statusBar().showMessage(tr("匯出 LUT 失敗：{exc}").format(exc=exc), 8000)
+            return
+        said = tr("LUT 存好了：{path}").format(path=path)
+        if left:
+            said += tr("（沒有放進去：{names}，它們不只改顏色）").format(names="、".join(tr(n) for n in left))
+        self.statusBar().showMessage(said, 10000)
+
     def do_stabilize(self, cid):
         """防手震…: the clip's camera path worked out (stabilize.analyse, on a thread, with a progress dialog that can stop it) and put
         into its 防手震 effect (one undo step); its settings are then the effect's, in the 效果 panel."""
@@ -6553,6 +6579,8 @@ class MainWindow(QMainWindow):
             self.track_control.refresh()
         elif action == "stabilize":
             self.do_stabilize(cid)
+        elif action == "export_lut":
+            self.export_lut(cid)
         elif action == "detach_all_audio":
             self.apply("分離所有音軌", edit.detach_audio, cid,
                        list(range(len(build.audio_streams(c["media"]["path"])))))

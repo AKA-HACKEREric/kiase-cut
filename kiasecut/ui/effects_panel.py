@@ -813,6 +813,14 @@ class EffectsPanel(QWidget):
             self._link_menu(box, group, p.name)
             row.addWidget(box, 1)
             row.addWidget(self._key_button(group, p.name))
+        elif p.type == "lut":                                   # a .cube file (lut.py): its name on the button, a click picks another
+            btn = QPushButton()
+            btn.setToolTip(tr("選擇 .cube 檔；右鍵清除"))
+            btn.clicked.connect(lambda _=False, g=group, k=p.name: self._pick_lut(g, k))
+            btn.setContextMenuPolicy(Qt.CustomContextMenu)
+            btn.customContextMenuRequested.connect(lambda _pos, g=group, k=p.name: (self._queue(g, k, ""), self._flush()))
+            self.widgets[(group, p.name)] = btn
+            row.addWidget(btn, 1)
         elif p.type == "color":
             btn = QPushButton()
             btn.clicked.connect(lambda _=False, g=group, k=p.name: self._pick_color(g, k))
@@ -885,6 +893,12 @@ class EffectsPanel(QWidget):
         box.setCurrentIndex(i)
         box.blockSignals(False)
         box.setProperty("kcFont", path)
+
+    def _pick_lut(self, group, key):
+        path, _ = QFileDialog.getOpenFileName(self, tr("選擇 LUT 檔"), "", tr("LUT (*.cube)"))
+        if path:
+            self._queue(group, key, path.replace("\\", "/"))
+            self._flush()
 
     def _font_chosen(self, group, key, box, i):
         path = box.itemData(i)
@@ -1395,6 +1409,14 @@ class EffectsPanel(QWidget):
             box = w.get((group, p.name))
             if box is not None:
                 self._show_font(box, None if v is MIXED else str(v))
+        elif p.type == "lut":
+            btn = w.get((group, p.name))
+            if btn is not None:
+                path = "" if v is MIXED else str(v or "")
+                btn.setText("--" if v is MIXED else os.path.basename(path) if path else tr("選擇 .cube 檔…"))
+                missing = bool(path) and not os.path.isfile(path)
+                look.set_sheet(btn, f"color: {theme.hex('danger')};" if missing else "")
+                btn.setToolTip(tr("找不到這個檔案：{path}").format(path=path) if missing else (path or tr("選擇 .cube 檔；右鍵清除")))
         elif p.type == "curve":
             field = w.get((group, p.name))
             if field is not None and v is not MIXED and field.drag is None and (group, p.name) not in self.pending:
