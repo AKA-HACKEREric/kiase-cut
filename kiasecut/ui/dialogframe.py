@@ -51,7 +51,8 @@ class Bar(QWidget):
         font = QFont(self.font())
         p.setFont(font)
         p.setPen(text)
-        title = self.dialog.windowTitle() or QApplication.applicationDisplayName() or "KiaseCut"
+        shown = QApplication.applicationDisplayName()
+        title = self.dialog.windowTitle() or (shown if shown and shown != "kiasecut" else "KiaseCut")    # (kiasecut: the data folder's name, main_window.name_application)
         room = self.width() - 2 * BTN_W - 8
         p.drawText(QRect((self.width() - room) // 2, 0, room, self.height()), Qt.AlignCenter,
                    p.fontMetrics().elidedText(title, Qt.ElideRight, room))

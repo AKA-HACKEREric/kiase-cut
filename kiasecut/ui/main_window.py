@@ -97,6 +97,37 @@ from .timeline import MEDIA_MIME, US, Timeline, clock_code, time_text, timebase_
 from .menukeys import Menu, keyed
 
 
+APP_NAME = "kiasecut"                # (the packaged program's own name: its data folder is the same one)
+MOVED_DATA = ("matting", "whisper")  # the folders of downloaded models: taken along from the data folder used before
+
+
+def adopt_data(old, new, names=MOVED_DATA):
+    """Move the models downloaded into the data folder `old` to `new` (those not there yet); the names moved."""
+    moved = []
+    if not old or not new or os.path.normcase(os.path.abspath(old)) == os.path.normcase(os.path.abspath(new)):
+        return moved
+    for name in names:
+        src, dst = os.path.join(old, name), os.path.join(new, name)
+        if os.path.isdir(src) and not os.path.exists(dst):
+            try:
+                os.makedirs(new, exist_ok=True)
+                shutil.move(src, dst)
+                moved.append(name)
+            except OSError:                            # (in use, or not ours to move: they are downloaded again when asked for)
+                pass
+    return moved
+
+
+def name_application(app):
+    """Give the application its name. Without one Qt names the data folder after the program that runs it: started from
+    source that is Python's (%APPDATA%\\python, ~/.local/share/python), the packaged program's is kiasecut - two folders
+    on one computer, each with its own downloaded models (AI 去背, 自動字幕: hundreds of MB), font list and pasted pictures.
+    The models already in the folder used until now are moved to the named one."""
+    old = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
+    app.setApplicationName(APP_NAME)
+    adopt_data(old, QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))
+
+
 def _end_threads(ref):
     """The program is ending and this window was never closed for good (closeEvent with no project): a quit that did not
     pass there, or a test's window. Its threads are let to end first - Qt stops the whole program (on Windows with
@@ -10908,6 +10939,7 @@ def run(argv):
         except Exception:
             pass
     app = QApplication(argv)
+    name_application(app)                            # its data folder is "kiasecut" however the program was started
     glcurrent.install(app)                           # Qt's current GL context stays known after the program's own GL work (glcurrent.py)
     qtlang.install(app)                              # Qt's own texts (OK / Cancel / Yes…) in the interface's language
     splash.show()                                    # 啟動畫面 (splash.py)
