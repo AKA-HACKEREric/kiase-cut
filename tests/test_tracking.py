@@ -261,3 +261,58 @@ class Applying(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RackValues(unittest.TestCase):
+    """動態追蹤 as global parameters (rack.py): offset, position, rotation, scale anywhere a rack value goes."""
+
+    def setUp(self):
+        from kiasecut import rack  # noqa: F401
+        self.c = tracked(2, [(0, [(0.4, 0.5), (0.6, 0.5)]), (S, [(0.5, 0.4), (0.5, 0.8)])])
+        self.c["start_us"] = S                          # (starts 1 s into the timeline)
+        self.p = level(self.c, target())
+
+    def values(self, t):
+        from kiasecut import rack
+        return rack.values(self.p, t).typed
+
+    def test_made_and_followed(self):
+        names = tracking.make_rack_params(self.p, "v")
+        self.assertEqual(names, ["track1_offset", "track1_pos", "track1_rot", "track1_scale"])
+        at0, at1, half = self.values(S), self.values(2 * S), self.values(S + S // 2)
+        self.assertEqual(at0["track1_offset"][1], [0.0, 0.0])                        # (the centre frame: the first tracked)
+        self.assertEqual(at0["track1_pos"][1], [0.0, 0.0])                           # (the middle of the canvas)
+        self.assertEqual(at1["track1_offset"][1], [0.0, -108.0])                     # middle 0.5 -> 0.6 down: y up is -108 px
+        self.assertAlmostEqual(at1["track1_rot"][1], 90.0, places=3)
+        self.assertAlmostEqual(at1["track1_scale"][1], 432 / 384, places=4)
+        self.assertEqual(half["track1_pos"][1], [0.0, -54.0])                        # (between two samples: along the line)
+        self.assertEqual(self.values(0)["track1_offset"][1], [0.0, 0.0])            # (before the clip: held)
+        self.assertEqual(tracking.make_rack_params(self.p, "v")[0], "track2_offset")
+
+    def test_centre_frame_moved(self):
+        tracking.make_rack_params(self.p, "v")
+        from kiasecut import rack
+        rid = rack.by_name(self.p, "track1_offset")["id"]
+        tracking.set_rack_ref(self.p, rid, S)
+        self.assertEqual(self.values(2 * S)["track1_offset"][1], [0.0, 0.0])
+        self.assertEqual(self.values(S)["track1_offset"][1], [0.0, 108.0])
+
+    def test_an_expression_reads_it(self):
+        from kiasecut import propexpr, rack  # noqa: F401
+        tracking.make_rack_params(self.p, "v")
+        vals = rack.values(self.p, 2 * S)
+        self.assertEqual(vals["track1_offset"], [0.0, -108.0])
+
+    def test_one_point_has_no_turn(self):
+        c = tracked(1, [(0, [(0.5, 0.5)])])
+        p = level(c, target())
+        self.assertEqual(tracking.make_rack_params(p, "v"), ["track1_offset", "track1_pos"])
+
+    def test_wrong_kind_and_gone_clip(self):
+        from kiasecut import rack
+        tracking.make_rack_params(self.p, "v")
+        rid = rack.by_name(self.p, "track1_rot")["id"]
+        with self.assertRaises(tracking.TrackError):
+            tracking.set_rack_track(self.p, rid, {"clip": "v", "what": "offset"})
+        self.p["tracks"][0]["clips"].clear()
+        self.assertEqual(self.values(2 * S)["track1_rot"][1], 0.0)                 # (nothing to follow: its own value)

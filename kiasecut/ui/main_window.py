@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpin
                                QVBoxLayout,
                                QWidget)
 
-from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gizmos, gpu, i18n, keybatch, layouts, lfo, library, lights, mesh, models, parenting, prewarm, project, recovery, winjob,
+from .. import (androidfs, assets, build, soundmeter, tracking, camera, components, curves, edit, fonts, fx, gizmos, gpu, i18n, keybatch, layouts, lfo, library, lights, mesh, models, parenting, prewarm, project, recovery, winjob,
                mapping, nodegraph, rack, racklinks, relink, render, renderexport, sysmem, textlayout, textpresets, thumbnail, toolsdata, userlib, viz, waveform, workspace)
 from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transitions
 from ..client import EngineClient
@@ -5325,6 +5325,14 @@ class MainWindow(QMainWindow):
                 self.apply_root("全局參數聲音來源", edit.set_rack_sound, rid, out)
         elif action == "sound_off":
             self.apply_root("取消全局參數聲音來源", edit.set_rack_sound, rid, None)
+        elif action == "track_ref":
+            found = tracking.find_clip(self.proj, (p.get("track") or {}).get("clip"))
+            if found is not None:
+                self.apply_root("追蹤的中心點", tracking.set_rack_ref, rid, round(t - found[2]))
+        elif action == "track_ref_first":
+            self.apply_root("追蹤的中心點", tracking.set_rack_ref, rid, None)
+        elif action == "track_off":
+            self.apply_root("取消追蹤來源", tracking.set_rack_track, rid, None)
         elif action == "delete":
             n = rack.users(self.proj, p["name"])
             if n and not questions.question(self, "delete_rack", tr("刪除全局參數"), tr("有 {n} 個片段用到「{name}」，刪除後它們會讀不到這個名字（欄位維持原樣）。要繼續嗎？").format(n=n, name=p['name'])):

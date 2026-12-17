@@ -55,6 +55,7 @@ class TrackControl(QObject):
         panel.stopRequested.connect(self.stop)
         panel.clearRequested.connect(self.clear)
         panel.applyRequested.connect(self.apply)
+        panel.rackRequested.connect(self.make_rack)
         preview.trackPointsMoved.connect(self.points_moved)
 
     # -- what is shown ------------------------------------------------------------------------------
@@ -151,6 +152,15 @@ class TrackControl(QObject):
             return
         view = self.win.view()
         self.win.apply("套用追蹤", tracking.apply, c["id"], target_id, what, self.frame_time(c), view["width"], view["height"])
+
+    def make_rack(self):
+        c = self.clip()
+        if c is None:
+            return
+        names = self.win.apply_root("追蹤建立全局參數", tracking.make_rack_params, c["id"])
+        if names:
+            self.win.panels.show("rack")
+            self.win.statusBar().showMessage(tr("全局參數架多了：{names}").format(names="、".join(names)), 8000)
 
     # -- tracking -----------------------------------------------------------------------------------
     def start(self, direction, one):

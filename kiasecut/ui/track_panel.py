@@ -28,6 +28,7 @@ class TrackPanel(QWidget):
     stopRequested = Signal()
     clearRequested = Signal()
     applyRequested = Signal(str, str)          # target clip id, what (tracking.WHATS)
+    rackRequested = Signal()                   # 建立全局參數: the tracking as values of the global parameter rack
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -84,6 +85,10 @@ class TrackPanel(QWidget):
         self.apply.setToolTip(tr("以播放頭這一格為準：目標在這一格不動，其他格跟著追蹤點動，每一格寫一個關鍵幀"))
         self.apply.clicked.connect(self._apply)
         b.addWidget(self.apply)
+        self.rack = QPushButton(tr("建立全局參數"))
+        self.rack.setToolTip(tr("把追蹤的偏移、位置（兩個點以上還有旋轉、縮放）放進全局參數架，表達式、綁定、節點都能用"))
+        self.rack.clicked.connect(self.rackRequested)
+        b.addWidget(self.rack)
         lay.addWidget(self.body)
         lay.addStretch(1)
         self.set_busy(False)
@@ -126,6 +131,7 @@ class TrackPanel(QWidget):
         self.what.blockSignals(False)
         self.clear.setEnabled(samples > 0)
         self.apply.setEnabled(samples > 0 and bool(targets))
+        self.rack.setEnabled(samples > 0)
         if not self.busy:
             self.status.setText(tr("追蹤了 {n} 格").format(n=samples) if samples else "")
 

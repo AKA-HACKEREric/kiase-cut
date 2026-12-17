@@ -509,3 +509,137 @@ def set_track(level, clip_id, data):
         c["track"] = json.loads(json.dumps(data))
     return c
 
+
+
+# ----- as values of the global parameter rack (rack.py: a parameter's "track")
+#
+# p["track"] = {"clip": clip id, "what": "offset" | "position" | "rotation" | "scale", "ref_us": clip time or None}
+#     offset     vec2: where the points' middle is now less where it is at the centre frame (ref_us; None: the first frame
+#                tracked) - 0, 0 there; canvas px, y up
+#     position   vec2: where the points' middle is, canvas px from the canvas' centre, y up
+#     rotation   number: how far the line from the first point to the second has turned since the centre frame (degrees,
+#                clockwise on the screen, as a clip's 旋轉)
+#     scale      number: how many times as long that line is as at the centre frame
+# The parameter's time is its timeline's; the clip's own time is that less where the clip starts in its level. Before the
+# first frame tracked and after the last the points stay where they were.
+
+RACK_WHATS = {"offset": "vec2", "position": "vec2", "rotation": "number", "scale": "number"}
+RACK_NAMES = {"offset": "offset", "position": "pos", "rotation": "rot", "scale": "scale"}
+
+
+def find_clip(root, clip_id):
+    """(the level holding the clip - a timeline or a compound -, the clip, its start in that level) or None."""
+    for comp in (root.get("compounds") or {}).values():
+        if not isinstance(comp, dict) or not comp.get("tracks"):
+            continue
+        for c, s in edit._level_starts(comp["tracks"]):
+            if c["id"] == clip_id:
+                return comp, c, s
+    for c, s in edit._level_starts(root.get("tracks") or []):         # (a project of the older shape: its tracks at the top)
+        if c["id"] == clip_id:
+            return root, c, s
+    return None
+
+
+def points_between(samples, t_us):
+    """[[u, v]] at clip time t_us: between two samples, along the line from one to the other."""
+    import bisect
+    times = [s[0] for s in samples]
+    i = bisect.bisect_left(times, t_us)
+    if i < len(times) and times[i] == t_us:
+        return [[p[0], p[1]] for p in samples[i][1]]
+    if i == 0:
+        return [[p[0], p[1]] for p in samples[0][1]]
+    if i >= len(times):
+        return [[p[0], p[1]] for p in samples[-1][1]]
+    a, b = samples[i - 1], samples[i]
+    k = (t_us - a[0]) / max(1, b[0] - a[0])
+    return [[pa[0] + (pb[0] - pa[0]) * k, pa[1] + (pb[1] - pa[1]) * k] for pa, pb in zip(a[1], b[1])]
+
+
+def rack_value(root, spec, t_us):
+    """What a parameter following tracking is at timeline time t_us (a [x, y] or a number), or None when there is nothing
+    to follow (the clip is gone, or has nothing tracked)."""
+    found = find_clip(root, spec.get("clip"))
+    if found is None:
+        return None
+    level, c, start = found
+    tk = c.get("track") or {}
+    samples = tk.get("samples") or []
+    what = spec.get("what", "offset")
+    if not samples or what not in RACK_WHATS:
+        return None
+    W, H = level.get("width") or root.get("width", 1920), level.get("height") or root.get("height", 1080)
+    ref = spec.get("ref_us")
+    ref = samples[0][0] if ref is None else int(ref)
+
+    def canvas(t):
+        return [canvas_point(c, t, W, H, u, v) for u, v in points_between(samples, t)]
+    t = t_us - start
+    now = canvas(t)
+    if what == "position":
+        m = (sum(p[0] for p in now) / len(now), sum(p[1] for p in now) / len(now))
+        return [round(m[0] - W / 2, 4), round(H / 2 - m[1], 4)]
+    was = canvas(ref)
+    if what == "offset":
+        m = (sum(p[0] for p in now) / len(now), sum(p[1] for p in now) / len(now))
+        m0 = (sum(p[0] for p in was) / len(was), sum(p[1] for p in was) / len(was))
+        return [round(m[0] - m0[0], 4), round(m0[1] - m[1], 4)]
+    if len(now) < 2:
+        return 0.0 if what == "rotation" else 1.0
+    if what == "rotation":
+        d = _angle(now[0], now[1]) - _angle(was[0], was[1])
+        return round((d + 180.0) % 360.0 - 180.0, 4)
+    d0 = math.dist(was[0], was[1])
+    return round(math.dist(now[0], now[1]) / d0, 6) if d0 > 1e-9 else 1.0
+
+
+def set_rack_track(root, rid, spec):
+    """Edit: the tracking a rack parameter follows; None: none (it is its own value again)."""
+    p = edit._rack_param(root, rid)
+    if spec is None:
+        p.pop("track", None)
+        return p
+    from . import rack
+    what = spec.get("what")
+    if what not in RACK_WHATS or rack.kind_of(p) != RACK_WHATS[what]:
+        raise TrackError(tr("這個參數的類型不能跟這個追蹤量"))
+    if find_clip(root, spec.get("clip")) is None:
+        raise TrackError(tr("找不到追蹤的片段"))
+    p["track"] = {"clip": spec["clip"], "what": what, "ref_us": None if spec.get("ref_us") is None else int(spec["ref_us"])}
+    p.pop("lfo", None)
+    p.pop("sound", None)
+    return p
+
+
+def set_rack_ref(root, rid, ref_us):
+    """Edit: the centre frame (偏移 0) of a parameter following tracking, in its clip's time; None: the first frame tracked."""
+    p = edit._rack_param(root, rid)
+    if not p.get("track"):
+        raise TrackError(tr("這個參數沒有跟著追蹤"))
+    p["track"]["ref_us"] = None if ref_us is None else int(ref_us)
+    return p
+
+
+def make_rack_params(root, clip_id):
+    """Edit: rack parameters following a clip's tracking - trackN_offset, trackN_pos, and with two points or more trackN_rot,
+    trackN_scale (N the first number free). -> their names."""
+    found = find_clip(root, clip_id)
+    if found is None:
+        raise TrackError(tr("找不到追蹤的片段"))
+    tk = found[1].get("track") or {}
+    if not tk.get("samples"):
+        raise TrackError(tr("還沒有追蹤資料：先按 ▶▶ 或 ◀◀ 追蹤"))
+    from . import rack
+    taken = {p["name"] for p in rack.params(root)}
+    i = 1
+    while any(f"track{i}_{n}" in taken for n in RACK_NAMES.values()):
+        i += 1
+    whats = ["offset", "position"] + (["rotation", "scale"] if int(tk.get("n", 1)) >= 2 else [])
+    names = []
+    for what in whats:
+        kind = RACK_WHATS[what]
+        p = edit.add_rack_param(root, f"track{i}_{RACK_NAMES[what]}", None, kind)
+        set_rack_track(root, p["id"], {"clip": clip_id, "what": what, "ref_us": None})
+        names.append(p["name"])
+    return names

@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("KIASECUT_NO_WIKI_DEMOS", "1")
 
-from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -118,6 +118,26 @@ class TrackingWindow(unittest.TestCase):
         end = tk["samples"][-1][0]
         x_at = curves.value(tf["x"], end) - curves.value(tf["x"], 0)
         self.assertAlmostEqual(x_at * W / 2, xe - x0, delta=1.0)
+        # as global parameters: the offset follows the patch, in canvas px (y up)
+        w.track_control.make_rack()
+        from kiasecut import rack
+        names = [p["name"] for p in rack.params(w.proj)]
+        self.assertEqual(names, ["track1_offset", "track1_pos"])
+        off = rack.values(w.proj, end).typed["track1_offset"][1]
+        self.assertAlmostEqual(off[0], xe - x0, delta=1.0)
+        self.assertAlmostEqual(off[1], -(ye - y0), delta=1.0)
+        w.show_rack() if hasattr(w, "show_rack") else None
+        wait(0.2)
+        row = w.rack_panel.rows[rack.by_name(w.proj, "track1_offset")["id"]]
+        self.assertFalse(row.follow.isHidden())
+        self.assertFalse(row.editor.isEnabled())
+        rid = rack.by_name(w.proj, "track1_offset")["id"]
+        w.seek(round(end / 1_000_000 * FPS))
+        wait(0.2)
+        w.on_rack_action(rid, "track_ref", None)
+        self.assertAlmostEqual(rack.values(w.proj, end).typed["track1_offset"][1][0], 0.0, delta=0.01)
+        w.on_rack_action(rid, "track_off", None)
+        self.assertNotIn("track", rack.by_name(w.proj, "track1_offset"))
 
     def test_not_a_video(self):
         w = self.win
