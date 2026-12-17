@@ -16,6 +16,8 @@
 // @show c op == 乘加|朝向|迴繞
 // @show vector_c op == 乘加|朝向|迴繞
 // @show vec_scale op == 折射|縮放
+// @show vector op != 點積|距離|長度
+// @show value op == 點積|距離|長度
 // @socket in - vector
 // @socket in b vector
 // @socket in c vector
