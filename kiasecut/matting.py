@@ -260,8 +260,12 @@ def read_frame(path, src_us=0, max_side=1024, still=False):
         exe = find_ffmpeg()
         if not exe:
             raise MattingError(tr("找不到 ffmpeg"))
+        # ffmpeg makes the picture small itself: a 4K frame sent whole as a PNG and made small here took 1.6 s, longer than
+        # the network; this way 0.3 s
+        small = f"scale=w='min(iw,{int(max_side)})':h='min(ih,{int(max_side)})':force_original_aspect_ratio=decrease:flags=lanczos"
         proc = subprocess.run([exe, "-v", "error", "-ss", f"{max(src_us, 0) / 1_000_000:.6f}", "-i", path, "-frames:v", "1",
-                               "-f", "image2pipe", "-c:v", "png", "-"], capture_output=True, timeout=60, creationflags=NO_WINDOW)
+                               "-vf", small, "-f", "image2pipe", "-c:v", "png", "-"], capture_output=True, timeout=60,
+                              creationflags=NO_WINDOW)
         if proc.returncode or not proc.stdout:
             raise MattingError(tr("讀不到影片的這一格"))
         im = Image.open(io.BytesIO(proc.stdout)).convert("RGB")
