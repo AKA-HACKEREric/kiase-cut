@@ -41,6 +41,8 @@ if errorlevel 1 (
 :ready
 rem AI 去背 runs its networks with onnxruntime (1.25 or newer: DeformConv): fetched when it is missing or older (not needed to start)
 "%VPY%" -c "import onnxruntime as o, sys; sys.exit(tuple(map(int, o.__version__.split('.')[:2])) < (1, 25))" 2>nul || "%VPY%" -m pip install -q -U --retries 1 --timeout 15 "onnxruntime>=1.25"
+rem RAW photos are developed with rawpy (LibRaw): fetched when it is missing (not needed to start)
+"%VPY%" -c "import rawpy" 2>nul || "%VPY%" -m pip install -q --retries 1 --timeout 15 rawpy
 rem ffmpeg and MLT 7 (needed for export and video previews) both come with Kdenlive
 if not exist "%LOCALAPPDATA%\Programs\Kdenlive\bin\libmlt-7.dll" if not exist "C:\Program Files\Kdenlive\bin\libmlt-7.dll" if not exist "C:\Program Files\Shotcut\libmlt-7.dll" if "%KIASECUT_MLT%"=="" call :mlt
 rem a standalone ffmpeg on PATH as well (some PCs cannot use Kdenlive's copy)

@@ -3179,6 +3179,8 @@ class Timeline(QWidget):
                     ([(tr("預覽用原本的顏色"), "slot_preview_clear")] if not c.get("asset") else []) + [None] + items
             if c.get("effects") and c["type"] != "audio":
                 items += [None, (tr("匯出調色為 LUT…"), "export_lut")]
+            if c["type"] == "image" and (c.get("media") or {}).get("raw"):
+                items = [(tr("RAW 沖洗…"), "develop_raw"), None] + items
             items += [None, (tr("建立群組"), "group")]                  # (sounds too: on sound tracks of the group)
             if all(k["type"] != "audio" for k in self.selected_clips()):
                 items += [None, (tr("建立靜態片段"), "make_static"), (tr("建立靜態元件"), "make_static_component"),

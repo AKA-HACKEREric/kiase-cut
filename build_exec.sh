@@ -12,8 +12,8 @@ if [ ! -x .venv/bin/python ]; then
     exit 1
 fi
 PY=.venv/bin/python
-if ! "$PY" -c "import PySide6, numpy, PIL, moderngl, pyclipper, onnxruntime" 2>/dev/null; then
-    "$PY" -m pip install PySide6 numpy Pillow moderngl pyclipper onnxruntime || exit 1
+if ! "$PY" -c "import PySide6, numpy, PIL, moderngl, pyclipper, onnxruntime, rawpy" 2>/dev/null; then
+    "$PY" -m pip install PySide6 numpy Pillow moderngl pyclipper onnxruntime rawpy || exit 1
 fi
 if ! "$PY" -c "import PyInstaller" 2>/dev/null; then
     "$PY" -m pip install pyinstaller || exit 1
