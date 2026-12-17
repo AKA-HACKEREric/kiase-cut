@@ -190,7 +190,7 @@ class CurveAndMenuConstantTests(unittest.TestCase):
 class RunTest(unittest.TestCase):
     W = H = 8
 
-    def run_graph(self, g, rgba, pictures=None, t=0, params=None, watch=None):
+    def run_graph(self, g, rgba, pictures=None, t=0, params=None, watch=None, linear=False):
         eng = engine()
         pool = ng.Pool(eng)
         with eng.ctx:
@@ -207,7 +207,8 @@ class RunTest(unittest.TestCase):
                 tex = texs[nid] = eng.ctx.texture((arr.shape[1], arr.shape[0]), 4, np.ascontiguousarray(arr).tobytes())
                 return tex, ng.IDENTITY, None
             errors = []
-            tex, owner = ng.evaluate(eng, g, params or {}, src, self.W, self.H, pool.alloc, pool.free, t=t, picture=picture, errors=errors)
+            tex, owner = ng.evaluate(eng, g, params or {}, src, self.W, self.H, pool.alloc, pool.free, t=t, picture=picture, errors=errors,
+                                     linear=linear)
             out = ng.read_rgba8(tex).copy() if tex is not None else None
             if owner is not None:
                 pool.free(owner)
@@ -437,6 +438,34 @@ class RunTest(unittest.TestCase):
         self.close(out, (255, 255, 255, 255))
         ng.remove_item(g, params, m, "src")                         # the option goes: so does the link from its boolean
         self.assertFalse(any(l["from"] == m for l in g["links"]))
+
+    def test_linear_light(self):
+        """線性光: what comes in is turned into linear light and the result back - a picture passed through is as it was, half of
+        black and white is half the light (sRGB 188, not 128), and a colour box means the colour it shows."""
+        out, errors, _ = self.run_graph(ng.new_graph(), self.solid([200, 90, 30, 255]), linear=True)
+        self.assertEqual(errors, [])
+        self.assertTrue(np.allclose(out[4, 4], (200, 90, 30, 255), atol=1), out[4, 4])
+        g = ng.new_graph()
+        w = ng.add_node(g, {"type": ng.SOURCE, "kind": "image"}, base="w")
+        m = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/mix"})
+        ng.connect(g, "input", m, "src")
+        ng.connect(g, w, m, "b")
+        ng.connect(g, m, "output", "src")
+        params = ng.default_params(g)
+        params[m + ".fac"] = 0.5
+        black, white = self.solid([0, 0, 0, 255]), self.solid([255, 255, 255, 255])
+        for lin, want in ((False, 128), (True, 188)):
+            out, errors, _ = self.run_graph(g, black, {w: white}, params=dict(params), linear=lin)
+            self.assertEqual(errors, [])
+            self.assertTrue(abs(int(out[4, 4, 0]) - want) <= 1, (lin, out[4, 4]))
+        g = ng.new_graph()
+        m = ng.add_node(g, {"type": ng.FILTER, "ref": "builtin:nodes/mix"})
+        ng.connect(g, "input", m, "src")
+        ng.connect(g, m, "output", "src")
+        params = ng.default_params(g)
+        params.update({m + ".fac": 1.0, m + ".b_c": (0.5, 0.25, 0.75, 1.0)})
+        out, errors, _ = self.run_graph(g, black, params=params, linear=True)
+        self.assertTrue(np.allclose(out[4, 4, :3], (128, 64, 191), atol=1), out[4, 4])
 
     def test_mix_data_types_are_blenders(self):
         """Mix as Blender 5.2 gives it: A (0.8, 0.4, 0.2, 0.5) with B (0.2, 0.6, 0.9, 0.8), the four channels as stored."""

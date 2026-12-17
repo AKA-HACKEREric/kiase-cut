@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QHBoxLayout, Q
 from .. import assets, curves, dynamic, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, soundmeter, vfxtree
 from .. import theme
 from ..nodegraph.valuenodes import RACK_REF
+from ..project import PLACE_FILTERS
 from ..i18n import N_, tr
 from . import escapekey
 from . import appevents, icons
@@ -382,8 +383,8 @@ class NodeEditor(QWidget):
                 ref, values = payload, {}
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
-        if ng.is_path_graph(self.graph) or ref in fx.GRAPHS or ref == ng.PICTURE:
-            return None
+        if ng.is_path_graph(self.graph) or ref in fx.GRAPHS or ref == ng.PICTURE or ref in PLACE_FILTERS:
+            return None                                   # (動態模糊, 時間降噪...: the program draws the clip for them - nothing for a node)
         known = set(fx.builtin_refs(nodes=True)) | set(node_refs()) | {path for _name, path in self.user_filters}
         if ref not in known:
             return None

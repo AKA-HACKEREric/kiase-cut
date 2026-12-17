@@ -2027,4 +2027,7 @@ TEXTS = {
     "髮絲": 'Hair',
     "點一下：AI 找出點到的整個東西。左鍵留下，右鍵（或 Alt + 左鍵）去掉": 'Click: the AI finds the whole thing you clicked. Left button keeps it, right button (or Alt + left) takes it away',
     "點選": 'Click',
+    "AI 降噪：{exc}": "AI Denoise: {exc}",
+    "AI 降噪：找不到 Open Image Denoise": "AI Denoise: Open Image Denoise was not found",
+    "像 Blender 的合成器：節點在線性光裡算（模糊、光暈、混合比較自然），算完再轉回來；顏色框的顏色也一起轉": "As Blender's compositor: the nodes work in linear light (blurs, glows and mixes look more natural) and the result is turned back; the colours in colour boxes are turned too",
 }

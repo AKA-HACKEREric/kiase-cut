@@ -184,6 +184,7 @@ class Renderer:
         self._fx = None             # filter engine (an OpenGL context of the thread that renders)
         self._fx_error = None
         self.compounds = {}         # the view's compounds (what compound masks cut with)
+        self._quiet = {}            # 時間降噪: clip id -> the pictures of it drawn at the frames round the last one (quiet_layers)
         self.matte_preview = None   # {clip, opacity}: show that clip's mask compound over it
         self.editing = False
         self.selected = set()
@@ -1460,6 +1461,10 @@ class Renderer:
                         if times:
                             self.draw_blurred(p, c, times, W, H, fps, px_per_unit)
                             continue
+                        quiet = project.denoise_times(c, t_us, fps) if isinstance(p.device(), QImage) else None
+                        if quiet:
+                            self.draw_denoised(p, c, *quiet, W, H, fps, px_per_unit)
+                            continue
                         c = propexpr.at(c, t_us - c["start_us"], self.names)
                         if c["type"] == "filter":
                             self.draw_filter_clip(p, c, W, H, fps, t_us, px_per_unit, tracks[:i])
@@ -1507,6 +1512,83 @@ class Renderer:
                 p.restore()
             except Exception as exc:
                 self.errors.append(f"{c.get('name') or c['type']}: {exc}")
+
+    def quiet_layers(self, c, times, place, draw, drop=None):
+        """時間降噪: clip c drawn at each of times (draw(u) -> a picture of it), in time order - a video read forward, as when it
+        plays - and kept: the next frame needs all but one of them again (2 frames round it: 4 of 5). place: what else the
+        pictures depend on (the size and place drawn at); drop(picture) gives one back. A picture drawn while a video frame
+        was not there yet is used once and drawn again next time. Returns them in the order of times."""
+        sig = (json.dumps(c, sort_keys=True, default=str), json.dumps(self.compounds.get(c.get("compound_id")), sort_keys=True,
+                                                                      default=str) if c.get("compound_id") else None, place)
+        old = self._quiet.pop(c["id"], None)
+        kept = old["at"] if old and old["sig"] == sig else {}
+        if old and old["sig"] != sig and drop:
+            for lay, _whole in old["at"].values():
+                drop(lay)
+        at = {}
+        for u in sorted(set(times)):
+            got = kept.pop(u, None)
+            if got is not None and not got[1]:
+                if drop:
+                    drop(got[0])
+                got = None
+            at[u] = got or self._drawn_whole(lambda: draw(u))
+        if drop:
+            for lay, _whole in kept.values():
+                drop(lay)
+        self._quiet[c["id"]] = {"sig": sig, "at": at, "drop": drop}
+        while len(self._quiet) > QUIET_CLIPS:
+            gone = self._quiet.pop(next(iter(self._quiet)))
+            if gone["drop"]:
+                for lay, _whole in gone["at"].values():
+                    gone["drop"](lay)
+        return [at[u][0] for u in times]
+
+    def _drawn_whole(self, fn):
+        """(fn(), whether every video frame it asked for was there)."""
+        got = self.video_frame
+        if got is None:
+            return fn(), True
+        missed = []
+
+        def watch(*a, **k):
+            pic = got(*a, **k)
+            if pic is None:
+                missed.append(1)
+            return pic
+        self.video_frame = watch
+        try:
+            return fn(), not missed
+        finally:
+            self.video_frame = got
+
+    def draw_denoised(self, p, c, times, strength, W, H, fps, px_per_unit):
+        """時間降噪: clip c drawn as it is at each of times (project.denoise_times: this frame first) on a clear layer the size of
+        p's (kept for the next frame: quiet_layers), merged a pixel at a time (temporal_merge) and put on p in the clip's blend
+        mode."""
+        dev = p.device()
+        plain = dict(c, blend="normal")
+        m = p.worldTransform()
+
+        def draw(u):
+            layer = QImage(dev.width(), dev.height(), QImage.Format_ARGB32_Premultiplied)
+            layer.fill(Qt.transparent)
+            lp = QPainter(layer)
+            lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+            lp.setTransform(m)
+            try:
+                self.draw_clip(lp, propexpr.at(plain, u - c["start_us"], self.names), W, H, fps, u, px_per_unit)
+            finally:
+                lp.end()
+            return image_to_array(layer)
+        place = ("cpu", dev.width(), dev.height(), m.m11(), m.m12(), m.m21(), m.m22(), m.dx(), m.dy(), W, H, px_per_unit)
+        pic = array_to_image(temporal_merge(self.quiet_layers(c, times, place, draw), strength))
+        p.save()
+        p.resetTransform()
+        p.setCompositionMode(BLEND_OPS.get(curves.value(c.get("blend", "normal"), project.stepped(c, times[0] - c["start_us"])),
+                                           QPainter.CompositionMode_SourceOver))
+        p.drawImage(0, 0, pic)
+        p.restore()
 
     def draw_blurred(self, p, c, times, W, H, fps, px_per_unit):
         """動態模糊: clip c drawn as it is at each of times (project.shutter_times) on a clear layer
@@ -1909,6 +1991,7 @@ class Renderer:
                 tex, owner = nodegraph.evaluate(eng, e["graph"], e["params"], upload(arr), w, h, pool.alloc, pool.free,
                                                 t=t, duration=duration, fps=fps, unit=unit, picture=picture, errors=errors,
                                                 viewer=self.editing, tap=self.thumb_tap(e), overscan=e.get("overscan", "auto"),
+                                                linear=bool(e.get("linear")),
                                                 heard=self.hearing(e, t, disp, fps, start),
                                                 sound=lambda value: self.sound_now(e, value, t), sources=e.get("sources"), start=start)
                 out = nodegraph.read_rgba8(tex).copy() if tex is not None else None
@@ -1950,6 +2033,18 @@ class Renderer:
                     out = (arr * (1 - m) + out * m).round().astype(np.uint8)
                 arr = np.ascontiguousarray(out)
                 continue
+            if e["filter"] == project.AI_DENOISE_FILTER:                  # (on the CPU)
+                out = self.ai_denoised(e, arr, t)
+                if out is None:
+                    continue
+                mk = e.get("mask")
+                if mk or amount < 1:
+                    h, w = arr.shape[:2]
+                    m = coverage(mk, t, disp, wt, w, h, curves.value(mk.get("feather", 0.0), t))[..., None] * amount \
+                        if mk else amount
+                    out = (arr * (1 - m) + out * m).round().astype(np.uint8)
+                arr = np.ascontiguousarray(out)
+                continue
             vals = {p.name: fx.uniform_value(p, e["params"].get(p.name), t) for p in d.params}
             h, w = arr.shape[:2]
             sources = {}
@@ -1974,6 +2069,22 @@ class Renderer:
                 out = (arr * (1 - m) + out * m).round().astype(np.uint8)
             arr = np.ascontiguousarray(out)
         return array_to_image(arr)
+
+    def ai_denoised(self, e, arr, t):
+        """AI 降噪 of the premultiplied RGBA picture arr (aidenoise.py): a new one, or None when it is not worked out (no library - said
+        once in errors -, or 預覽時也算 off in the preview)."""
+        from . import aidenoise
+        params = e.get("params") or {}
+        if self.editing and not curves.value(params.get("preview", True), t):
+            return None
+        if not aidenoise.available():
+            self.errors.append(tr("AI 降噪：找不到 Open Image Denoise"))
+            return None
+        try:
+            return aidenoise.denoise_rgba8(arr, str(curves.value(params.get("quality", "平衡"), t)))
+        except RuntimeError as exc:
+            self.errors.append(tr("AI 降噪：{exc}").format(exc=exc))
+            return None
 
     def draw_filtered(self, q, plain, c, t, disp, fps, unit):
         """Draw a clip's picture, run its effects over it (unit: q's px per canvas px), and put
@@ -2197,6 +2308,25 @@ def placed(rect, place, bw, bh):
 def matte_time(comp, t, fps):
     """Compound time for a mask at clip time t: the same, held at the compound's last frame."""
     return min(max(0.0, t), max(0.0, (comp.get("duration_us") or 0) - US / fps))
+
+
+QUIET_CLIPS = 4          # 時間降噪 clips whose pictures are kept for the next frame (Renderer.quiet_layers)
+
+
+def temporal_merge(arrs, strength):
+    """時間降噪 (filters/_temporal_merge.glsl on the card): arrs[0] (premultiplied RGBA uint8, the frame now) averaged a pixel at a
+    time with arrs[1:], each weighted by how like it it is (exp(-d^2 / 2 strength^2), d^2: the mean of the colours' squared differences, premultiplied,
+and 4 x alpha's)."""
+    c0 = arrs[0].astype(np.float32) / 255.0
+    acc, wsum = c0.copy(), np.ones(c0.shape[:2] + (1,), np.float32)
+    h2 = max(strength * strength, 1e-6)
+    for a in arrs[1:]:
+        ci = a.astype(np.float32) / 255.0
+        e = ci - c0                                      # (premultiplied, alpha too: a clear frame is not taken)
+        w = np.exp(-((e[..., :3] ** 2).mean(-1, keepdims=True) + 4 * e[..., 3:] ** 2) / (2 * h2))
+        acc += ci * w
+        wsum += w
+    return (acc / wsum * 255.0).round().clip(0, 255).astype(np.uint8)
 
 
 def image_to_array(img):

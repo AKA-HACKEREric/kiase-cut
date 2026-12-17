@@ -143,6 +143,7 @@ class EffectsPanel(QWidget):
     moveRequested = Signal(list, str, int)          # clip ids, effect id, -1 / +1
     maskKindChosen = Signal(list, str, object)      # clip ids, effect id, kind or None
     overscanChosen = Signal(list, str, object)      # clip ids, effect id, 延伸範圍 of a node effect ("auto" or % of the frame)
+    linearChosen = Signal(list, str, bool)          # clip ids, effect id, 線性光 of a node effect on / off
     maskInvertChosen = Signal(list, str, bool)
     maskEditChanged = Signal()                      # 編輯遮罩 / 編輯位置 switched: self.mask_edit, self.source_edit
     ghostChosen = Signal(bool, float)               # 顯示被遮住的部分 (shared with the 遮罩 tab's): on, opacity 0 - 1
@@ -517,6 +518,11 @@ class EffectsPanel(QWidget):
             over.activated.connect(lambda i, eid=e["id"], cb=over: self._now(self.overscanChosen, eid, cb.itemData(i)))
             orow.addWidget(over, 1)
             lay.addLayout(orow)
+            lin = QCheckBox(tr("線性光"))
+            lin.setToolTip(tr("像 Blender 的合成器：節點在線性光裡算（模糊、光暈、混合比較自然），算完再轉回來；顏色框的顏色也一起轉"))
+            lin.setChecked(all(x.get("linear") for x in (k["effects"][index] for k in self.clips)))
+            lin.clicked.connect(lambda v, eid=e["id"]: self._now(self.linearChosen, eid, bool(v)))
+            lay.addWidget(lin)
         elif not e["filter"].startswith(fx.BUILTIN):
             where = QPushButton(tr("在檔案總管中顯示效果檔"))
             where.clicked.connect(lambda _=False, ref=e["filter"]: self.revealFilter.emit(ref))

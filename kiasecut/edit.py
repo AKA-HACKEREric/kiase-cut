@@ -3832,6 +3832,17 @@ def set_effect_overscan(proj, clip_id, effect_id, value):
     return e
 
 
+def set_effect_linear(proj, clip_id, effect_id, on):
+    """A node effect's 線性光: its nodes work on pictures (and colours) in linear light, as Blender's compositor does."""
+    _, c = find(proj, clip_id)
+    e, _g = _graph(c, effect_id)
+    if on:
+        e["linear"] = True
+    else:
+        e.pop("linear", None)
+    return e
+
+
 def node_item(proj, clip_id, effect_id, nid, action, sock="", name="", src="", out=""):
     """A node with options of its own (Menu Switch): action "add" (a new option at the end, named `name`; src: a node whose picture
     goes into it - the link let go on the empty socket), "rename" (option `sock`), "remove", "up" or "down". Returns the socket."""
