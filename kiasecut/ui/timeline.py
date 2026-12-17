@@ -165,6 +165,24 @@ def clip_color(c, track=None):
     return QColor(c.get("color") or (track or {}).get("color") or COLORS.get(clip_kind(c), "#555"))
 
 
+def _start(c):
+    return c["start_us"]
+
+
+def _end(c):
+    return c["start_us"] + c["duration_us"]
+
+
+def span(clips, lo, hi, at=0):
+    """(i, j): clips[i:j] are those of a track that reach into lo .. hi (us; at: where the track's time 0 is on the
+    timeline), found by halving - a track keeps its clips in order and none inside another (a transition's overlap
+    leaves their ends in order too), so a timeline of a hundred thousand clips is not walked to paint or hit a few."""
+    i = bisect.bisect_left(clips, lo - at, key=_end)
+    while i > 0 and _end(clips[i - 1]) >= lo - at:     # (equal ends: the first of them)
+        i -= 1
+    return i, bisect.bisect_right(clips, hi - at, lo=i, key=_start)
+
+
 def clip_kind(c):
     """What a clip is for its colour: its type, or "static" / "component" (元件)."""
     return "component" if components.of_clip(c) else "static" if project.is_static(c) else c["type"]
@@ -530,6 +548,8 @@ class Timeline(QWidget):
 
     def locked_ids(self):
         """Clips on locked tracks: they can never be selected."""
+        if not any(project.locked(t) for t in self.rows):
+            return set()
         here = {k["id"] for k in self.level_clips()}
         return {c["id"] for t in self.rows if project.locked(t) for c in project.walk_clips([t]) if c["id"] in here}
 
@@ -553,7 +573,41 @@ class Timeline(QWidget):
 
     @property
     def selected(self):
-        return next((c for c in self.level_clips() if c["id"] == self.selected_id), None)
+        """The primary selected clip. Remembered with the track it was found on while it is still there (asked on every
+        mouse move: finding it walked every clip of the level)."""
+        sid = self._primary
+        if sid is None:
+            return None
+        memo = self.__dict__.get("_sel_memo")
+        if memo is not None and memo[0] == sid and memo[1]["id"] == sid:
+            c, clips = memo[1], memo[2]["clips"]
+            a, b = span(clips, c["start_us"], c["start_us"])
+            if any(k is c for k in clips[a:b]) and (any(t is memo[2] for t in self.rows)      # (a row's: no walk into groups)
+                                                    or any(t is memo[2] for t in self._level_tracks())):
+                return c
+        for t in self._level_tracks():
+            for c in t["clips"]:
+                if c["id"] == sid:
+                    self._sel_memo = (sid, c, t)
+                    return c
+        return None
+
+    def _row_of(self, c, by_id=False):
+        """The row whose track holds clip c (itself; by_id: or a clip of its id), or None. Looked for where its start is
+        in each track (`c in clips` compared it with every clip of the timeline, dict by dict)."""
+        for i, t in enumerate(self.rows):
+            clips = t["clips"]
+            a, b = span(clips, c["start_us"], c["start_us"])
+            if any(k is c or (by_id and k["id"] == c["id"]) for k in clips[a:b]):
+                return i
+        if by_id:                                        # (a copy whose times are not the clip's)
+            return next((i for i, t in enumerate(self.rows) if any(k["id"] == c["id"] for k in t["clips"])), None)
+        return None
+
+    def _level_tracks(self):
+        """The rows and the tracks inside their groups (project.all_tracks), with the groups found by type alone."""
+        return project.all_tracks(self.rows)
+
 
     def select(self, clip):
         if clip and clip["id"] in self.locked_ids():
@@ -695,6 +749,8 @@ class Timeline(QWidget):
         tracks, top one first, each followed by the lanes of the open groups on it; abs0 is
         where the group's content time 0 is on the timeline, lo - hi the part of it the group shows."""
         out, lh = [], self.lane_h()
+        if not self.open_groups:
+            return out
 
         def walk(g, y, at):                              # at: where g starts on the timeline
             abs0 = at - g.get("source_start_us", 0)
@@ -878,7 +934,7 @@ class Timeline(QWidget):
         if not on:
             return
         view_s = max(0.001, (self.width() - self.header_w) / self.px_per_s)
-        end_s = max((c["start_us"] + c["duration_us"] for t in self.rows for c in t["clips"]), default=0) / US
+        end_s = max((_end(t["clips"][-1]) for t in self.rows if t["clips"]), default=0) / US    # (clips in order: each track's last)
         total = max(end_s, self.scroll_s + view_s) + view_s / 2
         self.hbar.blockSignals(True)
         self.hbar.setRange(0, round((total - view_s) * 1000))
@@ -1058,7 +1114,9 @@ class Timeline(QWidget):
         if pos.y() >= self.tops[row] + self.base_h(row):    # (the lanes of open groups)
             return row, None, None
         edge = EDGE_PX * touch.scale()
-        for c in self.rows[row]["clips"]:
+        clips = self.rows[row]["clips"]
+        a, b = span(clips, self._sec(pos.x() - edge) * US, self._sec(pos.x() + edge) * US)
+        for c in clips[a:b]:
             x0 = self._x(c["start_us"] / US)
             x1 = self._x((c["start_us"] + c["duration_us"]) / US)
             if x0 - edge / 2 <= pos.x() <= x1 + edge / 2:
@@ -1507,7 +1565,8 @@ class Timeline(QWidget):
         group = self.drag["ids"] if self.drag and self.drag["moved"] and self.drag["mode"] == "group" else ()
         trims = self.drag["trim_ids"] - {dragged["id"]} if dragged and self.drag.get("trim_ids") else ()
         tracks = self.proj["tracks"]
-        level = {id(t) for t in project.all_tracks(tracks)}     # (參考 tracks are shown while edited)
+        level = ({id(t) for t in project.all_tracks(tracks)}     # (參考 tracks are shown while edited; only they ask: not
+                 if any(t.get("reference") for t in self.rows) else ())   #  a walk over every clip for each paint)
         p.save()
         p.setClipRect(QRectF(0, RULER_H, w, self.height() - RULER_H))
         for i, track in enumerate(self.rows):
@@ -1563,9 +1622,9 @@ class Timeline(QWidget):
             seen_lo = self._sec(max(self.header_w, self.paint_span[0] - 12 - 1)) * US      # (the clips outside what is painted are not even asked: a
             seen_hi = self._sec(min(self.width(), self.paint_span[1] + 12 + 1)) * US      # long timeline has hundreds, _draw_clip says no to each)
             base_h = self.base_h(i)
-            for c in track["clips"]:
-                if c["start_us"] > seen_hi or c["start_us"] + c["duration_us"] < seen_lo:
-                    continue
+            clips = track["clips"]
+            a, b = span(clips, seen_lo, seen_hi)
+            for c in clips[a:b]:
                 if copying or (c is not dragged and c["id"] not in group and c["id"] not in trims):
                     self._draw_clip(p, c, y, c["start_us"], c["duration_us"], track=track, h=base_h, dim=dim, row=i)
             self._draw_lanes(p, i, dim)
@@ -1638,7 +1697,7 @@ class Timeline(QWidget):
         if self.drop_clip is not None:
             lit = self.replace_lit() if self.drop_replace else [self.drop_clip]
             for c in lit:
-                row = next((i for i, t in enumerate(self.rows) if c in t["clips"]), None)
+                row = self._row_of(c)
                 if row is None:
                     continue
                 x0 = max(self._x(c["start_us"] / US), self.header_w)
@@ -1981,7 +2040,7 @@ class Timeline(QWidget):
             if lr.left() <= hi + SEEN_PAD and lr.left() + len(label) * LABEL_CHAR_W >= lo - SEEN_PAD:     # (its words reach what is repainted)
                 p.drawText(lr, Qt.AlignVCenter, label)
         if row is None:
-            row = next((i for i, t in enumerate(self.rows) if c in t["clips"]), None)
+            row = self._row_of(c)
         if row is not None and not ghost and abs(self.tops[row] - y) < 0.5 and r.width() >= 6:     # (a line of a few px: not worth a clip state)
             self._draw_volume(p, c, row, r)
         if c.get("beat", {}).get("on") and r.height() > 10:
@@ -2092,7 +2151,10 @@ class Timeline(QWidget):
         row = self._row_at(pos.y())
         if row is None or pos.x() < self.header_w or project.locked(self.rows[row]):
             return None
-        for c in self.rows[row]["clips"]:
+        clips = self.rows[row]["clips"]
+        at = self._sec(pos.x()) * US
+        i, j = span(clips, at, at)                      # (the clips under the pointer: not every clip of the row)
+        for c in clips[i:j]:
             band = self._vol_band(c, row)
             x0, x1 = self._x(c["start_us"] / US), self._x((c["start_us"] + c["duration_us"]) / US)
             if band is None or not x0 + EDGE_PX <= pos.x() <= x1 - EDGE_PX:
@@ -2154,7 +2216,7 @@ class Timeline(QWidget):
         c = self.selected
         if c is None:
             return None, None
-        row = next((i for i, t in enumerate(self.rows) if c in t["clips"]), None)
+        row = self._row_of(c)
         if row is None:
             return None, None
         ky = self.tops[row] + 3 + (self.row_h(row) - 8) - 5
@@ -2192,7 +2254,7 @@ class Timeline(QWidget):
             return None
         if escapekey.typing() is not None:               # (a node's words too: the focus is then the node editor's view)
             return None
-        row = next((i for i, t in enumerate(self.rows) if any(k["id"] == c["id"] for k in t["clips"])), None)
+        row = self._row_of(c, by_id=True)
         return None if row is None or project.locked(self.rows[row]) else (c, row)
 
     def _grab_filter(self, obj, e):
