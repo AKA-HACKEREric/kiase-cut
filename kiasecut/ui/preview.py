@@ -146,6 +146,7 @@ from ..canvasgeo import (ANGLE_SNAP, ROT_PX, Box, CanvasFrame, GroupBox, LayerFr
                          text_node, unlift)       # (the canvas geometry moved to canvasgeo.py; imported back for this file and its users)
 from .pencil import PencilMixin
 from .pentool import PenMixin
+from .trackgizmo import TrackMixin
 from .shapehandles import ShapeHandlesMixin
 from .timeline import timecode
 from .view3d import View3D
@@ -331,7 +332,7 @@ def paint_locked(p, rect):
     p.restore()
 
 
-class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
+class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
     surround = None                             # the colour round the canvas, this canvas's own (None: the theme's, SURROUND)
 
     def mouse_area(self):
@@ -371,6 +372,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
     maskPathDrawn = Signal(str, list)           # clip id, the parts of a new 路徑 mask drawn on it, across the clip (0 - 1, y down)
     guidesCommitted = Signal(dict)              # {"x": [canvas px], "y": [canvas px]}: the reference lines after one was made, moved or taken away
     grabCancelled = Signal()                    # a G / R / S grab was put back (Esc / right button): draw the clips as they were
+    trackPointsMoved = Signal(list)             # 動態追蹤: the points dragged to [[u, v]] (trackgizmo.py)
     selectToolRequested = Signal()              # V (快速鍵 preview.select): back to the select tool, as the tool strip's 選取
 
     def __init__(self, parent=None, interactive=True):
@@ -2180,6 +2182,8 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 p.restore()
             else:
                 self._paint_transform(p, box, k)
+        if self.track_view is not None:
+            self.paint_track(p, k)
         if self.drag and self.drag["kind"] == "zoombox" and self.drag["moved"]:
             p.setPen(QPen(_mark(self.marks["marquee"]), 1 * k, Qt.DashLine))
             p.setBrush(Qt.NoBrush)
@@ -2738,6 +2742,8 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self.drag = {"kind": "zoomdrag" if zoom else "pan", "pos": e.position(), "pan": QPointF(self.pan),
                          "zoom": self.zoom, "moved": False}
             self.setCursor(Qt.SizeVerCursor if zoom else Qt.ClosedHandCursor)
+            return
+        if self.track_view is not None and self.drag is None and self.track_press(e):
             return
         if self.shape_tool is not None:
             self.shape_press(e)
@@ -3359,6 +3365,9 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             return
         if self.view3d_on and self.view3d.mouse_move(e):
             return
+        if self.track_drag is not None:
+            self.track_move(e)
+            return
         d = self.drag
         if d is None:
             if self.shape_tool is not None:
@@ -3369,6 +3378,8 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 return
             if self.pen is not None:
                 self.pen_move(e)
+                return
+            if self.track_view is not None and self.track_hover(e.position()):
                 return
             self._hover(e)
             return
@@ -3509,6 +3520,9 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self.type_drag = False
             return
         if self.view3d_on and self.view3d.mouse_release(e):
+            return
+        if self.track_drag is not None:
+            self.track_release(e)
             return
         if self.drag and self.drag.get("modal"):
             return

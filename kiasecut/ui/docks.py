@@ -38,15 +38,16 @@ LEFT = ("library", "assets", "vfx", "compounds", "transitions", "soundlib")    #
 SIDE = ("inspector", "effects", "mask", "beats", "subtitles", "curves", "rack")
 TOOLS = ("tools",)                                    # the tool bar (toolstrip.py): the 製圖 layout's, a panel to open in the others
 WITH_TIMELINE = ("nodes", "keysheet", "subtitle_list")  # side panels that sit with the timeline: they want room
+VIEWS = ("scopes", "track")                          # opened when wanted (示波器 scopes_panel.py, 追蹤 track_panel.py): they come back with the side panels
 TITLES = {"library": N_("素材"), "assets": N_("基礎物件"), "vfx": "VFX", "compounds": N_("複合片段"), "transitions": N_("轉場"),
           "preview": N_("預覽"), "tools": N_("工具"), "layers": N_("圖層"), "inspector": N_("屬性"), "effects": N_("效果"), "soundlib": N_("聲音效果預設"), "mask": N_("遮罩"), "beats": N_("節拍"),
-          "subtitles": N_("字幕"), "curves": N_("關鍵幀曲線"), "rack": N_("全局參數架"), "nodes": N_("節點"), "keysheet": N_("關鍵幀"), "subtitle_list": N_("字幕列表"), "timeline": N_("時間線")}
-ORDER = LEFT + ("preview",) + TOOLS + SIDE + WITH_TIMELINE + ("layers", "timeline")
+          "subtitles": N_("字幕"), "curves": N_("關鍵幀曲線"), "rack": N_("全局參數架"), "nodes": N_("節點"), "keysheet": N_("關鍵幀"), "subtitle_list": N_("字幕列表"), "scopes": N_("示波器"), "track": N_("追蹤"), "timeline": N_("時間線")}
+ORDER = LEFT + ("preview",) + TOOLS + SIDE + VIEWS + WITH_TIMELINE + ("layers", "timeline")
 USED = SIDE + WITH_TIMELINE                  # the panels the one in use (Panels.active) can be
 NOTES = {"compounds": N_("這個專案沒有複合片段"), "layers": N_("開啟靜態片段（一張圖片）才有圖層"),
          "effects": N_("選取的片段沒有效果可用"), "soundlib": N_("選取一個有聲音的片段"), "mask": N_("選取的片段不能加遮罩"), "beats": N_("選取一個有聲音的片段"),
          "subtitles": N_("選取文字片段"), "curves": N_("選取一個片段"), "nodes": N_("選取有節點效果的片段"), "keysheet": N_("選取一個片段")}
-FAMILIES = (LEFT, SIDE, WITH_TIMELINE + ("layers", "timeline"))
+FAMILIES = (LEFT, SIDE + VIEWS, WITH_TIMELINE + ("layers", "timeline"))
 SASH = 6
 GRIP = 12                                    # (a tool bar's grip)
 BAR_MAX = 52                                 # (and how thick a tool bar can be)
@@ -74,14 +75,14 @@ class Spec:
 
 def _arrange_main(ident):
     if ident == "design":                     # as the design programs have it: the picture big in the middle with the tool bar lying above it and the
-        closed = ("curves", "beats", "subtitles", "timeline", "keysheet", "subtitle_list", "transitions")    # nodes below, the browsers on the left, properties and layers on the
+        closed = ("curves", "beats", "subtitles", "timeline", "keysheet", "subtitle_list", "transitions") + VIEWS    # nodes below, the browsers on the left, properties and layers on the
         #                                                           right (no timeline: it would hold the column as wide as itself; 視窗 opens it)
         browsers = Split(V, [Group(["assets", "library", "vfx"], "assets"), Group(["compounds"])], [530, 350])
         middle = Split(V, [Group(["tools"]), Group(["preview"]), Group(["nodes"])], [54, 642, 187])
         right = Split(V, [Group([k for k in SIDE if k not in closed], "inspector"), Group(["layers"])], [443, 437])
         root = Split(H, [browsers, middle, right], [350, 1118, 440])
     else:                                     # 一般剪片: the panels around the preview, the timeline below
-        closed = ("tools", "layers")                 # (the layers of a picture take the timeline's place there; the 製圖 page has them as a panel)
+        closed = ("tools", "layers") + VIEWS               # (the layers of a picture take the timeline's place there; the 製圖 page has them as a panel)
         root = Split(V, [Split(H, [Group(list(LEFT), "library"), Group(["preview"]), Group(list(SIDE), "inspector")], [360, 840, 420]),
                          Group(["timeline", *WITH_TIMELINE], "timeline")], [560, 360])
     return root, closed
@@ -103,7 +104,7 @@ def family(key):
 
 
 MAIN = Spec(ORDER, TITLES, NOTES, USED, FAMILIES, _arrange_main, beside={"tools": ("preview", "left")}, active="inspector",
-            optional=TOOLS + ("soundlib", "subtitle_list"), bars=TOOLS)
+            optional=TOOLS + VIEWS + ("soundlib", "subtitle_list"), bars=TOOLS)
 
 
 class Dock(QWidget):

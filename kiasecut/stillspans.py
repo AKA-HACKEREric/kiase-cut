@@ -117,6 +117,9 @@ def _effect_still(e):
         for nid, node in (g.get("nodes") or {}).items():
             t = node.get("type")
             if t == ng.FILTER:
+                from .nodegraph import valuenodes
+                if node.get("ref") in valuenodes.TIMED_REFS:
+                    return False                     # (日期時間, 時間線時間, 全局參數: what they give moves with the time)
                 try:
                     d = fx.for_node(node)
                     own = {q.name: ng.bound_value(e.get("params") or {}, bound, nid, q.name, q.default) for q in d.params}

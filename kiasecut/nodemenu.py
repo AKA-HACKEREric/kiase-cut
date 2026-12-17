@@ -33,6 +33,7 @@ INPUT = [
     "nodes/image_info", "nodes/coordinate", SHAPES, PARTICLES,
     SEP,
     menu("場景", ["nodes/time", node("LFO", type=ng.LFO)]),
+    "nodes/rack_value",                     # (全局參數; the editor lists the project's parameters after it, each a node named already)
 ]
 
 VECTOR = [SHAPES, node("文字", type=ng.SOURCE, kind="text"), node("SVG 圖片", type=ng.SOURCE, kind="image", svg=True),
@@ -164,7 +165,7 @@ ROOT = [
 ]
 # A 路徑效果's: only what works on outlines (the 路徑 menu), the numbers they take, and the input / reroute
 PATH_ROOT = [
-    menu("輸入", [INPUT[0], SEP, node("輸入（片段的輪廓）", type=ng.INPUT), node("參數輸入（效果自己的參數）", type=ng.PARAMS), SEP, INPUT[-1]]),
+    menu("輸入", [INPUT[0], SEP, node("輸入（片段的輪廓）", type=ng.INPUT), node("參數輸入（效果自己的參數）", type=ng.PARAMS), SEP, INPUT[-2], INPUT[-1]]),
     menu("輸出", OUTPUT), menu("路徑", VECTOR),
     menu("工具", UTILITIES[:2] + [SEP, "nodes/switch", "nodes/index_switch", "nodes/menu_switch", SEP,
                                   node("LFO", type=ng.LFO), "nodes/index", "nodes/random_value", SEP, menu("點與曲線", POINTS)]),

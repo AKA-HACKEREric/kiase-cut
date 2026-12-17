@@ -1,7 +1,7 @@
 // @filter 分離 XYZ
 // @category 向量
 // @description 節點用：照 Blender 的「分離 XYZ」：圖像的紅綠藍當成向量 (X, Y, Z)（沒接線就用欄位裡的三個數字），各拆成一張灰階圖，各有一個輸出
-// @source "向量"
+// @source "向量" vec_in
 // @output x "X"
 // @output y "Y"
 // @output z "Z"

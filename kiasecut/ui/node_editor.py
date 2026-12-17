@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QHBoxLayout, Q
 
 from .. import assets, curves, dynamic, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, soundmeter, vfxtree
 from .. import theme
+from ..nodegraph.valuenodes import RACK_REF
 from ..i18n import N_, tr
 from . import escapekey
 from . import appevents, icons
@@ -116,6 +117,7 @@ class NodeEditor(QWidget):
     liveCancelled = Signal()                                # a colour being picked was given up
     placeEdited = Signal(str, str, str, object)             # effect id, node id, where it sits (cx / cy / w / h / rotation), value
     soundChosen = Signal(str, str, str, str)                # effect id, 聲音來源 node, level (timeline / compound) id, channel id
+    rackChosen = Signal(str, str, str, str)                 # effect id, 全局參數 node, the parameter's name, its kind
     lfoEdited = Signal(str, str, dict)                      # effect id, LFO node, its new spec (lfo.py)
     meterEdited = Signal(str, str, dict)                    # effect id, 電平 → 數值 node, {some of soundmeter.DEFAULTS' keys: value}
     mediaChosen = Signal(str, str, str)                     # effect id, picture / video / compound / track node, file or id ("": browse)
@@ -135,6 +137,7 @@ class NodeEditor(QWidget):
         self.vfx_users = {}                                 # VFX Node id -> how many group nodes use it (vfxtree.users)
         self.vfx_trees = {}                                 # the project's VFX Nodes (what copying a group node takes along)
         self.user_filters = []
+        self.rack_source = lambda: []                       # () -> [(name, kind)] of the project's global parameters (全局參數 ▸ each one)
         self._sig = None
         self._hidden = {}                                   # node id -> the rows its settings hide (@show), as shown_sig last found them
         self._gsig, self._placed = (None, None), None        # (the graph shown as text and that without the nodes' places; the text the boxes were last put by)
@@ -1189,6 +1192,14 @@ class NodeEditor(QWidget):
         if kind in SOUND_FIELDS:
             self.sound_menu(nid, SOUND_FIELDS[kind], gp)
             return
+        if kind == "rackpick":
+            menu = QMenu(self)
+            for rname, rkind in self.rack_source():
+                menu.addAction(rname, lambda _=False, rn=rname, rk=rkind: self.rackChosen.emit(self.eid, nid, rn, rk))
+            if menu.isEmpty():
+                menu.addAction(tr("（全局參數架是空的）")).setEnabled(False)
+            self.popup(menu, gp)
+            return
         if kind == "media":
             node_kind = self.graph["nodes"][nid]["kind"]
             menu = QMenu(self)
@@ -2001,6 +2012,14 @@ class NodeEditor(QWidget):
                     name = ng.short_name(fx.words(d, d.name))
                     target.addAction(name, lambda _=False, n=n: ask(n))
                     entries.add(path, name, n, also=(zh, written))
+                    if ref == RACK_REF and not feed:            # (a node for each of the project's global parameters, its name filled in)
+                        names = self.rack_source()
+                        if names:
+                            sub = target.addMenu(tr("全局參數（選一個）"))
+                            for rname, rkind in names:
+                                rn = {**n, "value": rname, "kind": rkind}
+                                sub.addAction(rname, lambda _=False, rn=rn: ask(rn))
+                                entries.add(path + " ▸ " + name, rname, rn, also=(zh, f"{written} {rname}"))
                     key = ref[len("builtin:"):]
                     if key in nodemenu.PRESETS:                 # (the search also lists each choice of its menu, as Blender's: 數學 ▸ 向下取整)
                         param, english = nodemenu.PRESETS[key]

@@ -1,13 +1,14 @@
 // @filter 向量旋轉
 // @category 向量
 // @description 節點用：照 Blender 的「向量旋轉」：圖像的紅綠藍當成向量 (X, Y, Z)，繞著中心旋轉（中心、軸、旋轉沒接圖就用欄位裡的向量）。類型：軸與角度（繞任意軸）、X／Y／Z 軸、歐拉 XYZ（先繞 X、再 Y、再 Z）；反轉就轉回去。欄位的角度用度；從別的節點接進來的角度數字當弧度（像 Blender）
-// @source "向量"
-// @input center "中心"
-// @input axis "軸"
+// @source "向量" vec_vector
+// @input center "中心" vec_center
+// @input axis "軸" vec_axis
 // @input angle "角度" angle
-// @input rotation "旋轉"
+// @input rotation "旋轉" vec_rotation
 // @param kind menu 軸與角度 "軸與角度|X 軸|Y 軸|Z 軸|歐拉 XYZ" "類型"
 // @param invert bool false "反轉"
+// @param vec_vector vec3 0,0,0 -1000000 1000000 "向量"
 // @param vec_center vec3 0,0,0 -1000000 1000000 "中心"
 // @param vec_axis vec3 0,0,1 -1000000 1000000 "軸"
 // @param angle float 0 -36000 36000 "角度（度）"
@@ -40,7 +41,7 @@ vec3 rodrigues(vec3 v, vec3 axis, float ang) {
 vec3 vec_in(bool linked, vec4 c, vec3 field) { return linked ? unpremultiply(c).rgb : field; }
 
 vec4 effect(vec2 uv) {
-    vec4 s = unpremultiply(src(uv));
+    vec4 s = has_src() ? unpremultiply(src(uv)) : vec4(vec_vector, 1.0);
     vec3 centre = vec_in(has_input_center(), input_center(uv), vec_center);
     vec3 v = s.rgb - centre;
     float ang = has_input_angle() ? dot(input_angle(uv).rgb, vec3(0.2126, 0.7152, 0.0722)) : radians(angle);

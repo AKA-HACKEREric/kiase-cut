@@ -132,6 +132,12 @@ class Values:
         ask = getattr(self.host, "node_names", None)
         return ask(self.e) if ask else {"project": "", "clip": "", "track": ""}
 
+    def rack(self):
+        """{parameter name: (kind, value)} of the global parameter rack (rack.py) now - what a 全局參數 node gives; the renderer
+        works them out for the frame (its `names`); {} where nothing does (a thumbnail)."""
+        names = getattr(self.host, "names", None)
+        return getattr(names, "typed", None) or {}
+
     # -- sounds (what a conversion asks) ---------------------------------------------------------------------------------------
     def sound_level(self, value, source=None):
         if self._sound is not None:
@@ -674,7 +680,7 @@ class Values:
     def vector_math(self, nid, d):
         """(vector, number) a 向量數學 node gives: filters/nodes/vector_math.glsl's calc(). NotHere when an input cannot be worked out."""
         v = self.filter_values(nid, d, strict=True)
-        a, b, c = self.vin(nid, "src", (0.0, 0.0, 0.0)), self.vin(nid, "b", v["vector_b"]), self.vin(nid, "c", v["vector_c"])
+        a, b, c = self.vin(nid, "src", v["vector_a"]), self.vin(nid, "b", v["vector_b"]), self.vin(nid, "c", v["vector_c"])
         s = float(v["vec_scale"])
         each = lambda f, *vs: [f(*xs) for xs in zip(*vs)]
         dot = lambda p, q: sum(x * y for x, y in zip(p, q))
@@ -1029,7 +1035,7 @@ def _boolean_math(v, nid, node, out):
 @node("clamp")
 def _clamp(v, nid, node, out):
     s = v.filter_values(nid, fx.for_node(node), strict=True)
-    a, lo, hi = v.given(nid, "src"), float(s["lo"]), float(s["hi"])
+    a, lo, hi = v.given(nid, "src", float(s["value"])), float(s["lo"]), float(s["hi"])
     return K.FLOAT, (min(max(a, lo), hi) if s["mode"] == "最小最大" else min(max(a, min(lo, hi)), max(lo, hi)))
 
 

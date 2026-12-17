@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpin
                                QVBoxLayout,
                                QWidget)
 
-from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gizmos, gpu, i18n, keybatch, layouts, lfo, library, lights, mesh, models, parenting, prewarm, project, recovery, winjob,
+from .. import (androidfs, assets, build, soundmeter, tracking, camera, components, curves, edit, fonts, fx, gizmos, gpu, i18n, keybatch, layouts, lfo, library, lights, mesh, models, parenting, prewarm, project, recovery, winjob,
                mapping, nodegraph, rack, racklinks, relink, render, renderexport, sysmem, textlayout, textpresets, thumbnail, toolsdata, userlib, viz, waveform, workspace)
 from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transitions
 from ..client import EngineClient
@@ -56,6 +56,9 @@ from .compounds import PREFIX as COMPOUND_PREFIX, CompoundPanel
 from .docks import Dock, Panels
 from .curve_editor import CurveEditor, param_rows as curve_param_rows
 from .keysheet import KeySheet
+from .scopes_panel import ScopesPanel
+from .track_control import TrackControl
+from .track_panel import TrackPanel
 from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style, searchbox
@@ -736,6 +739,8 @@ class MainWindow(QMainWindow):
         ef = self.effects
         self.nodes = NodeEditor()                       # 節點 (nodegraph.py)
         nd = self.nodes
+        nd.rack_source = lambda: [(p["name"], rack.kind_of(p)) for p in rack.params(self.proj)] if self.proj else []
+        nd.rackChosen.connect(self.on_node_rack)
         nd.addRequested.connect(self.on_node_add)
         nd.tabRequested.connect(self.node_tab_requested)
         nd.tabAddRequested.connect(self.node_tab_menu)
@@ -862,6 +867,9 @@ class MainWindow(QMainWindow):
         beat_scroll.setWidgetResizable(True)
         self.subtitles = SubtitlePanel()
         self.subtitles.textsEdited.connect(lambda contents: self.apply("批量修改文字", edit.set_texts, contents))
+        self.scopes = ScopesPanel(self.settings)        # 示波器 (scopes_panel.py): the preview's picture as waveforms, vectorscope, histogram
+        self.scopes.source = lambda: self.preview.canvas_image() or self.preview.image()
+        self.track_panel = TrackPanel()                 # 追蹤 (track_panel.py, track_control.py): 動態追蹤 of the selected video clip
         self.subtitle_list = SubtitleList()             # 字幕列表 (subtitle_list.py): cut and join the lines of a track
         self.subtitle_list.run = lambda label, fn, *a: self.apply(label, fn, *a)
         self.subtitle_list.tracks_source = lambda: self.container()["tracks"] if self.proj else []
@@ -1288,7 +1296,7 @@ class MainWindow(QMainWindow):
             "library": self.browsers["library"], "assets": self.browsers["assets"], "vfx": self.browsers["vfx"],
             "compounds": self.browsers["compounds"], "transitions": self.browsers["transitions"], "preview": center, "inspector": scroll, "effects": self.effects_host, "soundlib": self.clip_sound.library,
             "mask": mask_scroll, "beats": beat_scroll, "subtitles": self.subtitles, "curves": curve_scroll, "rack": self.rack_panel,
-            "nodes": self.nodes, "keysheet": self.keysheet, "subtitle_list": self.subtitle_list, "timeline": lower, "layers": self.layers_dock,
+            "nodes": self.nodes, "keysheet": self.keysheet, "subtitle_list": self.subtitle_list, "scopes": self.scopes, "track": self.track_panel, "timeline": lower, "layers": self.layers_dock,
             "tools": ToolStrip(self)})
         self.tool_strip = self.panels["tools"].widget()
         self.panels.set_usable("layers", False)
@@ -1303,6 +1311,8 @@ class MainWindow(QMainWindow):
             lambda key, on: nd.set_fullscreen_mode(on) if key == "nodes" else None)
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
+        self.track_control = TrackControl(self, self.track_panel, self.preview)
+        self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
             self.panels[key].visibilityChanged.connect(lambda on, k=key: on and self.fill_key_panels(k))
         for key, split in (("split/curves", cv.split), ("split/component", self.tl_split),
@@ -5317,6 +5327,14 @@ class MainWindow(QMainWindow):
                 self.apply_root("全局參數聲音來源", edit.set_rack_sound, rid, out)
         elif action == "sound_off":
             self.apply_root("取消全局參數聲音來源", edit.set_rack_sound, rid, None)
+        elif action == "track_ref":
+            found = tracking.find_clip(self.proj, (p.get("track") or {}).get("clip"))
+            if found is not None:
+                self.apply_root("追蹤的中心點", tracking.set_rack_ref, rid, round(t - found[2]))
+        elif action == "track_ref_first":
+            self.apply_root("追蹤的中心點", tracking.set_rack_ref, rid, None)
+        elif action == "track_off":
+            self.apply_root("取消追蹤來源", tracking.set_rack_track, rid, None)
         elif action == "delete":
             n = rack.users(self.proj, p["name"])
             if n and not questions.question(self, "delete_rack", tr("刪除全局參數"), tr("有 {n} 個片段用到「{name}」，刪除後它們會讀不到這個名字（欄位維持原樣）。要繼續嗎？").format(n=n, name=p['name'])):
@@ -6483,6 +6501,9 @@ class MainWindow(QMainWindow):
                 root, self.container(root), ids)))
         elif action == "detach_audio":
             self.apply("分離音訊", edit.detach_audio, cid)
+        elif action == "track_motion":
+            self.panels.show("track")
+            self.track_control.refresh()
         elif action == "detach_all_audio":
             self.apply("分離所有音軌", edit.detach_audio, cid,
                        list(range(len(build.audio_streams(c["media"]["path"])))))
@@ -7378,6 +7399,8 @@ class MainWindow(QMainWindow):
     def refresh_inspector(self):
         sel = self.timeline.selected
         self.refresh_subtitle_list()
+        if getattr(self, "track_control", None) is not None:
+            self.track_control.refresh()
         shown = frozenset(c["id"] for c in self.timeline.selected_clips() if (c.get("asset") or {}).get("family") == "empty") \
             if self.proj else frozenset()
         if shown != getattr(self, "_empties_shown", frozenset()):     # 空物體 show while they are selected: draw again
@@ -7948,6 +7971,7 @@ class MainWindow(QMainWindow):
             return
         if self.player.worker.small is None:             # (one drawn for the 聲音 page's small view: not the editor's)
             self.preview.show_image(img)
+            self.scopes.frame_shown()
         self.after_frame(img, pos)
 
     def on_skipped(self, pos):
@@ -7989,6 +8013,7 @@ class MainWindow(QMainWindow):
             self.after_frame(None, pos)
             return
         self.preview.show_texture(frame)
+        self.scopes.frame_shown()
         if self.fullscreen:                          # (read back and sent up again for it, a 1080p picture held every frame up ~12 ms)
             self.fullscreen.canvas.show_texture(frame)
         seen = (self.nodes.view.backdrop_visible and self.nodes.view.isVisible()) \
@@ -8021,6 +8046,8 @@ class MainWindow(QMainWindow):
         self.show_time()
         if self.subtitle_list.isVisible():
             self.subtitle_list.set_playhead(round(self.playhead_us()))
+        if self.track_panel.isVisible():
+            self.track_control.refresh()
         if self.audio_page_open():
             self.audio_page.after_frame(img)
         sel = self.timeline.selected
@@ -10057,6 +10084,11 @@ class MainWindow(QMainWindow):
         return [(kid, comp.get("name") or kid, [(i, kinds[kind] + name) for i, kind, name in soundmeter.channels(comp)])
                 for kid, comp in (self.proj.get("compounds") or {}).items() if not comp.get("static")]
 
+    def on_node_rack(self, eid, nid, name, kind):
+        cid = self.node_clip()
+        if cid:
+            self.fx_each("全局參數節點", [cid], eid, lambda lvl, c, e: edit.set_graph_rack(lvl, c, e, nid, name, kind))
+
     def on_node_sound(self, eid, nid, level, channel):
         cid = self.node_clip()
         if cid:
@@ -10868,6 +10900,7 @@ class MainWindow(QMainWindow):
             self.panel_actions.append(a)
 
     def closeEvent(self, e):
+        self.track_control.shutdown()
         if self.proj is not None:
             if not self.close_project():
                 e.ignore()
