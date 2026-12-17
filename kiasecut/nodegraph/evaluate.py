@@ -93,10 +93,10 @@ def read_rgba8(tex):
     return (np.clip(a, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
 
 
-def small_rgba8(tex, size=96):
+def small_rgba8(tex, size=96, linear=False):
     """(width, height, 8-bit RGBA rows as bytes) of a node texture shrunk to about size px wide. The card shrinks it (a
     mip level: an average, so nothing is skipped over) and only that is read back - not a whole picture a few times
-    the size of the screen (floats are clamped to 0 - 1)."""
+    the size of the screen (floats are clamped to 0 - 1). linear: the picture is in linear light (線性光): shown sRGB-encoded."""
     import numpy as np
     w, h = tex.size
     level = max(0, int(math.log2(max(1.0, w / size))))
@@ -105,24 +105,32 @@ def small_rgba8(tex, size=96):
     lw, lh = max(1, w >> level), max(1, h >> level)
     raw = gpusync.read(tex, level=level)
     if tex.dtype == "f1":
-        arr = np.frombuffer(raw, np.uint8).reshape(lh, lw, 4)
+        if not linear:
+            return lw, lh, np.frombuffer(raw, np.uint8).reshape(lh, lw, 4).tobytes()
+        a = np.frombuffer(raw, np.uint8).reshape(lh, lw, 4) / 255.0
     else:
-        a = np.frombuffer(raw, np.float16 if tex.dtype == "f2" else np.float32).reshape(lh, lw, 4)
-        arr = (np.clip(a, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
-    return lw, lh, arr.tobytes()
+        a = np.frombuffer(raw, np.float16 if tex.dtype == "f2" else np.float32).reshape(lh, lw, 4).astype(np.float32)
+    a = np.clip(a, 0.0, 1.0)
+    if linear:
+        al = np.maximum(a[..., 3:], 1e-6)
+        rgb = a[..., :3] / al
+        rgb = np.where(rgb <= 0.0031308, rgb * 12.92, 1.055 * np.power(np.clip(rgb, 0.0031308, None), 1 / 2.4) - 0.055)
+        a = np.concatenate([np.clip(rgb, 0.0, 1.0) * a[..., 3:], a[..., 3:]], -1)
+    return lw, lh, (a * 255.0 + 0.5).astype(np.uint8).tobytes()
 
 
 def thumb_tap(store, size=96, memo=None):
     """A tap for evaluate that keeps a small RGBA (premultiplied) copy of every node's picture in store:
     {node id: {output: (width, height, bytes)}}. memo ({(node id, output): (signature, copy)}, the caller's, kept between
     frames): a picture whose signature (what evaluate knows it depends on) is the one of the last copy is not read again."""
-    def tap(nid, out, tex, sig=None):
+    def tap(nid, out, tex, sig=None, linear=False):
+        sig = (sig, "linear") if linear and sig is not None else sig
         if memo is not None and sig is not None:
             got = memo.get((nid, out))
             if got is not None and got[0] == sig:
                 store.setdefault(nid, {})[out] = got[1]
                 return
-        small = store.setdefault(nid, {})[out] = small_rgba8(tex, size)
+        small = store.setdefault(nid, {})[out] = small_rgba8(tex, size, linear)
         if memo is not None and sig is not None:
             memo[(nid, out)] = (sig, small)
     return tap
@@ -399,6 +407,15 @@ GEOMETRY_NODES = ("rotate", "transform", "map_uv", "corner_pin")          # (bui
 GEOMETRY_FILTERS = ("transform", "scale", "translate")
 GLARE = "builtin:blender_glare"            # (reads by place on the card only for its grain's random seeds; Sun Beams reads every step under a margin, not its runs)
 OVERSCAN_IN, OVERSCAN_OUT = "builtin:_overscan_in", "builtin:_overscan_out"
+AI_DENOISE = "builtin:ai_denoise"           # (AI 降噪: worked out on the CPU, _ai_denoise)
+LINEAR_LIGHT = "builtin:_linear_light"      # (a node effect's 線性光: pictures turned into linear light as they come in, and back at the end)
+
+
+def to_linear(c):
+    """One sRGB-encoded channel value in linear light (past 0 - 1 the curve goes on; below 0 mirrored)."""
+    a = abs(c)
+    v = a / 12.92 if a <= 0.04045 else ((a + 0.055) / 1.055) ** 2.4
+    return -v if c < 0 else v
 OVERSCAN_MAX_PX = 8192
 
 
@@ -509,7 +526,8 @@ def _outline_zone(node):
 
 
 def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, fps=30.0, unit=1.0, picture=None, errors=None, viewer=False, tap=None,
-              stamp=None, cache=None, scope=None, input_stamp=None, heard=None, sound=None, sources=None, start=0, _given=None, _peek=None):
+              stamp=None, cache=None, scope=None, input_stamp=None, heard=None, sound=None, sources=None, start=0, linear=False, _given=None,
+              _peek=None):
     """Work out graph's output (params: the effect's e["params"]) for the w x h texture src_tex (the effect's input)
     at clip time t.
     alloc(w, h[, dtype]) -> an object with .tex and .fbo (16-bit floats, or what dtype says: see WIDE), free(it): where nodes are drawn. picture(node id) ->
@@ -526,9 +544,19 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     sound(value) -> how loud the sound an effect parameter or a 聲音來源 node names ("<level>/<channel>") is now, for one linked
     straight into a number (None: 0); sources: the effect's e["sources"] (which sound a 聲音來源 node has chosen).
     start: where the clip begins on its level's timeline (us): what a 時間線時間 node adds to the clip's own time.
+    linear: 線性光 (as Blender's compositor): the pictures that come in (the clip's, the source nodes') are turned into linear light,
+    and so are the colours the nodes are set to (a colour box, a colour node, the effect's colour parameters); the nodes work on
+    that, and the result is turned back.
     Returns (texture, owner): owner is the object to give back to free when done with it (None: the
     texture is src_tex itself, or the cache's); (None, None) when the graph has no output. Node errors go to errors."""
     errors = errors if errors is not None else []
+    if linear:
+        if tap is not None:
+            tap = (lambda f: lambda n, o, tex, sig=None: f(n, o, tex, sig, linear=True))(tap)
+        if input_stamp is not None:
+            input_stamp = (input_stamp, "linear")
+        if stamp is not None:
+            stamp = (lambda f: lambda *a: (lambda s: None if s is None else (s, "linear"))(f(*a)))(stamp)
     raw, graph = graph, _measured(flatten(graph), params, heard, _given)
     zoned = any(n["type"] == FILTER and n.get("ref") in _zones.PAIRS for n in graph["nodes"].values())
     # (what a zone's copies are bound to; without one only the group inputs that hold a value of their own are asked for - values.py reads the rest)
@@ -722,6 +750,14 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     time = t / US
     prog = min(1.0, max(0.0, t / max(1, duration)))
     frame = max(0, round(t * fps / US))
+
+    def linear_pass(tex, back):
+        """A new w x h picture: tex in linear light (back: from it), or None when that could not be drawn."""
+        dest = alloc(w, h, WIDE)
+        if _run(eng, fx.get(LINEAR_LIGHT), {"back": back}, tex, w, h, [(0, dest)], t / US, prog, frame, unit, None, None, errors):
+            return dest
+        free(dest)
+        return None
     settings = {}
 
     value_fed = vals.value_fed()
@@ -735,6 +771,11 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
             else:                                             # (its parameters are its own, as stored)
                 got = {p.name: fx.uniform_value(menu_constant_param(graph, n, p), ctrl[(n, p.name)] if (n, p.name) in ctrl else
                                                 params.get(param_key(n, p.name)), t) for p in d.params}
+            if linear:                                        # (線性光: the colours too - one read off a picture as well: the nodes that
+                for p in d.params:                            # work that out are drawn without it)
+                    if p.type == "color" and isinstance(got.get(p.name), (tuple, list)):
+                        v = got[p.name]
+                        got[p.name] = tuple(to_linear(float(x)) for x in v[:3]) + tuple(v[3:])
             settings[n] = got
         return got
 
@@ -867,6 +908,13 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                 errors.append(tr("{name}：{error}").format(name=d.name, error=d.error))
             for o in names:
                 alias(n, main, o)
+        elif node.get("ref") == AI_DENOISE:                       # (on the CPU: aidenoise.py)
+            got = _ai_denoise(take(n, "src"), values(n, d), d, w, h, alloc, linear, errors)
+            if got is None:
+                for o in names:
+                    alias(n, main, o)
+            else:
+                put(n, got.tex, None if keep(n, names[0], got) else got, names[0])
         else:
             vals = dict(values(n, d))
             srcs = {}
@@ -947,7 +995,11 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
             done_with(n)
             continue
         if kind == INPUT:
-            put(n, src_tex, None)
+            if linear:
+                lin = linear_pass(src_tex, False)
+                put(n, *((lin.tex, lin) if lin is not None else (src_tex, None)))
+            else:
+                put(n, src_tex, None)
         elif kind == OUTPUT:
             f = feed.get((n, "src"))
             if f is None and not any(l["to"] == n for l in links):     # (nothing linked into the output: an empty picture, as Blender's)
@@ -983,6 +1035,11 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                     else:
                         free(mixed)
                     free(where)
+            if linear and pic is not None:
+                lin = linear_pass(dest.tex, False)
+                if lin is not None:
+                    free(dest)
+                    dest = lin
             put(n, dest.tex, dest)
         else:
             if n in absorbed:                                     # (drawn inside the group it belongs to, see below)
@@ -999,11 +1056,49 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     if cache is not None:
         cache.sweep(scope)
     tex, owner = made[final] if final in made else made.get((out, ""), (src_tex, None))
+    if linear and tex is not None:                            # (線性光: back to what the rest of the program draws)
+        back = linear_pass(tex, True)
+        if back is not None:
+            if owner is not None and (blank[0] is None or owner is not blank[0]):
+                free(owner)
+            tex, owner = back.tex, back
     if blank[0] is not None:
         if tex is blank[0].tex:                               # (an empty graph: nothing drawn)
             return tex, blank[0]
         free(blank[0])
     return tex, owner
+
+
+def _ai_denoise(tex, vals, d, w, h, alloc, linear, errors):
+    """AI 降噪 as a node: the picture tex read back, worked out by aidenoise.py and sent up again into a new w x h picture of floats;
+    None when there is no picture or no library (said in errors)."""
+    import numpy as np
+    from .. import aidenoise
+    if tex is None:
+        return None
+    if not aidenoise.available():
+        errors.append(tr("AI 降噪：找不到 Open Image Denoise"))
+        return None
+    tw, th = tex.size
+    raw = gpusync.read(tex)
+    a = (np.frombuffer(raw, np.uint8).reshape(th, tw, 4) / 255.0 if tex.dtype == "f1" else
+         np.frombuffer(raw, np.float16 if tex.dtype == "f2" else np.float32).reshape(th, tw, 4)).astype(np.float32)
+    al = a[..., 3:]
+    rgb = a[..., :3] / np.maximum(al, 1e-6)
+    q = next((p for p in d.params if p.name == "quality"), None)
+    qv = vals.get("quality", 1)
+    quality = q.items[int(qv)] if q is not None and q.items and isinstance(qv, (int, float)) and 0 <= int(qv) < len(q.items) else str(qv)
+    try:
+        out = aidenoise.denoise(rgb if linear else np.clip(rgb, 0.0, 1.0), quality, linear)
+    except RuntimeError as exc:
+        errors.append(tr("AI 降噪：{exc}").format(exc=exc))
+        return None
+    dest = alloc(w, h)
+    pix = np.concatenate([out * al, al], -1)
+    dest.tex.write(np.ascontiguousarray(pix.astype(np.float16 if dest.tex.dtype == "f2" else np.float32 if dest.tex.dtype == "f4"
+                                                   else np.uint8)).tobytes() if dest.tex.dtype != "f1" else
+                   np.ascontiguousarray((np.clip(pix, 0, 1) * 255 + 0.5).astype(np.uint8)).tobytes())
+    return dest
 
 
 def _plan_fusion(nodes, feed, order, needed, miss, users, final, cached, fx_, ctrl):

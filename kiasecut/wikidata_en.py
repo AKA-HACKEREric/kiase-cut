@@ -108,6 +108,12 @@ USAGE = {
              ["Picture → ＊ → Viewer", "Scene Time (Clip progress) → Math → ＊ (Size X): goes from sharp to blurred"]),
     "lens_blur": ("The round blur of an unfocused lens; bright points spread into discs.", ["Picture → ＊ → Viewer"]),
     "motion_blur": ("A blur stretched in one direction, like a photo of something moving.", ["Picture → ＊ → Viewer"]),
+    "denoise": ("Wipes out noise and keeps the edges (one frame). Grain from video shot in the dark, or from a RAW photo brightened up, "
+                "can go through it before grading; for video, the Temporal Denoise effect makes it cleaner still.",
+                ["Picture → ＊ → Color Balance → Viewer: denoise before grading, so the grain is not brightened too"]),
+    "ai_denoise": ("Takes the noise out with an AI (Intel Open Image Denoise, the one Blender's Denoise node uses): keeps the most "
+                   "detail, but is slow, worked out on the processor.",
+                   ["Picture → ＊ → Viewer", "Picture → ＊ → Mix (Factor 0.5) → Viewer: only half denoised, a little grain left"]),
     "nodes/dilate_erode": ("Grows the white areas of a mask outwards (positive size) or shrinks them inwards (negative size). When keying leaves a fringe, shrinking a little cleans it up; you can also grow a mask and blur it as the area of a soft glow.",
                            ["Mask → ＊ → Blur → Set Alpha (Alpha): a soft-edged mask"]),
     "nodes/filter": ("A few fixed 3×3 convolution filters: soften, sharpen, edge detection (Sobel, Laplace and others) and shadows. The factor mixes with the original and can take a mask.",

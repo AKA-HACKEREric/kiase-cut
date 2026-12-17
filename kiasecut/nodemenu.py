@@ -97,7 +97,7 @@ COLOR = [
 CREATIVE = ["oil_paint", "pixelate", "dot_matrix", "posterize", "blender_vignette"]
 
 FILTER = [
-    menu("模糊", ["blur", "lens_blur", "motion_blur"]),
+    menu("模糊", ["blur", "lens_blur", "motion_blur", SEP, "denoise", "ai_denoise"]),
     SEP,
     "nodes/dilate_erode",
     SEP,

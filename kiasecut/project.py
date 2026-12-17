@@ -963,7 +963,9 @@ FREEZE_FILTER = "builtin:freeze"        # 凍結: a clip's time held where its e
 TIME_FILTERS = (TIME_FILTER, FREEZE_FILTER)
 MOTION_BLUR_FILTER = "builtin:transform_motion_blur"   # 動態模糊: the clip drawn over the shutter (shutter_times)
 PATH_FILTER = "nodes:pathfx"            # 路徑效果 (fx.PATHFX): works on a shape's outline before it is drawn, not on the picture
-PLACE_FILTERS = TIME_FILTERS + (MOTION_BLUR_FILTER, PATH_FILTER)   # effects the program does itself, not on the picture
+AI_DENOISE_FILTER = "builtin:ai_denoise"      # AI 降噪: worked out on the CPU (aidenoise.py) by the renderers, not by its shader
+TEMPORAL_DENOISE_FILTER = "builtin:temporal_denoise"   # 時間降噪: the clip drawn at the frames round this one, merged (denoise_times)
+PLACE_FILTERS = TIME_FILTERS + (MOTION_BLUR_FILTER, PATH_FILTER, TEMPORAL_DENOISE_FILTER)   # effects the program does itself, not on the picture
 
 
 def stepped(c, t):
@@ -1488,6 +1490,23 @@ def shutter_times(c, t_us, fps):
         return None
     lo, hi = c["start_us"], c["start_us"] + max(0, c["duration_us"] - 1)
     return [min(hi, max(lo, t_us + ((i + 0.5) / n - 0.5) * span)) for i in range(n)]
+
+
+def denoise_times(c, t_us, fps):
+    """時間降噪 (the clip's first one that is on): (times, strength) - t_us first, then the frames round it (frames before and
+    after, kept inside the clip) that it is merged with, a pixel at a time, as far as each is like it (render.temporal_merge) -
+    or None when it has none, has 動態模糊 (that is drawn instead), or works on what is under it."""
+    td = next((e.get("params") or {} for e in c.get("effects") or ()
+               if e.get("filter") == TEMPORAL_DENOISE_FILTER and not e.get("disabled")), None)
+    if td is None or c.get("type") in ("filter", "audio") or backdrop_of(c)[0] or passes_through(c):
+        return None
+    t = t_us - c["start_us"]
+    n = max(1, min(3, int(round(curves.value(td.get("frames", 2), t)))))
+    strength = max(0.001, float(curves.value(td.get("strength", 0.08), t)))
+    step = 1_000_000 / max(fps, 1e-6)
+    lo, hi = c["start_us"], c["start_us"] + max(0, c["duration_us"] - 1)
+    others = [u for k in range(1, n + 1) for u in (t_us - k * step, t_us + k * step) if lo <= u <= hi]
+    return ([t_us] + others, strength) if others else None
 
 
 def compound_holders(c):
