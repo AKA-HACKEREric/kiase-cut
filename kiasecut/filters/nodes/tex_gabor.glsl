@@ -337,7 +337,7 @@ float compute_2d_gabor_standard_deviation()
 {
   float integral_of_gabor_squared = 0.25;
   float second_moment = 0.5;
-  return sqrt(IMPULSES_COUNT * second_moment * integral_of_gabor_squared);
+  return sqrt(float(IMPULSES_COUNT) * second_moment * integral_of_gabor_squared);
 }
 vec2 compute_2d_gabor_noise_cell(
     vec2 cell, vec2 position, float frequency, float isotropy, float base_orientation)
@@ -393,7 +393,7 @@ float compute_3d_gabor_standard_deviation()
 {
   float integral_of_gabor_squared = 1.0 / (4.0 * M_SQRT2);
   float second_moment = 0.5;
-  return sqrt(IMPULSES_COUNT * second_moment * integral_of_gabor_squared);
+  return sqrt(float(IMPULSES_COUNT) * second_moment * integral_of_gabor_squared);
 }
 vec3 compute_3d_orientation(vec3 orientation, float isotropy, vec4 seed)
 {
