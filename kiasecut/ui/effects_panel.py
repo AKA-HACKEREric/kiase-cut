@@ -1269,14 +1269,20 @@ class EffectsPanel(QWidget):
                 Inspector._key_state(w[("key", xgroup, "mix")], stored, pics, ts)
             group = "fx:" + e["id"]
             plist = self._params_of(e, d)
+            if len(plist) > 64:                     # (a node effect of a thousand nodes: only the parameters something here shows)
+                named = {x for k in w if isinstance(k, tuple) for x in k if isinstance(x, str)}
+                named.update(n for _eid, n in self.param_rows)
+                shown = [p for p in plist if p.name in named or f"fxsrc:{e['id']}:{p.name}" in named]
+            else:
+                shown = plist
             now = fx.named(types.SimpleNamespace(params=plist), {p.name: curves.value(es[0]["params"].get(p.name, p.default), ts[0]) for p in plist})
-            for p in plist:                                      # options that do nothing now: greyed
+            for p in shown:                                      # options that do nothing now: greyed
                 row = self.param_rows.get((e["id"], p.name))
                 if row is not None:
                     on = fx.enabled(p, now)
                     row.setEnabled(on)
                     row.graphicsEffect().setOpacity(1.0 if on else 0.5)
-            for p in plist:
+            for p in shown:
                 stored = [x["params"].get(p.name, p.default) for x in es]
                 self._show(group, p, alike([curves.value(v, t) for v, t in zip(stored, ts)]))
                 kb = w.get(("key", group, p.name))

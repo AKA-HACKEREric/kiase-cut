@@ -16,6 +16,7 @@ from . import mousebind, touch, viewglide
 from .wheel import pinch as wheel_pinch
 from .wrapdrag import WrapDrag
 from .zoomglide import ZoomGlide
+from . import node_items
 from .node_items import FrameItem, Link, NodeItem, RerouteItem
 from .node_style import FAR, CANVAS, DRAG_W, GHOST, GHOST_ITEM, GLIDE_SCALE, GRID, HEAD, HIT_R, NODE_KEYS, PORT_IN, PORT_OUT, SELECT, SNAP_R, SOCKET_COLORS, SOCKET_R, ZOOM_MAX, ZOOM_MIN
 
@@ -178,6 +179,7 @@ class GraphView(QGraphicsView):
         self.items_by_id = {}
         self.link_items = []                     # [(Link, from node, to node, socket, output name)]
         self.links_of = {}                       # node id -> its link_items (index_links)
+        self.moved_ids = None                    # while a move is gathered (gathering_moves): the nodes that moved, their links drawn once at its end
         self.pseudo_links = []                   # [(from, to, socket, output)] the links to and from a group's own sockets, inside it
         self.lifted = []                         # the placed link a dragged one picked up, hidden meanwhile
         self.cancelled = False                   # Esc ended a drag: the button's release is not one
@@ -349,10 +351,15 @@ class GraphView(QGraphicsView):
         if self.snap != ctrl:
             want = QPointF(round(want.x() / GRID) * GRID, round(want.y() / GRID) * GRID)
         d = want - first.pos()
-        for i in c["ids"]:
-            it = self.items_by_id.get(i)
-            if it is not None:
-                it.setPos(it.pos() + d)
+        mine = self.gather_moves()
+        try:
+            for i in c["ids"]:
+                it = self.items_by_id.get(i)
+                if it is not None:
+                    it.setPos(it.pos() + d)
+        finally:
+            if mine:
+                self.moves_done()
         self._hover_link()
 
     def _put_down(self, cancel):
@@ -469,6 +476,8 @@ class GraphView(QGraphicsView):
                     ln.route(pos, self.items_by_id[nid].input_pos(sock))
                     return
             self.press_at = {i: (it.pos().x(), it.pos().y()) for i, it in self.items_by_id.items()}
+            self.press_scene = pos
+            self.frame_chosen = any(isinstance(x, FrameItem) and x.isSelected() for x in self.items_by_id.values())
             self.grabbed = next((i for i, it in self.items_by_id.items() if it.sceneBoundingRect().contains(pos)), None)
         elif e.button() == Qt.RightButton:
             if e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
@@ -560,11 +569,33 @@ class GraphView(QGraphicsView):
 
     def reroute(self, nid=None):
         """Draw the links again (a node moved: nid; None: every one)."""
+        if nid is not None and self.moved_ids is not None:
+            self.moved_ids.add(nid)
+            return
         links = self.link_items if nid is None or nid not in self.links_of else self.links_of[nid]
         if nid is not None and nid not in self.links_of:
             return
         for ln, a, b, sock, out in links:
             ln.route(self.items_by_id[a].output_pos(out), self.items_by_id[b].input_pos(sock))
+
+    def gather_moves(self):
+        """From now till moves_done, a node moving only notes it: dragging a thousand nodes, a link between two of them is drawn
+        once a pointer move instead of once for each end, and no link is drawn for a node the snapping moves again."""
+        if self.moved_ids is None:
+            self.moved_ids = set()
+            return True
+        return False
+
+    def moves_done(self):
+        ids, self.moved_ids = self.moved_ids, None
+        if not ids:
+            return
+        seen = set()
+        for nid in ids:
+            for ln, a, b, sock, out in self.links_of.get(nid, ()):
+                if id(ln) not in seen:
+                    seen.add(id(ln))
+                    ln.route(self.items_by_id[a].output_pos(out), self.items_by_id[b].input_pos(sock))
 
     def _route_temp(self, pos):
         ln, src, _old, out = self.rubber
@@ -747,9 +778,18 @@ class GraphView(QGraphicsView):
             return
         if e.buttons() & Qt.LeftButton and self.grabbed is not None:
             e = self._wrapped(e)
-        super().mouseMoveEvent(e)
+        mine = self.gather_moves()
+        node_items.MOVE_SHIFT = self._snap_shift(e)
+        try:
+            super().mouseMoveEvent(e)
+            node_items.MOVE_SHIFT = None
+            if e.buttons() & Qt.LeftButton:
+                self._snap_grabbed(bool(e.modifiers() & Qt.ControlModifier))
+        finally:
+            node_items.MOVE_SHIFT = None
+            if mine:
+                self.moves_done()
         if e.buttons() & Qt.LeftButton:
-            self._snap_grabbed(bool(e.modifiers() & Qt.ControlModifier))
             self._hover_link()
 
     def _wrapped(self, e):
@@ -767,6 +807,20 @@ class GraphView(QGraphicsView):
     def snapping(self, mods):
         """Whether a move or resize with these modifiers lands on the grid (the snap button, Ctrl does the opposite)."""
         return self.snap != bool(mods & Qt.ControlModifier)
+
+    def _snap_shift(self, e):
+        """What the selection Qt is about to drag by the pointer goes on by so that the grabbed node lands on the grid (the items
+        take it as they are moved: node_items.MOVE_SHIFT), None when the move is not snapped. _snap_grabbed after it still
+        puts right what this did not foresee (a frame carrying its nodes: left to it)."""
+        if self.grabbed is None or not e.buttons() & Qt.LeftButton or not self.snapping(e.modifiers()) or \
+                getattr(self, "frame_chosen", True) or getattr(self, "press_scene", None) is None:
+            return None
+        it, start = self.items_by_id.get(self.grabbed), self.press_at.get(self.grabbed)
+        if it is None or start is None or not it.isSelected():
+            return None
+        d = self.mapToScene(e.position().toPoint()) - self.press_scene
+        x, y = start[0] + d.x(), start[1] + d.y()
+        return QPointF(round(x / GRID) * GRID - x, round(y / GRID) * GRID - y)
 
     def _snap_grabbed(self, ctrl):
         """Blender's grid snapping: the node being dragged lands on the grid, the rest of the selection moving with it (the
@@ -1036,14 +1090,16 @@ class GraphView(QGraphicsView):
         over = None
         if lone:
             box = lone[1].sceneBoundingRect().adjusted(8, 8, -8, -8)
+            near = {id(x) for x in self.scene().items(box) if isinstance(x, Link)}     # (the scene's index: not every link's path is asked)
             for ln, a, b, sock, out in self.link_items:
-                if ln.path().intersects(box) and a not in (PORT_IN, PORT_OUT) and b not in (PORT_IN, PORT_OUT) and self._fits(lone[0], a, b, sock, out):
+                if id(ln) in near and ln.path().intersects(box) and a not in (PORT_IN, PORT_OUT) and b not in (PORT_IN, PORT_OUT) and self._fits(lone[0], a, b, sock, out):
                     over = (ln, a, b, sock, out)
                     break
         off = bool(over) and alt
         if over != self.over or off != self.over_off:
             for ln, *_ in self.link_items:
-                ln.normal()
+                if ln.lit:
+                    ln.normal()
             if over:
                 over[0].light(DRAG_W, faint=off)
             self.over, self.over_off = over, off

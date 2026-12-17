@@ -139,10 +139,15 @@ def child(argv):
         settle()
         res["press on a node"] = (time.perf_counter() - t) * 1000
         timed("drag one node", lambda i: QTest.mouseMove(vp, at + QPoint(3 * (i % 40), 2 * (i % 40))), 60, True)
+        mine = prof_box and only == "let go of a node"
+        if mine:
+            prof_box[0].enable()
         t = time.perf_counter()
         QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, at)
         settle()
         res["let go of a node"] = (time.perf_counter() - t) * 1000
+        if mine:
+            prof_box[0].disable()
         for x in v.items_by_id.values():
             x.setSelected(True)
         settle()

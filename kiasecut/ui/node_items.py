@@ -16,6 +16,10 @@ from .node_style import GRIP, DASH, EDGE, FAR, FIELD_BG, FIELD_HOT, FIELD_LINE, 
 theme.bind(__name__, DASH="handle", FIELD_BG="ne_field", FIELD_HOT="handle", FIELD_LINE="groove", INK="text", LABEL="text", LINK_COLOR="ne_link", NODE_BODY="ne_body", NODE_HEAD="ne_head", SELECT="text")
 
 
+POS_CHANGE, POS_CHANGED = QGraphicsItem.ItemPositionChange, QGraphicsItem.ItemPositionHasChanged
+MOVE_SHIFT = None          # while the view lets Qt drag the selection: what each moved item goes on by (the grid snap, node_view._snap_shift)
+
+
 class _ScreenMove:
     """A node's mouse event as wrapdrag.py reads one (where the pointer is on the screen)."""
 
@@ -627,9 +631,11 @@ class NodeItem(QGraphicsItem):
         return got
 
     def itemChange(self, change, value):
-        if change == QGraphicsItem.ItemPositionHasChanged and self.scene() is not None:
+        if change == POS_CHANGED and self.scene() is not None:
             for view in self.scene().views():
                 view.reroute(self.nid)
+        elif change == POS_CHANGE and MOVE_SHIFT is not None and self.isSelected():
+            value = value + MOVE_SHIFT
         return super().itemChange(change, value)
 
     def boundingRect(self):
@@ -1287,9 +1293,11 @@ class RerouteItem(QGraphicsItem):
         return QRectF(-SOCKET_R - 1, -1, self.W + SOCKET_R * 2 + 2, self.H + 2)
 
     def itemChange(self, change, value):
-        if change == QGraphicsItem.ItemPositionHasChanged and self.scene() is not None:
+        if change == POS_CHANGED and self.scene() is not None:
             for view in self.scene().views():
                 view.reroute(self.nid)
+        elif change == POS_CHANGE and MOVE_SHIFT is not None and self.isSelected():
+            value = value + MOVE_SHIFT
         return super().itemChange(change, value)
 
     def row_of(self, socket):
@@ -1508,6 +1516,8 @@ class Link(QGraphicsPathItem):
 
     def style(self, a, b):
         """The colours (hex) at its output end and at its input end."""
+        if (a, b) == self.cols and not self.lit:
+            return
         self.cols = (a, b)
         self.normal()
 
