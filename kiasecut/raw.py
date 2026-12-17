@@ -170,3 +170,39 @@ def set_raw(level, clip_id, media):
         raise edit.EditError(tr("這個片段不是 RAW 檔"))
     c["media"].update(media)
     return c
+
+
+def to_redevelop(proj):
+    """[(developed picture that is not there, its RAW file, settings)] of the project's clips and library items whose picture
+    is gone (a project moved without its RAW/ folder, the folder deleted) while the RAW file it came from is still there - what
+    opening the project develops again by itself. Each picture once."""
+    from . import library, project
+    out, seen = [], set()
+
+    def see(path, info):
+        if not path or not info or path in seen:
+            return
+        seen.add(path)
+        src = info.get("source")
+        if not os.path.exists(path) and src and os.path.isfile(src):
+            out.append((path, src, clean(info.get("settings"))))
+    for c in project.all_clips(proj):
+        m = c.get("media") or {}
+        see(m.get("path"), m.get("raw"))
+    for it in library.lib(proj).get("items", []):
+        see(it.get("path"), it.get("raw"))
+    return out
+
+
+def redevelop(jobs, folder, progress=None):
+    """Develop again what to_redevelop found, into folder/RAW/: {old picture: new picture} (what could not be made is left
+    out)."""
+    done = {}
+    for i, (old, src, settings) in enumerate(jobs):
+        try:
+            done[old] = write(src, settings, folder)[0]
+        except (RawError, OSError):
+            pass
+        if progress:
+            progress((i + 1) / len(jobs))
+    return done

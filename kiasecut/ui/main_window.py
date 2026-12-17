@@ -3257,7 +3257,45 @@ class MainWindow(QMainWindow):
         relinked, self._relinked = self._relinked, None
         if relinked:
             self.finish_relink(*relinked)
+        redo, self._raw_redo = getattr(self, "_raw_redo", []), []
+        if redo:
+            self.redevelop_raw(redo)
         return True
+
+    def redevelop_raw(self, jobs):
+        """RAW photos whose developed picture is not there (a project moved without its RAW/ folder) are developed again from
+        their RAW files, on a thread; everything that named the old picture names the new one (as a relink: the undo history
+        too)."""
+        from .. import raw
+        proj, folder = self.proj, self.root or self.cache_dir()
+        job = object()
+        self.status.task(job, tr("重新沖洗 RAW"), 0.0)
+
+        def done(mapping):
+            self.status.task_done(job)
+            if self.proj is not proj:
+                return
+            moved = {old: new for old, new in mapping.items() if old != new}
+            if moved:
+                relink.apply(self.proj, moved)
+                if self.history:
+                    self.history.rewrite(lambda text: relink.apply_text(text, moved))
+                self.dirty = True
+            self.fs_epoch += 1
+            self.refresh_library()
+            self.rebuild()
+            left = len(jobs) - len(mapping)
+            self.statusBar().showMessage(tr("重新沖洗了 {n} 張 RAW 照片").format(n=len(mapping))
+                                         + (tr("（{left} 張沒有成功）").format(left=left) if left else ""), 6000)
+
+        def failed(m):
+            self.status.task_done(job)
+            self.statusBar().showMessage(m, 8000)
+
+        def progressed(p):
+            if job in self.status.tasks:
+                self.status.task(job, tr("重新沖洗 RAW"), p)
+        self.run_task(lambda progress: raw.redevelop(jobs, folder, progress), done, failed, progressed)
 
     # -- project folder: info, time spent, backups -----------------------------------------------
     def show_project_info(self):
@@ -3520,7 +3558,9 @@ class MainWindow(QMainWindow):
         """素材找不到: when files the project being opened needs are not there, ask where they
         are (set_project goes on from there). False when the user would rather not open it."""
         self._relinked = None
-        gone = relink.missing(proj)
+        from .. import raw
+        self._raw_redo = raw.to_redevelop(proj) if raw.available() else []
+        gone = relink.missing(proj) - {old for old, _src, _s in self._raw_redo}    # (RAW photos whose picture is gone: developed again, not asked for)
         if not gone:
             return True
         waiting = self.compile_dialog                    # (the shaders' progress waits behind the question)

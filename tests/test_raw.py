@@ -74,5 +74,59 @@ class Developing(unittest.TestCase):
         self.assertEqual(edit.find(p, c["id"])[1]["media"]["raw"]["settings"]["exposure"], 0.5)
 
 
+    def test_to_redevelop_finds_the_gone_pictures(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        m = raw.media_of(SAMPLE, {"exposure": 0.25}, d)
+        p = project.new()
+        it = library.add_files(p, [m["path"]], probes={m["path"]: {"kind": "image", "width": m["width"], "height": m["height"]}})[0]
+        it["raw"] = m["raw"]
+        library.place_item(p, it, None, 0)
+        self.assertEqual(raw.to_redevelop(p), [])
+        os.remove(m["path"])
+        (job,) = raw.to_redevelop(p)                                        # (the clip and the item name the same picture: once)
+        self.assertEqual(job[0], m["path"])
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other, True)
+        moved = raw.redevelop([job], other)
+        self.assertTrue(moved[m["path"]].startswith(other) and os.path.isfile(moved[m["path"]]))
+
+
+@unittest.skipUnless(raw.available() and os.path.isfile(SAMPLE), "needs rawpy and KIASECUT_RAW_SAMPLE")
+class OpeningAMovedProject(unittest.TestCase):
+    def test_developed_again_where_the_project_is_now(self):
+        import time
+        from kiasecut import workspace
+        from kiasecut.ui.main_window import MainWindow
+        base = library.norm(tempfile.mkdtemp(prefix="raw-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        os.makedirs(base + "/one")
+        f = base + "/one/one.kiasecut.json"
+        p = project.new(1920, 1080, 30)
+        workspace.ensure_info(p, f)
+        m = raw.media_of(SAMPLE, {}, base + "/one")
+        it = library.add_files(p, [m["path"]], probes={m["path"]: {"kind": "image", "width": m["width"], "height": m["height"]}})[0]
+        it["raw"] = m["raw"]
+        library.place_item(p, it, None, 0)
+        workspace.save(p, f, backup=False)
+        shutil.copytree(base + "/one", base + "/two", ignore=shutil.ignore_patterns("RAW"))      # (moved without its RAW/ folder)
+        os.rename(base + "/two/one.kiasecut.json", base + "/two/two.kiasecut.json")
+        w = MainWindow()
+        w.show()
+        self.assertTrue(w.open_path(base + "/two/two.kiasecut.json"))
+        end = time.monotonic() + 60
+        clip = lambda: next(c for t in w.container()["tracks"] for c in t["clips"])
+        while time.monotonic() < end and not os.path.isfile(clip()["media"]["path"]):         # (paths in the project folder move with it:
+                                                                                                # the picture is made again where it is named)
+            APP.processEvents()
+            time.sleep(0.02)
+        path = clip()["media"]["path"]
+        self.assertTrue(path.startswith(base + "/two/RAW/") and os.path.isfile(path), path)
+        self.assertEqual(library.lib(w.proj)["items"][0]["path"], path)
+        w.dirty = False
+        w.close_project()
+        w.close()
+
+
 if __name__ == "__main__":
     unittest.main()
