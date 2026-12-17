@@ -550,7 +550,7 @@ def parse(text, ref, fallback_name="效果"):
     d.error = d.error or error
     d.input_param = input_param
     for iname, pname in input_param.items():
-        if not any(q.name == pname and q.type in ("float", "int") for q in params):
+        if not any(q.name == pname and q.type in ("float", "int", "vec2", "vec3") for q in params):     # (a vector input: its fields, as Blender's)
             d.error = d.error or tr("@input {iname}：「{pname}」不是數字參數").format(iname=iname, pname=pname)
     d.outputs = outputs
     d.shared, d.alone, d.skips = head.get("shared", False), alone, skipped

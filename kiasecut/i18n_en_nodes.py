@@ -341,8 +341,6 @@ TEXTS = {
     "點積": "Dot Product",
     "長度": "Length",
     "取餘": "Modulo",
-    "B 的向量": "Vector B",
-    "C 的向量": "Vector C",
     "縮放 / 折射率": "Scale / IOR",
     "軸": "Axis",
     "軸與角度": "Axis Angle",
