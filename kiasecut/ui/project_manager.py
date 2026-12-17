@@ -165,9 +165,9 @@ class Cards(QListWidget):
 class Crumb(QPushButton):
     """A level of the path; a card dragged onto it goes into that folder."""
 
-    def __init__(self, text, cards, path, move):
+    def __init__(self, text, cards, path, move_to):
         super().__init__(text)
-        self.cards, self.path, self.move = cards, path, move
+        self.cards, self.path, self.move_to = cards, path, move_to
         self.setAcceptDrops(path is not None)
 
     def _moving(self, e):
@@ -185,7 +185,7 @@ class Crumb(QPushButton):
         it = self._moving(e)
         e.ignore()                          # (never let the view move the items itself)
         if it is not None:
-            self.move(it.data(Qt.UserRole), self.path)
+            self.move_to(it.data(Qt.UserRole), self.path)
 
 
 class ProjectManager(QDialog):
