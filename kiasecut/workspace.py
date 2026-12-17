@@ -245,9 +245,20 @@ def is_autosaves(folder, root):
     return os.path.abspath(folder) == os.path.abspath(os.path.join(root, AUTOSAVES))
 
 
+def parts_under(path, root):
+    """The folder names from root down to path ([] when they are the same one), None when path is not inside root.
+    On Windows os.path.relpath raises for two paths on different drives (a recent project on K:, the projects folder on C:)."""
+    try:
+        rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root))
+    except ValueError:
+        return None
+    parts = [] if rel == "." else rel.replace("\\", "/").split("/")
+    return None if parts[:1] == [".."] else parts
+
+
 def in_program_folder(path, root):
     """Whether a file lies in one of the projects folder's own folders of the program (auto-saves included)."""
-    rel = os.path.relpath(os.path.abspath(path), os.path.abspath(root)).replace("\\", "/").split("/")
+    rel = parts_under(path, root) or []
     return len(rel) > 1 and rel[0] in PROGRAM + (AUTOSAVES,)
 
 

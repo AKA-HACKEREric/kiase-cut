@@ -5,15 +5,19 @@ the top (KiaseCut 預設, the other programs', the user's own; ⋯: 另存為新
 還原預設, and 按這裡測試: a press, a click, a double click or the wheel there says which binding fires in the area chosen.
 
 A built-in set cannot be changed: the first change asks for the name of a set of one's own made from it. Nothing is
-written until the settings' OK (`commit`), as on the 快速鍵 page."""
+written until the settings' OK (`commit`), as on the 快速鍵 page.
+
+The table is drawn (Cells), not made of widgets: with a box in every cell - four combo boxes and four key caps a row -
+the page took a second to make, a row 115 ms to pick and the list scrolled at 13 ms a pixel. A click on a cell opens its
+choices as a menu; a click on a key cap turns it on or off."""
 import copy
 import os
 
-from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QShortcut, QTransform
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath, QPen, QShortcut, QTransform
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QHeaderView, QInputDialog,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QSizePolicy,
-                               QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
+                               QStyle, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
 from .. import mousemap, shortcuts, theme
 from ..i18n import N_, tr
@@ -22,6 +26,8 @@ from . import mousebind
 ALL_BUTTONS = None                    # (the drawing's "全部": every button's rows)
 COLUMNS = ("", N_("區域"), N_("按鍵"), N_("修飾鍵"), N_("動作"), N_("行為"))
 MARK, AREA, BUTTON, MODS, GESTURE, ACTION = range(6)
+CHOICES = (AREA, BUTTON, GESTURE, ACTION)       # (the cells that open a list of choices)
+ROW_H = 30
 
 
 # --- the drawing ------------------------------------------------------------------------------------------
@@ -161,7 +167,7 @@ class MouseView(QWidget):
             if on or self.hover == b:
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(accent) if on else theme.q("panel_alt"))
-                p.drawRoundedRect(r.adjusted(0, 1, 0, -1), 4, 4)
+                p.drawRect(r.adjusted(0, 1, 0, -1))
             f.setBold(on)
             p.setFont(f)
             p.setPen(text if on else muted if not self.counts.get(b) and b is not ALL_BUTTONS else text)
@@ -180,37 +186,114 @@ class MouseView(QWidget):
             p.drawLine(QPointF(cx + 3, y + 3 * d), QPointF(cx, y))
 
 
-# --- the modifier keys as key caps ------------------------------------------------------------------------
-class KeyCaps(QWidget):
-    changed = Signal(frozenset)
+# --- the cells, drawn --------------------------------------------------------------------------------------
+class Cells(QStyledItemDelegate):
+    """The table's cells: a box with its choice and an arrow (區域, 按鍵, 動作, 行為), the modifier keys as key caps (修飾鍵:
+    the item's UserRole holds the ones held, "ctrl,alt")."""
+    PAD, ARROW, GAP = 7, 18, 3
 
-    def __init__(self, mods):
-        super().__init__()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(2, 1, 2, 1)
-        lay.setSpacing(3)
-        self.caps = {}
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.cap_w = {}                                 # a key cap's name -> its width
+        self.reload()
+
+    def caps(self, rect, fm):
+        """[(modifier, its key cap's rect)] in a 修飾鍵 cell."""
+        out, x = [], rect.left() + 4
         for m, name in mousemap.MODS:
-            cap = QToolButton()
-            cap.setText(name)
-            cap.setCheckable(True)
-            cap.setChecked(m in mods)
-            cap.setFocusPolicy(Qt.NoFocus)
-            cap.toggled.connect(self._toggled)
-            self.caps[m] = cap
-            lay.addWidget(cap)
-        lay.addStretch(1)
-        self.setStyleSheet(          # (one sheet for the row, not one on each cap: a sheet on a widget costs a re-style)
-            "QToolButton, QToolButton:!checked { border: 1px solid %s; border-bottom-width: 2px; border-radius: 4px;"
-            " padding: 0 4px; color: %s; background: transparent; }"
-            "QToolButton:checked { background: %s; color: %s; border-color: %s; }"
-            % (theme.css("frame"), theme.css("text_faint"), theme.css("panel_alt"), theme.css("text"), theme.css("handle")))
+            w = self.cap_w.get(name)
+            if w is None:
+                w = self.cap_w[name] = fm.horizontalAdvance(name) + 10
+            out.append((m, QRect(x, rect.top() + 5, w, rect.height() - 10)))
+            x += w + self.GAP
+        return out
 
-    def mods(self):
-        return frozenset(m for m, cap in self.caps.items() if cap.isChecked())
+    def caps_width(self, fm):
+        return self.caps(QRect(0, 0, 0, ROW_H), fm)[-1][1].right() + 6
 
-    def _toggled(self, _on):
-        self.changed.emit(self.mods())
+    def box_width(self, fm, texts):
+        return max((fm.horizontalAdvance(t) for t in texts), default=0) + 2 * self.PAD + self.ARROW + 6
+
+    def sizeHint(self, option, index):
+        return QSize(40, ROW_H)
+
+    def reload(self):
+        """The theme's colours and the key caps' names, kept: making them for every cell was most of a repaint."""
+        self.look = {k: theme.q(k) for k in ("frame", "text", "text_faint", "text_muted", "handle", "panel_alt")}
+        self.pens = {k: QPen(v, 1) for k, v in self.look.items()}
+        self.arrow_pen = QPen(self.look["text_muted"], 1.3)
+        self.names = dict(mousemap.MODS)
+        self.widths = {}                                # words -> their width
+
+    def paint(self, p, option, index):
+        col = index.column()
+        if col == MARK:
+            return super().paint(p, option, index)
+        widget = option.widget
+        if option.state & (QStyle.State_Selected | QStyle.State_MouseOver) and widget is not None:
+            widget.style().drawPrimitive(QStyle.PE_PanelItemViewItem, option, p, widget)     # (the row picked, or under the mouse)
+        look, pens = self.look, self.pens
+        fm = option.fontMetrics                         # (the painter has the table's font already)
+        if col == MODS:
+            held = str(index.data(Qt.UserRole) or "").split(",")
+            for m, r in self.caps(option.rect, fm):
+                on = m in held
+                p.setPen(pens["handle" if on else "frame"])
+                p.setBrush(look["panel_alt"] if on else Qt.NoBrush)
+                p.drawRect(r.adjusted(0, 0, -1, -1))
+                p.setPen(pens["text" if on else "text_faint"])
+                p.drawText(r, Qt.AlignCenter, self.names[m])
+            return
+        r = option.rect.adjusted(3, 3, -3, -3)
+        p.setPen(pens["frame"])
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(r.adjusted(0, 0, -1, -1))
+        words, room = str(index.data() or ""), r.width() - self.PAD - self.ARROW
+        wide = self.widths.get(words)
+        if wide is None:
+            wide = self.widths[words] = fm.horizontalAdvance(words)
+        if wide > room:
+            words = fm.elidedText(words, Qt.ElideRight, room)
+        p.setPen(pens["text"])
+        p.drawText(r.adjusted(self.PAD, 0, -self.ARROW, 0), Qt.AlignVCenter | Qt.AlignLeft, words)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(self.arrow_pen)
+        cx, cy = r.right() - self.ARROW / 2.0, r.center().y() + 1.0
+        p.drawLine(QPointF(cx - 3.5, cy - 2), QPointF(cx, cy + 1.5))
+        p.drawLine(QPointF(cx + 3.5, cy - 2), QPointF(cx, cy + 1.5))
+        p.setRenderHint(QPainter.Antialiasing, False)
+
+
+class BindTable(QTableWidget):
+    """The bindings. Rows are picked as in any list (Ctrl / Shift + click: several); a plain click let go on the cell it
+    began on says `cell_clicked(row, column, where in the viewport)` - the page opens the cell's choices or turns a key cap."""
+    cell_clicked = Signal(int, int, QPoint)
+    cell_keyed = Signal(int, int)
+
+    def __init__(self, columns):
+        super().__init__(0, columns)
+        self._press = None
+
+    def mousePressEvent(self, e):
+        index = self.indexAt(e.position().toPoint())
+        plain = e.button() == Qt.LeftButton and not e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)
+        self._press = (index.row(), index.column()) if plain and index.isValid() else None
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
+        press, self._press = self._press, None
+        index = self.indexAt(e.position().toPoint())
+        if press is not None and e.button() == Qt.LeftButton and (index.row(), index.column()) == press:
+            self.cell_clicked.emit(press[0], press[1], e.position().toPoint())
+
+    def keyPressEvent(self, e):
+        index = self.currentIndex()
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_F2) and index.isValid():
+            self.cell_keyed.emit(index.row(), index.column())
+            e.accept()
+            return
+        super().keyPressEvent(e)
 
 
 # --- a command to run --------------------------------------------------------------------------------------
@@ -260,7 +343,7 @@ class TestPad(QFrame):
     def __init__(self):
         super().__init__()
         self.setObjectName("mouseTestPad")
-        self.setStyleSheet("QFrame#mouseTestPad { border: 1px dashed %s; border-radius: 6px; }" % theme.css("handle"))
+        self.setStyleSheet("QFrame#mouseTestPad { border: 1px dashed %s; border-radius: 0; }" % theme.css("handle"))
         self.setMinimumHeight(56)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.label = QLabel(tr("按這裡測試"), self)
@@ -303,54 +386,6 @@ class TestPad(QFrame):
         e.accept()
 
 
-# --- picking rows through the cells' widgets ---------------------------------------------------------------
-class RowPicker(QObject):
-    """A press on a cell's widget (a box, a key cap) picks its row as a press on the row would: Ctrl+click adds or
-    takes it away, Shift+click picks from the last one to it (the widget then does nothing), a plain click picks
-    only it (and the widget opens as before), a right click on a row not picked picks only it."""
-
-    def __init__(self, table, menu):
-        super().__init__(table)
-        self.table = table
-        self.menu = menu
-
-    def eventFilter(self, obj, e):
-        if e.type() == QEvent.ContextMenu and obj.property("row") is not None:
-            self.menu(self.table.viewport().mapFromGlobal(e.globalPos()))
-            return True
-        if e.type() != QEvent.MouseButtonPress:
-            return False
-        r = obj.property("row")
-        if r is None:
-            return False
-        table, model = self.table, self.table.selectionModel()
-        index = table.model().index(r, 0)
-        mods = e.modifiers()
-        rows_ = QItemSelectionModel.Rows
-        table.setFocus(Qt.MouseFocusReason)           # (Ctrl+C / Ctrl+V then go to the table)
-        if e.button() == Qt.RightButton:
-            if r not in picked_rows(table):
-                model.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect | rows_)
-            return False
-        if e.button() != Qt.LeftButton:
-            return False
-        if mods & Qt.ShiftModifier:
-            start = table.currentRow() if table.currentRow() >= 0 else r
-            span = QItemSelection(table.model().index(min(start, r), 0),
-                                  table.model().index(max(start, r), table.columnCount() - 1))
-            model.select(span, QItemSelectionModel.ClearAndSelect | rows_)
-            model.setCurrentIndex(index, QItemSelectionModel.NoUpdate)
-            return True
-        if mods & Qt.ControlModifier:
-            how = QItemSelectionModel.Deselect if r in picked_rows(table) else QItemSelectionModel.Select
-            model.select(QItemSelection(index, table.model().index(r, table.columnCount() - 1)), how | rows_)
-            model.setCurrentIndex(index, QItemSelectionModel.NoUpdate)
-            return True
-        if r not in picked_rows(table) or len(picked_rows(table)) > 1:
-            model.setCurrentIndex(index, QItemSelectionModel.ClearAndSelect | rows_)
-        return False
-
-
 def picked_rows(table):
     return sorted({i.row() for i in table.selectionModel().selectedRows()})
 
@@ -367,10 +402,7 @@ class MouseEditor(QWidget):
         self.areas = [(a, n) for a, n in mousemap.AREAS if areas is None or a in areas]
         self.button = ALL_BUTTONS
         self.shown = []                               # the indexes of the rows in the table, top to bottom
-        self._todo = []                               # (row of the table, index of the binding) not given their boxes yet
-        self._filler = QTimer(self)
-        self._filler.setSingleShot(True)
-        self._filler.timeout.connect(self._fill_more)
+        self.cell_menu = None                         # (the choices of the cell clicked last: a menu)
         self.pressed_found = False                    # (按這裡測試: the press had a drag binding)
 
         self.set_box = QPushButton()
@@ -393,21 +425,34 @@ class MouseEditor(QWidget):
 
         self.mouse = MouseView()
         self.mouse.picked.connect(self.pick_button)
-        self.table = QTableWidget(0, len(COLUMNS))
+        self.table = BindTable(len(COLUMNS))
         self.table.setHorizontalHeaderLabels([tr(c) if c else "" for c in COLUMNS])
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
+        self.table.verticalHeader().setDefaultSectionSize(ROW_H)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.ExtendedSelection)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.picker = RowPicker(self.table, self._row_menu)
+        self.table.setShowGrid(False)
+        self.cells = Cells(self.table)
+        self.table.setItemDelegate(self.cells)
+        self.table.cell_clicked.connect(self._cell_clicked)
+        self.table.cell_keyed.connect(lambda r, col: self.open_choices(r, col) if col in CHOICES else None)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._row_menu)
         for keys, fn in ((QKeySequence.Copy, self.copy_rows), (QKeySequence.Paste, self.paste_rows)):
             QShortcut(keys, self.table, fn, context=Qt.WidgetWithChildrenShortcut)
         head = self.table.horizontalHeader()
-        for col in range(len(COLUMNS)):
-            head.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+        for col in range(len(COLUMNS)):                # (widths from the words there can be, once: not measured row by row)
+            head.setSectionResizeMode(col, QHeaderView.Fixed)
         head.setSectionResizeMode(ACTION, QHeaderView.Stretch)
+        fm = QFontMetrics(self.table.font())
+        title = lambda col: fm.horizontalAdvance(tr(COLUMNS[col])) + 24
+        gestures = {mousemap.gesture_text(g) for b in mousemap.BUTTON_IDS for g in mousemap.gestures_of(b)}
+        for col, w in ((MARK, 22), (AREA, self.cells.box_width(fm, [tr(n) for _a, n in self.areas])),
+                       (BUTTON, self.cells.box_width(fm, [tr(n) for _b, n in mousemap.BUTTONS])),
+                       (MODS, self.cells.caps_width(fm)), (GESTURE, self.cells.box_width(fm, gestures))):
+            head.resizeSection(col, max(w, title(col)) if col != MARK else w)
         self.table.itemSelectionChanged.connect(self._enable_buttons)
         self.add_btn = QPushButton(tr("新增"))
         self.add_btn.clicked.connect(self.add_row)
@@ -593,18 +638,23 @@ class MouseEditor(QWidget):
         self.shown = [i for i, b in enumerate(rows) if (self.button is ALL_BUTTONS or b.button == self.button) and b.area in here]
         sel = self.table.currentRow()
         picked = picked_rows(self.table)
+        self.cells.reload()                           # (the theme may have changed since)
         self.table.setRowCount(0)
         self.table.setRowCount(len(self.shown))
-        # The boxes of a row cost some 20 ms to make (148 combo boxes and 37 rows of key caps took a second): the rows in
-        # view are made now, the others a few at a time while the program is idle (`fill_all`: now).
+        areas, buttons = {a: tr(n) for a, n in self.areas}, {x: tr(n) for x, n in mousemap.BUTTONS}
         for r, i in enumerate(self.shown):
+            b = rows[i]
             mark = QTableWidgetItem("●" if i in clash else "")
             mark.setForeground(theme.q("danger"))
             mark.setToolTip(tr("和另一行的區域、按鍵、修飾鍵、動作都一樣") if i in clash else "")
             self.table.setItem(r, MARK, mark)
-        self._todo = [(r, i) for r, i in enumerate(self.shown)]
-        self._clash = clash
-        self._fill_more(first=True)
+            self.table.setItem(r, AREA, QTableWidgetItem(areas.get(b.area, b.area)))
+            self.table.setItem(r, BUTTON, QTableWidgetItem(buttons.get(b.button, b.button)))
+            held = QTableWidgetItem()
+            held.setData(Qt.UserRole, ",".join(sorted(b.mods)))
+            self.table.setItem(r, MODS, held)
+            self.table.setItem(r, GESTURE, QTableWidgetItem(mousemap.gesture_text(b.gesture)))
+            self.table.setItem(r, ACTION, QTableWidgetItem(dict(self.action_choices(b)).get(b.action, b.action)))
         self.table.setColumnHidden(BUTTON, self.button is not ALL_BUTTONS)
         if 0 <= sel < len(self.shown):
             self.table.selectRow(sel)
@@ -613,57 +663,56 @@ class MouseEditor(QWidget):
         self.reset_btn.setEnabled(self.active != mousemap.BUILTIN)
         self._enable_buttons()
 
-    def _fill_more(self, first=False):
-        """Give the next rows their boxes: the ones in view (and a few more) when `first`, else a few, and the rest later."""
-        if first:
-            high = max(self.table.rowHeight(0) if self.table.rowCount() else 0, 24)
-            count = max(10, self.table.viewport().height() // high + 3)
+    # --- a cell clicked -----------------------------------------------------------------------------------------
+    def choices(self, r, col):
+        """[(value, words)] of the cell in row r of the table, and the one it has."""
+        b = self.rows()[self.shown[r]]
+        if col == AREA:
+            return [(a, tr(n)) for a, n in self.areas], b.area
+        if col == BUTTON:
+            return [(x, tr(n)) for x, n in mousemap.BUTTONS], b.button
+        if col == GESTURE:
+            return [(g, mousemap.gesture_text(g)) for g in mousemap.gestures_of(b.button)], b.gesture
+        return self.action_choices(b), b.action
+
+    def choose(self, r, col, value):
+        """Give the cell in row r of the table this choice."""
+        i = self.shown[r]
+        if col == ACTION:
+            self._action_picked(i, value)
         else:
-            count = 6
-        todo, self._todo = self._todo[:count], self._todo[count:]
-        rows = self.rows()
-        for r, i in todo:
-            if i < len(rows):
-                self._fill_row(r, i, rows[i], i in self._clash)
-        if self._todo:
-            self._filler.start(0)
+            self.change(i, **{{AREA: "area", BUTTON: "button", GESTURE: "gesture"}[col]: value})
 
-    def fill_all(self):
-        """Give every row its boxes now (they are made a few at a time while the program is idle)."""
-        self._filler.stop()
-        while self._todo:
-            self._fill_more()
-            self._filler.stop()
+    def cap_rects(self, r):
+        """{modifier: its key cap's rect in the table's viewport} of row r."""
+        rect = self.table.visualRect(self.table.model().index(r, MODS))
+        return dict(self.cells.caps(rect, QFontMetrics(self.table.font())))
 
-    def _fill_row(self, r, i, b, clash):
-        area = self._combo([(a, tr(n)) for a, n in self.areas], b.area)
-        area.activated.connect(lambda _n, i=i, w=area: self.change(i, area=w.currentData()))
-        self.table.setCellWidget(r, AREA, area)
-        button = self._combo([(x, tr(n)) for x, n in mousemap.BUTTONS], b.button)
-        button.activated.connect(lambda _n, i=i, w=button: self.change(i, button=w.currentData()))
-        self.table.setCellWidget(r, BUTTON, button)
-        caps = KeyCaps(b.mods)
-        caps.changed.connect(lambda mods, i=i: self.change(i, mods=mods))
-        self.table.setCellWidget(r, MODS, caps)
-        gesture = self._combo([(g, mousemap.gesture_text(g)) for g in mousemap.gestures_of(b.button)], b.gesture)
-        gesture.activated.connect(lambda _n, i=i, w=gesture: self.change(i, gesture=w.currentData()))
-        self.table.setCellWidget(r, GESTURE, gesture)
-        action = self._combo(self.action_choices(b), b.action)
-        action.activated.connect(lambda _n, i=i, w=action: self._action_picked(i, w.currentData()))
-        self.table.setCellWidget(r, ACTION, action)
-        for w in (area, button, gesture, action):
-            w.setFocusPolicy(Qt.TabFocus)             # (a click: the RowPicker picks the row, not the focus)
-        for w in (area, button, caps, gesture, action, *caps.caps.values()):
-            w.setProperty("row", r)
-            w.installEventFilter(self.picker)
+    def _cell_clicked(self, r, col, pos):
+        if not 0 <= r < len(self.shown):
+            return
+        if col == MODS:
+            for m, rect in self.cap_rects(r).items():
+                if rect.contains(pos):
+                    i = self.shown[r]
+                    self.change(i, mods=self.rows()[i].mods ^ {m})
+                    return
+        elif col in CHOICES:
+            self.open_choices(r, col)
 
-    @staticmethod
-    def _combo(choices, current):
-        box = QComboBox()
-        for value, text in choices:
-            box.addItem(text, value)
-        box.setCurrentIndex(max(0, box.findData(current)))
-        return box
+    def open_choices(self, r, col):
+        """The cell's choices as a menu under it, the one it has ticked."""
+        choices, current = self.choices(r, col)
+        menu = QMenu(self)
+        for value, words in choices:
+            act = menu.addAction(words)
+            act.setCheckable(True)
+            act.setChecked(value == current)
+            act.triggered.connect(lambda _=False, value=value: self.choose(r, col, value))
+        rect = self.table.visualRect(self.table.model().index(r, col))
+        menu.setMinimumWidth(rect.width())
+        self.cell_menu = menu
+        menu.popup(self.table.viewport().mapToGlobal(rect.bottomLeft()))
 
     @staticmethod
     def action_choices(b):

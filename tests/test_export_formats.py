@@ -30,7 +30,7 @@ FFMPEG = find_ffmpeg()
 def probe(path):
     ffprobe = os.path.join(os.path.dirname(FFMPEG), "ffprobe" + os.path.splitext(FFMPEG)[1])
     r = subprocess.run([ffprobe if os.path.exists(ffprobe) else "ffprobe", "-v", "error", "-show_streams",
-                        "-of", "json", path], capture_output=True, text=True)
+                        "-of", "json", path], capture_output=True, text=True, encoding="utf-8", errors="replace")   # (Windows: not the system's code page)
     return json.loads(r.stdout)["streams"]
 
 

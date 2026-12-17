@@ -6,6 +6,7 @@ Editing can happen on the main timeline or inside a compound clip (double-click 
 clip shows (a _thumbnail, a mask's) can be edited too. Every edit runs through one undo
 history on the whole project, applied to whichever level is open.
 """
+import atexit
 import copy
 import functools
 import hashlib
@@ -21,6 +22,7 @@ import zipfile
 import sys
 import threading
 import time
+import weakref
 
 from PySide6.QtCore import (QEvent, QFile, QFileSystemWatcher, QMimeData, QObject, QPointF, QRect, QSettings, QSize,
                             QStandardPaths, Qt, QProcess, QProcessEnvironment,
@@ -93,6 +95,24 @@ from .preview import base_size as preview_base_size
 from .timebase import button_text, edit_timebase
 from .timeline import MEDIA_MIME, US, Timeline, clock_code, time_text, timebase_of, timecode
 from .menukeys import Menu, keyed
+
+
+def _end_threads(ref):
+    """The program is ending and this window was never closed for good (closeEvent with no project): a quit that did not
+    pass there, or a test's window. Its threads are let to end first - Qt stops the whole program (on Windows with
+    0xC0000409, as a crash) when a QThread that still runs is destroyed, and the font list read at start takes a few
+    seconds on Windows."""
+    win = ref()
+    if win is None or not shiboken6.isValid(win) or win.closing:
+        return
+    win.closing = True                                   # (the font reading stops at this)
+    try:
+        win.player.shutdown()
+        for th, _task in list(win.tasks):
+            th.quit()
+            th.wait(8000)
+    except RuntimeError:                                 # (a part of it is gone already)
+        pass
 
 
 class Task(QObject):
@@ -422,6 +442,7 @@ class MainWindow(QMainWindow):
         self.matte_group = "mask"       # what 編輯區域 on the timeline sets: the mask's t_off, or "fxsrc:..."
         self.follow = True              # the timeline scrolls to the playhead after this seek
         self.tasks = []
+        atexit.register(_end_threads, weakref.ref(self))    # (see there)
         self.building = False            # kept for tools: previews no longer build anything
         self.pending_seek = None
         self.fullscreen = None

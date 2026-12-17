@@ -161,7 +161,7 @@ class GroupLayerTests(unittest.TestCase):
                     a, b = render.image_to_array(whole).astype(int), render.image_to_array(near).astype(int)
                     self.assertGreater(a[..., 3].max(), 0)             # (the group is in the picture)
                     self.assertLessEqual(abs(a - b).max(), 1 if inner else 0)
-                    self.assertLess((abs(a - b).max(axis=2) > 0).mean(), 0.001)
+                    self.assertLess((abs(a - b).max(axis=2) > 0).mean(), 0.01)     # (an NVIDIA card on Windows rounds 0.4 % of them the other way; Mesa under 0.1 %)
                     self.assertLess(px_near, px_whole)
                     self.assertLessEqual(px_near, 4.3 * whole.width() * whole.height())    # (what shows and half as much again on every side)
 

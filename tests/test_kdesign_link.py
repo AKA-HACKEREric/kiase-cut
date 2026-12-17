@@ -780,6 +780,7 @@ class NoLinkTests(unittest.TestCase):
 import json, os, sys, tempfile
 sys.path.insert(0, {root!r})
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tests     # (a home of its own; on Windows the settings are the registry, which setPath below does not move)
 from PySide6.QtCore import QEvent, QSettings
 QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, {tmp!r} + "/s")
 QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, {tmp!r} + "/s")

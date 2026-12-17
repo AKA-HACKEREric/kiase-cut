@@ -14,7 +14,6 @@ import ctypes
 import glob
 import hashlib
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -47,9 +46,13 @@ def sources():
 
 def platform_tag():
     """linux-x86_64, windows-x86_64, android-aarch64..."""
-    machine = platform.machine().lower()
+    if sys.platform == "win32":             # (not platform's: there it asks WMI, 50-60 ms, and importing it is 30 more - at every start)
+        machine, system = (os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ.get("PROCESSOR_ARCHITECTURE", "AMD64")).lower(), "windows"
+    else:
+        import platform
+        machine = platform.machine().lower()
+        system = "android" if hasattr(sys, "getandroidapilevel") else platform.system().lower()
     machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
-    system = "android" if hasattr(sys, "getandroidapilevel") else platform.system().lower()
     return f"{system}-{machine}"
 
 

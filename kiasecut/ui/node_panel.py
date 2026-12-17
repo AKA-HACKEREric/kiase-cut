@@ -81,7 +81,8 @@ class FieldWords(QTextEdit):
         c = QTextCursor(self.document())
         c.select(QTextCursor.Document)
         f = QTextBlockFormat()
-        f.setLineHeight(max(0, self.row - QFontMetrics(self.font()).height()), 4)   # (QTextBlockFormat.LineDistanceHeight: the gap under a line)
+        fm = QFontMetrics(self.font())                   # (a line is the font's height and its leading - not 0 in every font)
+        f.setLineHeight(max(0, self.row - max(fm.height(), fm.lineSpacing())), 4)   # (QTextBlockFormat.LineDistanceHeight: the gap under a line)
         c.mergeBlockFormat(f)
 
     def insertFromMimeData(self, source):               # (pasted words come as plain text, spaced as the rest)

@@ -54,7 +54,7 @@ class LibraryMoveTests(unittest.TestCase):
         run_until(lambda: errors or win.ulib and library.norm(win.ulib.root) == library.norm(new))
         self.assertEqual(errors, [])
         self.assertEqual(library.norm(win.ulib.root), library.norm(new))
-        self.assertIn(new, win.statusBar().currentMessage())
+        self.assertIn(library.norm(new), win.statusBar().currentMessage())
 
     def test_move_without_copying(self):
         self.check(False)

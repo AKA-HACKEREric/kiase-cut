@@ -256,6 +256,7 @@ class OtherLongReads(unittest.TestCase):
             self.assertEqual(start, 0.0)
             again, _ = pk._decode(f)                                           # (from the cache file)
             self.assertTrue(np.array_equal(np.asarray(again), want))
+            del got, again                                                     # (maps of the cache file: Windows does not delete a file that is open)
 
 
 class ReadAheadAfterAJump(unittest.TestCase):

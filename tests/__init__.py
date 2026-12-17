@@ -25,10 +25,12 @@ if not os.environ.get("KIASECUT_TEST_REAL_HOME"):
         try:
             from PySide6 import QtCore
 
-            class _Settings(QtCore.QSettings):
+            _Real = QtCore.QSettings            # (kept: a test may put something else in QtCore.QSettings for a while)
+
+            class _Settings(_Real):
                 def __init__(self, *args):
                     if len(args) == 2 and all(isinstance(a, str) for a in args):
-                        args = (QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope) + args
+                        args = (_Real.IniFormat, _Real.UserScope) + args
                     super().__init__(*args)
 
             _Settings.setPath(QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope, os.path.join(_home, ".config"))

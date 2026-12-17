@@ -172,7 +172,7 @@ def font(path, size, feats=(), bold=False):
     """The font of path at size (feats: OpenType features it draws with, features_of; bold: _BoldFont)."""
     if not isinstance(path, (str, bytes, os.PathLike)):
         path = None                             # (PIL's built-in font has no file: its .path is a BytesIO)
-    size = max(size, 0.01)                      # (字號 0: FreeType wants more than nothing; draws nothing seen)
+    size = max(size, 0.5)                       # (字號 0: FreeType wants more than nothing - 2.14 (Pillow 13) at least half a pixel, less is "invalid ppem value"; a dot at most is seen)
     # (asked for once a character: no look at the disk unless the font is not open yet - hundreds of words took a fifth of a
     # second a layout for it)
     key = (path, round(size * 100), fonts.map_key(), feats, bool(bold))

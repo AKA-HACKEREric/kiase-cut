@@ -60,6 +60,7 @@ class AutoSub(unittest.TestCase):
         with self.assertRaises(edit.EditError):
             edit.add_subtitles(p, [])
 
+    @unittest.skipIf(os.name == "nt", "the stand-in whisper-cli is a shell script")
     def test_whole_way_with_stand_in(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = os.path.join(tmp, "whisper-cli")
