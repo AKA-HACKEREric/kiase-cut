@@ -46,7 +46,7 @@ from .. import soundfx
 from .. import assets, camera, lights, mesh, mesh3d, parenting, textures, build, components, curves, edit, lfo, mapping, menugroups, normalize, project, textanim, textlayout, textvars, viz
 from .. import fonts as fontlib
 from ..i18n import N_, tr
-from . import habits, icons, linkmark, look, motion, typecaret
+from . import habits, icons, linkmark, look, motion, softkeyboard, typecaret
 from .colorpick import pick_color, qcolor, rgba
 from .library import PictureDrop
 from . import ask
@@ -323,6 +323,7 @@ class SpinBox(QDoubleSpinBox):
                 self.editing = True
                 self.lineEdit().setFocus(Qt.MouseFocusReason)
                 QTimer.singleShot(0, self.lineEdit().selectAll)    # after Qt's own focus handling
+                softkeyboard.show()                      # (Android: this release never reaches the field, which would ask for the keyboard)
             else:
                 self.lineEdit().clearFocus()             # (Qt focused it on the press)
             return True
