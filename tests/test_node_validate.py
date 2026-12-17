@@ -69,23 +69,21 @@ class TableTests(Graph):
 
     def test_the_reason_names_the_two_kinds(self):
         pin, line = self.add(type=ng.PARAMS), self.add(type=ng.SOURCE, kind="vector", op="line")
-        s = self.expose(K.STRING)
+        s = self.expose(K.FONT)
         ng.connect(self.g, pin, line, "param:color", s)
-        self.assertEqual(self.why(pin, line, "param:color", s), "字串不能接到顏色")
+        self.assertEqual(self.why(pin, line, "param:color", s), "字體不能接到顏色")
 
     def test_through_bends_the_wrong_link_is_the_one_into_the_socket(self):
         pin, bend, line = self.add(type=ng.PARAMS), self.add(type=ng.REROUTE), self.add(type=ng.SOURCE, kind="vector", op="line")
-        s = self.expose(K.STRING)
+        s = self.expose(K.FONT)
         ng.connect(self.g, pin, bend, "src", s)
         ng.connect(self.g, bend, line, "param:color")
-        ng.connect(self.g, bend, line, "param:length")                      # (a string is read as a number: fine)
         self.assertIsNone(self.why(pin, bend, "src", s))
         self.assertIsNotNone(self.why(bend, line, "param:color"))
-        self.assertIsNone(self.why(bend, line, "param:length"))
 
     def test_a_parameter_that_changes_its_kind_changes_what_is_wrong(self):
         pin, line = self.add(type=ng.PARAMS), self.add(type=ng.SOURCE, kind="vector", op="line")
-        s = self.expose(K.STRING)
+        s = self.expose(K.FONT)
         ng.connect(self.g, pin, line, "param:color", s)
         self.assertEqual(len(validate.errors(self.g)), 1)
         self.g["exposed"][0]["type"] = "float"
@@ -239,10 +237,10 @@ class NotRenderedTests(Graph):
         r = render.Renderer()
         left = lambda: round(vector.add([r.run_pathfx(self.e, [self.square()], 0, (1920, 1080))])[0].path.boundingRect().left())
         self.assertEqual(left(), 500)
-        string = self.add(type=ng.STRING, value="x")
-        ng.connect(self.g, string, move, "param:offset")                      # (a string is no vector)
+        font = self.add(type=ng.FONT, value="/x/a.ttf")
+        ng.connect(self.g, font, move, "param:offset")                        # (a font is no vector)
         self.assertEqual(left(), 0)
-        self.assertEqual(r.errors, ["節點效果：字串不能接到二維向量"])
+        self.assertEqual(r.errors, ["節點效果：字體不能接到二維向量"])
         self.assertEqual(left(), 0)
         self.assertEqual(len(r.errors), 1)                                     # (said once)
         ng.disconnect(self.g, move, "param:offset")

@@ -100,7 +100,10 @@ class FilterDef:
         self.slots = {}                          # @slot: {pass: name}: the @levels passes of one name draw into one picture (else each has its own)
         self.bakes = []                          # @bake: menu / bool / int parameters written into the shader as constants (one compile per setting; the driver drops the branches left unused)
         self.input_param = {}                    # @input name "Label" param: the number box of that parameter sits on the input's row, hidden while a link feeds it
+        self.input_alts = {}                     # @input name "Label" p1 p2 ...: several such parameters, the first @show lets is the box (混合's A: a colour, a number or a vector by 資料型態)
+        self.param_input = {}                    # {parameter: the input it is the box of} (every one of input_alts)
         self.input_show = {}                     # @show on an @input: {name: conditions}
+        self.labels = {}                         # @label name cond "label": {input / output / parameter: [(conditions, label)]} - what it is called as the settings are (分離色彩's 色相 in HSV)
         self.dynamic = None                      # @dynamic: the name of the generator that makes this filter's text from a node's items (dynamic.py)
         self.input_use = {}                      # @use: {input or "src": conditions}: the picture is read only while they hold (else it is not worked out at all)
         self.inputs = []                         # @input: [(name, label)] more pictures the filter reads, input_<name>(uv) (a node's sockets)
@@ -289,6 +292,22 @@ def shown(d, name, values):
     return _holds(conds, values)
 
 
+def pair_of(d, name, values):
+    """The parameter whose box sits on input `name` of filter d with these values: of its @input parameters, the first @show
+    lets be seen (the first when none is); None when it has none."""
+    alts = getattr(d, "input_alts", {}).get(name) or ([d.input_param[name]] if name in d.input_param else [])
+    return next((pn for pn in alts if shown(d, pn, values)), alts[0] if alts else None)
+
+
+def label_of(d, name, label, values):
+    """What input / output / parameter `name` of filter d is called with these values: its first @label whose condition holds,
+    else `label`."""
+    for conds, said in getattr(d, "labels", {}).get(name, ()):
+        if _holds(conds, values):
+            return said
+    return label
+
+
 def reads_time(d, values):
     """Whether filter d reads the time with these parameter values {name: value}: its @time conditions (any of them), or
     always when it has none."""
@@ -336,8 +355,9 @@ def parse(text, ref, fallback_name="效果"):
     `error` set (the panel shows it) so that one bad file never breaks the program."""
     head = {}
     params, error = [], None
-    panels, panel, enables, inputs, outputs = [], None, [], [], []
+    panels, panel, enables, inputs, outputs, relabels = [], None, [], [], [], []
     input_param, alone, skips, steps, bakes, pxs = {}, [], [], [], [], []
+    input_alts = {}
     sockets = []
     for line in text.splitlines():
         m = HEADER.match(line)
@@ -361,6 +381,7 @@ def parse(text, ref, fallback_name="效果"):
                 head["source"] = words[0] if words else ""
                 if len(words) > 1:                            # (the same pairing as @input: this parameter's box sits on the row)
                     input_param["src"] = words[1]
+                    input_alts["src"] = words[1:]
             elif key == "input":                          # a picture more than src(): input_<name>(uv)
                 words = shlex.split(rest)
                 if not words or not IDENT.match(words[0]) or words[0] in RESERVED or any(words[0] == n for n, _ in inputs):
@@ -368,9 +389,12 @@ def parse(text, ref, fallback_name="效果"):
                 inputs.append((words[0], words[1] if len(words) > 1 else words[0]))
                 if len(words) > 2:
                     input_param[words[0]] = words[2]
+                    input_alts[words[0]] = words[2:]
             elif key == "output":                         # a picture more than one a node gives: drawn again with output_index = its place
                 words = shlex.split(rest)
-                if not words or not IDENT.match(words[0]) or any(words[0] == n for n, _ in outputs):
+                if words and words[0] == "-":                 # ("-": the unnamed output among named ones - old links into it, which name none, stay)
+                    words[0] = ""
+                if not words or not (IDENT.match(words[0]) or words[0] == "") or any(words[0] == n for n, _ in outputs):
                     raise ValueError(tr("@output 要寫：名稱（英文、數字、底線，不重複）[\"顯示名稱\"]"))
                 outputs.append((words[0], words[1] if len(words) > 1 else words[0]))
             elif key == "socket":                         # @socket in|out name|- type ["label"]: a socket that carries a value, not a picture
@@ -418,6 +442,8 @@ def parse(text, ref, fallback_name="效果"):
                 pxs.append((line, rest))
             elif key in ("enable", "show", "use"):         # (read once every @param is known)
                 enables.append((line, rest, key))
+            elif key == "label":                          # @label name cond "label" (read once every @param is known)
+                relabels.append((line, rest))
             elif key in ("filter", "category", "description"):
                 head[key] = rest
             elif key == "dynamic":
@@ -464,13 +490,25 @@ def parse(text, ref, fallback_name="效果"):
                 by[w].px = unit
         except ValueError as exc:
             error = error or f"{line.strip()}\n{exc}"
-    input_show, input_use = {}, {}
-    for line, rest, kind in enables:
+    input_show, input_use, labels = {}, {}, {}
+    for line, rest in relabels:
         try:
-            _enable(rest, params, [n for n, _ in inputs] + (["src"] if kind != "enable" else []) + ([n for n, _ in outputs] if kind == "show" else []),
-                    input_show if kind == "show" else input_use if kind == "use" else None, "@" + kind)       # (@show: also the main picture and the outputs)
+            m = re.match(r'^(.*?)\s+"([^"]*)"\s*$', rest.strip())
+            c = ENABLE.match(m.group(1).strip()) if m else None
+            if c is None or c.group(4) not in {p.name for p in params} or c.group(5) is None:
+                raise ValueError(tr("@label 要寫：名稱 選單 == 選項|選項 \"顯示名稱\""))
+            target = "" if c.group(1) == "out" else c.group(1)       # ("out": the one unnamed output)
+            labels.setdefault(target, []).append(([(c.group(4), c.group(5) == "!=", [v.strip() for v in c.group(6).split("|")])], m.group(2)))
         except ValueError as exc:
             error = error or f"{line.strip()}\n{exc}"
+    for line, rest, kind in enables:
+        try:
+            _enable(rest, params, [n for n, _ in inputs] + (["src"] if kind != "enable" else []) + ([n or "out" for n, _ in outputs] if kind == "show" else []),
+                    input_show if kind == "show" else input_use if kind == "use" else None, "@" + kind)       # (@show: also the main picture and the outputs - "out", the unnamed one)
+        except ValueError as exc:
+            error = error or f"{line.strip()}\n{exc}"
+    if "out" in input_show and any(n == "" for n, _ in outputs):
+        input_show[""] = input_show.pop("out")
     skipped = []
     for line, rest in skips:
         try:
@@ -525,6 +563,7 @@ def parse(text, ref, fallback_name="效果"):
     d.particles, d.particle_param, d.particle_copies, d.particle_children = head.get("particles", (0, None, None, None))
     d.sprite = head.get("sprite")
     d.input_show = input_show
+    d.labels = labels
     d.input_use = input_use
     d.dynamic = head.get("dynamic")
     d.nodes_only = bool(head.get("nodes"))
@@ -549,9 +588,12 @@ def parse(text, ref, fallback_name="效果"):
         d.mipmaps.add(i)
     d.error = d.error or error
     d.input_param = input_param
-    for iname, pname in input_param.items():
-        if not any(q.name == pname and q.type in ("float", "int", "vec2", "vec3") for q in params):     # (a vector input: its fields, as Blender's)
-            d.error = d.error or tr("@input {iname}：「{pname}」不是數字參數").format(iname=iname, pname=pname)
+    d.input_alts = input_alts
+    d.param_input = {pn: iname for iname, alts in input_alts.items() for pn in alts}
+    for iname, alts in input_alts.items():
+        for pname in alts:
+            if not any(q.name == pname and q.type in ("float", "int", "vec2", "vec3", "color") for q in params):     # (a vector / colour input: its fields, as Blender's)
+                d.error = d.error or tr("@input {iname}：「{pname}」不是數字參數").format(iname=iname, pname=pname)
     d.outputs = outputs
     d.shared, d.alone, d.skips = head.get("shared", False), alone, skipped
     d.jumps = head.get("jumps")

@@ -1253,7 +1253,7 @@ def link(p):
                         _share_vfx(p, e)
                     if e.get("graph"):
                         from . import nodegraph
-                        nodegraph.migrate(e["graph"])
+                        nodegraph.migrate(e["graph"], e.get("params"))
                 if "compound_id" in c:
                     link_clip(comps, c)
                 elif is_group(c) and "tracks" in c:

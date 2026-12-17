@@ -220,6 +220,7 @@ TEXTS = {
     "@skip：沒有叫「{name}」的參數": "@skip: there is no parameter called \"{name}\"",
     "參數「{name}」重複了": "Parameter \"{name}\" is repeated",
     "@input 要寫：名稱（英文、數字、底線，不重複）[\"顯示名稱\"]": "@input needs: a name (letters, digits, underscore, not repeated) [\"shown name\"]",
+    "@label 要寫：名稱 選單 == 選項|選項 \"顯示名稱\"": "@label needs: a name, a menu == choice|choice, \"shown name\"",
     "@output 要寫：名稱（英文、數字、底線，不重複）[\"顯示名稱\"]": "@output needs: a name (letters, digits, underscore, not repeated) [\"shown name\"]",
     "@socket 要寫：in 或 out、插槽名稱（- 是主要的）、種類（": "@socket needs: in or out, the socket name (- is the main one), the type (",
     "）[\"顯示名稱\"]": ") [\"shown name\"]",

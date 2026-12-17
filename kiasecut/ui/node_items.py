@@ -63,7 +63,7 @@ class NodeItem(QGraphicsItem):
         self.linked = {l["socket"] for l in editor.graph["links"] if l["to"] == nid}
         if node["type"] == ng.FILTER:                       # (a number input is fed through its parameter too)
             d = ng.node_def(node)
-            self.linked |= {n for n, p in d.input_param.items() if ng.PARAM + p in self.linked}
+            self.linked |= {n for p, n in d.param_input.items() if ng.PARAM + p in self.linked}
         self.drag = None                                    # a field being dragged: {...}
         self._hover = None                                  # where the mouse is over the node (a field under it has the lighter outline)
         self.hops = {}                                      # (row y, cell) -> motion.Hop: a number that hops as it is dragged
@@ -220,17 +220,17 @@ class NodeItem(QGraphicsItem):
             if self.pill is not None:                                # (組成列表: one long socket, a place on it for every link and one more for the next)
                 add("image", N_("項目"), GHOST_ITEM, h=ROW * (len(self.pill) + 1))
             elif node["type"] == ng.FILTER:
-                pair = next((q for q in d.params if q.name == d.input_param.get("src")), None)
+                pair = next((q for q in d.params if q.name == fx.pair_of(d, "src", named)), None)
                 if shown("src") and not (ng.is_constant(node) and "src" not in self.linked):       # (a constant reads no picture: its input is only there while an old link uses it)
                     named_by_user = ng.is_dynamic(node)
                     counted = {"stats": N_("數值 {n}"), "str_join": N_("字串 {n}")}.get(d.dynamic)       # (inputs only numbered: said in the interface's language)
-                    first = tr(counted).format(n=1) if counted else d.src_label if named_by_user else self.say(d.src_label)
+                    first = tr(counted).format(n=1) if counted else d.src_label if named_by_user else self.say(fx.label_of(d, "src", d.src_label, named))
                     add("param", d.src_label, "src", pair, shown=first) if pair is not None else add("image", d.src_label, "src", shown=first)
                 counted = {"stats": N_("數值 {n}"), "str_join": N_("字串 {n}")}.get(d.dynamic)
                 for k, (name, label) in enumerate(d.inputs):
                     if shown(name):
-                        pair = next((q for q in d.params if q.name == d.input_param.get(name)), None)
-                        said = tr(counted).format(n=k + 2) if counted else label if ng.is_dynamic(node) or ng.valuenodes.is_format(node) else self.say(label)      # (a Menu Switch's options, a 格式化's names: the user's)
+                        pair = next((q for q in d.params if q.name == fx.pair_of(d, name, named)), None)
+                        said = tr(counted).format(n=k + 2) if counted else label if ng.is_dynamic(node) or ng.valuenodes.is_format(node) else self.say(fx.label_of(d, name, label, named))      # (a Menu Switch's options, a 格式化's names: the user's; @label: as the settings are)
                         if pair is not None:                       # (a number input: its box on the row, gone while a link feeds it)
                             add("param", label, name, pair, shown=said)
                         else:
@@ -258,7 +258,7 @@ class NodeItem(QGraphicsItem):
                 if opened:
                     for p in places:
                         add("param", p.label, socket(p), p, shown=self.say(p.label))
-            paired = set(d.input_param.values())
+            paired = set(d.param_input)
             for p in (q for q in d.params if q.panel is None and shown(q.name) and q.name not in paired):
                 add("param", p.label, socket(p), ng.menu_constant_param(self.editor.graph, self.nid, p), shown=self.say(p.label))
             for name, closed in d.panels:
@@ -372,11 +372,13 @@ class NodeItem(QGraphicsItem):
     def shown_outputs(self):
         """[(name, label)] of the outputs the node shows (@show on an @output: Blender's sockets that depend on the settings)."""
         outs = ng.outputs(self.node)
-        if self.node["type"] != ng.FILTER or not ng.node_def(self.node).input_show:
+        if self.node["type"] != ng.FILTER:
             return outs
         d = ng.node_def(self.node)
+        if not d.input_show and not getattr(d, "labels", None):
+            return outs
         named = self.editor.node_values(self.nid).named
-        return [(name, label) for name, label in outs if fx.shown(d, name, named)]
+        return [(name, fx.label_of(d, name, label, named)) for name, label in outs if fx.shown(d, name, named)]     # (@label: 分離色彩's 色相 in HSV)
 
     def row_of(self, socket):
         if self.pill is not None and socket in self.pill:         # (a link of a 組成列表: on its one long socket)

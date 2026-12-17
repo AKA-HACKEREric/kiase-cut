@@ -251,6 +251,50 @@ _TABLE[(LIST, STRING)] = lambda v, target, env: ", ".join(number_text(x) for x i
 _TABLE[(STRING, LIST)] = lambda v, target, env: parse_list(v)
 
 
+# -- words into a tick, a vector, a colour (the user's ask, 2026-12-18): what people write for them -----------------------------------
+TRUE_WORDS = ("true", "yes", "on", "是", "真", "開", "對", "有")
+FALSE_WORDS = ("", "false", "no", "off", "否", "假", "關", "錯", "沒有", "無")
+
+
+def parse_bool(text):
+    """A tick a string says: 是 / true / yes / on…; 否 / false / no / off / nothing…; a number: whether it is not 0; other words: on."""
+    t = str(text).strip().lower()
+    if t in TRUE_WORDS:
+        return True
+    if t in FALSE_WORDS:
+        return False
+    try:
+        return float(t.replace(",", "")) != 0.0
+    except ValueError:
+        return True
+
+
+def parse_color(text):
+    """[r, g, b, a] 0 - 1 a string says: #rgb, #rgba, #rrggbb, #rrggbbaa, or numbers "r, g, b[, a]" -
+    0 - 1, or 0 - 255 when any is above 1; one number is a grey. Words that say none: opaque black."""
+    t = str(text).strip()
+    h = t[1:] if t.startswith("#") else ""             # (without the #, "255" is a grey, not a hex colour)
+    if h and len(h) in (3, 4, 6, 8) and all(ch in "0123456789abcdefABCDEF" for ch in h):
+        if len(h) in (3, 4):
+            h = "".join(ch * 2 for ch in h)
+        vals = [int(h[i:i + 2], 16) / 255.0 for i in range(0, len(h), 2)]
+        return (vals + [1.0])[:4]
+    n = parse_list(t)
+    if not n:
+        return [0.0, 0.0, 0.0, 1.0]
+    if any(x > 1.0 for x in n):
+        n = [x / 255.0 for x in n]
+    if len(n) < 3:
+        n = [n[0]] * 3
+    return [min(max(x, 0.0), 1.0) for x in (n + [1.0])[:4]] if len(n) >= 3 else n
+
+
+_TABLE[(STRING, BOOL)] = lambda v, target, env: parse_bool(v)
+_TABLE[(STRING, VEC2)] = lambda v, target, env: (parse_list(v) + [0.0, 0.0])[:2]
+_TABLE[(STRING, VEC3)] = lambda v, target, env: (parse_list(v) + [0.0, 0.0, 0.0])[:3]
+_TABLE[(STRING, COLOR)] = lambda v, target, env: parse_color(v)
+
+
 # -- a 列表 of things that are no numbers: words, colours, vectors, pictures, outlines - all of one kind ----------------------------
 class Items(list):
     """A 列表 whose items are of kind .kind (a plain list is one of numbers). It goes where a 列表 goes; where one thing of its

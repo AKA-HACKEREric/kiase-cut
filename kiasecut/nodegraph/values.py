@@ -314,13 +314,9 @@ class Values:
         """The number input that stands for parameter `name` of node nid (數學's A, "src", for value_a); None: it has none."""
         node = self.node(nid)
         d = NT.of(node).definition(node) if node is not None else None
-        pairs = getattr(d, "input_param", None)
-        if not pairs:
+        if not getattr(d, "input_param", None):
             return None
-        back = getattr(d, "_param_input", None)
-        if back is None:
-            back = d._param_input = {pn: a for a, pn in pairs.items()}
-        return back.get(name)
+        return getattr(d, "param_input", {}).get(name)
 
     def never_a_picture(self, link):
         """Whether link (node, output) carries what no picture can stand for - words, a font, a sound: a 字串 / 字體 / 聲音來源 node's,
@@ -362,10 +358,7 @@ class Values:
             if d is None:
                 alias = self.alias_of(nid, name)
             elif d.input_param:                                    # (the number input that stands for it: 數學's A, "src", for value_a)
-                back = d.__dict__.get("_param_input")
-                if back is None:
-                    back = d._param_input = {pn: a for a, pn in d.input_param.items()}
-                alias = back.get(name)
+                alias = d.param_input.get(name)
             else:
                 alias = None
             if alias:
@@ -493,7 +486,7 @@ class Values:
         one) worked out here, else what it is set to; a menu's value is the name of its choice (as fx.named gives it). strict: NotHere
         when something linked in is not known here."""
         socks = self.sockets(nid)
-        sock_of = {name: sock for sock, name in d.input_param.items()}
+        sock_of = getattr(d, "param_input", None) or {name: sock for sock, name in d.input_param.items()}
         out = {}
         for q in d.params:
             sock = socks.get(G.PARAM + q.name)
@@ -1064,10 +1057,10 @@ def _mix(v, nid, node, out):
     s = v.filter_values(nid, fx.for_node(node), strict=True)
     if s["data_type"] == "浮點":
         f = min(max(float(s["fac"]), 0.0), 1.0) if s["clamp_fac"] else float(s["fac"])
-        a, b = v.given(nid, "src"), v.given(nid, "b")
+        a, b = v.given(nid, "src", float(s["a_f"])), v.given(nid, "b", float(s["b_f"]))
         return K.FLOAT, a + (b - a) * f
     if s["data_type"] == "向量":
-        a, b = v.vin(nid, "src", (0.0, 0.0, 0.0)), v.vin(nid, "b", (0.0, 0.0, 0.0))
+        a, b = v.vin(nid, "src", s["a_v"]), v.vin(nid, "b", s["b_v"])
         k = [float(s["fac"])] * 3
         if s["factor_mode"] == "非統一":
             k = v.vin(nid, "facv", (0.5, 0.5, 0.5))

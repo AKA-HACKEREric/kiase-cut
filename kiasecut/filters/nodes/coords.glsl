@@ -1,12 +1,20 @@
 // @filter 座標轉換
 // @category 向量
 // @description 節點用：在直角座標和極座標之間轉換，或在角度和方向之間轉換。角度都是度，X 軸方向是 0、逆時針為正（Y 向上）。直角→極座標：(X, Y) 變成 (角度, 半徑)；極座標→直角：(角度, 半徑) 變成 (X, Y)；角度→方向：X 當角度，變成長度 1 的 (X, Y)；方向→角度：(X, Y) 變成角度。向量輸出是整組，另外兩個輸出是它的第一、第二個數字
-// @source "向量" 
+// @source "向量" vec_in
 // @output vector "向量"
 // @output first "X／角度"
 // @output second "Y／半徑"
 // @param way menu 直角→極座標 "直角→極座標|極座標→直角|角度→方向|方向→角度" "轉換"
 // @param vec_in vec3 0,0,0 -1000000 1000000 "向量"
+// @label first way == 直角→極座標|方向→角度 "角度"
+// @label first way == 極座標→直角|角度→方向 "X"
+// @label second way == 直角→極座標 "半徑"
+// @label second way == 極座標→直角|角度→方向 "Y"
+// @label src way == 極座標→直角 "極座標"
+// @label src way == 角度→方向 "角度"
+// @label src way == 方向→角度 "方向"
+// @show second way != 方向→角度
 // @socket in - vector
 // @socket out vector vector
 // @socket out first float
