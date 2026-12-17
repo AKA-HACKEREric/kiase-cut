@@ -87,6 +87,22 @@ class ContextTest(unittest.TestCase):
                        a=0.5, n=255, on=True, v=(0.0, 0.0, 0.25), m=(0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0))
         self.assertEqual(px[0, 0].tolist(), [128, 255, 255, 191])
 
+    def test_3d_texture_is_read_smoothed_in_both_float_sizes(self):
+        """A .cube table (fx.Engine.lut_texture): 2 x 2 x 2 RGB floats, read half way between its corners - as 32-bit floats and
+        as the 16-bit ones a card without OES_texture_float_linear gets."""
+        table = np.zeros((2, 2, 2, 3), "f4")                         # [z, y, x]: red grows along x, green along y, blue along z
+        table[:, :, 1, 0] = table[:, 1, :, 1] = table[1, :, :, 2] = 1.0
+        for smooth in (self.ctx.float_linear, False):
+            self.ctx.float_linear = smooth
+            lut = self.ctx.texture3d((2, 2, 2), 3, table.tobytes(), dtype="f4")
+            lut.filter = (gles.LINEAR, gles.LINEAR)
+            lut.repeat_x = lut.repeat_y = lut.repeat_z = False
+            lut.use(5)
+            px = self.draw("uniform sampler3D lut;\nvoid main() { fragColor = vec4(texture(lut, vec3(0.5, 0.25, 0.75)).rgb, 1.0); }",
+                           lut=5)
+            self.assertEqual(px[0, 0].tolist(), [128, 0, 255, 255])
+            lut.release()
+
     def test_array_uniform_written_from_bytes(self):
         px = self.draw("uniform float c[3];\nvoid main() { fragColor = vec4(c[0], c[1], c[2], 1.0); }")
         self.assertEqual(px.shape, (4, 8, 4))
