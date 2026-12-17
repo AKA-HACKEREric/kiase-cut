@@ -596,7 +596,7 @@ class Values:
             at = list(zoned.values())[-1]
             return K.INT, int(at[1] if out == "total" else at[0])
         if ref == Z.RANDOM:
-            return K.FLOAT, self._random(nid, node)
+            return self._random(nid, node)
         if not ref.startswith(NODES) or node.get("mute") and ref not in (NODES + "value", NODES + "math"):
             return None
         f = FILTERS.get(ref[len(NODES):])
@@ -641,7 +641,7 @@ class Values:
                 salt = (salt * 31 + i + 1) % 2147483647
         elif not zoned:                                            # (an unrolled copy of a picture zone: its zone is in its own 區域)
             salt = int(float(vals.get("salt") or 0))
-        return float(Z.random_value(vals, salt))
+        return Z.random_typed(vals, salt)
 
     def lfo_seconds(self, nid):
         """The seconds an LFO node reads its wave at: what is linked into its 時間 (a 場景時間 node's 影格 or 秒, a number), else the clip's
@@ -1043,9 +1043,9 @@ def _clamp(v, nid, node, out):
 def _map_range(v, nid, node, out):
     s = v.filter_values(nid, fx.for_node(node), strict=True)
     if s["data_type"] == "浮點":
-        return K.FLOAT, remap(v.given(nid, "src"), s["from_min"], s["from_max"], s["to_min"], s["to_max"], s["steps"], s["mode"], s["clamp_on"])
+        return K.FLOAT, remap(v.given(nid, "src", float(s["value"])), s["from_min"], s["from_max"], s["to_min"], s["to_max"], s["steps"], s["mode"], s["clamp_on"])
     if s["data_type"] == "向量":
-        a = v.vin(nid, "src", (0.0, 0.0, 0.0))
+        a = v.vin(nid, "src", (float(s["value"]),) * 3)
         return K.VEC3, [remap(a[i], s["from_min_v"][i], s["from_max_v"][i], s["to_min_v"][i], s["to_max_v"][i], s["steps_v"][i],
                               s["mode"], s["clamp_on"]) for i in range(3)]
     return None

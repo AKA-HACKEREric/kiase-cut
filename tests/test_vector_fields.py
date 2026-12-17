@@ -74,5 +74,35 @@ class VectorFields(unittest.TestCase):
         self.assertEqual(self.at(e).out(c), (K.FLOAT, 1.0))
 
 
+    def test_map_range_without_a_link(self):
+        e, g = self.graph()
+        m = ng.add_node(g, {"type": "filter", "ref": N + "map_range"})
+        self.fill(e)
+        e["params"].update({ng.param_key(m, "value"): 0.25, ng.param_key(m, "to_max"): 10.0})
+        self.assertEqual(self.at(e).out(m), (K.FLOAT, 2.5))
+        self.assertEqual(fx.get(N + "map_range").input_param, {"src": "value"})
+
+    def test_random_vector_is_a_vector(self):
+        e, g = self.graph()
+        r = ng.add_node(g, {"type": "filter", "ref": N + "random_value"})
+        self.fill(e)
+        e["params"][ng.param_key(r, "data_type")] = "向量"
+        kind, vec = self.at(e).out(r)
+        self.assertEqual(kind, K.VEC3)
+        self.assertEqual(len(set(vec)), 3)                               # (each axis its own, as on the GPU)
+        e["params"][ng.param_key(r, "data_type")] = "布林"
+        self.assertEqual(self.at(e).out(r)[0], K.BOOL)
+        e["params"][ng.param_key(r, "data_type")] = "整數"
+        self.assertEqual(self.at(e).out(r)[0], K.INT)
+
+    def test_rows_that_do_nothing_are_hidden(self):
+        mix = fx.get(N + "mix")
+        self.assertFalse(fx.shown(mix, "blend", {"data_type": "浮點"}))
+        self.assertTrue(fx.shown(mix, "blend", {"data_type": "顏色"}))
+        de = fx.get(N + "dilate_erode")
+        self.assertFalse(fx.shown(de, "falloff", {"kind": "步驟"}))
+        self.assertTrue(fx.shown(de, "falloff", {"kind": "羽化"}))
+
+
 if __name__ == "__main__":
     unittest.main()

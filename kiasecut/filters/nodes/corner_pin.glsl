@@ -13,9 +13,9 @@
 // @param position vec2 0,0 -100000 100000 "位置"
 // @param angle float 0 -3600 3600 "角度"
 // @param zoom float 1 0.001 1000 "縮放"
-// @enable position mode == 四角定位
-// @enable angle mode == 四角定位
-// @enable zoom mode == 四角定位
+// @show position mode == 四角定位
+// @show angle mode == 四角定位
+// @show zoom mode == 四角定位
 // @px position
 // @panel -
 // @param interp menu 雙線性 "最近點|雙線性|雙三次" "取樣"

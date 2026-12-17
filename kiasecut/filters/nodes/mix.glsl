@@ -11,10 +11,10 @@
 // @param clamp_fac bool true "限制係數"
 // @param use_alpha bool false "使用 B 的透明度"
 // @param clamp_on bool false "限制結果"
-// @enable factor_mode data_type == 向量
-// @enable blend data_type == 顏色
-// @enable use_alpha data_type == 顏色
-// @enable clamp_on data_type == 顏色
+// @show factor_mode data_type == 向量
+// @show blend data_type == 顏色
+// @show use_alpha data_type == 顏色
+// @show clamp_on data_type == 顏色
 // @show facv data_type == 向量
 // @show facv factor_mode == 非統一
 

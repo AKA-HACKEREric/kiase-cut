@@ -7,7 +7,7 @@
 // @output a "透明度"
 // @param mode menu RGB "RGB|HSV|HSL|YCC|YUV" "模式"
 // @param ycc_mode menu "ITU 709" "ITU 601|ITU 709|JPEG" "YCC 標準"
-// @enable ycc_mode mode == YCC
+// @show ycc_mode mode == YCC
 // @socket in - color
 // @socket out c1 float
 // @socket out c2 float

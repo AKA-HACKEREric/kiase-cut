@@ -462,6 +462,23 @@ def random_value(vals, salt=0):
     return lo + (hi - lo) * random_float(seed, nid, salt)
 
 
+def random_typed(vals, salt=0):
+    """(kind, value) a 隨機值 node gives, of its data type: a number, a whole number, a vector [x, y, z] (each axis its own, as
+    random_value.glsl), or a true / false."""
+    from . import kinds as K
+    kind = vals.get("data_type", "浮點")
+    if kind == "向量":
+        seed, nid = int(round(float(vals.get("seed", 0)))), int(round(float(vals.get("id", 0))))
+        lo, hi = vals.get("min_v", [0, 0, 0]), vals.get("max_v", [1, 1, 1])
+        return K.VEC3, [float(lo[i]) + (float(hi[i]) - float(lo[i])) * random_float(seed, nid, salt, i) for i in range(3)]
+    v = random_value(vals, salt)
+    if kind == "整數":
+        return K.INT, int(v)
+    if kind == "布林":
+        return K.BOOL, v >= 0.5
+    return K.FLOAT, v
+
+
 def repair_pairs(graph, made):
     """After copying nodes (made: {old id: new id}): a copied zone end knows the copy of its other end; one copied without it is
     no zone end of a zone any more (its "pair" goes)."""
