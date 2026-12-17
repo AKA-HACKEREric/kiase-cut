@@ -4238,6 +4238,52 @@ class MainWindow(QMainWindow):
         dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
         dlg.exec()
 
+    def do_stabilize(self, cid):
+        """防手震…: the clip's camera path worked out (stabilize.analyse, on a thread, with a progress dialog that can stop it) and put
+        into its 防手震 effect (one undo step); its settings are then the effect's, in the 效果 panel."""
+        from PySide6.QtCore import QThread, Signal
+        from PySide6.QtWidgets import QProgressDialog
+        from .. import stabilize
+        try:
+            c = copy.deepcopy(edit.find(self.container(), cid)[1])
+        except edit.EditError:
+            return
+        if c.get("type") != "video":
+            self.statusBar().showMessage(tr("防手震只能用在影片片段"), 6000)
+            return
+
+        class Job(QThread):
+            moved = Signal(int, int)
+            finished_with = Signal(object, str)
+
+            def run(job):
+                try:
+                    path = stabilize.analyse(c, self.fps, progress=lambda n, total: job.moved.emit(n, total),
+                                             cancelled=lambda: job.isInterruptionRequested())
+                except Exception as exc:                      # (said, never a crash: a file gone, ffmpeg missing, stopped)
+                    job.finished_with.emit(None, str(exc))
+                    return
+                job.finished_with.emit(path, "")
+        dlg = QProgressDialog(tr("分析畫面的晃動…"), tr("停止"), 0, 100, self)
+        dlg.setWindowTitle(tr("防手震"))
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        job = Job(self)
+        job.moved.connect(lambda n, total: dlg.setValue(int(100 * n / max(total, 1))))
+        dlg.canceled.connect(job.requestInterruption)
+
+        def done(path, error):
+            dlg.reset()
+            job.wait()
+            job.deleteLater()
+            if path is None:
+                self.statusBar().showMessage(error or tr("防手震沒有做好"), 8000)
+                return
+            if self.apply("防手震", stabilize.put_effect, cid, path, self.fps) is not None:
+                self.statusBar().showMessage(tr("防手震好了"), 6000)
+        job.finished_with.connect(done)
+        job.start()
+
     def do_ai_cut(self):
         """AI 去背…: the selected picture or video clip's subject cut out (matting.py) and put in as the clip's 路徑 mask (one frame: the
         playhead's; or the whole clip as path keyframes); the path is then open for the pen, to be adjusted by hand."""
@@ -6505,6 +6551,8 @@ class MainWindow(QMainWindow):
         elif action == "track_motion":
             self.panels.show("track")
             self.track_control.refresh()
+        elif action == "stabilize":
+            self.do_stabilize(cid)
         elif action == "detach_all_audio":
             self.apply("分離所有音軌", edit.detach_audio, cid,
                        list(range(len(build.audio_streams(c["media"]["path"])))))

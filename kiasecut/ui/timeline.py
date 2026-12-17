@@ -3187,7 +3187,7 @@ class Timeline(QWidget):
             if c["id"] in self.lost_ids or c["id"] in self.lost_inside:
                 items = [(tr("重新連結素材…"), "relink"), None] + items
             if c["type"] == "video":
-                head = [(tr("動態追蹤"), "track_motion"), (tr("分離音訊"), "detach_audio")]
+                head = [(tr("動態追蹤"), "track_motion"), (tr("防手震…"), "stabilize"), (tr("分離音訊"), "detach_audio")]
                 if len(streams) > 1:
                     head.append((tr("分離所有音軌（{n} 條）").format(n=len(streams)), "detach_all_audio"))
                 items = head + [None] + items
