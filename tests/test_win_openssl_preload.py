@@ -27,7 +27,8 @@ def fake_kdenlive(root, names=("libmlt-7.dll", "libcrypto-3-x64.dll", "libssl-3-
 
 class PreloadTest(unittest.TestCase):
     def test_nothing_happens_off_windows(self):
-        with mock.patch.object(mltlib.C, "WinDLL", create=True) as windll:
+        with mock.patch.object(mltlib.sys, "platform", "linux"), \
+                mock.patch.object(mltlib.C, "WinDLL", create=True) as windll:       # (on Windows too: another system is faked)
             self.assertEqual(mltlib.preload_openssl(), [])
         windll.assert_not_called()
 
@@ -61,7 +62,8 @@ class PreloadTest(unittest.TestCase):
                 self.assertEqual(mltlib.preload_openssl(), [])
             windll.assert_not_called()
         with mock.patch.dict(os.environ, {"KIASECUT_MLT": os.path.join(ROOT, "no-such-folder")}), \
-                mock.patch.object(mltlib.sys, "platform", "win32"):
+                mock.patch.object(mltlib, "locate", side_effect=RuntimeError("no MLT")), \
+                mock.patch.object(mltlib.sys, "platform", "win32"):       # (locate: a real Windows with Kdenlive installed finds that one)
             self.assertEqual(mltlib.preload_openssl(), [])                 # no MLT: the engine says so later
 
 

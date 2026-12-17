@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from kiasecut import edit, project, transitions, userlib  # noqa: E402
+from kiasecut import edit, library, project, transitions, userlib  # noqa: E402
 from test_transitions_model import KEY, S, proj, tx  # noqa: E402
 
 
@@ -33,7 +33,7 @@ class Saved(unittest.TestCase):
     def test_saved_listed_and_used_in_another_project(self):
         p, kid = self.made()
         path = userlib.save_transition(self.root, "我的擦除", p, kid)
-        self.assertEqual(userlib.transition_files(self.root), [path])
+        self.assertEqual(userlib.transition_files(self.root), [library.norm(path)])
         pack = userlib.load_compound(path)
         self.assertEqual(pack["name"], "我的擦除")
         q = proj()
@@ -73,7 +73,7 @@ class Page(unittest.TestCase):
         it = page.list.item(0)
         self.assertEqual(it.text(), "閃一下")
         self.assertFalse(it.icon().isNull())
-        self.assertEqual(bytes(page.list.mimeData([it]).data(TRANSITION_MIME)).decode(), "lib:" + path)
+        self.assertEqual(bytes(page.list.mimeData([it]).data(TRANSITION_MIME)).decode(), "lib:" + library.norm(path))
 
 
 class FileBuiltIns(unittest.TestCase):

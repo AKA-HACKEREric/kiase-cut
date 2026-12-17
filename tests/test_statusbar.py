@@ -133,13 +133,16 @@ class VisibilityTests(unittest.TestCase):
         strip.close()
 
 
+WIDE = 2000          # (room for every cell: the offscreen platform's font on Windows is wider, at 1700 two cells were left out)
+
+
 class WindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.was = gpu.enabled
         cls.win = MainWindow()
         gpu.enabled = False
-        cls.win.resize(1700, 900)
+        cls.win.resize(WIDE, 900)
         cls.win.show()
         run_for(0.2)
 
@@ -177,7 +180,7 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(strip.width(), strip.wide)
                 self.assertTrue(all(r.right() < strip.width() for _k, r in strip.shown))
         finally:
-            win.resize(1700, 900)
+            win.resize(WIDE, 900)
             run_for(0.15)
         self.assertEqual(strip.width(), full)
 

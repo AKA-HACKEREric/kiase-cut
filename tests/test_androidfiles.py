@@ -27,7 +27,7 @@ class StartTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             dlg = androidfiles._dialog(None, "匯入素材", d, "影片 (*.mp4 *.mov);;All files (*)", QFileDialog.ExistingFiles)
             self.assertEqual(dlg.testOption(QFileDialog.DontUseNativeDialog), sys.platform == "android")
-            self.assertIn(os.path.expanduser("~"), [u.toLocalFile() for u in dlg.sidebarUrls()])
+            self.assertIn(os.path.expanduser("~").replace("\\", "/"), [u.toLocalFile() for u in dlg.sidebarUrls()])
             self.assertEqual(dlg.fileMode(), QFileDialog.ExistingFiles)
             self.assertEqual(dlg.nameFilters(), ["影片 (*.mp4 *.mov)", "All files (*)"])
             save = androidfiles._dialog(None, "匯出", os.path.join(d, "a.mp4"), "MP4 (*.mp4)", QFileDialog.AnyFile, save=True)

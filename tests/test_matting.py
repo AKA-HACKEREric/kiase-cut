@@ -3,6 +3,7 @@ networks are fed (with stand-in sessions: the real ones are checked only when th
 import copy
 import hashlib
 import os
+import pathlib
 import sys
 import tempfile
 import unittest
@@ -260,7 +261,7 @@ class Models(unittest.TestCase):
         src = os.path.join(self.tmp.name, "src.onnx")
         with open(src, "wb") as f:
             f.write(data)
-        matting.MODELS["birefnet"] = ("b.onnx", len(data), digest or hashlib.sha256(data).hexdigest(), "file://" + src)
+        matting.MODELS["birefnet"] = ("b.onnx", len(data), digest or hashlib.sha256(data).hexdigest(), pathlib.Path(src).as_uri())      # (file:///C:/... on Windows)
 
     def test_download_checks_and_names(self):
         data = os.urandom(3_000_000)

@@ -106,7 +106,7 @@ class Nodes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
-        cls.pic = os.path.join(cls.dir, "in.png")           # (opaque: light a filter adds over nothing is kept by the GPU renderer alone)
+        cls.pic = os.path.join(cls.dir, "in.png").replace("\\", "/")           # (opaque: light a filter adds over nothing is kept by the GPU renderer alone)
         img = QImage(W, H, QImage.Format_RGB32)
         p = QPainter(img)
         g = QLinearGradient(0, 0, W, H)

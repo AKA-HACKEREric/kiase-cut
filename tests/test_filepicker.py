@@ -68,6 +68,7 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(p.selected_files(), [os.path.join(self.root, "b.mp4")])
         self.assertEqual(filepicker.recent()[0], self.root)            # (the folder is offered on the left next time)
 
+    @unittest.skipIf(os.name == "nt", "the picker's folders are Android's (/storage/...): no drive letters")
     def test_a_tap_on_a_folder_goes_in_and_the_crumbs_go_back(self):
         p = self.picker()
         p._tapped(self.index(p, "Camera"))
@@ -163,6 +164,7 @@ class PickerTests(unittest.TestCase):
         self.assertLessEqual(img.width(), filepicker.CARD.width())
         self.assertTrue(filepicker.picture_of(os.path.join(self.root, "notes.txt")).isNull())
 
+    @unittest.skipIf(os.name == "nt", "the picker's folders are Android's (/storage/...): no drive letters")
     def test_storage_that_cannot_be_listed_has_no_sd_cards(self):
         with mock.patch.object(filepicker.os, "listdir", side_effect=PermissionError(13, "denied")):
             self.assertEqual(filepicker.cards(), [])                   # (Android 16: /storage is not readable)

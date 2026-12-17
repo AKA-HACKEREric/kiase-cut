@@ -104,7 +104,8 @@ class ShapeToolTests(unittest.TestCase):
     def test_a_press_dragged_down_opens_the_choice(self):
         b = self.strip.buttons["shape"]
         asked = []
-        b.menuRequested.connect(lambda: asked.append(1))
+        self.strip.shape_menu = lambda pos: None                 # (the menu itself is not opened: it would open a moment later, in the
+        b.menuRequested.connect(lambda: asked.append(1))         #  next test, and wait there for a choice - on Windows for ever)
         b.mousePressEvent(mouse(QMouseEvent.MouseButtonPress, QPointF(18, 10)))
         b.mouseMoveEvent(mouse(QMouseEvent.MouseMove, QPointF(18, 14)))
         self.assertEqual(asked, [])                                              # (a small move is still a click)
