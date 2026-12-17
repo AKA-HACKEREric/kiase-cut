@@ -10,7 +10,7 @@
 // @param life_var float 0.3 0 1 "壽命差異"
 // @param period float 4 0.2 60 "爆發間隔（秒）"
 // @enable period mode == 爆發
-// @param time_offset float 0 0 600 "時間偏移（秒）"
+// @param time_offset float 0 0 3600 "時間偏移（秒）"
 // @param seed float 0 0 100 "種子"
 // @panel 發射器
 // @param emitter menu 點 "點|線|圓形|矩形|圖片|球體" "形狀"
