@@ -6747,17 +6747,24 @@ class MainWindow(QMainWindow):
         def work(progress):                            # probing reads the files: off the UI thread
             from .. import raw
             probes, bad = {}, []
-            for i, f in enumerate(files):
+            raw_files = [f for f in files if raw.is_raw(f)]
+            others = [f for f in files if not raw.is_raw(f)]
+            for i, f in enumerate(others):
                 try:
-                    if raw.is_raw(f):                  # (a RAW photo: developed into the project's RAW/, that picture imported)
-                        m = raw.media_of(f, raw.DEFAULT, root or self.cache_dir())
-                        probes[library.norm(m["path"])] = {"kind": "image", "width": m["width"], "height": m["height"]}
-                        raws[library.norm(m["path"])] = m["raw"]
-                    else:
-                        probes[library.norm(f)] = library.probe(f)
+                    probes[library.norm(f)] = library.probe(f)
                 except Exception:
                     bad.append(os.path.basename(f))
                 progress((i + 1) / len(files))
+            if raw_files:                              # (RAW photos: developed into the project's RAW/, a few at once - that picture imported)
+                done = len(others)
+                made = raw.write_many([(f, raw.DEFAULT) for f in raw_files], root or self.cache_dir(),
+                                      lambda p: progress((done + p * len(raw_files)) / len(files)))
+                for f, m in zip(raw_files, made):
+                    if isinstance(m, dict):
+                        probes[library.norm(m["path"])] = {"kind": "image", "width": m["width"], "height": m["height"]}
+                        raws[library.norm(m["path"])] = m["raw"]
+                    else:
+                        bad.append(os.path.basename(f))
             return probes, bad
 
         def add_and_place(proj, ids):

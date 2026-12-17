@@ -1,4 +1,4 @@
-"""RAW photos (相機 RAW 檔: .dng, .cr2 / .cr3, .nef, .arw, .raf, .orf, .rw2 ...): developed by LibRaw (rawpy) into a 16-bit PNG that
+"""RAW photos (相機 RAW 檔: .dng, .cr2 / .cr3, .nef, .arw, .raf, .orf, .rw2 ...): developed by LibRaw (rawpy) into an 8-bit PNG that
 the rest of the program reads as any picture; the clip keeps where the RAW file is and how it was developed, so 沖洗 again
 (another white balance, exposure...) makes a new PNG from the RAW, never from the picture made before.
 
@@ -20,6 +20,7 @@ from .i18n import tr
 RAW_EXT = {".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".raf", ".orf", ".rw2", ".pef", ".srw", ".x3f",
            ".3fr", ".iiq", ".erf", ".kdc", ".dcr", ".mos", ".mrw", ".rwl"}
 FOLDER = "RAW"
+PNG_QUALITY = 80                  # (Qt's PNG quality: 80 is zlib level 2 - 0.6 s and 22 MB for 12 megapixels; 30 took 4.6 s for 19 MB)
 WB = ("相機", "自動")
 HIGHLIGHTS = ("裁切", "混合", "重建")             # LibRaw's highlight modes 0, 2, 5 (重建: rebuilt from the channels not clipped)
 DEFAULT = {"wb": "相機", "warmth": 0.0, "tint": 0.0, "exposure": 0.0, "highlights": "混合", "denoise": 0}
@@ -89,7 +90,9 @@ def _multipliers(raw, s):
 
 
 def develop(source, settings, half=False):
-    """The RAW file developed with the settings: an H x W x 3 uint16 array (sRGB, as LibRaw makes it), or RawError."""
+    """The RAW file developed with the settings: an H x W x 3 uint8 array (sRGB, as LibRaw makes it), or RawError. 8 bits: the
+    program draws every picture at 8 bits a channel, and a 16-bit PNG took ten times as long to write (3 s for 12 megapixels,
+    its noise does not compress) and three times as long to read, for nothing seen."""
     try:
         import rawpy
     except ImportError as exc:
@@ -98,7 +101,7 @@ def develop(source, settings, half=False):
     try:
         with rawpy.imread(source) as raw:
             mult = _multipliers(raw, s)
-            kw = dict(output_bps=16, no_auto_bright=True, bright=2.0 ** s["exposure"], half_size=half,
+            kw = dict(output_bps=8, no_auto_bright=True, bright=2.0 ** s["exposure"], half_size=half,
                       highlight_mode={"裁切": 0, "混合": 2, "重建": 5}[s["highlights"]],
                       median_filter_passes=s["denoise"], output_color=rawpy.ColorSpace.sRGB)
             if mult is None:
@@ -128,13 +131,16 @@ def _auto_moved(raw, s):
 
 
 def to_qimage(arr):
-    """An H x W x 3 uint16 array as a QImage (RGBX64: 16 bits a channel)."""
+    """An H x W x 3 uint8 (or uint16) array as a QImage."""
     from PySide6.QtGui import QImage
     h, w = arr.shape[:2]
-    rgba = np.empty((h, w, 4), np.uint16)
-    rgba[..., :3] = arr
-    rgba[..., 3] = 65535
-    return QImage(rgba.data, w, h, w * 8, QImage.Format_RGBX64).copy()
+    if arr.dtype == np.uint16:
+        rgba = np.empty((h, w, 4), np.uint16)
+        rgba[..., :3] = arr
+        rgba[..., 3] = 65535
+        return QImage(rgba.data, w, h, w * 8, QImage.Format_RGBX64).copy()
+    a = np.ascontiguousarray(arr, np.uint8)
+    return QImage(a.data, w, h, w * 3, QImage.Format_RGB888).copy()
 
 
 def write(source, settings, folder):
@@ -149,7 +155,7 @@ def write(source, settings, folder):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     img = to_qimage(arr)
     tmp = dest + ".tmp.png"
-    if not img.save(tmp, "PNG", 30):
+    if not img.save(tmp, "PNG", PNG_QUALITY):
         raise RawError(tr("存不了沖洗好的圖片：{path}").format(path=dest))
     os.replace(tmp, dest)
     return dest, img.width(), img.height()
@@ -194,15 +200,30 @@ def to_redevelop(proj):
     return out
 
 
+WORKERS = max(1, min(4, (os.cpu_count() or 2) // 2))     # photos developed at once (LibRaw and the PNG writer let go of Python's
+#                                                           lock: two at a time on a 2 GHz laptop were twice as fast)
+
+
+def write_many(jobs, folder, progress=None):
+    """media_of for every (RAW file, settings) of jobs, WORKERS at a time: [media or the exception it raised], in order."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(job):
+        try:
+            return media_of(job[0], job[1], folder)
+        except (RawError, OSError) as exc:
+            return exc
+    out = [None] * len(jobs)
+    with ThreadPoolExecutor(WORKERS) as ex:
+        for i, got in enumerate(ex.map(one, jobs)):
+            out[i] = got
+            if progress:
+                progress((i + 1) / len(jobs))
+    return out
+
+
 def redevelop(jobs, folder, progress=None):
     """Develop again what to_redevelop found, into folder/RAW/: {old picture: new picture} (what could not be made is left
     out)."""
-    done = {}
-    for i, (old, src, settings) in enumerate(jobs):
-        try:
-            done[old] = write(src, settings, folder)[0]
-        except (RawError, OSError):
-            pass
-        if progress:
-            progress((i + 1) / len(jobs))
-    return done
+    got = write_many([(src, settings) for _old, src, settings in jobs], folder, progress)
+    return {old: m["path"] for (old, _s, _t), m in zip(jobs, got) if isinstance(m, dict)}
