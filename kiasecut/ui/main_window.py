@@ -739,6 +739,7 @@ class MainWindow(QMainWindow):
         ef = self.effects
         self.nodes = NodeEditor()                       # 節點 (nodegraph.py)
         nd = self.nodes
+        nd.rack_source = lambda: [p["name"] for p in rack.params(self.proj)] if self.proj else []
         nd.addRequested.connect(self.on_node_add)
         nd.tabRequested.connect(self.node_tab_requested)
         nd.tabAddRequested.connect(self.node_tab_menu)

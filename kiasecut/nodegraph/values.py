@@ -132,6 +132,12 @@ class Values:
         ask = getattr(self.host, "node_names", None)
         return ask(self.e) if ask else {"project": "", "clip": "", "track": ""}
 
+    def rack(self):
+        """{parameter name: (kind, value)} of the global parameter rack (rack.py) now - what a 全局參數 node gives; the renderer
+        works them out for the frame (its `names`); {} where nothing does (a thumbnail)."""
+        names = getattr(self.host, "names", None)
+        return getattr(names, "typed", None) or {}
+
     # -- sounds (what a conversion asks) ---------------------------------------------------------------------------------------
     def sound_level(self, value, source=None):
         if self._sound is not None:

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QHBoxLayout, Q
 
 from .. import assets, curves, dynamic, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, soundmeter, vfxtree
 from .. import theme
+from ..nodegraph.valuenodes import RACK_REF
 from ..i18n import N_, tr
 from . import escapekey
 from . import appevents, icons
@@ -135,6 +136,7 @@ class NodeEditor(QWidget):
         self.vfx_users = {}                                 # VFX Node id -> how many group nodes use it (vfxtree.users)
         self.vfx_trees = {}                                 # the project's VFX Nodes (what copying a group node takes along)
         self.user_filters = []
+        self.rack_source = lambda: []                       # () -> the names of the project's global parameters (全局參數 ▸ each one)
         self._sig = None
         self._hidden = {}                                   # node id -> the rows its settings hide (@show), as shown_sig last found them
         self._gsig, self._placed = (None, None), None        # (the graph shown as text and that without the nodes' places; the text the boxes were last put by)
@@ -2001,6 +2003,14 @@ class NodeEditor(QWidget):
                     name = ng.short_name(fx.words(d, d.name))
                     target.addAction(name, lambda _=False, n=n: ask(n))
                     entries.add(path, name, n, also=(zh, written))
+                    if ref == RACK_REF and not feed:            # (a node for each of the project's global parameters, its name filled in)
+                        names = self.rack_source()
+                        if names:
+                            sub = target.addMenu(tr("全局參數（選一個）"))
+                            for rname in names:
+                                rn = {**n, "set": {"name": rname}}
+                                sub.addAction(rname, lambda _=False, rn=rn: ask(rn))
+                                entries.add(path + " ▸ " + name, rname, rn, also=(zh, f"{written} {rname}"))
                     key = ref[len("builtin:"):]
                     if key in nodemenu.PRESETS:                 # (the search also lists each choice of its menu, as Blender's: 數學 ▸ 向下取整)
                         param, english = nodemenu.PRESETS[key]

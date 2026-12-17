@@ -639,5 +639,54 @@ def _define_sources():
 _define_sources()
 SOURCE_REFS = (fx.BUILTIN + "nodes/names", fx.BUILTIN + "nodes/timeline_time")
 
+
+# -- 全局參數: a value of the global parameter rack (rack.py) - an LFO's, a sound's, a 動態追蹤's, an expression's ------------------
+RACK_KINDS = {"number": K.FLOAT, "int": K.INT, "bool": K.BOOL, "menu": K.MENU, "vec2": K.VEC2, "vec3": K.VEC3, "color": K.COLOR,
+              "text": K.STRING, "font": K.FONT}
+RACK_OUTS = {"": K.FLOAT, "vector": K.VEC2, "x": K.FLOAT, "y": K.FLOAT, "color": K.COLOR, "text": K.STRING}
+RACK_REF = fx.BUILTIN + "nodes/rack_value"
+
+
+def _rack_out(kind, value, out):
+    """(kind, value) of output `out` of a 全局參數 node whose parameter is `value` of rack kind `kind`."""
+    src = RACK_KINDS.get(kind, K.FLOAT)
+    if kind == "menu":                                             # (a menu's value is the choice's number, as expressions read it)
+        src, value = K.FLOAT, float(value) if isinstance(value, (int, float)) else 0.0
+    if out in ("x", "y"):
+        if isinstance(value, (list, tuple)):
+            i = 0 if out == "x" else 1
+            return K.FLOAT, float(value[i]) if len(value) > i else 0.0
+        out = "" if out == "x" else None
+        if out is None:
+            return K.FLOAT, 0.0
+    dst = RACK_OUTS.get(out, K.FLOAT)
+    if src == dst:
+        return dst, value
+    try:
+        return dst, K.convert(value, src, dst)
+    except Exception:                                              # (no row for the pair, or a value it cannot read: the kind's nothing)
+        return dst, {K.FLOAT: 0.0, K.VEC2: [0.0, 0.0], K.COLOR: [0.0, 0.0, 0.0, 1.0], K.STRING: ""}[dst]
+
+
+def _define_rack():
+    define("rack_value", N_("全局參數"), N_("節點用：全局參數架裡一個參數現在的值（寫它的名字）：數字、向量（和它的 X、Y）、顏色、字串。"
+                                         "LFO、聲音、動態追蹤、表達式做出來的值都拿得到"),
+           [text("name", N_("名稱"))],
+           [("", "float", N_("數字")), ("vector", "vec2", N_("向量")), ("x", "float", "X"), ("y", "float", "Y"),
+            ("color", "color", N_("顏色")), ("text", "string", N_("字串"))], lambda s, out: 0.0, category=N_("輸入"))
+
+    def run(v, nid, node, out):
+        s = v.filter_values(nid, fx.get(RACK_REF), strict=True)
+        got = v.rack().get(str(s["name"]).strip())
+        out = out if out in RACK_OUTS else ""
+        if got is None:
+            return _rack_out("number", 0.0, out)
+        return _rack_out(*got, out)
+    values.FILTERS["rack_value"] = run
+
+
+_define_rack()
+TIMED_REFS = tuple(fx.BUILTIN + "nodes/" + n for n in ("str_date", "timeline_time", "rack_value"))   # (what they give moves with the time: never still)
+
 REFS = tuple(fx.BUILTIN + "nodes/" + n for n in ("str_join", "str_length", "str_slice", "str_replace", "str_find", "str_match", "str_split", "str_line",
                                                  "str_lines", "str_case", "str_trim", "str_reverse", "str_repeat", "str_typewriter", "str_number", "str_time", "str_scramble", "str_date", "str_format"))
