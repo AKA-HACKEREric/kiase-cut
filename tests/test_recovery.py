@@ -92,14 +92,14 @@ class OfferTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         where = os.path.join(tmp, "auto-save")
         proj, path = workspace.create(tmp, "Clip")
-        proj["duration_us"] = 123
+        proj["width"] = 1234                                       # (a mark to know the autosave was opened: the length is measured again on load)
         save = recovery.autosave(where, proj, path)
         os.makedirs(where, exist_ok=True)
         with open(os.path.join(where, f"session-{dead_pid()}.json"), "w", encoding="utf-8") as fh:
             json.dump({"pid": 1, "project": path, "autosave": save}, fh)
         opened = []
         win = SimpleNamespace(autosave_dir=where, path=None, dirty=False, proj=None,
-                              open_loaded=lambda p, f: opened.append((p["duration_us"], f)) or True,   # (opened)
+                              open_loaded=lambda p, f: opened.append((p["width"], f)) or True,   # (opened)
                               _update_title=lambda: None, statusBar=lambda: mock.Mock())
         win._session = lambda **kw: main_window.MainWindow._session(win, **kw)
 
@@ -124,7 +124,7 @@ class OfferTests(unittest.TestCase):
         with mock.patch.object(main_window, "QMessageBox", Box), \
                 mock.patch.object(main_window.recovery, "alive", lambda pid: pid == os.getpid()):
             self.assertTrue(main_window.MainWindow.offer_recovery(win))
-        self.assertEqual(opened, [(123, path)])
+        self.assertEqual(opened, [(1234, path)])
         self.assertTrue(win.dirty)
         self.assertEqual(recovery.crashed(where), [])               # answered: not asked again
 

@@ -370,8 +370,11 @@ class MeltPlaysIt(Base):
         path = os.path.join(self.dir, "out.mlt")
         IC.export(self.p, path, "mlt")
         out = os.path.join(self.dir, "out.nut")
-        r = subprocess.run(["melt", "-quiet", path, "-consumer", f"avformat:{out}", "vcodec=rawvideo", "acodec=pcm_s16le"],
-                           capture_output=True, timeout=120)
+        try:                                             # (terminate_on_pause: older melt, 7.22 on the CI, otherwise waits at the end)
+            r = subprocess.run(["melt", "-quiet", path, "-consumer", f"avformat:{out}", "vcodec=rawvideo", "acodec=pcm_s16le",
+                                "terminate_on_pause=1", "real_time=-1"], capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired as exc:
+            self.fail(f"melt did not end: {(exc.stderr or b'')[-2000:]!r}")
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         probe = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
                                 "stream=nb_read_frames", "-of", "csv=p=0", out], capture_output=True, text=True, timeout=60)
