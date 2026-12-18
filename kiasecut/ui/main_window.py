@@ -685,6 +685,7 @@ class MainWindow(QMainWindow):
         ins.lengthChosen.connect(lambda ids, us: self.apply_each("目標長度", edit.set_duration_by_speed, ids, us))
         ins.speedCurveChosen.connect(lambda ids, pts: self.apply_each(
             "取消曲線變速" if pts is False else "曲線變速", edit.set_speed_curve, ids, pts))
+        ins.frameInterpChosen.connect(lambda ids, mode: self.apply_each("補格", edit.set_frame_interp, ids, mode))
         ins.textVarAction.connect(self.on_text_var)
         ins.textAnimAction.connect(self.on_text_anim)
         ins.keepPitchChosen.connect(lambda ids, on: self.apply_each("保持音高" if on else "取消保持音高",
@@ -1043,6 +1044,7 @@ class MainWindow(QMainWindow):
         tl.clipDragging.connect(lambda cid, start, dur: self.inspector.show_live_time(cid, start, dur, self.fps))
         tl.grabCancelled.connect(lambda: self.refresh_inspector())
         tl.volumeEdited.connect(self.on_volume_line)
+        tl.speedCurveEdited.connect(lambda cid, pts: self.apply_each("曲線變速", edit.set_speed_curve, [cid], pts))
         tl.keyMoveRequested.connect(lambda cid, a, b: self.apply("移動關鍵幀", edit.move_keys_at, cid, a, b))
         tl.trackAction.connect(self.on_track_action)
         tl.trackPaint.connect(self.set_track_flags)

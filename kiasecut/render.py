@@ -43,7 +43,7 @@ from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QImageReader, QPainter, QPainterPath, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
-from . import assets, camera, components, curves, dashes, fonts, fx, lfo, lights, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, vector, viz
+from . import assets, camera, components, curves, dashes, fonts, fx, lfo, lights, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
 from .i18n import tr
 
 US = 1_000_000
@@ -173,6 +173,7 @@ class Renderer:
     def __init__(self, video_frame=None, cache_limit=600):
         """video_frame(path, source_us, w, h) -> QImage or None, for video clips."""
         self.video_frame = video_frame
+        self.tween = tween.Frames(lambda *a: self.video_frame(*a) if self.video_frame else None)   # 補格, backwards play
         self.images = {}            # path -> Mips; (path or asset, size) -> QImage
         self.texts = {}             # (spec json, scale, ..., part) -> (QImage, the whole picture's size, where the QImage lies in it)
         self.text_bytes = 0         # what they hold: an animated text makes a new picture every frame
@@ -219,6 +220,13 @@ class Renderer:
         videoreader.YuvImage: what is painted here gets the QImage of one)."""
         pic = self.video_frame(path, us, w, h) if self.video_frame else None
         return pic.toImage() if hasattr(pic, "toImage") else pic
+
+    def clip_video(self, c, path, t, w, h):
+        """The picture video clip c shows of `path` at clip time t, at least w x h: with its 補格 and played backwards
+        (tween.py); the picture video_frame gives (QImage or YuvImage), or None."""
+        if self.video_frame is None:
+            return None
+        return self.tween.video(c, path, project.source_time(c, t), t, w, h)
 
     def asset(self, p, w, h):
         """A built-in asset with parameters p (assets.at) drawn for about w x h px: at the next
@@ -1699,7 +1707,8 @@ class Renderer:
                     if got:
                         pic, rect = got
             else:
-                pic = self.video_image(m["path"], project.source_time(c, t), max(1, round(tw)), max(1, round(th)))
+                pic = self.clip_video(c, m["path"], t, max(1, round(tw)), max(1, round(th)))
+                pic = pic.toImage() if hasattr(pic, "toImage") else pic
                 if pic is None:
                     return
             rect = placed(rect, c.get("place"), bw, bh)

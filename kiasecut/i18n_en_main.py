@@ -343,6 +343,7 @@ TEXTS = {
     "移除轉場": "Remove the transition",
     "回到轉場本身的值": "Back to the transition's own value",
     "undo|加入轉場": "Add a transition",
+    "undo|補格": "In-between frames",
     "undo|刪除轉場": "Delete the transition",
     "undo|固定長度": "Fixed length",
     "undo|新增轉場": "New transition",

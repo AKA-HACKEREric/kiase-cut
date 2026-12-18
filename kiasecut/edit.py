@@ -2656,28 +2656,38 @@ def set_eq(proj, clip_id, values=None, enabled=None, reset=False):
 CURVE_DEFAULT = [[0.0, 1.0], [0.25, 1.0], [0.5, 1.0], [0.75, 1.0], [1.0, 1.0]]
 
 
-def _clean_curve(points):
-    pts = sorted([min(1.0, max(0.0, float(u))), min(project.CURVE_MAX, max(project.CURVE_MIN, float(s)))]
+def _clean_curve(points, reverse=False):
+    """Sorted points from the clip's start to its end, speeds within 0.1 - 10 (with reverse -10 - 10)."""
+    lo = -project.CURVE_MAX if reverse else project.CURVE_MIN
+    pts = sorted([min(1.0, max(0.0, float(u))), min(project.CURVE_MAX, max(lo, float(s)))]
                  for u, s in points)
     if len(pts) < 2:
         raise EditError(tr("曲線變速至少要兩個點"))
     pts[0][0], pts[-1][0] = 0.0, 1.0                     # (from the clip's start to its end)
-    return [[round(u, 4), round(s, 4)] for u, s in pts]
+    pts = [[round(u, 4), round(s, 4)] for u, s in pts]
+    if project.curve_mean(pts) < 0.01:
+        raise EditError(tr("曲線變速不能整段都停住"))
+    return pts
 
 
-def set_speed_curve(proj, clip_id, points):
+def set_speed_curve(proj, clip_id, points, reverse=None):
     """曲線變速 on (points: [[u, speed]], None: the curve it has, or a flat one), or off (False:
-    it keeps its mean speed as a plain one). The clip goes on playing the same part of its source,
-    so its length follows the curve's mean speed (as far as the room after it allows - then it
-    plays less of it); keyframes and fades stretch with it."""
+    it keeps its mean speed as a plain one); reverse (None: as it was) turns 可倒放 on or off - off,
+    the speeds under 0.1 come up to 0.1. The clip goes on playing the same part of its source,
+    so its length follows the curve (its extent, project.curve_table: as far as the room after it
+    allows - then it plays less of it); keyframes and fades stretch with it."""
+    if isinstance(points, dict):                        # ({points, reverse}: the editor's)
+        points, reverse = points.get("points"), points.get("reverse", reverse)
     t, c = find(proj, clip_id)
     _timed(c)
     if points is False:
         c.pop("speed_curve", None)
         return c
     old = c.get("speed_curve")
+    if reverse is None:
+        reverse = bool((old or {}).get("reverse"))
     span = c["duration_us"] * project.speed(c)          # (the part of the source it plays)
-    pts = _clean_curve(points if points is not None else (old or {}).get("points") or CURVE_DEFAULT)
+    pts = _clean_curve(points if points is not None else (old or {}).get("points") or CURVE_DEFAULT, reverse)
     mean = project.curve_mean(pts)
     new_dur = int(max(MIN_US, min(span / mean, _room_after(proj, t, c, span / mean))))
     scale_keys(c, new_dur / c["duration_us"] if c["duration_us"] else 1.0)
@@ -2685,9 +2695,23 @@ def set_speed_curve(proj, clip_id, points):
         if c.get(f):
             c[f] = int(min(c[f] * new_dur / max(c["duration_us"], 1), new_dur))
     c["duration_us"] = new_dur
-    c["speed_curve"] = {"points": pts}
+    c["speed_curve"] = {"points": pts, "reverse": True} if reverse else {"points": pts}
     c["speed"] = round(mean, 6)
     c.pop("keep_pitch", None)                           # (a curve's sound follows its speed)
+    return c
+
+
+def set_frame_interp(proj, clip_id, mode):
+    """補格: what a video clip shows between two of its frames when it plays slower than its file (project.FRAME_INTERPS)."""
+    _, c = find(proj, clip_id)
+    if c["type"] != "video":
+        raise EditError(tr("只有影片片段可以設定補格"))
+    if mode not in project.FRAME_INTERPS:
+        raise EditError(tr("沒有這種補格方式"))
+    if mode == "nearest":
+        c.pop("frame_interp", None)
+    else:
+        c["frame_interp"] = mode
     return c
 
 
@@ -3167,7 +3191,7 @@ def set_canvas(root, kid, own, size=None):
         comp.setdefault("matte", dict(GROUP_MATTE_DEFAULT))
         for c in uses:
             c["type"] = "group"
-            for k in ("speed", "speed_curve", "freeze", "keep_pitch"):    # (a group plays its content as it is)
+            for k in ("speed", "speed_curve", "freeze", "keep_pitch", "frame_interp"):    # (a group plays its content as it is)
                 c.pop(k, None)
     project.link(root)
     return uses

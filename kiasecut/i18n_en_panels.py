@@ -178,6 +178,18 @@ TEXTS = {
     "速度沿著片段變化（像剪映的曲線變速）：在下面的曲線上拉點，這裡快、那裡慢；\n播放的還是同一段素材，片段的長度跟著變；聲音的音高跟著速度":
         "The speed changes along the clip: drag points on the curve below, fast here and slow there.\n"
         "The same footage plays and the clip's length follows; the sound's pitch follows the speed",
+    "inspector|補格": "In-between frames",
+    "最近幀": "Nearest frame",
+    "光流": "Optical flow",
+    "慢放（或素材幀數比專案低）時，兩格之間要顯示什麼：\n最近幀：停在最近的一格（一格一格跳）；混合：前後兩格交疊淡入淡出；\n光流：算出畫面的移動，把前後兩格推到中間的位置（最順，也最花時間）":
+        "What shows between two frames when the footage is slowed down (or has fewer frames than the project):\n"
+        "Nearest frame: the closest frame stays (it steps frame by frame). Mix: the two frames cross-fade.\n"
+        "Optical flow: the motion is worked out and both frames are moved to the place in between (smoothest, and slowest)",
+    "可倒放": "Reverse",
+    "速度可以拉到 0 以下：0 是畫面停住，負的是倒著播（聲音也倒著）": "Speeds can go below 0: at 0 the picture holds, below it plays backwards (the sound too)",
+    "長度 {v:.2f} 秒": "Length {v:.2f} s",
+    "時間軸上顯示速度曲線": "Show speed curve on the timeline",
+    "✓ 時間軸上顯示速度曲線": "✓ Show speed curve on the timeline",
     "凍結幀": "Freeze frame",
     "整個片段都停在同一格（不播放、沒有聲音），像一張圖片": "The whole clip holds one frame (no playback, no sound), like a picture",
     "第": "Frame",
