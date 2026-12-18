@@ -386,3 +386,12 @@ def marker_icon(kind, at_start=False, width=40, height=16):
         ic.addPixmap(pm, mode, QIcon.Off)
     _cache[key] = ic
     return ic
+
+
+def marker_choice_icon(q, choice):
+    """The icon of choice `choice` of menu parameter q when q is a list of end marks (箭頭端點's 起點 / 終點), else None."""
+    from .. import dashes
+    names = dict(dashes.MARKERS)
+    if not q.items or list(q.items) != list(names):
+        return None
+    return marker_icon(names.get(choice, "none"), str(q.name).split(".")[-1] == "start")

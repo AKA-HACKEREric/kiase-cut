@@ -103,6 +103,36 @@ class InspectorTests(unittest.TestCase):
         ins.show_clips([clip], 0, 30)
         self.assertTrue(ins._asset_form.isRowVisible(ins._asset_rows["stroke_end_size"]))
 
+    def test_the_arrowhead_nodes_menus_show_each_mark(self):
+        from kiasecut import nodegraph as ng
+        from kiasecut.ui import icons
+        d = ng.vecop_def({"type": "source", "kind": "vector", "op": "arrow"})
+        start, end = (next(q for q in d.params if q.name == n) for n in ("start", "end"))
+        self.assertTrue(all(icons.marker_choice_icon(q, c) is not None for q in (start, end) for c in q.items))
+        warp = next(q for q in ng.vecop_def({"type": "source", "kind": "vector", "op": "warp"}).params if q.name == "style")
+        self.assertIsNone(icons.marker_choice_icon(warp, warp.items[0]))
+
+    def test_the_node_and_the_effects_panel_draw_them(self):
+        from kiasecut import fx
+        from kiasecut.ui.node_editor import NodeEditor
+        from kiasecut.ui.effects_panel import EffectsPanel
+        p = proj()
+        c = edit.find(p, "c1")[1]
+        c["asset"] = assets.path_params([{"nodes": [[0, 0, 0, 0, 0, 0], [300, 100, 0, 0, 0, 0]], "closed": False}])[0]
+        eff = edit.add_effect(p, "c1", fx.PATHFX + ":arrow")                  # (a path effect of the one node, as its menu adds it)
+        ed = NodeEditor()
+        ed.resize(900, 500)
+        ed.show()
+        ed.show_clip(c)
+        APP.processEvents()
+        ed.view.viewport().grab()                                          # (draws the node, its menus with their marks)
+        panel = EffectsPanel()
+        panel.category = "path"
+        panel.show_clips([c], 0, 30)
+        for end in ("start", "end"):
+            box = panel.widgets[("fx:" + eff["id"], "expose." + end)]
+            self.assertEqual(box.count(), len(dashes.MARKERS))
+            self.assertFalse(box.itemIcon(1).isNull())
 
 if __name__ == "__main__":
     unittest.main()

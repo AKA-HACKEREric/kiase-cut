@@ -1254,7 +1254,10 @@ class NodeEditor(QWidget):
                 return
             menu = QMenu(self)
             for name in q.items:
-                menu.addAction(item.say_choice(q, name), lambda name=name: self.paramEdited.emit(self.eid, key, name))
+                act = menu.addAction(item.say_choice(q, name), lambda name=name: self.paramEdited.emit(self.eid, key, name))
+                pic = icons.marker_choice_icon(q, name)           # (箭頭端點: each end mark drawn beside its name)
+                if pic is not None:
+                    act.setIcon(pic)
             self.popup(menu, gp)
         elif q.type == "color":
             self._pick(nid, v, lambda c: self.paramEdited.emit(self.eid, key, c), item, row,
