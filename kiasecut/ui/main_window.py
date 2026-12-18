@@ -4292,7 +4292,7 @@ class MainWindow(QMainWindow):
         if not info:
             return
         if not raw.available():
-            self.statusBar().showMessage(tr("沒有安裝 rawpy，讀不了 RAW 檔"), 8000)
+            self.statusBar().showMessage(raw.missing_text(), 8000)
             return
         if not os.path.isfile(info["source"]):
             self.statusBar().showMessage(tr("找不到原本的 RAW 檔：{path}").format(path=info["source"]), 8000)
@@ -6798,7 +6798,9 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(tr("已匯入 {new} 個素材").format(new=new) + (tr("（{had} 個已經在素材庫裡，沒有重複加入）").format(had=had) if had else ""),
                                              5000)
             if bad:
-                QMessageBox.warning(self, tr("部分檔案無法匯入"), tr("讀不到：\n") + "\n".join(bad))
+                from .. import raw
+                why = "\n\n" + raw.missing_text() if not raw.available() and any(raw.is_raw(f) for f in bad) else ""
+                QMessageBox.warning(self, tr("部分檔案無法匯入"), tr("讀不到：\n") + "\n".join(bad) + why)
 
         def failed(m):
             self.status.task_done(job)

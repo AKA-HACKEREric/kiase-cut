@@ -43,6 +43,14 @@ def available():
     return True
 
 
+def missing_text():
+    """Why RAW files cannot be read here (available() is False)."""
+    import sys
+    if sys.platform == "android":
+        return tr("Android 版還讀不了 RAW 檔（在電腦上沖洗過的專案可以照常開啟）")
+    return tr("沒有安裝 rawpy，讀不了 RAW 檔")
+
+
 def clean(settings):
     """settings with every key there, in its range."""
     s = dict(DEFAULT)
@@ -96,7 +104,7 @@ def develop(source, settings, half=False):
     try:
         import rawpy
     except ImportError as exc:
-        raise RawError(tr("沒有安裝 rawpy，讀不了 RAW 檔")) from exc
+        raise RawError(missing_text()) from exc
     s = clean(settings)
     try:
         with rawpy.imread(source) as raw:

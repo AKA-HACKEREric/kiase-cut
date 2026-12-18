@@ -1860,6 +1860,7 @@ TEXTS = {
     "存不了沖洗好的圖片：{path}": "Cannot save the developed picture: {path}",
     "找不到原本的 RAW 檔：{path}": "The RAW file is not there: {path}",
     "沒有安裝 rawpy，讀不了 RAW 檔": "rawpy is not installed: RAW files cannot be read",
+    "Android 版還讀不了 RAW 檔（在電腦上沖洗過的專案可以照常開啟）": "The Android version cannot read RAW files yet (a project whose RAW photos were developed on a computer opens as usual)",
     "讀不到這個 RAW 檔：{exc}": "Cannot read this RAW file: {exc}",
     "這個片段不是 RAW 檔": "This clip is no RAW photo",
     "重新沖洗 RAW": "Developing RAW again",
