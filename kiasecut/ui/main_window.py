@@ -41,6 +41,7 @@ from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transiti
 from ..client import EngineClient
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
 from ..i18n import N_, tr
+from .. import interchange
 from ..importers import jianying, kdesign, lunacy
 from .audio_page import AudioPage
 from .clip_sound import ClipSound, EffectsHost
@@ -1494,6 +1495,14 @@ class MainWindow(QMainWindow):
         add(m, N_("匯入素材…"), lambda: self.import_media(self.library.current_folder()))
         add(m, N_("匯出影片…"), self.export)
         add(m, N_("匯出目前畫面…"), self.export_still)
+        sub = m.addMenu(tr("交換專案"))                    # (other editors' timeline files, both ways: interchange/)
+        for way, fn in ((N_("匯入 {name}…"), self.import_interchange), (N_("匯出 {name}…"), self.export_interchange)):
+            for key, name, *_ in interchange.FORMATS:
+                a = QAction(tr(way).format(name=name), self)
+                a.triggered.connect(lambda *_a, k=key, fn=fn: fn(k))
+                sub.addAction(a)
+            if fn == self.import_interchange:
+                sub.addSeparator()
         sub = m.addMenu(tr("匯出"))
         a = QAction(tr("節點圖…"), self)
         shortcuts.bind("file.export_nodes", a)           # (its key: 匯出節點圖… in 快速鍵, none at first)
@@ -2987,6 +2996,79 @@ class MainWindow(QMainWindow):
         if warnings:
             QMessageBox.information(self, tr("匯入完成"), tr("部分內容無法匯入：\n") + "\n".join(sorted(set(warnings))))
         # the draft's media stay where they are: the library's copy button brings them in
+
+    EDL_RATES = ("23.976", "24", "25", "29.97", "30", "50", "59.94", "60")
+
+    def import_interchange(self, key):
+        """交換專案 ▸ 匯入 …: another editor's timeline file (interchange.FORMATS) as a new project, made as 匯入剪映草稿 makes
+        one (name and place asked, the media left where they are)."""
+        if not self.maybe_save():
+            return
+        _, name, filt, _ext, _mod = interchange.BY_KEY[key]
+        fn, _ = QFileDialog.getOpenFileName(self, tr("匯入 {name}…").format(name=name), "", filt)
+        if not fn:
+            return
+        fps = None
+        if key == "edl" and interchange.edl.stated_fps(fn) is None:      # (an EDL does not say its frame rate)
+            rate, ok = QInputDialog.getItem(self, tr("EDL 的幀率"), tr("這個 EDL 是用幾 fps 剪的？"), self.EDL_RATES,
+                                            self.EDL_RATES.index("30"), False)
+            if not ok:
+                return
+            fps = float(rate)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            proj, warnings = interchange.import_file(fn, key, fps=fps)
+        except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, tr("匯入失敗"), str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        guess = os.path.splitext(os.path.basename(fn))[0] or name
+        dlg = NewProjectDialog(self, self.default_location(), guess, (proj["width"], proj["height"], proj["fps"]),
+                               tr("匯入 {name}…").format(name=name))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        location, pname = dlg.values()[:2]
+        location = missing_folder.settle(self, tr("無法建立專案"), location, lambda d: os.makedirs(d, exist_ok=True)) or location
+        try:
+            os.makedirs(location, exist_ok=True)
+            path = workspace.adopt(proj, location, pname)
+        except Exception as exc:
+            QMessageBox.critical(self, tr("無法建立專案"), str(exc))
+            return
+        if not self.open_loaded(proj, path):
+            return
+        if warnings:
+            QMessageBox.information(self, tr("匯入完成"), tr("部分內容無法匯入：\n") + "\n".join(warnings))
+
+    def export_interchange(self, key):
+        """交換專案 ▸ 匯出 …: the tab shown (the timeline, or a compound open in a tab of its own) as another editor's
+        timeline file; what that file cannot hold is listed afterwards."""
+        if not self.proj:
+            return
+        _, name, filt, ext, _mod = interchange.BY_KEY[key]
+        tab = self.current_tab()
+        kid = tab[len(OPEN_PREFIX):] if tab.startswith(OPEN_PREFIX) else None
+        comp = self.proj["compounds"].get(kid) if kid else None
+        level_id = kid if comp is not None and not comp.get("static") else None
+        base = workspace.project_name(self.path) if self.path else "KiaseCut"
+        if level_id or len(project.timelines(self.proj)) > 1:
+            base += f" - {project.timeline(self.proj, level_id).get('name') or tr('複合片段')}"
+        folder = (self.default_export_dir() or workspace.exports_dir(self.root)) if self.root else os.path.expanduser("~")
+        fn, _ = QFileDialog.getSaveFileName(self, tr("匯出 {name}…").format(name=name),
+                                            os.path.join(folder, re.sub(r'[\\/:*?"<>|\n]+', "_", base) + ext), filt)
+        if not fn:
+            return
+        if not os.path.splitext(fn)[1]:
+            fn += ext
+        try:
+            left = interchange.export(self.proj, fn, key, level_id)
+        except Exception as exc:
+            QMessageBox.critical(self, tr("匯出失敗"), str(exc))
+            return
+        self.statusBar().showMessage(tr("已匯出 {path}").format(path=fn), 4000)
+        if left:
+            QMessageBox.information(self, tr("匯出完成"), tr("這些沒有帶過去：\n") + "\n".join(left))
 
     def import_lunacy(self):
         """匯入 Lunacy 設計檔: every frame of a .free file as a 靜態元件 of the project (the 複合片段 tab lists them)."""
