@@ -250,6 +250,21 @@ class TweenTests(unittest.TestCase):
         self.assertLessEqual(len(self.frames.kept), tween.PLAIN_KEEP)
         self.assertEqual(self.fake.asked, list(range(0, 41)))           # (still each frame once, forwards)
 
+    def test_frames_of_two_sizes_are_mixed(self):
+        """The first frame after a jump comes from the engine at the file's own size, the next from a stream at the size
+        asked for: they are mixed at the smaller size (left unmixed, the clip held the first frame for a whole frame's time
+        and then jumped - at 0.1x the start of the clip went back and forth)."""
+        big = lambda j: tween.to_image(np.repeat(np.repeat(tween.to_array(numbered(j)), 2, 0), 2, 1))
+
+        def fetch(path, us, w, h):
+            j = videoreader.Readers._frame({"fps": 10.0}, us)
+            self.fake.asked.append(j)
+            return big(j) if j == 3 else numbered(j)
+        self.frames.fetch = fetch
+        pic = self.frames.video(self.clip(frame_interp="blend"), "f", 350_000, 0, 32, 16)
+        self.assertEqual(tween._size_of(pic), (32, 16))
+        self.assertAlmostEqual(int(tween.to_array(pic)[0, 0, 0]), 28, delta=1)
+
     def test_stand_ins_are_not_kept(self):
         def rough(path, us, w, h):
             self.frames.rough = True                                 # (as the preview's while the playhead is dragged)
@@ -266,6 +281,32 @@ class TweenTests(unittest.TestCase):
         c = self.clip(frame_interp="blend", freeze={"on": True, "src_us": 350_000})
         self.frames.video(c, "f", 350_000, 0, 32, 16)
         self.assertEqual(self.fake.asked, [3])
+
+
+@unittest.skipUnless(FFMPEG, "needs ffmpeg")
+class StreamFrameTests(unittest.TestCase):
+    """A stream started anywhere inside a frame gives the frame asked for: ffmpeg's -ss inside a frame drops it and,
+    in its first half, gives the next one twice - the frames read were one off, and streams started at different places
+    did not agree (補格 mixed two copies of one frame, then jumped)."""
+
+    def test_every_start(self):
+        d = tempfile.mkdtemp()
+        for rate in ("24", "30000/1001"):
+            path = os.path.join(d, f"n{rate.replace('/', '_')}.mp4")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i",
+                            f"nullsrc=s=64x64:r={rate}:d=2,geq=lum='16+N*4':cb=128:cr=128", "-c:v", "libx264",
+                            "-preset", "ultrafast", "-qp", "0", "-g", "12", "-pix_fmt", "yuv420p", path], check=True)
+            fps = videoreader.info(path)["fps"]
+            for off in (0.0, 0.25, 0.5, 0.75):
+                for start in (0, 7):
+                    s = videoreader.Stream(path, int((start + off) * S / fps), 64, 64, fps, None)
+                    try:
+                        for want in range(start, start + 4):
+                            i = s.index_of(int((want + 0.3) * S / fps))
+                            got = round(float(tween.to_array(s.read_to(i))[..., 0].mean()) * 219 / 255 / 4)
+                            self.assertEqual(got, want, (rate, off, start))
+                    finally:
+                        s.close()
 
 
 @unittest.skipUnless(FFMPEG, "needs ffmpeg")

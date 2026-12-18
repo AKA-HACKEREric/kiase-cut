@@ -21,6 +21,7 @@ import collections
 import math
 
 import numpy as np
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
 from . import project, videoreader
@@ -125,6 +126,15 @@ def _size_of(pic):
     return (pic.width(), pic.height()) if hasattr(pic, "width") and callable(pic.width) else (pic.w, pic.h)
 
 
+def _same_size(a, b):
+    """a and b at the smaller one's size (QImages)."""
+    a = a.toImage() if hasattr(a, "toImage") else a
+    b = b.toImage() if hasattr(b, "toImage") else b
+    w, h = min((a.width(), a.height()), (b.width(), b.height()), key=lambda s: s[0] * s[1])
+    fit = lambda q: q if (q.width(), q.height()) == (w, h) else q.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    return fit(a), fit(b)
+
+
 def _bytes(pic):
     """The memory a picture holds (a YUV one: 1.5 bytes a pixel)."""
     data = getattr(pic, "data", None)
@@ -189,8 +199,8 @@ class Frames:
         rough = self.rough_seen
         if a is None or b is None:
             return a if b is None else b
-        if _size_of(a) != _size_of(b):
-            return a
+        if _size_of(a) != _size_of(b):                # (one from the engine, at the file's size, one from a stream: the
+            a, b = _same_size(a, b)                    # smaller size - leaving one unmixed held it for a whole frame)
         pa, pb = to_array(a), to_array(b)
         t_mix = step / STEPS
         if mode == "flow":
