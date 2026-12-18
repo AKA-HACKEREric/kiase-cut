@@ -19,6 +19,7 @@ CHOICES = {
     "empty_click": (("seek", N_("播放頭移過去")), ("deselect", N_("只取消選取"))),
     "start": (("manager", N_("開啟專案管理器")), ("last", N_("直接開啟上次的專案"))),
     "follow": ((False, N_("關")), (True, N_("開"))),
+    "scrub_sound": ((False, N_("關")), (True, N_("開"))),     # the stopped playhead moved (dragged, stepped): the sound there is heard (player.py)
     "after_add": (("stay", N_("留在原地")), ("end", N_("移到新片段的結尾"))),
     "time_format": (("mmss", N_("分:秒.格（01:23.45）")), ("hmsf", N_("時:分:秒:格（00:01:23:45）")),
                     ("seconds", N_("秒（83.75 秒）")), ("frames", N_("格數（5025）"))),

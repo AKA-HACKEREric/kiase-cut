@@ -1382,6 +1382,7 @@ TEXTS = {
     "時間線縮放的中心": "Timeline zoom centre",
     "不顯示": "Hide",
     "軌道下方顯示橫向捲軸": "Show a horizontal scroll bar under the tracks",
+    "拖動播放頭時播放聲音": "Play sound while dragging the playhead",
     "按 Delete 刪除片段": "Delete key on clips",
     "Shift+Delete 是另一種。": "Shift+Delete does the other one.",
     "留下空隙": "Leave the gap",

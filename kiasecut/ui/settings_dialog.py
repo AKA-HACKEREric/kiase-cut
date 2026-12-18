@@ -333,6 +333,9 @@ def _habits(dlg):
     dlg.habit_boxes["hscroll"].toggled.connect(dlg.zoom_preview.set_hscroll)
     dlg.zoom_preview.set_hscroll(dlg.habit_boxes["hscroll"].isChecked())
     form.addRow(tr("時間線"), row)
+    dlg.habit_boxes["scrub_sound"], row = _check(tr("拖動播放頭時播放聲音"))
+    dlg.habit_boxes["scrub_sound"].setChecked(bool(habits.state["scrub_sound"]))
+    form.addRow("", row)
     for key, label, note in (
             ("delete", N_("按 Delete 刪除片段"), N_("Shift+Delete 是另一種。")),
             ("add_at", N_("從清單加入片段（雙擊、加到播放頭）"), None),
