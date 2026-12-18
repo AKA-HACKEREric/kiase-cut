@@ -355,3 +355,34 @@ def key_icon(state, color=INK, size=16):
         ic.addPixmap(pm, mode)
     _cache[key] = ic
     return ic
+
+
+def marker_icon(kind, at_start=False, width=40, height=16):
+    """A line with end mark `kind` (dashes.MARKERS key) on it, as the 起點端點 / 終點端點 lists show it: the mark at the right
+    (the end) or at the left (`at_start`)."""
+    key = ("marker", kind, at_start, width, height)
+    if key in _cache:
+        return _cache[key]
+    from .. import vector
+    from PySide6.QtGui import QPainterPathStroker
+    ic = QIcon()
+    for mode, color in ((QIcon.Normal, INK), (QIcon.Disabled, DIM), (QIcon.Selected, DARK)):
+        k = 2
+        pm = QPixmap(width * k, height * k)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.scale(k, k)
+        line = QPainterPath(QPointF(4.0, height / 2))
+        line.lineTo(QPointF(width - 4.0, height / 2))
+        body, heads = vector.ends_of(line, kind if at_start else "none", "none" if at_start else kind, 110.0, 110.0, 2.0)
+        st = QPainterPathStroker()
+        st.setWidth(2.0)
+        st.setCapStyle(Qt.FlatCap)
+        p.fillPath(st.createStroke(body), QColor(color))
+        p.fillPath(heads, QColor(color))
+        p.end()
+        pm.setDevicePixelRatio(k)
+        ic.addPixmap(pm, mode, QIcon.Off)
+    _cache[key] = ic
+    return ic

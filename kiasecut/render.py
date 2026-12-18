@@ -899,7 +899,12 @@ class Renderer:
         """pathfx_picture of shape clip c (parameters q), or None when q is not an outline."""
         if q.get("family") not in self.OUTLINE_FAMILIES:
             return None
-        return self.pathfx_picture(c, lambda: [self.asset_outline(q, bw, bh)], bw, bh, tw, t, fps, size)
+        after = None
+        if assets.has_marks(q):
+            after = lambda layers: [m for lay in layers for m in (vector.arrowed([lay], q.get("stroke_start"), q.get("stroke_end"),
+                                                                              float(q.get("stroke_start_size", 100)), True,
+                                                                              float(q.get("stroke_end_size", 100))) if lay.stroke else [lay])]
+        return self.pathfx_picture(c, lambda: [self.asset_outline(q, bw, bh)], bw, bh, tw, t, fps, size, after)
 
     def base_outline(self, c, t, bw, bh, fps=30.0):
         """The outlines of clip c as its 路徑效果s get them (centred on its frame bw x bh), at clip time t: [] when it has none."""
@@ -934,7 +939,7 @@ class Renderer:
             return [l.mapped(fit) for l in layers]
         return self.pathfx_picture(c, make, bw, bh, tw, t, fps, size)
 
-    def pathfx_picture(self, c, make, bw, bh, tw, t, fps=30.0, size=None):
+    def pathfx_picture(self, c, make, bw, bh, tw, t, fps=30.0, size=None, after=None):
         """(picture, rect) of clip c with its 路徑效果s worked on its outlines (make() gives them, centred on the frame bw x bh), or None
         when it has none (or make() gives nothing). The outlines keep each of their own colours; rect is where the picture goes."""
         fxs = [e for e in c.get("effects") or [] if e.get("filter") == project.PATH_FILTER and not e.get("disabled")]
@@ -951,6 +956,8 @@ class Renderer:
                     self.path_in = saved
             self.level_start = c.get("start_us", 0)       # (a 時間線時間 node of the path effect: the clip's place on its level)
             layers = self.run_pathfx(e, layers, t, (bw, bh), fps, viewer=self.editing)
+        if after is not None:                             # (a pen path's end marks: on the ends of the lines its 路徑效果s made)
+            layers = after(layers)
         box = vector.bounds(layers)
         margin = max([l.width for l in layers if l.stroke] + [0.0]) + 2.0
         reach = self.PATHFX_MAX * max(bw, bh, self.canvas_h or 0.0)     # (the same both ways: a thin shape - a line - sent up or down is not cut flat)
