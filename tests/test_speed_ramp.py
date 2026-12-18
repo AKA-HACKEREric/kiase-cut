@@ -265,6 +265,28 @@ class TweenTests(unittest.TestCase):
         self.assertEqual(tween._size_of(pic), (32, 16))
         self.assertAlmostEqual(int(tween.to_array(pic)[0, 0, 0]), 28, delta=1)
 
+    def yuv(self, j, w=64, h=32):
+        """Frame j as a YUV picture: a light square at x = 4 * j on a rough grey ground."""
+        rng = np.random.default_rng(1)
+        y = np.repeat(np.repeat(rng.integers(40, 120, (h // 4, w // 4), np.uint8), 4, 0), 4, 1)
+        y[8:20, 4 * j:4 * j + 12] = 230
+        uv = np.full((h // 2, w // 2, 2), 128, np.uint8)
+        uv[4:10, 2 * j:2 * j + 6, 0] = 90
+        return videoreader.YuvImage(w, h, "bt709", False, bytearray(y.tobytes() + uv.tobytes()))
+
+    def test_yuv_pictures_are_mixed_as_yuv(self):
+        """The GPU preview's pictures are mixed plane by plane and stay YUV (turning both into RGBA took 110 ms a frame at
+        1080p); what comes out is what mixing their RGBA gives."""
+        self.frames.fetch = lambda path, us, w, h: self.yuv(videoreader.Readers._frame({"fps": 10.0}, us))
+        for mode in ("blend",) + (("flow",) if tween.has_flow() else ()):
+            pic = self.frames.video(self.clip(frame_interp=mode), "f", 350_000 if mode == "blend" else 360_000, 0, 64, 32)
+            self.assertIsInstance(pic, videoreader.YuvImage)
+            a, b = tween.to_array(self.yuv(3)), tween.to_array(self.yuv(4))
+            t = round(0.5 * tween.STEPS) / tween.STEPS if mode == "blend" else round(0.6 * tween.STEPS) / tween.STEPS
+            want = tween.blend(a, b, t) if mode == "blend" else tween.warp(a, b, tween.motion(a, b), t)
+            diff = np.abs(tween.to_array(pic)[..., :3].astype(int) - want[..., :3].astype(int))
+            self.assertLess(diff.mean(), 3.0, mode)
+
     def test_stand_ins_are_not_kept(self):
         def rough(path, us, w, h):
             self.frames.rough = True                                 # (as the preview's while the playhead is dragged)

@@ -6,7 +6,9 @@ it needs are kept here (Frames.kept, by file, size and frame number):
 - 補格 "blend" / "flow": at a time between frame j and j + 1 of the file both are read (forwards: j, then j + 1) and
   mixed - cross-faded, or with 光流 each moved along the motion between them (OpenCV's DIS optical flow, worked out at
   FLOW_SIDE px at most and kept; the two pictures are warped to the time between as Super SloMo's linear
-  approximation does, then cross-faded). Without OpenCV (it is optional: not on Android) "flow" blends.
+  approximation does, then cross-faded). Without OpenCV (it is optional: not on Android) "flow" blends. The GPU
+  preview's pictures (videoreader.YuvImage) are mixed plane by plane and stay YUV; others as RGBA arrays, the last
+  few of them kept (at 0.1x one pair is mixed some 25 times).
 - backwards (a 曲線變速 under 0, project.plays_backwards): the readers only read forwards (a step back starts a new
   stream - with a picture from the engine first, 200 ms and more at 1080p). So the frames a backwards stretch shows
   (project.reverse_ranges) are kept as forward play reads them on its way to the turn - every one of them, also those
@@ -75,19 +77,31 @@ def to_image(a):
 
 
 def blend(a, b, t):
-    """a and b cross-faded at t (0: a, 1: b)."""
+    """a and b cross-faded at t (0: a, 1: b): uint8 arrays of one shape."""
+    cv2 = cv()
+    if cv2 is not None:
+        return cv2.addWeighted(a, 1.0 - t, b, t, 0.0)
     k = int(round(t * 256))
     return ((a.astype(np.uint16) * (256 - k) + b.astype(np.uint16) * k + 128) >> 8).astype(np.uint8)
 
 
+def planes(pic):
+    """(Y (h, w), UV (h / 2, w / 2, 2)) uint8 arrays of a videoreader.YuvImage: views of its own memory."""
+    w, h = pic.w, pic.h
+    return (np.frombuffer(pic.data, np.uint8, count=w * h).reshape(h, w),
+            np.frombuffer(pic.data, np.uint8, offset=w * h).reshape(h // 2, w // 2, 2))
+
+
 def motion(a, b):
-    """(flow a -> b, flow b -> a) of RGBA arrays a and b: float32 (h, w, 2) at FLOW_SIDE px at most, in its own px."""
+    """(flow a -> b, flow b -> a) of RGBA (or grey) arrays a and b: float32 (h, w, 2) at FLOW_SIDE px at most, in its
+    own px."""
     cv2 = cv()
     h, w = a.shape[:2]
     k = min(1.0, FLOW_SIDE / max(w, h))
     size = (max(8, round(w * k)), max(8, round(h * k)))
-    ga = cv2.resize(cv2.cvtColor(a, cv2.COLOR_RGBA2GRAY), size, interpolation=cv2.INTER_AREA)
-    gb = cv2.resize(cv2.cvtColor(b, cv2.COLOR_RGBA2GRAY), size, interpolation=cv2.INTER_AREA)
+    grey = lambda x: x if x.ndim == 2 else cv2.cvtColor(x, cv2.COLOR_RGBA2GRAY)
+    ga = cv2.resize(grey(a), size, interpolation=cv2.INTER_AREA)
+    gb = cv2.resize(grey(b), size, interpolation=cv2.INTER_AREA)
     dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
     return dis.calc(ga, gb, None), dis.calc(gb, ga, None)
 
@@ -96,30 +110,64 @@ _grids = {}
 
 
 def _grid(w, h):
+    """(h, w, 2) float32 of each pixel's x, y."""
     g = _grids.get((w, h))
     if g is None:
         if len(_grids) > 4:
             _grids.clear()
-        g = _grids[(w, h)] = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        g = _grids[(w, h)] = np.dstack([gx, gy])
     return g
 
 
-def warp(a, b, flows, t):
-    """The picture between a (t 0) and b (t 1) at t, a and b moved along flows (motion(a, b)): each is sampled along
-    the flow from time t to it (Super SloMo's linear approximation of it from the two flows), then cross-faded."""
+def _maps(flows, t, w, h):
+    """The remap maps that take a picture w x h at time 0, and one at time 1, to time t: the flows from t to each (Super
+    SloMo's linear approximation from the two flows), worked out at the flows' size and only then made w x h (numpy at
+    w x h took 40 ms a frame at 1080p; OpenCV's resize and add take 2)."""
     cv2 = cv()
-    h, w = a.shape[:2]
     f01, f10 = flows
     sh, sw = f01.shape[:2]
     scale = np.array([w / sw, h / sh], np.float32)
-    f01 = cv2.resize(f01, (w, h), interpolation=cv2.INTER_LINEAR) * scale
-    f10 = cv2.resize(f10, (w, h), interpolation=cv2.INTER_LINEAR) * scale
-    gx, gy = _grid(w, h)
-    ft0 = -(1 - t) * t * f01 + t * t * f10
-    ft1 = (1 - t) * (1 - t) * f01 - t * (1 - t) * f10
-    w0 = cv2.remap(a, gx + ft0[..., 0], gy + ft0[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    w1 = cv2.remap(b, gx + ft1[..., 0], gy + ft1[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    return blend(w0, w1, t)
+    out = []
+    for ft in (-(1 - t) * t * f01 + t * t * f10, (1 - t) * (1 - t) * f01 - t * (1 - t) * f10):
+        big = cv2.resize(ft * scale, (w, h), interpolation=cv2.INTER_LINEAR)
+        out.append(cv2.add(big, _grid(w, h), dst=big))
+    return out
+
+
+def _moved(x, m):
+    cv2 = cv()
+    return cv2.remap(x, m, None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+def warp(a, b, flows, t):
+    """The picture between a (t 0) and b (t 1) at t, a and b moved along flows (motion(a, b)), then cross-faded."""
+    h, w = a.shape[:2]
+    m0, m1 = _maps(flows, t, w, h)
+    return blend(_moved(a, m0), _moved(b, m1), t)
+
+
+def warp_yuv(a, b, flows, t):
+    """warp of two YuvImages of one size and colours, plane by plane (the picture stays YUV: the GPU preview draws it as it
+    draws a decoded one, and nothing is turned into RGBA here)."""
+    w, h = a.w, a.h
+    (ya, ca), (yb, cb) = planes(a), planes(b)
+    m0, m1 = _maps(flows, t, w, h)
+    c0, c1 = _maps(flows, t, w // 2, h // 2)
+    y = blend(_moved(ya, m0), _moved(yb, m1), t)
+    c = blend(_moved(ca, c0), _moved(cb, c1), t)
+    return videoreader.YuvImage(w, h, a.matrix, a.full, bytearray(y.tobytes() + c.tobytes()))
+
+
+def blend_yuv(a, b, t):
+    data = blend(np.frombuffer(a.data, np.uint8), np.frombuffer(b.data, np.uint8), t)
+    return videoreader.YuvImage(a.w, a.h, a.matrix, a.full, bytearray(data.tobytes()))
+
+
+def _yuv_pair(a, b):
+    """Whether a and b are YUV pictures that can be mixed as they are."""
+    Y = videoreader.YuvImage
+    return isinstance(a, Y) and isinstance(b, Y) and (a.w, a.h, a.matrix, a.full) == (b.w, b.h, b.matrix, b.full)
 
 
 def _size_of(pic):
@@ -152,6 +200,8 @@ class Frames:
         self.mixed = collections.OrderedDict()    # (path, w, h, frame, step, mode) -> QImage
         self.rough_seen = False                   # a stand-in was given since video() began
         self.flows = collections.OrderedDict()    # (path, w, h, frame) -> motion()
+        self.arrays = collections.OrderedDict()   # id(picture) -> (picture, to_array of it): the last few mixed
+        self.sized = (None, None)                 # (a, b, the two made one size): the last pair of two sizes
         self.rough = False                        # set by video_frame when what it gives only stands in for the frame
         self.last = {}                            # (path, w, h) -> the frame read last (forwards from there costs nothing)
         self.frame_bytes = {}                     # (path, w, h) -> what one of its pictures holds
@@ -200,29 +250,44 @@ class Frames:
         if a is None or b is None:
             return a if b is None else b
         if _size_of(a) != _size_of(b):                # (one from the engine, at the file's size, one from a stream: the
-            a, b = _same_size(a, b)                    # smaller size - leaving one unmixed held it for a whole frame)
-        pa, pb = to_array(a), to_array(b)
+            if self.sized[0] is not a or self.sized[1] is not b:     # smaller size - leaving one unmixed held it for a whole frame)
+                self.sized = (a, b) + _same_size(a, b)
+            a, b = self.sized[2:]
         t_mix = step / STEPS
+        yuv = _yuv_pair(a, b)
+        pa, pb = (a, b) if yuv else (self._array(a), self._array(b))
         if mode == "flow":
             fkey = (path, w, h, j)
             flows = None if rough else self.flows.get(fkey)
             if flows is None:
-                flows = motion(pa, pb)
+                flows = motion(planes(a)[0], planes(b)[0]) if yuv else motion(pa, pb)
                 if not rough:
                     self.flows[fkey] = flows
                 while len(self.flows) > FLOW_KEEP:
                     self.flows.popitem(last=False)
             else:
                 self.flows.move_to_end(fkey)
-            out = to_image(warp(pa, pb, flows, t_mix))
+            out = warp_yuv(a, b, flows, t_mix) if yuv else to_image(warp(pa, pb, flows, t_mix))
         else:
-            out = to_image(blend(pa, pb, t_mix))
+            out = blend_yuv(a, b, t_mix) if yuv else to_image(blend(pa, pb, t_mix))
         if rough:
             return out
         self.mixed[key] = out
         while len(self.mixed) > MIXED_KEEP:
             self.mixed.popitem(last=False)
         return out
+
+    def _array(self, pic):
+        """to_array(pic), kept for the next few calls: at 0.1x the same two frames are mixed some 25 times."""
+        hit = self.arrays.get(id(pic))
+        if hit is not None and hit[0] is pic:
+            self.arrays.move_to_end(id(pic))
+            return hit[1]
+        a = to_array(pic)
+        self.arrays[id(pic)] = (pic, a)
+        while len(self.arrays) > 4:
+            self.arrays.popitem(last=False)
+        return a
 
     def back_count(self, path, w, h):
         """How many frames a backwards read of the file at w x h may keep: half of what is kept at most."""
@@ -295,3 +360,5 @@ class Frames:
         self.kept_bytes = 0
         self.mixed.clear()
         self.flows.clear()
+        self.arrays.clear()
+        self.sized = (None, None)
