@@ -196,6 +196,7 @@ def particle_handles(e, t, bw, bh):
 
 
 VECTOR_POINTS = "vector:movepoints"                 # (not a filter: a 移動點 node's handles, one on every point of the path it moves)
+VECTOR_FREE = "vector:freedistort"                  # (not a filter: a 自由扭曲 node's four corner handles)
 MAX_POINT_HANDLES = 400
 _renderer = None
 
@@ -208,10 +209,10 @@ def _points_renderer():
     return _renderer
 
 
-def points_handles(e, t, bw, bh):
-    """The handles of a 移動點 node (e: node_effect's stand-in): a round handle on every point of the path that goes into it, where the
-    node puts it now; dragging one writes how far it is from where the node's own offset and noise put it (the node's "edits")."""
-    from . import assets, nodegraph, vector
+def _vector_input(e, t, bw, bh):
+    """(renderer, effect with a drag's values, its graph, the node's id, the outlines that go into the node) for the handles of a path
+    node (e: node_effect's stand-in); the outlines are [] when nothing goes in."""
+    from . import nodegraph, vector
     nid = e["nid"]
     eff = dict(e["effect"], params=dict(e["effect"]["params"], **{f"{nid}.{k}": v for k, v in e["params"].items()}))      # (with a drag's values)
     graph = eff["graph"]
@@ -222,7 +223,7 @@ def points_handles(e, t, bw, bh):
         clip = e.get("clip") or {}
         outline = r.base_outline(clip, t, bw, bh)
         if not outline:
-            return []
+            return r, eff, graph, nid, []
         for before in clip.get("effects") or []:
             if before["id"] == eff["id"]:
                 break
@@ -234,8 +235,17 @@ def points_handles(e, t, bw, bh):
         layers = vector.add([r.vector_layers(eff, graph, links[s], t, disp, 30) for s in nodegraph.vecop_sockets(node) if s in links])
     finally:
         r.path_in = None                                        # (the renderer is shared: no clip's outline left in it)
+    return r, eff, graph, nid, layers
+
+
+def points_handles(e, t, bw, bh):
+    """The handles of a 移動點 node (e: node_effect's stand-in): a round handle on every point of the path that goes into it, where the
+    node puts it now; dragging one writes how far it is from where the node's own offset and noise put it (the node's "edits")."""
+    from . import vector
+    r, eff, graph, nid, layers = _vector_input(e, t, bw, bh)
     if not layers:
         return []
+    disp = (bw, bh)
     pv = lambda name, d: r.pvalue(eff, graph, nid, t, disp, 30, name, d)
     off = pv("offset", [0.0, 0.0])
     base = vector.moved_points(layers, float(off[0]), float(off[1]), float(pv("amount", 0.0)), float(pv("size", 80.0)), float(pv("seed", 0)),
@@ -258,15 +268,43 @@ def points_handles(e, t, bw, bh):
     return out
 
 
+FREE_CORNERS = ("tl", "tr", "br", "bl")
+
+
+def free_distort_handles(e, t, bw, bh):
+    """The handles of a 自由扭曲 node (e: node_effect's stand-in): a square handle on each of the four corners of the box of what goes
+    into it, where the node puts that corner; dragging one writes how far the corner is from the box's (its 左上角位移… vec2). A corner
+    whose value comes in by a link has none."""
+    from . import nodegraph, vector
+    r, eff, graph, nid, layers = _vector_input(e, t, bw, bh)
+    if not layers:
+        return []
+    box = vector.bounds(layers)
+    taken = {l["socket"][len(nodegraph.PARAM):] for l in graph["links"] if l["to"] == nid and l["socket"].startswith(nodegraph.PARAM)}
+    places = {"tl": (box.left(), box.top()), "tr": (box.right(), box.top()), "br": (box.right(), box.bottom()), "bl": (box.left(), box.bottom())}
+    out = []
+    for name in FREE_CORNERS:
+        if name in taken:
+            continue
+        v = curves.value(r.pvalue(eff, graph, nid, t, (bw, bh), 30, name, [0.0, 0.0]), t)
+        bx, by = places[name]
+
+        def apply(pt, st, snap, name=name, bx=bx, by=by):
+            return {name: [round(pt[0] - bx, 1), round(pt[1] - by, 1)]}
+        out.append(_custom(name, (bx + float(v[0]), by + float(v[1])), "square", "", apply, (bx, by)))
+    return out
+
+
 def node_effect(e, nid, clip=None):
     """Node nid of node effect e as an effect of its own (its parameters without the node's name), or None when it has no
     handles: not a filter node, or its place is set by a link or by a parameter of the effect."""
     from . import nodegraph
     g = e.get("graph") or {}
     node = (g.get("nodes") or {}).get(nid)
-    if node is not None and nodegraph.is_vecop(node) and node.get("op") == "movepoints":
+    if node is not None and nodegraph.is_vecop(node) and node.get("op") in ("movepoints", "freedistort"):
         own = {k[len(nid) + 1:]: v for k, v in e["params"].items() if k.startswith(nid + ".")}
-        return {"id": e["id"], "filter": VECTOR_POINTS, "params": own, "effect": e, "nid": nid, "clip": clip}
+        return {"id": e["id"], "filter": VECTOR_POINTS if node["op"] == "movepoints" else VECTOR_FREE, "params": own, "effect": e, "nid": nid,
+                "clip": clip}
     if node is None or node.get("type") != nodegraph.FILTER or not has_gizmo(node["ref"]):
         return None
     linked = [l["socket"] for l in g.get("links") or [] if l["to"] == nid]
@@ -481,6 +519,8 @@ def handles(e, t, bw, bh):
         return camera_handles(e, t, bw, bh)
     if e["filter"] == VECTOR_POINTS:
         return points_handles(e, t, bw, bh)
+    if e["filter"] == VECTOR_FREE:
+        return free_distort_handles(e, t, bw, bh)
     d = fx.def_of(e)
     out = []
     for item in spec_of(e["filter"]):
