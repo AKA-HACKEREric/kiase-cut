@@ -133,6 +133,10 @@ FIELD_INFO = {
     "stroke_dash_offset": ("虛線偏移", "number", -500, 500, 1, 1),
     "stroke_cap": ("虛線端點", "choice", dashes.CAPS),
     "join": ("轉角", "choice", (("直角", "miter"), ("圓角", "round"), ("倒角", "bevel"))),
+    "stroke_start": ("起點端點", "choice", dashes.MARKERS),
+    "stroke_start_size": ("起點端點大小 %", "number", 10, 1000, 5, 0),
+    "stroke_end": ("終點端點", "choice", dashes.MARKERS),
+    "stroke_end_size": ("終點端點大小 %", "number", 10, 1000, 5, 0),
 }
 # the hard limits of numbers (typing or Alt-dragging reaches them; None: unlimited), when not
 # the soft ones; clean() keeps values inside them
@@ -140,7 +144,7 @@ HARD = {"w": (0, 65536), "h": (0, 65536), "angle": (None, None), "radius": (0, N
         "sides": (3, 100), "points": (3, 100), "inner": (1, 99), "stroke": (0, None),
         "arc_start": (None, None), "skew": (-89, 89), "gcols": (1, 500), "grows": (1, 500),
         "gratio": (0, 100), "gline": (0.1, None), "armx": (0, None), "army": (0, None), "fill_scale": (0.01, 1000), "stroke_scale": (0.01, 1000),
-        "stroke_dash_len": (0, None), "stroke_dash_gap": (0, None), "stroke_dash_offset": (None, None),
+        "stroke_dash_len": (0, None), "stroke_start_size": (1, None), "stroke_end_size": (1, None), "stroke_dash_gap": (0, None), "stroke_dash_offset": (None, None),
         "fill_seed": (None, None), "stroke_seed": (None, None), "fill_z": (None, None), "stroke_z": (None, None)}
 
 
@@ -154,6 +158,7 @@ FILL_PAINT = ("fill_type", "fill_color2", "fill_stops", "fill_gtype", "fill_angl
 STROKE = ("fade", "fill", "stroke_on", "stroke_type", "stroke_color", "stroke_color2", "stroke_stops", "stroke_gtype", "stroke_angle",
           "stroke_ggeo", "stroke_image", "stroke_scale", "stroke_seed", "stroke_z", "stroke", "stroke_align",
           "stroke_dash", "stroke_dash_len", "stroke_dash_gap", "stroke_dash_offset", "stroke_cap", "join") + FILL_PAINT
+MARKER_FIELDS = ("stroke_start", "stroke_start_size", "stroke_end", "stroke_end_size")      # (a pen path's 箭頭端點: on the ends of its open parts)
 FIELDS = {                                 # what each family has besides w, h and color
     "solid": (),
     "gradient": ("color2", "gtype", "angle", "stops"),
@@ -165,7 +170,7 @@ FIELDS = {                                 # what each family has besides w, h a
     "arrow": STROKE,
     "parallelogram": ("skew",) + STROKE,
     "line": (),
-    "path": ("paths",) + STROKE,
+    "path": ("paths",) + STROKE + MARKER_FIELDS,
     "empty": (),
     "grid": ("gcols", "grows", "gratio", "gline", "gleft", "gright", "gtop", "gbottom", "fade"),
     "corners": ("gline", "armx", "army", "radius", "ctl", "ctr", "cbl", "cbr") + STROKE,
@@ -551,7 +556,7 @@ def normalize(p):
     return out
 
 
-_DEFAULTS = {"stroke_dash": "solid", "stroke_dash_len": 24, "stroke_dash_gap": 16, "stroke_dash_offset": 0, "stroke_cap": "round",
+_DEFAULTS = {"stroke_start": "none", "stroke_end": "none", "stroke_start_size": 100, "stroke_end_size": 100, "stroke_dash": "solid", "stroke_dash_len": 24, "stroke_dash_gap": 16, "stroke_dash_offset": 0, "stroke_cap": "round",
              "fill": True, "stroke_on": False, "stroke": 8, "stroke_align": "inside", "join": "miter",
              "stroke_color": "#000000", "radius": 0, "sides": 6, "points": 5, "inner": 40, "angle": 0,
              "arc_start": 0, "arc_sweep": 100, "ratio": 0, "skew": 20, "fade": 0,
@@ -955,13 +960,25 @@ def stroked(p):
     return bool(p.get("stroke_on")) and p.get("stroke", 0) > 0
 
 
+def has_marks(p):
+    """Whether parameters p (as at() gives them) draw end marks (箭頭端點) on a pen path's open parts."""
+    return p.get("family") == "path" and stroked(p) and any(p.get(f, "none") not in ("none", None) for f in ("stroke_start", "stroke_end"))
+
+
 def overflow(p):
     """How far (asset px) the outline of p (as at() gives it) reaches past its w x h frame:
-    all of it outside, half of it on the edge; sharp corners with miter joins reach further."""
-    if not stroked(p) or p.get("stroke_align") == "inside":
+    all of it outside, half of it on the edge; sharp corners with miter joins reach further; end marks as far as they are wide."""
+    if not stroked(p):
         return 0.0
+    marks = 0.0
+    if has_marks(p):
+        from . import vector
+        marks = max(vector.marker_reach(p.get(f"stroke_{e}", "none"), p["stroke"] * 4.0 * float(p.get(f"stroke_{e}_size", 100)) / 100.0)
+                    for e in ("start", "end"))
+    if p.get("stroke_align") == "inside":
+        return marks
     s = p["stroke"] * (1.0 if p["stroke_align"] == "outside" else 0.5)
-    return s * (MITER_LIMIT if p.get("join") == "miter" else 1.0)
+    return max(marks, s * (MITER_LIMIT if p.get("join") == "miter" else 1.0))
 
 
 def fade_distance(p):
@@ -1227,9 +1244,15 @@ def _shape(p, w, h, part=None):
         align, s = p.get("stroke_align", "inside"), p["stroke"]
         line = f'fill="none" stroke-linejoin="{p.get("join", "miter")}" stroke-miterlimit="{MITER_LIMIT}"'
         dash, wide, sd = dashes.of(p), s, d
+        line_path, heads_d = None, ""
+        if has_marks(p):                   # 箭頭端點: the marks, and the line stopping where a filled one starts
+            from . import vector
+            line_path, heads = vector.ends_of(vector.parse_d(d), p.get("stroke_start"), p.get("stroke_end"),
+                                              float(p.get("stroke_start_size", 100)), float(p.get("stroke_end_size", 100)), s)
+            sd, heads_d = vector.path_d(line_path), vector.path_d(heads)
         if dash:                           # the marks themselves, on the side of the edge they show on
             from . import vector
-            sd = dashes.svg_d(dashes.of_path(vector.parse_d(d), dash, s, align))
+            sd = dashes.svg_d(dashes.of_path(line_path if line_path is not None else vector.parse_d(d), dash, s, align))
             line += f' stroke-linecap="{dash.cap}"'
         if align == "center":
             put("stroke", lambda prop, v, op: f'<path d="{sd}" {line} {attr("stroke", v, op)} stroke-width="{s:g}"/>')
@@ -1243,6 +1266,8 @@ def _shape(p, w, h, part=None):
                          f'<path d="{d}" fill-rule="evenodd" fill="#000"/></mask>')
             put("stroke", lambda prop, v, op: f'<path d="{sd}" {line} {attr("stroke", v, op)} '
                                               f'stroke-width="{wide:g}" mask="url(#s)"/>')
+        if heads_d:
+            put("stroke", lambda prop, v, op: f'<path d="{heads_d}" fill-rule="nonzero" {attr("fill", v, op)}/>')
     return _svg(w, h, "\n".join(body), defs, pad)
 
 

@@ -1921,3 +1921,721 @@ def _point_piece(lay, i, split=None):
         path = QPainterPath()
         path.addEllipse(QPointF(pt[0], pt[1]), 3.0, 3.0)
     return Layer(path, lay.fill, lay.stroke, lay.width, lay.join, lay.align, lay.dash, [tuple(pt)], lay.anchor)
+
+
+# -- Illustrator-like path nodes: 增加錨點, 平滑, 鋸齒, 彎曲變形, 自由扭曲, 混合 / 形狀補間, 塗鴉, 虛線, 箭頭, 螺旋線, 路徑管理員 ----------------------
+def _segs(sub):
+    """(start (x, y), [(c1, c2, end)], closed) of a one-subpath QPainterPath: its lines as curves with handles at the thirds."""
+    el = [sub.elementAt(i) for i in range(sub.elementCount())]
+    if not el:
+        return None, [], False
+    start = (el[0].x, el[0].y)
+    cur, i, segs = start, 1, []
+    while i < len(el):
+        e1 = el[i]
+        if e1.type == QPainterPath.CurveToElement and i + 2 < len(el):
+            end = (el[i + 2].x, el[i + 2].y)
+            segs.append(((e1.x, e1.y), (el[i + 1].x, el[i + 1].y), end, False))
+            cur, i = end, i + 3
+        else:
+            end = (e1.x, e1.y)
+            segs.append(((cur[0] + (end[0] - cur[0]) / 3, cur[1] + (end[1] - cur[1]) / 3),
+                         (cur[0] + (end[0] - cur[0]) * 2 / 3, cur[1] + (end[1] - cur[1]) * 2 / 3), end, True))
+            cur, i = end, i + 1
+    closed = bool(segs) and abs(cur[0] - start[0]) < 1e-6 and abs(cur[1] - start[1]) < 1e-6
+    return start, segs, closed
+
+
+def subdivided(layers, times=1):
+    """增加錨點 (as Illustrator's 物件 > 路徑 > 增加錨點): every line and curve of every outline cut in half `times` times over, so the
+    outline looks the same but has 2^times as many points (for 膨脹／捏縮, 移動點, 鋸齒… that work on the points)."""
+    times = max(0, min(int(round(times)), 6))
+    if not times:
+        return list(layers)
+    mid = lambda a, b: ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    out = []
+    for lay in layers:
+        path = QPainterPath()
+        path.setFillRule(lay.path.fillRule())
+        for sub in _subpaths(lay.path):
+            start, segs, closed = _segs(sub)
+            if start is None:
+                continue
+            for _ in range(times):
+                cur, new = start, []
+                for c1, c2, end, straight in segs:
+                    if straight:
+                        m = mid(cur, end)
+                        new += [(None, None, m, True), (None, None, end, True)]
+                    else:                                     # (de Casteljau at t = 0.5)
+                        a, b, c = mid(cur, c1), mid(c1, c2), mid(c2, end)
+                        d, e = mid(a, b), mid(b, c)
+                        f = mid(d, e)
+                        new += [(a, d, f, False), (e, c, end, False)]
+                    cur = end
+                segs = new
+            path.moveTo(QPointF(*start))
+            for c1, c2, end, straight in segs:
+                if straight or c1 is None:
+                    path.lineTo(QPointF(*end))
+                else:
+                    path.cubicTo(QPointF(*c1), QPointF(*c2), QPointF(*end))
+            if closed:
+                path.closeSubpath()
+        out.append(lay.styled(path))
+    return out
+
+
+def _curve_through(pts, closed, k=1.0):
+    """A QPainterPath through the points (x, y) as a smooth Catmull-Rom curve; k = 0: straight lines, 1: a full curve."""
+    n = len(pts)
+    path = QPainterPath(QPointF(*pts[0]))
+    last = n if closed else n - 1
+    for i in range(last):
+        p1, p2 = pts[i], pts[(i + 1) % n]
+        if k <= 0:
+            path.lineTo(QPointF(*p2))
+            continue
+        pa = pts[(i - 1) % n] if closed or i > 0 else p1
+        pb = pts[(i + 2) % n] if closed or i + 2 < n else p2
+        c1 = (p1[0] + (p2[0] - pa[0]) / 6 * k, p1[1] + (p2[1] - pa[1]) / 6 * k)
+        c2 = (p2[0] - (pb[0] - p1[0]) / 6 * k, p2[1] - (pb[1] - p1[1]) / 6 * k)
+        path.cubicTo(QPointF(*c1), QPointF(*c2), QPointF(*p2))
+    if closed:
+        path.closeSubpath()
+    return path
+
+
+def smoothed(layers, amount=100.0):
+    """平滑: the corners of every outline turned into a smooth curve through its points (`amount` percent: 0 leaves the corners, 100
+    a full curve) - a rectangle becomes a cushion, 路徑的點 of a zigzag a wave."""
+    k = min(max(amount, 0.0), 200.0) / 100.0
+    out = []
+    for lay in layers:
+        path = QPainterPath()
+        path.setFillRule(lay.path.fillRule())
+        for pts, _hands, closed in _anchors(lay.path):
+            if len(pts) < (3 if closed else 2):
+                continue
+            path.addPath(_curve_through(pts, closed, k))
+        out.append(lay.styled(path))
+    return out
+
+
+def zigzagged(layers, size=10.0, ridges=4, spacing=0.0, smooth=False, phase=0.0):
+    """鋸齒 (as Illustrator's 扭曲與變形 > 鋸齒): every outline pushed out and in, `size` px, at points spaced evenly along it - `ridges`
+    for every piece of the outline between two of its points (`spacing` > 0: one every `spacing` px instead). Sharp corners, or a
+    smooth wave through them; `phase` percent of a ridge slides the ridges along (round and round on a closed outline)."""
+    import numpy as np
+    out = []
+    for lay in layers:
+        path = QPainterPath()
+        path.setFillRule(lay.path.fillRule())
+        anchors = _anchors(lay.path)
+        for j, (pts, closed) in enumerate(_lines(lay.path)):
+            walk = _Walk(pts, closed)
+            if walk.length <= 0:
+                continue
+            segs = len(anchors[j][0]) if j < len(anchors) and closed else (len(anchors[j][0]) - 1 if j < len(anchors) else 1)
+            if spacing > 0:
+                n = max(2, int(round(walk.length / spacing)))
+            else:
+                n = max(2, int(round(max(ridges, 0)) * max(segs, 1) * 2))
+            if closed and n % 2:
+                n += 1
+            step = walk.length / n
+            shift = (phase / 100.0 * 2 * step) % (2 * step) if closed else 0.0
+            marks = []
+            count = n if closed else n + 1
+            for i in range(count):
+                d = (i * step + shift) % walk.length if closed else min(i * step, walk.length)
+                c = walk.at(d)
+                a = math.radians(walk.direction(min(d, walk.length - 1e-6)))
+                s = (size if i % 2 else -size) if (closed or 0 < i < count - 1) else 0.0
+                marks.append((float(c[0] - math.sin(a) * s), float(c[1] + math.cos(a) * s)))
+            path.addPath(_curve_through(marks, closed, 1.0 if smooth else 0.0))
+        out.append(lay.styled(path))
+    return out
+
+
+WARPS = ("弧形", "下弧形", "上弧形", "拱形", "凸出", "旗形", "波浪形", "魚形", "上升", "魚眼", "膨脹", "擠壓", "扭轉")
+
+
+def _warp_fn(style, b, phase):
+    """fn(u, v) -> (du, dv) offsets in half-sizes for warp `style` (WARPS) bent b (-1..1): u, v the place in the box, -1..1 (v down)."""
+    import numpy as np
+    ph = math.radians(phase)
+    if style == "下弧形":
+        return lambda u, v: (0 * u, b * (1 - u * u) * (v + 1) / 2)
+    if style == "上弧形":
+        return lambda u, v: (0 * u, -b * (1 - u * u) * (1 - v) / 2)
+    if style == "拱形":
+        return lambda u, v: (0 * u, -b * (1 - u * u))
+    if style == "凸出":
+        return lambda u, v: (0 * u, b * (1 - u * u) * v)
+    if style == "旗形":
+        return lambda u, v: (0 * u, b * 0.5 * np.sin(math.pi * u + ph))
+    if style == "波浪形":
+        return lambda u, v: (0 * u, b * 0.4 * np.sin(2 * math.pi * u + ph) * (1 + 0.5 * v))
+    if style == "魚形":
+        def fish(u, v):
+            k = 0.8 * np.exp(-((u + 0.3) / 0.55) ** 2) - 0.6 * np.exp(-((u - 0.55) / 0.25) ** 2)
+            return 0 * u, b * k * v
+        return fish
+    if style == "上升":
+        return lambda u, v: (0 * u, -b * np.sin(math.pi / 2 * u))
+    if style == "魚眼":
+        def eye(u, v):
+            k = b * np.clip(1 - (u * u + v * v), 0.0, 1.0)
+            return u * k, v * k
+        return eye
+    if style == "膨脹":
+        return lambda u, v: (b * 0.5 * u * (1 - v * v), b * 0.5 * v * (1 - u * u))
+    if style == "擠壓":
+        return lambda u, v: (-b * 0.5 * u * (1 - v * v), b * 0.3 * v * (1 - u * u))
+    if style == "扭轉":
+        def twist(u, v):
+            a = b * math.pi / 2 * np.clip(1 - np.sqrt(u * u + v * v), 0.0, 1.0)
+            s, c = np.sin(a), np.cos(a)
+            return u * c - v * s - u, u * s + v * c - v
+        return twist
+    return None                                         # (弧形: a bend round a circle, not an offset)
+
+
+def warped(layers, style="弧形", bend=50.0, hdist=0.0, vdist=0.0, vertical=False, phase=0.0):
+    """彎曲變形 (as Illustrator's 效果 > 彎曲): the layers bent as one by a style of WARPS, `bend` percent (negative: the other way),
+    then `hdist` / `vdist` percent of perspective (one side taller / wider than the other). `vertical`: the style works top to bottom.
+    `phase` degrees moves the waves of 旗形 and 波形 along (link it to time and the flag flies)."""
+    import numpy as np
+    if not layers:
+        return []
+    b = min(max(bend, -1000.0), 1000.0) / 100.0
+    hd, vd = hdist / 100.0, vdist / 100.0
+    if not b and not hd and not vd:
+        return list(layers)
+    box = bounds(layers)
+    cx, cy = box.center().x(), box.center().y()
+    w, h = max(box.width() / 2, 1e-6), max(box.height() / 2, 1e-6)
+    if vertical:
+        w, h = h, w
+    fn = _warp_fn(style, b, phase)
+    step = max(0.5, min(w, h) / 60.0, max(w, h) / 400.0)
+    out = []
+    for lay in layers:
+        lines = []
+        for pts, closed in _lines(lay.path):
+            res, _walk = _resampled(pts, closed, step)
+            dx, dy = res[:, 0] - cx, res[:, 1] - cy
+            if vertical:
+                dx, dy = dy, dx
+            if b:
+                if fn is None:                          # (弧形: the middle line becomes an arc of the same length)
+                    r0 = w / (b * math.pi / 2)
+                    th = dx / r0
+                    r = r0 - dy
+                    dx, dy = r * np.sin(th), r0 - r * np.cos(th)
+                else:
+                    du, dv = fn(dx / w, dy / h)
+                    dx, dy = dx + du * w, dy + dv * h
+            if hd:
+                dy = dy * (1 + hd * np.clip(dx / w, -1.5, 1.5))
+            if vd:
+                dx = dx * (1 + vd * np.clip(dy / h, -1.5, 1.5))
+            if vertical:
+                dx, dy = dy, dx
+            lines.append((np.stack([cx + dx, cy + dy], axis=1), closed))
+        out.append(lay.styled(_path_of(lines, lay.path.fillRule())))
+    return out
+
+
+def free_distorted(layers, tl=(0.0, 0.0), tr=(0.0, 0.0), br=(0.0, 0.0), bl=(0.0, 0.0)):
+    """自由扭曲 (as Illustrator's 扭曲與變形 > 自由扭曲): the four corners of the layers' box moved by tl, tr, br, bl px and everything inside
+    stretched with them (a straight edge may bend a little where the box becomes no parallelogram)."""
+    import numpy as np
+    if not layers or not any(v for c in (tl, tr, br, bl) for v in c):
+        return list(layers)
+    box = bounds(layers)
+    x0, y0, bw, bh = box.left(), box.top(), max(box.width(), 1e-6), max(box.height(), 1e-6)
+    corners = [np.array(p, float) + np.array(d, float) for p, d in
+               (((x0, y0), tl), ((x0 + bw, y0), tr), ((x0 + bw, y0 + bh), br), ((x0, y0 + bh), bl))]
+    step = max(0.5, max(bw, bh) / 200.0)
+    out = []
+    for lay in layers:
+        lines = []
+        for pts, closed in _lines(lay.path):
+            res, _walk = _resampled(pts, closed, step)
+            u, v = ((res[:, 0] - x0) / bw)[:, None], ((res[:, 1] - y0) / bh)[:, None]
+            new = (1 - u) * (1 - v) * corners[0] + u * (1 - v) * corners[1] + u * v * corners[2] + (1 - u) * v * corners[3]
+            lines.append((new, closed))
+        out.append(lay.styled(_path_of(lines, lay.path.fillRule())))
+    return out
+
+
+_BLEND_N = 160                                          # (the most points an outline is cut into to blend it with another)
+
+
+def _even(pts, closed, n):
+    """n points evenly spaced along the outline (a closed one without its start repeated)."""
+    import numpy as np
+    p = np.vstack([pts, pts[:1]]) if closed else pts
+    cum = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))))
+    if cum[-1] <= 0:
+        return np.repeat(pts[:1], n, axis=0)
+    ds = np.linspace(0.0, cum[-1], n, endpoint=not closed)
+    return np.stack([np.interp(ds, cum, p[:, 0]), np.interp(ds, cum, p[:, 1])], axis=1)
+
+
+def _signed_area(p):
+    import numpy as np
+    return 0.5 * float(np.sum(p[:, 0] * np.roll(p[:, 1], -1) - np.roll(p[:, 0], -1) * p[:, 1]))
+
+
+def _matched(a, b, closed):
+    """b turned round so its points go with a's: the same way round, starting where it best fits (closed outlines only)."""
+    import numpy as np
+    if not closed:
+        return b
+    if (_signed_area(a) > 0) != (_signed_area(b) > 0):
+        b = b[::-1]
+    ra, rb = a - a.mean(axis=0), b - b.mean(axis=0)
+    fa, fb = np.fft.fft(ra[:, 0] + 1j * ra[:, 1]), np.fft.fft(rb[:, 0] + 1j * rb[:, 1])
+    match = np.fft.ifft(np.conj(fa) * fb).real              # (match[k] = sum of a_i . b_(i+k): the shift that fits best is the largest)
+    return np.roll(b, -int(np.argmax(match)), axis=0)
+
+
+def _mix_paint(a, b, t):
+    """The paint t of the way from a to b: colours mixed, a colour and nothing fade, a gradient / picture snaps half way."""
+    if isinstance(a, QBrush) or isinstance(b, QBrush):
+        return a if t < 0.5 else b
+    if a is None and b is None:
+        return None
+    if a is None:
+        a = tuple(b[:3]) + (0.0,)
+    if b is None:
+        b = tuple(a[:3]) + (0.0,)
+    return tuple(float(a[i] + (b[i] - a[i]) * t) for i in range(4))
+
+
+def _blend_pairs(a_layers, b_layers):
+    """[(layer a, layer b, [(points a, points b, closed)])]: the outlines of a matched with those of b, one by one (the fewer go round)."""
+    if not a_layers or not b_layers:
+        return []
+    n = max(len(a_layers), len(b_layers))
+    out = []
+    for i in range(n):
+        la, lb = a_layers[i % len(a_layers)], b_layers[i % len(b_layers)]
+        sa, sb = _lines(la.path), _lines(lb.path)
+        if not sa or not sb:
+            continue
+        m = max(len(sa), len(sb))
+        subs = []
+        for j in range(m):
+            (pa, ca), (pb, cb) = sa[j % len(sa)], sb[j % len(sb)]
+            closed = ca and cb
+            long = max(_Walk(pa, ca).length, _Walk(pb, cb).length)
+            n = int(min(max(long / 4.0, 24), _BLEND_N)) // 2 * 2          # (a point every 4 px or so: a small letter needs fewer)
+            ea, eb = _even(pa, ca and closed, n), _even(pb, cb and closed, n)
+            subs.append((ea, _matched(ea, eb, closed), closed))
+        out.append((la, lb, subs))
+    return out
+
+
+def _blend_at(pairs, t):
+    out = []
+    for la, lb, subs in pairs:
+        lines = [(pa + (pb - pa) * t, closed) for pa, pb, closed in subs]
+        lay = la if t < 0.5 else lb
+        out.append(Layer(_path_of(lines, lay.path.fillRule()), _mix_paint(la.fill, lb.fill, t), _mix_paint(la.stroke, lb.stroke, t),
+                         la.width + (lb.width - la.width) * t, lay.join, lay.align, lay.dash))
+    return out
+
+
+def blended(a_layers, b_layers, steps=5, ends=True, ease=0.0):
+    """混合 (as Illustrator's 漸變工具 / 物件 > 漸變): `steps` shapes in between the outlines of a and those of b, their places, shapes,
+    colours and stroke widths going evenly from one to the other (`ends`: a and b themselves too, at the two ends). `ease` percent
+    crowds the steps towards both ends."""
+    if not a_layers or not b_layers:
+        return list(a_layers or b_layers or [])
+    steps = max(0, min(int(round(steps)), 500))
+    pairs = _blend_pairs(a_layers, b_layers)
+    out = list(a_layers) if ends else []
+    k = min(max(ease, 0.0), 100.0) / 100.0
+    for i in range(1, steps + 1):
+        t = i / (steps + 1)
+        t = t + (t * t * (3 - 2 * t) - t) * k
+        out += _blend_at(pairs, t)
+    return out + (list(b_layers) if ends else [])
+
+
+def morphed(a_layers, b_layers, amount=50.0):
+    """形狀補間: the one shape `amount` percent of the way from the outlines of a to those of b (0: a as it is, 100: b) - link it to
+    time or a keyframe and a turns into b."""
+    if not a_layers or not b_layers:
+        return list(a_layers or b_layers or [])
+    t = min(max(amount, 0.0), 100.0) / 100.0
+    if t <= 0:
+        return list(a_layers)
+    if t >= 1:
+        return list(b_layers)
+    return _blend_at(_blend_pairs(a_layers, b_layers), t)
+
+
+def _edges(lines):
+    """(starts, ends) (N x 2 arrays) of all the edges of the outlines, each closed."""
+    import numpy as np
+    rings = [np.vstack([pts, pts[:1]]) for pts, _closed in lines]           # (an open outline fills as if closed)
+    return np.vstack([r[:-1] for r in rings]), np.vstack([r[1:] for r in rings])
+
+
+def _row_spans(edges, y):
+    """[(x left, x right)] where the horizontal line at y is inside the outlines (odd-even), from left to right."""
+    import numpy as np
+    a, b = edges
+    hit = ((a[:, 1] <= y) & (b[:, 1] > y)) | ((b[:, 1] <= y) & (a[:, 1] > y))
+    if not hit.any():
+        return []
+    aa, bb = a[hit], b[hit]
+    xs = np.sort(aa[:, 0] + (y - aa[:, 1]) / (bb[:, 1] - aa[:, 1]) * (bb[:, 0] - aa[:, 0]))
+    return [(float(xs[i]), float(xs[i + 1])) for i in range(0, len(xs) - 1, 2)]
+
+
+def scribbled(layers, angle=30.0, spacing=8.0, width=2.0, overlap=2.0, jitter=20.0, curvy=30.0, seed=0, phase=0.0):
+    """塗鴉 (as Illustrator's 風格化 > 塗鴉): every filled outline filled with a pen going back and forth instead, lines `spacing` px apart
+    at `angle` degrees, `width` px wide, going `overlap` px past the edge (negative: stopping short). `jitter` percent of the spacing
+    makes it shaky (`seed` picks how; `phase` moves the shake on, linked to time it boils), `curvy` percent rounds the turns."""
+    import random
+    import numpy as np
+    out = []
+    spacing = max(spacing, 0.5)
+    k = min(max(curvy, 0.0), 100.0) / 100.0
+    for lay in layers:
+        box = lay.path.boundingRect()
+        if box.width() <= 0 or box.height() <= 0:
+            continue
+        c = box.center()
+        to = QTransform().translate(c.x(), c.y()).rotate(-angle).translate(-c.x(), -c.y())
+        lines = _lines(to.map(lay.path))
+        if not lines:
+            continue
+        edges = _edges(lines)
+        top = min(float(p[:, 1].min()) for p, _ in lines)
+        bottom = max(float(p[:, 1].max()) for p, _ in lines)
+        rows = min(int((bottom - top) / spacing) + 1, 2000)
+        rnd = random.Random(int(seed) * 7919 + int(math.floor(phase)))
+        nxt = random.Random(int(seed) * 7919 + int(math.floor(phase)) + 1)
+        blend = phase - math.floor(phase)
+        shake = lambda: (rnd.uniform(-1, 1) * (1 - blend) + nxt.uniform(-1, 1) * blend) * jitter / 100.0 * spacing
+        strokes, cur, last_span, right = [], [], None, False
+        for r in range(rows):
+            y = top + (r + 0.5) * (bottom - top) / rows if rows > 1 else (top + bottom) / 2
+            spans = _row_spans(edges, y)
+            if not spans:
+                if cur:
+                    strokes.append(cur)
+                cur, last_span = [], None
+                continue
+            span = min(spans, key=lambda s: abs((s[0] + s[1]) / 2 - (last_span[0] + last_span[1]) / 2)) if last_span else spans[0]
+            if last_span and (span[0] > last_span[1] or span[1] < last_span[0]):
+                strokes.append(cur)
+                cur = []
+            x = (span[1] + overlap if right else span[0] - overlap) + shake()
+            cur.append((x, y + shake()))
+            right = not right
+            last_span = span
+            for s in spans:                              # (the other parts of this row: a stroke of their own)
+                if s is not span and s[1] - s[0] > spacing:
+                    strokes.append([(s[0] - overlap, y), (s[1] + overlap, y)])
+        if cur:
+            strokes.append(cur)
+        path = QPainterPath()
+        for pts in strokes:
+            if len(pts) < 2:
+                continue
+            if k <= 0:
+                path.addPath(_curve_through(pts, False, 0.0))
+                continue
+            q = QPainterPath(QPointF(*pts[0]))          # (round turns: through the middles, the corners as handles)
+            for i in range(1, len(pts) - 1):
+                a, b, cc = pts[i - 1], pts[i], pts[i + 1]
+                m0 = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) if i > 1 else a
+                m1 = ((b[0] + cc[0]) / 2, (b[1] + cc[1]) / 2)
+                p0 = (m0[0] + (b[0] - m0[0]) * (1 - k), m0[1] + (b[1] - m0[1]) * (1 - k))
+                p1 = (b[0] + (m1[0] - b[0]) * k, b[1] + (m1[1] - b[1]) * k)
+                q.lineTo(QPointF(*p0))
+                q.quadTo(QPointF(*b), QPointF(*p1))
+            q.lineTo(QPointF(*pts[-1]))
+            path.addPath(q)
+        st = QPainterPathStroker()
+        st.setWidth(max(width, 0.1))
+        st.setCapStyle(Qt.RoundCap)
+        st.setJoinStyle(Qt.RoundJoin)
+        ink = st.createStroke(path)
+        ink.setFillRule(Qt.WindingFill)
+        back = to.inverted()[0]
+        out.append(Layer(back.map(ink), lay.fill or _ink(lay), None, 0.0))
+    return out
+
+
+DASH_STYLES = dashes.STYLES[1:]                         # ((name, style)) the marks a 虛線外框 can have
+
+
+def dashed(layers, length=24.0, gap=16.0, offset=0.0, style="dash", round_cap=True, width=0.0, keep_fill=False):
+    """虛線: every outline drawn as a dashed stroke - marks `length` px long with `gap` px between, slid `offset` px along (link it to
+    time: marching ants). The stroke is its own (`width` > 0: that wide); an outline with only a fill gets a stroke of the fill's colour
+    (4 px), and loses the fill unless `keep_fill`."""
+    out = []
+    dash = dashes.Dash(style, max(length, 0.1), max(gap, 0.0), offset, "round" if round_cap else "butt")
+    for lay in layers:
+        stroke = lay.stroke or lay.fill or (1.0, 1.0, 1.0, 1.0)
+        w = width if width > 0 else (lay.width if lay.stroke and lay.width > 0 else 4.0)
+        fill = lay.fill if (keep_fill or lay.stroke) else None
+        out.append(Layer(lay.path, fill, stroke, w, lay.join, lay.align, dash, lay.points, lay.anchor))
+    return out
+
+
+ARROWS = dashes.MARKERS                                  # ((name, key)) the arrowheads / end marks a line can have
+_PULL = {"triangle": 0.6, "swallow": 0.45, "dot": 0.5, "ring": 1.0, "square": 0.6, "box": 1.0, "diamond": 0.5, "hollow_diamond": 1.0}
+
+
+def marker_key(v):
+    """The key of an end mark given by its key or its name (a node's menu keeps names); "none" for anything else."""
+    names = dict(ARROWS)
+    return v if v in names.values() else names.get(v, "none")
+
+
+def _arrow_head(kind, tip, deg, size, w):
+    """The QPainterPath (filled, winding) of end mark `kind` (a key of ARROWS) with its tip at `tip`, pointing `deg` degrees, `size`
+    px long, on a line w px wide (open and hollow marks are drawn with lines as wide)."""
+    s, lw = size, max(w, 0.5)
+    shape = QPainterPath()
+    line = None
+    if kind == "triangle":
+        shape.moveTo(0, 0)
+        shape.lineTo(-s, -s * 0.5)
+        shape.lineTo(-s, s * 0.5)
+        shape.closeSubpath()
+    elif kind == "swallow":
+        shape.moveTo(0, 0)
+        shape.lineTo(-s, -s * 0.55)
+        shape.lineTo(-s * 0.7, 0)
+        shape.lineTo(-s, s * 0.55)
+        shape.closeSubpath()
+    elif kind in ("arrow", "thin"):
+        line = QPainterPath(QPointF(-s, -s * 0.6))
+        line.lineTo(0, 0)
+        line.lineTo(-s, s * 0.6)
+        if kind == "thin":
+            lw *= 0.5
+    elif kind == "harpoon":
+        line = QPainterPath(QPointF(-s, -s * 0.6))
+        line.lineTo(0, 0)
+    elif kind == "dot":
+        shape.addEllipse(QPointF(-s / 2, 0), s / 2, s / 2)
+    elif kind == "ring":
+        line = QPainterPath()
+        line.addEllipse(QPointF(-s / 2, 0), max(s / 2 - lw / 2, 0.1), max(s / 2 - lw / 2, 0.1))
+    elif kind == "square":
+        shape.addRect(QRectF(-s, -s / 2, s, s))
+    elif kind == "box":
+        k = lw / 2
+        line = QPainterPath()
+        line.addRect(QRectF(-s + k, -s / 2 + k, max(s - 2 * k, 0.1), max(s - 2 * k, 0.1)))
+    elif kind in ("diamond", "hollow_diamond"):
+        k = lw * 0.7 if kind == "hollow_diamond" else 0.0
+        p = QPainterPath()
+        p.moveTo(-k, 0)
+        p.lineTo(-s / 2, -s / 2 + k)
+        p.lineTo(-s + k, 0)
+        p.lineTo(-s / 2, s / 2 - k)
+        p.closeSubpath()
+        if kind == "hollow_diamond":
+            line = p
+        else:
+            shape = p
+    elif kind == "bar":
+        shape.addRect(QRectF(-lw, -s * 0.6, lw, s * 1.2))
+    elif kind == "slash":
+        line = QPainterPath(QPointF(-s * 0.3 - lw / 2, s * 0.6))
+        line.lineTo(s * 0.3 - lw / 2, -s * 0.6)
+    else:
+        return QPainterPath()
+    if line is not None:
+        st = QPainterPathStroker()
+        st.setWidth(lw)
+        st.setCapStyle(Qt.RoundCap if kind not in ("ring", "box", "hollow_diamond") else Qt.FlatCap)
+        st.setJoinStyle(Qt.MiterJoin if kind in ("thin", "box", "hollow_diamond") else Qt.RoundJoin)
+        shape = st.createStroke(line)
+    shape.setFillRule(Qt.WindingFill)
+    return QTransform().translate(tip[0], tip[1]).rotate(deg).map(shape)
+
+
+def path_d(path):
+    """SVG path data of QPainterPath path."""
+    out, i, n = [], 0, path.elementCount()
+    f = lambda x: f"{x:.2f}".rstrip("0").rstrip(".")
+    while i < n:
+        e = path.elementAt(i)
+        if e.type == QPainterPath.MoveToElement:
+            out.append(f"M{f(e.x)} {f(e.y)}")
+        elif e.type == QPainterPath.LineToElement:
+            out.append(f"L{f(e.x)} {f(e.y)}")
+        elif e.type == QPainterPath.CurveToElement and i + 2 < n:
+            c2, end = path.elementAt(i + 1), path.elementAt(i + 2)
+            out.append(f"C{f(e.x)} {f(e.y)} {f(c2.x)} {f(c2.y)} {f(end.x)} {f(end.y)}")
+            i += 2
+        i += 1
+    return " ".join(out)
+
+
+def marker_reach(kind, size):
+    """How far (px) end mark `kind` `size` px long reaches sideways from its line at most (what a picture of it must make room for)."""
+    return 0.0 if marker_key(kind) == "none" else size * 0.62
+
+
+def ends_of(path, start="none", end="none", start_size=100.0, end_size=100.0, width=4.0, pull=True):
+    """(the line, the end marks) of QPainterPath path: the end marks of the kinds of ARROWS at the start and the end of each of its open
+    outlines, `start_size` / `end_size` percent of 4 times `width` long, as one filled QPainterPath; the line, without the stretches the
+    filled marks cover when `pull` (so a round end does not poke out past the tip) - path itself when nothing is cut off."""
+    start, end = marker_key(start), marker_key(end)
+    heads = QPainterPath()
+    heads.setFillRule(Qt.WindingFill)
+    if start == "none" and end == "none":
+        return path, heads
+    body = QPainterPath()
+    body.setFillRule(path.fillRule())
+    cut_any = False
+    for pts, closed in _lines(path):
+        walk = _Walk(pts, closed)
+        if closed or walk.length <= 0:
+            body.addPath(_path_of([(pts, closed)]))
+            continue
+        a, b = 0.0, walk.length
+        for which, kind, pct in (("start", start, start_size), ("end", end, end_size)):
+            if kind == "none":
+                continue
+            s = max(width * 4.0 * pct / 100.0, 0.5)
+            d = walk.length if which == "end" else 0.0
+            back = min(s, walk.length) * (1 if which == "end" else -1)
+            p, q = walk.at(d), walk.at(d - back * 0.5)
+            deg = math.degrees(math.atan2(p[1] - q[1], p[0] - q[0]))
+            heads.addPath(_arrow_head(kind, (float(p[0]), float(p[1])), deg, s, width))
+            if pull and kind in _PULL:
+                cut = min(s * _PULL[kind], walk.length / 2)
+                if which == "end":
+                    b = walk.length - cut
+                else:
+                    a = cut
+                cut_any = True
+        run = walk.stretch(a, b) if b > a else []
+        if len(run) >= 2:
+            body.addPath(_path_of([(run, False)]))
+    return (body if cut_any else path), heads
+
+
+def arrowed(layers, start="無", end="三角", size=100.0, pull=True, end_size=None):
+    """箭頭端點 (as Illustrator's 筆畫 > 箭頭): end marks of the kinds of ARROWS (a name or a key) at the start and the end of every open
+    outline, `size` percent (`end_size`: of the end's, when given) of 4 times its stroke width long (its fill's colour when it has no
+    stroke). `pull`: the line stops where a filled mark starts, so a round end does not poke out past the tip. Closed outlines get none.
+    Behind 修剪路徑, the arrow draws itself."""
+    out = []
+    for lay in layers:
+        w = lay.width if lay.stroke and lay.width > 0 else 4.0
+        body, heads = ends_of(lay.path, start, end, size, size if end_size is None else end_size, w, pull)
+        if heads.isEmpty():
+            out.append(lay)
+            continue
+        out.append(lay if body is lay.path else lay.styled(body))
+        out.append(Layer(heads, _ink(lay), None, 0.0))
+    return out
+
+
+def spiral(outer=300.0, inner=0.0, turns=5.0, degrees=0.0, colour=(1.0, 1.0, 1.0, 1.0), width=6.0, clockwise=True):
+    """螺旋線: a spiral from `inner` px out to `outer` px from the middle of the frame, `turns` times round, turned `degrees`, as a
+    `width` px line."""
+    import numpy as np
+    turns = min(max(turns, 0.05), 200.0)
+    n = max(8, int(turns * 72))
+    th = np.linspace(0.0, turns * 2 * math.pi, n + 1)
+    r = inner + (outer - inner) * th / th[-1]
+    sgn = 1.0 if clockwise else -1.0
+    a = sgn * th + math.radians(degrees)
+    pts = np.stack([r * np.cos(a), r * np.sin(a)], axis=1)
+    return [Layer(_path_of([(pts, False)]), None, tuple(colour), max(width, 0.1), "round", "center")]
+
+
+PATHFINDERS = (("切成每一塊", "divide"), ("剪除後方", "trim"), ("合併同色", "merge"), ("裁切", "crop"), ("減去後方", "minus_back"),
+               ("減去前方", "minus_front"))
+
+
+def _empty(path):
+    r = path.boundingRect()
+    return path.isEmpty() or r.width() * r.height() < 1e-6
+
+
+def pathfinder(layers, how="divide"):
+    """路徑管理員 (as Illustrator's 路徑管理員), on the outlines as they lie one over another (the later on top):
+    divide - cut into every piece where they overlap, each painted as the top one there; trim - each loses what the ones above cover;
+    merge - trim, then touching ones of the same paint become one; crop - everything cut to the top one, which goes away;
+    minus_back - the top one less all under it; minus_front - the bottom one less all above it."""
+    layers = [l for l in layers if not _empty(l.path)]
+    if len(layers) < 2:
+        return list(layers)
+    reg = lambda l: QPainterPath(l.path)
+    cut = lambda op, a, b: combine_paths(op, [a, b])
+    if how == "crop":
+        top = reg(layers[-1])
+        return [l.styled(p) for l in layers[:-1] for p in [cut("intersect", reg(l), top)] if not _empty(p)]
+    if how == "minus_back":
+        p = reg(layers[-1])
+        for l in layers[:-1]:
+            p = cut("subtract", p, reg(l))
+        return [layers[-1].styled(p)] if not _empty(p) else []
+    if how == "minus_front":
+        p = reg(layers[0])
+        for l in layers[1:]:
+            p = cut("subtract", p, reg(l))
+        return [layers[0].styled(p)] if not _empty(p) else []
+    if how == "divide":
+        pieces = []                                     # [(path, layer whose paint it has)]
+        for l in layers:
+            r = reg(l)
+            nxt = []
+            for p, owner in pieces:
+                rest, inter = cut("subtract", p, r), cut("intersect", p, r)
+                if not _empty(rest):
+                    nxt.append((rest, owner))
+                if not _empty(inter):
+                    nxt.append((inter, l))
+            fresh = r
+            for p, _o in pieces:
+                fresh = cut("subtract", fresh, p)
+            if not _empty(fresh):
+                nxt.append((fresh, l))
+            pieces = nxt
+        out = []
+        for p, owner in pieces:                         # (every island a piece of its own)
+            out += pieces_of(owner.styled(p))
+        return out
+    out = []                                            # (trim / merge: each less the ones above it)
+    for i, l in enumerate(layers):
+        p = reg(l)
+        for above in layers[i + 1:]:
+            p = cut("subtract", p, reg(above))
+        if not _empty(p):
+            out.append(l.styled(p))
+    if how == "merge":
+        merged = []
+        for l in out:
+            same = next((m for m in merged if _paint_key(m.fill) == _paint_key(l.fill) and _paint_key(m.stroke) == _paint_key(l.stroke)
+                         and m.path.boundingRect().adjusted(-1, -1, 1, 1).intersects(l.path.boundingRect())), None)
+            if same is None:
+                merged.append(l)
+            else:
+                merged[merged.index(same)] = same.styled(cut("union", same.path, l.path))
+        out = merged
+    return out
+
+
+def pieces_of(layer):
+    """The islands of one layer (an outline with the holes inside it), each a layer with its paint."""
+    return pieces([layer], SPLITS[1])

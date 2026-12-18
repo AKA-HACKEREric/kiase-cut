@@ -28,7 +28,7 @@ import os
 import types
 
 from shiboken6 import isValid
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag
 from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QMenu,
                                QPlainTextEdit, QPushButton, QToolButton, QVBoxLayout, QWidget)
@@ -44,7 +44,7 @@ from .segtabs import SegTabs
 from .curvefield import CurveField
 from .gradientbar import GradientEditor
 from .vfx_panel import FX_MIME, effect_mime
-from . import linkmark, look, searchbox, softdrag
+from . import icons, linkmark, look, searchbox, softdrag
 
 DEBOUNCE_MS = 350
 SOURCE_NAMES = ((N_("顏色"), None), (N_("圖片"), "image"), (N_("影片"), "video"), (N_("複合片段"), "compound"), (N_("軌道"), "track"))
@@ -779,6 +779,11 @@ class EffectsPanel(QWidget):
         elif p.type == "menu":
             box = ComboBox()
             box.addItems([say(c) for c in p.items])                  # (what is saved is p.items[index], never what is shown)
+            for i, c in enumerate(p.items):                          # (箭頭端點: each end mark drawn beside its name)
+                pic = icons.marker_choice_icon(p, c)
+                if pic is not None:
+                    box.setItemIcon(i, pic)
+                    box.setIconSize(QSize(40, 16))
             for i, c in enumerate(p.items):
                 box.setItemData(i, c, searchbox.ALSO_ROLE)           # (found by the choice's own word too: bigcombo)
             groups = menugroups.of(p.items)                          # (a long menu with groups opens them side by side: bigcombo)

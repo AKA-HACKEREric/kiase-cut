@@ -533,7 +533,8 @@ class MoreNodeTests(unittest.TestCase):
     layers = NodeTests.layers
 
     def test_every_new_node_gives_layers(self):
-        for op in ("appearance", "offset", "outline", "round", "reverse", "mirror", "array", "wave", "noise", "vertices", "movepoints", "simplify", "taper", "gradline", "scatter", "grid", "ripple", "twist", "bulge", "stagger", "inked", "random"):
+        for op in ("appearance", "offset", "outline", "round", "reverse", "mirror", "array", "wave", "noise", "vertices", "movepoints", "simplify", "taper", "gradline", "scatter", "grid", "ripple", "twist", "bulge", "stagger", "inked", "random",
+                   "subdivide", "smooth", "zigzag", "warp", "freedistort", "scribble", "dash", "arrow", "pathfinder"):
             eff, node = self.graph(op)
             self.assertTrue(self.layers(eff, node), op)
 
@@ -848,3 +849,147 @@ class MoreNodeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def circle(r=100.0, colour=(1.0, 0.0, 0.0, 1.0), x=0.0):
+    p = QPainterPath()
+    p.addEllipse(QRectF(x - r, -r, 2 * r, 2 * r))
+    return vector.Layer(p, colour)
+
+
+class IllustratorNodeTests(unittest.TestCase):
+    """The nodes after Illustrator's: 增加錨點, 平滑路徑, 鋸齒狀, 彎曲變形效果, 自由扭曲, 混合形狀, 形狀補間, 塗鴉, 虛線外框, 箭頭端點, 螺旋線, 路徑管理員."""
+    graph = NodeTests.graph
+    layers = NodeTests.layers
+
+    def anchors(self, lay):
+        return sum(len(pts) for pts, _h, _c in vector._anchors(lay.path))
+
+    def test_add_anchor_points_doubles_them_and_keeps_the_shape(self):
+        sq = vector.Layer(square().path, (1.0, 1.0, 1.0, 1.0))
+        out = vector.subdivided([sq], 2)[0]
+        self.assertEqual(self.anchors(out), 16)
+        self.assertEqual(out.path.boundingRect(), sq.path.boundingRect())
+        flower = vector.bulged([out], 60.0)[0]
+        self.assertGreater(self.anchors(flower), 4)
+
+    def test_smooth_rounds_a_square(self):
+        sq = vector.Layer(square().path, (1.0, 1.0, 1.0, 1.0))
+        out = vector.smoothed([sq], 100.0)[0]
+        self.assertGreater(out.path.boundingRect().width(), 101.0)        # (a curve through the corners: the sides bulge)
+        self.assertTrue(out.path.contains(QPointF(50.0, 50.0)))
+        self.assertEqual(vector.smoothed([sq], 0.0)[0].path.boundingRect(), sq.path.boundingRect())
+
+    def test_zigzag_goes_out_and_in(self):
+        out = vector.zigzagged([circle()], 10.0, 0, 30.0)[0]
+        r = out.path.boundingRect()
+        self.assertGreater(r.width(), 205.0)
+        self.assertGreater(self.anchors(out), 15)
+        moved = vector.zigzagged([circle()], 10.0, 0, 30.0, phase=50.0)[0]
+        self.assertNotEqual(vector.signature([out]), vector.signature([moved]))
+
+    def test_every_warp_bends_and_zero_does_nothing(self):
+        lay = vector.Layer(square(200.0).path, (1.0, 1.0, 1.0, 1.0))
+        before = vector.signature([lay])
+        for style in vector.WARPS:
+            out = vector.warped([lay], style, 50.0)
+            self.assertNotEqual(vector.signature(out), before, style)
+        self.assertEqual(vector.warped([lay], "弧形", 0.0), [lay])
+        self.assertEqual(tuple(ng.WARPS), vector.WARPS)
+
+    def test_flag_phase_moves_the_wave(self):
+        lay = vector.Layer(square(200.0).path, (1.0, 1.0, 1.0, 1.0))
+        a, b = vector.warped([lay], "旗形", 50.0, phase=0.0), vector.warped([lay], "旗形", 50.0, phase=90.0)
+        self.assertNotEqual(vector.signature(a), vector.signature(b))
+
+    def test_free_distort_moves_the_corners(self):
+        lay = vector.Layer(square(100.0).path, (1.0, 1.0, 1.0, 1.0))
+        out = vector.free_distorted([lay], (-50.0, -20.0), (0.0, 0.0), (30.0, 0.0), (0.0, 0.0))[0]
+        r = out.path.boundingRect()
+        self.assertAlmostEqual(r.left(), -50.0, delta=0.5)
+        self.assertAlmostEqual(r.top(), -20.0, delta=0.5)
+        self.assertAlmostEqual(r.right(), 130.0, delta=0.5)
+
+    def test_blend_makes_the_steps_between(self):
+        a, b = [circle(20.0, (1.0, 0.0, 0.0, 1.0), -200.0)], [vector.Layer(square(80.0).path, (0.0, 0.0, 1.0, 1.0))]
+        out = vector.blended(a, b, 3)
+        self.assertEqual(len(out), 5)
+        mid = out[2]
+        self.assertAlmostEqual(mid.fill[0], 0.5, delta=0.01)
+        xs = [l.path.boundingRect().center().x() for l in out]
+        self.assertEqual(xs, sorted(xs))
+        self.assertEqual(len(vector.blended(a, b, 3, ends=False)), 3)
+
+    def test_morph_ends_are_the_shapes(self):
+        a, b = [circle()], [vector.Layer(square(80.0).path, (0.0, 0.0, 1.0, 1.0))]
+        self.assertIs(vector.morphed(a, b, 0.0)[0], a[0])
+        self.assertIs(vector.morphed(a, b, 100.0)[0], b[0])
+        half = vector.morphed(a, b, 50.0)[0]
+        self.assertAlmostEqual(half.fill[2], 0.5, delta=0.01)
+
+    def test_blend_and_morph_nodes_take_two_inputs(self):
+        for op in ("blend", "morph"):
+            eff, node = self.graph(op)
+            self.assertIn(op, ng.DUAL_OPS)
+            self.assertEqual([lab for sock, lab in ng.sockets(eff["graph"]["nodes"][node]) if not sock.startswith(ng.PARAM)], ["起點形狀", "終點形狀"])
+            self.assertTrue(self.layers(eff, node))                        # (one input: it as it is)
+
+    def test_scribble_fills_with_strokes(self):
+        out = vector.scribbled([circle(100.0)], 30.0, 10.0, 2.0)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].fill, (1.0, 0.0, 0.0, 1.0))
+        area = vector.measure(out, "area")
+        self.assertGreater(area, 1000.0)
+        self.assertLess(area, 3.1416 * 100 * 100 * 0.6)                   # (strokes, not the whole disc)
+        boil = vector.scribbled([circle(100.0)], 30.0, 10.0, 2.0, phase=0.5)
+        self.assertNotEqual(vector.signature(out), vector.signature(boil))
+
+    def test_dash_gives_a_dashed_stroke(self):
+        out = vector.dashed([circle()], 20.0, 10.0, 5.0, "dot")[0]
+        self.assertEqual((out.fill, out.stroke, out.width), (None, (1.0, 0.0, 0.0, 1.0), 4.0))
+        self.assertEqual((out.dash.style, out.dash.length, out.dash.gap, out.dash.offset), ("dot", 20.0, 10.0, 5.0))
+        eff, node = self.graph("dash", style="點劃線")
+        self.assertEqual(self.layers(eff, node)[0].dash.style, "dashdot")
+
+    def test_arrowheads_on_open_lines_only(self):
+        out = vector.arrowed([line(0.0, 200.0)], "圓點", "三角", 100.0)
+        self.assertEqual(len(out), 2)
+        head = out[1].path.boundingRect()
+        self.assertAlmostEqual(head.right(), 200.0, delta=0.5)
+        self.assertAlmostEqual(head.left(), 0.0, delta=0.5)               # (the dot at the start: its tip at the line's end too)
+        body = out[0].path.boundingRect()
+        self.assertLess(body.right(), 200.0)                              # (the line pulled back at both ends)
+        self.assertGreater(body.left(), 0.0)
+        self.assertEqual(len(vector.arrowed([circle()], "三角", "三角")), 1)
+
+    def test_spiral_node_needs_no_input(self):
+        p = proj()
+        eff = edit.add_effect(p, "c1", fx.GRAPH)
+        node = edit.add_graph_node(p, "c1", eff["id"], {"type": "source", "kind": "vector", "op": "spiral"})
+        eff["params"][ng.param_key(node, "outer")] = 200.0
+        out = self.layers(eff, node)
+        self.assertEqual(len(out), 1)
+        self.assertAlmostEqual(out[0].path.boundingRect().width(), 400.0, delta=20.0)
+        self.assertEqual(ng.vecop_items(eff["graph"]["nodes"][node]), [])
+
+    def test_pathfinder(self):
+        three = [circle(100.0, (1.0, 0.0, 0.0, 1.0), -60.0), circle(100.0, (0.0, 1.0, 0.0, 1.0), 60.0)]
+        area = lambda ls: sum(vector.measure([l], "area") for l in ls)
+        whole = vector.measure(vector.combine("union", [[three[0]], [three[1]]]), "area")
+        divided = vector.pathfinder(three, "divide")
+        self.assertEqual(len(divided), 3)
+        self.assertAlmostEqual(area(divided), whole, delta=whole * 0.01)
+        trimmed = vector.pathfinder(three, "trim")
+        self.assertEqual(len(trimmed), 2)
+        self.assertAlmostEqual(area(trimmed), whole, delta=whole * 0.01)
+        crop = vector.pathfinder(three, "crop")
+        self.assertEqual([l.fill for l in crop], [(1.0, 0.0, 0.0, 1.0)])
+        self.assertEqual(vector.pathfinder(three, "minus_back")[0].fill, (0.0, 1.0, 0.0, 1.0))
+        self.assertEqual(vector.pathfinder(three, "minus_front")[0].fill, (1.0, 0.0, 0.0, 1.0))
+        same = [circle(100.0, (1.0, 0.0, 0.0, 1.0), -60.0), circle(100.0, (1.0, 0.0, 0.0, 1.0), 60.0)]
+        self.assertEqual(len(vector.pathfinder(same, "merge")), 1)
+        self.assertEqual(tuple(n for n, _ in vector.PATHFINDERS), ng.PATHFINDERS)
+
+    def test_new_presets_make_layers(self):
+        for key in ("scribble", "dashed", "arc", "flag", "fisheye", "gear", "cushion", "petals"):
+            self.assertIn(key, [k for k, _n, _c in fx.PATH_PRESETS])

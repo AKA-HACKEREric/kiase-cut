@@ -1,0 +1,138 @@
+"""箭頭端點 on a pen path clip (not a node): 起點端點 / 終點端點 and their sizes, drawn on the ends of its open parts; the inspector's
+lists show each mark."""
+import copy
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from kiasecut import assets, dashes, edit, render, svgimage, vector  # noqa: E402
+from test_edit import proj  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+
+
+def pen(closed=False, **fields):
+    nodes = [[0, 100, 0, 0, 0, 0], [300, 100, 0, 0, 0, 0]] + ([[150, 0, 0, 0, 0, 0]] if closed else [])
+    p, _c = assets.path_params([{"nodes": nodes, "closed": closed}])
+    p.update(stroke_on=True, stroke=6, stroke_color="#ff0000", stroke_align="center", **fields)
+    return assets.at(assets.normalize(p), 0)
+
+
+def ink_columns(q):
+    """The x range (px of the picture) where something is drawn."""
+    pad = assets.overflow(q)
+    im = svgimage.raster_text(assets.svg(q), q["w"] + 2 * pad, q["h"] + 2 * pad)
+    xs = [x for x in range(im.width()) if any(im.pixelColor(x, y).alpha() > 0 for y in range(im.height()))]
+    return min(xs), max(xs), im
+
+
+class EndMarkTests(unittest.TestCase):
+    def test_fields_exist_on_pen_paths_only(self):
+        q = pen()
+        self.assertEqual((q["stroke_start"], q["stroke_end"], q["stroke_start_size"], q["stroke_end_size"]), ("none", "none", 100, 100))
+        self.assertNotIn("stroke_end", assets.FIELDS["rect"])
+        self.assertEqual(assets.normalize(dict(pen(), stroke_end="nonsense"))["stroke_end"], "none")
+
+    def test_every_mark_draws_and_needs_room(self):
+        plain = pen()
+        self.assertFalse(assets.has_marks(plain))
+        for _name, key in dashes.MARKERS[1:]:
+            q = pen(stroke_end=key)
+            self.assertTrue(assets.has_marks(q), key)
+            self.assertGreater(assets.svg(q).count("<path"), assets.svg(plain).count("<path"), key)
+            self.assertGreater(assets.overflow(q), assets.overflow(plain), key)
+
+    def test_a_triangle_is_wider_than_the_line_at_its_end(self):
+        _l, _r, im = ink_columns(pen(stroke_end="triangle"))
+        x = im.width() - int(assets.overflow(pen(stroke_end="triangle"))) - 20      # (20 px back from the tip)
+        rows = [y for y in range(im.height()) if im.pixelColor(x, y).alpha() > 128]
+        self.assertGreater(len(rows), 12)                                   # (the line is 6 px; the head there 20 across)
+
+    def test_size_and_start(self):
+        small, big = pen(stroke_end="dot", stroke_end_size=50), pen(stroke_end="dot", stroke_end_size=300)
+        self.assertGreater(assets.overflow(big), assets.overflow(small))
+        body, heads = vector.ends_of(vector.parse_d(assets.outline_d(pen(), 300, 100)), "dot", "none", 100, 100, 6.0)
+        self.assertLess(heads.boundingRect().right(), 30.0)                 # (at the start only)
+
+    def test_closed_paths_get_none(self):
+        q = pen(closed=True, stroke_end="triangle", fill=False)
+        body, heads = vector.ends_of(vector.parse_d(assets.outline_d(q, q["w"], q["h"])), "none", "triangle", 100, 100, 6.0)
+        self.assertTrue(heads.isEmpty())
+
+    def test_marks_follow_a_path_effect(self):
+        from kiasecut import fx
+        p = proj()
+        c = edit.find(p, "c1")[1]
+        edit.add_effect(p, "c1", fx.PATHFX)
+        r = render.Renderer()
+        q0, q1 = pen(), pen(stroke_end="triangle")
+        plain = r.pathfx_asset(c, q0, q0["w"], q0["h"], q0["w"], q0["h"], 0)
+        marked = r.pathfx_asset(c, q1, q1["w"], q1["h"], q1["w"], q1["h"], 0)
+        self.assertIsNotNone(plain)
+        self.assertGreater(marked[1].height(), plain[1].height())          # (the head is wider than the line)
+
+    def test_node_menu_and_keys_agree(self):
+        from kiasecut import nodegraph as ng
+        self.assertEqual(ng.ARROWS, tuple(n for n, _k in dashes.MARKERS))
+        self.assertEqual(vector.marker_key("三角"), "triangle")
+        self.assertEqual(vector.marker_key("triangle"), "triangle")
+        self.assertEqual(vector.marker_key("?"), "none")
+
+
+class InspectorTests(unittest.TestCase):
+    def test_lists_show_each_mark_and_sizes_hide_without_one(self):
+        from kiasecut.ui.inspector import Inspector
+        p = proj()
+        clip = copy.deepcopy(edit.find(p, "c1")[1])
+        params, _c = assets.path_params([{"nodes": [[0, 0, 0, 0, 0, 0], [300, 100, 0, 0, 0, 0]], "closed": False}])
+        clip.update(id="pen1", asset=params)
+        ins = Inspector()
+        ins.show_clips([clip], 0, 30)
+        box = ins.widgets[("asset", "stroke_end")]
+        self.assertEqual(box.count(), len(dashes.MARKERS))
+        self.assertTrue(all(not box.itemIcon(i).isNull() for i in range(box.count())))
+        rows = ins._asset_rows
+        self.assertFalse(ins._asset_form.isRowVisible(rows["stroke_end_size"]))
+        clip["asset"]["stroke_end"] = "arrow"
+        ins.show_clips([clip], 0, 30)
+        self.assertTrue(ins._asset_form.isRowVisible(ins._asset_rows["stroke_end_size"]))
+
+    def test_the_arrowhead_nodes_menus_show_each_mark(self):
+        from kiasecut import nodegraph as ng
+        from kiasecut.ui import icons
+        d = ng.vecop_def({"type": "source", "kind": "vector", "op": "arrow"})
+        start, end = (next(q for q in d.params if q.name == n) for n in ("start", "end"))
+        self.assertTrue(all(icons.marker_choice_icon(q, c) is not None for q in (start, end) for c in q.items))
+        warp = next(q for q in ng.vecop_def({"type": "source", "kind": "vector", "op": "warp"}).params if q.name == "style")
+        self.assertIsNone(icons.marker_choice_icon(warp, warp.items[0]))
+
+    def test_the_node_and_the_effects_panel_draw_them(self):
+        from kiasecut import fx
+        from kiasecut.ui.node_editor import NodeEditor
+        from kiasecut.ui.effects_panel import EffectsPanel
+        p = proj()
+        c = edit.find(p, "c1")[1]
+        c["asset"] = assets.path_params([{"nodes": [[0, 0, 0, 0, 0, 0], [300, 100, 0, 0, 0, 0]], "closed": False}])[0]
+        eff = edit.add_effect(p, "c1", fx.PATHFX + ":arrow")                  # (a path effect of the one node, as its menu adds it)
+        ed = NodeEditor()
+        ed.resize(900, 500)
+        ed.show()
+        ed.show_clip(c)
+        APP.processEvents()
+        ed.view.viewport().grab()                                          # (draws the node, its menus with their marks)
+        panel = EffectsPanel()
+        panel.category = "path"
+        panel.show_clips([c], 0, 30)
+        for end in ("start", "end"):
+            box = panel.widgets[("fx:" + eff["id"], "expose." + end)]
+            self.assertEqual(box.count(), len(dashes.MARKERS))
+            self.assertFalse(box.itemIcon(1).isNull())
+
+if __name__ == "__main__":
+    unittest.main()

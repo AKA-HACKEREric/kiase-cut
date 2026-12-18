@@ -2541,8 +2541,9 @@ class Inspector(QWidget):
         if family == "particles":                         # (the particle system's settings, in groups: no colour of its own)
             fields = assets.FIELDS[family]
         if "fill" in fields:                              # the shape's own, then fill, then outline
-            own = tuple(f for f in fields if f not in assets.STROKE and f != "color")
-            fields = own + ("fill", "fill_type", "color") + tuple(f for f in assets.STROKE if f not in ("fill", "fill_type"))
+            own = tuple(f for f in fields if f not in assets.STROKE and f not in assets.MARKER_FIELDS and f != "color")
+            fields = (own + ("fill", "fill_type", "color") + tuple(f for f in assets.STROKE if f not in ("fill", "fill_type"))
+                      + tuple(f for f in assets.MARKER_FIELDS if f in fields))
         self._asset_form, self._asset_rows = form, {}
         for f in fields:
             info = assets.FIELD_INFO[f]
@@ -2583,8 +2584,14 @@ class Inspector(QWidget):
             elif info[1] == "choice":
                 box = ComboBox()
                 box.setPlaceholderText("--")
-                for i, (name, _v) in enumerate(info[2]):
-                    box.addItem(tr(name, "node"), i)
+                marks = f in ("stroke_start", "stroke_end")          # (箭頭端點: each choice shows its mark)
+                if marks:
+                    box.setIconSize(QSize(40, 16))
+                for i, (name, v) in enumerate(info[2]):
+                    if marks:
+                        box.addItem(icons.marker_icon(v, f == "stroke_start"), tr(name, "node"), i)
+                    else:
+                        box.addItem(tr(name, "node"), i)
                 box.activated.connect(lambda i, f=f: self._emit_now(self.paramEdited, "asset", f,
                                                                     assets.FIELD_INFO[f][2][i][1]))
                 self.widgets[("asset", f)] = box
@@ -2666,6 +2673,11 @@ class Inspector(QWidget):
             for f in ("stroke_dash_len", "stroke_dash_gap", "stroke_dash_offset", "stroke_cap"):
                 if f in rows:
                     form.setRowVisible(rows[f], dashed)
+        if form is not None:                                      # (an end mark's size: only when there is one)
+            for end in ("start", "end"):
+                if f"stroke_{end}_size" in rows:
+                    on = any(assets.clean(f"stroke_{end}", curves.value(k["asset"].get(f"stroke_{end}"), t)) != "none" for k, t in zip(clips, ts))
+                    form.setRowVisible(rows[f"stroke_{end}_size"], on)
         for pre in ("fill", "stroke"):
             col = "color" if pre == "fill" else "stroke_color"
             kinds = {assets.clean(pre + "_type", curves.value(k["asset"].get(pre + "_type"), t)) for k, t in zip(clips, ts)}

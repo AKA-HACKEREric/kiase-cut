@@ -1,4 +1,5 @@
-"""Handles on the preview for a 移動點 node: one on every point of its path, a drag writes the node's "edits"."""
+"""Handles on the preview for a 移動點 node: one on every point of its path, a drag writes the node's "edits"; for a 自由扭曲 node: one on
+each corner of its box, a drag writes that corner's move."""
 import os
 import sys
 import unittest
@@ -68,6 +69,39 @@ class MoveByHandTests(unittest.TestCase):
         eff, node = self.graph()
         eff["graph"]["nodes"][node]["op"] = "wave"
         self.assertIsNone(gizmos.node_effect(eff, node))
+
+
+class FreeDistortHandleTests(unittest.TestCase):
+    def graph(self):
+        eff, node = MoveByHandTests.graph(self)
+        eff["graph"]["nodes"][node]["op"] = "freedistort"
+        for k in ("tl", "tr", "br", "bl"):
+            eff["params"][ng.param_key(node, k)] = [0.0, 0.0]
+        return eff, node
+
+    def test_four_corners_and_a_drag_moves_one(self):
+        eff, node = self.graph()
+        e = gizmos.node_effect(eff, node)
+        self.assertEqual(e["filter"], gizmos.VECTOR_FREE)
+        hs = gizmos.handles(e, 0, 1920, 1080)
+        self.assertEqual([h["id"] for h in hs], ["tl", "tr", "br", "bl"])
+        tl = hs[0]
+        self.assertEqual((round(tl["local"][0]), round(tl["local"][1])), (-192, -108))
+        vals = gizmos.dragged(tl, (tl["local"][0] - 40.0, tl["local"][1] + 10.0), 1920, 1080, {})
+        self.assertEqual(vals, {"tl": [-40.0, 10.0]})
+        eff["params"][ng.param_key(node, "tl")] = vals["tl"]
+        moved = gizmos.handles(gizmos.node_effect(eff, node), 0, 1920, 1080)[0]
+        self.assertAlmostEqual(moved["local"][0], tl["local"][0] - 40.0, places=1)
+        lay = render.Renderer().vector_layers(eff, eff["graph"], node, 0, (1920, 1080), 30)[0]
+        box = lay.path.boundingRect()
+        self.assertAlmostEqual(box.left(), tl["local"][0] - 40.0, delta=0.6)   # (the node drew the corner where the handle says)
+
+    def test_a_linked_corner_has_no_handle(self):
+        eff, node = self.graph()
+        val = ng.add_node(eff["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/vector"})
+        eff["graph"]["links"].append({"from": val, "to": node, "socket": ng.PARAM + "br", "out": ""})
+        hs = gizmos.handles(gizmos.node_effect(eff, node), 0, 1920, 1080)
+        self.assertEqual([h["id"] for h in hs], ["tl", "tr", "bl"])
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QStyle, QStyleOptionButton, QGraphicsItem, QGraphi
 from .. import fx, nodegraph as ng, soundmeter
 from .. import theme
 from ..i18n import N_, tr
-from . import habits, motion, touch, touchsize
+from . import habits, icons, motion, touch, touchsize
 from .wrapdrag import WrapDrag
 from .node_style import GRIP, DASH, EDGE, FAR, FIELD_BG, FIELD_HOT, FIELD_LINE, GHOST, GHOST_IN, GHOST_ITEM, GRID, HEAD, INK, LABEL, LABEL_W, LINK_BORDER, LINK_COLOR, LINK_W, MAX_LINES, MIN_WIDTH, NODE_BODY, NODE_HEAD, PAD, PLOT_H, RAMP_INTERP, ROW, SELECT, SOCKET_COLORS, SOCKET_R, THUMB_H, WIDTH, WRONG, WRONG_FONT_PX, head_colour, number_text, type_color
 
@@ -1023,7 +1023,13 @@ class NodeItem(QGraphicsItem):
             box = self.field_rect(r)
             self._box(p, box, bg)
             p.setPen(text)
-            p.drawText(box.adjusted(6, 0, -14, 0), Qt.AlignVCenter | Qt.AlignLeft, self.say_choice(q, q.items[fx.menu_index(q, v)]) if q.items else "")
+            pic = icons.marker_choice_icon(q, q.items[fx.menu_index(q, v)]) if q.items else None
+            left = 6
+            if pic is not None:                              # (箭頭端點: the chosen end mark drawn before its name)
+                ih = min(16.0, box.height() - 4)
+                pic.paint(p, QRectF(box.left() + 5, box.center().y() - ih / 2, ih * 2.5, ih).toRect())
+                left += int(ih * 2.5) + 2
+            p.drawText(box.adjusted(left, 0, -14, 0), Qt.AlignVCenter | Qt.AlignLeft, self.say_choice(q, q.items[fx.menu_index(q, v)]) if q.items else "")
             p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
         elif q.type == "string":                            # (words: typed in the field - a value node's, valuenodes.py)
             box = self.field_rect(r)
