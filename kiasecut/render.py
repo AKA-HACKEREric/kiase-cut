@@ -483,6 +483,30 @@ class Renderer:
             return vector.iterated(layers, maps, num("depth", 3), bool(val("keep", False)))
         if op == "connect":
             return vector.connected(layers, bool(val("closed", False)), num("width", 4.0), num("smooth", 0.0), bool(val("fill", False)))
+        if op == "subdivide":
+            return vector.subdivided(layers, num("times", 1))
+        if op == "smooth":
+            return vector.smoothed(layers, num("amount", 100.0))
+        if op == "zigzag":
+            return vector.zigzagged(layers, num("size", 10.0), num("ridges", 4), num("spacing", 0.0), bool(val("smooth", False)), num("phase", 0.0))
+        if op == "warp":
+            return vector.warped(layers, val("style", nodegraph.WARPS[0]), num("bend", 50.0), num("hdist", 0.0), num("vdist", 0.0),
+                                 bool(val("vertical", False)), num("phase", 0.0))
+        if op == "freedistort":
+            corner = lambda name: tuple(float(c) for c in val(name, [0.0, 0.0])[:2])
+            return vector.free_distorted(layers, corner("tl"), corner("tr"), corner("br"), corner("bl"))
+        if op == "scribble":
+            return vector.scribbled(layers, num("angle", 30.0), num("spacing", 8.0), num("width", 2.0), num("overlap", 2.0), num("jitter", 20.0),
+                                    num("curvy", 30.0), num("seed", 0), num("phase", 0.0))
+        if op == "dash":
+            style = dict(vector.DASH_STYLES).get(val("style", nodegraph.DASH_STYLES[0]), "dash")
+            return vector.dashed(layers, num("length", 24.0), num("gap", 16.0), num("offset", 0.0), style, bool(val("round", True)), num("width", 0.0),
+                                 bool(val("keep_fill", False)))
+        if op == "arrow":
+            return vector.arrowed(layers, val("start", nodegraph.ARROWS[0]), val("end", nodegraph.ARROWS[1]), num("size", 100.0), bool(val("pull", True)),
+                                  num("end_size", num("size", 100.0)))
+        if op == "pathfinder":
+            return vector.pathfinder(layers, dict(vector.PATHFINDERS).get(val("how", nodegraph.PATHFINDERS[0]), "divide"))
         if op == "movepoints":
             off = val("offset", [0.0, 0.0])
             return vector.moved_points(layers, float(off[0]), float(off[1]), num("amount", 0.0), num("size", 80.0), num("seed", 0), num("phase", 0.0),
@@ -756,6 +780,10 @@ class Renderer:
                 path.lineTo(QPointF(half * math.cos(a), half * math.sin(a)))
                 col = tuple(float(c) for c in val("color", [1.0, 1.0, 1.0, 1.0]))
                 return [vector.Layer(path, None, col, float(val("width", 8.0)))]
+            if node.get("op") == "spiral":                                                 # (no input: a spiral round the middle)
+                val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
+                return vector.spiral(float(val("outer", 300.0)), float(val("inner", 0.0)), float(val("turns", 5.0)), float(val("angle", 0.0)),
+                                     tuple(float(c) for c in val("color", [1.0, 1.0, 1.0, 1.0])), float(val("width", 6.0)), bool(val("clockwise", True)))
             groups = [self.vector_layers(e, graph, links[sock], t, disp, fps, seen) for sock in nodegraph.vecop_sockets(node) if sock in links]
             op = nodegraph.vecop_of(node, nid, e["params"], t, get=vals.getter(nid))        # (a number into 運算 picks the option)
             if op == "move":
@@ -770,6 +798,13 @@ class Renderer:
                 socks = nodegraph.vecop_sockets(node)
                 shape, path = (self.vector_layers(e, graph, links[sk], t, disp, fps, seen) if sk in links else [] for sk in socks[:2])
                 return vector.bent(shape, path, bool(val("stretch", True)), float(val("offset", 0.0)), float(val("shift", 0.0)))
+            if op in ("blend", "morph"):
+                val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
+                socks = nodegraph.vecop_sockets(node)
+                a, b = (self.vector_layers(e, graph, links[sk], t, disp, fps, seen) if sk in links else [] for sk in socks[:2])
+                if op == "morph":
+                    return vector.morphed(a, b, float(val("amount", 50.0)))
+                return vector.blended(a, b, int(round(float(val("steps", 5)))), bool(val("ends", True)), float(val("ease", 0.0)))
             if op == "instance":
                 val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
                 socks = nodegraph.vecop_sockets(node)

@@ -399,17 +399,22 @@ VECOPS = (("add", "相加"), ("boolean", "布林運算"), ("rotate", "旋轉"), 
           ("simplify", "簡化路徑"), ("taper", "錐形線"), ("gradline", "漸變描邊"), ("inked", "變化線"), ("bend", "沿路徑變形"),
           ("scatter", "面積內取點"), ("grid", "網格取點"), ("ripple", "多重輪廓"), ("measure", "路徑量測"), ("iterate", "疊代"),
           ("loop_in", "迴圈起點"), ("loop_out", "迴圈終點"), ("iteration", "迴圈次數"), ("line", "線"),
-          ("for_in", "迴圈輸入"), ("for_out", "迴圈輸出"), ("pick_point", "取第幾個點"), ("point_count", "取點數量"))
+          ("for_in", "迴圈輸入"), ("for_out", "迴圈輸出"), ("pick_point", "取第幾個點"), ("point_count", "取點數量"),
+          ("subdivide", "增加錨點"), ("smooth", "平滑路徑"), ("zigzag", "鋸齒狀"), ("warp", "彎曲變形效果"), ("freedistort", "自由扭曲"),
+          ("blend", "混合形狀"), ("morph", "形狀補間"), ("scribble", "塗鴉"), ("dash", "虛線外框"), ("arrow", "箭頭端點"), ("spiral", "螺旋線"),
+          ("pathfinder", "路徑管理員"))
 SINGLE_OPS = ("rotate", "move", "scale", "trim", "points", "appearance", "offset", "outline", "round", "reverse", "mirror", "array",
               "wave", "noise", "twist", "bulge", "stagger", "random", "connect", "vertices", "movepoints", "simplify", "taper", "gradline", "inked", "scatter", "grid", "ripple", "measure", "iterate", "loop_in", "loop_out", "iteration",
-              "for_in", "for_out", "pick_point", "point_count")
+              "for_in", "for_out", "pick_point", "point_count",
+              "subdivide", "smooth", "zigzag", "warp", "freedistort", "scribble", "dash", "arrow", "pathfinder")
 MORE_OPS = SINGLE_OPS[5:]                                    # (the path nodes after 修剪路徑 / 沿路徑取點: render.path_effect)
-DUAL_OPS = ("instance", "bend")
+DUAL_OPS = ("instance", "bend", "blend", "morph")
 SINGLE_LABELS = {"loop_in": N_("起始"), "loop_out": N_("每一次做完的結果"), "for_in": N_("輸入"), "for_out": N_("結果"),
                  "pick_point": N_("點"), "point_count": N_("點")}
 ZONE_OUTPUTS = {"loop_in": (("", N_("形狀")), ("index", N_("第幾次"))),
                 "for_in": (("", N_("輸入")), ("prev", N_("上一次的輸出")), ("index", N_("第幾次")))}     # (path zone inputs)
-DUAL_LABELS = {"instance": (N_("取到的點"), N_("形狀")), "bend": (N_("形狀"), N_("路徑"))}                                    # the vector nodes with two inputs of their own: the points, the shape                    # the vector nodes that change one vector (the others take many)
+DUAL_LABELS = {"instance": (N_("取到的點"), N_("形狀")), "bend": (N_("形狀"), N_("路徑")), "blend": (N_("起點形狀"), N_("終點形狀")),
+               "morph": (N_("起點形狀"), N_("終點形狀"))}                                    # the vector nodes with two inputs of their own: the points, the shape                    # the vector nodes that change one vector (the others take many)
 ROTATE_ABOUT = ("自己的中心", "畫面中心", "錨點")          # (錨點: the anchor of the object the outlines came from)
 MEASURE_WHATS = ("長度", "面積", "寬", "高", "中心 X", "中心 Y", "點數", "輪廓數", "起點 X", "起點 Y", "終點 X", "終點 Y")
 SPLITS = ("照原本的各個輪廓", "每個字／形狀", "每個詞", "每一行")      # (逐項動起來's choices: vector.SPLITS the same)
@@ -417,6 +422,10 @@ KEEP_JOIN = "照原本的"
 JOINS = ("尖角", "圓角", "斜角")
 MIRROR_AXES = ("左右", "上下", "上下左右")
 BOOLEAN_OPS = (("聯集", "union"), ("差集", "subtract"), ("交集", "intersect"), ("排除", "xor"))
+WARPS = ("弧形", "下弧形", "上弧形", "拱形", "凸出", "旗形", "波浪形", "魚形", "上升", "魚眼", "膨脹", "擠壓", "扭轉")      # (vector.WARPS the same)
+DASH_STYLES = ("虛線", "點線", "點劃線")                                                                    # (vector.DASH_STYLES)
+ARROWS = tuple(n for n, _k in dashes.MARKERS)                                                            # (vector.ARROWS)
+PATHFINDERS = ("切成每一塊", "剪除後方", "合併同色", "裁切", "減去後方", "減去前方")                                # (vector.PATHFINDERS)
 _vecop_defs = {}
 
 
@@ -446,7 +455,7 @@ def is_vecop(node):
 
 
 NUMBER_OPS = ("measure", "iteration", "point_count")              # the vector nodes that give a number, not an outline
-NO_INPUT_OPS = ("iteration", "line")
+NO_INPUT_OPS = ("iteration", "line", "spiral")
 
 
 def is_number_node(node):
@@ -576,6 +585,37 @@ def vecop_def(node):
                                  fx.Param("seed", "int", 0, 0, 100000, "種子"), fx.Param("phase", "float", 0.0, -10000.0, 10000.0, "移動"),
                                  fx.Param("sel_from", "float", 0.0, 0.0, 100.0, "作用範圍 從 %"), fx.Param("sel_to", "float", 100.0, 0.0, 100.0, "作用範圍 到 %"),
                                  _hidden(fx.Param("edits", "float", [], -1e9, 1e9, "手動拖的點"))],
+                  "subdivide": [fx.Param("times", "int", 1, 0, 6, "次數（每次點數加倍）")],
+                  "smooth": [fx.Param("amount", "float", 100.0, 0.0, 200.0, "平滑 %")],
+                  "zigzag": [fx.Param("size", "float", 10.0, -1000.0, 1000.0, "大小 px"), fx.Param("ridges", "int", 4, 0, 200, "每段幾個起伏"),
+                             fx.Param("spacing", "float", 0.0, 0.0, 10000.0, "間距 px（0：用每段幾個）"), fx.Param("smooth", "bool", False, label="平滑（圓的起伏）"),
+                             fx.Param("phase", "float", 0.0, -100000.0, 100000.0, "沿著位移 %")],
+                  "warp": [fx.Param("style", "menu", WARPS[0], label="樣式", items=list(WARPS)), fx.Param("bend", "float", 50.0, -100.0, 100.0, "彎曲 %"),
+                           fx.Param("hdist", "float", 0.0, -100.0, 100.0, "水平透視 %"), fx.Param("vdist", "float", 0.0, -100.0, 100.0, "垂直透視 %"),
+                           fx.Param("vertical", "bool", False, label="上下方向"), fx.Param("phase", "float", 0.0, -36000.0, 36000.0, "相位 °（旗形、波浪形）")],
+                  "freedistort": [fx.Param("tl", "vec2", [0.0, 0.0], -10000.0, 10000.0, "左上角位移（px）"),
+                                  fx.Param("tr", "vec2", [0.0, 0.0], -10000.0, 10000.0, "右上角位移（px）"),
+                                  fx.Param("br", "vec2", [0.0, 0.0], -10000.0, 10000.0, "右下角位移（px）"),
+                                  fx.Param("bl", "vec2", [0.0, 0.0], -10000.0, 10000.0, "左下角位移（px）")],
+                  "blend": [fx.Param("steps", "int", 5, 0, 500, "中間幾個"), fx.Param("ends", "bool", True, label="包含兩端的形狀"),
+                            fx.Param("ease", "float", 0.0, 0.0, 100.0, "往兩端擠 %")],
+                  "morph": [fx.Param("amount", "float", 50.0, 0.0, 100.0, "比例 %")],
+                  "scribble": [fx.Param("angle", "float", 30.0, -3600.0, 3600.0, "角度 °"), fx.Param("spacing", "float", 8.0, 0.5, 1000.0, "間距 px"),
+                               fx.Param("width", "float", 2.0, 0.1, 1000.0, "線寬 px"), fx.Param("overlap", "float", 2.0, -1000.0, 1000.0, "超出邊緣 px"),
+                               fx.Param("jitter", "float", 20.0, 0.0, 300.0, "抖動 %"), fx.Param("curvy", "float", 30.0, 0.0, 100.0, "轉彎圓滑 %"),
+                               fx.Param("seed", "int", 0, 0, 100000, "種子"), fx.Param("phase", "float", 0.0, -100000.0, 100000.0, "抖動變化")],
+                  "dash": [fx.Param("style", "menu", DASH_STYLES[0], label="樣式", items=list(DASH_STYLES)),
+                           fx.Param("length", "float", 24.0, 0.1, 10000.0, "長度 px"), fx.Param("gap", "float", 16.0, 0.0, 10000.0, "間隔 px"),
+                           fx.Param("offset", "float", 0.0, -100000.0, 100000.0, "位移 px"), fx.Param("round", "bool", True, label="圓頭"),
+                           fx.Param("width", "float", 0.0, 0.0, 1000.0, "線寬 px（0：照原本的）"), fx.Param("keep_fill", "bool", False, label="留著填色")],
+                  "arrow": [fx.Param("start", "menu", ARROWS[0], label="起點", items=list(ARROWS)), fx.Param("end", "menu", ARROWS[1], label="終點", items=list(ARROWS)),
+                            fx.Param("size", "float", 100.0, 1.0, 1000.0, "起點大小 %"),
+                            fx.Param("end_size", "float", 100.0, 1.0, 1000.0, "終點大小 %"), fx.Param("pull", "bool", True, label="線縮到箭頭後面")],
+                  "spiral": [fx.Param("outer", "float", 300.0, 0.0, 100000.0, "外半徑 px"), fx.Param("inner", "float", 0.0, 0.0, 100000.0, "內半徑 px"),
+                             fx.Param("turns", "float", 5.0, 0.05, 200.0, "轉幾圈"), fx.Param("angle", "float", 0.0, -3600.0, 3600.0, "旋轉 °"),
+                             fx.Param("clockwise", "bool", True, label="順時針"),
+                             fx.Param("color", "color", [1.0, 1.0, 1.0, 1.0], label="顏色"), fx.Param("width", "float", 6.0, 0.0, 10000.0, "寬度 px")],
+                  "pathfinder": [fx.Param("how", "menu", PATHFINDERS[0], label="運算", items=list(PATHFINDERS))],
                   "scale": [fx.Param("factor", "vec2", [1.0, 1.0], 0.001, 1000.0, "縮放"),
                             fx.Param("about", "menu", ROTATE_ABOUT[0], label="以此為中心", items=list(ROTATE_ABOUT))]}.get(op, [])
         hit = _vecop_defs[op] = fx.FilterDef("vector:" + op, dict(VECOPS).get(op, "相加"), "", params, "路徑", "")

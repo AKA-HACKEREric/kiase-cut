@@ -69,7 +69,9 @@ BLENDER = {
     "Trim Curve": "@vector/trim", "Fillet Curve": "@vector/round", "Reverse Curve": "@vector/reverse", "Set Position": "@vector/movepoints",
     "Join Geometry": "@vector/add", "Mesh Boolean": "@vector/boolean", "Curve Length": "@vector/measure", "Sample Curve": "@vector/pick_point",
     "Trim Paths": "@vector/trim", "Merge Paths": "@vector/boolean", "Offset Path": "@vector/offset", "Round Corners": "@vector/round",
-    "Pucker & Bloat": "@vector/bulge", "Zig Zag": "@vector/wave", "Roughen": "@vector/noise", "Repeater": "@vector/array",
+    "Pucker & Bloat": "@vector/bulge", "Zig Zag": "@vector/zigzag", "Roughen": "@vector/noise", "Repeater": "@vector/array",
+    "Add Anchor Points": "@vector/subdivide", "Subdivide Curve": "@vector/subdivide", "Free Distort": "@vector/freedistort",
+    "Scribble": "@vector/scribble", "Arrowheads": "@vector/arrow", "Pathfinder": "@vector/pathfinder", "Spiral": "@vector/spiral",
     "Audio Spectrum": "@source/spectrum", "Audio Waveform": "@source/waveform", "Cell Pattern": "nodes/tex_cells",
     "Turbulent Noise": "nodes/tex_ae_fractal", "Fractal Noise": "nodes/tex_fractal_noise",
 }

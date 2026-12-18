@@ -666,6 +666,14 @@ PATH_PRESETS = (                 # (key, name, [(path node, its parameters)]): �
     ("soft", N_("圓潤的角"), [("round", {"radius": 60.0})]),
     ("fly", N_("逐字飛入"), [("stagger", {"progress": 50.0, "spread": 80.0, "move": [0.0, -60.0], "opacity": 0.0})]),
     ("jumble", N_("每個字各歪各的"), [("random", {"turn": 10.0, "move": [6.0, 6.0], "hue": 40.0})]),
+    ("scribble", N_("塗鴉填色"), [("scribble", {})]),
+    ("dashed", N_("虛線框"), [("dash", {})]),
+    ("arc", N_("弧形彎曲"), [("warp", {"style": "弧形", "bend": 40.0})]),
+    ("flag", N_("旗子"), [("warp", {"style": "旗形", "bend": 30.0})]),
+    ("fisheye", N_("魚眼鼓起"), [("warp", {"style": "魚眼", "bend": 50.0})]),
+    ("gear", N_("齒輪邊"), [("zigzag", {"size": 10.0, "spacing": 24.0})]),
+    ("cushion", N_("軟墊"), [("smooth", {"amount": 100.0})]),
+    ("petals", N_("十六瓣花"), [("subdivide", {"times": 2}), ("bulge", {"amount": 60.0})]),
 )
 GRAPHS = (GRAPH, PATHFX)         # the effects that are node graphs of one kind or the other
 
