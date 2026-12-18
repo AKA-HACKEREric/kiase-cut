@@ -13,7 +13,7 @@ import os
 import time
 
 from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPalette
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton, QRadioButton,
                                QSizePolicy, QToolButton, QVBoxLayout, QWidget)
@@ -407,6 +407,12 @@ class ExportProgress(QWidget):
         if obj is self.host and e.type() == QEvent.Resize:
             self.setGeometry(obj.rect())
         return False
+
+    def paintEvent(self, _e):
+        # (over the GPU preview, a QOpenGLWidget, autoFillBackground leaves the preview showing through)
+        p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(self.rect(), QColor(self.palette().color(QPalette.Window).rgb()))
 
     def done_frames(self):
         return min(self.frames, int(self.p * self.frames + 1e-6))
