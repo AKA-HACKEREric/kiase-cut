@@ -63,6 +63,7 @@ class Writer:
                       display_aspect_den=str(H // g), frame_rate_num=str(r.numerator), frame_rate_den=str(r.denominator),
                       colorspace="709")
         self.body = []
+        self.on_entry = {}              # producer id: filters that go on its playlist entry
         self.n = 0
         self.warnings = set()
 
@@ -131,8 +132,9 @@ class Writer:
             if m.get("duration_us"):
                 _prop(el, "length", self.f(m["duration_us"]) + 1)
             first = self.f(c.get("source_start_us", 0))
-            if c.get("freeze"):
-                fl = ET.SubElement(el, "filter", id=self._id("filter"))
+            if c.get("freeze"):                         # (on the playlist entry, not the producer: a freeze on the producer
+                fl = ET.Element("filter", id=self._id("filter"))   # reads its own producer again, melt 7.22 deadlocks)
+                self.on_entry.setdefault(el.get("id"), []).append(fl)
                 _prop(fl, "mlt_service", "freeze")
                 _prop(fl, "frame", 0)
                 _prop(fl, "shotcut:filter", "freezeFrame")
@@ -222,7 +224,8 @@ class Writer:
             if self.f(eff) > self.f(at):
                 ET.SubElement(pl, "blank", length=str(self.f(eff) - self.f(at)))
                 at = eff
-            self.body.append(el)
+            if el not in self.body:                    # (the clip after a transition was put in with it)
+                self.body.append(el)
             end_trim = 0
             mix = None
             if nxt is not None and nxt.get("transition") and T.end(c) == nxt["start_us"]:
@@ -231,7 +234,8 @@ class Writer:
                 fb, fd = self.f(before), self.f(d)
                 end_trim = fb
                 mix = (fb, fd)
-            ET.SubElement(pl, "entry", producer=el.get("id"), **{"in": str(a + cut_in), "out": str(b - end_trim)})
+            entry = ET.SubElement(pl, "entry", producer=el.get("id"), **{"in": str(a + cut_in), "out": str(b - end_trim)})
+            entry.extend(self.on_entry.get(el.get("id"), []))
             at = T.end(c) - T.us_of(end_trim, self.fps)
             if mix is not None:
                 fb, fd = mix
@@ -539,6 +543,8 @@ class Reader:
                 at += n
                 continue
             c = self.clip(x.get("producer"), a, b)
+            if c is not None and c["kind"] == "video" and any(_props(f).get("mlt_service") == "freeze" for f in x.findall("filter")):
+                c["freeze"] = True                      # (a freeze on the entry, as KiaseCut writes it)
             if c is not None and kind == "audio" and c["kind"] == "video":
                 c["kind"] = "audio"
                 c.pop("transform", None)

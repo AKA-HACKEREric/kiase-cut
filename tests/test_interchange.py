@@ -1,6 +1,7 @@
 """交換專案: a small project written to every format and read back (kiasecut/interchange), and files as other programs
 write them."""
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -367,8 +368,16 @@ class MeltPlaysIt(Base):
         run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:size=32x32", "-frames:v", "1",
             os.path.join(self.dir, "c.png"))
         self.p["width"], self.p["height"] = 64, 36
+        for comp in (self.p.get("compounds") or {}).values():      # (the timeline's own size is what is written: small, quick to render)
+            if comp.get("width"):
+                comp["width"], comp["height"] = 64, 36
         path = os.path.join(self.dir, "out.mlt")
         IC.export(self.p, path, "mlt")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('width="64" height="36"', text)
+        ids = re.findall(r'<producer id="([^"]+)"', text)
+        self.assertEqual(len(ids), len(set(ids)), ids)                  # (each producer once: the one after a transition was written twice)
         out = os.path.join(self.dir, "out.nut")
         try:                                             # (terminate_on_pause: older melt, 7.22 on the CI, otherwise waits at the end)
             r = subprocess.run(["melt", "-quiet", path, "-consumer", f"avformat:{out}", "vcodec=rawvideo", "acodec=pcm_s16le",
