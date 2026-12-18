@@ -269,12 +269,14 @@ TEXTS = {
 
     # -- 防手震 (stabilize.glsl, stabilize.py) ---------------------------------------------------------------------------
     "防手震": "Stabilize",
-    "讓晃動的影片變穩：在時間線上的影片片段按右鍵「防手震」會分析整段畫面（或用這個片段的追蹤點），之後這裡的設定都可以隨時改，不用重新分析。平滑：保留鏡頭本來的移動，只去掉抖動，秒數越大越穩；鎖定：像架在腳架上，停在第一格的位置。邊緣自動放大剛好蓋住露出來的空白，也可以選不放大（留空白）。片段自己的位置、縮放、旋轉不會被改，關掉這個效果就回到原本的樣子":
+    "讓晃動的影片變穩：在時間線上的影片片段按右鍵「防手震」會分析整段畫面（或用這個片段的追蹤點），之後這裡的設定都可以隨時改，不用重新分析。平滑：保留鏡頭本來的移動，只去掉抖動，秒數越大越穩；鎖定：像架在腳架上，停在第一格的位置。邊緣自動放大剛好蓋住露出來的空白（固定放大一個倍數，或是依晃動的大小慢慢放大縮小），也可以選不放大（留空白）。手機拍的快速晃動會讓畫面像果凍一樣歪，把果凍效應修正調高可以拉直。片段自己的位置、縮放、旋轉不會被改，關掉這個效果就回到原本的樣子":
         "Steadies shaky video: right-click a video clip on the timeline > Stabilize analyses the whole clip (or uses its track "
         "points); after that every setting here can change at any time without analysing again. Smooth keeps the camera's own "
         "moves and only takes the shake out (more seconds: steadier); Lock holds it as on a tripod, where the first frame is. "
-        "The edge is zoomed in just enough to hide the uncovered parts, or not zoomed (left empty). The clip's own position, "
-        "scale and rotation are not changed; switching the effect off brings the clip back as it was",
+        "The edge is zoomed in just enough to hide the uncovered parts (by one amount all through, or easing in and out with "
+        "the size of the shake), or not zoomed (left empty). Quick shakes make phone video wobble like jelly: turn Rolling "
+        "shutter fix up to straighten it. The clip's own position, scale and rotation are not changed; switching the effect "
+        "off brings the clip back as it was",
     "依據": "Based on",
     "自動分析": "Automatic analysis",
     "平滑（秒）": "Smoothing (s)",
@@ -285,6 +287,8 @@ TEXTS = {
     "自動放大": "Zoom in automatically",
     "不放大（留空白）": "No zoom (leave empty)",
     "再放大": "Zoom in more",
+    "動態放大": "Zoom with the shake",
+    "果凍效應修正": "Rolling shutter fix",
     "鎖定": "Lock",
 
     # -- time ------------------------------------------------------------------------------------------------------

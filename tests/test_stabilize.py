@@ -61,6 +61,42 @@ class Maths(unittest.TestCase):
         got = stabilize.fit_similarity(a, b)
         self.assertTrue(np.allclose(got, [A, B, *t], atol=1e-6))
 
+    def test_rolling_shutter_does_not_leak_into_the_turn(self):
+        rng = np.random.default_rng(3)
+        a = rng.random((40, 2)) * 300 - 150
+        ang, t, g, h = math.radians(1.0), (6.0, -3.0), 0.03, -0.01            # (a quick sideways move: x shears down the frame)
+        A, B = math.cos(ang), math.sin(ang)
+        b = np.stack([A * a[:, 0] - B * a[:, 1] + t[0] + g * a[:, 1], B * a[:, 0] + A * a[:, 1] + t[1] + h * a[:, 1]], 1)
+        plain = stabilize.fit_similarity(a, b)
+        self.assertGreater(abs(math.degrees(math.atan2(plain[1], plain[0])) - 1.0), 0.3)       # (the plain fit takes the shear for a turn)
+        got = stabilize.fit_similarity(a, b, rolling=True)
+        self.assertEqual(len(got), 4)
+        self.assertAlmostEqual(math.degrees(math.atan2(got[1], got[0])), 1.0, places=3)
+        self.assertTrue(np.allclose(got[2:], t, atol=1e-6))
+
+    def test_moving_zoom_follows_the_shake(self):
+        calm = [(0.0, 0.0, 0.0, 1.0)] * 60
+        big = [(0.06, -0.03, 2.5, 1.0)] * 10
+        corr = {i * 33333: m for i, m in enumerate(calm + big + calm)}
+        still = stabilize.needed_zoom(corr, 9 / 16)
+        zoom = stabilize.moving_zoom(corr, 9 / 16, 30, 0.5)
+        for t, m in corr.items():
+            self.assertGreaterEqual(zoom[t] + 1e-9, stabilize._zoom_for(m, 9 / 16))        # (never less than the frame needs)
+        self.assertAlmostEqual(max(zoom.values()), still, places=6)
+        self.assertEqual(zoom[0], 1.0)                                                      # (calm at the start: not zoomed at all)
+        path = [[t, -m[0], -m[1], -m[2], 1.0] for t, m in corr.items()]               # (the path that locking turns into corr)
+        got = stabilize.keys(path, {"mode": "鎖定", "edge": stabilize.EDGE_MOVING}, 30, 9 / 16)
+        self.assertTrue(curves.is_animated(got["zm"]))
+        got = stabilize.keys(path, {"mode": "鎖定", "edge": stabilize.EDGE_STILL}, 30, 9 / 16)
+        self.assertEqual(got["vx"], 0.0)                                                    # (rolling is 0: nothing keyed for it)
+
+    def test_rolling_keys_follow_the_speed(self):
+        path = [[i * 33333, 0.002 * i * i, 0.0, 0.0, 1.0] for i in range(20)]               # (speeding up sideways)
+        got = stabilize.keys(path, {"rolling": 0.5, "edge": stabilize.EDGE_NONE}, 30, 9 / 16)
+        vx = [k[1] for k in got["vx"]["keys"]]
+        self.assertAlmostEqual(vx[10], 0.5 * 0.002 * 2 * 10, places=4)
+        self.assertEqual(got["zm"], 1.0)
+
     def test_lock_and_smooth(self):
         path = [[i * 33333, 0.01 * math.sin(i), 0.0, 2.0 * math.sin(i * 0.5), 1.0] for i in range(60)]
         locked = stabilize.corrections(path, {"mode": "鎖定"}, 30)
@@ -177,6 +213,14 @@ class Shader(unittest.TestCase):
         out = eng.run(d, vals, pic)
         cols = np.nonzero(out[45, :, 0] > 128)[0]
         self.assertEqual((cols.min(), cols.max()), (60, 99))                            # (zoomed in about the middle)
+        vals.update(zm=1.0, vx=0.0625)                          # (a row lower down was taken later: put back by its row's share of the speed)
+        pic = np.zeros((80, 160, 4), np.uint8)
+        pic[:, 100:110] = 255                                   # (a white bar)
+        out = eng.run(d, vals, pic)
+        top = np.nonzero(out[10, :, 0] > 128)[0]
+        bottom = np.nonzero(out[70, :, 0] > 128)[0]
+        self.assertAlmostEqual(top.min() - bottom.min(), 7.5, delta=1.0)                # (a row lower down is read from further right: 10 px a frame's height)
+
 
 
 if __name__ == "__main__":

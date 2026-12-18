@@ -1611,7 +1611,7 @@ def set_param(proj, clip_id, group, key, value, t=None):
         value = max(0.01, float(value)) if key in ("w", "h") else float(value)
     h = _holder(c, group)
     if group.startswith("fx:") and _effect(c, group[3:]).get("filter") == "builtin:stabilize" and key in ("basis", "mode", "smoothing", "fix_pos",
-                                                                                                    "fix_rot", "fix_scale", "edge", "more_zoom"):
+                                                                                                    "fix_rot", "fix_scale", "rolling", "edge", "more_zoom"):
         from . import stabilize                         # 防手震: its settings make its keys again (no new analysis)
         h[key] = _coerce(value)
         stabilize.regenerate(c, _effect(c, group[3:]), float(proj.get("fps") or 30.0))

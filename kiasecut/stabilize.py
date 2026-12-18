@@ -4,7 +4,9 @@ into how each frame is moved back.
 Analysis (analyse): the clip's frames are read in order, grey and small (ANALYSE_W wide), and the camera's motion from each frame
 to the next is found as a similarity (move, turn, zoom): the whole frame matched first, smaller still, for the rough move; then a
 grid of patches is followed into the next frame (tracking.find) and a similarity fitted to them, the patches that disagree (a
-thing moving on its own) dropped. Chained, they are the camera's path:
+thing moving on its own) dropped. The fit has two unknowns more, the shear and stretch a quick move makes of a picture read row
+after row (rolling shutter): they stay out of the turn and the zoom, and when they are big the patches are looked for again where
+the fit puts them. Chained, they are the camera's path:
 
     e["analysis"] = {"source": "auto" | "track", "frames": [[clip time us, x, y, angle, scale], ...]}
 
@@ -13,9 +15,11 @@ scale: times. Or the path is the clip's 動態追蹤 points (track_path): one po
 
 Settings (the effect's parameters, SETTINGS; regenerate() runs after a change of any, no new analysis): 方式 平滑 (the path
 smoothed over 平滑 seconds: shakes go, the camera's own moves stay) or 鎖定 (as if on a tripod: the first frame's place), which
-of 位置 / 旋轉 / 縮放 to set right, and the edge: 自動放大 (zoomed in just so far that no frame shows its edge, times 再放大) or
-不放大 (what is uncovered is left empty). They become keyframes of the hidden parameters sx, sy, ang, sk (one a frame) and zm (the edge's zoom): the
-shader samples each frame through that move (stabilize.glsl). The clip's own 位置 / 縮放 / 旋轉 are never touched; switching the
+of 位置 / 旋轉 / 縮放 to set right, 果凍效應修正 (how much of a frame the camera takes to read its rows: the picture's speed times
+it puts each row back where it was at the frame's middle row's time), and the edge: 自動放大 (zoomed in just so far that no frame
+shows its edge, times 再放大, one zoom all through), 動態放大 (the same, but each stretch only as far as it needs, easing in and
+out) or 不放大 (what is uncovered is left empty). They become keyframes of the hidden parameters sx, sy, ang, sk (one a frame), zm
+(the edge's zoom) and vx, vy (the speed): the shader samples each frame through that move (stabilize.glsl). The clip's own 位置 / 縮放 / 旋轉 are never touched; switching the
 effect off shows the clip as it was.
 """
 import math
@@ -32,11 +36,14 @@ ROUGH_W = 160                     # and this wide for the rough move of the whol
 GRID = (8, 5)                     # patches across and down
 HALF = 12                         # a patch is 2 * HALF + 1 px (at ANALYSE_W)
 REACH = 10                        # px each patch looks round where the rough move puts it
+REFINE_REACH = 4                  # px the second look round where the fitted move puts each patch
 MIN_SCORE = 0.6                   # patches matched worse are not used
 ANCHOR_EVERY = 12                 # frames matched to the same anchor frame
 MOST_ZOOM = 2.0                   # 自動放大 never zooms in more than this
-SETTINGS = ("basis", "mode", "smoothing", "fix_pos", "fix_rot", "fix_scale", "edge", "more_zoom")
-KEYED = ("sx", "sy", "ang", "sk", "zm")
+ROLLING_FIT = True                # the match also fits a rolling-shutter shear (see fit_similarity)
+SETTINGS = ("basis", "mode", "smoothing", "fix_pos", "fix_rot", "fix_scale", "rolling", "edge", "more_zoom")
+KEYED = ("sx", "sy", "ang", "sk", "zm", "vx", "vy")
+EDGE_STILL, EDGE_MOVING, EDGE_NONE = "自動放大", "動態放大", "不放大（留空白）"
 
 
 class StabilizeError(tracking.TrackError):
@@ -45,31 +52,49 @@ class StabilizeError(tracking.TrackError):
 
 # ----- the motion of the camera ---------------------------------------------------------------------------------------------
 
-def fit_similarity(a, b):
-    """The similarity (A, B, tx, ty: x' = A x - B y + tx, y' = B x + A y + ty) taking points a (N x 2) to b; least squares,
-    then again without the points it misses by more than three times the median (at least 1.5 px). None with fewer than 3."""
+def _fit(a, b, rolling):
+    """fit_similarity's work: the answer with the shear and stretch after it when rolling (6 numbers), else 4; None when
+    there are too few points."""
     a, b = np.asarray(a, float), np.asarray(b, float)
     keep = np.ones(len(a), bool)
     sol = None
+    cols = 6 if rolling else 4
     for _ in range(3):
-        if keep.sum() < 3:
+        if keep.sum() < max(3, cols // 2 + 1):
             return sol
         x, y = a[keep, 0], a[keep, 1]
         n = len(x)
-        m = np.zeros((2 * n, 4))
-        m[0::2] = np.stack([x, -y, np.ones(n), np.zeros(n)], 1)
-        m[1::2] = np.stack([y, x, np.zeros(n), np.ones(n)], 1)
-        rhs = b[keep].reshape(-1)
-        sol = np.linalg.lstsq(m, rhs, rcond=None)[0]
-        A, B, tx, ty = sol
-        pred = np.stack([A * a[:, 0] - B * a[:, 1] + tx, B * a[:, 0] + A * a[:, 1] + ty], 1)
-        err = np.hypot(*(pred - b).T)
+        m = np.zeros((2 * n, cols))
+        m[0::2, :4] = np.stack([x, -y, np.ones(n), np.zeros(n)], 1)
+        m[1::2, :4] = np.stack([y, x, np.zeros(n), np.ones(n)], 1)
+        if rolling:
+            m[0::2, 4] = y                                  # (x' += g y, y' += h y)
+            m[1::2, 5] = y
+        sol = np.linalg.lstsq(m, b[keep].reshape(-1), rcond=None)[0]
+        err = np.hypot(*(_apply(sol, a) - b).T)
         limit = max(1.5, 3.0 * float(np.median(err[keep])))
         new = err <= limit
         if (new == keep).all():
             break
         keep = new
     return sol
+
+
+def _apply(sol, a):
+    """Points a (N x 2) moved by _fit's answer."""
+    A, B, tx, ty = sol[:4]
+    g, h = (sol[4], sol[5]) if len(sol) > 4 else (0.0, 0.0)
+    return np.stack([A * a[:, 0] - B * a[:, 1] + tx + g * a[:, 1], B * a[:, 0] + A * a[:, 1] + ty + h * a[:, 1]], 1)
+
+
+def fit_similarity(a, b, rolling=False):
+    """The similarity (A, B, tx, ty: x' = A x - B y + tx, y' = B x + A y + ty) taking points a (N x 2) to b; least squares,
+    then again without the points it misses by more than three times the median (at least 1.5 px). None with fewer than 3.
+    rolling: fitted with two more unknowns, a sideways shear and an up-down stretch that grow down the frame (what a camera that
+    reads its picture row after row makes of a quick move); they are left out of the answer, but they no longer leak into the turn
+    and the zoom."""
+    sol = _fit(a, b, rolling)
+    return None if sol is None else sol[:4]
 
 
 def compose(f, g):
@@ -105,26 +130,40 @@ def frame_motion(prev, cur, pred=(1.0, 0.0, 0.0, 0.0)):
     j, i = np.unravel_index(int(np.argmax(score)), score.shape)
     rough = (float((x0 + i - reach) - left) * k, float((y0 + j - reach) - top) * k)
     gx, gy = GRID
-    src, dst = [], []
     cx, cy = (w - 1) / 2, (h - 1) / 2
+    pats = []
     for a in range(gx):
         for b in range(gy):
             x = w * (0.1 + 0.8 * (a + 0.5) / gx)
             y = h * (0.1 + 0.8 * (b + 0.5) / gy)
             pat = tracking._crop(prev, int(round(x)), int(round(y)), HALF)
-            if pat.std() < 2.0:                     # (a flat patch says nothing)
-                continue
-            px, py = x - cx, y - cy                 # (where pred's turn and zoom, with the rough move, put it)
-            ex = pred[0] * px - pred[1] * py + rough[0] + cx
-            ey = pred[1] * px + pred[0] * py + rough[1] + cy
-            nx, ny, s = tracking.find(cur, pat, ex, ey, REACH)
+            if pat.std() >= 2.0:                    # (a flat patch says nothing)
+                pats.append((x - cx, y - cy, pat))
+
+    def follow(where, reach):                       # (the patches found near where(px, py), the good ones: src, dst)
+        src, dst = [], []
+        for px, py, pat in pats:
+            ex, ey = where(px, py)
+            nx, ny, s = tracking.find(cur, pat, ex + cx, ey + cy, reach)
             if s >= MIN_SCORE:
-                src.append((x - cx, y - cy))
+                src.append((px, py))
                 dst.append((nx - cx, ny - cy))
-    sol = fit_similarity(src, dst)
+        return src, dst
+
+    src, dst = follow(lambda px, py: (pred[0] * px - pred[1] * py + rough[0], pred[1] * px + pred[0] * py + rough[1]), REACH)
+    sol = _fit(src, dst, ROLLING_FIT)
+    # (a quick move shears the frame: a patch at its top or bottom is then further off than the reach, so when the fit says it
+    # shears, or lost many patches, they are looked for again, close, where the fit puts them)
+    sheared = sol is not None and ROLLING_FIT and max(abs(sol[4]), abs(sol[5])) * h / 2 > 2.0
+    if sol is not None and ROLLING_FIT and (sheared or len(src) < 0.75 * len(pats)):
+        near = _apply(sol, np.array([(px, py) for px, py, _ in pats]))
+        at = {(round(px, 3), round(py, 3)): tuple(q) for (px, py, _), q in zip(pats, near)}
+        src2, dst2 = follow(lambda px, py: at[(round(px, 3), round(py, 3))], REFINE_REACH)
+        if len(src2) >= 6:
+            sol = _fit(src2, dst2, True)
     if sol is None:
         return None
-    return tuple(float(v) for v in sol)
+    return tuple(float(v) for v in sol[:4])
 
 
 def analyse(clip, fps, progress=None, cancelled=None):
@@ -240,26 +279,41 @@ def corrections(path, settings, fps):
     return {int(p[0]): (float(x), float(y), float(r), math.exp(float(s))) for p, (x, y, r, s) in zip(path, d)}
 
 
-def needed_zoom(corr, aspect):
-    """How far a frame must be zoomed in (about its middle) so that none of corr's moves shows its edge; at most MOST_ZOOM."""
+def _zoom_for(move, aspect):
+    """How far a frame must be zoomed in (about its middle) so that this move (dx, dy, da, k) does not show its edge; at most MOST_ZOOM."""
     hw, hh = 0.5, 0.5 * aspect
     corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
-    worst = 1.0
-    for dx, dy, da, k in corr.values():
-        c, s = math.cos(math.radians(-da)), math.sin(math.radians(-da))
-        lo, hi = 1.0, MOST_ZOOM
-        inside = lambda z: all(abs(px) <= hw + 1e-9 and abs(py) <= hh + 1e-9 for px, py in _sampled(corners, dx, dy, c, s, k, z))
-        if inside(1.0):
-            continue
-        if all(abs(px) <= hw + 1e-9 and abs(py) <= hh + 1e-9 for px, py in _sampled(corners, dx, dy, c, s, k, hi)):
-            for _ in range(30):                      # (the smallest zoom whose corners all fall inside the frame)
-                mid = (lo + hi) / 2
-                if all(abs(px) <= hw + 1e-9 and abs(py) <= hh + 1e-9 for px, py in _sampled(corners, dx, dy, c, s, k, mid)):
-                    hi = mid
-                else:
-                    lo = mid
-        worst = max(worst, hi)
-    return min(worst, MOST_ZOOM)
+    dx, dy, da, k = move
+    c, s = math.cos(math.radians(-da)), math.sin(math.radians(-da))
+    inside = lambda z: all(abs(px) <= hw + 1e-9 and abs(py) <= hh + 1e-9 for px, py in _sampled(corners, dx, dy, c, s, k, z))
+    if inside(1.0):
+        return 1.0
+    lo, hi = 1.0, MOST_ZOOM
+    if inside(hi):
+        for _ in range(30):                          # (the smallest zoom whose corners all fall inside the frame)
+            mid = (lo + hi) / 2
+            if inside(mid):
+                hi = mid
+            else:
+                lo = mid
+    return hi
+
+
+def needed_zoom(corr, aspect):
+    """How far a frame must be zoomed in (about its middle) so that none of corr's moves shows its edge; at most MOST_ZOOM."""
+    return max([1.0] + [_zoom_for(m, aspect) for m in corr.values()])
+
+
+def moving_zoom(corr, aspect, fps, seconds):
+    """{t: zoom} each frame's own need, held over `seconds` either side (the biggest nearby) and smoothed, so the zoom eases in
+    for a big shake and out again after it, never less than the frame needs."""
+    ts = sorted(corr)
+    z = np.array([_zoom_for(corr[t], aspect) for t in ts])
+    sigma = max(1.0, seconds * fps / 3.0)
+    r = int(math.ceil(sigma * 3))
+    p = np.pad(z, r, mode="edge")
+    hold = np.array([p[i:i + 2 * r + 1].max() for i in range(len(z))])      # (the smoothing reaches no further than r: never below z)
+    return dict(zip(ts, _gauss(hold, sigma)))
 
 
 def _sampled(corners, dx, dy, c, s, k, zoom):
@@ -271,19 +325,41 @@ def _sampled(corners, dx, dy, c, s, k, zoom):
     return out
 
 
+def velocity(path):
+    """The picture's speed in each frame of the path, as fractions of the width a frame (x, y), a little smoothed."""
+    a = np.array([[p[1], p[2]] for p in path], float)
+    if len(a) < 3:
+        return np.zeros_like(a)
+    v = np.gradient(a, axis=0)
+    p = np.pad(v, ((1, 1), (0, 0)), mode="edge")
+    return 0.25 * p[:-2] + 0.5 * p[1:-1] + 0.25 * p[2:]
+
+
 def keys(path, settings, fps, aspect):
-    """{"sx" / "sy" / "ang" / "zm": keyframes} the shader reads, a key a frame (linear between)."""
+    """{"sx" / "sy" / "ang" / "sk" / "zm" / "vx" / "vy": keyframes} the shader reads, a key a frame (linear between)."""
     corr = corrections(path, settings, fps)
-    zoom = 1.0
-    if settings.get("edge", "自動放大") == "自動放大":
-        zoom = min(MOST_ZOOM * 2, needed_zoom(corr, aspect) * max(1.0, float(settings.get("more_zoom", 1.0))))
-    out = {k: [] for k in KEYED}
-    for t in sorted(corr):
+    edge = settings.get("edge", EDGE_STILL)
+    more = max(1.0, float(settings.get("more_zoom", 1.0)))
+    zoom = {t: 1.0 for t in corr}
+    if edge == EDGE_STILL:
+        zoom = {t: needed_zoom(corr, aspect) for t in corr}
+    elif edge == EDGE_MOVING:
+        seconds = float(settings.get("smoothing", 1.0)) if settings.get("mode", "平滑") != "鎖定" else 1.0
+        zoom = moving_zoom(corr, aspect, fps, max(0.3, seconds))
+    if edge in (EDGE_STILL, EDGE_MOVING):
+        zoom = {t: min(MOST_ZOOM * 2, z * more) for t, z in zoom.items()}
+    rolling = max(0.0, float(settings.get("rolling", 0.0)))
+    vel = velocity(path) * rolling
+    rows = {name: [] for name in KEYED}
+    for n, p in enumerate(path):
+        t = int(p[0])
         dx, dy, da, k = corr[t]
-        for name, v in (("sx", dx), ("sy", dy), ("ang", da), ("sk", k)):
-            out[name].append([t, round(v, 6), 0.0, 0.0, 0.0, 0.0])
-    got = {name: ({"keys": ks} if len(ks) > 1 else (ks[0][1] if ks else (1.0 if name == "sk" else 0.0))) for name, ks in out.items() if name != "zm"}
-    got["zm"] = round(zoom, 6)
+        for name, v in (("sx", dx), ("sy", dy), ("ang", da), ("sk", k), ("zm", zoom[t]), ("vx", vel[n][0]), ("vy", vel[n][1])):
+            rows[name].append([t, round(float(v), 6), 0.0, 0.0, 0.0, 0.0])
+    got = {}
+    for name, ks in rows.items():
+        flat = len(ks) < 2 or (name in ("zm", "vx", "vy") and all(abs(r[1] - ks[0][1]) < 1e-9 for r in ks))
+        got[name] = ks[0][1] if flat and ks else ({"keys": ks} if len(ks) > 1 else (1.0 if name in ("sk", "zm") else 0.0))
     return got
 
 
