@@ -86,8 +86,8 @@ def video_ranges(view):
         for c in project.walk_clips(view.get("tracks") or []):
             m = c.get("media") or {}
             if c.get("type") == "video" and m.get("path"):
-                a, b = project.source_time(c, 0), project.source_time(c, c.get("duration_us", 0))
-                out.setdefault(m["path"], []).append((int(min(a, b)), int(max(a, b))))
+                a, b = project.source_window(c)
+                out.setdefault(m["path"], []).append((int(a), int(b)))
     except Exception:                                    # (a clip this cannot read: the order proxies are made in is all that is lost)
         pass
     return out
@@ -431,6 +431,9 @@ class Worker(QObject):
                 if got is not None:
                     if not got[1]:
                         self.approx = True              # (the frame itself once the drag rests)
+                        tw = getattr(self.renderer, "tween", None)
+                        if tw is not None:
+                            tw.rough = True             # (補格 / backwards play: not kept)
                     return got[0]
             else:
                 img = self.readers.kept_at(path, us, w, h)

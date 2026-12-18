@@ -66,6 +66,12 @@ the keyframes are points on the line that can be dragged up / down (value) and s
 (time). The line's height is
 in dB: the top is +20 dB (1000 %), 0 dB (100 %) two thirds of the way up.
 
+曲線變速 on the timeline (時間軸上顯示速度曲線, a clip's right-click menu, for clips with a speed curve; speed_lines,
+not saved): the clip shows its speed curve in place of its volume line, in the scale of the curve's own editor
+(speedcurve.y_of: 1x - or with 可倒放 0 - across the middle). Drag a point (the first and last only up and down),
+double-click the line to add one, right-click a point to take it away; the edit is made on release
+(speedCurveEdited), the clip's length then follows.
+
 Groups (群組) show as a clip with a ▸ / ▾ at its left: click it (or double-click the group) to
 open or fold it. An open group's tracks lie under its track's row as lanes, its clips on them
 at their times; the track grows by the most lanes any open group on it needs (nested groups
@@ -122,6 +128,7 @@ from .. import theme
 from . import appevents, habits, inertia, mousebind, touch, touchsize, viewglide, wheel
 from .params import param_menu
 from .menukeys import Menu
+from .speedcurve import s_of, y_of
 from .wrapdrag import WrapDrag
 
 US = 1_000_000
@@ -339,6 +346,7 @@ class Timeline(QWidget):
     markerMoved = Signal(str, int)                   # marker id, its new time us
     markerAction = Signal(str, str)                  # "rename" | "delete" | "color" | "color:#rrggbb", marker id
     volumeEdited = Signal(str, object)               # clip id, new volume (number or {"keys": ...})
+    speedCurveEdited = Signal(str, list)             # clip id, its 曲線變速's new points
     moveRequested = Signal(str, int, str)            # clip id, start us, track id
     trimRequested = Signal(str, str, int)            # clip id, "start" | "end", time us
     trimManyRequested = Signal(list, str, int)       # clip ids, "start" | "end", how far every one's edge moves (us)
@@ -390,6 +398,7 @@ class Timeline(QWidget):
         self._primary = None
         self.selected_ids = set()
         self.selected_tracks = set()               # ids of the tracks picked by their headers
+        self.speed_lines = set()                   # ids of the clips showing their 曲線變速 in place of the volume line
         self.track_anchor = None                   # the track a Shift+click selects from
         self.band = None                           # selection box (QRectF) while dragging
         self.glide = viewglide.ViewGlide(self, self._glide_pan, scale=GLIDE_SCALE)    # (the view goes on a little after a middle-button drag)
@@ -1983,7 +1992,10 @@ class Timeline(QWidget):
         if row is None:
             row = next((i for i, t in enumerate(self.rows) if c in t["clips"]), None)
         if row is not None and not ghost and abs(self.tops[row] - y) < 0.5 and r.width() >= 6:     # (a line of a few px: not worth a clip state)
-            self._draw_volume(p, c, row, r)
+            if self._speed_line(c):
+                self._draw_speed(p, c, row, r)
+            else:
+                self._draw_volume(p, c, row, r)
         if c.get("beat", {}).get("on") and r.height() > 10:
             # BPM alignment: a tick per grid line along the top, longer and yellow on the beat
             # (the grid moves with a dragged clip)
@@ -2146,6 +2158,85 @@ class Timeline(QWidget):
             text = "-∞ dB" if g <= 1e-5 else f"{20 * math.log10(g):+.1f} dB"
             p.setPen(theme.q("text"))
             p.drawText(QRectF(d["x"] + 8, band[0] - 2, 90, 14), Qt.AlignLeft | Qt.AlignVCenter, text)
+        p.restore()
+
+    # -- 曲線變速 line ------------------------------------------------------------------------------
+    def _speed_line(self, c):
+        return c["id"] in self.speed_lines and bool(c.get("speed_curve"))
+
+    def toggle_speed_line(self, c):
+        self.speed_lines ^= {c["id"]}
+        self.update()
+
+    def _speed_band(self, c, row):
+        """(top, bottom) of the area the speed line moves in, or None."""
+        top, bottom = self.tops[row] + 5, self.tops[row] + self.row_h(row) - 7
+        return (top, bottom) if bottom - top >= 10 else None
+
+    def _speed_points(self, c):
+        d = self.drag
+        if d and d["mode"] == "speedkey" and d["clip"] is c:
+            return d["pts"]
+        return c["speed_curve"]["points"]
+
+    def _speed_px(self, c, band, u, s):
+        x = self._x((c["start_us"] + u * c["duration_us"]) / US)
+        return QPointF(x, band[1] - y_of(s, project.curve_reverses(c)) * (band[1] - band[0]))
+
+    def _speed_hit(self, pos):
+        """(clip, row, point index or None: on the line) of a speed line under pos, or None."""
+        row = self._row_at(pos.y())
+        if row is None or pos.x() < self.header_w or project.locked(self.rows[row]):
+            return None
+        for c in self.rows[row]["clips"]:
+            if not self._speed_line(c):
+                continue
+            band = self._speed_band(c, row)
+            x0, x1 = self._x(c["start_us"] / US), self._x((c["start_us"] + c["duration_us"]) / US)
+            if band is None or not x0 - 5 <= pos.x() <= x1 + 5:
+                continue
+            pts = c["speed_curve"]["points"]
+            for i, (u, sp) in enumerate(pts):
+                q = self._speed_px(c, band, u, sp)
+                if abs(q.x() - pos.x()) <= 5 and abs(q.y() - pos.y()) <= 5:
+                    return c, row, i
+            u = (pos.x() - x0) / max(1.0, x1 - x0)
+            if 0 < u < 1 and abs(self._speed_px(c, band, u, project.curve_speed_at(pts, u)).y() - pos.y()) <= 5:
+                return c, row, None
+        return None
+
+    def _draw_speed(self, p, c, row, r):
+        band = self._speed_band(c, row)
+        if band is None:
+            return
+        pts = self._speed_points(c)
+        signed = project.curve_reverses(c)
+        x0, x1 = max(r.left(), self.header_w), min(r.right(), self.width())
+        cx0, cx1 = self._x(c["start_us"] / US), self._x((c["start_us"] + c["duration_us"]) / US)
+        p.save()
+        p.setClipRect(r)
+        mid = self._speed_px(c, band, 0, 0.0 if signed else 1.0).y()
+        p.setPen(QPen(theme.q("border"), 1, Qt.DotLine))
+        p.drawLine(QPointF(x0, mid), QPointF(x1, mid))
+        line = []
+        x = x0
+        while True:
+            u = (x - cx0) / max(1.0, cx1 - cx0)
+            line.append(QPointF(x, self._speed_px(c, band, u, project.curve_speed_at(pts, u)).y()))
+            if x >= x1:
+                break
+            x = min(x + 3, x1)
+        p.setPen(QPen(theme.q("info"), 1.6))
+        p.drawPolyline(QPolygonF(line))
+        d = self.drag if self.drag and self.drag["mode"] == "speedkey" and self.drag["clip"] is c else None
+        p.setPen(QPen(QColor("#111114"), 1))
+        for i, (u, sp) in enumerate(pts):
+            q = self._speed_px(c, band, u, sp)
+            p.setBrush(QColor("#ffb347") if d is not None and d["i"] == i else theme.q("info"))
+            p.drawEllipse(q, 3.5, 3.5)
+        if d is not None and d["moved"]:
+            p.setPen(theme.q("text"))
+            p.drawText(QRectF(d["x"] + 8, band[0] - 2, 90, 14), Qt.AlignLeft | Qt.AlignVCenter, f"{pts[d['i']][1]:.2f}x")
         p.restore()
 
     # -- mouse ----------------------------------------------------------------------------------
@@ -2333,8 +2424,15 @@ class Timeline(QWidget):
             return
         if self.picked_transition:                               # (a press anywhere else lets the block go)
             self.pick_transition(None)
+        sh = self._speed_hit(pos) if mods == Qt.NoModifier else None
+        if sh is not None and sh[2] is not None:                 # 曲線變速 line: a point
+            c, row, i = sh
+            self.select(c)
+            self.drag = {"clip": c, "mode": "speedkey", "row": row, "i": i, "y0": pos.y(), "x0": pos.x(), "x": pos.x(),
+                         "pts": [list(q) for q in c["speed_curve"]["points"]], "moved": False}
+            return
         vh = self._vol_hit(pos, alt=mods == Qt.AltModifier) if mods in (Qt.NoModifier, Qt.AltModifier) else None
-        if vh is not None:
+        if vh is not None and not self._speed_line(vh[1]):
             kind, c, row, i = vh
             self.select(c)
             vol = copy.deepcopy(c.get("volume", 1.0))
@@ -2468,8 +2566,12 @@ class Timeline(QWidget):
             if tx is not None:
                 self.setCursor(Qt.SizeHorCursor if tx[2] != "body" else Qt.ArrowCursor)
                 return
+            sh = self._speed_hit(pos) if self.proj else None
+            if sh is not None:
+                self.setCursor(Qt.SizeAllCursor if sh[2] is not None else Qt.PointingHandCursor)
+                return
             vh = self._vol_hit(pos, alt=bool(e.modifiers() & Qt.AltModifier)) if self.proj else None
-            if vh is not None:
+            if vh is not None and not self._speed_line(vh[1]):
                 self.setCursor(Qt.SizeAllCursor if vh[0] == "volkey" else Qt.SizeVerCursor)
                 return
             _, c, zone = self._hit(pos) if self.proj else (None, None, None)
@@ -2542,6 +2644,22 @@ class Timeline(QWidget):
             self.mark_in = round(a / US * self.fps)
             self.mark_out = max(self.mark_in, round(b / US * self.fps) - 1)
             self.marksChanged.emit()
+            self.update()
+            return
+        if d["mode"] == "speedkey":
+            if not d["moved"] and abs(pos.y() - d["y0"]) + abs(pos.x() - d["x0"]) < DRAG_PX:
+                return
+            d["moved"] = True
+            d["x"] = pos.x()
+            c, pts, i = d["clip"], d["pts"], d["i"]
+            band = self._speed_band(c, d["row"])
+            if band is not None:
+                sp = s_of((band[1] - pos.y()) / max(1.0, band[1] - band[0]), project.curve_reverses(c))
+                u = pts[i][0]
+                if 0 < i < len(pts) - 1:                   # (the ends stay at the clip's start and end)
+                    x0, x1 = self._x(c["start_us"] / US), self._x((c["start_us"] + c["duration_us"]) / US)
+                    u = min(pts[i + 1][0] - 0.01, max(pts[i - 1][0] + 0.01, (pos.x() - x0) / max(1.0, x1 - x0)))
+                pts[i] = [round(u, 4), round(sp, 4)]
             self.update()
             return
         if d["mode"] in ("vol", "volkey"):
@@ -2815,6 +2933,11 @@ class Timeline(QWidget):
             self.setCursor(Qt.ArrowCursor)
             if not d["moved"]:
                 self._menu(e.position().toPoint(), e.globalPosition().toPoint())
+            return
+        if d and d["mode"] == "speedkey":
+            if d["moved"]:
+                self.speedCurveEdited.emit(d["clip"]["id"], d["pts"])
+            self.update()
             return
         if d and d["mode"] in ("vol", "volkey"):
             if d["moved"]:
@@ -3096,6 +3219,12 @@ class Timeline(QWidget):
         if tx is not None:                               # 轉場: its block's own menu
             self._tx_menu(tx[1], global_pos)
             return
+        sh = self._speed_hit(QPointF(pos))
+        if sh is not None and sh[2] is not None:            # 曲線變速 line: a point (not the first nor the last) goes
+            pts = sh[0]["speed_curve"]["points"]
+            if 0 < sh[2] < len(pts) - 1:
+                self.speedCurveEdited.emit(sh[0]["id"], [q for j, q in enumerate(pts) if j != sh[2]])
+                return
         row, c, _ = self._hit(QPointF(pos))
         if row is None:
             menu = Menu(self)
@@ -3200,6 +3329,10 @@ class Timeline(QWidget):
                     menu.addSeparator()
                 else:
                     menu.addAction(it[0], lambda a=it[1]: self.clipAction.emit(a, c["id"]))
+            if c.get("speed_curve"):
+                menu.addSeparator()
+                menu.addAction(tr("✓ 時間軸上顯示速度曲線") if c["id"] in self.speed_lines else tr("時間軸上顯示速度曲線"),
+                               lambda: self.toggle_speed_line(c))
             if len(streams) > 1:                              # 音軌: which of the file's sound streams plays
                 menu.addSeparator()
                 sub = menu.addMenu(tr("音軌", "timeline"))
@@ -3312,6 +3445,16 @@ class Timeline(QWidget):
             self.markerAction.emit("rename", mk["id"])
             return
         if self._tx_hit(e.position()) is not None:     # (a transition's block: nothing under it is entered)
+            return
+        sh = self._speed_hit(e.position())
+        if sh is not None:                             # 曲線變速 line: a new point there
+            sc, _row, i = sh
+            if i is None:
+                pts = sc["speed_curve"]["points"]
+                x0, x1 = self._x(sc["start_us"] / US), self._x((sc["start_us"] + sc["duration_us"]) / US)
+                u = (e.position().x() - x0) / max(1.0, x1 - x0)
+                self.drag = None
+                self.speedCurveEdited.emit(sc["id"], sorted(pts + [[round(u, 4), round(project.curve_speed_at(pts, u), 4)]]))
             return
         row, c, _ = self._hit(e.position())
         if row is None:

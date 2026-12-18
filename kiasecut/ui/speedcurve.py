@@ -1,12 +1,14 @@
 """曲線變速's own editor (not the keyframe curves): the clip from its start (left) to its end
 (right), the speed up the side in log scale (0.1x - 10x, 1x in the middle). Drag a point (the
 first and last only up and down), double-click to add one, right-click one to take it away;
-the clip's new length shows under it as the points move, and the edit is made on release."""
+the clip's new length shows under it as the points move, and the edit is made on release. With 可倒放 the side runs
+from -10x (bottom) through 0 (the middle: the picture holds) to 10x, each half in log scale but for a narrow linear band
+round 0 (y_of); the timeline's speed line (timeline.py) uses the same scale."""
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .. import theme
 from .. import project
@@ -14,6 +16,32 @@ from ..i18n import tr
 
 LO, HI = math.log(project.CURVE_MIN), math.log(project.CURVE_MAX)
 GRID = (0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0)
+GRID_SIGNED = (10.0, 1.0, 0.0, -1.0, -10.0)
+BAND = 0.08                                     # 可倒放: the share of each half that is linear, round 0 (|speed| under 0.1)
+
+
+def y_of(s, signed=False):
+    """Where speed s is up the side, 0 (bottom) - 1 (top)."""
+    if not signed:
+        return (math.log(min(project.CURVE_MAX, max(project.CURVE_MIN, s))) - LO) / (HI - LO)
+    a = min(project.CURVE_MAX, abs(s))
+    h = a / project.CURVE_MIN * BAND if a <= project.CURVE_MIN else BAND + (1 - BAND) * (math.log(a) - LO) / (HI - LO)
+    return 0.5 + math.copysign(h, s) / 2
+
+
+def s_of(y, signed=False):
+    """The speed at y (0 - 1) up the side (y_of's inverse); 1x (and with signed -1x and 0) snap."""
+    y = min(1.0, max(0.0, y))
+    if not signed:
+        s = math.exp(LO + y * (HI - LO))
+        return 1.0 if abs(math.log(s)) < 0.04 else s
+    h = abs(y - 0.5) * 2
+    a = h / BAND * project.CURVE_MIN if h <= BAND else math.exp(LO + (h - BAND) / (1 - BAND) * (HI - LO))
+    if h < 0.012:
+        return 0.0
+    if abs(math.log(max(a, 1e-9))) < 0.04:
+        a = 1.0
+    return a if y >= 0.5 else -a
 
 
 class CurveField(QWidget):
@@ -25,6 +53,7 @@ class CurveField(QWidget):
         self.points = [[0.0, 1.0], [1.0, 1.0]]
         self.drag = None
         self.playhead = None                     # 0 - 1 along the clip, or None
+        self.signed = False                      # 可倒放: the side goes down to -10x
         self.setMinimumHeight(150)
         self.setMouseTracking(True)
 
@@ -33,13 +62,12 @@ class CurveField(QWidget):
 
     def to_px(self, u, s):
         r = self.area()
-        return QPointF(r.left() + u * r.width(), r.bottom() - (math.log(s) - LO) / (HI - LO) * r.height())
+        return QPointF(r.left() + u * r.width(), r.bottom() - y_of(s, self.signed) * r.height())
 
     def from_px(self, p):
         r = self.area()
         u = min(1.0, max(0.0, (p.x() - r.left()) / r.width()))
-        s = math.exp(LO + min(1.0, max(0.0, (r.bottom() - p.y()) / r.height())) * (HI - LO))
-        return u, s
+        return u, s_of((r.bottom() - p.y()) / r.height(), self.signed)
 
     def set_points(self, points):
         if self.drag is None:
@@ -52,9 +80,10 @@ class CurveField(QWidget):
         p.fillRect(self.rect(), theme.q("bar"))
         r = self.area()
         p.fillRect(r, theme.q("raised"))
-        for s in GRID:
+        for s in GRID_SIGNED if self.signed else GRID:
             y = self.to_px(0, s).y()
-            p.setPen(QPen(theme.q("frame" if s == 1.0 else "border"), 1, Qt.SolidLine if s == 1.0 else Qt.DotLine))
+            main = s == 1.0 or self.signed and s == 0.0
+            p.setPen(QPen(theme.q("frame" if main else "border"), 1, Qt.SolidLine if main else Qt.DotLine))
             p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
             p.setPen(theme.q("text_muted"))
             p.drawText(QRectF(0, y - 8, 30, 16), Qt.AlignRight | Qt.AlignVCenter, f"{s:g}x")
@@ -113,8 +142,6 @@ class CurveField(QWidget):
             u = self.points[i][0]                          # (the ends stay at the clip's start and end)
         else:
             u = min(self.points[i + 1][0] - 0.01, max(self.points[i - 1][0] + 0.01, u))
-        if abs(math.log(s)) < 0.04:                        # (1x snaps)
-            s = 1.0
         self.points[i] = [round(u, 4), round(s, 4)]
         self.update()
         self.moved.emit([list(p) for p in self.points])
@@ -127,8 +154,8 @@ class CurveField(QWidget):
 
 
 class SpeedCurveEditor(QWidget):
-    """The field, the length it gives, and 重設 (flat at 1x)."""
-    curveChosen = Signal(list)
+    """The field, the length it gives, 可倒放 and 重設 (flat at 1x)."""
+    curveChosen = Signal(object)                 # points, or {points (None: as they are), reverse}
 
     def __init__(self):
         super().__init__()
@@ -136,27 +163,37 @@ class SpeedCurveEditor(QWidget):
         self.span_us = 0.0                               # the part of the source the clip plays
         self.length = QLabel()
         self.length.setStyleSheet(theme.sheet("color: @text_muted;"))
+        self.reverse = QCheckBox(tr("可倒放"))
+        self.reverse.setToolTip(tr("速度可以拉到 0 以下：0 是畫面停住，負的是倒著播（聲音也倒著）"))
+        self.reverse.clicked.connect(lambda v: self.curveChosen.emit({"points": None, "reverse": bool(v)}))
         reset = QPushButton(tr("重設"))
         reset.setToolTip(tr("全部回到 1x"))
         reset.clicked.connect(lambda: self.curveChosen.emit([[u, 1.0] for u, _s in self.field.points]))
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(self.length, 1)
+        row.addWidget(self.reverse)
         row.addWidget(reset)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.field)
         lay.addLayout(row)
         self.field.moved.connect(self._show_length)
-        self.field.committed.connect(self.curveChosen)
+        self.field.committed.connect(lambda pts: self.curveChosen.emit(pts))
 
     def show_clip(self, c, t_us):
         sc = c.get("speed_curve") or {}
         self.field.set_points(sc.get("points") or [[0.0, 1.0], [1.0, 1.0]])
+        self.field.signed = bool(sc.get("reverse"))
+        self.reverse.setChecked(self.field.signed)
         self.span_us = c["duration_us"] * project.speed(c)
         self.field.playhead = min(1.0, max(0.0, t_us / max(c["duration_us"], 1)))
         self.field.update()
         self._show_length(self.field.points)
 
     def _show_length(self, points):
-        self.length.setText(tr("長度 {v:.2f} 秒（平均 {v2:.2f}x）").format(v=self.span_us / project.curve_mean(points) / 1_000_000, v2=project.curve_mean(points)))
+        mean = project.curve_mean(points)
+        if self.field.signed:
+            self.length.setText(tr("長度 {v:.2f} 秒").format(v=self.span_us / mean / 1_000_000))
+        else:
+            self.length.setText(tr("長度 {v:.2f} 秒（平均 {v2:.2f}x）").format(v=self.span_us / mean / 1_000_000, v2=mean))

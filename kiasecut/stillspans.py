@@ -256,7 +256,11 @@ def _clip_parts(c, s, e, fps, seen):
     if f is not None:
         return [(s, e, _still_at(inner, f))]
     if c.get("speed_curve"):
-        a, b = project.source_time(c, 0), project.source_time(c, e - s)
+        if project.curve_reverses(c):               # (it may go back and forth: the whole part of the source it plays)
+            a = c.get("source_start_us", 0)
+            b = a + c["duration_us"] * project.speed(c)
+        else:
+            a, b = project.source_time(c, 0), project.source_time(c, e - s)
         return [(s, e, _still_over(inner, min(a, b), max(a, b)))]
     v = project.speed(c)
     src = c.get("source_start_us", 0)

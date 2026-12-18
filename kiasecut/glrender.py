@@ -1343,8 +1343,7 @@ class GLRenderer(render.Renderer):
                 tex, straight = gl.picture(pic, mipmap=True)
                 made_of = pic.cacheKey()
             else:
-                pic = self.video_frame(m["path"], project.source_time(c, t),
-                                       max(1, round(tw)), max(1, round(th))) if self.video_frame else None
+                pic = self.clip_video(c, m["path"], t, max(1, round(tw)), max(1, round(th)))
                 if pic is None:
                     return
                 tex, straight = gl.frame_texture(pic)
