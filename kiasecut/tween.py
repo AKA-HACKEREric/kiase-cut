@@ -8,8 +8,11 @@ it needs are kept here (Frames.kept, by file, size and frame number):
   FLOW_SIDE px at most and kept; the two pictures are warped to the time between as Super SloMo's linear
   approximation does, then cross-faded). Without OpenCV (it is optional: not on Android) "flow" blends.
 - backwards (a 曲線變速 under 0, project.plays_backwards): the readers only read forwards (a step back starts a new
-  stream), so a frame that is not kept is read with the BACK_S before it, forwards, and all of them are kept - the
-  next frames back are there.
+  stream - with a picture from the engine first, 200 ms and more at 1080p). So the frames a backwards stretch shows
+  (project.reverse_ranges) are kept as forward play reads them on its way to the turn - every one of them, also those
+  a faster forward play passes over (the stream decodes them anyway) - and going back finds them there. Where one is
+  not kept (play started inside the stretch, or it did not fit), it is read forwards with the frames before it, as far
+  back as the stretch goes and the memory allows (back_count), all kept.
 What it mixed is kept too (Frames.mixed), so dragging the playhead back over it does not work it out again. A picture
 that only stands in for the frame (the preview's while the playhead is dragged: scrub.py) sets Frames.rough as it is
 given; such pictures are used but not kept, and a backwards read stops at the first one (the frame itself is asked
@@ -37,8 +40,7 @@ def cv():
     return _cv2
 
 US = 1_000_000
-KEEP_BYTES = 384 * 1024 * 1024                # decoded frames kept here at most
-BACK_S = 1.0                                  # a backwards read decodes up to this much before the frame asked for
+KEEP_BYTES = 768 * 1024 * 1024                # decoded frames kept here at most
 FLOW_SIDE = 640                               # the longest side the motion between two frames is worked out at
 FLOW_KEEP = 24                                # motion fields kept (two of FLOW_SIDE px: 3 MB each)
 MIXED_KEEP = 24                               # mixed pictures kept
@@ -121,6 +123,15 @@ def _size_of(pic):
     return (pic.width(), pic.height()) if hasattr(pic, "width") and callable(pic.width) else (pic.w, pic.h)
 
 
+def _bytes(pic):
+    """The memory a picture holds (a YUV one: 1.5 bytes a pixel)."""
+    data = getattr(pic, "data", None)
+    if isinstance(data, (bytes, bytearray)):
+        return len(data)
+    w, h = _size_of(pic)
+    return w * h * 4
+
+
 class Frames:
     def __init__(self, fetch):
         self.fetch = fetch                    # video_frame(path, us, w, h) -> picture or None (read when called)
@@ -130,6 +141,8 @@ class Frames:
         self.rough_seen = False                   # a stand-in was given since video() began
         self.flows = collections.OrderedDict()    # (path, w, h, frame) -> motion()
         self.rough = False                        # set by video_frame when what it gives only stands in for the frame
+        self.last = {}                            # (path, w, h) -> the frame read last (forwards from there costs nothing)
+        self.frame_bytes = {}                     # (path, w, h) -> what one of its pictures holds
 
     @staticmethod
     def at(j, fps):
@@ -139,20 +152,26 @@ class Frames:
     def video(self, c, path, us, t, w, h):
         """The picture clip c shows of video `path` at source time us (clip time t), asked for at w x h."""
         mode = project.frame_interp(c)
+        if project.frozen(c) is not None:
+            return self.fetch(path, us, w, h)
         back = project.plays_backwards(c, t)
-        if mode == "nearest" and not back or project.frozen(c) is not None:
+        lo = next((a for a, b in project.reverse_ranges(c) if a - US / 10 <= us <= b + US / 10), None)
+        if mode == "nearest" and lo is None:
+            self.last.pop((path, w, h), None)         # (read past this class: where the stream is is not known here)
             return self.fetch(path, us, w, h)
         inf = videoreader.info(path)
         fps = (inf or {}).get("fps") or 0
         if fps <= 0:
             return self.fetch(path, us, w, h)
+        how = "back" if back else "ahead" if lo is not None else "plain"
+        lo = None if lo is None else max(0, math.floor(lo * fps / US) - 1)
         x = max(0.0, us * fps / US)
         j = math.floor(x + 1e-3)
         f = x - j
         if mode == "nearest" or f < 0.5 / STEPS:
-            return self._frame(path, j, fps, w, h, back)
+            return self._frame(path, j, fps, w, h, how, lo)
         if f > 1 - 0.5 / STEPS:
-            return self._frame(path, j + 1, fps, w, h, back)
+            return self._frame(path, j + 1, fps, w, h, how, lo)
         step = round(f * STEPS)
         if mode == "flow" and cv() is None:
             mode = "blend"
@@ -162,8 +181,8 @@ class Frames:
             self.mixed.move_to_end(key)
             return hit
         self.rough_seen = False
-        a = self._frame(path, j, fps, w, h, back)
-        b = self._frame(path, j + 1, fps, w, h, back)
+        a = self._frame(path, j, fps, w, h, how, lo)
+        b = self._frame(path, j + 1, fps, w, h, how, lo)
         rough = self.rough_seen
         if a is None or b is None:
             return a if b is None else b
@@ -192,17 +211,26 @@ class Frames:
             self.mixed.popitem(last=False)
         return out
 
-    def _frame(self, path, j, fps, w, h, back):
-        """Frame j of the file (kept here); back: read with the frames before it (forwards) when it is not kept."""
+    def back_count(self, path, w, h):
+        """How many frames a backwards read of the file at w x h may keep: half of what is kept at most."""
+        one = self.frame_bytes.get((path, w, h)) or w * h * 4
+        return max(2, KEEP_BYTES // 2 // max(1, one))
+
+    def _frame(self, path, j, fps, w, h, how="plain", lo=None):
+        """Frame j of the file (kept here). how: "plain" - read it; "ahead" (forward play over what a backwards stretch
+        shows) - with the frames after the one read last, so that every frame of the stretch is kept; "back" - when it
+        is not kept, with the frames before it down to frame lo (the stretch's start) as far as back_count allows."""
         key = (path, w, h, j)
         hit = self.kept.get(key)
         if hit is not None:
             self.kept.move_to_end(key)
             return hit
         first = j
-        if back:
-            n = max(2, min(int(BACK_S * fps), KEEP_BYTES // 3 // max(1, w * h * 4)))
-            first = max(0, j - n + 1)
+        prev = self.last.get((path, w, h))
+        if how == "ahead" and prev is not None and prev < j <= prev + 2 * fps:
+            first = max(prev + 1, lo if lo is not None else 0)
+        elif how == "back":
+            first = max(0, j - self.back_count(path, w, h) + 1, lo if lo is not None else 0)
         got = None
         for i in range(first, j + 1):
             if (path, w, h, i) in self.kept:
@@ -217,21 +245,25 @@ class Frames:
                     self.rough_seen = self.rough
                     if not self.rough and got is not None:
                         self._keep(key, got)
+                self.last.pop((path, w, h), None)
                 return got
             if got is not None:
                 self._keep((path, w, h, i), got)
+        if first <= j:
+            self.last[(path, w, h)] = j
         return self.kept.get(key, got)
 
     def _keep(self, key, pic):
-        pw, ph = _size_of(pic)
+        n = _bytes(pic)
+        self.frame_bytes[key[:3]] = n
         self.kept[key] = pic
-        self.kept_bytes += pw * ph * 4
+        self.kept_bytes += n
         while self.kept_bytes > KEEP_BYTES and len(self.kept) > 2:
             _k, old = self.kept.popitem(last=False)
-            ow, oh = _size_of(old)
-            self.kept_bytes -= ow * oh * 4
+            self.kept_bytes -= _bytes(old)
 
     def clear(self):
+        self.last.clear()
         self.kept.clear()
         self.kept_bytes = 0
         self.mixed.clear()

@@ -987,6 +987,39 @@ def source_window(c):
     return min(a, b), max(a, b)
 
 
+_back = {}
+
+
+def reverse_ranges(c):
+    """[(lowest, highest) source time] of each stretch where clip c's 曲線變速 runs backwards (可倒放), in order along
+    the clip: the frames those stretches show (tween.py keeps them as forward play reads them)."""
+    sc = c.get("speed_curve")
+    if not sc or not sc.get("reverse") or frozen(c) is not None:
+        return []
+    pts = sc["points"]
+    dur = max(c["duration_us"], 1)
+    src = c.get("source_start_us", 0)
+    key = (tuple(map(tuple, pts)), dur, src)
+    hit = _back.get(key)
+    if hit is None:
+        us, share, extent = curve_table(pts)
+        pos = [src + x * dur * extent for x in share]
+        hit, run = [], None
+        for i in range(len(us) - 1):
+            if curve_speed_at(pts, (us[i] + us[i + 1]) / 2) < 0:
+                lo, hi = min(pos[i], pos[i + 1]), max(pos[i], pos[i + 1])
+                run = (lo, hi) if run is None else (min(run[0], lo), max(run[1], hi))
+            elif run is not None:
+                hit.append(run)
+                run = None
+        if run is not None:
+            hit.append(run)
+        if len(_back) > 64:
+            _back.clear()
+        _back[key] = hit
+    return hit
+
+
 def plays_backwards(c, t):
     """Whether clip c's source runs backwards at clip time t (a 曲線變速 below 0 there)."""
     sc = c.get("speed_curve")

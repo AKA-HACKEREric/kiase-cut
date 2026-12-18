@@ -1,5 +1,6 @@
 """曲線變速 with 可倒放 (a speed curve that holds at 0 and plays backwards under it), 補格 (最近幀 / 混合 / 光流 between two
 frames of a slowed video, tween.py) and the timeline's speed line."""
+import math
 import os
 import subprocess
 import sys
@@ -63,6 +64,16 @@ class CurveTests(unittest.TestCase):
         self.assertTrue(project.plays_backwards(c, dur / 2))
         self.assertFalse(project.plays_backwards(c, 0))
 
+    def test_reverse_ranges(self):
+        p, c = video_proj()
+        self.assertEqual(project.reverse_ranges(c), [])
+        edit.set_speed_curve(p, "v", [[0, 1], [0.3, 1], [0.5, -0.7], [0.7, 1], [1, 1]], reverse=True)
+        (lo, hi), = project.reverse_ranges(c)
+        turns = [project.source_time(c, t) for t in np.linspace(0, c["duration_us"], 401)]
+        top = max(range(401), key=lambda i: turns[i] if i < 200 else -1)
+        self.assertAlmostEqual(hi, turns[top], delta=S / 100)              # from the turn back
+        self.assertAlmostEqual(lo, min(turns[top:300]), delta=S / 100)     # to where it goes forwards again
+
     def test_zero_holds(self):
         pts = [[0, 0], [1, 0]]
         with self.assertRaises(edit.EditError):
@@ -105,11 +116,11 @@ class CurveTests(unittest.TestCase):
 
 
 def numbered(j, w=32, h=16):
-    """A picture of frame j: grey level 8 * j, with a white square at x = 2 * j."""
+    """A picture of frame j: grey level 8 * j, with a white square at x = 2 * j (both wrapping round)."""
     a = np.zeros((h, w, 4), np.uint8)
-    a[..., :3] = 8 * j
+    a[..., :3] = 8 * j % 256
     a[..., 3] = 255
-    a[4:10, 2 * j:2 * j + 6, :3] = 255
+    a[4:10, 2 * j % w:2 * j % w + 6, :3] = 255
     return tween.to_image(a)
 
 
@@ -186,7 +197,34 @@ class TweenTests(unittest.TestCase):
             pic = self.frames.video(c, "f", j * 100_000 + 10_000, 5 * S, 32, 16)
             got.append(int(tween.to_array(pic)[0, 0, 0]) // 8)
         self.assertEqual(got, list(range(25, 5, -1)))
-        self.assertEqual(self.fake.asked, list(range(16, 26)) + list(range(6, 16)))   # (each read goes forwards)
+        self.assertEqual(self.fake.asked, list(range(0, 26)))           # (once, forwards, from the stretch's start)
+
+    def test_backwards_reads_fit_the_memory(self):
+        was = tween.KEEP_BYTES
+        tween.KEEP_BYTES = 32 * 16 * 4 * 20                          # (room for 20 frames: reads of 10)
+        try:
+            c = self.clip(speed_curve={"points": [[0, -1], [1, -1]], "reverse": True})
+            for j in range(25, 5, -1):
+                self.frames.video(c, "f", j * 100_000 + 10_000, 5 * S, 32, 16)
+            self.assertEqual(self.fake.asked, list(range(16, 26)) + list(range(6, 16)))
+        finally:
+            tween.KEEP_BYTES = was
+
+    def test_forward_play_keeps_what_the_turn_shows(self):
+        """Forwards at 2x to a turn, then back at 1x: every frame back was kept on the way there (also the ones 2x
+        passes over), so going back reads nothing; past the stretch it reads as ever."""
+        c = self.clip(duration_us=6 * S, speed_curve={"points": [[0, 2], [0.5, 2], [0.5001, -1], [1, -1]], "reverse": True})
+        lo, hi = project.reverse_ranges(c)[0]
+        asked_back = None
+        for k in range(0, 60):
+            t = k * 100_000
+            self.frames.video(c, "f", project.source_time(c, t), t, 32, 16)
+            if asked_back is None and project.plays_backwards(c, t):
+                asked_back = len(self.fake.asked)
+        self.assertGreater(hi - lo, 2 * S)
+        self.assertEqual(len(self.fake.asked), asked_back)                 # nothing read going back
+        first = self.fake.asked.index(math.floor(lo / 100_000))
+        self.assertEqual(self.fake.asked[first:], list(range(self.fake.asked[first], self.fake.asked[-1] + 1)))
 
     def test_stand_ins_are_not_kept(self):
         def rough(path, us, w, h):
@@ -198,7 +236,7 @@ class TweenTests(unittest.TestCase):
         back = self.clip(speed_curve={"points": [[0, -1], [1, -1]], "reverse": True})
         self.frames.video(back, "f", 2_510_000, 5 * S, 32, 16)
         self.assertEqual((len(self.frames.kept), len(self.frames.mixed)), (0, 0))
-        self.assertEqual(self.fake.asked, [3, 4, 16, 25])               # (a backwards read stops at a stand-in)
+        self.assertEqual(self.fake.asked, [3, 4, 0, 25])                # (a backwards read stops at a stand-in)
 
     def test_frozen_is_untouched(self):
         c = self.clip(frame_interp="blend", freeze={"on": True, "src_us": 350_000})
