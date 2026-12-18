@@ -8,6 +8,7 @@ the system does not say (Linux reads /proc, Windows asks the kernel; elsewhere: 
 import ctypes
 import os
 import sys
+import time
 
 
 def _linux_children():
@@ -170,20 +171,40 @@ def available():
     return None
 
 
+PHONE_FLOOR = 256 * 2 ** 20      # Android: free memory under this ...
+PHONE_WAIT_S = 5.0               # ... for this long is too low
+
+
 class Guard:
     """Says when the system's free memory has fallen too low to go on: below 5% of it
     (at least 512 MB, at most 1 GB), or below half of what was free when the guard was
-    made, if that was already less (so a system that starts low is not stopped at once)."""
+    made, if that was already less (so a system that starts low is not stopped at once).
+
+    Android keeps its memory full of other apps and ends those as memory is asked for: "available" falls to a few hundred MB
+    and is back at 2 GB a moment later (an export of 52 s was stopped at 508 MB free). There the floor is PHONE_FLOOR, and
+    low only once the free memory has stayed under it for PHONE_WAIT_S."""
     def __init__(self):
         a = available()
-        self.floor = None if a is None else min(max(a[1] * 0.05, 512 * 2 ** 20), 2 ** 30, a[0] / 2)
+        phone = sys.platform == "android"
+        self.floor = None if a is None else min(max(a[1] * 0.05, 512 * 2 ** 20), PHONE_FLOOR if phone else 2 ** 30, a[0] / 2)
+        self.wait = PHONE_WAIT_S if phone else 0.0
+        self.since = None                # when the free memory was first seen under the floor (while it stays there)
 
     def low(self):
         """(bytes free, bytes in all) when free memory is under the floor, else None."""
         if self.floor is None:
             return None
         a = available()
-        return a if a is not None and a[0] < self.floor else None
+        if a is None or a[0] >= self.floor:
+            self.since = None
+            return None
+        if self.wait:
+            now = time.monotonic()
+            if self.since is None:
+                self.since = now
+            if now - self.since < self.wait:
+                return None
+        return a
 
 
 def gb(n):

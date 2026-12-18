@@ -341,6 +341,15 @@ def norm(p):
     return slash(os.path.abspath(p))
 
 
+def _own(path, root):
+    """True for a picture the project made itself in its own folder: a RAW photo developed into <root>/RAW (raw.py). It is
+    in the project already, so it is not a file from elsewhere to copy into Media."""
+    if not root or isinstance(root, Mirror):
+        return False
+    from . import raw
+    return within(path, norm(os.path.join(str(root), raw.FOLDER)))
+
+
 def within(path, folder):
     a, b = project._fold(slash(path)), project._fold(slash(folder)).rstrip("/")
     return a.startswith(b + "/")
@@ -596,7 +605,7 @@ def _outside(proj, root):
     out = {}
     for path, rel in todo:
         path = slash(path or "")
-        if path and path not in out and not within(path, mroot) and not in_user_library(path):
+        if path and path not in out and not within(path, mroot) and not _own(path, root) and not in_user_library(path):
             out[path] = rel
     return out
 
@@ -605,7 +614,8 @@ def outside_items(proj, root):
     """The ids of the library items whose file is outside Media (still where it was found: not copied into the project)."""
     mroot = norm(mroot_of(root))
     return {it["id"] for it in lib(proj)["items"]
-            if it.get("path") and it["kind"] in ("image", "video", "audio") and not within(slash(it["path"]), mroot) and not in_user_library(it["path"])}
+            if it.get("path") and it["kind"] in ("image", "video", "audio") and not within(slash(it["path"]), mroot)
+            and not _own(slash(it["path"]), root) and not in_user_library(it["path"])}
 
 
 def external_count(proj, root):

@@ -217,9 +217,29 @@ class TouchTest(unittest.TestCase):
         QTest.qWait(10)
         self.g._drag(QPointF(190, 100))
         self.g._up(0.0)
+        self.g._release()
         kinds = [x[0] for x in self.w.log if x[0] in ("move", "release")]
         self.assertEqual(kinds[-2:], ["move", "release"])
         self.assertEqual([x for x in self.w.log if x[0] == "move"][-1], ("move", 190.0, 100.0))
+
+    def test_the_release_is_sent_after_the_touch_event(self):
+        """Not from inside it: what the release clicks may open a dialog and wait there, and Android's Qt, still in that
+        TouchEnd, then lost the TouchEnd of the next finger."""
+        self.g._begin(QPointF(100, 100), 0.0)
+        self.g._up(0.1)
+        self.assertNotIn("release", [x[0] for x in self.w.log])
+        self.assertEqual(self.g.mode, "lifting")
+        QTest.qWait(10)
+        self.assertEqual([x[0] for x in self.w.log][-2:], ["press", "release"])
+        self.assertEqual(self.g.mode, "idle")
+
+    def test_the_next_finger_sends_a_release_still_waiting(self):
+        self.g._begin(QPointF(100, 100), 0.0)
+        self.g._up(0.1)
+        s = self.seq()
+        s.press(0, QPoint(100, 100), self.w).commit()
+        self.assertEqual([x[0] for x in self.w.log][:2], ["press", "release"])
+        s.release(0, QPoint(100, 100), self.w).commit()
 
     def test_moving_finger_is_not_a_hold(self):
         s = self.seq()

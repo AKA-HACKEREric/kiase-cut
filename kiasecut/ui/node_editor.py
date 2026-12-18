@@ -16,6 +16,8 @@ mask is (the main window follows nodeSelected).
 import json
 import numpy as np
 import os
+import sys
+
 import shiboken6
 from PySide6.QtCore import QEvent, QPointF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence
@@ -27,7 +29,7 @@ from ..nodegraph.valuenodes import RACK_REF
 from ..project import PLACE_FILTERS
 from ..i18n import N_, tr
 from . import escapekey
-from . import appevents, icons
+from . import appevents, icons, softkeyboard
 from .groupmenu import GroupMenu
 from .searchbox import SearchBox
 from .toolbarscroll import ToolbarScroll
@@ -1294,13 +1296,15 @@ class NodeEditor(QWidget):
         # numbers only, and no input method: with a 注音 / 拼音 one on, the digit keys were taken as letters (the box showed nothing typed);
         # a spin box says the same to the system by itself, a plain line edit over the graph does not
         le.setInputMethodHints(Qt.ImhFormattedNumbersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase)
-        le.setAttribute(Qt.WA_InputMethodEnabled, False)
+        if sys.platform != "android":                    # (Android: the input method is the keyboard itself - without it there is none to type with)
+            le.setAttribute(Qt.WA_InputMethodEnabled, False)
         proxy = self.view.scene().addWidget(le)
         proxy.setZValue(10)
         proxy.setPos(item.mapToScene(box.topLeft()))
         proxy.resize(box.width(), box.height())
         le.selectAll()
         le.setFocus()
+        softkeyboard.show()
         self.edit_proxy = proxy
         self._typing(item, (row["y"], cell))
 
@@ -1309,6 +1313,7 @@ class NodeEditor(QWidget):
                 return
             self.edit_proxy = None
             self._typing(item, None)
+            softkeyboard.put_away()
             text = le.text()
             QTimer.singleShot(0, lambda: drop_proxy(proxy))
             if keep:
@@ -1444,6 +1449,7 @@ class NodeEditor(QWidget):
                 return
             self.edit_proxy = None
             self._typing(item, None)
+            softkeyboard.put_away()
             QTimer.singleShot(0, lambda: drop_proxy(proxy))
             if keep and then is not None:
                 then()
@@ -1469,6 +1475,7 @@ class NodeEditor(QWidget):
         self.edit_finish = keep
         ed.selectAll()
         ed.setFocus()
+        softkeyboard.show()
 
     def _choose_font(self, item, row, path, done):
         """A font, picked from a list opened under the node's field: a search box on top, the installed fonts below (as tall as the

@@ -120,6 +120,11 @@ class _Gestures(QObject):
         self.flush.setInterval(0)
         self.flush.timeout.connect(self._flush_move)
         self.queued = None
+        self.late_up = QTimer(self)                # the release of a lifted finger, sent after its touch event is done with (see _up)
+        self.late_up.setSingleShot(True)
+        self.late_up.setInterval(0)
+        self.late_up.timeout.connect(self._release)
+        self.up_at = 0.0
         self.glide = QTimer(self)
         self.glide.setInterval(GLIDE_FRAME_MS)
         self.glide.timeout.connect(self._glide)
@@ -160,6 +165,9 @@ class _Gestures(QObject):
     # -- the touch event ------------------------------------------------------------------------------------------------
     def _touch(self, e):
         if e.type() == QEvent.TouchCancel:
+            if self.mode == "lifting":
+                self.late_up.stop()
+                self._release()
             if self.mode == "one" and not self.swiping:
                 self._lift()
             self.swiping = False
@@ -172,6 +180,9 @@ class _Gestures(QObject):
                 self.fingers[p.id()] = p.position()
         down = [Finger(pos) for pos in self.fingers.values()]
         now = time.monotonic()
+        if self.mode == "lifting":                         # (the next finger is here before the last one's release was sent)
+            self.late_up.stop()
+            self._release()
         if self.mode == "idle" and down:
             self.glide.stop()
             self._begin(down[0].position(), now)
@@ -264,7 +275,7 @@ class _Gestures(QObject):
 
     def _flush_move(self):
         at, self.queued = self.queued, None
-        if at is not None and self.mode == "one" and self.moved and not self.swiping:
+        if at is not None and self.mode in ("one", "lifting") and self.moved and not self.swiping:
             self._mouse(QEvent.MouseMove, at, Qt.NoButton, Qt.RightButton if self.right_down else Qt.LeftButton)
 
     def _swipe(self, at):
@@ -301,16 +312,31 @@ class _Gestures(QObject):
                 self._wheel(QPoint(0, 0), Qt.ScrollEnd, self.last)
             self.scrolling = False
             return
+        # The release is not sent from inside the touch event. What it clicks may open a dialog and wait there (exec), with Qt
+        # still in the middle of this TouchEnd: Android's Qt then gave the dialog the next finger's TouchBegin and never its
+        # TouchEnd - the first tap in a file chooser opened from a panel was taken for a hold, and the tap after it for the
+        # end of that hold.
+        self.hold.stop()
+        self.defer.stop()
+        self.mode, self.up_at = "lifting", now
+        self.late_up.start()
+
+    def _release(self):
+        """The mouse release (and what follows it) of the finger _up saw lifted."""
+        if self.mode != "lifting":
+            return
+        now, self.mode = self.up_at, "one"
+        held, moved, double, last = self.held, self.moved, self.double, self.last
+        self.held = False
         self._lift()
-        if self.held and not self.moved:
+        self.mode = "idle"
+        if held and not moved:
             self.tap_t = 0.0
-            self._right_click(self.last)
-        elif not self.moved:                               # a tap (what a double click may follow)
-            self.tap_t, self.tap_at = (0.0 if self.double else now), self.last
+            self._right_click(last)
+        elif not moved:                                    # a tap (what a double click may follow)
+            self.tap_t, self.tap_at = (0.0 if double else now), last
         else:
             self.tap_t = 0.0
-        self.held = False
-        self.mode = "idle"
 
     # -- the hold: a right click when the finger is lifted where it was ----------------------------------------------------
     def _held(self):

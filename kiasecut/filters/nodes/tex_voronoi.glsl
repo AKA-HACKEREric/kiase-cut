@@ -458,7 +458,7 @@ VoronoiOutput voronoi_f1(VoronoiParams params, float coord)
   float targetOffset = 0.0;
   float targetPosition = 0.0;
   for (int i = -1; i <= 1; i++) {
-    float cellOffset = i;
+    float cellOffset = float(i);
     float pointPosition = cellOffset +
                           hash_float_to_float(cellPosition + cellOffset) * params.randomness;
     float distanceToPoint = voronoi_distance(pointPosition, localPosition);
@@ -483,7 +483,7 @@ VoronoiOutput voronoi_smooth_f1(VoronoiParams params, float coord)
   vec3 smoothColor = vec3(0.0);
   float h = -1.0;
   for (int i = -2; i <= 2; i++) {
-    float cellOffset = i;
+    float cellOffset = float(i);
     float pointPosition = cellOffset +
                           hash_float_to_float(cellPosition + cellOffset) * params.randomness;
     float distanceToPoint = voronoi_distance(pointPosition, localPosition);
@@ -515,7 +515,7 @@ VoronoiOutput voronoi_f2(VoronoiParams params, float coord)
   float offsetF2 = 0.0;
   float positionF2 = 0.0;
   for (int i = -1; i <= 1; i++) {
-    float cellOffset = i;
+    float cellOffset = float(i);
     float pointPosition = cellOffset +
                           hash_float_to_float(cellPosition + cellOffset) * params.randomness;
     float distanceToPoint = voronoi_distance(pointPosition, localPosition);
@@ -558,7 +558,7 @@ float voronoi_n_sphere_radius(VoronoiParams params, float coord)
   float closestPointOffset = 0.0;
   float minDistance = FLT_MAX;
   for (int i = -1; i <= 1; i++) {
-    float cellOffset = i;
+    float cellOffset = float(i);
     float pointPosition = cellOffset +
                           hash_float_to_float(cellPosition + cellOffset) * params.randomness;
     float distanceToPoint = abs(pointPosition - localPosition);
@@ -574,7 +574,7 @@ float voronoi_n_sphere_radius(VoronoiParams params, float coord)
     if (i == 0) {
       continue;
     }
-    float cellOffset = i + closestPointOffset;
+    float cellOffset = float(i) + closestPointOffset;
     float pointPosition = cellOffset +
                           hash_float_to_float(cellPosition + cellOffset) * params.randomness;
     float distanceToPoint = abs(closestPoint - pointPosition);
@@ -1177,14 +1177,14 @@ float voronoi_n_sphere_radius(VoronoiParams params, vec4 coord)
 \
     bool zero_input = params.detail == 0.0 || params.roughness == 0.0; \
 \
-    for (int i = 0; i <= ceil(params.detail); ++i) { \
+    for (int i = 0; float(i) <= ceil(params.detail); ++i) { \
       float octave_distance = voronoi_distance_to_edge(params, coord * scale); \
 \
       if (zero_input) { \
         distance = octave_distance; \
         break; \
       } \
-      else if (i <= params.detail) { \
+      else if (float(i) <= params.detail) { \
         max_amplitude = mix(max_amplitude, params.max_distance / scale, amplitude); \
         distance = mix(distance, min(distance, octave_distance / scale), amplitude); \
         scale *= params.lacunarity; \
@@ -1217,7 +1217,7 @@ VoronoiOutput fractal_voronoi_x_fx(VoronoiParams params, float coord)
   Output.Color = vec3(0.0, 0.0, 0.0);
   Output.Position = vec4(0.0, 0.0, 0.0, 0.0);
   bool zero_input = params.detail == 0.0 || params.roughness == 0.0;
-  for (int i = 0; i <= ceil(params.detail); ++i) {
+  for (int i = 0; float(i) <= ceil(params.detail); ++i) {
     VoronoiOutput octave;
     if (params.feature == SHD_VORONOI_F2) {
       octave = voronoi_f2(params, coord * scale);
@@ -1233,7 +1233,7 @@ VoronoiOutput fractal_voronoi_x_fx(VoronoiParams params, float coord)
       Output = octave;
       break;
     }
-    else if (i <= params.detail) {
+    else if (float(i) <= params.detail) {
       max_amplitude += amplitude;
       Output.Distance += octave.Distance * amplitude;
       Output.Color += octave.Color * amplitude;
@@ -1271,7 +1271,7 @@ VoronoiOutput fractal_voronoi_x_fx(VoronoiParams params, vec2 coord)
   Output.Color = vec3(0.0, 0.0, 0.0);
   Output.Position = vec4(0.0, 0.0, 0.0, 0.0);
   bool zero_input = params.detail == 0.0 || params.roughness == 0.0;
-  for (int i = 0; i <= ceil(params.detail); ++i) {
+  for (int i = 0; float(i) <= ceil(params.detail); ++i) {
     VoronoiOutput octave;
     if (params.feature == SHD_VORONOI_F2) {
       octave = voronoi_f2(params, coord * scale);
@@ -1287,7 +1287,7 @@ VoronoiOutput fractal_voronoi_x_fx(VoronoiParams params, vec2 coord)
       Output = octave;
       break;
     }
-    else if (i <= params.detail) {
+    else if (float(i) <= params.detail) {
       max_amplitude += amplitude;
       Output.Distance += octave.Distance * amplitude;
       Output.Color += octave.Color * amplitude;
@@ -1325,7 +1325,7 @@ VoronoiOutput fractal_voronoi_x_fx(VoronoiParams params, vec3 coord)
   Output.Color = vec3(0.0, 0.0, 0.0);
   Output.Position = vec4(0.0, 0.0, 0.0, 0.0);
   bool zero_input = params.detail == 0.0 || params.roughness == 0.0;
-  for (int i = 0; i <= ceil(params.detail); ++i) {
+  for (int i = 0; float(i) <= ceil(params.detail); ++i) {
     VoronoiOutput octave;
     if (params.feature == SHD_VORONOI_F2) {
       octave = voronoi_f2(params, coord * scale);
@@ -1341,7 +1341,7 @@ VoronoiOutput fractal_voronoi_x_fx(VoronoiParams params, vec3 coord)
       Output = octave;
       break;
     }
-    else if (i <= params.detail) {
+    else if (float(i) <= params.detail) {
       max_amplitude += amplitude;
       Output.Distance += octave.Distance * amplitude;
       Output.Color += octave.Color * amplitude;
@@ -1379,7 +1379,7 @@ VoronoiOutput fractal_voronoi_x_fx(VoronoiParams params, vec4 coord)
   Output.Color = vec3(0.0, 0.0, 0.0);
   Output.Position = vec4(0.0, 0.0, 0.0, 0.0);
   bool zero_input = params.detail == 0.0 || params.roughness == 0.0;
-  for (int i = 0; i <= ceil(params.detail); ++i) {
+  for (int i = 0; float(i) <= ceil(params.detail); ++i) {
     VoronoiOutput octave;
     if (params.feature == SHD_VORONOI_F2) {
       octave = voronoi_f2(params, coord * scale);
@@ -1395,7 +1395,7 @@ VoronoiOutput fractal_voronoi_x_fx(VoronoiParams params, vec4 coord)
       Output = octave;
       break;
     }
-    else if (i <= params.detail) {
+    else if (float(i) <= params.detail) {
       max_amplitude += amplitude;
       Output.Distance += octave.Distance * amplitude;
       Output.Color += octave.Color * amplitude;

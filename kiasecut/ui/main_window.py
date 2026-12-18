@@ -3162,7 +3162,7 @@ class MainWindow(QMainWindow):
     def new_location_for_unsaved(self):
         """A project without a folder (made by a tool): ask where its folder goes."""
         dlg = NewProjectDialog(self, getattr(self, "new_location", None) or self.default_location(), tr("新專案", "name"),
-                               (self.proj["width"], self.proj["height"], self.proj["fps"]), tr("儲存專案"))
+                               (self.proj["width"], self.proj["height"], self.proj["fps"]), tr("儲存專案"), imported=False)
         if dlg.exec() != QDialog.Accepted:
             return False
         location, name = dlg.values()[:2]
@@ -3174,7 +3174,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, tr("無法建立專案"), str(exc))
             return False
         self.root = workspace.root_of(self.path)
-        self.collect_external(ask=False)
+        self.collect_external(ask=False, resave=True)
         self.watch_media()
         return True
 
@@ -3513,23 +3513,26 @@ class MainWindow(QMainWindow):
         self.after_edit(label)
         self.request_sync(300)
 
-    def collect_external(self, ask=True):
-        """Copy the media that sit outside the project folder into Media."""
+    def collect_external(self, ask=True, resave=False):
+        """Copy the media that sit outside the project folder into Media. resave (the first save of a project, which is what
+        asked for this): the project is saved once more when the copies are made - the file just written still named the
+        files where they were, and the project stayed "changed" after being saved."""
         if not self.proj or not self.root:
             return
         plan = library.external_media(self.proj, self.root)
         if not plan:
-            self.statusBar().showMessage(tr("所有素材都已經在專案資料夾裡了"), 4000)
+            if not resave:
+                self.statusBar().showMessage(tr("所有素材都已經在專案資料夾裡了"), 4000)
             return
         if ask and not questions.question(
                 self, "collect_media", tr("整理素材"),
                 tr("有 {n} 個素材在專案資料夾外面。\n要把它們複製到專案的 Media 資料夾嗎？\n（原檔不會被動到）").format(n=len(plan))):
             return
-        self.copy_into_media(plan, "已整理素材")
+        self.copy_into_media(plan, "已整理素材", resave)
 
-    def copy_into_media(self, plan, label):
+    def copy_into_media(self, plan, label, resave=False):
         """Copy the files of plan {file: where its copy goes} off the UI thread, then point the
-        project at the copies; label names that in the status bar."""
+        project at the copies; label names that in the status bar. resave: and save the project then."""
         if not plan:
             return
         prog = QProgressDialog(tr("複製素材到專案資料夾…"), None, 0, 1000, self)
@@ -3550,6 +3553,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, tr("部分素材找不到"),
                                     tr("{v} 個素材的檔案不存在，沒有複製（片段保留原路徑）。").format(v=len(plan) - len(copied)))
             self.dirty = True
+            if resave and self.path:
+                self.save_project()
 
         self.run_task(lambda progress: library.collect(plan, progress), done,
                       lambda m: (prog.close(), QMessageBox.critical(self, tr("複製失敗"), m)),
@@ -4292,7 +4297,7 @@ class MainWindow(QMainWindow):
         if not info:
             return
         if not raw.available():
-            self.statusBar().showMessage(tr("沒有安裝 rawpy，讀不了 RAW 檔"), 8000)
+            self.statusBar().showMessage(raw.missing_text(), 8000)
             return
         if not os.path.isfile(info["source"]):
             self.statusBar().showMessage(tr("找不到原本的 RAW 檔：{path}").format(path=info["source"]), 8000)
@@ -6798,7 +6803,9 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(tr("已匯入 {new} 個素材").format(new=new) + (tr("（{had} 個已經在素材庫裡，沒有重複加入）").format(had=had) if had else ""),
                                              5000)
             if bad:
-                QMessageBox.warning(self, tr("部分檔案無法匯入"), tr("讀不到：\n") + "\n".join(bad))
+                from .. import raw
+                why = "\n\n" + raw.missing_text() if not raw.available() and any(raw.is_raw(f) for f in bad) else ""
+                QMessageBox.warning(self, tr("部分檔案無法匯入"), tr("讀不到：\n") + "\n".join(bad) + why)
 
         def failed(m):
             self.status.task_done(job)

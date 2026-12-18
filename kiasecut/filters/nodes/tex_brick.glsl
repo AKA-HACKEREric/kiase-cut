@@ -346,8 +346,8 @@ vec2 calc_brick_texture(vec3 p,
     offset = ((rownum - (rownum / offset_frequency) * offset_frequency) != 0) ? 0.0 : (brick_width * offset_amount);
   }
   bricknum = int(floor((p.x + offset) / brick_width));
-  x = (p.x + offset) - brick_width * bricknum;
-  y = p.y - row_height * rownum;
+  x = (p.x + offset) - brick_width * float(bricknum);
+  y = p.y - row_height * float(rownum);
   float tint = clamp((integer_noise((rownum << 16) + (bricknum & 0xFFFF)) + bias), 0.0, 1.0);
   float min_dist = min(min(x, y), min(brick_width - x, row_height - y));
   if (min_dist >= mortar_size) {

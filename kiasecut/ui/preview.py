@@ -1021,6 +1021,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         """Whether pos is on a handle of what is selected (they are taken at once, without a hold - they are small and are no part of the view)."""
         if not self.view:
             return False
+        if self.track_view is not None and self._track_hit(QPointF(pos)) is not None:      # (動態追蹤's points)
+            return True
         x, y = self._to_canvas(QPointF(pos))
         m, k = QPointF(x, y), self._k()
         box, bm, bk = self._in_box(self.selected_box(), m, k)
@@ -1028,6 +1030,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         if mbox is not None and self.masking(mbox):
             g = MaskGeo(mbox, self.mask_of(box.clip))
             return self._grabs_source_anchor(box.clip, g, bm, bk, Qt.NoModifier) or any(self._near(pt, bm, bk) for _n, pt in g.handles(bk))
+        if box is not None and self.gizmo_hit(box, bm, bk) is not None:                     # (編輯控制點: an effect's handles)
+            return True
         if box is not None and not self.mask_mode and not self.multi() and not getattr(box, "group", False):
             return (self._near(box.rot_handle(bk), bm, bk) or self._grabs_anchor(box, bm, bk, Qt.NoModifier)
                     or self._grabs_pivot(box, bm, bk, Qt.NoModifier)
