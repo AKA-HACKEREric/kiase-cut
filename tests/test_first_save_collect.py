@@ -1,4 +1,6 @@
-"""A RAW photo developed into the project's own RAW/ folder is not a file from elsewhere."""
+"""The first save of a project copies the media it uses from elsewhere into Media. The project file is written before the
+copies are made, so it is saved once more when they are: the file names the copies, and the project is not left "changed"
+after being saved. A RAW photo developed into the project's own RAW/ folder is not a file from elsewhere."""
 import json
 import os
 import shutil
@@ -26,6 +28,46 @@ def wait(until, s=10.0):
         APP.processEvents()
         time.sleep(0.01)
     return until()
+
+
+class FirstSave(unittest.TestCase):
+    def setUp(self):
+        from kiasecut.ui.main_window import MainWindow
+        self.tmp = library.norm(tempfile.mkdtemp(prefix="firstsave-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.photo = self.tmp + "/elsewhere/photo.png"
+        os.makedirs(os.path.dirname(self.photo))
+        img = QImage(32, 18, QImage.Format_RGB32)
+        img.fill(0xff336699)
+        self.assertTrue(img.save(self.photo))
+        self.win = MainWindow()
+        self.addCleanup(self.close_window)
+        proj = project.new(320, 180, 30)
+        self.win.path = None
+        self.assertTrue(self.win.set_project(proj))
+        items = library.add_files(self.win.proj, [self.photo], None, {library.norm(self.photo): {"kind": "image", "width": 32, "height": 18}})
+        library.place_item(self.win.proj, items[0], None, 0)
+        self.win.dirty = True
+
+    def close_window(self):
+        self.win.dirty = False
+        if self.win.proj is not None:
+            self.win.close_project()
+        self.win.close()
+
+    def test_the_saved_file_names_the_copies_and_nothing_is_left_changed(self):
+        w = self.win
+        dlg = mock.Mock()
+        dlg.exec.return_value = QDialog.Accepted
+        dlg.values.return_value = (self.tmp + "/Projects", "First")
+        with mock.patch("kiasecut.ui.main_window.NewProjectDialog", return_value=dlg):
+            self.assertTrue(w.save_project())
+        copy = workspace.media_dir(w.root) + "/photo.png"
+        self.assertTrue(wait(lambda: os.path.isfile(copy) and not w.dirty and not w.tasks), "the project stayed changed after its first save")
+        saved = json.dumps(json.load(open(w.path, encoding="utf-8")))
+        self.assertIn('"Media/photo.png"', saved)                  # (paths in the project's folder are kept relative)
+        self.assertNotIn(self.photo, saved)
+        self.assertTrue(os.path.isfile(self.photo))                 # (the file itself is left where it was)
 
 
 class DevelopedRaw(unittest.TestCase):
