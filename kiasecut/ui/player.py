@@ -57,8 +57,8 @@ LEAD = 6                    # pictures of sound kept queued ahead of the picture
 SINK_S = 0.5                # seconds of sound the output's buffer holds: room for the lead of a slow picture
 LATE_S = 0.06               # the sound heard this far behind the clock: the clock is put back to it
 PLAY_SCALES = (1.0, 0.5) if sys.platform == "android" else (1.0,)     # sizes pictures are drawn at while playing (預覽畫質 自動): a tablet that cannot keep up draws them smaller
-SCRUB_SOUND_S = 0.08        # 使用習慣「拖動播放頭時播放聲音」: the length of sound heard at each place the stopped playhead comes to
-SCRUB_HELD_S = 0.04         # ... none is added while more than this of the last is still to be heard (the sound stays at the pointer)
+SCRUB_SOUND_S = 0.04        # 使用習慣「拖動播放頭時播放聲音」: the length of sound heard at each place the stopped playhead comes to
+SCRUB_HELD_S = 0.02         # ... none is added while more than this of the last is still to be heard (the sound stays at the pointer)
 SCRUB_FADE_S = 0.004        # ... each fades in and out this long (no click where two meet)
 SCRUB_IDLE_S = 1.0          # ... and its sound output is closed once nothing was heard this long
 SCRUB_S = 0.3               # stopped pictures asked for closer together than this are a drag (of the playhead, of a clip, of a number)
