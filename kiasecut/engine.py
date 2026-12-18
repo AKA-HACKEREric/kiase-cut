@@ -9,7 +9,7 @@ Pixels go through shared memory, audio as base64 PCM (s16, stereo, 48 kHz).
   {"cmd": "frame", "pos": n, "w": w, "h": h,
    "audio": bool, "shm": name}                          -> {pos, w, h, [pcm]}
   {"cmd": "media", "path": p, "us": t, "fps": f,
-   "w": w, "h": h, "shm": name}                         -> {w, h}   one picture of a file
+   "w": w, "h": h, "shm": name}                         -> {w, h}   one picture of a file ({w, h, too_big: bytes} when it does not fit shm)
   {"cmd": "export", "xml": path, "out": path,
    "opts": {in, out, crf, preset, ...}}                 -> {progress} lines, then {done}
   {"cmd": "quit"}
@@ -26,7 +26,6 @@ mltlib.preload_openssl()        # Windows: before shared_memory pulls in hashlib
 from multiprocessing import shared_memory  # noqa: E402
 
 from .mltlib import AUDIO_S16, IMAGE_RGBA, P, Mlt  # noqa: E402
-from .i18n import tr  # noqa: E402
 
 RATE, CHANNELS = 48000, 2
 ENCODER_KEYS = ("rc", "cq", "vb", "tune")      # more encoder settings passed through (NVENC's)
@@ -115,9 +114,9 @@ class Engine:
         size = cw.value * ch.value * 4
         if shm not in self.shm:
             self.shm[shm] = attach(shm)
-        if size > self.shm[shm].size:
+        if size > self.shm[shm].size:                   # (the caller makes a bigger buffer and asks again: a 4096 x 2160 file does not fit 3840 x 2160)
             m.frame_close(fr)
-            raise ValueError(tr("{value}×{value2} 的影片超過預覽能顯示的大小").format(value=cw.value, value2=ch.value))
+            return {"w": cw.value, "h": ch.value, "too_big": size}
         C.memmove((C.c_char * size).from_buffer(self.shm[shm].buf), buf, size)
         m.frame_close(fr)
         return {"w": cw.value, "h": ch.value}

@@ -58,6 +58,12 @@ class EngineClient:
     def media_frame(self, path, us, fps, w, h):
         """(rgba bytes, w, h) of a media file at source time us."""
         r = self.call(cmd="media", path=path, us=us, fps=fps, w=w, h=h, shm=self.shm.name)
+        if "too_big" in r:                                # (a picture bigger than the shared buffer: a bigger one, and again)
+            from multiprocessing import shared_memory
+            old, self.shm = self.shm, shared_memory.SharedMemory(create=True, size=int(r["too_big"]))
+            old.close()
+            old.unlink()
+            r = self.call(cmd="media", path=path, us=us, fps=fps, w=w, h=h, shm=self.shm.name)
         return bytes(self.shm.buf[: r["w"] * r["h"] * 4]), r["w"], r["h"]
 
     def export(self, xml, dest, on_progress=None, **opts):

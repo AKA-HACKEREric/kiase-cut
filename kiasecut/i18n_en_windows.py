@@ -170,7 +170,6 @@ TEXTS = {
     "沒有這個標記": "There is no such marker",
     "這裡已經有標記": "There is already a marker here",
     "那裡已經有標記": "There is already a marker there",
-    "{value}×{value2} 的影片超過預覽能顯示的大小": "A {value}×{value2} video is larger than the preview can show",
     "表達式太長（最多 {MAX_LENGTH} 字）": "The expression is too long (at most {MAX_LENGTH} characters)",
     "第 {v} 個字讀不懂：{v2!r}": "At character {v}: cannot understand {v2!r}",
     "第 {v} 個字：要有 {value!r}，卻是 {v2!r}": "At character {v}: expected {value!r} but found {v2!r}",
