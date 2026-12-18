@@ -44,6 +44,7 @@ KEEP_BYTES = 768 * 1024 * 1024                # decoded frames kept here at most
 FLOW_SIDE = 640                               # the longest side the motion between two frames is worked out at
 FLOW_KEEP = 24                                # motion fields kept (two of FLOW_SIDE px: 3 MB each)
 MIXED_KEEP = 24                               # mixed pictures kept
+PLAIN_KEEP = 8                                # frames kept for 補格 alone (not for a backwards stretch): the two it mixes are what counts
 STEPS = 64                                    # how finely the time between two frames is told apart (what is kept)
 
 
@@ -56,13 +57,14 @@ def has_flow():
 
 
 def to_array(pic):
-    """An RGBA uint8 array (h, w, 4) of a QImage or a videoreader.YuvImage."""
+    """An RGBA uint8 array (h, w, 4) of a QImage or a videoreader.YuvImage: a copy of its own (a view of the picture's
+    memory would outlive a picture made here - a YUV one's RGBA, a converted one's - and read what took its place)."""
     img = pic.toImage() if hasattr(pic, "toImage") else pic
     if img.format() != QImage.Format_RGBA8888:
         img = img.convertToFormat(QImage.Format_RGBA8888)
     w, h = img.width(), img.height()
     a = np.frombuffer(img.constBits(), np.uint8, count=img.bytesPerLine() * h).reshape(h, img.bytesPerLine())
-    return np.ascontiguousarray(a[:, :w * 4].reshape(h, w, 4))
+    return a[:, :w * 4].reshape(h, w, 4).copy()
 
 
 def to_image(a):
@@ -143,6 +145,7 @@ class Frames:
         self.rough = False                        # set by video_frame when what it gives only stands in for the frame
         self.last = {}                            # (path, w, h) -> the frame read last (forwards from there costs nothing)
         self.frame_bytes = {}                     # (path, w, h) -> what one of its pictures holds
+        self.plain = collections.OrderedDict()    # the keys of kept that are there for 補格 alone (PLAIN_KEEP of them)
 
     @staticmethod
     def at(j, fps):
@@ -224,6 +227,8 @@ class Frames:
         hit = self.kept.get(key)
         if hit is not None:
             self.kept.move_to_end(key)
+            if key in self.plain:
+                self.plain.move_to_end(key)
             return hit
         first = j
         prev = self.last.get((path, w, h))
@@ -248,23 +253,35 @@ class Frames:
                 self.last.pop((path, w, h), None)
                 return got
             if got is not None:
-                self._keep((path, w, h, i), got)
+                self._keep((path, w, h, i), got, how == "plain")
         if first <= j:
             self.last[(path, w, h)] = j
         return self.kept.get(key, got)
 
-    def _keep(self, key, pic):
+    def _keep(self, key, pic, plain=False):
         n = _bytes(pic)
         self.frame_bytes[key[:3]] = n
         self.kept[key] = pic
         self.kept_bytes += n
+        if plain:
+            self.plain[key] = True
+            while len(self.plain) > PLAIN_KEEP:
+                self._drop(self.plain.popitem(last=False)[0])
+        else:
+            self.plain.pop(key, None)
         while self.kept_bytes > KEEP_BYTES and len(self.kept) > 2:
-            _k, old = self.kept.popitem(last=False)
+            self._drop(next(iter(self.kept)))
+
+    def _drop(self, key):
+        old = self.kept.pop(key, None)
+        self.plain.pop(key, None)
+        if old is not None:
             self.kept_bytes -= _bytes(old)
 
     def clear(self):
         self.last.clear()
         self.kept.clear()
+        self.plain.clear()
         self.kept_bytes = 0
         self.mixed.clear()
         self.flows.clear()

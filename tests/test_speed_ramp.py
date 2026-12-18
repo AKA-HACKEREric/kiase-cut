@@ -226,6 +226,30 @@ class TweenTests(unittest.TestCase):
         first = self.fake.asked.index(math.floor(lo / 100_000))
         self.assertEqual(self.fake.asked[first:], list(range(self.fake.asked[first], self.fake.asked[-1] + 1)))
 
+    def test_arrays_of_yuv_pictures_are_their_own(self):
+        """A YUV picture's array (what 混合 / 光流 mix in the GPU preview) is a copy: it was a view of an RGBA picture made
+        for the moment, whose memory the next pictures took over - the preview showed stripes of colour."""
+        w, h = 64, 32
+        data = bytearray(videoreader.YuvImage.size(w, h))
+        data[:w * h] = bytes(range(64)) * (w * h // 64)
+        data[w * h:] = bytes([128]) * (w * h // 2)
+        pic = videoreader.YuvImage(w, h, "bt709", False, data)
+        a = tween.to_array(pic)
+        want = a.copy()
+        self.assertTrue(a.flags.owndata)
+        junk = [QImage(w, h, QImage.Format_RGBA8888) for _ in range(64)]
+        for q in junk:
+            q.fill(0)
+        np.testing.assert_array_equal(a, want)
+        self.assertTrue(tween.to_array(numbered(3)).flags.owndata)
+
+    def test_frames_kept_for_mixing_alone_are_few(self):
+        c = self.clip(frame_interp="blend")
+        for k in range(40):
+            self.frames.video(c, "f", k * 100_000 + 50_000, 0, 32, 16)
+        self.assertLessEqual(len(self.frames.kept), tween.PLAIN_KEEP)
+        self.assertEqual(self.fake.asked, list(range(0, 41)))           # (still each frame once, forwards)
+
     def test_stand_ins_are_not_kept(self):
         def rough(path, us, w, h):
             self.frames.rough = True                                 # (as the preview's while the playhead is dragged)
