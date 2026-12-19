@@ -2625,7 +2625,8 @@ def on_frame(c, t_us, fps):
     return round(c["start_us"] * fps / US) <= f < round((c["start_us"] + c["duration_us"]) * fps / US)
 
 
-_ORDER = {}              # id(a track's clips) -> (the list, its length, its first and last clip, whether it is in order)
+_ORDER = {}              # id(a track's clips) -> (its length, its first and last clip, whether it is in order). The list itself is not
+#                          kept: thousands of lists of a project closed since - each with all its clips - stayed in memory
 ORDER_KEPT = 4096
 HALVE_FROM = 24           # (a shorter list is looked through)
 
@@ -2636,8 +2637,8 @@ def in_order(clips):
     gets longer or shorter or another first or last clip): an old file might not have them so."""
     n = len(clips)
     got = _ORDER.get(id(clips))
-    if got is not None and got[0] is clips and got[1] == n and got[2] is clips[0] and got[3] is clips[-1]:
-        return got[4]
+    if got is not None and got[0] == n and got[1] is clips[0] and got[2] is clips[-1]:
+        return got[3]
     ok = True
     prev_s = prev_e = -math.inf
     for c in clips:
@@ -2649,7 +2650,7 @@ def in_order(clips):
         prev_s, prev_e = s, e
     if len(_ORDER) >= ORDER_KEPT:
         _ORDER.clear()
-    _ORDER[id(clips)] = (clips, n, clips[0], clips[-1], ok)
+    _ORDER[id(clips)] = (n, clips[0], clips[-1], ok)
     return ok
 
 

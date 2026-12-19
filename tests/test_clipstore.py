@@ -140,6 +140,45 @@ class HistoryTests(unittest.TestCase):
         h.undo()
         self.assertEqual(h.snap(), start)
 
+    def test_a_vouched_edit_reads_only_what_is_new(self):
+        p = proj()
+        h = edit.History(p)
+        h.snap()
+        read = []
+        real = clipstore.blob
+        clipstore.blob = lambda obj: (read.append(obj.get("id")), real(obj))[1]
+        try:
+            h.vouched = True
+            h.do("a", edit.set_transform, "c1", "x", 0.5)
+            self.assertEqual([i for i in read if i in ("c1", "c2", "c3", "c4")], [])      # (no clip read: none was new)
+            self.assertFalse(h.vouched)
+            after = h.snap()
+            h.vouched = True                                      # (said, but an edit was made since: every clip is read)
+            del read[:]
+            h.private_copy()
+            h.do("b", edit.split, "c4", S // 2)
+            h.snap()
+        finally:
+            clipstore.blob = real
+        h.undo()
+        self.assertEqual(h.snap(), after)
+        h.undo()
+        self.assertEqual(edit.find(p, "c1")[1]["transform"]["x"], 0.0)
+
+    def test_a_vouched_edit_sees_a_clip_added_or_moved_since(self):
+        p = proj()
+        h = edit.History(p)
+        h.snap()
+        extra = clip("c9", 3 * S, S)
+        p["tracks"][1]["clips"].append(extra)                     # (not through the history)
+        moved = p["tracks"][0]["clips"].pop(0)
+        p["tracks"][1]["clips"].append(moved)
+        h.vouched = True
+        h.do("a", edit.rename_clip, "c4", "x")
+        h.undo()
+        self.assertEqual([c["id"] for c in p["tracks"][1]["clips"]], ["c4", "c9", moved["id"]])
+        self.assertEqual(edit.find(p, "c4")[1]["name"], "c4")
+
     def test_rewrite_changes_every_snapshot_as_text(self):
         p = proj()
         h = edit.History(p)

@@ -428,10 +428,11 @@ def sources(tracks, offset_us=0, win=(0, float("inf")), gain=1.0, only=None, rat
     轉場: on a track with transitions the two clips of a junction reach into its overlap and fade across it
     (transitions.sounding); fades: those the clip holding these tracks is under."""
     out = []
+    solo = project.any_solo(tracks, level)
     for tr in tracks:
         if only is not None and tr is not only:
             continue
-        g = gain * project.sounds(tr, tracks, level)
+        g = gain * project.sounds(tr, tracks, level, solo)
         if g <= 0:
             continue
         joined = transitions.FLAG in tr

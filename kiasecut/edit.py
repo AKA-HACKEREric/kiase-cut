@@ -45,6 +45,7 @@ class History:
         self.store = clipstore.Store(self.SIDE)
         self.version = 0                   # counts the changes made through here (an edit, an undo, a redo, a rewrite)
         self._now = None                   # (version, the project's state when it was last looked at): now()
+        self.vouched = False               # set by the caller before do(): no clip was changed since the project was last looked at (see do)
 
     def do(self, label, fn, *args, merge=None, **kw):
         """Apply fn(proj, *args, **kw) as one undoable step. Repeated edits with the same
@@ -53,7 +54,13 @@ class History:
         last = self.undo_stack[-1] if self.undo_stack else None
         held = isinstance(merge, str) and merge.startswith("drag:")
         joins = merge is not None and last is not None and last[2] == merge
-        before = self.now(known=joins and held)        # (a drag's next tick: the state its last tick left, when it is known)
+        vouched, self.vouched = self.vouched, False
+        if joins and held:
+            before = self.now(known=True)              # (a drag's next tick: the state its last tick left, when it is known)
+        else:
+            # vouched (the window: nothing touched the project since it handed the preview its copy): the clips that are
+            # the objects looked at then are not read again - only what is new, moved or not a clip
+            before = self.snap(trust=vouched and self._now is not None and self._now[0] == self.version)
         self.version += 1
         TOUCHED.clear()
         ROOTS.append(self.proj)
@@ -81,9 +88,10 @@ class History:
         self.limit = max(1, int(limit))
         del self.undo_stack[:-self.limit]
 
-    def snap(self):
-        """The state of the project now (two of them compare equal when the project is the same in both)."""
-        state = self.store.scan(self.proj)
+    def snap(self, trust=False):
+        """The state of the project now (two of them compare equal when the project is the same in both). trust: see
+        clipstore.Store.scan."""
+        state = self.store.scan(self.proj, trust)
         self._now = (self.version, state)
         return state
 
@@ -118,7 +126,7 @@ class History:
         self.proj.update(keep)
         project.link(self.proj)
         self.version += 1
-        self.store.live = {}                             # (the project's clips are no longer those of the last scan)
+        self.store.live, self.store.blobs = {}, {}       # (the project's clips are no longer those of the last scan)
         self._now = (self.version, snapshot)             # (what the project is now)
 
     def rewrite(self, fn):

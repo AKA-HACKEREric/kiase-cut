@@ -137,25 +137,31 @@ class Store:
         self.last = {}                 # compound id -> {clip id: blob} and {("track", n): blob}, ("meta",): blob - of the last scan
         self.last_top = None
         self.live = {}                 # id(blob) -> the project's own clip it was made of, at the last scan (build's reuse)
+        self.blobs = {}                # id(blob) -> the blob, for those of live
         self.copies = {}               # id(blob) -> (blob, the renderer's copy of it or None, sharing()): private()
         self.fresh = 0                 # how many clips private() has read since it was last set to 0
 
     # -- the project -> a state -----------------------------------------------------------------------------------------------
-    def scan(self, proj):
-        """The state proj is in now. A piece that is as it was at the scan before is the same bytes object."""
+    def scan(self, proj, trust=False):
+        """The state proj is in now. A piece that is as it was at the scan before is the same bytes object.
+        trust: the caller knows that no clip was changed since the last scan - only clips added, taken away or put
+        somewhere else, and whatever is not a clip, are looked for (a clip that is the very object scanned last is not
+        read again: reading them all is 0.6 s of 23 000 clips)."""
         project._sync(proj)
-        return self._scan(proj, proj)
+        return self._scan(proj, proj, trust and bool(self.live))
 
     def state_of(self, data):
         """The state of a project as stored (State.data(), a file's content)."""
         return self._scan(data, None)
 
-    def _scan(self, data, proj):
+    def _scan(self, data, proj, trust=False):
         top = blob({k: v for k, v in data.items() if k not in self.side})
         if self.last_top is not None and self.last_top == top:
             top = self.last_top
         self.last_top = top
         comps, last, live = {}, {}, {}
+        known = {id(own): b for b, own in ((self.blobs[k], own) for k, own in self.live.items())} if trust else {}
+        blobs = {}
         for kid, comp in (data.get("compounds") or {}).items():
             old = self.last.get(kid) or {}
             mine = last[kid] = {}
@@ -168,15 +174,32 @@ class Store:
                 return b
             tracks = []
             real = comp["tracks"]
-            for n, t in enumerate(project._tracks_out(real, proj)):
-                clips = []
-                for c, own in zip(t["clips"], real[n]["clips"]):
-                    b = kept(c.get("id"), blob(c))
-                    live[id(b)] = own
-                    clips.append(b)
-                tracks.append((kept(("track", n), blob({k: v for k, v in t.items() if k != "clips"})), tuple(clips)))
+            if trust:
+                for n, t in enumerate(real):
+                    clips = []
+                    for own in t["clips"]:
+                        b = known.get(id(own))
+                        if b is None:
+                            c = project._tracks_out([{"clips": [own]}], proj)[0]["clips"][0]
+                            b = kept(c.get("id"), blob(c))
+                        else:
+                            mine[own.get("id")] = b
+                        live[id(b)] = own
+                        blobs[id(b)] = b
+                        clips.append(b)
+                    tracks.append((kept(("track", n), blob({k: v for k, v in t.items() if k != "clips"})), tuple(clips)))
+            else:
+                for n, t in enumerate(project._tracks_out(real, proj)):
+                    clips = []
+                    for c, own in zip(t["clips"], real[n]["clips"]):
+                        b = kept(c.get("id"), blob(c))
+                        live[id(b)] = own
+                        blobs[id(b)] = b
+                        clips.append(b)
+                    tracks.append((kept(("track", n), blob({k: v for k, v in t.items() if k != "clips"})), tuple(clips)))
             comps[kid] = (kept(("meta",), blob({k: v for k, v in comp.items() if k != "tracks"})), tuple(tracks))
         self.last, self.live = last, (live if proj is not None else {})
+        self.blobs = blobs if proj is not None else {}
         return State(top, comps)
 
     # -- a state -> the project -----------------------------------------------------------------------------------------------

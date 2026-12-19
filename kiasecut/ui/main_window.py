@@ -487,6 +487,7 @@ class MainWindow(QMainWindow):
         self.gone = set()                                # the project's files that are not there (relink.py)
         self._gone_now = None                            # (project, its missing files) as relink() just found them
         self._rebuilds = 0                               # how many times rebuild() ran
+        self._looked = None                              # project_stamp() when rebuild() last looked through the whole project
         self._kept = (None, {})                          # (what the project was, {name: answer}): kept()
         self._relinked = None                            # (what relink() found for the project being opened)
         self.taskCall.connect(self._task_call)
@@ -590,6 +591,10 @@ class MainWindow(QMainWindow):
 
         splash.step(60, "Building the preview and properties")
         self.preview = Preview()
+        # (the boxes round what shows are measured once per project state, time and selection: an edit asked for them three
+        #  times - the panels, the handles, the paint - and a level of groups measures everything in them)
+        self.preview.boxes_stamp = lambda: (self.project_stamp(), fonts.map_key())
+        self.preview.track_digest = lambda tr: None      # (no digest per track kept here: only the whole answer is)
         self.preview.clipPicked.connect(lambda c: self.timeline.select(c))
         self.preview.groupPicked.connect(self.pick_in_group)
         self.preview.selectToolRequested.connect(self.select_tool)
@@ -3769,6 +3774,8 @@ class MainWindow(QMainWindow):
         self.sync.finish()                               # (a recording is a step of its own, before this one)
         if not self.history:
             return None
+        # (nothing has touched the project since rebuild() last looked through it: the history need not read every clip again)
+        self.history.vouched = self._looked is not None and self._looked == self.project_stamp()
         try:                                             # (a static level is flattened; a compound may grow: session.run)
             result = self.session.run(label, fn, args, merge)
         except edit.EditError as exc:
@@ -4934,13 +4941,14 @@ class MainWindow(QMainWindow):
         the panels that name VFX Nodes know them."""
         p = self.proj
         nodes = [(vid, m["name"]) for vid, m in (p.get("vfx_nodes") or {}).items()] if p else []
-        uses = project.vfx_uses(p) if p else {}
-        for vid, n in (vfxtree.users(p) if p else {}).items():            # (a VFX Node of the group kind is used by group nodes)
+        users = self.kept("vfx users", lambda: vfxtree.users(p)) if p else {}     # (each goes through every clip: once per change)
+        uses = dict(self.kept("vfx uses", lambda: project.vfx_uses(p))) if p else {}
+        for vid, n in users.items():                                      # (a VFX Node of the group kind is used by group nodes)
             uses[vid] = list(uses.get(vid, ())) + [None] * n
         self.vfxnodes.set_project(p, uses)
         self.effects.set_vfx_nodes(nodes)
         self.nodes.vfx_names = dict(nodes)
-        self.nodes.vfx_users = vfxtree.users(p) if p else {}
+        self.nodes.vfx_users = dict(users)
         self.nodes.vfx_trees = (p.get("vfx_nodes") or {}) if p else {}
         self._update_node_tabs(p, dict(nodes))
         panels = getattr(self, "panels", None)
@@ -7483,13 +7491,16 @@ class MainWindow(QMainWindow):
         values being changed where they are (so its handles are on what is drawn)."""
         if not self.proj:
             return None
-        view = self.view()
+        view = plain = self.view()
         if self.sync.holds.values:
             tracks = self.sync.holds.tracks(view["tracks"], self.clip_time)
             if tracks is not view["tracks"]:
                 view = dict(view, tracks=tracks)
             view = self.sync.holds.rack_root(view, self.playhead_us())
         follows = None
+        if not self.playing and view is plain:
+            # (the project itself: whether anything follows is looked up once per change - it goes through every clip)
+            follows = self.kept("follows", lambda: pathfollow.has_followers(view))
         if self.playing:              # (asked for every frame shown: whether anything follows, looked up once while playing -
             memo = self._follows      #  it went through every clip, 13 ms a frame with 30 000 of them - until an edit)
             if memo is not None and memo[0] is view["tracks"] and memo[1] is view.get("compounds") and memo[2] == self._snapshots:
@@ -8096,7 +8107,10 @@ class MainWindow(QMainWindow):
         w = self.player.worker
         if self.pending_seek is not None:
             w.pos, self.pending_seek = self.pending_seek, None
+        read = self.history._now if self.history else None
         w.set_view(self.snapshot(shared=True), self.cache_dir())
+        # (the project as the undo history has just read it, all of it: _do)
+        self._looked = self.project_stamp() if self.history and self.history._now is not read else None
         self.xml = True
 
     # -- values being changed (livesync.py): every source goes through here ------------------------

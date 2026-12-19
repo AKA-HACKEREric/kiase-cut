@@ -39,6 +39,7 @@ The 內建素材 tab names a preset on its drag data as "asset:<key>:<colour 1>:
 presets carry their own colours, the 自訂 ones and every shape take the tab's two colours.
 """
 import hashlib
+import marshal
 import math
 import os
 import re
@@ -1436,7 +1437,7 @@ def restore(clips, media_dir):
     .內建素材, a project copied without hidden files). Returns [(old path, new path)] of the
     clips that changed."""
     out = []
-    have, there = {}, {}
+    have, there, drawn = {}, {}, {}
     for c in clips:
         p = c.get("asset")
         was = (c.get("media") or {}).get("path") or ""
@@ -1445,7 +1446,17 @@ def restore(clips, media_dir):
         if was and was not in there:                    # (each file asked about once: clips share them, and a slow drive answers in ms)
             there[was] = os.path.exists(was)
         if p and not (was and there[was]):
-            new = store(media_dir, p, have)             # (store draws it as it is at its start: at() makes every value valid - normalize() first went through every keyframe, twice the time)
+            # (store draws it as it is at its start: at() makes every value valid - normalize() first went through every
+            #  keyframe, twice the time; the same shape again - thousands of clips share a few - is not drawn again)
+            try:
+                same = marshal.dumps(p, 2)
+            except ValueError:
+                same = None
+            new = drawn.get(same) if same is not None else None
+            if new is None:
+                new = store(media_dir, p, have)
+                if same is not None:
+                    drawn[same] = new
             out.append((was, new))
             w, h = size_at(p, 0)
             c["media"] = {"path": new, "width": w, "height": h}
