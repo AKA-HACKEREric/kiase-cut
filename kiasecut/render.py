@@ -319,6 +319,8 @@ class Renderer:
         self.trust = False          # the view being drawn is a copy whose clips are never written into (view["shared_copy"]): begin
         self._frames_of = {}        # id(a track's clips) -> (the list, fps, the frame each starts at, the frame each ends at): frame_clips
         self._shown = {}            # (id(a level's tracks), time, fps) -> (the tracks, level_shown's answer), for the frame being drawn
+        self._tints = {}            # id(an asset's parameters) -> (them, tint_of's (parameters at 0, them migrated) or None); id(parameters at 0) -> (them, (its fill's SVG, its outline's))
+        self._tint_colours = {}     # #rrggbb[aa] -> tint_colour's answer
         self._asset_at = {}         # id(an asset's parameters) -> (them, what they are at every time or None); id(that) -> (it, (its SVG, its fade), ("svg", editing))
         self.texts = {}             # (spec json, scale, ..., part) -> (QImage, the whole picture's size, where the QImage lies in it)
         self.text_bytes = 0         # what they hold: an animated text makes a new picture every frame
@@ -1372,6 +1374,89 @@ class Renderer:
                 self.stills.pop(next(iter(self.stills)))
             self.stills[key] = im
         return im
+
+    TINT_FIELDS = ("color", "stroke_color")
+
+    def tint_of(self, c, t):
+        """(parameters, fill colour, outline colour) of shape clip c at clip time t when nothing of the shape changes in
+        time but those two colours - plain colours on an outline shape, no end marks, dashes, 邊緣淡出 or 路徑效果 - else None.
+        The parameters are assets.at()'s at any time (the colours in them are not to be read); the colours are as at()
+        gives them for t (#rrggbb[aa]). Such a shape is drawn from one picture of where its fill and its outline are
+        (tint_picture), coloured as it is drawn: a row of tiles flashing was a new SVG read, drawn and sent to the card
+        for every tile of every frame."""
+        p = c["asset"]
+        got = self._tints.get(id(p))
+        if got is None or got[0] is not p:
+            if len(self._tints) > 60000:
+                self._tints.clear()
+            info = None
+            m = assets._migrate(p)
+            moving = [f for f, v in m.items() if curves.is_animated(v)]
+            if moving and all(f in self.TINT_FIELDS for f in moving) and m.get("family") in assets.OUTLINE_FAMILIES:
+                q = assets.at(m, 0)
+                if q.get("fill_type", "solid") == "solid" and q.get("stroke_type", "solid") == "solid" and not assets.has_marks(q) \
+                        and not assets.fade_distance(q) and all(f in assets.fields_of(q["family"]) for f in moving) \
+                        and not (assets.stroked(q) and dashes.of(q)):     # (a dashed outline: the SVG reader's own rounding is 3 levels off there)
+                    info = (q, m)
+            got = self._tints[id(p)] = (p, info)
+        if got[1] is None or any(e.get("filter") == project.PATH_FILTER for e in c.get("effects") or ()):
+            return None
+        q, m = got[1]
+        fill, line = (assets.hex_of(assets.clean(f, curves.value(m[f], t))) if curves.is_animated(m.get(f)) else q.get(f)
+                      for f in self.TINT_FIELDS)
+        return q, fill, line
+
+    def tint_picture(self, q, w, h):
+        """A shape's fill and outline as coverage, for about w x h px (the size asset() draws it at): an RGBA8888 picture whose
+        red is how much of each pixel the fill covers, whose green how much the outline does (each drawn white by
+        itself, as asset() draws them in their colours one over the other) and whose blue is the two multiplied."""
+        side = raster_side(w, h)
+        kept = self._tints.get(id(q))
+        if kept is None or kept[0] is not q:
+            white = dict(q, color="#ffffff", stroke_color="#ffffff")
+            kept = self._tints[id(q)] = (q, (assets.svg(white, part="fill") if q.get("fill", True) else None,
+                                             assets.svg(white, part="stroke") if assets.stroked(q) else None))
+        fill, line = kept[1]
+        key = ("tint", fill, line, side)
+        im = self.images.get(key)
+        if im is None:
+            k = side / max(q["w"], q["h"], 1)
+            pad = 2 * assets.overflow(q)
+            size = ((q["w"] + pad) * k, (q["h"] + pad) * k)
+            parts = [svgimage.raster_text(text, *size) if text else None for text in (fill, line)]
+            first = next((x for x in parts if x is not None), None)
+            if first is None:                                # (neither: nothing of it shows)
+                im = QImage(1, 1, QImage.Format_RGBA8888)
+                im.fill(QColor(0, 0, 0, 255))
+            else:
+                out = np.zeros((first.height(), first.width(), 4), np.uint8)
+                out[..., 3] = 255
+                for i, x in enumerate(parts):
+                    if x is not None:                        # (ARGB32 premultiplied, drawn white: every channel is the coverage)
+                        out[..., i] = np.frombuffer(x.constBits(), np.uint8).reshape(x.height(), x.bytesPerLine() // 4, 4)[:, :x.width(), 3]
+                # (how much both cover, kept apart: the outline hides the fill by that much, and a product of two values the
+                # card has already blended between pixels is not the blend of the products - a seam between two tiles came out dark)
+                out[..., 2] = (out[..., 0].astype(np.uint16) * out[..., 1] + 127) // 255
+                im = QImage(out.data, first.width(), first.height(), first.width() * 4, QImage.Format_RGBA8888).copy()
+            self.keep_image(key, im)
+        return im
+
+    def tint_colour(self, c, line=False):
+        """Colour c (#rrggbb[aa], as assets.at gives it) as the SVG reader paints a fill with it (line: an outline): (r, g, b, a)
+        premultiplied, 0 - 1 in steps of 1 / 255. Read from a tiny SVG drawn the way the shape's is: its rounding of a
+        see-through colour is its own (a painter filling with the same colour is a level off for two colours in three)."""
+        got = self._tint_colours.get((c, line))
+        if got is None:
+            rgb, op = assets._alpha(c)
+            name = "stroke" if line else "fill"
+            paint = f'{name}="{rgb}"' + (f' {name}-opacity="{op:.3f}"' if op < 1 else "")
+            body = f'<path d="M-4 1 H6" fill="none" {paint} stroke-width="20"/>' if line else f'<rect width="2" height="2" {paint}/>'
+            px = svgimage.raster_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2" viewBox="0 0 2 2">{body}</svg>', 2, 2)
+            b, g, r, a = bytes(px.constBits())[:4]
+            if len(self._tint_colours) > 20000:
+                self._tint_colours.clear()
+            got = self._tint_colours[(c, line)] = (r / 255.0, g / 255.0, b / 255.0, a / 255.0)
+        return got
 
     def _remember(self, cache, key, value):
         if len(cache) >= self.cache_limit:

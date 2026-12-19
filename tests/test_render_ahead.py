@@ -137,6 +137,9 @@ class Pictures(unittest.TestCase):
                 for f in frames:
                     out.append(pixels(r.render(view, f, W, H)))
                     time.sleep(0.004)                        # (as a preview playing: the other threads get their turn)
+                held = sum(sum(x.sizeInBytes() for x in v.levels.values()) if isinstance(v, render.Mips) else v.sizeInBytes()
+                           for v in r.images.values())
+                self.assertEqual(r.images_bytes[0], held)      # (the running total of the pictures kept is their sum)
                 return out, list(r.errors), r.ahead
             finally:
                 glrender.AHEAD = was
@@ -286,6 +289,121 @@ class Solids(unittest.TestCase):
         for i, (x, y) in enumerate(zip(a, b)):
             self.assertTrue(x[..., :3].any())
             self.assertTrue((x == y).all(), f"frame {i}: {int(abs(x - y).max())}")
+
+
+class Tints(unittest.TestCase):
+    """A shape of which only the colours have keyframes is drawn from one picture of where its fill and outline are, coloured as
+    it is drawn (Renderer.tint_of, tint_picture, tint_colour): what the painter makes of its SVG, within a level or two of 255."""
+
+    def shape(self, key, cid="s", **params):
+        from kiasecut import assets
+        q = assets.make(assets.get(key), "#ff8800", "#113355", 1280, 720)
+        if q["family"] == "path":
+            q.update(paths=[{"nodes": [[0.1, 0.8, 0, 0, 0.1, -0.3], [0.5, 0.1, -0.2, 0, 0.2, 0], [0.9, 0.8, -0.1, -0.3, 0, 0]], "closed": True}],
+                     w=300, h=180)
+        q.update(params)
+        tf = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}
+        return {"id": cid, "type": "image", "name": cid, "start_us": 0, "duration_us": 2 * S, "source_start_us": 0,
+                "media": {"path": "", "width": q["w"], "height": q["h"]}, "asset": q, "transform": tf}
+
+    KEYED = {"keys": [[0, [0.9, 0.2, 0.1, 0.07], 0, 0, 0, 0], [2 * S, [0.1, 0.5, 1.0, 0.93], 0, 0, 0, 0]]}
+    KEYED2 = {"keys": [[0, [0.0, 0.9, 0.4, 1.0], 0, 0, 0, 0], [S, [1.0, 1.0, 0.0, 0.3], 0, 0, 0, 0], [2 * S, [0.2, 0.1, 0.6, 1.0], 0, 0, 0, 0]]}
+
+    def test_which_shapes(self):
+        r = render.Renderer()
+        on = dict(stroke_on=True, stroke=9)
+        yes = self.shape("shape.star", color=self.KEYED, stroke_color=self.KEYED2, **on)
+        got = r.tint_of(yes, S // 2)
+        self.assertIsNotNone(got)
+        from kiasecut import assets
+        at = assets.at(yes["asset"], S // 2)
+        self.assertEqual(got[1:], (at["color"], at["stroke_color"]))
+        self.assertEqual({k: v for k, v in got[0].items() if "color" not in k}, {k: v for k, v in at.items() if "color" not in k})
+        self.assertIsNone(r.tint_of(self.shape("shape.star", **on), 0))                                      # (nothing moves: drawn as ever)
+        self.assertIsNone(r.tint_of(self.shape("shape.star", color=self.KEYED, w={"keys": [[0, 100, 0, 0, 0, 0], [S, 300, 0, 0, 0, 0]]}), 0))
+        self.assertIsNone(r.tint_of(self.shape("shape.star", color=self.KEYED, fill_type="gradient"), 0))
+        self.assertIsNone(r.tint_of(self.shape("shape.star", color=self.KEYED, fade=40), 0))
+        marked = self.shape("path.pen", color=self.KEYED, stroke_end="arrow", **on)
+        marked["asset"]["paths"] = [dict(marked["asset"]["paths"][0], closed=False)]
+        self.assertTrue(assets.has_marks(assets.at(marked["asset"], 0)))
+        self.assertIsNone(r.tint_of(marked, 0))
+        pathfx = self.shape("shape.star", color=self.KEYED)
+        pathfx["effects"] = [{"id": "e", "filter": project.PATH_FILTER, "graph": {"nodes": {}, "links": []}, "params": {}}]
+        self.assertIsNone(r.tint_of(pathfx, 0))
+        self.assertIsNone(r.tint_of(self.shape("shape.star", color=self.KEYED, stroke_dash="dash", **on), 0))
+        self.assertIsNone(r.tint_of(self.shape("solid.custom", color=self.KEYED), 0))
+
+    def test_the_coverage_coloured_is_what_the_painter_draws(self):
+        from kiasecut import assets, svgimage
+        rnd = random.Random(11)
+        r = render.Renderer()
+        worst = 0
+        for key, params in (("shape.star", dict(stroke_on=True, stroke=9, stroke_align="inside")),
+                            ("shape.star", dict(stroke_on=True, stroke=9, stroke_align="outside", join="round")),
+                            ("shape.rect", dict(stroke_on=True, stroke=14, stroke_align="center", radius=30)),
+                            ("shape.circle", dict(stroke_on=False)),
+                            ("shape.heart", dict(fill=False, stroke_on=True, stroke=6)),
+                            ("path.pen", dict(stroke_on=True, stroke=12, stroke_align="inside"))):
+            c = self.shape(key, color=self.KEYED, stroke_color=self.KEYED2, **params)
+            got = r.tint_of(c, 0)
+            self.assertIsNotNone(got, key)
+            seen = False
+            for trial in range(40):
+                fill = assets.hex_of([rnd.random(), rnd.random(), rnd.random(), rnd.choice((1.0, rnd.random(), trial / 39))])
+                line = assets.hex_of([rnd.random(), rnd.random(), rnd.random(), rnd.choice((1.0, rnd.random(), 1 - trial / 39))])
+                q = dict(got[0], color=fill, stroke_color=line)
+                for w in (97.0, 260.0):
+                    drawn = r.asset(q, w, w)                                             # (ARGB32 premultiplied: b, g, r, a in memory)
+                    whole = np.frombuffer(bytes(drawn.constBits()), np.uint8).reshape(drawn.height(), drawn.width(), 4)[..., [2, 1, 0, 3]].astype(float)
+                    cover = pixels(r.tint_picture(got[0], w, w)).astype(float) / 255
+                    self.assertEqual(whole.shape, cover.shape)
+                    seen = seen or bool(whole.any())
+                    f, s = np.array(r.tint_colour(fill)) * 255, np.array(r.tint_colour(line, True)) * 255
+                    made = s * cover[..., 1:2] + f * (cover[..., 0:1] - s[3] / 255 * cover[..., 2:3])
+                    worst = max(worst, float(abs(np.round(made) - whole).max()))
+            self.assertTrue(seen, key)
+        self.assertLessEqual(worst, 2.0)                      # (the SVG reader rounds a see-through outline cut by its mask more than once)
+
+    @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
+    def test_shapes_coloured_as_they_are_drawn_are_the_same_picture(self):
+        p = project.new(1280, 720, 30.0)
+        a = self.shape("shape.star", "a", color=self.KEYED, stroke_color=self.KEYED2, stroke_on=True, stroke=9)
+        a["transform"].update(x=-0.5, y=0.3, rotation=17.0, scale=1.3)
+        b = self.shape("path.pen", "b", color=self.KEYED2, stroke_color=self.KEYED, stroke_on=True, stroke=12, stroke_align="outside")
+        b["transform"].update(x=0.4, y=0.2, scale=0.71, opacity=0.8)
+        c = self.shape("shape.rect", "c", color=self.KEYED, stroke_on=True, stroke=20, stroke_align="center", radius=24)
+        c.update(blend="screen")
+        c["transform"].update(x=0.1, y=-0.4, rotation=-33.0)
+        d = self.shape("shape.heart", "d", stroke_on=True, stroke=5)          # (nothing of it moves: drawn as ever)
+        d["transform"].update(x=-0.4, y=-0.4)
+        e = self.shape("shape.circle", "e", color=self.KEYED2)
+        e["transform"].update(x=0.6, y=-0.5, scale=0.5)
+        e["mask"] = {"enabled": True, "kind": "rectangle", "cx": 0.0, "cy": 0.0, "w": 0.7, "h": 0.5, "rotation": 20.0, "feather": 0.3, "invert": False}
+        bg = self.shape("solid.custom", "bg", color="#2a3140")
+        p["tracks"] = [{"id": f"t{i}", "kind": "video", "name": "", "clips": [k]} for i, k in enumerate((bg, a, b, c, d, e))]
+        project.refresh_duration(p)
+        project.link(p)
+        frames = (0, 1, 13, 30, 31, 47, 59)
+
+        def draw(view, tint):
+            was, glrender.TINT = glrender.TINT, tint
+            r = glrender.make(lambda *a: None)
+            try:
+                return [pixels(r.render(view, f, 1280, 720)) for f in frames], list(r.errors), [k for k in r.images if k[0] == "tint"]
+            finally:
+                glrender.TINT = was
+                r.close()
+        plain, e0, t0 = draw(dict(p, shared_copy=True), False)
+        tinted, e1, t1 = draw(dict(p, shared_copy=True), True)
+        other, e2, t2 = draw(p, True)                         # (not the preview's copy: drawn as ever)
+        self.assertEqual((e0, e1, e2), ([], [], []))
+        self.assertEqual((len(t0), len(t2)), (0, 0))
+        self.assertEqual(len(t1), 4)                          # (a, b, c, e: one picture each for all the frames)
+        for i, (x, y, z) in enumerate(zip(plain, tinted, other)):
+            self.assertTrue((x == z).all())
+            self.assertLessEqual(int(abs(x - y).max()), 2, f"frame {frames[i]}")
+            # (where a see-through outline lies over the fill the painter rounded twice, the card once: a level off there)
+            self.assertLess(float((abs(x - y).max(axis=2) > 0).mean()), 0.1, f"frame {frames[i]}")
 
 
 @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")

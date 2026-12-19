@@ -37,6 +37,7 @@ MAX_LAYER = 8192
 TEX_CACHE = 160
 FLUSH_EVERY = int(os.environ.get("KIASECUT_FLUSH", "4"))
 AHEAD = os.environ.get("KIASECUT_AHEAD", "1") != "0"       # (render.Renderer.look_ahead; 0: every picture is decoded in the frame that first draws it)
+TINT = os.environ.get("KIASECUT_TINT", "1") != "0"         # (render.Renderer.tint_of; 0: a shape whose colours have keyframes is drawn anew for every frame)
 FLAT = os.environ.get("KIASECUT_FLAT", "1") != "0"         # (see GLRenderer.flat_content; 0: every compound and group on a layer of its own)
 
 
@@ -120,6 +121,9 @@ uniform vec2 size;
 uniform sampler2D tex;
 uniform mat3 dev_uv;         // device px -> texture uv
 uniform int straight;        // the texture holds straight (not premultiplied) alpha
+uniform int tint;            // the texture holds a shape's coverage: its fill's in red, its outline's in green, both at once in blue
+uniform vec4 tint_fill;      // ... drawn in these colours (premultiplied), the outline over the fill
+uniform vec4 tint_line;
 uniform int edge;            // soften the picture's own border (a quad, not a whole layer)
 uniform float opacity;
 uniform int blend;           // 0 normal (GL blending does it), else BLEND_INDEX
@@ -174,7 +178,8 @@ void main() {
     if (plane == 1 && h.z <= 0.0) discard;
     vec2 uv = h.xy / h.z;
     vec4 c = texture(tex, uv);
-    if (straight == 1) c.rgb *= c.a;
+    if (tint == 1) c = tint_line * c.g + tint_fill * (c.r - tint_line.a * c.b);      // (the outline over the fill)
+    else if (straight == 1) c.rgb *= c.a;
     float a = opacity * mask_at(p) * corner_at(p);
     if (edge == 1) {
         vec2 fw = max(fwidth(uv), vec2(1e-7));
@@ -525,11 +530,12 @@ class GL:
         tgt.fbo.use()
         self.ctx.viewport = (0, 0, tgt.w, tgt.h)
 
-    def draw(self, tgt, tex, straight, rect, world, opacity=1.0, mask=None, t=0, disp=None, blend=0, corners=None):
+    def draw(self, tgt, tex, straight, rect, world, opacity=1.0, mask=None, t=0, disp=None, blend=0, corners=None, tint=None):
         """Draw texture tex, which covers clip-space rect, onto layer tgt through world (clip ->
         device), with opacity, mask (in clip space, disp = the clip's size there), blend and
         corners ((w, h) of the frame round the clip's origin, (radii clockwise from top left)):
-        圓角."""
+        圓角. tint ((r, g, b, a), (r, g, b, a)) premultiplied: tex is a shape's coverage (Renderer.tint_picture), drawn
+        with its fill in the first colour and its outline over it in the second."""
         inv, ok = world.inverted()
         if not ok or rect.isEmpty():               # (縮放 / 字號 0: nothing to draw)
             return
@@ -545,7 +551,15 @@ class GL:
             self.put(prog, "dev_clip", mat3(inv))
             self.put(prog, "chalf", (fw / 2, fh / 2))
             self.put(prog, "crad", tuple(float(r) for r in radii))
-        self._common(prog, tgt, tex, straight, inv * rect_uv(rect), opacity, 1, mask, t, disp, inv, blend)
+        if tint:
+            self.put(prog, "tint", 1)
+            self.put(prog, "tint_fill", tint[0])
+            self.put(prog, "tint_line", tint[1])
+        try:
+            self._common(prog, tgt, tex, straight, inv * rect_uv(rect), opacity, 1, mask, t, disp, inv, blend)
+        finally:
+            if tint:                                   # (the other drawings with this program - whole layers, planes - never tint)
+                self.put(prog, "tint", 0)
 
     def draw_layer(self, tgt, lay, opacity=1.0, mask=None, t=0, disp=None, inv_world=None, blend=0, add=False):
         """A whole layer (the size of tgt) onto tgt, with opacity, mask and blend; add: added to
@@ -1349,6 +1363,7 @@ class GLRenderer(render.Renderer):
         held = None                                     # a layer to give back when done
         shape = None                                    # (texture, straight) 套用至背景 covers, when not tex's
         made_of = None                                  # the cacheKey of the picture tex was made from, when it is one that stays (see looks_of)
+        tint = None                                     # (fill, outline) colours a coverage picture is drawn in (Renderer.tint_of)
         if kind == "text":
             tx = c["text"]
             size = tx.get("size", 5.0)
@@ -1375,7 +1390,15 @@ class GLRenderer(render.Renderer):
             bw, bh = project.picture_size(c, W, H, t=t)
             tw, th = bw * abs(sx) * ppu, bh * abs(sy) * ppu
             rect = QRectF(-bw / 2, -bh / 2, bw, bh)
-            if c.get("asset"):                       # drawn from its parameters at t
+            tinted = self.tint_of(c, t) if TINT and self.trust and c.get("asset") and not backdrop else None
+            if tinted:                               # a shape whose colours alone have keyframes: one picture of it, coloured here
+                q, fill, line = tinted
+                pic = self.tint_picture(q, tw, th)
+                rect = render.asset_rect(q, bw, bh)
+                tex, straight = gl.picture(pic, mipmap=True)[0], False
+                tint = (self.tint_colour(fill), self.tint_colour(line or "#000000", True))
+                made_of = (pic.cacheKey(), fill, line)
+            elif c.get("asset"):                     # drawn from its parameters at t
                 q = self.asset_at(c["asset"], t)
                 if q.get("family") == "empty" and not backdrop and not (self.editing and c["id"] in self.selected):
                     return                           # 空物體: nothing to see (see render.py)
@@ -1552,7 +1575,7 @@ class GLRenderer(render.Renderer):
             elif effects:
                 lay = gl.layer(tgt.w, tgt.h)
                 try:
-                    gl.draw(lay, tex, straight, rect, world, corners=corners)
+                    gl.draw(lay, tex, straight, rect, world, corners=corners, tint=tint)
                     out = self.gl_effects(effects, lay, t, c["duration_us"], fps, world, disp, ppu,
                                           looks_of(kind, made_of, rect, world, corners), c["start_us"])
                     gl.matte = matte and matte[0].tex
@@ -1563,7 +1586,7 @@ class GLRenderer(render.Renderer):
                     gl.release(lay)
             else:
                 gl.matte = matte and matte[0].tex
-                gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners)
+                gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners, tint)
         finally:
             gl.matte = None
             if matte and matte[1]:
