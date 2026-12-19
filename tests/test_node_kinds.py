@@ -83,12 +83,17 @@ class TableTest(unittest.TestCase):
         self.assertEqual(self.conv([1.0, 2.0], K.VEC2, K.VEC3), [1.0, 2.0, 0.0])
         self.assertEqual(self.conv([1.0, 2.0, 3.0], K.VEC3, K.VEC2), [1.0, 2.0])
 
-    def test_string_parses_to_a_number_only(self):
+    def test_string_parses_to_numbers_vectors_colours_and_ticks(self):
         self.assertEqual(self.conv(" 12.5 ", K.STRING, K.FLOAT), 12.5)
         self.assertEqual(self.conv("12.5", K.STRING, K.INT), 12)
         self.assertEqual(self.conv("十二", K.STRING, K.FLOAT), 0.0)
         self.assertEqual(self.conv("nan", K.STRING, K.FLOAT), 0.0)
-        for dst in (K.COLOR, K.VEC2, K.VEC3, K.BOOL, K.MENU, K.FONT, K.SOUND):
+        self.assertEqual(self.conv("1, 2", K.STRING, K.VEC3), [1.0, 2.0, 0.0])
+        self.assertEqual(self.conv("1, 2, 3", K.STRING, K.VEC2), [1.0, 2.0])
+        self.assertEqual(self.conv("#ff0000", K.STRING, K.COLOR), [1.0, 0.0, 0.0, 1.0])
+        self.assertEqual(self.conv("是", K.STRING, K.BOOL), True)
+        self.assertEqual(self.conv("0", K.STRING, K.BOOL), False)
+        for dst in (K.MENU, K.FONT, K.SOUND):                       # (still none)
             with self.assertRaises(K.NoConversion):
                 self.conv("1", K.STRING, dst)
 
@@ -134,7 +139,7 @@ class TableTest(unittest.TestCase):
     def test_every_listed_pair_is_there(self):
         want = {(a, b) for a in (K.INT, K.FLOAT, K.BOOL, K.MENU, K.VEC2, K.VEC3, K.COLOR, K.SOUND)
                 for b in (K.INT, K.FLOAT, K.BOOL, K.MENU, K.VEC2, K.VEC3, K.COLOR, K.STRING) if a != b}
-        want |= {(K.STRING, K.INT), (K.STRING, K.FLOAT)}
+        want |= {(K.STRING, b) for b in (K.INT, K.FLOAT, K.BOOL, K.VEC2, K.VEC3, K.COLOR)}
         listed = (K.INT, K.FLOAT, K.BOOL, K.MENU, K.VEC2, K.VEC3, K.STRING)          # (列表: numbers, vectors and "1, 2, 3")
         want |= {(a, K.LIST) for a in listed} | {(K.LIST, b) for b in listed}
         self.assertEqual(set(K.pairs()), want)

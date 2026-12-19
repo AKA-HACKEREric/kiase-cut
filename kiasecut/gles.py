@@ -46,9 +46,9 @@ FEW = {("f2", 1): (0x822D, 0x1903), ("f2", 2): (0x822F, 0x8227), ("f4", 1): (0x8
 UNIFORM_TYPES = {0x1406: ("f", 1), 0x8B50: ("f", 2), 0x8B51: ("f", 3), 0x8B52: ("f", 4),
                  0x1404: ("i", 1), 0x8B53: ("i", 2), 0x8B54: ("i", 3), 0x8B55: ("i", 4),
                  0x8B56: ("i", 1), 0x8B57: ("i", 2), 0x8B58: ("i", 3), 0x8B59: ("i", 4),      # bool (and its vectors)
-                 0x8B5E: ("i", 1), 0x8B5A: ("m", 4), 0x8B5B: ("m", 9), 0x8B5C: ("m", 16)}      # sampler2D, mat2 / 3 / 4
+                 0x8B5E: ("i", 1), 0x8B5F: ("i", 1), 0x8B5A: ("m", 4), 0x8B5B: ("m", 9), 0x8B5C: ("m", 16)}      # sampler2D, sampler3D, mat2 / 3 / 4
 
-ES_HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+ES_HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler3D;\n"
 # curve_ease(float c[128], x) reads its array by value; the Adreno compiler gets that wrong when x comes from a
 # texture fetch (duotone: +-3e38). The same lookup as a macro indexes the uniform itself.
 CURVE_EASE_FN = re.compile(r"float curve_ease\(float c\[128\], float x\) \{.*?\n\}\n", re.S)
@@ -164,7 +164,8 @@ EGL_FUNCS = {                                              # name: (result, argu
     "eglGetCurrentSurface": (vp, [i32]), "eglGetCurrentDisplay": (vp, []),
 }
 GL_FUNCS = {
-    "glGetString": (C.c_char_p, [u32]), "glGetIntegerv": (None, [u32, ip]), "glGetError": (u32, []), "glFinish": (None, []),
+    "glGetString": (C.c_char_p, [u32]),
+    "glTexImage3D": (None, [u32, i32, i32, i32, i32, i32, i32, u32, u32, vp]), "glGetIntegerv": (None, [u32, ip]), "glGetError": (u32, []), "glFinish": (None, []),
     "glGenTextures": (None, [i32, up]), "glDeleteTextures": (None, [i32, up]), "glBindTexture": (None, [u32, u32]),
     "glActiveTexture": (None, [u32]), "glTexParameteri": (None, [u32, u32, i32]),
     "glTexImage2D": (None, [u32, i32, i32, i32, i32, i32, u32, u32, vp]),
@@ -291,6 +292,7 @@ class Context:
         most = C.c_int(0)
         gl.glGetIntegerv(0x8D57, C.byref(most))                                       # GL_MAX_SAMPLES
         self.max_samples = most.value
+        self.float_linear = "GL_OES_texture_float_linear" in (gl.glGetString(0x1F03) or b"").decode().split()
         gl.glPixelStorei(UNPACK_ALIGNMENT, 1)
         gl.glPixelStorei(PACK_ALIGNMENT, 1)
         self.scratch_fbo = None
@@ -373,6 +375,9 @@ class Context:
     # -- objects -------------------------------------------------------------------------------------------------------
     def texture(self, size, components=4, data=None, dtype="f1"):
         return Texture(self, size, components, data, dtype)
+
+    def texture3d(self, size, components=3, data=None, dtype="f4"):
+        return Texture3D(self, size, components, data, dtype)
 
     def framebuffer(self, color_attachments=(), depth_attachment=None):
         return Framebuffer(self, color_attachments, depth=depth_attachment)
@@ -527,6 +532,79 @@ class Texture:
     def release(self):
         if self._fbo is not None:
             self._fbo.release()
+        if self.glo:
+            self.ctx.gl.glDeleteTextures(1, C.byref(C.c_uint(self.glo)))
+            self.glo = 0
+
+
+class Texture3D:
+    """A 3D texture of float RGB (fx.Engine.lut_texture: a .cube table), only to be read by a shader. 32-bit floats are
+    smoothed by OpenGL ES only where the card says so (OES_texture_float_linear); elsewhere the numbers go in as 16-bit floats."""
+    GL_TEXTURE_3D, WRAP = 0x806F, (GL_TEX_WRAP_S, GL_TEX_WRAP_T, 0x8072)
+
+    def __init__(self, ctx, size, components=3, data=None, dtype="f4"):
+        if components != 3 or dtype != "f4":
+            raise GLError(f"a 3D texture of {components} components, {dtype}")
+        ctx.collect()
+        self.ctx, self.dtype, self.components = ctx, dtype, components
+        self.size = w, h, d = tuple(int(v) for v in size)
+        if min(self.size) < 1:
+            raise GLError(f"a 3D texture of {w} x {h} x {d}")
+        data = None if data is None else bytes(data)
+        if data is not None and len(data) != w * h * d * 12:
+            raise GLError(f"{len(data)} bytes for a {w} x {h} x {d} f4 3D texture")
+        internal, kind = 0x8815, GL_FLOAT                                              # RGB32F
+        if not ctx.float_linear:
+            internal, kind = 0x881B, GL_HALF_FLOAT                                     # RGB16F
+            if data is not None:
+                data = np.frombuffer(data, np.float32).clip(-65504.0, 65504.0).astype(np.float16).tobytes()
+        self.glo = _gen(ctx.gl.glGenTextures)
+        self._filter, self._repeat = (LINEAR, LINEAR), [True, True, True]
+        gl = ctx.gl
+        self._bind()
+        for p, v in ((GL_TEX_MIN, LINEAR), (GL_TEX_MAG, LINEAR)) + tuple((p, GL_REPEAT) for p in self.WRAP):
+            gl.glTexParameteri(self.GL_TEXTURE_3D, p, v)
+        gl.glTexImage3D(self.GL_TEXTURE_3D, 0, internal, w, h, d, 0, 0x1907, kind,      # GL_RGB
+                        C.c_char_p(data) if data is not None else None)
+
+    def _bind(self):
+        self.ctx.gl.glActiveTexture(GL_TEXTURE0 + SCRATCH_UNIT)
+        self.ctx.gl.glBindTexture(self.GL_TEXTURE_3D, self.glo)
+
+    def use(self, location=0):
+        self.ctx.gl.glActiveTexture(GL_TEXTURE0 + location)
+        self.ctx.gl.glBindTexture(self.GL_TEXTURE_3D, self.glo)
+
+    @property
+    def filter(self):
+        return self._filter
+
+    @filter.setter
+    def filter(self, v):
+        self._filter = tuple(v)
+        self._bind()
+        self.ctx.gl.glTexParameteri(self.GL_TEXTURE_3D, GL_TEX_MIN, v[0])
+        self.ctx.gl.glTexParameteri(self.GL_TEXTURE_3D, GL_TEX_MAG, v[1])
+
+    def _set_repeat(self, axis, on):
+        self._repeat[axis] = bool(on)
+        self._bind()
+        self.ctx.gl.glTexParameteri(self.GL_TEXTURE_3D, self.WRAP[axis], GL_REPEAT if on else GL_CLAMP_TO_EDGE)
+
+    repeat_x = property(lambda self: self._repeat[0], lambda self, on: self._set_repeat(0, on))
+    repeat_y = property(lambda self: self._repeat[1], lambda self, on: self._set_repeat(1, on))
+    repeat_z = property(lambda self: self._repeat[2], lambda self, on: self._set_repeat(2, on))
+
+    def __del__(self):
+        glo = getattr(self, "glo", 0)
+        if glo:
+            self.glo = 0
+            try:
+                self.ctx.garbage.append(("glDeleteTextures", glo))
+            except Exception:
+                pass
+
+    def release(self):
         if self.glo:
             self.ctx.gl.glDeleteTextures(1, C.byref(C.c_uint(self.glo)))
             self.glo = 0

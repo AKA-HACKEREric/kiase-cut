@@ -48,6 +48,7 @@ from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
 from .. import framecache, fx, glrender, gpu, gpuinfo, project, proxies, render, sharedgl, stretch, sysmem, videoreader
 from ..i18n import tr
+from . import habits
 from ..audiomix import CHANNELS, RATE, Mixer
 
 PREVIEW_W = 960            # until the preview reports its size
@@ -56,6 +57,10 @@ LEAD = 6                    # pictures of sound kept queued ahead of the picture
 SINK_S = 0.5                # seconds of sound the output's buffer holds: room for the lead of a slow picture
 LATE_S = 0.06               # the sound heard this far behind the clock: the clock is put back to it
 PLAY_SCALES = (1.0, 0.5) if sys.platform == "android" else (1.0,)     # sizes pictures are drawn at while playing (預覽畫質 自動): a tablet that cannot keep up draws them smaller
+SCRUB_SOUND_S = 0.04        # 使用習慣「拖動播放頭時播放聲音」: the length of sound heard at each place the stopped playhead comes to
+SCRUB_HELD_S = 0.02         # ... none is added while more than this of the last is still to be heard (the sound stays at the pointer)
+SCRUB_FADE_S = 0.004        # ... each fades in and out this long (no click where two meet)
+SCRUB_IDLE_S = 1.0          # ... and its sound output is closed once nothing was heard this long
 SCRUB_S = 0.3               # stopped pictures asked for closer together than this are a drag (of the playhead, of a clip, of a number)
 ROUGH_OVER_S = 0.05         # ... and are drawn smaller too when one at its size takes longer than this, till the drag rests
 RATES = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0)     # 播放速度 choices
@@ -86,8 +91,8 @@ def video_ranges(view):
         for c in project.walk_clips(view.get("tracks") or []):
             m = c.get("media") or {}
             if c.get("type") == "video" and m.get("path"):
-                a, b = project.source_time(c, 0), project.source_time(c, c.get("duration_us", 0))
-                out.setdefault(m["path"], []).append((int(min(a, b)), int(max(a, b))))
+                a, b = project.source_window(c)
+                out.setdefault(m["path"], []).append((int(a), int(b)))
     except Exception:                                    # (a clip this cannot read: the order proxies are made in is all that is lost)
         pass
     return out
@@ -173,6 +178,8 @@ class Worker(QObject):
         self.pending = b""          # the rest of a piece of sound the output had no room for yet
         self.heard = None           # the playing clock as of the last picture: (when it was due, its frame, frames a second, the most it runs on)
         self.sink_bytes = 0         # the size of the output's buffer
+        self.scrub = None           # (sink, its device, its buffer's size) of the sound heard while the stopped playhead is moved (_scrub_sound)
+        self.scrub_at = 0.0         # when that was last heard
         self.took = 0.0             # seconds a picture takes to draw while playing (smoothed)
         self.play_scale = 1.0       # the fraction of their size pictures are drawn at while playing (PLAY_SCALES)
         self.rough = False          # the stopped picture shown was drawn smaller (a drag): drawn at its size once it rests
@@ -217,8 +224,10 @@ class Worker(QObject):
             self.cv.notify()
 
     def request_seek(self, pos):
+        """Go to frame pos. It is kept inside the timeline where it is used (after a new view that came with it: a seek just
+        after an edit that made the timeline longer, or after opening a project, used to be cut to the old length here)."""
         with self.cv:
-            self.want = max(0, min(pos, self.length - 1)) if self.length else max(0, pos)
+            self.want = max(0, pos)
             self.cv.notify()
 
     def set_render_width(self, w):
@@ -429,6 +438,9 @@ class Worker(QObject):
                 if got is not None:
                     if not got[1]:
                         self.approx = True              # (the frame itself once the drag rests)
+                        tw = getattr(self.renderer, "tween", None)
+                        if tw is not None:
+                            tw.rough = True             # (補格 / backwards play: not kept)
                     return got[0]
             else:
                 img = self.readers.kept_at(path, us, w, h)
@@ -459,7 +471,7 @@ class Worker(QObject):
             with self.cv:
                 while not (self.quit or self.new_view or self.want is not None or self.playing
                            or was_playing or self.cache_cfg is not None or self.drop_request or self._side_due()):
-                    later = self.prefetch or self.rough or self.approx or self.fill_pending
+                    later = self.prefetch or self.rough or self.approx or self.fill_pending or self.scrub
                     if later and not self.cv.wait(PREFETCH_REST_S):
                         break                           # resting there: stream ahead, the picture at its size, frames drawn ahead (below)
                     if not later:
@@ -504,6 +516,8 @@ class Worker(QObject):
                     except Exception as exc:
                         self.rough = self.approx = False
                         self.failed.emit(f"{type(exc).__name__}: {exc}")
+                if self.scrub is not None and time.monotonic() - self.scrub_at > SCRUB_IDLE_S:
+                    self._close_scrub()
                 self._prefetch()
                 try:
                     self._fill_ahead()
@@ -549,6 +563,7 @@ class Worker(QObject):
                 if playing != was_playing:
                     self._restart_fps()
                     if playing:
+                        self._close_scrub()
                         sink, out = self._start_sink(sink)
                         self.t0 = time.monotonic()
                         self.shown_n = self.audio_n = 0
@@ -566,7 +581,9 @@ class Worker(QObject):
                     self.t0 = time.monotonic()
                     self.shown_n = self.audio_n = 0
                     self.audio_f, self.peaks, self.rate_carry, self.stretcher, self.pending = None, {}, 0.0, None, b""
+                moved = False
                 if want is not None:
+                    moved = min(want, self.length - 1) != self.pos
                     self.pos = min(want, self.length - 1)
                     if self.mixer is not None and self.view is not None:
                         self.mixer.at_frame(self.pos, self.view["fps"])      # (a long sound is filled from here first)
@@ -576,12 +593,17 @@ class Worker(QObject):
                 if playing:
                     self._play_one(out, sink)
                 elif want is not None:
-                    self._show_still()
+                    try:
+                        if moved:
+                            self._scrub_sound()
+                    finally:
+                        self._show_still()
             except Exception as exc:
                 self.failed.emit(f"{type(exc).__name__}: {exc}")
                 with self.cv:
                     self.playing = False
         self._stop_sink(sink)
+        self._close_scrub()
         self.side, jobs = {}, list(self.side.values())          # (a save just before closing)
         self._run_side(jobs)
         self.readers.close()
@@ -683,6 +705,41 @@ class Worker(QObject):
         if sink is not None:
             sink.stop()
         return None
+
+    def _close_scrub(self):
+        if self.scrub is not None:
+            self._stop_sink(self.scrub[0])
+            self.scrub = None
+
+    def _scrub_sound(self):
+        """使用習慣「拖動播放頭時播放聲音」(habits.state["scrub_sound"]): the stopped playhead came to another frame -
+        SCRUB_SOUND_S of the sound from there is heard, as DaVinci Resolve does while its playhead is dragged. Its
+        output stays open between them (SCRUB_IDLE_S); a piece is left out while the last is still to be heard, so
+        the sound never falls behind the pointer."""
+        if not habits.state.get("scrub_sound") or self.exporting or self.mixer is None or not 0 <= self.pos < self.length:
+            return
+        if self.scrub is None:
+            kept = self.sink_bytes
+            sink, out = self._start_sink(None)
+            size, self.sink_bytes = self.sink_bytes, kept
+            if sink is None:
+                return
+            self.scrub = (sink, out, size)
+        sink, out, size = self.scrub
+        self.scrub_at = time.monotonic()
+        if size - sink.bytesFree() > RATE * CHANNELS * 2 * SCRUB_HELD_S:
+            return
+        fps = self.view["fps"]
+        n = max(1, round(SCRUB_SOUND_S * fps))              # frames heard
+        alone = self.alone
+        pcm = self.mixer.mix(self.pos / n, fps / n) if alone is None else alone_pcm(alone, self.pos / n, fps / n)
+        a = np.frombuffer(pcm, np.int16).reshape(-1, CHANNELS).astype(np.float32) * self.volume
+        k = min(len(a) // 2, int(RATE * SCRUB_FADE_S))
+        if k:
+            ramp = np.linspace(0.0, 1.0, k, dtype=np.float32)[:, None]
+            a[:k] *= ramp
+            a[-k:] *= ramp[::-1]
+        out.write(np.clip(a, -32768, 32767).astype(np.int16).tobytes())
 
     def _geometry(self):
         """(w, h, margin, region) a frame is drawn at now; sets self.big (the canvas is drawn by part)."""

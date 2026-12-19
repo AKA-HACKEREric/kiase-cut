@@ -245,8 +245,15 @@ class Stream:
     def __init__(self, path, start_us, w, h, fps, hw, matrix="auto", decoder=None, codec="h264", yuv=None):
         self.yuv = yuv
         self.frame_bytes = YuvImage.size(w, h) if yuv else w * h * 4
+        # it starts at the beginning of the frame start_us is in (a hair before it): ffmpeg's frame i is then the file's frame
+        # first + i. Started inside a frame, it gave the frame after that one first (a frame begun before -ss is dropped) and,
+        # in the first half of it, that one twice (-r rounds) - every frame read was the one before the frame asked for, or
+        # the next one at the start: 補格 mixed two copies of a frame, and frames read by streams started at different
+        # places did not agree
+        self.first = math.floor(max(0, start_us) * fps / US + 1e-3) if fps > 0 else 0
+        start_us = self.first * US / fps if fps > 0 else max(0, start_us)
         self.path, self.start_us, self.w, self.h, self.fps, self.hw = path, start_us, w, h, fps, "cuda" if hw is True else (hw or None)
-        self.index = -1                      # frame last read (frame i is at start_us + i / fps)
+        self.index = -1                      # frame last read (frame i is the file's frame first + i, at start_us + i / fps)
         self.image = None
         self.used = 0
         self.ahead = collections.deque()     # pictures read ahead of index, not looked at yet
@@ -256,7 +263,7 @@ class Stream:
         self.depth = PUMP_AHEAD              # how many the thread keeps waiting
         self.cv = threading.Condition()
         self.closed = False
-        cmd = self.command(path, start_us, w, h, fps, hw, matrix, decoder, codec, yuv)
+        cmd = self.command(path, max(0, math.floor(start_us) - 1), w, h, fps, hw, matrix, decoder, codec, yuv)
         self.proc, self.out = _spawn(cmd, self.frame_bytes)
         self.thread = threading.Thread(target=self._pump, name="video-stream", daemon=True)
         self.thread.start()
@@ -345,7 +352,7 @@ class Stream:
             return img
 
     def index_of(self, us):
-        return math.floor((us - self.start_us) * self.fps / US + 1e-3)
+        return math.floor(us * self.fps / US + 1e-3) - self.first
 
     def read_to(self, i):
         """The picture of frame i (i >= index); the last one at the end of the file; None when

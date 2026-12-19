@@ -108,6 +108,12 @@ USAGE = {
              ["Picture → ＊ → Viewer", "Scene Time (Clip progress) → Math → ＊ (Size X): goes from sharp to blurred"]),
     "lens_blur": ("The round blur of an unfocused lens; bright points spread into discs.", ["Picture → ＊ → Viewer"]),
     "motion_blur": ("A blur stretched in one direction, like a photo of something moving.", ["Picture → ＊ → Viewer"]),
+    "denoise": ("Wipes out noise and keeps the edges (one frame). Grain from video shot in the dark, or from a RAW photo brightened up, "
+                "can go through it before grading; for video, the Temporal Denoise effect makes it cleaner still.",
+                ["Picture → ＊ → Color Balance → Viewer: denoise before grading, so the grain is not brightened too"]),
+    "ai_denoise": ("Takes the noise out with an AI (Intel Open Image Denoise, the one Blender's Denoise node uses): keeps the most "
+                   "detail, but is slow, worked out on the processor.",
+                   ["Picture → ＊ → Viewer", "Picture → ＊ → Mix (Factor 0.5) → Viewer: only half denoised, a little grain left"]),
     "nodes/dilate_erode": ("Grows the white areas of a mask outwards (positive size) or shrinks them inwards (negative size). When keying leaves a fringe, shrinking a little cleans it up; you can also grow a mask and blur it as the area of a soft glow.",
                            ["Mask → ＊ → Blur → Set Alpha (Alpha): a soft-edged mask"]),
     "nodes/filter": ("A few fixed 3×3 convolution filters: soften, sharpen, edge detection (Sobel, Laplace and others) and shadows. The factor mixes with the original and can take a mask.",
@@ -327,6 +333,8 @@ USAGE = {
         ["＊ (clip) → Text (Text): the clip's name on the picture"]),
     "nodes/timeline_time": ("The time now on the timeline: seconds, the frame, the timecode. Unlike the Scene Time it is not counted from the start of the clip but from the start of the timeline.",
         ["＊ (timecode) → Text (Text): the timecode of the whole timeline"]),
+    "nodes/rack_value": ("What a parameter of the global parameter rack is now. Pick it from Input ▸ Global parameter (pick one), or choose another in the node's Parameter menu; the node shows only the outputs of that parameter's kind (X, Y only for a vector). When the parameter is made by an LFO, a sound, motion tracking or an expression, the node gets what that gives at this frame.",
+        ["＊ (Vector) → Transform (Location): a thing follows the motion tracking's offset", "＊ (X) → Math (A): only the offset's X, worked on"]),
     # -- 列表 (nodegraph/valuenodes.py)
     "nodes/list_make": ("What is linked in, as one list. There is one long socket on the left that takes many links: the first linked comes first, dragging a link's end along the socket puts it elsewhere, and letting it go in the empty takes it off. The whole list is of one kind, that of the first link (numbers, strings, colours, vectors, images, paths); what is linked after is converted to it, and a link that cannot be is red. The socket takes the colour of what the list holds, and a list's socket is square. A list linked in gives every one of its items. Where only one thing is taken, a list stands for its first item.",
         ["String, String, String → ＊ → Item of List (item from Scene Time → Math) → Text (Text): the words take turns in time", "Image, Video, Compound → ＊ → Item of List → Output: a number picks the picture, the others are not worked out", "Shape, Shape → ＊ → Item of List (item from the loop's Iteration) → Instance on points: a different shape on every point in turn"]),

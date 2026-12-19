@@ -248,6 +248,45 @@ TEXTS = {
     "魚眼": "Fisheye",
     "正值：中間鼓起來放大；負值：往中間縮": "Positive: the middle bulges out; negative: it pinches in",
 
+    # -- LUT, Log 轉換 (lut.glsl, log_convert.glsl, lut.py, logcurves.py) ------------------------------------------------
+    "LUT 檔": "LUT file",
+    "套用一個 .cube 色彩查找表（LUT）：相機廠商給的 Log 轉換、調色軟體匯出的風格。3D 和 1D 的 .cube 都可以。強度 0 是原本的顏色，1 是 LUT 的顏色":
+        "Applies a .cube colour look-up table (LUT): a camera maker's Log conversion, a look exported from a grading program. "
+        "3D and 1D .cube files both work. Strength 0 is the colour as it was, 1 the LUT's",
+    "Log 轉換": "Log conversion",
+    "Log 格式": "Log format",
+    "把相機拍的 Log 畫面（灰灰的、沒什麼對比）轉成一般的 Rec.709 畫面，不用另外找 LUT 檔：選相機的 Log 格式，照廠商公開的曲線和色域換算。曝光可以先調亮調暗（以檔為單位），亮部用柔和肩部慢慢收，不會一下子爆白；色域壓縮把相機拍到、Rec.709 卻顯示不出的鮮豔顏色慢慢收回來，不直接截掉。要照廠商的 LUT 調，就用「LUT」效果套他們的 .cube":
+        "Turns a camera's Log picture (grey, flat) into an ordinary Rec.709 picture without a LUT file: pick the camera's Log "
+        "format and it is converted with the curve and gamut its maker published. Exposure can be raised or lowered first (in "
+        "stops); a soft shoulder rolls the highlights off instead of clipping them at once, and gamut compression draws colours the "
+        "camera saw but Rec.709 cannot show back in gently instead of cutting them off. For the maker's own look, put their "
+        ".cube on with the LUT effect",
+    "曝光（檔）": "Exposure (stops)",
+    "無（直接裁切）": "None (clip)",
+    "柔和肩部": "Soft shoulder",
+    "輸出曲線": "Output curve",
+    "色域壓縮": "Gamut compression",
+
+    # -- 防手震 (stabilize.glsl, stabilize.py) ---------------------------------------------------------------------------
+    "防手震": "Stabilize",
+    "讓晃動的影片變穩：在時間線上的影片片段按右鍵「防手震」會分析整段畫面（或用這個片段的追蹤點），之後這裡的設定都可以隨時改，不用重新分析。平滑：保留鏡頭本來的移動，只去掉抖動，秒數越大越穩；鎖定：像架在腳架上，停在第一格的位置。邊緣自動放大剛好蓋住露出來的空白，也可以選不放大（留空白）。片段自己的位置、縮放、旋轉不會被改，關掉這個效果就回到原本的樣子":
+        "Steadies shaky video: right-click a video clip on the timeline > Stabilize analyses the whole clip (or uses its track "
+        "points); after that every setting here can change at any time without analysing again. Smooth keeps the camera's own "
+        "moves and only takes the shake out (more seconds: steadier); Lock holds it as on a tripod, where the first frame is. "
+        "The edge is zoomed in just enough to hide the uncovered parts, or not zoomed (left empty). The clip's own position, "
+        "scale and rotation are not changed; switching the effect off brings the clip back as it was",
+    "依據": "Based on",
+    "自動分析": "Automatic analysis",
+    "平滑（秒）": "Smoothing (s)",
+    "修正位置": "Correct position",
+    "修正旋轉": "Correct rotation",
+    "修正縮放": "Correct scale",
+    "邊緣": "Edge",
+    "自動放大": "Zoom in automatically",
+    "不放大（留空白）": "No zoom (leave empty)",
+    "再放大": "Zoom in more",
+    "鎖定": "Lock",
+
     # -- time ------------------------------------------------------------------------------------------------------
     "凍結": "Freeze",
     "停在效果剛套用上的那一格：套在片段上，片段（影片、複合片段、關鍵幀動畫）一直顯示它的第一格；當成效果片段，下面的軌道一直顯示效果片段開始時的畫面":
@@ -601,4 +640,17 @@ TEXTS = {
     "亮度影響大小": "Brightness affects size",
     "邊緣柔化": "Edge softening",
     "底色": "Background color",
+    "filter|AI 降噪": "AI Denoise",
+    "fxname|AI 降噪": "AI Denoise",
+    "filter|前後各幾格": "Frames before and after",
+    "filter|影片的雜訊每一格都不一樣，把前後幾格疊起來平均就能抹掉：每個像素只拿和這一格顏色像的格來平均，所以在動的東西不會拖出殘影（動得越快越少被平均）。前後格數越多越乾淨、也越慢（每一格要多畫那麼多次）。強度是多不像還算同一個顏色": "A video's noise is different in every frame, so averaging the frames around it takes it away: each pixel is averaged only with the frames whose colour there is like this one's, so moving things leave no trail (the faster they move, the less they are averaged). More frames before and after is cleaner and slower (the clip is drawn that many more times each frame). Strength is how different a colour may be and still count as the same",
+    "filter|快": "Fast",
+    "filter|把畫面裡的雜訊點抹掉、留住邊緣（單張畫面）。雙邊：快，近的、顏色像的才平均；非局部均值：比較整塊小區域像不像（NLM），細節留得比較多，比較慢。強度是多不像還算同一種顏色（越大抹得越多），範圍是往外找幾個像素。影片的雜訊每一格都不一樣，搭配「時間降噪」效果更乾淨": "Wipes the noise out of the picture and keeps the edges (one frame). Bilateral: fast, averages only what is near and alike in colour; Non-local means: compares whole small patches (NLM), keeps more detail, slower. Strength is how different a colour may be and still count as the same (more smooths more); Radius is how many pixels around are looked at. A video's noise is different in every frame: with Temporal Denoise it comes out cleaner",
+    "filter|時間降噪": "Temporal Denoise",
+    "fxname|時間降噪": "Temporal Denoise",
+    "filter|用 Blender「降噪」節點用的同一個 AI（Intel Open Image Denoise）把雜訊抹掉，細節和邊緣留得最多，但很慢（1080p 一格大約一秒，在處理器上算）：算過的畫面會記住，停著或回到同一格不會再算。品質：快、平衡、高。關掉「預覽時也算」就只在匯出時降噪，剪輯時不會卡": "Takes the noise out with the same AI Blender's Denoise node uses (Intel Open Image Denoise): keeps the most detail and edges, but is slow (about a second a frame at 1080p, on the processor). Pictures worked out are remembered: a stopped playhead or a frame seen again is not worked out again. Quality: Fast, Balanced, High. Turn Also in preview off and it only denoises when exporting, so editing does not stall",
+    "filter|範圍（像素）": "Radius (px)",
+    "filter|雙邊": "Bilateral",
+    "filter|非局部均值": "Non-local means",
+    "filter|預覽時也算": "Also in preview",
 }

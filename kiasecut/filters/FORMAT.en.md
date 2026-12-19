@@ -104,6 +104,7 @@ Here are all the headers, grouped by use. The details are in the later sections.
 | Header | Meaning |
 |---|---|
 | `// @show parameter-or-input condition` | The node only shows this row when the condition holds |
+| `// @label socket condition "label"` | While the condition holds, the socket is called this |
 | `// @use input-or-src condition` | When the condition does not hold, this picture is not computed |
 | `// @shared` | With several outputs, the passes before the last are drawn once and shared |
 | `// @alone output names…` | These outputs only use the last pass and do not look at earlier results |
@@ -130,6 +131,7 @@ Each parameter declared by `@param` grows a field in the Effects panel, and in t
 | `menu` | An option's name, or its number (from 0) | `int` (which one is picked, from 0) | Drop-down menu |
 | `curve` | `0,0,1,1` (a straight line; or the x1,y1,x2,y2 of a cubic-bezier, with x from 0 to 1) | `float[128]` | Curve editor |
 | `gradient` | `0:#000000,1:#ffffff` (`position:color`) | `float name_p[32]`, `vec4 name_c[32]`, `int name_n` | Gradient editor |
+| `lut` | `""` (a file path) | `vec3 name_apply(vec3 color)`: the color (0~1, not premultiplied) through the .cube; as it is when no file is chosen | A button that picks a .cube file (one per effect) |
 
 ### Writing them
 
@@ -287,16 +289,17 @@ A node graph is itself an effect (Add effect ▸ Node effect), saved on the clip
 
 | Header | Meaning |
 |---|---|
-| `// @source label [parameter]` | What the socket of the main picture (`src()`) is called (the default is "Image"). Follow it with a number parameter's name and that parameter's field goes on this row, hidden once wired |
-| `// @input name ["label"] [parameter]` | One more picture (`input_name(uv)`, premultiplied alpha, fully transparent when not connected). A number parameter may follow here too, to put its field on the row. May be written several times |
-| `// @output name ["label"]` | One more output; when written, these replace the single "Image" output. Each connected output is drawn once, and in the shader `output_index` is its order (from 0), which decides the picture to output. Example: `nodes/separate_color.glsl` (Separate Color) |
+| `// @source label [parameter…]` | What the socket of the main picture (`src()`) is called (the default is "Image"). Follow it with a number, vector or colour parameter's name and that parameter's field goes on this row, hidden once wired. Several may follow: the node shows the first one `@show` lets be seen (as Mix's A is a colour, a number or a vector by its data type), and a value linked in reaches each |
+| `// @input name ["label"] [parameter…]` | One more picture (`input_name(uv)`, premultiplied alpha, fully transparent when not connected). Parameters (numbers, vectors, colours; one or several) may follow here too, to put their field on the row. May be written several times |
+| `// @output name ["label"]` | One more output; when written, these replace the single "Image" output (the name `-` is the unnamed main output, which old links name). Each connected output is drawn once, and in the shader `output_index` is its order (from 0), which decides the picture to output. Example: `nodes/separate_color.glsl` (Separate Color) |
 | `// @socket in\|out socket kind ["label"]` | The socket carries a kind of value rather than a picture: `image`, `float`, `int`, `bool`, `vector`, `color`, `menu` or `curve`. A socket of `-` is the main one (`src` for `in`, the main output for `out`). This only affects the socket's color and shape and how it is wired; the value is still a picture |
 
 ### Showing and computing only what is used
 
 | Header | Meaning |
 |---|---|
-| `// @show parameter-or-input condition` | The node only shows this row (a parameter or `@input` socket, or an `@output`) when the condition holds. Operations that are not used take no room (like Blender's Math). The parameter is grayed out in the panel too |
+| `// @show parameter-or-input condition` | The node only shows this row (a parameter or `@input` socket, or an `@output`; `out` is the unnamed main output) when the condition holds. Operations that are not used take no room (like Blender's Math). The parameter is grayed out in the panel too |
+| `// @label socket menu == choice\|choice "label"` | While the condition holds, this input, output or parameter is called this (`out`: the unnamed main output); several lines may be written, the first that holds is used. As Separate Color's outputs are Hue, Saturation, Value in HSV. Example: `nodes/separate_color.glsl` |
 | `// @use input-or-src condition` | When the condition does not hold, this picture is not computed (in the node graph it counts as not connected), as Blender's Switch only computes the side in use. Examples: `nodes/switch.glsl`, `nodes/menu_switch.glsl` |
 | `// @bake parameters…` | These menu, integer and tick box parameters are written into the shader as constants (compiled once per setting, and the driver drops the unused branches). Use it to block very expensive code behind an `if` |
 | `// @data name` | Reads a data texture computed beforehand on the CPU, a `sampler2D data_name_` in the shader (read it with `texelFetch`). There are `blue_noise` (64×64 cells, each: the point's x and y in the cell, its order 0～1, whether there is a point), `blue_threshold` (a 64×64 blue noise threshold picture, red 0～1) and `wavelet` (128×128, a wavelet noise tile in each of the four channels), see `noisedata.py`. At most one per effect |

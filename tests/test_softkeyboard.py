@@ -81,6 +81,62 @@ class SoftKeyboardTests(unittest.TestCase):
         self.assertEqual(dlg.pos(), before)
         dlg.close()
 
+    def test_a_window_that_is_no_dialog_moves_up_and_back(self):
+        """The main window: a field at its bottom (the node editor's) that nothing can scroll into sight."""
+        win = QWidget()
+        win.setGeometry(0, 0, 400, 300)
+        lay = QVBoxLayout(win)
+        edit = QLineEdit()
+        lay.addStretch()
+        lay.addWidget(edit)
+        win.show()
+        APP.processEvents()
+        before = win.pos()
+        keeper = softkeyboard.Keeper()
+        top = bottom(edit) - 60
+        keeper.reveal(top, edit)
+        self.assertLessEqual(bottom(edit) + softkeyboard.MARGIN, top + 3)       # (the test window's frame counts for 2)
+        self.assertLess(win.pos().y(), before.y())
+        keeper.hide()
+        self.assertEqual(win.pos(), before)
+        win.close()
+
+    def test_a_release_without_its_press_gets_one(self):
+        """Android's first key after the keyboard comes up: only its release reaches Qt."""
+        from PySide6.QtCore import QEvent, QObject, Qt
+        from PySide6.QtGui import QKeyEvent
+        win = QWidget()
+        win.show()
+        APP.processEvents()
+        handle = win.windowHandle()
+        got = []
+
+        class Log(QObject):
+            def eventFilter(self, _o, e):
+                if e.type() in (QEvent.KeyPress, QEvent.KeyRelease):
+                    got.append((e.type(), e.key(), e.text()))
+                return False
+        log = Log()
+        handle.installEventFilter(log)
+        lost = softkeyboard.LostPress()
+        release = QKeyEvent(QEvent.KeyRelease, Qt.Key_4, Qt.NoModifier, "4")
+        lost.see(handle, release)                                   # (no press before it)
+        self.assertEqual(got, [(QEvent.KeyPress, Qt.Key_4, "4")])
+        del got[:]
+        lost.see(handle, QKeyEvent(QEvent.ShortcutOverride, Qt.Key_2, Qt.NoModifier, "2"))     # (a key that came whole)
+        lost.see(handle, QKeyEvent(QEvent.KeyRelease, Qt.Key_2, Qt.NoModifier, "2"))
+        self.assertEqual(got, [])
+        lost.see(win, release)                                      # (only what comes to a window counts)
+        self.assertEqual(got, [])
+        win.close()
+
+    def test_androids_keyboard_is_counted_in_the_widgets_pixels(self):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QGuiApplication
+        ratio = QGuiApplication.primaryScreen().devicePixelRatio()
+        self.assertEqual(softkeyboard.top_of(QRectF(0, 1200, 3200, 900), "android"), 1200 / ratio)
+        self.assertEqual(softkeyboard.top_of(QRectF(0, 1200, 3200, 900), "linux"), 1200)
+
     def test_the_focus_moving_while_the_keyboard_is_up_reveals_the_new_field(self):
         win, area, fields = panel()
         keeper = softkeyboard.Keeper()

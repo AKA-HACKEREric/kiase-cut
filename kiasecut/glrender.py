@@ -835,6 +835,10 @@ class GLRenderer(render.Renderer):
                         if times:
                             self.gl_blurred(tgt, base, c, times, W, H, fps, ppu)
                             continue
+                        quiet = project.denoise_times(c, t_us, fps)
+                        if quiet:
+                            self.gl_denoised(tgt, base, c, *quiet, W, H, fps, ppu)
+                            continue
                         c = propexpr.at(c, t_us - c["start_us"], self.names)
                         if c["type"] == "filter":
                             self.gl_filter_clip(tgt, base, c, W, H, fps, t_us, ppu, tracks[:i])
@@ -1237,6 +1241,30 @@ class GLRenderer(render.Renderer):
             gl.release(one)
             gl.release(acc)
 
+    def gl_denoised(self, tgt, base, c, times, strength, W, H, fps, ppu):
+        """時間降噪 (as render.draw_denoised): clip c drawn at each of times (this frame first) on a clear layer, merged by
+        filters/_temporal_merge.glsl and put on tgt in its blend mode."""
+        gl = self.gl
+        plain = dict(c, blend="normal")
+
+        def draw(u):
+            one = gl.layer(tgt.w, tgt.h)
+            self.gl_clip(one, base, propexpr.at(plain, u - c["start_us"], self.names), W, H, fps, u, ppu)
+            return one
+        place = ("gl", id(gl), tgt.w, tgt.h, base.m11(), base.m12(), base.m21(), base.m22(), base.dx(), base.dy(), W, H, ppu)
+        layers = self.quiet_layers(c, times[:7], place, draw, gl.release)        # (kept for the next frame: not given back here)
+        out = gl.layer(tgt.w, tgt.h)
+        try:
+            d = fx.get("builtin:_temporal_merge")
+            vals = {q.name: fx.uniform_value(q, strength if q.name == "strength" else None, 0) for q in d.params}
+            out.fbo.clear(0.0, 0.0, 0.0, 0.0)
+            gl.fx.run_tex(d, vals, layers[0].tex, tgt.w, tgt.h, inputs={f"f{k}": lay.tex for k, lay in enumerate(layers[1:], 1)},
+                          dest=(out.tex, out.fbo))
+            t = project.stepped(c, times[0] - c["start_us"])
+            gl.draw_layer(tgt, out, blend=BLEND_INDEX.get(curves.value(c.get("blend", "normal"), t), 0))
+        finally:
+            gl.release(out)
+
     def gl_clip(self, tgt, base, c, W, H, fps, t_us, ppu):
         gl = self.gl
         tf = c.get("transform") or {}
@@ -1315,8 +1343,7 @@ class GLRenderer(render.Renderer):
                 tex, straight = gl.picture(pic, mipmap=True)
                 made_of = pic.cacheKey()
             else:
-                pic = self.video_frame(m["path"], project.source_time(c, t),
-                                       max(1, round(tw)), max(1, round(th))) if self.video_frame else None
+                pic = self.clip_video(c, m["path"], t, max(1, round(tw)), max(1, round(th)))
                 if pic is None:
                     return
                 tex, straight = gl.frame_texture(pic)
@@ -1600,6 +1627,22 @@ class GLRenderer(render.Renderer):
                     gl.release(cur)
                 cur = nxt
                 continue
+            if e["filter"] == project.AI_DENOISE_FILTER:                  # (on the CPU: read back, worked out, sent up again)
+                h_, w_ = cur.h, cur.w
+                arr = np.frombuffer(gpusync.read(cur.tex), np.uint8).reshape(h_, w_, 4) if cur.tex.dtype == "f1" else \
+                    nodegraph.read_rgba8(cur.tex)
+                got = self.ai_denoised(e, arr, t)
+                if got is None:
+                    continue
+                done = gl.layer(cur.w, cur.h)
+                done.tex.write(np.ascontiguousarray(got).tobytes())
+                nxt = gl.layer(cur.w, cur.h)
+                gl.mix(nxt, cur.tex, done.tex, amount, e.get("mask"), t, disp, inv)
+                gl.release(done)
+                if cur is not lay:
+                    gl.release(cur)
+                cur = nxt
+                continue
             vals = {p.name: fx.uniform_value(p, e["params"].get(p.name), t) for p in d.params}
             pics, sources = [], {}
             for name, src in (e.get("sources") or {}).items():           # colours read from a picture
@@ -1690,7 +1733,7 @@ class GLRenderer(render.Renderer):
             tex, owner = nodegraph.evaluate(gl.fx, e["graph"], e["params"], cur.tex, cur.w, cur.h, lambda w, h, dtype="f2": gl.layer(w, h, dtype=dtype), gl.release,
                                             t=t, duration=duration, fps=fps, unit=ppu, picture=picture, errors=errors,
                                             viewer=self.editing, tap=self.thumb_tap(e), stamp=stamp, cache=self.graph_cache, scope=e["id"],
-                                            input_stamp=look, overscan=e.get("overscan", "auto"),
+                                            input_stamp=look, overscan=e.get("overscan", "auto"), linear=bool(e.get("linear")),
                                             heard=self.hearing(e, t, disp, fps, start),
                                             sound=lambda value: self.sound_now(e, value, t), sources=e.get("sources"), start=start)
         except nodegraph.GraphError as exc:

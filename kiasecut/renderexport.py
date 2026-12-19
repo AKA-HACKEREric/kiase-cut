@@ -54,7 +54,7 @@ def needs_renderer(proj):
     return any(c["type"] == "filter" or c.get("effects") or c.get("matte_only") or project.is_static(c) or _blend_or_mask_keys(c)
                or ((c.get("params") or c.get("places") or components.has_exprs(c.get("compound")))
                    and components.of_clip(c) is not None)
-               or project.speed(c) != 1.0 or c.get("speed_curve") or project.frozen(c) is not None or project.is_group(c)
+               or project.speed(c) != 1.0 or c.get("speed_curve") or c.get("frame_interp") or project.frozen(c) is not None or project.is_group(c)
                or project.has_corners(c) or c.get("expr") or c.get("links") or c.get("viz")
                or (c["type"] == "text" and project.active_mask(c))
                or (c.get("asset") and 0 in assets.size_at(c["asset"], 0))

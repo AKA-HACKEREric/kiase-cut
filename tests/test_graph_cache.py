@@ -194,7 +194,7 @@ class CacheTests(unittest.TestCase):
         memo, taps, reads = {}, [], []
         evaluate = sys.modules["kiasecut.nodegraph.evaluate"]   # (thumb_tap looks it up in its own module; the package's `evaluate` is the function)
         real = evaluate.small_rgba8
-        evaluate.small_rgba8 = lambda tex, size=96: (reads.append(1), real(tex, size))[1]
+        evaluate.small_rgba8 = lambda tex, size=96, *a, **k: (reads.append(1), real(tex, size, *a, **k))[1]
         self.addCleanup(setattr, evaluate, "small_rgba8", real)
 
         def frame(params):

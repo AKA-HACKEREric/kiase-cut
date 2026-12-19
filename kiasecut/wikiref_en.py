@@ -70,6 +70,7 @@ GUIDES_REF = {
 <tr><td>have a video with a see-through background</td><td>[[guide:export_more|More export options]]</td></tr>
 <tr><td>save one picture as a cover</td><td>{{key:file.export_still|Ctrl+Shift+E}} ([[guide:start_export|Exporting a video]])</td></tr>
 <tr><td>bring in work from Jianying (CapCut) or Lunacy</td><td>[[guide:import|Importing from other programs: CapCut, Lunacy]]</td></tr>
+<tr><td>swap timelines with Resolve, Premiere, Final Cut, Kdenlive, Shotcut</td><td>[[guide:import|Importing from other programs: CapCut, Lunacy]]</td></tr>
 <tr><td>go on editing on another computer</td><td>File ▸ Collect media into project folder, then move the whole project folder ([[guide:start_trouble|When something goes wrong]])</td></tr>
 </table>
 <p>If it is not here, use the search field on the left, or see [[guide:faq|Common problems]].</p>"""),

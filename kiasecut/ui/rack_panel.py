@@ -1,6 +1,7 @@
 """全局參數架 (rack.py), the panel after 屬性 and its tabs: the project's named values, each with its
 kind, its value at the playhead (◆: keyframes along the timeline), for a number or a whole number a ✎
-for an expression and a ∿ for an LFO, for a number a ♪ for a sound to follow (soundmeter.py), and the names to write in any clip's expression. Right-click a
+for an expression and a ∿ for an LFO, for a number a ♪ for a sound to follow (soundmeter.py), a ⌖ on one that follows 動態追蹤 (tracking.py: made from the 追蹤
+panel; its value is the tracking's, its menu moves the centre frame or lets it go), and the names to write in any clip's expression. Right-click a
 clip's number > 綁定全局參數 uses one; so does right-clicking its words, font, a colour, a switch, a
 menu or a vector (racklinks.py)."""
 import os
@@ -17,6 +18,14 @@ from . import icons, look
 from .colorpick import hex_of, pick_color, qcolor, rgba
 from .inspector import KEY_ANIMATED, KEY_ON, ComboBox, SpinBox, key_button
 from .menukeys import Menu
+
+
+
+def track_what(what):
+    """What of a tracked clip a parameter follows (tracking.RACK_WHATS), in words."""
+    return {"offset": tr("偏移", "track"), "position": tr("位置", "track"), "rotation": tr("旋轉", "track"),
+            "scale": tr("縮放", "track")}.get(what, "")
+
 
 EASINGS = (("線性", "linear"), ("緩入", "ease_in"), ("緩出", "ease_out"), ("緩入緩出", "ease_in_out"))
 BROWSE = "__browse__"
@@ -48,7 +57,7 @@ class RackRow(QWidget):
         tag.setFixedWidth(56)
         lay.addWidget(self.name)
         lay.addWidget(tag)
-        editor = QWidget()
+        self.editor = editor = QWidget()
         box = QHBoxLayout(editor)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(3)
@@ -114,6 +123,10 @@ class RackRow(QWidget):
             lay.addWidget(self.lfo)
             lay.addWidget(self.expr)
             lay.addWidget(self.result, 1)
+        self.follow = QLabel("⌖")
+        self.follow.setStyleSheet(f"color: {theme.hex('ok')};")
+        self.follow.hide()
+        lay.addWidget(self.follow)
         more = QPushButton("⋯")
         more.setFixedWidth(28)
         more.clicked.connect(lambda: window.row_menu(self.rid, more))
@@ -191,7 +204,15 @@ class RackRow(QWidget):
             self._show_font(v)
 
     def show_param(self, root, p, t_us, now):
-        self.show_value(rack.value_at(p, t_us))
+        tk = p.get("track")
+        self.show_value(now.typed[p["name"]][1] if tk and p["name"] in now.typed else rack.value_at(p, t_us))
+        self.follow.setVisible(bool(tk))
+        self.editor.setEnabled(not tk)
+        if tk:
+            from .. import tracking
+            found = tracking.find_clip(root, tk.get("clip"))
+            name = (found[1].get("name") or found[1]["id"]) if found else tr("（片段不見了）")
+            self.follow.setToolTip(tr("跟著動態追蹤：{clip} 的{what}").format(clip=name, what=track_what(tk.get("what"))))
         animated = curves.is_animated(p.get("value"))
         on = animated and edit.key_at(p["value"], t_us) is not None
         self.key.setIcon(icons.key_icon("on" if on else "off", KEY_ON if on else KEY_ANIMATED if animated else icons.INK))
@@ -295,5 +316,9 @@ class RackPanel(QWidget):
             menu.addAction(tr("取消 LFO"), lambda: self.action.emit(rid, "lfo_off", None))
         if kind == "number":
             menu.addAction(tr("取消聲音來源"), lambda: self.action.emit(rid, "sound_off", None))
+        if self.root is not None and (rack.find(self.root, rid) or {}).get("track"):
+            menu.addAction(tr("追蹤的中心點設在播放頭"), lambda: self.action.emit(rid, "track_ref", None))
+            menu.addAction(tr("追蹤的中心點設回第一格"), lambda: self.action.emit(rid, "track_ref_first", None))
+            menu.addAction(tr("取消追蹤來源"), lambda: self.action.emit(rid, "track_off", None))
         menu.addAction(tr("刪除參數"), lambda: self.action.emit(rid, "delete", None))
         menu.exec(button.mapToGlobal(button.rect().bottomLeft()))

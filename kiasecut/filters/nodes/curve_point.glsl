@@ -2,10 +2,10 @@
 // @category 向量
 // @description 節點用：在兩點之間的直線、二次貝茲曲線、三次貝茲曲線或圓弧上，取「位置」（0 是起點、1 是終點，可以超過）那一點。直線：A 到 B；二次貝茲：A 起點、B 控制點、C 終點；三次貝茲：A 起點、B 和 C 控制點、D 終點；圓弧：A 是圓心，半徑和起始、結束角度（度，X 軸方向是 0、逆時針為正）在欄位裡。位置接圖的話每個像素各取各的
 // @source "位置" where
-// @input a "A"
-// @input b "B"
-// @input c "C"
-// @input d "D"
+// @input a "A" point_a
+// @input b "B" point_b
+// @input c "C" point_c
+// @input d "D" point_d
 // @param kind menu 兩點直線 "兩點直線|二次貝茲|三次貝茲|圓弧" "種類"
 // @param where float 0.5 -1000 1000 "位置"
 // @param point_a vec3 0,0,0 -1000000 1000000 "A"

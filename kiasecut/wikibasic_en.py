@@ -88,12 +88,20 @@ GUIDES_BASIC = {
 <li>Double-click to add a point and drag points to change the speed; right-click a point to remove it.</li>
 <li>Low in the middle and high at the sides, for example: fast at both ends, slow motion in between.</li>
 <li>While you drag, the new length of the clip is shown below; it only changes when you let go.</li>
+<li>Right-click the clip on the timeline and choose Show speed curve on the timeline: its volume line is replaced by the speed line, with the same dragging, double-click to add and right-click to remove.</li>
+</ul>
+<h3>In-between frames: slow motion between two frames</h3>
+<p>When a video plays slower than it was recorded, something has to fill the time between two real frames. <b>In-between frames</b> in the properties picks how:</p>
+<ul>
+<li><b>Nearest frame</b>: the closest frame stays, so very slow footage steps frame by frame.</li>
+<li><b>Mix</b>: the two frames cross-fade: smoother, but fast movement leaves a ghost.</li>
+<li><b>Optical flow</b>: the motion is worked out and both frames are moved to the place in between: the smoothest, and each frame takes longer (what was worked out is remembered). Computers without OpenCV (Android, for example) mix instead.</li>
 </ul>
 <h3>Freeze frame: holding one frame</h3>
 <p>Tick <b>Freeze frame</b> and the whole clip stays on one frame, like a picture (with no sound). The frame box beside it picks which frame, or put the playhead on the picture you want and press Playhead.</p>
 <p>To stop a video halfway: split it with {{key:edit.split|Ctrl+B}} where it should stop and freeze the second half.</p>
 <h3>Reverse</h3>
-<p>KiaseCut cannot play a clip backwards yet.</p>
+<p>Turn on the speed curve and tick <b>Reverse</b> under it: the middle of the curve becomes 0 (the picture holds) and below it the speed is negative, so the clip plays backwards (the sound too). The whole line at -1x plays the whole clip backwards; it can also go forwards, back, and forwards again.</p>
 <h3>Preview playback speed is something else</h3>
 <p>{{key:play.slower|J}} / {{key:play.pause|K}} / {{key:play.faster|L}}: {{key:play.slower|J}} slows the preview down, {{key:play.pause|K}} pauses, {{key:play.faster|L}} speeds it up (0.25 × to 4 ×); the preview's Playback settings have them too. This only helps you watch faster or more closely; it <b>does not change</b> the clips or the export.</p>
 <h3>Try it yourself</h3>

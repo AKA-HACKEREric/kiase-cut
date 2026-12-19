@@ -132,6 +132,12 @@ class Values:
         ask = getattr(self.host, "node_names", None)
         return ask(self.e) if ask else {"project": "", "clip": "", "track": ""}
 
+    def rack(self):
+        """{parameter name: (kind, value)} of the global parameter rack (rack.py) now - what a 全局參數 node gives; the renderer
+        works them out for the frame (its `names`); {} where nothing does (a thumbnail)."""
+        names = getattr(self.host, "names", None)
+        return getattr(names, "typed", None) or {}
+
     # -- sounds (what a conversion asks) ---------------------------------------------------------------------------------------
     def sound_level(self, value, source=None):
         if self._sound is not None:
@@ -308,13 +314,9 @@ class Values:
         """The number input that stands for parameter `name` of node nid (數學's A, "src", for value_a); None: it has none."""
         node = self.node(nid)
         d = NT.of(node).definition(node) if node is not None else None
-        pairs = getattr(d, "input_param", None)
-        if not pairs:
+        if not getattr(d, "input_param", None):
             return None
-        back = getattr(d, "_param_input", None)
-        if back is None:
-            back = d._param_input = {pn: a for a, pn in pairs.items()}
-        return back.get(name)
+        return getattr(d, "param_input", {}).get(name)
 
     def never_a_picture(self, link):
         """Whether link (node, output) carries what no picture can stand for - words, a font, a sound: a 字串 / 字體 / 聲音來源 node's,
@@ -356,10 +358,7 @@ class Values:
             if d is None:
                 alias = self.alias_of(nid, name)
             elif d.input_param:                                    # (the number input that stands for it: 數學's A, "src", for value_a)
-                back = d.__dict__.get("_param_input")
-                if back is None:
-                    back = d._param_input = {pn: a for a, pn in d.input_param.items()}
-                alias = back.get(name)
+                alias = d.param_input.get(name)
             else:
                 alias = None
             if alias:
@@ -487,7 +486,7 @@ class Values:
         one) worked out here, else what it is set to; a menu's value is the name of its choice (as fx.named gives it). strict: NotHere
         when something linked in is not known here."""
         socks = self.sockets(nid)
-        sock_of = {name: sock for sock, name in d.input_param.items()}
+        sock_of = getattr(d, "param_input", None) or {name: sock for sock, name in d.input_param.items()}
         out = {}
         for q in d.params:
             sock = socks.get(G.PARAM + q.name)
@@ -590,7 +589,7 @@ class Values:
             at = list(zoned.values())[-1]
             return K.INT, int(at[1] if out == "total" else at[0])
         if ref == Z.RANDOM:
-            return K.FLOAT, self._random(nid, node)
+            return self._random(nid, node)
         if not ref.startswith(NODES) or node.get("mute") and ref not in (NODES + "value", NODES + "math"):
             return None
         f = FILTERS.get(ref[len(NODES):])
@@ -635,7 +634,7 @@ class Values:
                 salt = (salt * 31 + i + 1) % 2147483647
         elif not zoned:                                            # (an unrolled copy of a picture zone: its zone is in its own 區域)
             salt = int(float(vals.get("salt") or 0))
-        return float(Z.random_value(vals, salt))
+        return Z.random_typed(vals, salt)
 
     def lfo_seconds(self, nid):
         """The seconds an LFO node reads its wave at: what is linked into its 時間 (a 場景時間 node's 影格 or 秒, a number), else the clip's
@@ -674,7 +673,7 @@ class Values:
     def vector_math(self, nid, d):
         """(vector, number) a 向量數學 node gives: filters/nodes/vector_math.glsl's calc(). NotHere when an input cannot be worked out."""
         v = self.filter_values(nid, d, strict=True)
-        a, b, c = self.vin(nid, "src", (0.0, 0.0, 0.0)), self.vin(nid, "b", v["vector_b"]), self.vin(nid, "c", v["vector_c"])
+        a, b, c = self.vin(nid, "src", v["vector_a"]), self.vin(nid, "b", v["vector_b"]), self.vin(nid, "c", v["vector_c"])
         s = float(v["vec_scale"])
         each = lambda f, *vs: [f(*xs) for xs in zip(*vs)]
         dot = lambda p, q: sum(x * y for x, y in zip(p, q))
@@ -1029,7 +1028,7 @@ def _boolean_math(v, nid, node, out):
 @node("clamp")
 def _clamp(v, nid, node, out):
     s = v.filter_values(nid, fx.for_node(node), strict=True)
-    a, lo, hi = v.given(nid, "src"), float(s["lo"]), float(s["hi"])
+    a, lo, hi = v.given(nid, "src", float(s["value"])), float(s["lo"]), float(s["hi"])
     return K.FLOAT, (min(max(a, lo), hi) if s["mode"] == "最小最大" else min(max(a, min(lo, hi)), max(lo, hi)))
 
 
@@ -1037,9 +1036,9 @@ def _clamp(v, nid, node, out):
 def _map_range(v, nid, node, out):
     s = v.filter_values(nid, fx.for_node(node), strict=True)
     if s["data_type"] == "浮點":
-        return K.FLOAT, remap(v.given(nid, "src"), s["from_min"], s["from_max"], s["to_min"], s["to_max"], s["steps"], s["mode"], s["clamp_on"])
+        return K.FLOAT, remap(v.given(nid, "src", float(s["value"])), s["from_min"], s["from_max"], s["to_min"], s["to_max"], s["steps"], s["mode"], s["clamp_on"])
     if s["data_type"] == "向量":
-        a = v.vin(nid, "src", (0.0, 0.0, 0.0))
+        a = v.vin(nid, "src", (float(s["value"]),) * 3)
         return K.VEC3, [remap(a[i], s["from_min_v"][i], s["from_max_v"][i], s["to_min_v"][i], s["to_max_v"][i], s["steps_v"][i],
                               s["mode"], s["clamp_on"]) for i in range(3)]
     return None
@@ -1058,10 +1057,10 @@ def _mix(v, nid, node, out):
     s = v.filter_values(nid, fx.for_node(node), strict=True)
     if s["data_type"] == "浮點":
         f = min(max(float(s["fac"]), 0.0), 1.0) if s["clamp_fac"] else float(s["fac"])
-        a, b = v.given(nid, "src"), v.given(nid, "b")
+        a, b = v.given(nid, "src", float(s["a_f"])), v.given(nid, "b", float(s["b_f"]))
         return K.FLOAT, a + (b - a) * f
     if s["data_type"] == "向量":
-        a, b = v.vin(nid, "src", (0.0, 0.0, 0.0)), v.vin(nid, "b", (0.0, 0.0, 0.0))
+        a, b = v.vin(nid, "src", s["a_v"]), v.vin(nid, "b", s["b_v"])
         k = [float(s["fac"])] * 3
         if s["factor_mode"] == "非統一":
             k = v.vin(nid, "facv", (0.5, 0.5, 0.5))

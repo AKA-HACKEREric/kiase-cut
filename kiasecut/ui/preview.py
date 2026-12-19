@@ -146,6 +146,7 @@ from ..canvasgeo import (ANGLE_SNAP, ROT_PX, Box, CanvasFrame, GroupBox, LayerFr
                          text_node, unlift)       # (the canvas geometry moved to canvasgeo.py; imported back for this file and its users)
 from .pencil import PencilMixin
 from .pentool import PenMixin
+from .trackgizmo import TrackMixin
 from .shapehandles import ShapeHandlesMixin
 from .timeline import timecode
 from .view3d import View3D
@@ -331,7 +332,7 @@ def paint_locked(p, rect):
     p.restore()
 
 
-class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
+class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
     surround = None                             # the colour round the canvas, this canvas's own (None: the theme's, SURROUND)
 
     def mouse_area(self):
@@ -371,6 +372,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
     maskPathDrawn = Signal(str, list)           # clip id, the parts of a new 路徑 mask drawn on it, across the clip (0 - 1, y down)
     guidesCommitted = Signal(dict)              # {"x": [canvas px], "y": [canvas px]}: the reference lines after one was made, moved or taken away
     grabCancelled = Signal()                    # a G / R / S grab was put back (Esc / right button): draw the clips as they were
+    trackPointsMoved = Signal(list)             # 動態追蹤: the points dragged to [[u, v]] (trackgizmo.py)
     selectToolRequested = Signal()              # V (快速鍵 preview.select): back to the select tool, as the tool strip's 選取
 
     def __init__(self, parent=None, interactive=True):
@@ -549,6 +551,60 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             img.setText("margin", repr(fr.margin))
             self._frame_img = img
         return self._frame_img
+
+    def small_image(self, most_w):
+        """The canvas shown now (without what lies round it), at most most_w px wide, as a QImage, or None - for the 示波器. A frame
+        left in a texture is made small on the GPU and only that is read back (the whole picture read back every frame held the
+        player up); a picture in memory is cut and scaled here."""
+        if self.frame is None:
+            img = self.canvas_image() or self.image()
+            if img is not None and img.width() > most_w:
+                img = img.scaledToWidth(most_w, Qt.FastTransformation)
+            return img
+        fr = self.frame
+        if fr.rect is not None:
+            u0 = v0 = 0.0
+        else:
+            u0 = v0 = fr.margin / (1 + 2 * fr.margin)
+        cw, ch = fr.w * (1 - 2 * u0), fr.h * (1 - 2 * v0)
+        k = min(1.0, most_w / max(cw, 1.0))
+        w, h = max(1, round(cw * k)), max(1, round(ch * k))
+        self.makeCurrent()
+        try:
+            import moderngl
+            import numpy as np
+            ctx, prog, vao, _cur, vbo, samplers = self._gl_objects()
+            key = ("small", w, h)
+            fbo = samplers.get(key)
+            if fbo is None:
+                for old in [x for x in samplers if isinstance(x, tuple) and x[0] == "small"]:
+                    samplers.pop(old).release()
+                fbo = samplers[key] = ctx.simple_framebuffer((w, h), components=4)
+            fbo.use()
+            ctx.viewport = (0, 0, w, h)
+            ctx.disable(moderngl.BLEND | moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+            u1, v1 = 1 - u0, 1 - v0               # (the texture's first row is the picture's top: put it where the read starts)
+            vbo.write(np.array([-1, -1, u0, v0, 1, -1, u1, v0, -1, 1, u0, v1, 1, 1, u1, v1], "f4").tobytes())
+            tex = ctx.external_texture(fr.glo, (fr.w, fr.h), 4, 0, "f1")
+            sm = samplers.get(True)
+            if sm is None:
+                sm = samplers[True] = ctx.sampler(filter=(moderngl.LINEAR, moderngl.LINEAR), repeat_x=False, repeat_y=False)
+            tex.use(0)
+            sm.use(0)
+            prog["t"].value = 0
+            vao.render(moderngl.TRIANGLE_STRIP)
+            data = fbo.read(components=4, alignment=1)
+            img = QImage(data, w, h, w * 4, QImage.Format_RGBA8888_Premultiplied).copy()
+        except Exception:                         # (a driver that will not: the whole picture read back, as before)
+            img = None
+        finally:
+            self._restore_gl_state()
+            self.doneCurrent()
+        if img is None:
+            img = self.canvas_image() or self.image()
+            if img is not None and img.width() > most_w:
+                img = img.scaledToWidth(most_w, Qt.FastTransformation)
+        return img
 
     def _restore_gl_state(self):
         """Put back what a moderngl read changes in this widget's context and Qt takes for granted (no painter resets it
@@ -965,6 +1021,8 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         """Whether pos is on a handle of what is selected (they are taken at once, without a hold - they are small and are no part of the view)."""
         if not self.view:
             return False
+        if self.track_view is not None and self._track_hit(QPointF(pos)) is not None:      # (動態追蹤's points)
+            return True
         x, y = self._to_canvas(QPointF(pos))
         m, k = QPointF(x, y), self._k()
         box, bm, bk = self._in_box(self.selected_box(), m, k)
@@ -972,6 +1030,8 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         if mbox is not None and self.masking(mbox):
             g = MaskGeo(mbox, self.mask_of(box.clip))
             return self._grabs_source_anchor(box.clip, g, bm, bk, Qt.NoModifier) or any(self._near(pt, bm, bk) for _n, pt in g.handles(bk))
+        if box is not None and self.gizmo_hit(box, bm, bk) is not None:                     # (編輯控制點: an effect's handles)
+            return True
         if box is not None and not self.mask_mode and not self.multi() and not getattr(box, "group", False):
             return (self._near(box.rot_handle(bk), bm, bk) or self._grabs_anchor(box, bm, bk, Qt.NoModifier)
                     or self._grabs_pivot(box, bm, bk, Qt.NoModifier)
@@ -2180,6 +2240,8 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 p.restore()
             else:
                 self._paint_transform(p, box, k)
+        if self.track_view is not None:
+            self.paint_track(p, k)
         if self.drag and self.drag["kind"] == "zoombox" and self.drag["moved"]:
             p.setPen(QPen(_mark(self.marks["marquee"]), 1 * k, Qt.DashLine))
             p.setBrush(Qt.NoBrush)
@@ -2738,6 +2800,8 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self.drag = {"kind": "zoomdrag" if zoom else "pan", "pos": e.position(), "pan": QPointF(self.pan),
                          "zoom": self.zoom, "moved": False}
             self.setCursor(Qt.SizeVerCursor if zoom else Qt.ClosedHandCursor)
+            return
+        if self.track_view is not None and self.drag is None and self.track_press(e):
             return
         if self.shape_tool is not None:
             self.shape_press(e)
@@ -3359,6 +3423,9 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             return
         if self.view3d_on and self.view3d.mouse_move(e):
             return
+        if self.track_drag is not None:
+            self.track_move(e)
+            return
         d = self.drag
         if d is None:
             if self.shape_tool is not None:
@@ -3369,6 +3436,8 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 return
             if self.pen is not None:
                 self.pen_move(e)
+                return
+            if self.track_view is not None and self.track_hover(e.position()):
                 return
             self._hover(e)
             return
@@ -3509,6 +3578,9 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self.type_drag = False
             return
         if self.view3d_on and self.view3d.mouse_release(e):
+            return
+        if self.track_drag is not None:
+            self.track_release(e)
             return
         if self.drag and self.drag.get("modal"):
             return

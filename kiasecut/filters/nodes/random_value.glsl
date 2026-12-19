@@ -20,7 +20,18 @@
 // @show max_v data_type == 向量
 // @show probability data_type == 布林
 // @show salt salt == -1
+// @output - "數值"
+// @output int "整數"
+// @output vector "向量"
+// @output bool "布林"
+// @show out data_type == 浮點
+// @show int data_type == 整數
+// @show vector data_type == 向量
+// @show bool data_type == 布林
 // @socket out - float
+// @socket out int int
+// @socket out vector vector
+// @socket out bool bool
 
 // Reimplementation of Blender's Random Value node (geometry nodes, node_geo_random_value.cc): the same hash (BLI_hash.h's
 // Jenkins lookup3 "final") of the seed and the ID, so the same seed and ID give Blender's number. salt: which copy of the

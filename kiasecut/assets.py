@@ -634,6 +634,7 @@ PT_FILE = "particle_system"
 PT_PARAMS = {}                                       # filter parameter name -> fx.Param, in the order of the file
 SECTIONS = {}                                        # field -> the title of the group that starts at it (the inspector)
 PT_INTS = set()
+PT_KEEP_RANGE = ("spread", "persp", "sides")                  # (angles and a corner count: the range is the real one)
 PT_PX = ("ewidth", "eheight", "speed", "gravity", "wind", "turb", "turb_scale", "size", "sub_speed", "sub_size", "origin_z", "ethick", "speed_z", "gravity_z")   # (lengths: in px of a 1080-high canvas)
 
 
@@ -674,6 +675,10 @@ def _pt_setup():
                 PT_INTS.add(f)
             FIELD_INFO[f] = (label, "number", par.lo, par.hi, step, 0 if step >= 1 else 1 if step >= 0.1 else 2)
             _DEFAULTS[f] = par.default
+            if par.name == "time_offset":
+                HARD[f] = (None, None)
+            elif f not in HARD and not (par.lo >= 0 and par.hi <= 1) and par.name not in PT_KEEP_RANGE:
+                HARD[f] = (None if par.lo < 0 else par.lo, None)          # (the slider's range is the soft one: typing, or Alt, goes past it, as the effect's does)
         elif par.type == "bool":
             FIELD_INFO[f] = (label, "toggle")
             _DEFAULTS[f] = bool(par.default)

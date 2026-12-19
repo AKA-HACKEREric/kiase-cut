@@ -271,6 +271,8 @@ class Nodes(unittest.TestCase):
                         continue
                     if (node.get("ref"), q.name) in OTHER_UNIT:
                         continue
+                    if any(l["to"] == nid and l["socket"] in ng.spellings(e["graph"], nid, s.name) for l in e["graph"]["links"]):
+                        continue                         # (the box of an input the picture is already linked into - 混合's A, B: it says nothing then)
                     typed, held = self.other_value(q, s.kind)
                     root, e, nid = self.build(node)
                     self.first_shown(root, e, nid)

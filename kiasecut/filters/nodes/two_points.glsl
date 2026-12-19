@@ -1,8 +1,8 @@
 // @filter 兩點關係
 // @category 向量
 // @description 節點用：A、B 兩個點（向量的 X、Y、Z；沒接線就用欄位裡的）之間的距離、從 A 看向 B 的角度（度，在 XY 平面上，X 軸方向是 0、逆時針為正，Y 向上），以及從 A 指向 B 的方向（長度 1 的向量；兩點重疊時是 0）。角度可以直接接到旋轉的角度，讓東西朝向另一個點
-// @source A
-// @input b "B"
+// @source "A" vector_a
+// @input b "B" vector_b
 // @output distance "距離"
 // @output angle "角度 °"
 // @output direction "方向"

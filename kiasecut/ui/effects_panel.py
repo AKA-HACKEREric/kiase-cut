@@ -143,6 +143,7 @@ class EffectsPanel(QWidget):
     moveRequested = Signal(list, str, int)          # clip ids, effect id, -1 / +1
     maskKindChosen = Signal(list, str, object)      # clip ids, effect id, kind or None
     overscanChosen = Signal(list, str, object)      # clip ids, effect id, 延伸範圍 of a node effect ("auto" or % of the frame)
+    linearChosen = Signal(list, str, bool)          # clip ids, effect id, 線性光 of a node effect on / off
     maskInvertChosen = Signal(list, str, bool)
     maskEditChanged = Signal()                      # 編輯遮罩 / 編輯位置 switched: self.mask_edit, self.source_edit
     ghostChosen = Signal(bool, float)               # 顯示被遮住的部分 (shared with the 遮罩 tab's): on, opacity 0 - 1
@@ -517,6 +518,11 @@ class EffectsPanel(QWidget):
             over.activated.connect(lambda i, eid=e["id"], cb=over: self._now(self.overscanChosen, eid, cb.itemData(i)))
             orow.addWidget(over, 1)
             lay.addLayout(orow)
+            lin = QCheckBox(tr("線性光"))
+            lin.setToolTip(tr("像 Blender 的合成器：節點在線性光裡算（模糊、光暈、混合比較自然），算完再轉回來；顏色框的顏色也一起轉"))
+            lin.setChecked(all(x.get("linear") for x in (k["effects"][index] for k in self.clips)))
+            lin.clicked.connect(lambda v, eid=e["id"]: self._now(self.linearChosen, eid, bool(v)))
+            lay.addWidget(lin)
         elif not e["filter"].startswith(fx.BUILTIN):
             where = QPushButton(tr("在檔案總管中顯示效果檔"))
             where.clicked.connect(lambda _=False, ref=e["filter"]: self.revealFilter.emit(ref))
@@ -813,6 +819,14 @@ class EffectsPanel(QWidget):
             self._link_menu(box, group, p.name)
             row.addWidget(box, 1)
             row.addWidget(self._key_button(group, p.name))
+        elif p.type == "lut":                                   # a .cube file (lut.py): its name on the button, a click picks another
+            btn = QPushButton()
+            btn.setToolTip(tr("選擇 .cube 檔；右鍵清除"))
+            btn.clicked.connect(lambda _=False, g=group, k=p.name: self._pick_lut(g, k))
+            btn.setContextMenuPolicy(Qt.CustomContextMenu)
+            btn.customContextMenuRequested.connect(lambda _pos, g=group, k=p.name: (self._queue(g, k, ""), self._flush()))
+            self.widgets[(group, p.name)] = btn
+            row.addWidget(btn, 1)
         elif p.type == "color":
             btn = QPushButton()
             btn.clicked.connect(lambda _=False, g=group, k=p.name: self._pick_color(g, k))
@@ -885,6 +899,12 @@ class EffectsPanel(QWidget):
         box.setCurrentIndex(i)
         box.blockSignals(False)
         box.setProperty("kcFont", path)
+
+    def _pick_lut(self, group, key):
+        path, _ = QFileDialog.getOpenFileName(self, tr("選擇 LUT 檔"), "", tr("LUT (*.cube)"))
+        if path:
+            self._queue(group, key, path.replace("\\", "/"))
+            self._flush()
 
     def _font_chosen(self, group, key, box, i):
         path = box.itemData(i)
@@ -1269,14 +1289,20 @@ class EffectsPanel(QWidget):
                 Inspector._key_state(w[("key", xgroup, "mix")], stored, pics, ts)
             group = "fx:" + e["id"]
             plist = self._params_of(e, d)
+            if len(plist) > 64:                     # (a node effect of a thousand nodes: only the parameters something here shows)
+                named = {x for k in w if isinstance(k, tuple) for x in k if isinstance(x, str)}
+                named.update(n for _eid, n in self.param_rows)
+                shown = [p for p in plist if p.name in named or f"fxsrc:{e['id']}:{p.name}" in named]
+            else:
+                shown = plist
             now = fx.named(types.SimpleNamespace(params=plist), {p.name: curves.value(es[0]["params"].get(p.name, p.default), ts[0]) for p in plist})
-            for p in plist:                                      # options that do nothing now: greyed
+            for p in shown:                                      # options that do nothing now: greyed
                 row = self.param_rows.get((e["id"], p.name))
                 if row is not None:
                     on = fx.enabled(p, now)
                     row.setEnabled(on)
                     row.graphicsEffect().setOpacity(1.0 if on else 0.5)
-            for p in plist:
+            for p in shown:
                 stored = [x["params"].get(p.name, p.default) for x in es]
                 self._show(group, p, alike([curves.value(v, t) for v, t in zip(stored, ts)]))
                 kb = w.get(("key", group, p.name))
@@ -1389,6 +1415,14 @@ class EffectsPanel(QWidget):
             box = w.get((group, p.name))
             if box is not None:
                 self._show_font(box, None if v is MIXED else str(v))
+        elif p.type == "lut":
+            btn = w.get((group, p.name))
+            if btn is not None:
+                path = "" if v is MIXED else str(v or "")
+                btn.setText("--" if v is MIXED else os.path.basename(path) if path else tr("選擇 .cube 檔…"))
+                missing = bool(path) and not os.path.isfile(path)
+                look.set_sheet(btn, f"color: {theme.hex('danger')};" if missing else "")
+                btn.setToolTip(tr("找不到這個檔案：{path}").format(path=path) if missing else (path or tr("選擇 .cube 檔；右鍵清除")))
         elif p.type == "curve":
             field = w.get((group, p.name))
             if field is not None and v is not MIXED and field.drag is None and (group, p.name) not in self.pending:

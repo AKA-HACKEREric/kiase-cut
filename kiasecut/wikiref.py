@@ -71,6 +71,7 @@ GUIDES_REF = {
 <tr><td>背景透明的影片</td><td>[[guide:export_more|匯出進階]]</td></tr>
 <tr><td>存一張圖當封面</td><td>{{key:file.export_still|Ctrl+Shift+E}}（[[guide:start_export|匯出影片]]）</td></tr>
 <tr><td>把剪映、Lunacy 的東西帶進來</td><td>[[guide:import|匯入其他軟體：剪映、Lunacy]]</td></tr>
+<tr><td>跟 Resolve、Premiere、Final Cut、Kdenlive、Shotcut 交換時間線</td><td>[[guide:import|匯入其他軟體：剪映、Lunacy]]</td></tr>
 <tr><td>換台電腦繼續剪</td><td>檔案 ▸ 整理素材到專案資料夾，再搬整個專案資料夾（[[guide:start_trouble|出問題怎麼辦]]）</td></tr>
 </table>
 <p>找不到的話，用左邊的搜尋欄找，或看 [[guide:faq|常見問題]]。</p>"""),

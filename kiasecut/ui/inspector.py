@@ -46,7 +46,7 @@ from .. import soundfx
 from .. import assets, camera, lights, mesh, mesh3d, parenting, textures, build, components, curves, edit, lfo, mapping, menugroups, normalize, project, textanim, textlayout, textvars, viz
 from .. import fonts as fontlib
 from ..i18n import N_, tr
-from . import habits, icons, linkmark, look, motion, typecaret
+from . import habits, icons, linkmark, look, motion, softkeyboard, typecaret
 from .colorpick import pick_color, qcolor, rgba
 from .library import PictureDrop
 from . import ask
@@ -323,6 +323,7 @@ class SpinBox(QDoubleSpinBox):
                 self.editing = True
                 self.lineEdit().setFocus(Qt.MouseFocusReason)
                 QTimer.singleShot(0, self.lineEdit().selectAll)    # after Qt's own focus handling
+                softkeyboard.show()                      # (Android: this release never reaches the field, which would ask for the keyboard)
             else:
                 self.lineEdit().clearFocus()             # (Qt focused it on the press)
             return True
@@ -419,6 +420,9 @@ class SpinBox(QDoubleSpinBox):
         if self._typed:
             self._typed = False
             self.edited.emit(self.value())
+
+
+FRAME_INTERP_NAMES = ((N_("最近幀"), "nearest"), (N_("混合"), "blend"), (N_("光流"), "flow"))      # 補格
 
 
 class ComboBox(QComboBox):
@@ -595,7 +599,8 @@ class Inspector(QWidget):
     keepPitchChosen = Signal(list, bool)            # clip ids, 保持音高
     textAnimAction = Signal(list, str, object)      # clip ids, "add" / "remove" (its number): 文字動畫器
     textVarAction = Signal(list, str, object)       # clip ids, "add" (kind) / "remove" (name) / "set" ((name, fields))
-    speedCurveChosen = Signal(list, object)         # clip ids, 曲線變速 points (None: turn it on, False: off)
+    speedCurveChosen = Signal(list, object)         # clip ids, 曲線變速 points (None: turn it on, False: off; or {points, reverse})
+    frameInterpChosen = Signal(list, str)           # clip ids, 補格 (project.FRAME_INTERPS)
     groupMatteChosen = Signal(list, dict)           # group ids, {on / show / invert / body: bool} that changed
     groupAnchorChosen = Signal(list, bool)          # group ids, 中心點跟隨最下層物件 on
     throughChosen = Signal(list, bool)              # compound clip ids, 效果穿透 on
@@ -1000,7 +1005,7 @@ class Inspector(QWidget):
             form.addRow("", live)
         form.cat = "time"
         if c.get("timed", c["type"] in edit.TIMED and not project.is_static(c)):
-            self._build_time(form)
+            self._build_time(form, c["type"] == "video")
         form.cat = "sound"
         if "volume" in c:
             if self.streams:
@@ -1192,8 +1197,8 @@ class Inspector(QWidget):
         self.widgets["fx_through"] = on
         form.addRow("", on)
 
-    def _build_time(self, form):
-        """速度 and 凍結幀 (videos, sounds, compound clips)."""
+    def _build_time(self, form, video=False):
+        """速度 and 凍結幀 (videos, sounds, compound clips); 補格 for videos."""
         sp = SpinBox()
         sp.set_limits(0.1, 10.0, edit.SPEED_MIN, edit.SPEED_MAX)
         sp.setDecimals(2)
@@ -1239,6 +1244,16 @@ class Inspector(QWidget):
             ed.curveChosen.connect(lambda pts: self._emit_now(self.speedCurveChosen, pts))
             self.widgets["speed_curve"] = ed
             form.addRow(ed)
+        if video:
+            interp = ComboBox()
+            for name, value in FRAME_INTERP_NAMES:
+                interp.addItem(tr(name, "inspector"), value)
+            interp.setToolTip(tr("慢放（或素材幀數比專案低）時，兩格之間要顯示什麼：\n"
+                                 "最近幀：停在最近的一格（一格一格跳）；混合：前後兩格交疊淡入淡出；\n"
+                                 "光流：算出畫面的移動，把前後兩格推到中間的位置（最順，也最花時間）"))
+            interp.activated.connect(lambda i: self._emit_now(self.frameInterpChosen, interp.itemData(i)))
+            self.widgets["frame_interp"] = interp
+            form.addRow(tr("補格", "inspector"), interp)
         row = QWidget()
         lay = QHBoxLayout(row)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -1279,6 +1294,10 @@ class Inspector(QWidget):
             w[k].setEnabled(curved != {True})
         if "speed_curve" in w:
             w["speed_curve"].show_clip(clips[0], ts[0])
+        if "frame_interp" in w:
+            modes = {project.frame_interp(k) for k in clips}
+            box = w["frame_interp"]
+            box.setCurrentIndex(box.findData(modes.pop()) if len(modes) == 1 else -1)
         pitches = {bool(k.get("keep_pitch")) for k in clips}
         w["keep_pitch"].blockSignals(True)
         w["keep_pitch"].setTristate(len(pitches) > 1)

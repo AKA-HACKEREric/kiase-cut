@@ -175,7 +175,8 @@ def node_texts():
 
     def definition(d, context):
         add(context, d.ref, d.name, d.category, d.description, d.src_label, d.out_label, *(name for name, _closed in d.panels),
-            *(label for _n, label in d.inputs), *(label for _n, label in d.outputs))
+            *(label for _n, label in d.inputs), *(label for _n, label in d.outputs),
+            *(said for rows in getattr(d, "labels", {}).values() for _c, said in rows))       # (@label: what a socket is called in a mode)
         for p in d.params:
             add(context, d.ref, p.label, *p.items)
         menus = [p.items for p in d.params if p.items]

@@ -74,6 +74,26 @@ class DroppedFiles(unittest.TestCase):
         self.assertEqual(sum(1 for i in library.lib(p)["items"] if i["path"] == png), 1)
 
 
+
+class ClipsGetATransform(unittest.TestCase):
+    def test_pictures_and_videos_placed_can_be_moved(self):
+        from kiasecut import library as lb
+        for kind in ("image", "video"):
+            c = lb.clip_from({"id": "m1", "kind": kind, "name": "x", "path": "/x", "width": 10, "height": 10, "duration_us": 1_000_000}, 0)
+            self.assertIn("transform", c, kind)
+            c2 = lb.clip_from({"id": "m1", "kind": kind, "name": "x", "path": "/x", "width": 10, "height": 10, "duration_us": 1_000_000,
+                               "raw": {"source": "/x.dng", "settings": {}}}, 0)
+            self.assertIn("transform", c2, kind)
+
+    def test_one_saved_without_gets_it_back(self):
+        from kiasecut import project as pr
+        p = pr.new()
+        c = {"id": "c1", "type": "image", "name": "x", "start_us": 0, "duration_us": 1, "source_start_us": 0, "media": {"path": "/x"}}
+        p["tracks"].append({"id": "t1", "kind": "video", "name": "v", "clips": [c]})
+        pr.normalize(p)
+        self.assertEqual(pr.all_clips(p).__next__()["transform"]["scale"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

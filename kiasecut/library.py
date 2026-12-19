@@ -36,6 +36,15 @@ def media_files(paths):
                 out += [os.path.join(d, f) for f in sorted(files) if os.path.splitext(f)[1].lower() in MEDIA_EXT]
         elif os.path.splitext(p)[1].lower() in MEDIA_EXT:
             out.append(p)
+    from . import raw
+    if raw.available():                                  # (RAW photos too, where they can be developed: raw.py)
+        for p in paths:
+            if os.path.isdir(p):
+                for d, dirs, files in os.walk(p):
+                    dirs.sort()
+                    out += [os.path.join(d, f) for f in sorted(files) if raw.is_raw(f)]
+            elif raw.is_raw(p):
+                out.append(p)
     return out
 
 
@@ -227,6 +236,8 @@ def clip_from(it, start_us):
     if it["kind"] in ("image", "video"):
         c["media"].update(width=it["width"], height=it["height"])
         c["transform"] = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}
+    if it.get("raw"):                                    # (a RAW photo: the picture developed from it, and how - raw.py)
+        c["media"]["raw"] = json.loads(json.dumps(it["raw"]))
     if it["kind"] in ("video", "audio"):
         c["media"]["duration_us"] = it.get("duration_us")
         c["volume"] = 1.0
@@ -328,6 +339,15 @@ def slash(p):
 
 def norm(p):
     return slash(os.path.abspath(p))
+
+
+def _own(path, root):
+    """True for a picture the project made itself in its own folder: a RAW photo developed into <root>/RAW (raw.py). It is
+    in the project already, so it is not a file from elsewhere to copy into Media."""
+    if not root or isinstance(root, Mirror):
+        return False
+    from . import raw
+    return within(path, norm(os.path.join(str(root), raw.FOLDER)))
 
 
 def within(path, folder):
@@ -585,7 +605,7 @@ def _outside(proj, root):
     out = {}
     for path, rel in todo:
         path = slash(path or "")
-        if path and path not in out and not within(path, mroot) and not in_user_library(path):
+        if path and path not in out and not within(path, mroot) and not _own(path, root) and not in_user_library(path):
             out[path] = rel
     return out
 
@@ -594,7 +614,8 @@ def outside_items(proj, root):
     """The ids of the library items whose file is outside Media (still where it was found: not copied into the project)."""
     mroot = norm(mroot_of(root))
     return {it["id"] for it in lib(proj)["items"]
-            if it.get("path") and it["kind"] in ("image", "video", "audio") and not within(slash(it["path"]), mroot) and not in_user_library(it["path"])}
+            if it.get("path") and it["kind"] in ("image", "video", "audio") and not within(slash(it["path"]), mroot)
+            and not _own(slash(it["path"]), root) and not in_user_library(it["path"])}
 
 
 def external_count(proj, root):

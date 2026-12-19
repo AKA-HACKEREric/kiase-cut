@@ -140,8 +140,11 @@ def uniforms(d):
     return sum(fx.CURVE_N if p.type == "curve" else 2 * fx.GRADIENT_N + 1 if p.type == "gradient" else 1 for p in d.params)
 
 
+CPU_FILTERS = ("builtin:ai_denoise",)       # (worked out on the CPU by the program: nothing in the shader to fuse - project.AI_DENOISE_FILTER)
+
+
 def can_fuse(d):
-    return not d.bakes and analyse(d) is not None          # (a baked setting is a constant of its own shader: nothing to fuse)
+    return getattr(d, "ref", None) not in CPU_FILTERS and not d.bakes and not any(p.type == "lut" for p in d.params) and analyse(d) is not None    # (a baked setting is a constant of its own shader: nothing to fuse; a LUT's 3D texture is bound for one filter)
 
 
 def _renames(d, i, names):

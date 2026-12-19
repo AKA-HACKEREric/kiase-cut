@@ -667,7 +667,7 @@ class NodeEditorTests(unittest.TestCase):
                 self.assertIn(kind, fx.SOCKET_TYPES, ref)
                 known = ["src"] + [n for n, _ in d.inputs] if way == "in" else [""] + [n for n, _ in d.outputs]
                 self.assertIn(name, known, f"{ref}: @socket {way} {name}")
-                if way == "out" and d.outputs:
+                if way == "out" and d.outputs and all(n for n, _ in d.outputs):     # (an @output - is the unnamed one among named ones: 隨機值)
                     self.assertNotEqual(name, "", ref)
         sep, comb = fx.get("builtin:nodes/separate_xyz"), fx.get("builtin:nodes/combine_xyz")
         self.assertEqual(sep.socket_type("in", "src"), "vector")
@@ -828,6 +828,45 @@ class NodeEditorTests(unittest.TestCase):
         QTest.mouseMove(v.viewport(), start + QPoint(7, 3))
         QTest.mouseRelease(v.viewport(), Qt.LeftButton, Qt.NoModifier, start + QPoint(7, 3))
         self.assertNotEqual(got[-1][1]["input"][0] % node_editor.GRID, 0)
+
+    def test_a_selection_dragged_together_snaps_once_and_its_links_follow(self):
+        from kiasecut.ui import node_editor, node_items
+        def build(e):
+            ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/math"}, 7, 153)
+        ed = self.make(build)
+        v = ed.view
+        for it in v.items_by_id.values():
+            it.setSelected(True)
+        grab = v.items_by_id["input"]
+        apart = {nid: it.pos() - grab.pos() for nid, it in v.items_by_id.items()}
+        moved = []
+        real = v.moves_done
+
+        def counted():
+            moved.append(set(v.moved_ids or ()))
+            real()
+        v.moves_done = counted
+        start = v.mapFromScene(grab.mapToScene(40, 12))
+        QTest.mousePress(v.viewport(), Qt.LeftButton, Qt.NoModifier, start)
+        steps = []
+        real_snap = v._snap_grabbed
+
+        def snap(ctrl):                                            # (the grid was taken as the nodes moved: nothing is left to put right)
+            at = {nid: it.pos() for nid, it in v.items_by_id.items()}
+            real_snap(ctrl)
+            steps.append(at == {nid: it.pos() for nid, it in v.items_by_id.items()})
+        v._snap_grabbed = snap
+        QTest.mouseMove(v.viewport(), start + QPoint(33, 47))
+        QTest.mouseMove(v.viewport(), start + QPoint(71, 58))
+        self.assertIsNone(node_items.MOVE_SHIFT)
+        self.assertEqual(((grab.pos().x() % node_editor.GRID), grab.pos().y() % node_editor.GRID), (0, 0))
+        for nid, it in v.items_by_id.items():                     # (the others keep where they were from it)
+            self.assertEqual(it.pos() - grab.pos(), apart[nid], nid)
+        self.assertTrue(steps and all(steps))
+        self.assertTrue(moved and all(moved))
+        for ln, a, b, sock, out in v.link_items:                  # (every link drawn to where its sockets are now)
+            self.assertEqual(ln.ends, (v.items_by_id[a].output_pos(out), v.items_by_id[b].input_pos(sock)))
+        QTest.mouseRelease(v.viewport(), Qt.LeftButton, Qt.NoModifier, start + QPoint(71, 58))
 
     def test_delete_and_mute_keys(self):
         def build(e):

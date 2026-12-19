@@ -16,6 +16,10 @@ from .node_style import GRIP, DASH, EDGE, FAR, FIELD_BG, FIELD_HOT, FIELD_LINE, 
 theme.bind(__name__, DASH="handle", FIELD_BG="ne_field", FIELD_HOT="handle", FIELD_LINE="groove", INK="text", LABEL="text", LINK_COLOR="ne_link", NODE_BODY="ne_body", NODE_HEAD="ne_head", SELECT="text")
 
 
+POS_CHANGE, POS_CHANGED = QGraphicsItem.ItemPositionChange, QGraphicsItem.ItemPositionHasChanged
+MOVE_SHIFT = None          # while the view lets Qt drag the selection: what each moved item goes on by (the grid snap, node_view._snap_shift)
+
+
 class _ScreenMove:
     """A node's mouse event as wrapdrag.py reads one (where the pointer is on the screen)."""
 
@@ -59,7 +63,7 @@ class NodeItem(QGraphicsItem):
         self.linked = {l["socket"] for l in editor.graph["links"] if l["to"] == nid}
         if node["type"] == ng.FILTER:                       # (a number input is fed through its parameter too)
             d = ng.node_def(node)
-            self.linked |= {n for n, p in d.input_param.items() if ng.PARAM + p in self.linked}
+            self.linked |= {n for p, n in d.param_input.items() if ng.PARAM + p in self.linked}
         self.drag = None                                    # a field being dragged: {...}
         self._hover = None                                  # where the mouse is over the node (a field under it has the lighter outline)
         self.hops = {}                                      # (row y, cell) -> motion.Hop: a number that hops as it is dragged
@@ -203,6 +207,8 @@ class NodeItem(QGraphicsItem):
             if opened:
                 for p in meter_params("lo_hz", "hi_hz", "floor_db", "top_db"):
                     add("param", p.label, p=p)
+        elif ng.valuenodes.is_rack(node):                                # (全局參數: which parameter, picked from a menu)
+            add("rackpick", N_("參數"))
         elif node["type"] == ng.FILTER or ng.is_drawn(node):         # (a built-in shape, a text, a vector or a sound picture node: its fields)
             d = ng.node_def(node)
             socket = lambda p: ng.PARAM + p.name if ng.has_socket(p) else None
@@ -214,17 +220,17 @@ class NodeItem(QGraphicsItem):
             if self.pill is not None:                                # (組成列表: one long socket, a place on it for every link and one more for the next)
                 add("image", N_("項目"), GHOST_ITEM, h=ROW * (len(self.pill) + 1))
             elif node["type"] == ng.FILTER:
-                pair = next((q for q in d.params if q.name == d.input_param.get("src")), None)
+                pair = next((q for q in d.params if q.name == fx.pair_of(d, "src", named)), None)
                 if shown("src") and not (ng.is_constant(node) and "src" not in self.linked):       # (a constant reads no picture: its input is only there while an old link uses it)
                     named_by_user = ng.is_dynamic(node)
                     counted = {"stats": N_("數值 {n}"), "str_join": N_("字串 {n}")}.get(d.dynamic)       # (inputs only numbered: said in the interface's language)
-                    first = tr(counted).format(n=1) if counted else d.src_label if named_by_user else self.say(d.src_label)
+                    first = tr(counted).format(n=1) if counted else d.src_label if named_by_user else self.say(fx.label_of(d, "src", d.src_label, named))
                     add("param", d.src_label, "src", pair, shown=first) if pair is not None else add("image", d.src_label, "src", shown=first)
                 counted = {"stats": N_("數值 {n}"), "str_join": N_("字串 {n}")}.get(d.dynamic)
                 for k, (name, label) in enumerate(d.inputs):
                     if shown(name):
-                        pair = next((q for q in d.params if q.name == d.input_param.get(name)), None)
-                        said = tr(counted).format(n=k + 2) if counted else label if ng.is_dynamic(node) or ng.valuenodes.is_format(node) else self.say(label)      # (a Menu Switch's options, a 格式化's names: the user's)
+                        pair = next((q for q in d.params if q.name == fx.pair_of(d, name, named)), None)
+                        said = tr(counted).format(n=k + 2) if counted else label if ng.is_dynamic(node) or ng.valuenodes.is_format(node) else self.say(fx.label_of(d, name, label, named))      # (a Menu Switch's options, a 格式化's names: the user's; @label: as the settings are)
                         if pair is not None:                       # (a number input: its box on the row, gone while a link feeds it)
                             add("param", label, name, pair, shown=said)
                         else:
@@ -252,7 +258,7 @@ class NodeItem(QGraphicsItem):
                 if opened:
                     for p in places:
                         add("param", p.label, socket(p), p, shown=self.say(p.label))
-            paired = set(d.input_param.values())
+            paired = set(d.param_input)
             for p in (q for q in d.params if q.panel is None and shown(q.name) and q.name not in paired):
                 add("param", p.label, socket(p), ng.menu_constant_param(self.editor.graph, self.nid, p), shown=self.say(p.label))
             for name, closed in d.panels:
@@ -366,11 +372,13 @@ class NodeItem(QGraphicsItem):
     def shown_outputs(self):
         """[(name, label)] of the outputs the node shows (@show on an @output: Blender's sockets that depend on the settings)."""
         outs = ng.outputs(self.node)
-        if self.node["type"] != ng.FILTER or not ng.node_def(self.node).input_show:
+        if self.node["type"] != ng.FILTER:
             return outs
         d = ng.node_def(self.node)
+        if not d.input_show and not getattr(d, "labels", None):
+            return outs
         named = self.editor.node_values(self.nid).named
-        return [(name, label) for name, label in outs if fx.shown(d, name, named)]
+        return [(name, fx.label_of(d, name, label, named)) for name, label in outs if fx.shown(d, name, named)]     # (@label: 分離色彩's 色相 in HSV)
 
     def row_of(self, socket):
         if self.pill is not None and socket in self.pill:         # (a link of a 組成列表: on its one long socket)
@@ -627,9 +635,11 @@ class NodeItem(QGraphicsItem):
         return got
 
     def itemChange(self, change, value):
-        if change == QGraphicsItem.ItemPositionHasChanged and self.scene() is not None:
+        if change == POS_CHANGED and self.scene() is not None:
             for view in self.scene().views():
                 view.reroute(self.nid)
+        elif change == POS_CHANGE and MOVE_SHIFT is not None and self.isSelected():
+            value = value + MOVE_SHIFT
         return super().itemChange(change, value)
 
     def boundingRect(self):
@@ -651,7 +661,7 @@ class NodeItem(QGraphicsItem):
             return not (r["socket"] and r["socket"] in self.linked) and r["p"].type not in ("curve", "gradient")
         if r["kind"] in ("text", "font", "sndchannel"):
             return r["socket"] not in self.linked                 # (a string / font node's value replaces the box)
-        return r["kind"] in ("shape", "shapecolor", "plot", "string", "fontvalue", "media", "live", "sndlevel")
+        return r["kind"] in ("shape", "shapecolor", "plot", "string", "fontvalue", "media", "live", "sndlevel", "rackpick")
 
     def field_at(self, pos):
         """(row, cell) of the field under pos (item coordinates), or the panel header row, else None."""
@@ -935,6 +945,18 @@ class NodeItem(QGraphicsItem):
             p.setPen(text)
             p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
             return
+        if kind == "rackpick":
+            box = self.field_rect(r)
+            self._box(p, box, bg)
+            name = str(self.node.get("value") or "")
+            gone = bool(name) and name not in {n for n, _k in self.editor.rack_source()}
+            shown = tr("{name}（已經不在）").format(name=name) if gone else name
+            p.setPen(text if name and not gone else QColor(text.red(), text.green(), text.blue(), 130))
+            p.drawText(box.adjusted(6, 0, -14, 0), Qt.AlignVCenter | Qt.AlignLeft,
+                       p.fontMetrics().elidedText(shown or tr("選擇…"), Qt.ElideRight, int(box.width() - 20)))
+            p.setPen(text)
+            p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
+            return
         if kind == "media":
             box = self.field_rect(r)
             self._box(p, box, bg)
@@ -1010,6 +1032,15 @@ class NodeItem(QGraphicsItem):
             if self.typing != (r["y"], 0):
                 p.drawText(box.adjusted(6, 0, -6, 0), Qt.AlignVCenter | Qt.AlignLeft,
                            p.fontMetrics().elidedText(str(v if v is not None else "").replace("\n", " ⏎ "), Qt.ElideRight, int(box.width() - 12)))
+        elif q.type == "lut":                               # (a .cube file: its name, ▾ for the menu)
+            box = self.field_rect(r)
+            self._box(p, box, bg)
+            name = os.path.basename(str(v or ""))
+            p.setPen(text if name else QColor(text.red(), text.green(), text.blue(), 130))
+            p.drawText(box.adjusted(6, 0, -14, 0), Qt.AlignVCenter | Qt.AlignLeft,
+                       p.fontMetrics().elidedText(name or tr("選擇…"), Qt.ElideRight, int(box.width() - 20)))
+            p.setPen(text)
+            p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
         elif q.type == "color":
             box = self.field_rect(r)
             c = (list(v) + [1.0] * 4)[:4]
@@ -1287,9 +1318,11 @@ class RerouteItem(QGraphicsItem):
         return QRectF(-SOCKET_R - 1, -1, self.W + SOCKET_R * 2 + 2, self.H + 2)
 
     def itemChange(self, change, value):
-        if change == QGraphicsItem.ItemPositionHasChanged and self.scene() is not None:
+        if change == POS_CHANGED and self.scene() is not None:
             for view in self.scene().views():
                 view.reroute(self.nid)
+        elif change == POS_CHANGE and MOVE_SHIFT is not None and self.isSelected():
+            value = value + MOVE_SHIFT
         return super().itemChange(change, value)
 
     def row_of(self, socket):
@@ -1508,6 +1541,8 @@ class Link(QGraphicsPathItem):
 
     def style(self, a, b):
         """The colours (hex) at its output end and at its input end."""
+        if (a, b) == self.cols and not self.lit:
+            return
         self.cols = (a, b)
         self.normal()
 

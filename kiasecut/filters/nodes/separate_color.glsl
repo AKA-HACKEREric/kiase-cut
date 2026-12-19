@@ -7,7 +7,22 @@
 // @output a "透明度"
 // @param mode menu RGB "RGB|HSV|HSL|YCC|YUV" "模式"
 // @param ycc_mode menu "ITU 709" "ITU 601|ITU 709|JPEG" "YCC 標準"
-// @enable ycc_mode mode == YCC
+// @label c1 mode == RGB "紅"
+// @label c1 mode == HSV "色相"
+// @label c1 mode == HSL "色相"
+// @label c1 mode == YCC "Y"
+// @label c1 mode == YUV "Y"
+// @label c2 mode == RGB "綠"
+// @label c2 mode == HSV "飽和度"
+// @label c2 mode == HSL "飽和度"
+// @label c2 mode == YCC "Cb"
+// @label c2 mode == YUV "U"
+// @label c3 mode == RGB "藍"
+// @label c3 mode == HSV "明度"
+// @label c3 mode == HSL "亮度"
+// @label c3 mode == YCC "Cr"
+// @label c3 mode == YUV "V"
+// @show ycc_mode mode == YCC
 // @socket in - color
 // @socket out c1 float
 // @socket out c2 float

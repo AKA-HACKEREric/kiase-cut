@@ -182,17 +182,16 @@ class ValuesTest(unittest.TestCase):
         self.g["links"] = [l for l in self.g["links"] if l["to"] != text]
         self.assertIsNone(self.vals().words(text, ng.TEXT_SOCKET))
 
-    def test_a_string_parses_into_a_number_but_not_into_a_colour(self):
+    def test_a_string_parses_into_a_number_and_a_colour(self):
         s, m, line = self.add(type=ng.STRING, value="2.5"), self.add("math"), self.add(type=ng.SOURCE, kind="vector", op="line")
         self.link(s, m, "src")
         x = self.vals()
         self.assertEqual(x.number(m), 3.0)
         self.assertEqual(x.problems, [])
-        self.link(s, line, "param:color")
-        self.assertEqual(x.__class__(self.r, self.e, ng.flatten(self.g), 0).param(line, "color", [1, 1, 1, 1]), [1.0, 1.0, 1.0, 1.0])
+        self.link(s, line, "param:color")                                    # ("2.5": a grey, 0 - 255 as any number is above 1)
         y = self.vals()
-        y.param(line, "color")
-        self.assertEqual([(p.src, p.dst, p.socket, p.message) for p in y.problems], [(s, line, "param:color", (K.STRING, K.COLOR))])
+        self.assertEqual(y.param(line, "color", [1, 1, 1, 1]), [2.5 / 255] * 3 + [1.0])
+        self.assertEqual(y.problems, [])
 
     def test_a_loop_of_links_does_not_recurse_for_ever(self):
         a, b = self.add("math"), self.add("math")

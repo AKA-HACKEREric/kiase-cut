@@ -182,7 +182,8 @@ def room(c):
     if n is None or project.frozen(c) is not None:
         return INF, INF
     v = project.speed(c)
-    return max(0.0, project.source_time(c, 0)) / v, max(0.0, n - project.source_time(c, c["duration_us"])) / v
+    lo, hi = project.source_window(c) if project.curve_reverses(c) else (project.source_time(c, 0), project.source_time(c, c["duration_us"]))
+    return max(0.0, lo) / v, max(0.0, n - hi) / v
 
 
 def held(j):

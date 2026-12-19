@@ -184,8 +184,8 @@ class TypedListTests(ListNodeTests):
         self.assertEqual(validate.errors(self.g), [])
         w, = self.words("x")
         ng.connect(self.g, w, line, "param:color")
-        ng.connect(self.g, self.make(w), line, "param:color")                               # (a list of words is no colour)
-        self.assertEqual([p.message for p in validate.errors(self.g)], ["字串的列表不能接到顏色"])
+        ng.connect(self.g, self.make(w), line, "param:color")                               # (words turn into a colour: "#ff0000", "red")
+        self.assertEqual([p.message for p in validate.errors(self.g)], [])
 
     def test_sort_join_and_statistics_of_things(self):
         m = self.make(*self.words("b", "c", "a"))

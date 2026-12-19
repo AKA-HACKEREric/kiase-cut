@@ -73,6 +73,10 @@ clip     {id, type: image | video | audio | text | compound, name,
           speed                                             videos, sounds and (not static)
                      compound clips, optional (1): how fast the source plays - clip time t
                      shows source time source_start_us + t * speed (source_time())
+          speed_curve: {points, reverse}                    the same clips, optional: 曲線變速 (see
+                     curve_table), "speed" then holds its extent
+          frame_interp                                      videos, optional: 補格 between frames
+                     ("nearest", "blend", "flow"; FRAME_INTERPS)
           freeze: {on, src_us}                              the same clips, optional: with on,
                      the source holds at source time src_us for the whole clip (凍結幀; a
                      frozen clip makes no sound)
@@ -896,11 +900,15 @@ def source_time(c, t):
     return c.get("source_start_us", 0) + t * speed(c)
 
 
-# 曲線變速: speed_curve {points: [[u, speed]]}: u the place in the clip (0 - 1, the first point at
+# 曲線變速: speed_curve {points: [[u, speed]], reverse}: u the place in the clip (0 - 1, the first point at
 # 0 and the last at 1), speed 0.1 - 10 there; between two points the speed eases from one to the
-# other (smoothly, in log scale, as 剪映's curves look). The clip plays its length times the
-# curve's mean speed of its source, and "speed" holds that mean (what the rest of the program
-# takes as its speed: trimming, the sound's range); trimmed, the curve keeps its shape.
+# other (smoothly, in log scale, as 剪映's curves look). With reverse (可倒放) a speed may also be
+# 0 (the picture holds) or down to -10 (it plays backwards); between points of opposite signs (or
+# 0) the speed eases straight from one to the other. The source position is the curve's
+# integral; the clip plays the part of its source between the lowest and the highest position it
+# reaches - its length times the curve's "extent" (the mean speed when it never goes backwards) -
+# and "speed" holds that extent (what the rest of the program takes as its speed: trimming, the
+# sound's range); trimmed, the curve keeps its shape.
 CURVE_SAMPLES = 512
 CURVE_MIN, CURVE_MAX = 0.1, 10.0
 
@@ -912,15 +920,26 @@ def curve_speed_at(points, u):
         if u <= u1:
             k = 0.0 if u1 <= u0 else (u - u0) / (u1 - u0)
             k = k * k * (3 - 2 * k)
-            return math.exp(math.log(s0) + (math.log(s1) - math.log(s0)) * k)
+            if s0 > 0 and s1 > 0 or s0 < 0 and s1 < 0:
+                m = math.exp(math.log(abs(s0)) + (math.log(abs(s1)) - math.log(abs(s0))) * k)
+                return m if s0 > 0 else -m
+            return s0 + (s1 - s0) * k
     return points[-1][1]
+
+
+def curve_reverses(c):
+    """Whether clip c has a 曲線變速 that may play backwards (可倒放 on)."""
+    sc = c.get("speed_curve")
+    return bool(sc and sc.get("reverse"))
 
 
 _cum = {}
 
 
 def curve_table(points):
-    """(u samples, the share of the source played by each: 0 - 1) of a 曲線變速, and its mean speed."""
+    """(u samples, where in the part of the source played each is: 0 - 1, the curve's extent: the
+    share of its length the source moves between its lowest and highest place - its mean speed
+    when it never goes backwards) of a 曲線變速."""
     key = tuple(map(tuple, points))
     hit = _cum.get(key)
     if hit is None:
@@ -928,8 +947,9 @@ def curve_table(points):
         u = np.linspace(0.0, 1.0, CURVE_SAMPLES + 1)
         s = np.array([curve_speed_at(points, x) for x in u])
         cum = np.concatenate([[0.0], np.cumsum((s[1:] + s[:-1]) / 2) / CURVE_SAMPLES])
-        mean = float(cum[-1])
-        hit = (u, cum / mean, mean)
+        lo = float(cum.min())
+        extent = max(float(cum.max()) - lo, 1e-6)
+        hit = (u, (cum - lo) / extent, extent)
         if len(_cum) > 64:
             _cum.clear()
         _cum[key] = hit
@@ -937,13 +957,14 @@ def curve_table(points):
 
 
 def curve_progress(points, u):
-    """How much of its source a 曲線變速 clip has played at u (0 - 1) of its length."""
+    """Where a 曲線變速 clip is at u (0 - 1) of its length in the part of its source it plays (0 - 1)."""
     import numpy as np
-    us, share, _mean = curve_table(points)
+    us, share, _extent = curve_table(points)
     return float(np.interp(u, us, share))
 
 
 def curve_mean(points):
+    """The curve's extent (curve_table): its mean speed when it never goes backwards."""
     return curve_table(points)[2]
 
 
@@ -957,13 +978,76 @@ def curve_source_offsets(c, ts):
     return np.interp(np.asarray(ts, float) / dur, us, share) * dur * mean
 
 
+def source_window(c):
+    """(lowest, highest) source time clip c shows over its whole length."""
+    if curve_reverses(c) and frozen(c) is None:
+        a = c.get("source_start_us", 0)
+        return a, a + c["duration_us"] * speed(c)
+    a, b = source_time(c, 0), source_time(c, c.get("duration_us", 0))
+    return min(a, b), max(a, b)
+
+
+_back = {}
+
+
+def reverse_ranges(c):
+    """[(lowest, highest) source time] of each stretch where clip c's 曲線變速 runs backwards (可倒放), in order along
+    the clip: the frames those stretches show (tween.py keeps them as forward play reads them)."""
+    sc = c.get("speed_curve")
+    if not sc or not sc.get("reverse") or frozen(c) is not None:
+        return []
+    pts = sc["points"]
+    dur = max(c["duration_us"], 1)
+    src = c.get("source_start_us", 0)
+    key = (tuple(map(tuple, pts)), dur, src)
+    hit = _back.get(key)
+    if hit is None:
+        us, share, extent = curve_table(pts)
+        pos = [src + x * dur * extent for x in share]
+        hit, run = [], None
+        for i in range(len(us) - 1):
+            if curve_speed_at(pts, (us[i] + us[i + 1]) / 2) < 0:
+                lo, hi = min(pos[i], pos[i + 1]), max(pos[i], pos[i + 1])
+                run = (lo, hi) if run is None else (min(run[0], lo), max(run[1], hi))
+            elif run is not None:
+                hit.append(run)
+                run = None
+        if run is not None:
+            hit.append(run)
+        if len(_back) > 64:
+            _back.clear()
+        _back[key] = hit
+    return hit
+
+
+def plays_backwards(c, t):
+    """Whether clip c's source runs backwards at clip time t (a 曲線變速 below 0 there)."""
+    sc = c.get("speed_curve")
+    if not sc or not sc.get("reverse") or frozen(c) is not None:
+        return False
+    return curve_speed_at(sc["points"], t / max(c["duration_us"], 1)) < 0
+
+
+# 補格 (frame_interp): what a clip shows between two frames of its video when it plays slower than the
+# file's frame rate - "nearest" (absent: the frame at that time, as ever), "blend" (the two frames
+# cross-faded) or "flow" (光流: both frames moved along the motion between them, tween.py).
+FRAME_INTERPS = ("nearest", "blend", "flow")
+
+
+def frame_interp(c):
+    v = c.get("frame_interp")
+    return v if v in FRAME_INTERPS else "nearest"
+
+
 TIME_FILTER = "builtin:frame_rate"      # 降低幀數: a clip's time steps at its fps (no picture change)
 GRAPH_FILTER = "nodes:graph"       # a node effect (fx.GRAPH): not a file, whatever its name looks like
 FREEZE_FILTER = "builtin:freeze"        # 凍結: a clip's time held where its effects begin (its start)
 TIME_FILTERS = (TIME_FILTER, FREEZE_FILTER)
 MOTION_BLUR_FILTER = "builtin:transform_motion_blur"   # 動態模糊: the clip drawn over the shutter (shutter_times)
 PATH_FILTER = "nodes:pathfx"            # 路徑效果 (fx.PATHFX): works on a shape's outline before it is drawn, not on the picture
-PLACE_FILTERS = TIME_FILTERS + (MOTION_BLUR_FILTER, PATH_FILTER)   # effects the program does itself, not on the picture
+AI_DENOISE_FILTER = "builtin:ai_denoise"      # AI 降噪: worked out on the CPU (aidenoise.py) by the renderers, not by its shader
+TEMPORAL_DENOISE_FILTER = "builtin:temporal_denoise"   # 時間降噪: the clip drawn at the frames round this one, merged (denoise_times)
+PLACE_FILTERS = TIME_FILTERS + (MOTION_BLUR_FILTER, PATH_FILTER, TEMPORAL_DENOISE_FILTER)   # effects the program does itself, not on the picture
 
 
 def stepped(c, t):
@@ -1253,7 +1337,7 @@ def link(p):
                         _share_vfx(p, e)
                     if e.get("graph"):
                         from . import nodegraph
-                        nodegraph.migrate(e["graph"])
+                        nodegraph.migrate(e["graph"], e.get("params"))
                 if "compound_id" in c:
                     link_clip(comps, c)
                 elif is_group(c) and "tracks" in c:
@@ -1328,11 +1412,14 @@ def normalize(p):
             for c in t["clips"]:
                 if "timeline_id" in c:                   # a clip that showed a timeline shows that compound
                     c["compound_id"] = c.pop("timeline_id")
+                if c.get("type") in ("image", "video") and c.get("media") and not isinstance(c.get("transform"), dict):
+                    c["transform"] = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}   # (placed on 2026-12-18 without one: it could not be picked)
     for comp in list(comps.values()):                     # version 6: a group's clips are a compound's (canvas "parent")
         adopt_groups(p, comp["tracks"])
     if p.get("active_timeline") in comps:
         p["tracks"] = comps[p["active_timeline"]]["tracks"]
     _sync(p)
+    refresh_duration(p)                                  # (a file whose stored length was out of date: the timeline was that short until an edit)
     for tracks in [c["tracks"] for c in comps.values()]:
         for t in all_tracks(tracks):                     # 文字 tracks (before 2026-11-24) are picture tracks
             if t.get("kind") == "text":
@@ -1485,6 +1572,23 @@ def shutter_times(c, t_us, fps):
         return None
     lo, hi = c["start_us"], c["start_us"] + max(0, c["duration_us"] - 1)
     return [min(hi, max(lo, t_us + ((i + 0.5) / n - 0.5) * span)) for i in range(n)]
+
+
+def denoise_times(c, t_us, fps):
+    """時間降噪 (the clip's first one that is on): (times, strength) - t_us first, then the frames round it (frames before and
+    after, kept inside the clip) that it is merged with, a pixel at a time, as far as each is like it (render.temporal_merge) -
+    or None when it has none, has 動態模糊 (that is drawn instead), or works on what is under it."""
+    td = next((e.get("params") or {} for e in c.get("effects") or ()
+               if e.get("filter") == TEMPORAL_DENOISE_FILTER and not e.get("disabled")), None)
+    if td is None or c.get("type") in ("filter", "audio") or backdrop_of(c)[0] or passes_through(c):
+        return None
+    t = t_us - c["start_us"]
+    n = max(1, min(3, int(round(curves.value(td.get("frames", 2), t)))))
+    strength = max(0.001, float(curves.value(td.get("strength", 0.08), t)))
+    step = 1_000_000 / max(fps, 1e-6)
+    lo, hi = c["start_us"], c["start_us"] + max(0, c["duration_us"] - 1)
+    others = [u for k in range(1, n + 1) for u in (t_us - k * step, t_us + k * step) if lo <= u <= hi]
+    return ([t_us] + others, strength) if others else None
 
 
 def compound_holders(c):

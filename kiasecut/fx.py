@@ -49,7 +49,8 @@ MAX_PARTICLES = 200000
 PARTICLE_COUNT = re.compile(r"^(\w+)(?:\*\((\w+)\+1\))?(?:\+\1\*(\w+))?$")           # count, count*(trail+1), count*(trail+1)+count*sub
 BIG = 0                          # a filter longer than this is first compiled with Python's lock let go (precompile()): all of them - a cold
                                  # compile takes hundreds of ms for some short ones too, and moderngl keeps the lock for all of it
-TYPES = ("float", "int", "bool", "color", "vec2", "vec3", "menu", "curve", "gradient")
+TYPES = ("float", "int", "bool", "color", "vec2", "vec3", "menu", "curve", "gradient", "lut")
+LUT_UNIT = 14                     # the texture unit of a filter's "lut" parameter (one a filter; its @input pictures stop below it)
 VALUE_TYPES = ("string",)                 # (what only a node worked out on the CPU holds: register(), valuenodes.py - never a shader's uniform)
 RESERVED = {"extra", "extra_", "pass_px", "src_px", "extra_px", "source", "original_", "resolution", "scene_m", "scene_f", "scene_z", "time", "progress", "frame", "scale", "pass_index", "output_index", "src",
             "original", "effect", "curve_ease", "gradient_eval", "unpremultiply", "premultiply", "limit8", "out8_", "rand", "uv_", "fragColor", "main"}
@@ -100,7 +101,10 @@ class FilterDef:
         self.slots = {}                          # @slot: {pass: name}: the @levels passes of one name draw into one picture (else each has its own)
         self.bakes = []                          # @bake: menu / bool / int parameters written into the shader as constants (one compile per setting; the driver drops the branches left unused)
         self.input_param = {}                    # @input name "Label" param: the number box of that parameter sits on the input's row, hidden while a link feeds it
+        self.input_alts = {}                     # @input name "Label" p1 p2 ...: several such parameters, the first @show lets is the box (混合's A: a colour, a number or a vector by 資料型態)
+        self.param_input = {}                    # {parameter: the input it is the box of} (every one of input_alts)
         self.input_show = {}                     # @show on an @input: {name: conditions}
+        self.labels = {}                         # @label name cond "label": {input / output / parameter: [(conditions, label)]} - what it is called as the settings are (分離色彩's 色相 in HSV)
         self.dynamic = None                      # @dynamic: the name of the generator that makes this filter's text from a node's items (dynamic.py)
         self.input_use = {}                      # @use: {input or "src": conditions}: the picture is read only while they hold (else it is not worked out at all)
         self.inputs = []                         # @input: [(name, label)] more pictures the filter reads, input_<name>(uv) (a node's sockets)
@@ -162,6 +166,8 @@ def _param(rest):
             break
     if typ == "menu":
         return _menu_param(name, default, extra)
+    if typ == "lut":                                 # a .cube file (lut.py): its path; the shader gets <name>_apply(rgb)
+        return Param(name, typ, default, 0.0, 0.0, extra[0] if extra else None)
     if len(nums) >= 2:
         lo, hi = nums[0], nums[1]
     if extra:
@@ -289,6 +295,22 @@ def shown(d, name, values):
     return _holds(conds, values)
 
 
+def pair_of(d, name, values):
+    """The parameter whose box sits on input `name` of filter d with these values: of its @input parameters, the first @show
+    lets be seen (the first when none is); None when it has none."""
+    alts = getattr(d, "input_alts", {}).get(name) or ([d.input_param[name]] if name in d.input_param else [])
+    return next((pn for pn in alts if shown(d, pn, values)), alts[0] if alts else None)
+
+
+def label_of(d, name, label, values):
+    """What input / output / parameter `name` of filter d is called with these values: its first @label whose condition holds,
+    else `label`."""
+    for conds, said in getattr(d, "labels", {}).get(name, ()):
+        if _holds(conds, values):
+            return said
+    return label
+
+
 def reads_time(d, values):
     """Whether filter d reads the time with these parameter values {name: value}: its @time conditions (any of them), or
     always when it has none."""
@@ -336,8 +358,9 @@ def parse(text, ref, fallback_name="效果"):
     `error` set (the panel shows it) so that one bad file never breaks the program."""
     head = {}
     params, error = [], None
-    panels, panel, enables, inputs, outputs = [], None, [], [], []
+    panels, panel, enables, inputs, outputs, relabels = [], None, [], [], [], []
     input_param, alone, skips, steps, bakes, pxs = {}, [], [], [], [], []
+    input_alts = {}
     sockets = []
     for line in text.splitlines():
         m = HEADER.match(line)
@@ -361,6 +384,7 @@ def parse(text, ref, fallback_name="效果"):
                 head["source"] = words[0] if words else ""
                 if len(words) > 1:                            # (the same pairing as @input: this parameter's box sits on the row)
                     input_param["src"] = words[1]
+                    input_alts["src"] = words[1:]
             elif key == "input":                          # a picture more than src(): input_<name>(uv)
                 words = shlex.split(rest)
                 if not words or not IDENT.match(words[0]) or words[0] in RESERVED or any(words[0] == n for n, _ in inputs):
@@ -368,9 +392,12 @@ def parse(text, ref, fallback_name="效果"):
                 inputs.append((words[0], words[1] if len(words) > 1 else words[0]))
                 if len(words) > 2:
                     input_param[words[0]] = words[2]
+                    input_alts[words[0]] = words[2:]
             elif key == "output":                         # a picture more than one a node gives: drawn again with output_index = its place
                 words = shlex.split(rest)
-                if not words or not IDENT.match(words[0]) or any(words[0] == n for n, _ in outputs):
+                if words and words[0] == "-":                 # ("-": the unnamed output among named ones - old links into it, which name none, stay)
+                    words[0] = ""
+                if not words or not (IDENT.match(words[0]) or words[0] == "") or any(words[0] == n for n, _ in outputs):
                     raise ValueError(tr("@output 要寫：名稱（英文、數字、底線，不重複）[\"顯示名稱\"]"))
                 outputs.append((words[0], words[1] if len(words) > 1 else words[0]))
             elif key == "socket":                         # @socket in|out name|- type ["label"]: a socket that carries a value, not a picture
@@ -418,6 +445,8 @@ def parse(text, ref, fallback_name="效果"):
                 pxs.append((line, rest))
             elif key in ("enable", "show", "use"):         # (read once every @param is known)
                 enables.append((line, rest, key))
+            elif key == "label":                          # @label name cond "label" (read once every @param is known)
+                relabels.append((line, rest))
             elif key in ("filter", "category", "description"):
                 head[key] = rest
             elif key == "dynamic":
@@ -464,13 +493,25 @@ def parse(text, ref, fallback_name="效果"):
                 by[w].px = unit
         except ValueError as exc:
             error = error or f"{line.strip()}\n{exc}"
-    input_show, input_use = {}, {}
-    for line, rest, kind in enables:
+    input_show, input_use, labels = {}, {}, {}
+    for line, rest in relabels:
         try:
-            _enable(rest, params, [n for n, _ in inputs] + (["src"] if kind != "enable" else []) + ([n for n, _ in outputs] if kind == "show" else []),
-                    input_show if kind == "show" else input_use if kind == "use" else None, "@" + kind)       # (@show: also the main picture and the outputs)
+            m = re.match(r'^(.*?)\s+"([^"]*)"\s*$', rest.strip())
+            c = ENABLE.match(m.group(1).strip()) if m else None
+            if c is None or c.group(4) not in {p.name for p in params} or c.group(5) is None:
+                raise ValueError(tr("@label 要寫：名稱 選單 == 選項|選項 \"顯示名稱\""))
+            target = "" if c.group(1) == "out" else c.group(1)       # ("out": the one unnamed output)
+            labels.setdefault(target, []).append(([(c.group(4), c.group(5) == "!=", [v.strip() for v in c.group(6).split("|")])], m.group(2)))
         except ValueError as exc:
             error = error or f"{line.strip()}\n{exc}"
+    for line, rest, kind in enables:
+        try:
+            _enable(rest, params, [n for n, _ in inputs] + (["src"] if kind != "enable" else []) + ([n or "out" for n, _ in outputs] if kind == "show" else []),
+                    input_show if kind == "show" else input_use if kind == "use" else None, "@" + kind)       # (@show: also the main picture and the outputs - "out", the unnamed one)
+        except ValueError as exc:
+            error = error or f"{line.strip()}\n{exc}"
+    if "out" in input_show and any(n == "" for n, _ in outputs):
+        input_show[""] = input_show.pop("out")
     skipped = []
     for line, rest in skips:
         try:
@@ -525,6 +566,7 @@ def parse(text, ref, fallback_name="效果"):
     d.particles, d.particle_param, d.particle_copies, d.particle_children = head.get("particles", (0, None, None, None))
     d.sprite = head.get("sprite")
     d.input_show = input_show
+    d.labels = labels
     d.input_use = input_use
     d.dynamic = head.get("dynamic")
     d.nodes_only = bool(head.get("nodes"))
@@ -549,9 +591,12 @@ def parse(text, ref, fallback_name="效果"):
         d.mipmaps.add(i)
     d.error = d.error or error
     d.input_param = input_param
-    for iname, pname in input_param.items():
-        if not any(q.name == pname and q.type in ("float", "int") for q in params):
-            d.error = d.error or tr("@input {iname}：「{pname}」不是數字參數").format(iname=iname, pname=pname)
+    d.input_alts = input_alts
+    d.param_input = {pn: iname for iname, alts in input_alts.items() for pn in alts}
+    for iname, alts in input_alts.items():
+        for pname in alts:
+            if not any(q.name == pname and q.type in ("float", "int", "vec2", "vec3", "color") for q in params):     # (a vector / colour input: its fields, as Blender's)
+                d.error = d.error or tr("@input {iname}：「{pname}」不是數字參數").format(iname=iname, pname=pname)
     d.outputs = outputs
     d.shared, d.alone, d.skips = head.get("shared", False), alone, skipped
     d.jumps = head.get("jumps")
@@ -971,7 +1016,7 @@ def uniform_value(p, stored, t):
     v = curves.value(stored if stored is not None else p.default, t)
     if p.type == "menu":
         return menu_index(p, v)
-    if p.type == "string":
+    if p.type in ("string", "lut"):
         return "" if v is None else str(v)
     if p.type == "float":
         return float(v)
@@ -1190,7 +1235,13 @@ def _declarations(d, sampled=(), baked=()):
     decl = "\n".join((f"uniform float {p.name}_p[{GRADIENT_N}];\nuniform vec4 {p.name}_c[{GRADIENT_N}];\nuniform int {p.name}_n;"
                       if p.type == "gradient" else
                       f"uniform {GLSL_TYPES[p.type]} {p.name}" + (f"[{CURVE_N}]" if p.type == "curve" else "") + ";")
-                     for p in d.params if p.name not in sampled and p.name not in consts and p.type not in VALUE_TYPES)     # (words are no uniform: a value node's own, never drawn)
+                     for p in d.params if p.name not in sampled and p.name not in consts and p.type not in VALUE_TYPES and p.type != "lut")     # (words are no uniform: a value node's own, never drawn)
+    for p in d.params:
+        if p.type == "lut":                          # (a .cube file as a 3D texture; off: the colour as it came)
+            n = p.name
+            decl += (f"\nuniform sampler3D {n};\nuniform bool {n}_on_;\nuniform vec3 {n}_lo_;\nuniform vec3 {n}_hi_;\nuniform float {n}_n_;\n"
+                     f"vec3 {n}_apply(vec3 c) {{ if (!{n}_on_) return c; vec3 x = clamp((c - {n}_lo_) / max({n}_hi_ - {n}_lo_, vec3(1e-9)), 0.0, 1.0); "
+                     f"return texture({n}, (x * ({n}_n_ - 1.0) + 0.5) / {n}_n_).rgb; }}")
     for p in d.params:
         if p.name in consts:
             decl += f"\nconst {GLSL_TYPES[p.type]} {p.name} = " + ("true" if consts[p.name] else "false") * (p.type == "bool") + \
@@ -1403,6 +1454,7 @@ class Prog:
 
 
 _NO_SCENE = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+PROGRAMS = sysmem.scaled(1024, 256)     # compiled filter programs kept (each a filter with its baked settings)
 TARGET_SIZES = sysmem.scaled(7, 4)       # sizes the working targets are kept for (the preview's size changes with the layout: the old ones are dead weight)
 LEVEL_TARGETS = sysmem.scaled(96, 40)   # passes of @levels filters kept
 LEVEL_BYTES = sysmem.scaled(768 << 20, 160 << 20)    # ... and at most this much of them (32-bit floats: 16 bytes a px; a zoomed-in preview's passes are big)
@@ -1431,8 +1483,10 @@ class Engine:
 
     def _program(self, d, sampled=(), baked=()):
         key = (d.key(), sampled, baked)
-        prog = self.programs.get(key)
-        if prog is None:
+        prog = self.programs.pop(key, None)
+        if prog is not None:
+            self.programs[key] = prog                    # (least recently used first)
+        else:
             if d.error:
                 raise FilterError(d.error)
             for fn in compile_listeners:
@@ -1461,9 +1515,10 @@ class Engine:
                 except Exception as exc:
                     raise FilterError(tr("{name}：{exc}").format(name=d.name, exc=exc)) from exc
                 parts = (Prog(pprog), self.ctx.vertex_array(pprog, [(self.quad, "2f", "pos")]))
-            if len(self.programs) > 64:
-                self.programs.clear()
-                self.particle_progs.clear()
+            while len(self.programs) >= PROGRAMS:          # (the one used longest ago goes: a graph of a thousand nodes uses hundreds every
+                old = next(iter(self.programs))           # frame - all of them were thrown away at 64 and compiled again, 2.6 s a frame)
+                self.programs.pop(old)
+                self.particle_progs.pop(old, None)
             if parts:
                 self.particle_progs[key] = parts
             self.programs[key] = prog = (Prog(prog), vao)
@@ -1476,6 +1531,33 @@ class Engine:
             t = self._blank = self.ctx.texture((1, 1), 4, bytes(4))
             t.filter = (self.mgl.NEAREST, self.mgl.NEAREST)
         return t
+
+    def lut_texture(self, path):
+        """(3D texture, lut.Table) of a .cube file - (an empty one, None) when there is none or it cannot be read; kept while the
+        file is unchanged."""
+        from . import lut
+        cache = self.__dict__.setdefault("lut_textures", {})
+        try:
+            table = lut.table(path) if path else None
+        except lut.LutError:
+            table = None
+        if table is None:
+            t = cache.get(None)
+            if t is None:
+                t = cache[None] = self.ctx.texture3d((1, 1, 1), 3, bytes(12), dtype="f4")
+            return t, None
+        got = cache.get(path)
+        if got is None or got[1] is not table:
+            if got is not None:
+                got[0].release()
+            if len(cache) > 8:
+                for k in [k for k in cache if k is not None]:
+                    cache.pop(k)[0].release()
+            tex = self.ctx.texture3d((table.size,) * 3, 3, table.data.tobytes(), dtype="f4")
+            tex.filter = (self.mgl.LINEAR, self.mgl.LINEAR)
+            tex.repeat_x = tex.repeat_y = tex.repeat_z = False
+            got = cache[path] = (tex, table)
+        return got
 
     def data_texture(self, name):
         """The texture of the numbers @data name asks for (noisedata.py), read a texel at a time; made once."""
@@ -1640,6 +1722,15 @@ class Engine:
                         if u in prog:
                             prog[u].write(v.tobytes())
                     prog.put(p.name + "_n", n)
+                elif p.type == "lut":
+                    tex, table = self.lut_texture(values.get(p.name) or "")
+                    tex.use(LUT_UNIT)
+                    prog.put(p.name, LUT_UNIT)
+                    prog.put(p.name + "_on_", table is not None)
+                    if table is not None:
+                        prog.put(p.name + "_lo_", table.lo)
+                        prog.put(p.name + "_hi_", table.hi)
+                        prog.put(p.name + "_n_", float(table.size))
                 elif p.name in values:
                     prog.put(p.name, values[p.name])
             prog.put("source", 0)

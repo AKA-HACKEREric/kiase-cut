@@ -291,6 +291,8 @@ class Style(QProxyStyle):
         hints.update(HINTS)
         if sys.platform == "android":
             hints[S.SH_Menu_SloppySubMenus] = 0   # (a finger makes no moves toward a submenu: the sloppy-close timer shut the submenu 300 ms after a tap)
+            # (the keyboard comes at the first tap on a field, not only at a tap on one that has the focus already: a number box took two)
+            hints[S.SH_RequestSoftwareInputPanel] = S.RequestSoftwareInputPanel.RSIP_OnMouseClick.value
         base = self.baseStyle()
         for h in FIXED_HINTS:
             hints.setdefault(h, base.styleHint(h))

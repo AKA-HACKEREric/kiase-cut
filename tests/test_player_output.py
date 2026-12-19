@@ -16,7 +16,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import gpu  # noqa: E402
-from kiasecut.ui import player  # noqa: E402
+from kiasecut.audiomix import CHANNELS, RATE  # noqa: E402
+from kiasecut.ui import habits, player  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
@@ -30,7 +31,11 @@ class Device:
 
 
 class Out:
+    def __init__(self):
+        self.written = []
+
     def write(self, data):
+        self.written.append(bytes(data))
         return len(data)
 
 
@@ -45,7 +50,8 @@ class Sink:
         pass
 
     def start(self):
-        return Out()
+        self.out = Out()
+        return self.out
 
     def bytesFree(self):
         return 1 << 20
@@ -107,6 +113,33 @@ class OutputTests(unittest.TestCase):
         self.w.set_playing(True)
         self.assertTrue(wait_for(lambda: self.w.pos > 3))      # the picture still moves on
         self.assertEqual(Sink.made, [])
+
+    def test_moving_the_stopped_playhead_is_silent_by_default(self):
+        self.w.request_seek(40)
+        self.assertTrue(wait_for(lambda: self.w.pos == 40))
+        time.sleep(0.1)
+        self.assertEqual(Sink.made, [])
+
+    def test_scrub_sound_habit(self):
+        """使用習慣「拖動播放頭時播放聲音」: each place the stopped playhead comes to is heard for a moment, on one
+        output that closes once it rests and before playing starts."""
+        with mock.patch.dict(habits.state, {"scrub_sound": True}):
+            self.w.request_seek(40)
+            self.assertTrue(wait_for(lambda: len(Sink.made) == 1 and Sink.made[0].out.written))
+            piece = Sink.made[0].out.written[0]
+            frames = round(player.SCRUB_SOUND_S * 30.0)             # (whole frames of the 30 fps timeline)
+            self.assertEqual(len(piece), round(frames / 30.0 * RATE) * CHANNELS * 2)
+            self.w.request_seek(40)                                 # (the same place again: nothing more)
+            self.w.request_seek(70)
+            self.assertTrue(wait_for(lambda: len(Sink.made[0].out.written) == 2))
+            self.assertEqual(len(Sink.made), 1)
+            self.assertTrue(wait_for(lambda: Sink.made[0].stopped, player.SCRUB_IDLE_S + 3))     # at rest: closed
+            self.w.request_seek(10)
+            self.assertTrue(wait_for(lambda: len(Sink.made) == 2))
+            self.w.set_playing(True)
+            self.assertTrue(wait_for(lambda: len(Sink.made) == 3))
+            self.assertTrue(Sink.made[1].stopped)
+            self.w.set_playing(False)
 
 
 if __name__ == "__main__":

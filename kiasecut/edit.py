@@ -1610,6 +1610,12 @@ def set_param(proj, clip_id, group, key, value, t=None):
             raise EditError(tr("元件沒有這個圖片參數"))
         value = max(0.01, float(value)) if key in ("w", "h") else float(value)
     h = _holder(c, group)
+    if group.startswith("fx:") and _effect(c, group[3:]).get("filter") == "builtin:stabilize" and key in ("basis", "mode", "smoothing", "fix_pos",
+                                                                                                    "fix_rot", "fix_scale", "edge", "more_zoom"):
+        from . import stabilize                         # 防手震: its settings make its keys again (no new analysis)
+        h[key] = _coerce(value)
+        stabilize.regenerate(c, _effect(c, group[3:]), float(proj.get("fps") or 30.0))
+        return c
     if group == "viz":                                  # (plain numbers: set_viz keeps the picture's size in step)
         if key not in ("w", "h"):
             raise EditError(f"unknown visualizer setting {key}")
@@ -2650,28 +2656,38 @@ def set_eq(proj, clip_id, values=None, enabled=None, reset=False):
 CURVE_DEFAULT = [[0.0, 1.0], [0.25, 1.0], [0.5, 1.0], [0.75, 1.0], [1.0, 1.0]]
 
 
-def _clean_curve(points):
-    pts = sorted([min(1.0, max(0.0, float(u))), min(project.CURVE_MAX, max(project.CURVE_MIN, float(s)))]
+def _clean_curve(points, reverse=False):
+    """Sorted points from the clip's start to its end, speeds within 0.1 - 10 (with reverse -10 - 10)."""
+    lo = -project.CURVE_MAX if reverse else project.CURVE_MIN
+    pts = sorted([min(1.0, max(0.0, float(u))), min(project.CURVE_MAX, max(lo, float(s)))]
                  for u, s in points)
     if len(pts) < 2:
         raise EditError(tr("曲線變速至少要兩個點"))
     pts[0][0], pts[-1][0] = 0.0, 1.0                     # (from the clip's start to its end)
-    return [[round(u, 4), round(s, 4)] for u, s in pts]
+    pts = [[round(u, 4), round(s, 4)] for u, s in pts]
+    if project.curve_mean(pts) < 0.01:
+        raise EditError(tr("曲線變速不能整段都停住"))
+    return pts
 
 
-def set_speed_curve(proj, clip_id, points):
+def set_speed_curve(proj, clip_id, points, reverse=None):
     """曲線變速 on (points: [[u, speed]], None: the curve it has, or a flat one), or off (False:
-    it keeps its mean speed as a plain one). The clip goes on playing the same part of its source,
-    so its length follows the curve's mean speed (as far as the room after it allows - then it
-    plays less of it); keyframes and fades stretch with it."""
+    it keeps its mean speed as a plain one); reverse (None: as it was) turns 可倒放 on or off - off,
+    the speeds under 0.1 come up to 0.1. The clip goes on playing the same part of its source,
+    so its length follows the curve (its extent, project.curve_table: as far as the room after it
+    allows - then it plays less of it); keyframes and fades stretch with it."""
+    if isinstance(points, dict):                        # ({points, reverse}: the editor's)
+        points, reverse = points.get("points"), points.get("reverse", reverse)
     t, c = find(proj, clip_id)
     _timed(c)
     if points is False:
         c.pop("speed_curve", None)
         return c
     old = c.get("speed_curve")
+    if reverse is None:
+        reverse = bool((old or {}).get("reverse"))
     span = c["duration_us"] * project.speed(c)          # (the part of the source it plays)
-    pts = _clean_curve(points if points is not None else (old or {}).get("points") or CURVE_DEFAULT)
+    pts = _clean_curve(points if points is not None else (old or {}).get("points") or CURVE_DEFAULT, reverse)
     mean = project.curve_mean(pts)
     new_dur = int(max(MIN_US, min(span / mean, _room_after(proj, t, c, span / mean))))
     scale_keys(c, new_dur / c["duration_us"] if c["duration_us"] else 1.0)
@@ -2679,9 +2695,23 @@ def set_speed_curve(proj, clip_id, points):
         if c.get(f):
             c[f] = int(min(c[f] * new_dur / max(c["duration_us"], 1), new_dur))
     c["duration_us"] = new_dur
-    c["speed_curve"] = {"points": pts}
+    c["speed_curve"] = {"points": pts, "reverse": True} if reverse else {"points": pts}
     c["speed"] = round(mean, 6)
     c.pop("keep_pitch", None)                           # (a curve's sound follows its speed)
+    return c
+
+
+def set_frame_interp(proj, clip_id, mode):
+    """補格: what a video clip shows between two of its frames when it plays slower than its file (project.FRAME_INTERPS)."""
+    _, c = find(proj, clip_id)
+    if c["type"] != "video":
+        raise EditError(tr("只有影片片段可以設定補格"))
+    if mode not in project.FRAME_INTERPS:
+        raise EditError(tr("沒有這種補格方式"))
+    if mode == "nearest":
+        c.pop("frame_interp", None)
+    else:
+        c["frame_interp"] = mode
     return c
 
 
@@ -3161,7 +3191,7 @@ def set_canvas(root, kid, own, size=None):
         comp.setdefault("matte", dict(GROUP_MATTE_DEFAULT))
         for c in uses:
             c["type"] = "group"
-            for k in ("speed", "speed_curve", "freeze", "keep_pitch"):    # (a group plays its content as it is)
+            for k in ("speed", "speed_curve", "freeze", "keep_pitch", "frame_interp"):    # (a group plays its content as it is)
                 c.pop(k, None)
     project.link(root)
     return uses
@@ -3494,7 +3524,8 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
     if node["type"] == nodegraph.FILTER:
         d = fx.get(node["ref"])
         values = node.get("set") or {}                   # (a menu choice the node starts with: the search's 數學 ▸ 向下取整)
-        node = {"type": nodegraph.FILTER, "ref": node["ref"]}
+        rack_pick = {k: node[k] for k in ("value", "kind") if k in node} if nodegraph.valuenodes.is_rack(node) else {}
+        node = {"type": nodegraph.FILTER, "ref": node["ref"], **rack_pick}     # (全局參數: the parameter it reads, picked in the add menu)
     elif node["type"] == nodegraph.PARAMS and any(n.get("type") == nodegraph.PARAMS for n in g["nodes"].values()):
         node = {**node, "used_only": True}               # (another 參數輸入: it lists what it is used for, the first one lists them all)
     elif node["type"] == nodegraph.SOURCE:
@@ -3822,6 +3853,17 @@ def set_effect_overscan(proj, clip_id, effect_id, value):
         e["overscan"] = value
     else:
         raise EditError(tr("延伸範圍要是自動、0、25、50 或 100"))
+    return e
+
+
+def set_effect_linear(proj, clip_id, effect_id, on):
+    """A node effect's 線性光: its nodes work on pictures (and colours) in linear light, as Blender's compositor does."""
+    _, c = find(proj, clip_id)
+    e, _g = _graph(c, effect_id)
+    if on:
+        e["linear"] = True
+    else:
+        e.pop("linear", None)
     return e
 
 
@@ -4728,6 +4770,31 @@ def set_graph_string(proj, clip_id, effect_id, nid, value):
     if nodegraph.valuenodes.is_format(node):             # (格式化's template: an input whose {name} is gone loses its link)
         left = {s for s, _l in nodegraph.sockets(node)}
         g["links"] = [l for l in g["links"] if l["to"] != nid or l["socket"] in left]
+
+
+def set_graph_rack(proj, clip_id, effect_id, nid, name, kind):
+    """Which global parameter a 全局參數 node reads: its name and kind (its outputs are that kind's; links from outputs it no
+    longer has go)."""
+    _, c = find(proj, clip_id)
+    _, g = _graph(c, effect_id)
+    node = g["nodes"].get(nid) or {}
+    if not nodegraph.valuenodes.is_rack(node):
+        raise EditError(tr("這不是全局參數節點"))
+    if kind not in rack.KINDS:
+        raise EditError(tr("不認得的參數類型"))
+    node["value"], node["kind"] = str(name), kind
+    left = {o for o, _l in nodegraph.outputs(node)}
+    g["links"] = [l for l in g["links"] if l["from"] != nid or l.get("out", "") in left]
+
+
+def _rack_nodes(root):
+    """Every 全局參數 node of the project: in the clips' node effects (all timelines, compounds, groups) and in its VFX Nodes."""
+    graphs = [e.get("graph") for c in project.all_clips(root) for e in c.get("effects") or () if isinstance(e, dict)]
+    graphs += [m.get("graph") for m in (root.get("vfx_nodes") or {}).values() if isinstance(m, dict)]
+    for g in graphs:
+        for node in (g or {}).get("nodes", {}).values() if isinstance(g, dict) else ():
+            if nodegraph.valuenodes.is_rack(node):
+                yield node
 
 
 def set_graph_font(proj, clip_id, effect_id, nid, path):
@@ -6233,6 +6300,9 @@ def rename_rack_param(root, rid, name):
             c["expr"] = {k: rack.rename_expr(x, old, name) for k, x in c["expr"].items()}
         if c.get("links"):
             c["links"] = {k: name if x == old else x for k, x in c["links"].items()}
+    for node in _rack_nodes(root):                      # (全局參數 nodes read it by name)
+        if node.get("value") == old:
+            node["value"] = name
     return p
 
 

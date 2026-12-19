@@ -15,6 +15,8 @@ proj["rack"] = [{id, name, kind, value, expr, items, lfo, sound}]
            instead of value
     sound  optional (number): a meter (soundmeter.py) - the parameter is how loud a box of a channel's
            spectrum is, 0 - 1, instead of value (0 until it has been measured)
+    track  optional (vec2, number): 動態追蹤 (tracking.py: rack_value) - a tracked clip's offset / position (vec2) or
+           rotation / scale (number) instead of value
     expr   optional (number, int): an expression (expr.py) that turns value into what the parameter
            is - input (value now), time (the timeline's seconds) and other parameters by name;
            absent: `input`
@@ -220,9 +222,16 @@ def values(root, t_us):
             return out[n]
         kind = kind_of(p)
         own = value_at(p, t_us)
+        if p.get("track"):
+            from . import tracking
+            followed = tracking.rack_value(root, p["track"], t_us)
+            if followed is not None:
+                own = clean(kind, followed, ()) if kind != "number" else float(followed)
         if kind in DRIVEN:
             base = float(own)
-            if kind == "number" and soundmeter.is_spec(p.get("sound")):
+            if p.get("track"):
+                pass
+            elif kind == "number" and soundmeter.is_spec(p.get("sound")):
                 base = soundmeter.value(p, t_us)
             elif lfo.is_lfo(p.get("lfo")):
                 base = lfo.safe(p["lfo"], t_us / curves.US, base)

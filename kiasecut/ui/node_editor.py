@@ -16,6 +16,8 @@ mask is (the main window follows nodeSelected).
 import json
 import numpy as np
 import os
+import sys
+
 import shiboken6
 from PySide6.QtCore import QEvent, QPointF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence
@@ -23,9 +25,11 @@ from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QHBoxLayout, Q
 
 from .. import assets, curves, dynamic, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, soundmeter, vfxtree
 from .. import theme
+from ..nodegraph.valuenodes import RACK_REF
+from ..project import PLACE_FILTERS
 from ..i18n import N_, tr
 from . import escapekey
-from . import appevents, icons
+from . import appevents, icons, softkeyboard
 from .groupmenu import GroupMenu
 from .searchbox import SearchBox
 from .toolbarscroll import ToolbarScroll
@@ -116,6 +120,7 @@ class NodeEditor(QWidget):
     liveCancelled = Signal()                                # a colour being picked was given up
     placeEdited = Signal(str, str, str, object)             # effect id, node id, where it sits (cx / cy / w / h / rotation), value
     soundChosen = Signal(str, str, str, str)                # effect id, 聲音來源 node, level (timeline / compound) id, channel id
+    rackChosen = Signal(str, str, str, str)                 # effect id, 全局參數 node, the parameter's name, its kind
     lfoEdited = Signal(str, str, dict)                      # effect id, LFO node, its new spec (lfo.py)
     meterEdited = Signal(str, str, dict)                    # effect id, 電平 → 數值 node, {some of soundmeter.DEFAULTS' keys: value}
     mediaChosen = Signal(str, str, str)                     # effect id, picture / video / compound / track node, file or id ("": browse)
@@ -135,6 +140,7 @@ class NodeEditor(QWidget):
         self.vfx_users = {}                                 # VFX Node id -> how many group nodes use it (vfxtree.users)
         self.vfx_trees = {}                                 # the project's VFX Nodes (what copying a group node takes along)
         self.user_filters = []
+        self.rack_source = lambda: []                       # () -> [(name, kind)] of the project's global parameters (全局參數 ▸ each one)
         self._sig = None
         self._hidden = {}                                   # node id -> the rows its settings hide (@show), as shown_sig last found them
         self._gsig, self._placed = (None, None), None        # (the graph shown as text and that without the nodes' places; the text the boxes were last put by)
@@ -379,8 +385,8 @@ class NodeEditor(QWidget):
                 ref, values = payload, {}
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
-        if ng.is_path_graph(self.graph) or ref in fx.GRAPHS or ref == ng.PICTURE:
-            return None
+        if ng.is_path_graph(self.graph) or ref in fx.GRAPHS or ref == ng.PICTURE or ref in PLACE_FILTERS:
+            return None                                   # (動態模糊, 時間降噪...: the program draws the clip for them - nothing for a node)
         known = set(fx.builtin_refs(nodes=True)) | set(node_refs()) | {path for _name, path in self.user_filters}
         if ref not in known:
             return None
@@ -873,12 +879,13 @@ class NodeEditor(QWidget):
             for nid, node in e["graph"]["nodes"].items():
                 if node.get("type") == ng.FILTER or ng.is_soundpic(node):
                     d = ng.node_def(node)
-                    if d.input_show or any(p.show for p in d.params):
+                    if d.input_show or any(p.show for p in d.params) or getattr(d, "labels", None):
                         self._showers.append((nid, d))
         out = []
         for nid, d in self._showers:
             named = fx.named(d, {p.name: curves.value(e["params"].get(ng.param_key(nid, p.name), p.default), self.t) for p in d.params})
-            out.append((nid, [n for n in [x for x, _ in d.inputs] + [o for o, _ in d.outputs] + ["src"] + [p.name for p in d.params] if not fx.shown(d, n, named)]))
+            out.append((nid, [n for n in [x for x, _ in d.inputs] + [o for o, _ in d.outputs] + ["src"] + [p.name for p in d.params] if not fx.shown(d, n, named)]
+                        + [f"@{n}={fx.label_of(d, n, '', named)}" for n in getattr(d, "labels", {})]))       # (@label: a box whose names change is built again)
         self._hidden = {nid: tuple(names) for nid, names in out}
         return json.dumps(out)
 
@@ -914,7 +921,7 @@ class NodeEditor(QWidget):
         v = self.view
         keep = {i for i, it in v.items_by_id.items() if it.isSelected()}
         sc = v.scene()
-        was = v.items_by_id
+        was, was_links = v.items_by_id, v.link_items
         self.edit_proxy = None
         v.items_by_id, v.link_items, v.links_of = {}, [], {}
         v.over = v.grabbed = None                          # (they pointed at items that go now)
@@ -946,8 +953,16 @@ class NodeEditor(QWidget):
         sigs = {nid: self._box_sig(nid, node, ins.get(nid, ())) for nid, node in here.items()}
         same = {nid: it for nid, it in was.items() if nid in sigs and sigs[nid] is not None and shiboken6.isValid(it)
                 and getattr(it, "box_sig", None) == sigs[nid][0] and getattr(it, "box_def", None) is sigs[nid][1]}
+        reuse = {}                                          # a link between two kept boxes is kept too (a graph of a thousand links)
         if same:
-            stay = {id(it) for it in same.values()}
+            wanted = set(links)
+            lifted = {id(l) for l in v.lifted}
+            for ln, a, b, sock, out in was_links:
+                key = (a, b, sock, out)
+                if a in same and b in same and key in wanted and key not in reuse and id(ln) not in lifted and shiboken6.isValid(ln):
+                    reuse[key] = ln
+        if same:
+            stay = {id(it) for it in same.values()} | {id(ln) for ln in reuse.values()}
             stay |= {id(x[0]) for x in (v.rubber, v.reverse, v.cut) if x} | {id(v.snap_ring)}      # (a link being dragged goes on)
             for item in sc.items():
                 if item.parentItem() is None and id(item) not in stay:
@@ -978,10 +993,20 @@ class NodeEditor(QWidget):
             a, b = v.items_by_id.get(a_id), v.items_by_id.get(b_id)
             if a is None or b is None or b.row_of(socket) is None or out not in [o for o, _ in a.outputs()]:
                 continue
-            ln = Link()
-            ln.route(a.output_pos(out), b.input_pos(socket))
-            sc.addItem(ln)
+            ln = reuse.pop((a_id, b_id, socket, out), None)
+            if ln is None:
+                ln = Link()
+                ln.route(a.output_pos(out), b.input_pos(socket))
+                sc.addItem(ln)
+            else:
+                ends = (a.output_pos(out), b.input_pos(socket))
+                if ends != ln.ends:
+                    ln.route(*ends)
+                if ln.lit:
+                    ln.normal()
             v.link_items.append((ln, a_id, b_id, socket, out))
+        for ln in reuse.values():                           # (kept for a link that is not drawn after all)
+            sc.removeItem(ln)
         v.index_links()
         v.colour_links()
         flat = {"nodes": here, "links": [l for l in self.graph["links"] if l["from"] in here and l["to"] in here]}
@@ -1171,6 +1196,14 @@ class NodeEditor(QWidget):
         if kind in SOUND_FIELDS:
             self.sound_menu(nid, SOUND_FIELDS[kind], gp)
             return
+        if kind == "rackpick":
+            menu = QMenu(self)
+            for rname, rkind in self.rack_source():
+                menu.addAction(rname, lambda _=False, rn=rname, rk=rkind: self.rackChosen.emit(self.eid, nid, rn, rk))
+            if menu.isEmpty():
+                menu.addAction(tr("（全局參數架是空的）")).setEnabled(False)
+            self.popup(menu, gp)
+            return
         if kind == "media":
             node_kind = self.graph["nodes"][nid]["kind"]
             menu = QMenu(self)
@@ -1226,8 +1259,20 @@ class NodeEditor(QWidget):
         elif q.type == "color":
             self._pick(nid, v, lambda c: self.paramEdited.emit(self.eid, key, c), item, row,
                        live=lambda c: self.paramLive.emit(self.eid, "fx:" + self.eid, key, c))
+        elif q.type == "lut":                               # (a .cube file: picked from the files, or cleared)
+            menu = QMenu(self)
+            menu.addAction(tr("選擇 .cube 檔…"), lambda: self._pick_lut(key, str(v or "")))
+            if v:
+                menu.addAction(tr("清除"), lambda: self.paramEdited.emit(self.eid, key, ""))
+            self.popup(menu, gp)
         elif q.type in ("float", "int", "vec2", "vec3"):
             self._type_number(item, row, cell)
+
+    def _pick_lut(self, key, old):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, tr("選擇 LUT 檔"), os.path.dirname(old) if old else "", tr("LUT (*.cube)"))
+        if path:
+            self.paramEdited.emit(self.eid, key, path.replace("\\", "/"))
 
     def _pick(self, nid, colour, done, item, row, live=None):
         from .colorpick import pick_color, qcolor, rgba
@@ -1251,13 +1296,15 @@ class NodeEditor(QWidget):
         # numbers only, and no input method: with a 注音 / 拼音 one on, the digit keys were taken as letters (the box showed nothing typed);
         # a spin box says the same to the system by itself, a plain line edit over the graph does not
         le.setInputMethodHints(Qt.ImhFormattedNumbersOnly | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase)
-        le.setAttribute(Qt.WA_InputMethodEnabled, False)
+        if sys.platform != "android":                    # (Android: the input method is the keyboard itself - without it there is none to type with)
+            le.setAttribute(Qt.WA_InputMethodEnabled, False)
         proxy = self.view.scene().addWidget(le)
         proxy.setZValue(10)
         proxy.setPos(item.mapToScene(box.topLeft()))
         proxy.resize(box.width(), box.height())
         le.selectAll()
         le.setFocus()
+        softkeyboard.show()
         self.edit_proxy = proxy
         self._typing(item, (row["y"], cell))
 
@@ -1266,6 +1313,7 @@ class NodeEditor(QWidget):
                 return
             self.edit_proxy = None
             self._typing(item, None)
+            softkeyboard.put_away()
             text = le.text()
             QTimer.singleShot(0, lambda: drop_proxy(proxy))
             if keep:
@@ -1401,6 +1449,7 @@ class NodeEditor(QWidget):
                 return
             self.edit_proxy = None
             self._typing(item, None)
+            softkeyboard.put_away()
             QTimer.singleShot(0, lambda: drop_proxy(proxy))
             if keep and then is not None:
                 then()
@@ -1426,6 +1475,7 @@ class NodeEditor(QWidget):
         self.edit_finish = keep
         ed.selectAll()
         ed.setFocus()
+        softkeyboard.show()
 
     def _choose_font(self, item, row, path, done):
         """A font, picked from a list opened under the node's field: a search box on top, the installed fonts below (as tall as the
@@ -1983,6 +2033,14 @@ class NodeEditor(QWidget):
                     name = ng.short_name(fx.words(d, d.name))
                     target.addAction(name, lambda _=False, n=n: ask(n))
                     entries.add(path, name, n, also=(zh, written))
+                    if ref == RACK_REF and not feed:            # (a node for each of the project's global parameters, its name filled in)
+                        names = self.rack_source()
+                        if names:
+                            sub = target.addMenu(tr("全局參數（選一個）"))
+                            for rname, rkind in names:
+                                rn = {**n, "value": rname, "kind": rkind}
+                                sub.addAction(rname, lambda _=False, rn=rn: ask(rn))
+                                entries.add(path + " ▸ " + name, rname, rn, also=(zh, f"{written} {rname}"))
                     key = ref[len("builtin:"):]
                     if key in nodemenu.PRESETS:                 # (the search also lists each choice of its menu, as Blender's: 數學 ▸ 向下取整)
                         param, english = nodemenu.PRESETS[key]

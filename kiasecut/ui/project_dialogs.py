@@ -188,7 +188,7 @@ class NewProjectDialog(QDialog):
     place=False: only the size and frame rate (a new project not saved yet - its name and place
     are asked at the first save)."""
 
-    def __init__(self, parent, location, name=None, fixed_format=None, title=None, place=True):
+    def __init__(self, parent, location, name=None, fixed_format=None, title=None, place=True, imported=True):
         name = "新專案" if name is None else name              # (a saved name: as written)
         title = tr("新專案") if title is None else title
         super().__init__(parent)
@@ -211,7 +211,8 @@ class NewProjectDialog(QDialog):
         self.fixed = fixed_format
         if fixed_format:
             w, h, fps = fixed_format
-            form.addRow(tr("格式"), QLabel(tr("{w} × {h}，{fps:g} fps（沿用匯入的草稿）").format(w=w, h=h, fps=fps)))
+            form.addRow(tr("格式"), QLabel(tr("{w} × {h}，{fps:g} fps（沿用匯入的草稿）").format(w=w, h=h, fps=fps) if imported
+                                           else f"{w} × {h}，{fps:g} fps"))     # (imported: a draft's; else a project being saved the first time)
         else:
             for label, w, h in PRESETS:
                 self.preset.addItem(tr(label), (w, h))

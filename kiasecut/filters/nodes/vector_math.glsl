@@ -1,20 +1,23 @@
 // @filter 向量數學
 // @category 向量
-// @description 節點用：照 Blender 的「向量數學」節點：圖像的紅綠藍當成向量 (X, Y, Z)，和 B、C（沒接圖就用下面的向量）做運算。點積、距離、長度的結果從「數值」輸出拿（灰階圖），其他從「向量」輸出拿
-// @source A
-// @input b "B"
-// @input c "C"
+// @description 節點用：照 Blender 的「向量數學」節點：圖像的紅綠藍當成向量 (X, Y, Z)，A、B、C 做運算（沒接線就用輸入上打的向量）。點積、距離、長度的結果從「數值」輸出拿（灰階圖），其他從「向量」輸出拿
+// @source "A" vector_a
+// @input b "B" vector_b
+// @input c "C" vector_c
 // @output vector "向量"
 // @output value "數值"
 // @param op menu 相加 "相加|相減|相乘|相除|乘加|外積|投影|反射|折射|朝向|點積|距離|長度|縮放|正規化|絕對值|次方|正負號|最小|最大|四捨五入|向下取整|向上取整|小數部分|取餘|迴繞|對齊|正弦|餘弦|正切" "運算"
-// @param vector_b vec3 0,0,0 -1000 1000 "B 的向量"
-// @param vector_c vec3 0,0,0 -1000 1000 "C 的向量"
+// @param vector_a vec3 0,0,0 -1000 1000 "A"
+// @param vector_b vec3 0,0,0 -1000 1000 "B"
+// @param vector_c vec3 0,0,0 -1000 1000 "C"
 // @param vec_scale float 1 -1000 1000 "縮放 / 折射率"
 // @show b op != 長度|縮放|正規化|絕對值|正負號|四捨五入|向下取整|向上取整|小數部分|正弦|餘弦|正切
 // @show vector_b op != 長度|縮放|正規化|絕對值|正負號|四捨五入|向下取整|向上取整|小數部分|正弦|餘弦|正切
 // @show c op == 乘加|朝向|迴繞
 // @show vector_c op == 乘加|朝向|迴繞
 // @show vec_scale op == 折射|縮放
+// @show vector op != 點積|距離|長度
+// @show value op == 點積|距離|長度
 // @socket in - vector
 // @socket in b vector
 // @socket in c vector
@@ -77,7 +80,7 @@ vec4 effect(vec2 uv) {
     vec4 a = unpremultiply(src(uv)), b = unpremultiply(input_b(uv)), c = unpremultiply(input_c(uv));
     vec3 v;
     float f;
-    calc(a.rgb, b.a > 0.0 ? b.rgb : vector_b, c.a > 0.0 ? c.rgb : vector_c, v, f);
+    calc(has_src() ? a.rgb : vector_a, b.a > 0.0 ? b.rgb : vector_b, c.a > 0.0 ? c.rgb : vector_c, v, f);
     if (output_index == 1) return vec4(vec3(f), 1.0);
-    return premultiply(vec4(v, a.a));
+    return premultiply(vec4(v, has_src() ? a.a : 1.0));
 }

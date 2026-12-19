@@ -35,12 +35,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpin
                                QVBoxLayout,
                                QWidget)
 
-from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gizmos, gpu, i18n, keybatch, layouts, lfo, library, lights, mesh, models, parenting, prewarm, project, recovery, winjob,
+from .. import (androidfs, assets, build, soundmeter, tracking, camera, components, curves, edit, fonts, fx, gizmos, gpu, i18n, keybatch, layouts, lfo, library, lights, mesh, models, parenting, prewarm, project, recovery, winjob,
                mapping, nodegraph, rack, racklinks, relink, render, renderexport, sysmem, textlayout, textpresets, thumbnail, toolsdata, userlib, viz, waveform, workspace)
 from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transitions
 from ..client import EngineClient
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
 from ..i18n import N_, tr
+from .. import interchange
 from ..importers import jianying, kdesign, lunacy
 from .audio_page import AudioPage
 from .clip_sound import ClipSound, EffectsHost
@@ -56,6 +57,10 @@ from .compounds import PREFIX as COMPOUND_PREFIX, CompoundPanel
 from .docks import Dock, Panels
 from .curve_editor import CurveEditor, param_rows as curve_param_rows
 from .keysheet import KeySheet
+from .scopes_panel import ScopesPanel
+from .. import scopes
+from .track_control import TrackControl
+from .track_panel import TrackPanel
 from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style, searchbox
@@ -682,6 +687,7 @@ class MainWindow(QMainWindow):
         ins.lengthChosen.connect(lambda ids, us: self.apply_each("目標長度", edit.set_duration_by_speed, ids, us))
         ins.speedCurveChosen.connect(lambda ids, pts: self.apply_each(
             "取消曲線變速" if pts is False else "曲線變速", edit.set_speed_curve, ids, pts))
+        ins.frameInterpChosen.connect(lambda ids, mode: self.apply_each("補格", edit.set_frame_interp, ids, mode))
         ins.textVarAction.connect(self.on_text_var)
         ins.textAnimAction.connect(self.on_text_anim)
         ins.keepPitchChosen.connect(lambda ids, on: self.apply_each("保持音高" if on else "取消保持音高",
@@ -737,6 +743,8 @@ class MainWindow(QMainWindow):
         ef = self.effects
         self.nodes = NodeEditor()                       # 節點 (nodegraph.py)
         nd = self.nodes
+        nd.rack_source = lambda: [(p["name"], rack.kind_of(p)) for p in rack.params(self.proj)] if self.proj else []
+        nd.rackChosen.connect(self.on_node_rack)
         nd.addRequested.connect(self.on_node_add)
         nd.tabRequested.connect(self.node_tab_requested)
         nd.tabAddRequested.connect(self.node_tab_menu)
@@ -825,6 +833,7 @@ class MainWindow(QMainWindow):
         ef.effectsDropped.connect(self.effects_dropped)
         ef.effectSwapped.connect(self.effect_swapped)
         ef.overscanChosen.connect(lambda ids, eid, v: self.fx_each("延伸範圍", ids, eid, lambda lvl, cid, e: edit.set_effect_overscan(lvl, cid, e, v)))
+        ef.linearChosen.connect(lambda ids, eid, v: self.fx_each("線性光", ids, eid, lambda lvl, cid, e: edit.set_effect_linear(lvl, cid, e, v)))
         ef.maskKindChosen.connect(lambda ids, eid, kind: self.fx_each(
             "效果範圍" if kind else "移除效果範圍", ids, eid,
             lambda lvl, cid, e: edit.set_effect_mask(lvl, cid, e, kind, self.clip_time(cid))))
@@ -863,6 +872,9 @@ class MainWindow(QMainWindow):
         beat_scroll.setWidgetResizable(True)
         self.subtitles = SubtitlePanel()
         self.subtitles.textsEdited.connect(lambda contents: self.apply("批量修改文字", edit.set_texts, contents))
+        self.scopes = ScopesPanel(self.settings)        # 示波器 (scopes_panel.py): the preview's picture as waveforms, vectorscope, histogram
+        self.scopes.source = lambda: self.preview.small_image(scopes.READ_W)
+        self.track_panel = TrackPanel()                 # 追蹤 (track_panel.py, track_control.py): 動態追蹤 of the selected video clip
         self.subtitle_list = SubtitleList()             # 字幕列表 (subtitle_list.py): cut and join the lines of a track
         self.subtitle_list.run = lambda label, fn, *a: self.apply(label, fn, *a)
         self.subtitle_list.tracks_source = lambda: self.container()["tracks"] if self.proj else []
@@ -1034,6 +1046,7 @@ class MainWindow(QMainWindow):
         tl.clipDragging.connect(lambda cid, start, dur: self.inspector.show_live_time(cid, start, dur, self.fps))
         tl.grabCancelled.connect(lambda: self.refresh_inspector())
         tl.volumeEdited.connect(self.on_volume_line)
+        tl.speedCurveEdited.connect(lambda cid, pts: self.apply_each("曲線變速", edit.set_speed_curve, [cid], pts))
         tl.keyMoveRequested.connect(lambda cid, a, b: self.apply("移動關鍵幀", edit.move_keys_at, cid, a, b))
         tl.trackAction.connect(self.on_track_action)
         tl.trackPaint.connect(self.set_track_flags)
@@ -1289,7 +1302,7 @@ class MainWindow(QMainWindow):
             "library": self.browsers["library"], "assets": self.browsers["assets"], "vfx": self.browsers["vfx"],
             "compounds": self.browsers["compounds"], "transitions": self.browsers["transitions"], "preview": center, "inspector": scroll, "effects": self.effects_host, "soundlib": self.clip_sound.library,
             "mask": mask_scroll, "beats": beat_scroll, "subtitles": self.subtitles, "curves": curve_scroll, "rack": self.rack_panel,
-            "nodes": self.nodes, "keysheet": self.keysheet, "subtitle_list": self.subtitle_list, "timeline": lower, "layers": self.layers_dock,
+            "nodes": self.nodes, "keysheet": self.keysheet, "subtitle_list": self.subtitle_list, "scopes": self.scopes, "track": self.track_panel, "timeline": lower, "layers": self.layers_dock,
             "tools": ToolStrip(self)})
         self.tool_strip = self.panels["tools"].widget()
         self.panels.set_usable("layers", False)
@@ -1304,6 +1317,10 @@ class MainWindow(QMainWindow):
             lambda key, on: nd.set_fullscreen_mode(on) if key == "nodes" else None)
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
+        self.track_control = TrackControl(self, self.track_panel, self.preview)
+        self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
+        for key in ("curves", "keysheet"):
+            self.panels[key].visibilityChanged.connect(lambda on, k=key: on and self.fill_key_panels(k))
         for key, split in (("split/curves", cv.split), ("split/component", self.tl_split),
                            ("split/layers", self.layers.split)):     # where their lines were dragged to
             state = self.settings().value(key)
@@ -1479,6 +1496,14 @@ class MainWindow(QMainWindow):
         add(m, N_("匯入素材…"), lambda: self.import_media(self.library.current_folder()))
         add(m, N_("匯出影片…"), self.export)
         add(m, N_("匯出目前畫面…"), self.export_still)
+        sub = m.addMenu(tr("交換專案"))                    # (other editors' timeline files, both ways: interchange/)
+        for way, fn in ((N_("匯入 {name}…"), self.import_interchange), (N_("匯出 {name}…"), self.export_interchange)):
+            for key, name, *_ in interchange.FORMATS:
+                a = QAction(tr(way).format(name=name), self)
+                a.triggered.connect(lambda *_a, k=key, fn=fn: fn(k))
+                sub.addAction(a)
+            if fn == self.import_interchange:
+                sub.addSeparator()
         sub = m.addMenu(tr("匯出"))
         a = QAction(tr("節點圖…"), self)
         shortcuts.bind("file.export_nodes", a)           # (its key: 匯出節點圖… in 快速鍵, none at first)
@@ -2973,6 +2998,79 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, tr("匯入完成"), tr("部分內容無法匯入：\n") + "\n".join(sorted(set(warnings))))
         # the draft's media stay where they are: the library's copy button brings them in
 
+    EDL_RATES = ("23.976", "24", "25", "29.97", "30", "50", "59.94", "60")
+
+    def import_interchange(self, key):
+        """交換專案 ▸ 匯入 …: another editor's timeline file (interchange.FORMATS) as a new project, made as 匯入剪映草稿 makes
+        one (name and place asked, the media left where they are)."""
+        if not self.maybe_save():
+            return
+        _, name, filt, _ext, _mod = interchange.BY_KEY[key]
+        fn, _ = QFileDialog.getOpenFileName(self, tr("匯入 {name}…").format(name=name), "", filt)
+        if not fn:
+            return
+        fps = None
+        if key == "edl" and interchange.edl.stated_fps(fn) is None:      # (an EDL does not say its frame rate)
+            rate, ok = QInputDialog.getItem(self, tr("EDL 的幀率"), tr("這個 EDL 是用幾 fps 剪的？"), self.EDL_RATES,
+                                            self.EDL_RATES.index("30"), False)
+            if not ok:
+                return
+            fps = float(rate)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            proj, warnings = interchange.import_file(fn, key, fps=fps)
+        except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, tr("匯入失敗"), str(exc))
+            return
+        QApplication.restoreOverrideCursor()
+        guess = os.path.splitext(os.path.basename(fn))[0] or name
+        dlg = NewProjectDialog(self, self.default_location(), guess, (proj["width"], proj["height"], proj["fps"]),
+                               tr("匯入 {name}…").format(name=name))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        location, pname = dlg.values()[:2]
+        location = missing_folder.settle(self, tr("無法建立專案"), location, lambda d: os.makedirs(d, exist_ok=True)) or location
+        try:
+            os.makedirs(location, exist_ok=True)
+            path = workspace.adopt(proj, location, pname)
+        except Exception as exc:
+            QMessageBox.critical(self, tr("無法建立專案"), str(exc))
+            return
+        if not self.open_loaded(proj, path):
+            return
+        if warnings:
+            QMessageBox.information(self, tr("匯入完成"), tr("部分內容無法匯入：\n") + "\n".join(warnings))
+
+    def export_interchange(self, key):
+        """交換專案 ▸ 匯出 …: the tab shown (the timeline, or a compound open in a tab of its own) as another editor's
+        timeline file; what that file cannot hold is listed afterwards."""
+        if not self.proj:
+            return
+        _, name, filt, ext, _mod = interchange.BY_KEY[key]
+        tab = self.current_tab()
+        kid = tab[len(OPEN_PREFIX):] if tab.startswith(OPEN_PREFIX) else None
+        comp = self.proj["compounds"].get(kid) if kid else None
+        level_id = kid if comp is not None and not comp.get("static") else None
+        base = workspace.project_name(self.path) if self.path else "KiaseCut"
+        if level_id or len(project.timelines(self.proj)) > 1:
+            base += f" - {project.timeline(self.proj, level_id).get('name') or tr('複合片段')}"
+        folder = (self.default_export_dir() or workspace.exports_dir(self.root)) if self.root else os.path.expanduser("~")
+        fn, _ = QFileDialog.getSaveFileName(self, tr("匯出 {name}…").format(name=name),
+                                            os.path.join(folder, re.sub(r'[\\/:*?"<>|\n]+', "_", base) + ext), filt)
+        if not fn:
+            return
+        if not os.path.splitext(fn)[1]:
+            fn += ext
+        try:
+            left = interchange.export(self.proj, fn, key, level_id)
+        except Exception as exc:
+            QMessageBox.critical(self, tr("匯出失敗"), str(exc))
+            return
+        self.statusBar().showMessage(tr("已匯出 {path}").format(path=fn), 4000)
+        if left:
+            QMessageBox.information(self, tr("匯出完成"), tr("這些沒有帶過去：\n") + "\n".join(left))
+
     def import_lunacy(self):
         """匯入 Lunacy 設計檔: every frame of a .free file as a 靜態元件 of the project (the 複合片段 tab lists them)."""
         fn, _ = QFileDialog.getOpenFileName(self, tr("匯入 Lunacy 設計檔"), "", "Lunacy (*.free)")
@@ -3149,7 +3247,7 @@ class MainWindow(QMainWindow):
     def new_location_for_unsaved(self):
         """A project without a folder (made by a tool): ask where its folder goes."""
         dlg = NewProjectDialog(self, getattr(self, "new_location", None) or self.default_location(), tr("新專案", "name"),
-                               (self.proj["width"], self.proj["height"], self.proj["fps"]), tr("儲存專案"))
+                               (self.proj["width"], self.proj["height"], self.proj["fps"]), tr("儲存專案"), imported=False)
         if dlg.exec() != QDialog.Accepted:
             return False
         location, name = dlg.values()[:2]
@@ -3161,7 +3259,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, tr("無法建立專案"), str(exc))
             return False
         self.root = workspace.root_of(self.path)
-        self.collect_external(ask=False)
+        self.collect_external(ask=False, resave=True)
         self.watch_media()
         return True
 
@@ -3245,7 +3343,45 @@ class MainWindow(QMainWindow):
         relinked, self._relinked = self._relinked, None
         if relinked:
             self.finish_relink(*relinked)
+        redo, self._raw_redo = getattr(self, "_raw_redo", []), []
+        if redo:
+            self.redevelop_raw(redo)
         return True
+
+    def redevelop_raw(self, jobs):
+        """RAW photos whose developed picture is not there (a project moved without its RAW/ folder) are developed again from
+        their RAW files, on a thread; everything that named the old picture names the new one (as a relink: the undo history
+        too)."""
+        from .. import raw
+        proj, folder = self.proj, self.root or self.cache_dir()
+        job = object()
+        self.status.task(job, tr("重新沖洗 RAW"), 0.0)
+
+        def done(mapping):
+            self.status.task_done(job)
+            if self.proj is not proj:
+                return
+            moved = {old: new for old, new in mapping.items() if old != new}
+            if moved:
+                relink.apply(self.proj, moved)
+                if self.history:
+                    self.history.rewrite(lambda text: relink.apply_text(text, moved))
+                self.dirty = True
+            self.fs_epoch += 1
+            self.refresh_library()
+            self.rebuild()
+            left = len(jobs) - len(mapping)
+            self.statusBar().showMessage(tr("重新沖洗了 {n} 張 RAW 照片").format(n=len(mapping))
+                                         + (tr("（{left} 張沒有成功）").format(left=left) if left else ""), 6000)
+
+        def failed(m):
+            self.status.task_done(job)
+            self.statusBar().showMessage(m, 8000)
+
+        def progressed(p):
+            if job in self.status.tasks:
+                self.status.task(job, tr("重新沖洗 RAW"), p)
+        self.run_task(lambda progress: raw.redevelop(jobs, folder, progress), done, failed, progressed)
 
     # -- project folder: info, time spent, backups -----------------------------------------------
     def show_project_info(self):
@@ -3462,23 +3598,26 @@ class MainWindow(QMainWindow):
         self.after_edit(label)
         self.request_sync(300)
 
-    def collect_external(self, ask=True):
-        """Copy the media that sit outside the project folder into Media."""
+    def collect_external(self, ask=True, resave=False):
+        """Copy the media that sit outside the project folder into Media. resave (the first save of a project, which is what
+        asked for this): the project is saved once more when the copies are made - the file just written still named the
+        files where they were, and the project stayed "changed" after being saved."""
         if not self.proj or not self.root:
             return
         plan = library.external_media(self.proj, self.root)
         if not plan:
-            self.statusBar().showMessage(tr("所有素材都已經在專案資料夾裡了"), 4000)
+            if not resave:
+                self.statusBar().showMessage(tr("所有素材都已經在專案資料夾裡了"), 4000)
             return
         if ask and not questions.question(
                 self, "collect_media", tr("整理素材"),
                 tr("有 {n} 個素材在專案資料夾外面。\n要把它們複製到專案的 Media 資料夾嗎？\n（原檔不會被動到）").format(n=len(plan))):
             return
-        self.copy_into_media(plan, "已整理素材")
+        self.copy_into_media(plan, "已整理素材", resave)
 
-    def copy_into_media(self, plan, label):
+    def copy_into_media(self, plan, label, resave=False):
         """Copy the files of plan {file: where its copy goes} off the UI thread, then point the
-        project at the copies; label names that in the status bar."""
+        project at the copies; label names that in the status bar. resave: and save the project then."""
         if not plan:
             return
         prog = QProgressDialog(tr("複製素材到專案資料夾…"), None, 0, 1000, self)
@@ -3499,6 +3638,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, tr("部分素材找不到"),
                                     tr("{v} 個素材的檔案不存在，沒有複製（片段保留原路徑）。").format(v=len(plan) - len(copied)))
             self.dirty = True
+            if resave and self.path:
+                self.save_project()
 
         self.run_task(lambda progress: library.collect(plan, progress), done,
                       lambda m: (prog.close(), QMessageBox.critical(self, tr("複製失敗"), m)),
@@ -3508,7 +3649,9 @@ class MainWindow(QMainWindow):
         """素材找不到: when files the project being opened needs are not there, ask where they
         are (set_project goes on from there). False when the user would rather not open it."""
         self._relinked = None
-        gone = relink.missing(proj)
+        from .. import raw
+        self._raw_redo = raw.to_redevelop(proj) if raw.available() else []
+        gone = relink.missing(proj) - {old for old, _src, _s in self._raw_redo}    # (RAW photos whose picture is gone: developed again, not asked for)
         if not gone:
             return True
         waiting = self.compile_dialog                    # (the shaders' progress waits behind the question)
@@ -3629,6 +3772,7 @@ class MainWindow(QMainWindow):
         return result
 
     def after_edit(self, label):
+        self.edits_done = getattr(self, "edits_done", 0) + 1
         self.dirty = True
         self._place_dropped_layers()
         self._centre_dropped()
@@ -3657,7 +3801,9 @@ class MainWindow(QMainWindow):
         if getattr(self, "beat_editor", None) is not None and not self.beat_editor.show_clip(self.container()):
             self.beat_editor.close()                               # (its clip is gone)
         self.statusBar().showMessage(tr(label, "undo"), 2000)      # (a name as written, or already put together)
+        shown = getattr(self, "_props_shown", None)
         self.rebuild()
+        self._props_shown = shown                       # (refresh_inspector above filled the panels for just this)
         self.sound_meter.request()
 
     def on_sound_measured(self):
@@ -4223,6 +4369,112 @@ class MainWindow(QMainWindow):
         dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
         dlg.exec()
 
+    def develop_raw(self, cid):
+        """RAW 沖洗…: the clip's RAW photo developed again with the settings of the dialog (raw_dialog.py) - a new picture in the
+        project's RAW/ folder, put on the clip as one undo step; the RAW file itself is never changed."""
+        from .. import raw
+        from .raw_dialog import RawDialog
+        try:
+            c = edit.find(self.container(), cid)[1]
+        except edit.EditError:
+            return
+        info = (c.get("media") or {}).get("raw")
+        if not info:
+            return
+        if not raw.available():
+            self.statusBar().showMessage(raw.missing_text(), 8000)
+            return
+        if not os.path.isfile(info["source"]):
+            self.statusBar().showMessage(tr("找不到原本的 RAW 檔：{path}").format(path=info["source"]), 8000)
+            return
+        dlg = RawDialog(info["source"], info.get("settings"), self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        settings, folder = dlg.settings(), self.root or self.cache_dir()
+        job = object()
+        self.status.task(job, tr("沖洗 RAW"), 0.0)
+
+        def done(media):
+            self.status.task_done(job)
+            self.apply("RAW 沖洗", raw.set_raw, cid, media)
+
+        def failed(m):
+            self.status.task_done(job)
+            self.statusBar().showMessage(m, 8000)
+        self.run_task(lambda _progress: raw.media_of(info["source"], settings, folder), done, failed, lambda _p: None)
+
+    def export_lut(self, cid):
+        """匯出調色為 LUT…: the clip's colour effects (at the playhead) as a .cube - lut.grade_rows; effects that are no colour
+        grade (a blur, a glow…) cannot be in a LUT and are left out, said in the status bar."""
+        from .. import lut, render
+        try:
+            c = edit.find(self.container(), cid)[1]
+        except edit.EditError:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, tr("匯出調色為 LUT"), os.path.join(self.app_root(), (c.get("name") or "grade") + ".cube"),
+                                              tr("LUT (*.cube)"))
+        if not path:
+            return
+        if not path.lower().endswith(".cube"):
+            path += ".cube"
+        r = render.Renderer()
+        try:
+            rows, left = lut.grade_rows(r, c.get("effects") or [], self.clip_time(cid))
+            lut.write_cube(path, rows, lut.EXPORT_SIZE, c.get("name") or "KiaseCut")
+        except (OSError, ValueError) as exc:
+            self.statusBar().showMessage(tr("匯出 LUT 失敗：{exc}").format(exc=exc), 8000)
+            return
+        said = tr("LUT 存好了：{path}").format(path=path)
+        if left:
+            said += tr("（沒有放進去：{names}，它們不只改顏色）").format(names="、".join(tr(n) for n in left))
+        self.statusBar().showMessage(said, 10000)
+
+    def do_stabilize(self, cid):
+        """防手震…: the clip's camera path worked out (stabilize.analyse, on a thread, with a progress dialog that can stop it) and put
+        into its 防手震 effect (one undo step); its settings are then the effect's, in the 效果 panel."""
+        from PySide6.QtCore import QThread, Signal
+        from PySide6.QtWidgets import QProgressDialog
+        from .. import stabilize
+        try:
+            c = copy.deepcopy(edit.find(self.container(), cid)[1])
+        except edit.EditError:
+            return
+        if c.get("type") != "video":
+            self.statusBar().showMessage(tr("防手震只能用在影片片段"), 6000)
+            return
+
+        class Job(QThread):
+            moved = Signal(int, int)
+            finished_with = Signal(object, str)
+
+            def run(job):
+                try:
+                    path = stabilize.analyse(c, self.fps, progress=lambda n, total: job.moved.emit(n, total),
+                                             cancelled=lambda: job.isInterruptionRequested())
+                except Exception as exc:                      # (said, never a crash: a file gone, ffmpeg missing, stopped)
+                    job.finished_with.emit(None, str(exc))
+                    return
+                job.finished_with.emit(path, "")
+        dlg = QProgressDialog(tr("分析畫面的晃動…"), tr("停止"), 0, 100, self)
+        dlg.setWindowTitle(tr("防手震"))
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        job = Job(self)
+        job.moved.connect(lambda n, total: dlg.setValue(int(100 * n / max(total, 1))))
+        dlg.canceled.connect(job.requestInterruption)
+
+        def done(path, error):
+            dlg.reset()
+            job.wait()
+            job.deleteLater()
+            if path is None:
+                self.statusBar().showMessage(error or tr("防手震沒有做好"), 8000)
+                return
+            if self.apply("防手震", stabilize.put_effect, cid, path, self.fps) is not None:
+                self.statusBar().showMessage(tr("防手震好了"), 6000)
+        job.finished_with.connect(done)
+        job.start()
+
     def do_ai_cut(self):
         """AI 去背…: the selected picture or video clip's subject cut out (matting.py) and put in as the clip's 路徑 mask (one frame: the
         playhead's; or the whole clip as path keyframes); the path is then open for the pen, to be adjusted by hand."""
@@ -4367,6 +4619,7 @@ class MainWindow(QMainWindow):
                 edit.toggle_key(lvl, cid, g, key, times[cid])
 
         self.apply(tr("關鍵幀") + (tr("（{n} 個片段）").format(n=len(todo)) if len(todo) > 1 else ""), toggle_all)
+        self.fill_key_panels("curves", force=True)
         self.curves.select_param(group, key)
 
     def add_key_at_playhead(self, cid, params):
@@ -4606,6 +4859,14 @@ class MainWindow(QMainWindow):
         self.beats.show_clips(clips)
         self.subtitles.show_selection(self.timeline.rows, self.timeline.selected_ids)
         self._update_side_tabs(clips)
+        self._props_shown = self._props_stamp()
+
+    def _props_stamp(self):
+        """What show_selection_props showed depends on: the playhead, the edits, the selection (None while values are held live:
+        they change without an edit)."""
+        if self.sync.holds:
+            return None
+        return (self.pos, getattr(self, "edits_done", 0), id(self.proj), self.timeline.selected_id, frozenset(self.timeline.selected_ids))
 
     @staticmethod
     def _nodes_shared(clips):
@@ -5304,6 +5565,14 @@ class MainWindow(QMainWindow):
                 self.apply_root("全局參數聲音來源", edit.set_rack_sound, rid, out)
         elif action == "sound_off":
             self.apply_root("取消全局參數聲音來源", edit.set_rack_sound, rid, None)
+        elif action == "track_ref":
+            found = tracking.find_clip(self.proj, (p.get("track") or {}).get("clip"))
+            if found is not None:
+                self.apply_root("追蹤的中心點", tracking.set_rack_ref, rid, round(t - found[2]))
+        elif action == "track_ref_first":
+            self.apply_root("追蹤的中心點", tracking.set_rack_ref, rid, None)
+        elif action == "track_off":
+            self.apply_root("取消追蹤來源", tracking.set_rack_track, rid, None)
         elif action == "delete":
             n = rack.users(self.proj, p["name"])
             if n and not questions.question(self, "delete_rack", tr("刪除全局參數"), tr("有 {n} 個片段用到「{name}」，刪除後它們會讀不到這個名字（欄位維持原樣）。要繼續嗎？").format(n=n, name=p['name'])):
@@ -6470,6 +6739,19 @@ class MainWindow(QMainWindow):
                 root, self.container(root), ids)))
         elif action == "detach_audio":
             self.apply("分離音訊", edit.detach_audio, cid)
+        elif action == "track_motion":                    # (the clip right-clicked is the one tracked, shown at the playhead)
+            self.timeline.select(c)
+            self.panels.show("track")
+            start = edit.abs_start(self.container(), cid)
+            if not start <= self.playhead_us() < start + c["duration_us"]:
+                self.seek(int(math.ceil(start / US * self.fps - 1e-6)))
+            self.track_control.refresh()
+        elif action == "stabilize":
+            self.do_stabilize(cid)
+        elif action == "export_lut":
+            self.export_lut(cid)
+        elif action == "develop_raw":
+            self.develop_raw(cid)
         elif action == "detach_all_audio":
             self.apply("分離所有音軌", edit.detach_audio, cid,
                        list(range(len(build.audio_streams(c["media"]["path"])))))
@@ -6551,14 +6833,29 @@ class MainWindow(QMainWindow):
         job = object()
         self.status.task(job, tr("匯入中"), 0.0)
 
+        raws = {}                                      # developed picture -> its RAW file and settings (raw.py)
+
         def work(progress):                            # probing reads the files: off the UI thread
+            from .. import raw
             probes, bad = {}, []
-            for i, f in enumerate(files):
+            raw_files = [f for f in files if raw.is_raw(f)]
+            others = [f for f in files if not raw.is_raw(f)]
+            for i, f in enumerate(others):
                 try:
                     probes[library.norm(f)] = library.probe(f)
                 except Exception:
                     bad.append(os.path.basename(f))
                 progress((i + 1) / len(files))
+            if raw_files:                              # (RAW photos: developed into the project's RAW/, a few at once - that picture imported)
+                done = len(others)
+                made = raw.write_many([(f, raw.DEFAULT) for f in raw_files], root or self.cache_dir(),
+                                      lambda p: progress((done + p * len(raw_files)) / len(files)))
+                for f, m in zip(raw_files, made):
+                    if isinstance(m, dict):
+                        probes[library.norm(m["path"])] = {"kind": "image", "width": m["width"], "height": m["height"]}
+                        raws[library.norm(m["path"])] = m["raw"]
+                    else:
+                        bad.append(os.path.basename(f))
             return probes, bad
 
         def add_and_place(proj, ids):
@@ -6573,6 +6870,10 @@ class MainWindow(QMainWindow):
                 return
             before = {id(it) for it in library.lib(self.proj)["items"]}
             items = library.add_files(self.proj, list(probes), folder, probes, reuse=True)
+            for it in items:
+                if library.norm(it["path"]) in raws and not it.get("raw"):
+                    it["raw"] = raws[library.norm(it["path"])]
+                    it["name"] = os.path.basename(it["raw"]["source"])
             had = sum(1 for it in dict((id(i), i) for i in items).values() if id(it) in before)
             self.dirty = True
             self.fs_epoch += 1
@@ -6587,7 +6888,9 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(tr("已匯入 {new} 個素材").format(new=new) + (tr("（{had} 個已經在素材庫裡，沒有重複加入）").format(had=had) if had else ""),
                                              5000)
             if bad:
-                QMessageBox.warning(self, tr("部分檔案無法匯入"), tr("讀不到：\n") + "\n".join(bad))
+                from .. import raw
+                why = "\n\n" + raw.missing_text() if not raw.available() and any(raw.is_raw(f) for f in bad) else ""
+                QMessageBox.warning(self, tr("部分檔案無法匯入"), tr("讀不到：\n") + "\n".join(bad) + why)
 
         def failed(m):
             self.status.task_done(job)
@@ -7349,6 +7652,23 @@ class MainWindow(QMainWindow):
             panel.fadeChosen.connect(lambda cid, fade: self.on_transition_action("sound", cid, fade))
             panel.paramChosen.connect(lambda cid, pid, v: self.on_transition_action("param", cid, (pid, v)))
 
+    def fill_key_panels(self, only=None, force=False):
+        """The curve editor and the 關鍵幀 panel shown what refresh_inspector last chose - each only while it can be seen (or
+        the window is not on screen, as a test's is): a clip with a node effect of a thousand nodes has thousands of rows, and
+        a hidden panel filled after every edit took most of that edit's time. A panel coming into view is filled then."""
+        held = getattr(self, "_key_panels", None)
+        if held is None:
+            return
+        args, sel = held
+        for key, w in (("curves", self.curves), ("keysheet", self.keysheet)):
+            if key not in self._key_panels_stale or only not in (None, key):
+                continue
+            if self.isVisible() and not self.panels[key].isVisible() and not force:
+                continue
+            self._key_panels_stale.discard(key)
+            w.set_clip(*args)
+            w.set_links(*self.curve_links(sel))
+
     def refresh_subtitle_list(self):
         if self.subtitle_list.isVisible():
             self.subtitle_list.show_level(self.container()["tracks"] if self.proj else [], self.timeline.selected_ids)
@@ -7356,6 +7676,8 @@ class MainWindow(QMainWindow):
     def refresh_inspector(self):
         sel = self.timeline.selected
         self.refresh_subtitle_list()
+        if getattr(self, "track_control", None) is not None:
+            self.track_control.refresh()
         shown = frozenset(c["id"] for c in self.timeline.selected_clips() if (c.get("asset") or {}).get("family") == "empty") \
             if self.proj else frozenset()
         if shown != getattr(self, "_empties_shown", frozenset()):     # 空物體 show while they are selected: draw again
@@ -7364,11 +7686,9 @@ class MainWindow(QMainWindow):
         self.show_selection_props()
         self.show_transition_props()
         shown_sel = self.sync.holds.clip(sel, self.clip_time(sel["id"])) if sel else None
-        self.curves.set_clip(shown_sel, self.clip_time(sel["id"]) if sel else 0, self.fps)
-        links = self.curve_links(sel)
-        self.curves.set_links(*links)
-        self.keysheet.set_clip(shown_sel, self.clip_time(sel["id"]) if sel else 0, self.fps)
-        self.keysheet.set_links(*links)
+        self._key_panels = ((shown_sel, self.clip_time(sel["id"]) if sel else 0, self.fps), sel)
+        self._key_panels_stale = {"curves", "keysheet"}
+        self.fill_key_panels()
         self.preview.set_scene(self.preview_view(), self.playhead_us(),
                                sel["id"] if sel else None, self.timeline.selected_ids)
         self.view3d_btn.setVisible(bool(self.proj) and (self.preview.view3d.available() or self.scene_group() is not None))
@@ -7715,6 +8035,7 @@ class MainWindow(QMainWindow):
     def rebuild(self):
         """Hand the current project state to the live renderer: it shows on the next frame.
         (No MLT document is built for the preview; exports build one.)"""
+        self._props_shown = None                         # (what changed may show in the panels: they are filled again after the frame)
         if self.proj is None:
             return
         w = self.player.worker
@@ -7928,6 +8249,7 @@ class MainWindow(QMainWindow):
             return
         if self.player.worker.small is None:             # (one drawn for the 聲音 page's small view: not the editor's)
             self.preview.show_image(img)
+            self.scopes.frame_shown()
         self.after_frame(img, pos)
 
     def on_skipped(self, pos):
@@ -7969,6 +8291,7 @@ class MainWindow(QMainWindow):
             self.after_frame(None, pos)
             return
         self.preview.show_texture(frame)
+        self.scopes.frame_shown()
         if self.fullscreen:                          # (read back and sent up again for it, a 1080p picture held every frame up ~12 ms)
             self.fullscreen.canvas.show_texture(frame)
         seen = (self.nodes.view.backdrop_visible and self.nodes.view.isVisible()) \
@@ -8001,16 +8324,27 @@ class MainWindow(QMainWindow):
         self.show_time()
         if self.subtitle_list.isVisible():
             self.subtitle_list.set_playhead(round(self.playhead_us()))
+        if self.track_panel.isVisible():
+            self.track_control.refresh()
         if self.audio_page_open():
             self.audio_page.after_frame(img)
         sel = self.timeline.selected
         if sel is not None:
             if not self.playing:
-                self.show_selection_props()
+                stamp = self._props_stamp()
+                if stamp is None or stamp != getattr(self, "_props_shown", None):   # (the frame of an edit just shown: its panels already are - a second
+                    self.show_selection_props()                                      # time took ~150 ms with a node effect of a thousand nodes)
             elif not self.props_timer.isActive():     # (every frame cost playing its frame rate)
                 self.props_timer.start()
-            self.curves.set_time(sel, self.clip_time(sel["id"]))
-            self.keysheet.set_time(sel, self.clip_time(sel["id"]))
+            stale = getattr(self, "_key_panels_stale", ())
+            if "curves" not in stale:                  # (a hidden one is filled, at this time, when it is shown: fill_key_panels)
+                self.curves.set_time(sel, self.clip_time(sel["id"]))
+            if "keysheet" not in stale:
+                self.keysheet.set_time(sel, self.clip_time(sel["id"]))
+            held = getattr(self, "_key_panels", None)
+            if stale and held is not None and held[1] is not None and held[1]["id"] == sel["id"]:
+                (c, _t, fps), was = held
+                self._key_panels = ((c, self.clip_time(sel["id"]), fps), was)
         self.preview.set_scene(self.preview_view(), self.playhead_us(),
                                sel["id"] if sel else None, self.timeline.selected_ids)
 
@@ -10030,6 +10364,11 @@ class MainWindow(QMainWindow):
         return [(kid, comp.get("name") or kid, [(i, kinds[kind] + name) for i, kind, name in soundmeter.channels(comp)])
                 for kid, comp in (self.proj.get("compounds") or {}).items() if not comp.get("static")]
 
+    def on_node_rack(self, eid, nid, name, kind):
+        cid = self.node_clip()
+        if cid:
+            self.fx_each("全局參數節點", [cid], eid, lambda lvl, c, e: edit.set_graph_rack(lvl, c, e, nid, name, kind))
+
     def on_node_sound(self, eid, nid, level, channel):
         cid = self.node_clip()
         if cid:
@@ -10841,6 +11180,7 @@ class MainWindow(QMainWindow):
             self.panel_actions.append(a)
 
     def closeEvent(self, e):
+        self.track_control.shutdown()
         if self.proj is not None:
             if not self.close_project():
                 e.ignore()
