@@ -1369,7 +1369,7 @@ class GLRenderer(render.Renderer):
                 q = self.asset_at(c["asset"], t)
                 if q.get("family") == "empty" and not backdrop and not (self.editing and c["id"] in self.selected):
                     return                           # 空物體: nothing to see (see render.py)
-                pic = self.asset(q, tw, th)
+                pic = self.asset(q, tw, th, flat=True)
                 rect = render.asset_rect(q, bw, bh)
                 got = self.pathfx_asset(c, q, bw, bh, tw, th, t, fps, (W, H, ppu))
                 if got:
@@ -1377,7 +1377,7 @@ class GLRenderer(render.Renderer):
                 tex, straight = gl.picture(pic, mipmap=True)
                 made_of = pic.cacheKey()
                 if backdrop:                             # where it is, not its colours' alpha
-                    shape = gl.picture(self.asset(assets.cover(q), tw, th), mipmap=True)
+                    shape = gl.picture(self.asset(assets.cover(q), tw, th, flat=True), mipmap=True)
             elif c.get("viz"):                       # drawn from the sound at t (viz.py)
                 tex, straight = gl.picture(self.viz_picture(c, t, tw, th))
             elif m["path"] in self.missing:          # (its file is not there)

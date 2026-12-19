@@ -176,6 +176,62 @@ class FrameClips(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
+class Solids(unittest.TestCase):
+    """A 純色 is one colour from edge to edge: drawn from a picture of the smallest size (Renderer.asset, flat) it is the same
+    as from one made as large as it shows."""
+
+    def solid(self, cid, colour, w=None, h=None, **kw):
+        from kiasecut import assets
+        q = assets.make(assets.get("solid.custom"), "#ff8800", "#113355", W, H)
+        q["color"] = colour
+        if w:
+            q.update(w=w, h=h)
+        tf = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}
+        tf.update(kw.pop("tf", {}))
+        c = {"id": cid, "type": "image", "name": cid, "start_us": 0, "duration_us": 2 * S, "source_start_us": 0,
+             "media": {"path": "", "width": q["w"], "height": q["h"]}, "asset": q, "transform": tf}
+        c.update(kw)
+        return c
+
+    def test_solids_drawn_from_a_small_picture_are_the_same(self):
+        keyed = {"keys": [[0, [0.9, 0.2, 0.1, 0.07], 0, 0, 0, 0], [2 * S, [0.1, 0.5, 1.0, 0.93], 0, 0, 0, 0]]}
+        p = project.new(1280, 720, 30.0)
+        p["tracks"] = [
+            {"id": "t0", "kind": "video", "name": "", "clips": [self.solid("bg", "#203040")]},
+            {"id": "t1", "kind": "video", "name": "", "clips": [self.solid("fade", keyed)]},
+            {"id": "t2", "kind": "video", "name": "", "clips": [self.solid("turned", "#31c48d", 333, 127, tf={"x": -0.4, "y": 0.3, "rotation": 23.0,
+                                                                                                           "opacity": 0.6, "scale": 1.37})]},
+            {"id": "t3", "kind": "video", "name": "", "clips": [self.solid("mixed", keyed, 500, 290, blend="overlay", tf={"x": 0.35, "y": -0.2,
+                                                                                                                        "scale": 0.83})]},
+            {"id": "t4", "kind": "video", "name": "", "clips": [self.solid("cut", "#ffe066", 400, 400, tf={"x": 0.5, "y": 0.5, "rotation": 45.0},
+                                                                           mask={"enabled": True, "kind": "circle", "cx": 0.0, "cy": 0.0, "w": 0.8,
+                                                                                 "h": 0.6, "rotation": 0.0, "feather": 0.2, "invert": False})]},
+        ]
+        project.refresh_duration(p)
+        project.link(p)
+        asked = []
+
+        def draw(flat):
+            r = glrender.make(lambda *a: None)
+            whole = r.asset
+            if not flat:
+                r.asset = lambda q, w, h, flat=False: whole(q, w, h)
+            else:
+                r.asset = lambda q, w, h, flat=False: asked.append(whole(q, w, h, flat).width()) or whole(q, w, h, flat)
+            try:
+                return [pixels(r.render(p, f, 1280, 720)) for f in (0, 1, 17, 30, 44, 59)], list(r.errors)
+            finally:
+                r.close()
+        a, ea = draw(False)
+        b, eb = draw(True)
+        self.assertEqual((ea, eb), ([], []))
+        self.assertLessEqual(max(asked), 64)                  # (and they were drawn from the small ones)
+        for i, (x, y) in enumerate(zip(a, b)):
+            self.assertTrue(x[..., :3].any())
+            self.assertTrue((x == y).all(), f"frame {i}: {int(abs(x - y).max())}")
+
+
+@unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
 class Uniforms(unittest.TestCase):
     def test_a_uniform_is_sent_when_it_changes_and_only_then(self):
         gl = glrender.GL()

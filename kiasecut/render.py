@@ -384,10 +384,15 @@ class Renderer:
                 self._asset_at[id(got[1])] = (got[1], None, ("svg", None))
         return got[1] if got[1] is not None else assets.at(p, t)
 
-    def asset(self, p, w, h):
+    def asset(self, p, w, h, flat=False):
         """A built-in asset with parameters p (assets.at) drawn for about w x h px: at the next
-        step at or above it (raster_side), so it stays sharp (as SVG files are)."""
+        step at or above it (raster_side), so it stays sharp (as SVG files are). flat: the caller draws the picture
+        stretched over the asset's frame as a texture (glrender.py), so a 純色 with no outline - one colour from edge to
+        edge - is given at the smallest step: a full-screen one whose colour has keyframes was drawn at 2048 x 1152,
+        sent to the card and given mip levels again for every frame (5 - 10 ms), to show one colour."""
         side = raster_side(w, h)
+        if flat and p.get("family") == "solid" and not assets.overflow(p):
+            side = raster_side(1, 1)
         kept = self._asset_at.get(id(p))                 # (parameters asset_at keeps: their SVG is written once, not for every frame)
         if kept is not None and kept[0] is p and kept[2] == ("svg", self.editing):
             text, fade = kept[1]
