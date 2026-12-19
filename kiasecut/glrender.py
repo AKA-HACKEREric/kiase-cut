@@ -33,6 +33,7 @@ BLEND_INDEX = {"normal": 0, "multiply": 1, "screen": 2, "overlay": 3, "darken": 
 MASK_INDEX = {"line": 1, "mirror": 2, "circle": 3, "rectangle": 4, "compound": 5, "image": 5, "video": 5, "track": 5, "path": 5}
 MAX_LAYER = 8192
 TEX_CACHE = 160
+FLUSH_EVERY = int(os.environ.get("KIASECUT_FLUSH", "4"))
 FLAT = os.environ.get("KIASECUT_FLAT", "1") != "0"         # (see GLRenderer.flat_content; 0: every compound and group on a layer of its own)
 
 
@@ -317,6 +318,7 @@ class GL:
         self.frame_keys = set()         # the layer sizes asked for while this frame is drawn
         self.backdrops = {}             # (w, h) -> Layer
         self.matte = None               # texture of the compound mask about to be drawn with (unit 2)
+        self.sent = 0                   # drawings asked for since the GPU was last told to start on them (FLUSH_EVERY)
 
     # -- textures and layers --------------------------------------------------------------------
     def _upload(self, tex, img):
@@ -572,6 +574,10 @@ class GL:
         tex.use(0)
         self.vao[id(prog)].render(self.mgl.TRIANGLE_STRIP)
         self.ctx.disable(self.mgl.BLEND)
+        self.sent += 1
+        if self.sent >= FLUSH_EVERY:
+            self.sent = 0
+            gpusync.flush(self.ctx)
 
     def mix(self, dst, a, b, strength=1.0, mask=None, t=0, disp=None, inv_world=None):
         """dst = a and b mixed by strength x mask (whole layers of dst's size; no blending)."""

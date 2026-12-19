@@ -8,11 +8,12 @@ import ctypes
 import sys
 
 _finish = None
+_flush = None
 _tried = False
 
 
 def _load():
-    global _finish, _tried
+    global _finish, _flush, _tried
     _tried = True
     names = {"win32": ["opengl32"], "darwin": ["/System/Library/Frameworks/OpenGL.framework/OpenGL"],
              "android": ["libGLESv3.so", "libGLESv2.so"]}.get(sys.platform, ["libGL.so.1", "libGLESv2.so.2", "libEGL.so.1"])
@@ -28,6 +29,12 @@ def _load():
             fn = lib.glFinish
             fn.restype, fn.argtypes = None, []
             _finish = fn
+            try:
+                fl = lib.glFlush
+                fl.restype, fl.argtypes = None, []
+                _flush = fl
+            except AttributeError:
+                pass
             return
         except (OSError, AttributeError):
             continue
@@ -41,6 +48,15 @@ def finish(ctx):
         ctx.finish()
     else:
         _finish()
+
+
+def flush(ctx):
+    """What has been asked of the GPU so far is sent to it now (glFlush): it starts on it while the program goes on working out
+    what comes next, instead of beginning the whole frame when the frame is waited for (ctx must be current on this thread)."""
+    if not _tried:
+        _load()
+    if _flush is not None:
+        _flush()
 
 
 def read(obj, *args, **kw):
