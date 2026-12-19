@@ -1571,7 +1571,7 @@ class Renderer:
                     continue
                 for c in track["clips"]:
                     s = c["start_us"]
-                    for sec in range(int((s - 100_000) // US), int((s + c["duration_us"] + 100_000) // US) + 1):
+                    for sec in range(int((s - 1_050_000) // US), int((s + c["duration_us"] + 1_050_000) // US) + 1):   # (a frame either side, down to 1 fps: on_frame rounds to frames)
                         by_s.setdefault(sec, set()).add(i)
             got = self._facts[("near", id(tracks))] = (tracks, by_s, always, {})
         sec = int(t_us // US)

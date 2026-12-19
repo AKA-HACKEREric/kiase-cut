@@ -33,6 +33,13 @@ BLEND_INDEX = {"normal": 0, "multiply": 1, "screen": 2, "overlay": 3, "darken": 
 MASK_INDEX = {"line": 1, "mirror": 2, "circle": 3, "rectangle": 4, "compound": 5, "image": 5, "video": 5, "track": 5, "path": 5}
 MAX_LAYER = 8192
 TEX_CACHE = 160
+FLAT = os.environ.get("KIASECUT_FLAT", "1") != "0"         # (see GLRenderer.flat_content; 0: every compound and group on a layer of its own)
+
+
+def aligned(m):
+    """Whether transform m puts whole px on whole px: no turn, no scaling, moved by whole px."""
+    return abs(m.m11() - 1) < 1e-6 and abs(m.m22() - 1) < 1e-6 and abs(m.m12()) < 1e-9 and abs(m.m21()) < 1e-9 \
+        and abs(m.dx() - round(m.dx())) < 1e-4 and abs(m.dy() - round(m.dy())) < 1e-4
 FREE_LAYER_BYTES = sysmem.scaled(384 << 20, 64 << 20)         # (the layers waiting to be drawn on again, between frames)
 FREE_LAYER_MOST = sysmem.scaled(1536 << 20, 192 << 20)       # (... while a frame is drawn, and the sizes the last frame drew in: a frame that needs more
                                                              #  than FREE_LAYER_BYTES at once made its layers anew every frame, ~25 ms each on an Intel card)
@@ -779,6 +786,25 @@ class GLRenderer(render.Renderer):
             for lay in (cut, under, above, kept):
                 gl.release(lay)
 
+    def flat_content(self, comp, t_us, fps):
+        """Whether a compound's or group's content at its time t_us only lies over what is under it: every clip showing is
+        drawn with the normal blend, none works on what is under it (a 效果片段, 套用至背景, 效果穿透), and there is no matte,
+        camera, light or transition - then a layer of its own changes nothing."""
+        matte = comp.get("matte") or {}
+        tracks = comp["tracks"]
+        if matte.get("on") or matte.get("boolean") or comp.get("anchor") or camera.on(comp.get("camera")) or self._has_camera_clips(tracks):
+            return False
+        for _i, track in self.tracks_near(tracks, t_us):
+            if track["kind"] == "audio" or not project.visible(track, self.level):
+                continue
+            if transitions.FLAG in track:
+                return False
+            for q in render.clips_at(track["clips"], t_us, fps):
+                if q["type"] == "filter" or q.get("blend", "normal") != "normal" or q.get("expr") or q.get("backdrop") \
+                        or q.get("fx_through") or q.get("matte_only") or lights.is_clip(q):
+                    return False
+        return True
+
     def gl_through(self, tgt, c, comp, base, t, fps, ppu, opacity, disp, world, inv):
         """穿透 (as Photoshop's pass-through groups): group c's clips drawn straight on tgt, so
         their blend modes mix with what is under the group; its opacity and mask fade between
@@ -1368,6 +1394,23 @@ class GLRenderer(render.Renderer):
                 to_clip = QTransform(fit, 0, 0, fit, -bw / 2, -bh / 2)
                 self.gl_through(tgt, c, comp, to_clip * world, t, fps, k, opacity, (bw, bh), world, inv)
                 return
+            if FLAT and opacity >= 1 and not backdrop and c.get("blend", "normal") == "normal" and not c.get("effects") \
+                    and not camera.on(c.get("camera")) and not comp.get("static") and not project.static_live(c) \
+                    and self.clip_mask(c, t) is None and not project.corner_radii(c, t, (bw, bh), H) and not self.matte_preview:
+                # A plain compound or group whose content only lies over what is under it, landing on the target's own px
+                # and (a compound, which cuts at its canvas) covering all of it: its clips are drawn straight on the target.
+                # Over is over, on a layer of its own first or not - and the layer was one more picture of the target's
+                # size to clear, draw into and lay down (a mask made of ten such compounds: ten of them for each mask).
+                to_dev = QTransform(fit, 0, 0, fit, -bw / 2, -bh / 2) * world
+                inner_t = project.source_time(c, t)
+                if aligned(to_dev) and (kind == "group" or to_dev.mapRect(QRectF(0, 0, cw, ch)).contains(QRectF(0, 0, tgt.w, tgt.h))) \
+                        and self.flat_content(comp, inner_t, fps):
+                    outer_dur, self.clip_dur = self.clip_dur, dur
+                    try:
+                        self.gl_content(tgt, to_dev, comp, cw, ch, fps, inner_t, k, through=True)
+                    finally:
+                        self.clip_dur = outer_dur
+                    return
             through = kind == "compound" and project.passes_through(c)    # (效果穿透, as render.py)
             live = project.static_live(c)                     # (static_live: drawn afresh at its own time, as a compound)
             if comp.get("static") and not through and not live and not camera.on(comp.get("camera")) and not camera.has_clips(comp["tracks"]):
