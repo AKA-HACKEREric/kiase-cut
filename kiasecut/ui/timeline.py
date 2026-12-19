@@ -2492,9 +2492,11 @@ class Timeline(_Surface):
     def _speed_hit(self, pos):
         """(clip, row, point index or None: on the line) of a speed line under pos, or None."""
         row = self._row_at(pos.y())
-        if row is None or pos.x() < self.header_w or project.locked(self.rows[row]):
+        if row is None or pos.x() < self.header_w or project.locked(self.rows[row]) or not self.speed_lines:
             return None
-        for c in self.rows[row]["clips"]:
+        clips = self.rows[row]["clips"]
+        i, j = span(clips, self._sec(pos.x() - 5) * US, self._sec(pos.x() + 5) * US)     # (the clips under the pointer)
+        for c in clips[i:j]:
             if not self._speed_line(c):
                 continue
             band = self._speed_band(c, row)
