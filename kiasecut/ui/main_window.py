@@ -788,7 +788,7 @@ class MainWindow(QMainWindow):
         nd.nodeRenamed.connect(self.on_node_renamed)
         nd.groupPortRequested.connect(self.on_node_group_port)
         nd.groupUnplugRequested.connect(self.on_node_group_unplug)
-        nd.thumbsToggled.connect(lambda _on: self.proj is not None and self.rebuild())
+        nd.thumbsToggled.connect(lambda _on: self.proj is not None and self.rebuild(changed=False))
         nd.dissolveRequested.connect(self.on_node_dissolve)
         nd.disconnectRequested.connect(self.on_node_disconnect)
         nd.moveRequested.connect(self.on_node_move)
@@ -2425,7 +2425,7 @@ class MainWindow(QMainWindow):
         self.pending_seek = pos
         self._update_crumb()
         self.refresh_inspector()
-        self.rebuild()
+        self.rebuild(changed=False)                      # (another level of the same project)
 
     # -- project ----------------------------------------------------------------------------------
     def cache_dir(self):
@@ -3775,7 +3775,7 @@ class MainWindow(QMainWindow):
         if not self.history:
             return None
         # (nothing has touched the project since rebuild() last looked through it: the history need not read every clip again)
-        self.history.vouched = self._looked is not None and self._looked == self.project_stamp()
+        self.history.vouched = self._looked is not None and self._looked == self.content_stamp()
         try:                                             # (a static level is flattened; a compound may grow: session.run)
             result = self.session.run(label, fn, args, merge)
         except edit.EditError as exc:
@@ -3823,7 +3823,7 @@ class MainWindow(QMainWindow):
             self.beat_editor.close()                               # (its clip is gone)
         self.statusBar().showMessage(tr(label, "undo"), 2000)      # (a name as written, or already put together)
         shown = getattr(self, "_props_shown", None)
-        self.rebuild()
+        self.rebuild(changed=False)
         self._props_shown = shown                       # (refresh_inspector above filled the panels for just this)
         self.sound_meter.request()
 
@@ -3833,7 +3833,7 @@ class MainWindow(QMainWindow):
             return
         self.rack_panel.problems = dict(self.sound_meter.problems)
         self.nodes.sound_problems = dict(self.sound_meter.problems)
-        self.rebuild()
+        self.rebuild(changed=False)
         self.refresh_inspector()
         self.show_rack()
         if self.audio_page_open():
@@ -7709,7 +7709,7 @@ class MainWindow(QMainWindow):
             if self.proj else frozenset()
         if shown != getattr(self, "_empties_shown", frozenset()):     # 空物體 show while they are selected: draw again
             self._empties_shown = shown
-            self.rebuild()
+            self.rebuild(changed=False)
         self.show_selection_props()
         self.show_transition_props()
         shown_sel = self.sync.holds.clip(sel, self.clip_time(sel["id"])) if sel else None
@@ -7858,11 +7858,16 @@ class MainWindow(QMainWindow):
             typecaret.apply(v, *words, self.clip_time(words[0]))                  # (words being typed: as they are now, with the caret and the selection)
         return v
 
-    def project_stamp(self):
-        """Changes whenever the project or the open level may have: an edit, an undo, rebuild(), another level."""
+    def content_stamp(self):
+        """Changes whenever the project may have: an edit, an undo, a rebuild() after something else changed it, another
+        timeline made the open one."""
         p = self.proj or {}
         return (id(self.proj), id(self.history), self.history.version if self.history else 0, getattr(self, "edits_done", 0),
-                self._rebuilds, tuple(self.path_ids), p.get("active_timeline"), id(p.get("tracks")))
+                self._rebuilds, p.get("active_timeline"), id(p.get("tracks")))
+
+    def project_stamp(self):
+        """content_stamp() and the open level."""
+        return self.content_stamp() + (tuple(self.path_ids),)
 
     def kept(self, name, fn):
         """fn()'s answer, worked out once and kept while the project is as it is: until an edit, an undo, a new copy handed to
@@ -8097,20 +8102,27 @@ class MainWindow(QMainWindow):
                     for kid, comp in self.proj.get("compounds", {}).items() if kid not in around]
         return list(self.kept("mask compounds", look))
 
-    def rebuild(self):
+    def rebuild(self, changed=True):
         """Hand the current project state to the live renderer: it shows on the next frame.
-        (No MLT document is built for the preview; exports build one.)"""
+        (No MLT document is built for the preview; exports build one.)
+        changed False: the caller has not changed the project itself (another level opened, another selection, new sound
+        measurements, or an edit made through the undo history, which counts its own): what is kept per project state
+        (kept(), the preview's boxes) stays, and when nothing at all changed since the project was last read through, it
+        is not read again (0.6 s of 23 000 clips, at each compound opened)."""
         self._props_shown = None                         # (what changed may show in the panels: they are filled again after the frame)
-        self._rebuilds += 1
+        if changed:
+            self._rebuilds += 1
         if self.proj is None:
             return
         w = self.player.worker
         if self.pending_seek is not None:
             w.pos, self.pending_seek = self.pending_seek, None
         read = self.history._now if self.history else None
-        w.set_view(self.snapshot(shared=True), self.cache_dir())
+        known = not changed and self._looked is not None and self._looked == self.content_stamp()
+        w.set_view(self.snapshot(shared=True, known=known), self.cache_dir())
         # (the project as the undo history has just read it, all of it: _do)
-        self._looked = self.project_stamp() if self.history and self.history._now is not read else None
+        if not known:
+            self._looked = self.content_stamp() if self.history and self.history._now is not read else None
         self.xml = True
 
     # -- values being changed (livesync.py): every source goes through here ------------------------

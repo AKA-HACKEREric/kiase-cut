@@ -409,6 +409,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self._grid_at = None               # (where the canvas's corner was when the pixel grid was last painted)
         self._snap_memo = {}               # kind -> (the others, what else they were made from, the snap targets): _snap_targets
         self._track_boxes = {}             # (boxes_stamp given) id(track) -> (the track, what its boxes were made from, its boxes)
+        self._kids = ((None, None), {}, {})  # (boxes_stamp given) ((stamp, time), {group's key: (its tracks, its boxes)}, {id(tracks): (tracks, the ids in them)})
         self._digests = (None, {})         # (... the stamp, {id(track): (the track, its content's digest)} while it stays)
         self.track_digest = None           # (boxes_stamp given) track_digest(track) -> its digest (layerpictures.digest) while the
         #                                    document stays the same, or None (not told): a canvas that keeps them shares them
@@ -1824,6 +1825,16 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             stamp = self.boxes_stamp()
             if self._digests[0] != stamp or len(self._digests[1]) > 50000:
                 self._digests = (stamp, {})
+            if self._kids[0] != (stamp, self.t_us):       # (a group's boxes: kept for this state and time only)
+                self._kids = ((stamp, self.t_us), {}, self._kids[2] if self._kids[0][0] == stamp else {})
+        kids_kept, inside = (self._kids[1], self._kids[2]) if kept is not None else (None, None)
+
+        def chosen_in(tracks):
+            """Whether a selected clip is somewhere in tracks (the ids in them: looked up once per project state)."""
+            got = inside.get(id(tracks))
+            if got is None or got[0] is not tracks:
+                got = inside[id(tracks)] = (tracks, frozenset(k["id"] for k in project.walk_clips(tracks)))
+            return not got[1].isdisjoint(self.selected_ids)
 
         def boxes(tracks, t_us, locked, xf=None, g=None):
             out = []
@@ -1853,7 +1864,20 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                         lock = True                         # 只當遮罩: not drawn, so a click goes through it (pick it on the timeline)
                     if project.is_group(c):
                         gxf = group_xf(c, self.W, self.H, t) * QTransform.fromTranslate(*shift)
-                        kids = boxes(c["tracks"], project.source_time(c, t), lock, gxf * xf if xf is not None else gxf, c)
+                        # (what is in a group is measured again only when the project, the time or a selection inside it
+                        #  changed: at the top of a project made of groups every click measured thousands of clips)
+                        inner_t = project.source_time(c, t)
+                        memo = (id(c["tracks"]), inner_t, lock, env) if kids_kept is not None and not chosen_in(c["tracks"]) else None
+                        got = kids_kept.get(memo) if memo is not None else None
+                        if got is not None and got[0] is c["tracks"]:
+                            kids = got[1]
+                        else:
+                            kids = boxes(c["tracks"], inner_t, lock, gxf * xf if xf is not None else gxf, c)
+                            if memo is not None:
+                                if len(kids_kept) > 200:      # (a view that is a new copy each time never finds its own again)
+                                    kids_kept.clear()
+                                    inside.clear()
+                                kids_kept[memo] = (c["tracks"], kids)
                         b = GroupBox(c, self.W, self.H, t, kids, shift)
                     else:
                         b = Box(c, self.W, self.H, t, shift)
