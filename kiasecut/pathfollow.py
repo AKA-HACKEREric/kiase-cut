@@ -356,9 +356,10 @@ def _aim(c, obj, fps):
         cam["t" + k] = {"keys": [[t, round(float(curves.value(otf.get(k, 0.0), t + off)), 5), 0.0, 0.0, 0.0, 0.0] for t in times]}
 
 
-def resolved(view):
-    """view with its followers placed: the view itself when nothing follows, else a copy."""
-    if not has_followers(view):
+def resolved(view, follows=None):
+    """view with its followers placed: the view itself when nothing follows, else a copy. follows: has_followers(view)
+    when the caller knows it."""
+    if not (has_followers(view) if follows is None else follows):
         return view
     out = copy.deepcopy(view)
     resolve(out)

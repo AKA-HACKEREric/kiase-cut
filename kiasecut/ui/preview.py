@@ -1771,8 +1771,9 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 if tr["kind"] == "audio" or tr.get("hidden"):
                     continue
                 key = None
-                if kept is not None and g is None and not any(project.is_group(c) for c in tr["clips"]):
-                    key = self._track_key(tr, t_us, locked, env)        # (a track of the level's own, no group in it: its
+                now = render.clips_at(tr["clips"], t_us, fps)           # (the clips at the frame: not every clip of the track)
+                if kept is not None and g is None and not any(project.is_group(c) for c in now):
+                    key = self._track_key(tr, now, t_us, locked, env)   # (a track of the level's own, no group at the frame: its
                     got = kept.get(id(tr))                              #  boxes again while it stays as it was)
                     if key is not None and got is not None and got[0] is tr and got[1] == key:
                         fresh[id(tr)] = got
@@ -1781,10 +1782,10 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                     first = len(out)
                 ax, ay = project.anchored(g, tr, t_us) if g is not None else (0.0, 0.0)
                 shift = (ax * self.W / 2, -ay * self.H / 2)
-                for c in tr["clips"]:
+                for c in now:
                     if c["type"] == "filter" and not (self.mask_mode and c["id"] == self.selected_id):
                         continue                # a filter covers the whole picture: only its mask is edited here
-                    if not render.on_frame(c, t_us, fps) or c.get("transform") is None:
+                    if c.get("transform") is None:
                         continue
                     t = t_us - c["start_us"]
                     lock = locked or project.locked(tr)     # (shown and snapped to, never picked)
@@ -1809,10 +1810,10 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self._track_boxes = fresh
         return picked + top
 
-    def _track_key(self, tr, t_us, locked, env):
-        """What the boxes of a track (of the level's own, no group in it) are made from, or None when it cannot be told:
-        the track's content (whichever dicts are one object: its clips as the same objects too), the time, the selection
-        in it and the canvas. 2000 layers took 45 ms to measure again after each change, for the one or two that changed."""
+    def _track_key(self, tr, now, t_us, locked, env):
+        """What the boxes of a track (of the level's own, no group at the frame) are made from, or None when it cannot be
+        told: the track's content (whichever dicts are one object: its clips at the frame, now, as the same objects too),
+        the time, the selection among them and the canvas. 2000 layers took 45 ms to measure again after each change, for the one or two that changed."""
         from .layerpictures import digest
         seen = self._digests[1]
         got = seen.get(id(tr))
@@ -1827,8 +1828,7 @@ class Preview(ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             if d is None:
                 return None
             seen[id(tr)] = (tr, d)
-        ids = [c["id"] for c in tr["clips"]]
-        return (d, tuple(map(id, tr["clips"])), t_us, locked, env, tuple(i for i in ids if i in self.selected_ids))
+        return (d, tuple(map(id, now)), t_us, locked, env, tuple(c["id"] for c in now if c["id"] in self.selected_ids))
 
     def _path_at(self, x, y):
         """[(box, xf)] under canvas point (x, y): the topmost clip or group there (not locked), then down through the

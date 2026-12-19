@@ -64,7 +64,7 @@ def make_project(tracks, clips, seed=1):
             elif kind == "text":
                 c.update(type="text", text={"content": f"字幕 第 {n} 句 很多字在這裡"})
             elif kind == "compound":
-                c.update(type="compound", compound={"name": f"複合 {n}", "tracks": []}, source_start_us=0)
+                c.update(type="compound", compound={"name": f"複合 {n}", "tracks": [], "width": 1920, "height": 1080, "fps": 30}, source_start_us=0)
             else:
                 c.update(type="filter", name=f"濾鏡 {n}")
             if rnd.random() < 0.2:
