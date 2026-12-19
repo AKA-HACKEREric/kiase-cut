@@ -180,14 +180,14 @@ class Worker(QObject):
         self.lock = threading.Condition()
         self.waiting = None                        # (job number, kind, rgba) to work out next
         self.busy = False
-        self.thread = None
+        self.runner = None                         # (not self.thread: that hides QObject.thread())
 
     def submit(self, job, kind, rgba):
         with self.lock:
             self.waiting = (job, kind, rgba)
-            if self.thread is None or not self.thread.is_alive():
-                self.thread = threading.Thread(target=self._run, name="scopes", daemon=True)
-                self.thread.start()
+            if self.runner is None or not self.runner.is_alive():
+                self.runner = threading.Thread(target=self._run, name="scopes", daemon=True)
+                self.runner.start()
             self.lock.notify()
 
     def _run(self):
@@ -196,7 +196,7 @@ class Worker(QObject):
                 if self.waiting is None:
                     self.lock.wait(timeout=5.0)
                     if self.waiting is None:
-                        self.thread = None if self.thread is threading.current_thread() else self.thread
+                        self.runner = None if self.runner is threading.current_thread() else self.runner
                         return
                 job, kind, rgba = self.waiting
                 self.waiting = None
