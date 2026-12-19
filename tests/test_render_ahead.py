@@ -176,6 +176,63 @@ class FrameClips(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
+class Mattes(unittest.TestCase):
+    """Clips cut by the same compound at the same moment and size: its picture is drawn once for the frame (GLRenderer._gl_matte)."""
+    setUpClass = classmethod(Pictures.setUpClass.__func__)     # (the same picture files)
+
+    def masked(self):
+        from kiasecut import edit
+        p = project.new(W, H, 30.0)
+        a, b, c, d = self.pics[:4]
+        mover = clip("m1", c, 0, 2 * S, scale=0.5)
+        mover["transform"]["x"] = {"keys": [[0, -0.6, 0, 0, 0, 0], [2 * S, 0.6, 0, 0, 0, 0]]}
+        p["tracks"] = [
+            {"id": "t0", "kind": "video", "name": "", "clips": [clip("bg", a, 0, 2 * S, scale=1.3)]},
+            {"id": "t1", "kind": "video", "name": "", "clips": [clip("x1", b, 0, 2 * S, x=-0.3)]},
+            {"id": "t2", "kind": "video", "name": "", "clips": [clip("x2", d, 0, 2 * S, x=0.3, opacity=0.8)]},
+            {"id": "t3", "kind": "video", "name": "", "clips": [clip("x3", b, 0, 2 * S, y=0.4, scale=0.5)]},     # (smaller: another size of the mask)
+            {"id": "t4", "kind": "video", "name": "", "clips": [clip("late", d, S // 2, S, y=-0.4)]},            # (began later: another moment of it)
+            {"id": "t5", "kind": "video", "name": "", "clips": [mover]},
+            {"id": "t6", "kind": "video", "name": "", "clips": [clip("m2", a, 0, 2 * S, x=0.2, y=0.2, scale=0.3, rotation=30.0)]},
+        ]
+        project.refresh_duration(p)
+        project.link(p)
+        edit.make_compound(p, p, ["m1", "m2"])
+        comp = next(k for t in p["tracks"] for k in t["clips"] if k.get("compound_id"))
+        comp["transform"]["opacity"] = 0.0                    # (only its use as a mask shows)
+        for cid in ("x1", "x2", "x3", "late"):
+            edit.set_mask(p, cid, "compound")
+            edit.set_mask_compound(p, cid, comp["compound_id"], p["compounds"][comp["compound_id"]])
+        return project.link(p)
+
+    def test_a_mask_compound_shared_by_clips_is_drawn_once_and_the_frame_is_the_same(self):
+        frames = (0, 9, 15, 16, 29, 44, 59)
+
+        def draw(view):
+            r = glrender.make(lambda *a: None)
+            drawn, whole = [0], r.gl_tracks
+
+            def counted(tgt, base, tracks, *a, **k):
+                drawn[0] += 1
+                return whole(tgt, base, tracks, *a, **k)
+            r.gl_tracks = counted
+            try:
+                out = [pixels(r.render(view, f, W, H)) for f in frames]
+                return out, list(r.errors), drawn[0], (r.frame_mattes, r.frame_matte_bytes)
+            finally:
+                r.close()
+        p = self.masked()
+        a, ea, na, _left = draw(p)
+        b, eb, nb, left = draw(dict(p, shared_copy=True))
+        self.assertEqual((ea, eb), ([], []))
+        self.assertEqual(left, ({}, 0))                       # (nothing kept past the frame)
+        self.assertLess(nb, na)                               # (x1 and x2 share one picture of the mask)
+        for i, (x, y) in enumerate(zip(a, b)):
+            self.assertTrue(x.any())
+            self.assertTrue((x == y).all(), f"frame {frames[i]}")
+
+
+@unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
 class Solids(unittest.TestCase):
     """A 純色 is one colour from edge to edge: drawn from a picture of the smallest size (Renderer.asset, flat) it is the same
     as from one made as large as it shows."""

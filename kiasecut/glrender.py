@@ -48,6 +48,7 @@ FREE_LAYER_BYTES = sysmem.scaled(384 << 20, 64 << 20)         # (the layers wait
 FREE_LAYER_MOST = sysmem.scaled(1536 << 20, 192 << 20)       # (... while a frame is drawn, and the sizes the last frame drew in: a frame that needs more
                                                              #  than FREE_LAYER_BYTES at once made its layers anew every frame, ~25 ms each on an Intel card)
 GRAPH_CACHE_BYTES = sysmem.scaled(384 << 20, 128 << 20)        # (the pictures of node effects' costly nodes kept between frames: nodegraph.Cache)
+FRAME_MATTE_BYTES = sysmem.scaled(256 << 20, 48 << 20)       # (the mask pictures kept while a frame is drawn: GLRenderer._gl_matte)
 TEX_CACHE_BYTES = sysmem.scaled(768 << 20, 96 << 20)          # (of the card's memory: animated texts are a new picture every frame)
 _budgets_fitted = False
 
@@ -56,7 +57,7 @@ def fit_budgets(info):
     """On a card with no memory of its own (sysmem.shared_gpu: an Intel chip in the processor...) every texture and layer is the
     system's memory, on top of the pictures they were made from: the caches sized for a card of its own are made smaller (between
     those and a tablet's). Done once, at the first context."""
-    global _budgets_fitted, FREE_LAYER_BYTES, FREE_LAYER_MOST, GRAPH_CACHE_BYTES, TEX_CACHE_BYTES
+    global _budgets_fitted, FREE_LAYER_BYTES, FREE_LAYER_MOST, GRAPH_CACHE_BYTES, TEX_CACHE_BYTES, FRAME_MATTE_BYTES
     if _budgets_fitted:
         return
     _budgets_fitted = True
@@ -64,6 +65,7 @@ def fit_budgets(info):
         return
     FREE_LAYER_BYTES, FREE_LAYER_MOST = 128 << 20, 512 << 20
     GRAPH_CACHE_BYTES, TEX_CACHE_BYTES = 192 << 20, 256 << 20
+    FRAME_MATTE_BYTES = 128 << 20
     render.IMAGE_CACHE_BYTES, render.TEXT_CACHE_BYTES = 384 << 20, 96 << 20
     render.AHEAD_BYTES = 96 << 20
     fx.TARGET_SIZES, fx.LEVEL_TARGETS, fx.LEVEL_BYTES = 5, 64, 256 << 20
@@ -665,6 +667,8 @@ class GLRenderer(render.Renderer):
         self.shown = []                # the GpuFrames not yet given back
         self.gl_stills = {}            # still key -> Layer (static compounds)
         self.graph_cache = nodegraph.Cache(GRAPH_CACHE_BYTES)
+        self.frame_mattes = {}         # (compound, size, moment...) -> (the compound, the Layer with its picture as a mask), for the frame being drawn
+        self.frame_matte_bytes = 0
 
     def render(self, view, frame, width, height, alpha=False, margin=0.0, region=None):
         """RGBA frame `frame` of a project-like view, drawn at width x height (RGBA8888); on a
@@ -678,6 +682,7 @@ class GLRenderer(render.Renderer):
         img = QImage(full_w, full_h, QImage.Format_RGBA8888_Premultiplied if alpha else QImage.Format_RGBA8888)
         with gl.ctx:                    # (another renderer's filters may have made theirs current)
             gl.new_frame()
+            self.drop_frame_mattes()
             self.graph_cache.frame()
             clear = alpha or view.get("clear_under")
             tgt = gl.layer(full_w, full_h, (0.0, 0.0, 0.0, 0.0 if clear else 1.0))
@@ -693,6 +698,7 @@ class GLRenderer(render.Renderer):
                 tgt.fbo.read_into(img.bits(), components=4)      # (straight into the picture: reading to bytes and copying took ~2.5 ms more at 1080p)
             finally:
                 gl.release(tgt)
+                self.drop_frame_mattes()
                 gl.end_frame()
         if region:
             img.setText("rect", repr(_rect))
@@ -705,6 +711,7 @@ class GLRenderer(render.Renderer):
         full_w, full_h, tx, ty, rect = render.frame_geometry(width, height, margin, region)
         with gl.ctx:
             gl.new_frame()
+            self.drop_frame_mattes()
             self.graph_cache.frame()
             tgt = gl.layer(full_w, full_h, (0.0, 0.0, 0.0, 0.0 if view.get("clear_under") else 1.0))
             self.begin(view)
@@ -720,6 +727,7 @@ class GLRenderer(render.Renderer):
                 gl.release(tgt)
                 raise
             finally:
+                self.drop_frame_mattes()
                 gl.end_frame()
         out = GpuFrame(tgt, full_w, full_h, margin, rect if region else None)
         self.shown.append(out)
@@ -882,15 +890,17 @@ class GLRenderer(render.Renderer):
             for c in clips if clips is not None else transitions.shown(track, t_us, fps, W, H, self.compounds):
                 if (clips is not None or render.on_frame(c, t_us, fps)) and (not c.get("matte_only") or c["id"] in self._matte_ok):
                     try:
-                        times = project.shutter_times(c, t_us, fps)
-                        if times:
-                            self.gl_blurred(tgt, base, c, times, W, H, fps, ppu)
-                            continue
-                        quiet = project.denoise_times(c, t_us, fps)
-                        if quiet:
-                            self.gl_denoised(tgt, base, c, *quiet, W, H, fps, ppu)
-                            continue
-                        c = propexpr.at(c, t_us - c["start_us"], self.names)
+                        if c.get("effects"):                  # (動態模糊 and 時間降噪 are effects of the clip)
+                            times = project.shutter_times(c, t_us, fps)
+                            if times:
+                                self.gl_blurred(tgt, base, c, times, W, H, fps, ppu)
+                                continue
+                            quiet = project.denoise_times(c, t_us, fps)
+                            if quiet:
+                                self.gl_denoised(tgt, base, c, *quiet, W, H, fps, ppu)
+                                continue
+                        if c.get("expr") or c.get("links"):
+                            c = propexpr.at(c, t_us - c["start_us"], self.names)
                         if c["type"] == "filter":
                             self.gl_filter_clip(tgt, base, c, W, H, fps, t_us, ppu, tracks[:i])
                         else:
@@ -1616,12 +1626,35 @@ class GLRenderer(render.Renderer):
                 return self.gl_still(comp, k, fps), False
             cw, ch = comp["width"], comp["height"]
             k = min(k, self.MATTE_MAX_PX / max(cw, ch))
+            at = render.matte_time(comp, t + mask.get("t_off", 0), fps)
+            key = None
+            if self.trust and self.gl.fx.scene is None:
+                # The same compound at the same moment and size cuts several clips of a frame (the tiles of one row, each
+                # with the row's mask): its picture is drawn once for the frame and kept until the frame is done. What is
+                # being drawn as a mask further out is part of what it is (a compound cannot cut itself).
+                key = (id(comp), k, at, fps, self.clip_dur, frozenset(self._matting), self._matte_ok)
+                kept = self.frame_mattes.get(key)
+                if kept is not None and kept[0] is comp:
+                    return kept[1], False
             lay = self.gl.layer(max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)))
-            self.gl_tracks(lay, QTransform.fromScale(k, k), comp["tracks"], cw, ch, fps,
-                           render.matte_time(comp, t + mask.get("t_off", 0), fps), k)
+            try:
+                self.gl_tracks(lay, QTransform.fromScale(k, k), comp["tracks"], cw, ch, fps, at, k)
+            except BaseException:
+                self.gl.release(lay)
+                raise
+            if key is not None and self.frame_matte_bytes + lay.bytes <= FRAME_MATTE_BYTES:
+                self.frame_mattes[key] = (comp, lay)           # (comp is held: its id is not another's while this is kept)
+                self.frame_matte_bytes += lay.bytes
+                return lay, False
             return lay, True
         finally:
             self._matting.discard(kid)
+
+    def drop_frame_mattes(self):
+        """The mask pictures kept for the frame (_gl_matte) go back to the layers to draw on."""
+        for _comp, lay in self.frame_mattes.values():
+            self.gl.release(lay)
+        self.frame_mattes, self.frame_matte_bytes = {}, 0
 
     def gl_matte_ghost(self, tgt, mask, t, disp, world, fps, opacity):
         """A compound mask's picture over the clip, to place it (as render.draw_matte_ghost)."""
