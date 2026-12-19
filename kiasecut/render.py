@@ -37,6 +37,7 @@ import json
 import math
 import os
 import pickle
+import threading
 
 import numpy as np
 from PIL.ImageQt import ImageQt
@@ -98,10 +99,14 @@ class Mips:
         im.fill(QColor(255, 0, 255))
         return im
 
+    def level_for(self, w, h):
+        """The number of the smallest level at least w x h (0, the whole picture, when none is)."""
+        return next((i for i in range(len(self.sizes) - 1, -1, -1)
+                     if self.sizes[i][0] >= w and self.sizes[i][1] >= h), 0)
+
     def at(self, w, h):
         """The smallest level at least w x h (the whole picture when none is)."""
-        n = next((i for i in range(len(self.sizes) - 1, -1, -1)
-                  if self.sizes[i][0] >= w and self.sizes[i][1] >= h), 0)
+        n = self.level_for(w, h)
         im = self.levels.get(n)
         if im is None:
             im = self.levels[n] = self._make(n)
@@ -134,6 +139,123 @@ class Mips:
             #  later, it is decoded once more - and kept then: something shows it that big)
             del self.levels[0]
         return im
+
+
+AHEAD_US = 1_000_000             # a picture is decoded this long before its clip starts (Ahead)
+AHEAD_BYTES = sysmem.scaled(192 << 20, 48 << 20)     # the most decoded pictures waiting for their frame
+AHEAD_WORKERS = 2
+AHEAD_LEFT_FRAMES = 4            # a picture nothing has wanted for this many frames is dropped (the playhead went elsewhere)
+AHEAD_KEPT_FRAMES = 30           # ... and one whose clip has been showing this long without drawing it
+
+
+class Ahead:
+    """Picture files decoded before the frame that shows them, on threads of their own (Qt lets the others run while it
+    decodes): a picture sequence is a new PNG every frame - 15 ms of a 16 ms frame at 1080p - and a clip that begins
+    brought its picture's whole decoding (0.3 s for a 4096 px one) into the frame it begins on.
+
+    The renderer says what it will want (want: a file and the size it will be asked for at), and takes a file's Mips when
+    it comes to draw it (take). What is taken is what the renderer would have made itself at that moment - Mips(path)
+    asked once for that size - so the frame is the same picture; a file decoded for another level than is asked for in
+    the end is not used."""
+
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.jobs = {}              # path -> [state ("wait", "work", "done"), w, h, the frame it is due at, the frame it was last wanted at, Mips, its level, its bytes]
+        self.skip = set()           # files decoded for a clip that showed and never drew them: not decoded ahead again
+        self.bytes = 0              # of the pictures done and not taken
+        self.frame = 0
+        self.threads = []
+        self.closed = False
+
+    def tick(self):
+        """A new frame is drawn: what was decoded and not wanted for a long while goes."""
+        with self.cv:
+            self.frame += 1
+            if not self.jobs:
+                return
+            for path, j in list(self.jobs.items()):
+                left = self.frame - j[4] > AHEAD_LEFT_FRAMES                           # (the playhead went elsewhere)
+                unused = j[0] == "done" and self.frame - j[3] > AHEAD_KEPT_FRAMES      # (its clip shows, and does not draw it)
+                if j[0] == "work" or not (left or unused):
+                    continue
+                del self.jobs[path]
+                if j[0] == "done":
+                    self.bytes -= j[7]
+                if unused and not left:
+                    if len(self.skip) > 4096:
+                        self.skip.clear()
+                    self.skip.add(path)
+            self.cv.notify_all()             # (room again)
+
+    def want(self, path, w, h, frames):
+        """path will be asked for at w x h in `frames` frames (0: now)."""
+        with self.cv:
+            j = self.jobs.get(path)
+            if j is not None:
+                j[4] = self.frame
+                if j[0] == "wait":
+                    j[1], j[2], j[3] = w, h, self.frame + frames
+                return
+            if path in self.skip or self.closed:
+                return
+            self.jobs[path] = ["wait", w, h, self.frame + frames, self.frame, None, 0, 0]
+            if len(self.threads) < AHEAD_WORKERS:
+                th = threading.Thread(target=self._work, name="pictures-ahead", daemon=True)
+                self.threads.append(th)
+                th.start()
+            self.cv.notify()
+
+    def take(self, path, w, h):
+        """The Mips of path decoded ahead for w x h, or None (not asked for, not begun, or made for another level: the caller
+        decodes it). One being decoded now is waited for."""
+        with self.cv:
+            j = self.jobs.get(path)
+            if j is None:
+                return None
+            while j[0] == "work":
+                self.cv.wait()
+            del self.jobs[path]
+            if j[0] != "done":
+                return None
+            self.bytes -= j[7]
+            self.cv.notify_all()
+            mips = j[5]
+            return mips if mips is not None and j[6] == mips.level_for(w, h) else None
+
+    def _work(self):
+        while True:
+            with self.cv:
+                while True:
+                    if self.closed:
+                        return
+                    waiting = [(j[3], k) for k, j in self.jobs.items() if j[0] == "wait"]
+                    if waiting and self.bytes < AHEAD_BYTES:
+                        break
+                    self.cv.wait()
+                path = min(waiting)[1]
+                j = self.jobs[path]
+                j[0] = "work"
+                w, h = j[1], j[2]
+            mips = n = None
+            size = 0
+            try:
+                mips = Mips(path)
+                n = mips.level_for(w, h)
+                mips.at(w, h)
+                size = sum(x.sizeInBytes() for x in mips.levels.values())
+            except Exception:                      # (the renderer reads it itself, and says what is wrong with it)
+                mips = None
+            with self.cv:
+                j[0], j[5], j[6], j[7] = "done", mips, n, size
+                self.bytes += size
+                self.cv.notify_all()
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            self.jobs.clear()
+            self.bytes = 0
+            self.cv.notify_all()
 
 
 MAX_VECTOR_PX = 4096                  # longest side of the picture a vector node is drawn into
@@ -185,6 +307,7 @@ class Renderer:
         self.video_frame = video_frame
         self.tween = tween.Frames(lambda *a: self.video_frame(*a) if self.video_frame else None)   # 補格, backwards play
         self.images = {}            # path -> Mips; (path or asset, size) -> QImage
+        self.ahead = None           # Ahead: pictures being decoded before their frame (look_ahead), made when first needed
         self.images_now = set()     # the keys of images used while this frame is drawn (begin): those are not dropped
         self.trust = False          # the view being drawn is a copy whose clips are never written into (view["shared_copy"]): begin
         self._frames_of = {}        # id(a track's clips) -> (the list, fps, the frame each starts at, the frame each ends at): frame_clips
@@ -1099,9 +1222,52 @@ class Renderer:
             self.images[path] = levels                # (used last: the one longest unused goes first)
             self.images_now.add(path)
         else:
-            levels = Mips(path)
+            levels = (self.ahead.take(path, w, h) if self.ahead is not None else None) or Mips(path)     # (decoded ahead: look_ahead)
             self.keep_image(path, levels)
         return levels.at(w, h)
+
+    def look_ahead(self, tracks, W, H, fps, t_us, ppu):
+        """The pictures the image clips of a level will ask for within AHEAD_US of t_us - and those showing now, after a
+        jump - are decoded on other threads meanwhile (Ahead). Only in a view whose clips are never written into
+        (shared_copy: the preview's): what to look for is kept by level and second. The size a picture will be asked
+        for at is worked out as gl_clip does at the clip's first moment; a clip that turns out to ask for another
+        (one that grows from nothing, an expression) decodes its picture itself, as before."""
+        sec = int(t_us // US)
+        key = ("ahead", id(tracks), sec)
+        got = self._facts.get(key)
+        if got is None or got[0] is not tracks:
+            found = []
+            near = {i: track for s in (t_us, t_us + US) for i, track in self.tracks_near(tracks, s)}
+            for track in near.values():
+                if track["kind"] == "audio" or transitions.FLAG in track or not project.visible(track, self.level):
+                    continue
+                for c in track["clips"]:
+                    if c["type"] == "image" and not c.get("asset") and not c.get("viz") and not c.get("expr") and not c.get("links") \
+                            and c["start_us"] < (sec + 2) * US and c["start_us"] + c["duration_us"] > sec * US:
+                        path = (c.get("media") or {}).get("path")
+                        if path and path not in self.missing and not svgimage.is_svg(path):
+                            found.append((c["start_us"], c["start_us"] + c["duration_us"], path, c))
+            if len(self._facts) > 20000:
+                self._facts.clear()
+            got = self._facts[key] = (tracks, found)
+        if not got[1]:
+            return
+        images = self.images
+        for start, end, path, c in got[1]:
+            if path in images or start - t_us > AHEAD_US or end <= t_us:
+                continue
+            if self.ahead is None:
+                self.ahead = Ahead()
+            t = project.stepped(c, max(0, t_us - start))
+            tf = c.get("transform") or {}
+            sx = curves.value(tf.get("scale", 1.0), t)
+            sy = curves.value(tf.get("scale_y", tf.get("scale", 1.0)), t)
+            if not sx or not sy or curves.value(tf.get("opacity", 1.0), t) <= 0:      # (nothing of it is drawn, as it is then)
+                continue
+            bw, bh = project.picture_size(c, W, H, t=t)
+            pl = c.get("place") or {}
+            self.ahead.want(path, bw * abs(sx) * ppu * pl.get("w", 1.0), bh * abs(sy) * ppu * pl.get("h", 1.0),
+                            max(0.0, (start - t_us) * fps / US))
 
     def text(self, spec, scale, canvas_h):
         """textlayout image at `scale` px per layout px; its centre is the text box centre."""
@@ -1201,6 +1367,8 @@ class Renderer:
         self.compounds = view.get("compounds") or {}
         self.texts_now = set()
         self.images_now = set()
+        if self.ahead is not None:
+            self.ahead.tick()
         self._shown = {}
         self.matte_preview = view.get("matte_preview")
         self.want_thumbs = set(view.get("thumbs") or ()) if view.get("editing") else set()
@@ -1384,6 +1552,8 @@ class Renderer:
     # -- frames -----------------------------------------------------------------------------------
     def close(self):
         """Done with, of a renderer made for one job (glrender.py's holds a context)."""
+        if self.ahead is not None:
+            self.ahead.close()
 
     def render(self, view, frame, width, height, alpha=False, margin=0.0, region=None):
         """RGB frame `frame` of a project-like view, drawn at width x height; on a transparent

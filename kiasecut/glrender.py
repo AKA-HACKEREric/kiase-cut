@@ -36,6 +36,7 @@ _QUAD = struct.Struct("8f")
 MAX_LAYER = 8192
 TEX_CACHE = 160
 FLUSH_EVERY = int(os.environ.get("KIASECUT_FLUSH", "4"))
+AHEAD = os.environ.get("KIASECUT_AHEAD", "1") != "0"       # (render.Renderer.look_ahead; 0: every picture is decoded in the frame that first draws it)
 FLAT = os.environ.get("KIASECUT_FLAT", "1") != "0"         # (see GLRenderer.flat_content; 0: every compound and group on a layer of its own)
 
 
@@ -64,6 +65,7 @@ def fit_budgets(info):
     FREE_LAYER_BYTES, FREE_LAYER_MOST = 128 << 20, 512 << 20
     GRAPH_CACHE_BYTES, TEX_CACHE_BYTES = 192 << 20, 256 << 20
     render.IMAGE_CACHE_BYTES, render.TEXT_CACHE_BYTES = 384 << 20, 96 << 20
+    render.AHEAD_BYTES = 96 << 20
     fx.TARGET_SIZES, fx.LEVEL_TARGETS, fx.LEVEL_BYTES = 5, 64, 256 << 20
     pics = sys.modules.get(__package__ + ".ui.layerpictures")       # (the window's layer list; not there in an export)
     if pics is not None:
@@ -874,6 +876,8 @@ class GLRenderer(render.Renderer):
             self.track_ctx = outer
 
     def _gl_tracks(self, tgt, base, tracks, W, H, fps, t_us, ppu):
+        if self.trust and AHEAD:
+            self.look_ahead(tracks, W, H, fps, t_us, ppu)
         for i, track, clips in self.level_shown(tracks, t_us, fps):
             for c in clips if clips is not None else transitions.shown(track, t_us, fps, W, H, self.compounds):
                 if (clips is not None or render.on_frame(c, t_us, fps)) and (not c.get("matte_only") or c["id"] in self._matte_ok):
@@ -1563,6 +1567,7 @@ class GLRenderer(render.Renderer):
         """A renderer made for one job (an export, a still, a thumbnail) is done with: its context goes, and with it every
         texture and layer it kept. (moderngl lets none of that go when the object is merely forgotten: each export left
         ~1.7 GB behind.) Not for the preview's shared one, whose pictures the window may still show."""
+        super().close()
         ctx = getattr(getattr(self, "gl", None), "ctx", None)
         if ctx is not None:
             try:
