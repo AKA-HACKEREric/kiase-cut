@@ -35,9 +35,11 @@ def _key_time(k):
 
 def value(p, t):
     """Value of parameter p at t (us from clip start)."""
-    if not is_animated(p):
-        return p if not isinstance(p, dict) else p.get("value", 0.0)
-    keys = p["keys"]
+    if not isinstance(p, dict):                         # (a plain value, as most are: a frame asks for thousands of them)
+        return p
+    keys = p.get("keys")
+    if not keys:
+        return p.get("value", 0.0)
     if (t < keys[0][0] or t > keys[-1][0]) and p.get("extrap") in EXTRAPS and len(keys) > 1:
         t, more = _extrapolate(keys, t, p["extrap"])
         if more is not None:

@@ -17,6 +17,7 @@ at v = 0 and frame buffers are read back first row first, so nothing is ever fli
 import json
 import math
 import os
+import struct
 import sys
 
 import numpy as np
@@ -31,6 +32,7 @@ BLEND_INDEX = {"normal": 0, "multiply": 1, "screen": 2, "overlay": 3, "darken": 
                "color_dodge": 6, "color_burn": 7, "hard_light": 8, "soft_light": 9, "difference": 10,
                "exclusion": 11, "add": 12}
 MASK_INDEX = {"line": 1, "mirror": 2, "circle": 3, "rectangle": 4, "compound": 5, "image": 5, "video": 5, "track": 5, "path": 5}
+_QUAD = struct.Struct("8f")
 MAX_LAYER = 8192
 TEX_CACHE = 160
 FLUSH_EVERY = int(os.environ.get("KIASECUT_FLUSH", "4"))
@@ -318,6 +320,7 @@ class GL:
         self.frame_keys = set()         # the layer sizes asked for while this frame is drawn
         self.backdrops = {}             # (w, h) -> Layer
         self.matte = None               # texture of the compound mask about to be drawn with (unit 2)
+        self.uniforms = {}              # (id(program), name) -> the value the uniform was last given (put)
         self.sent = 0                   # drawings asked for since the GPU was last told to start on them (FLUSH_EVERY)
 
     # -- textures and layers --------------------------------------------------------------------
@@ -485,27 +488,36 @@ class GL:
     # -- drawing ----------------------------------------------------------------------------------
     def _mask_uniforms(self, prog, mask, t, disp, inv_world):
         if mask is None:
-            prog["mkind"].value = 0
+            self.put(prog, "mkind", 0)
             return
         v = lambda k, d: curves.value(mask.get(k, d), t)
         kind = MASK_INDEX.get(v("kind", "rectangle"), 4)
         if kind == 5 and self.matte is None:             # (no picture to cut with: cut nothing)
-            prog["mkind"].value = 0
+            self.put(prog, "mkind", 0)
             return
-        prog["mkind"].value = kind
-        prog["minvert"].value = 1 if v("invert", False) else 0
-        prog["dev_mask"].value = mat3(inv_world * mask_frame(mask, t, disp))
+        self.put(prog, "mkind", kind)
+        self.put(prog, "minvert", 1 if v("invert", False) else 0)
+        self.put(prog, "dev_mask", mat3(inv_world * mask_frame(mask, t, disp)))
         w, h = v("w", 1.0) * disp[0], v("h", 1.0) * disp[1]
-        prog["mwh"].value = (max(w, 1e-6), max(h, 1e-6))
+        self.put(prog, "mwh", (max(w, 1e-6), max(h, 1e-6)))
         feather = v("feather", 0.0)
-        prog["msoft"].value = feather * min(w, h) / 2 if feather > 1e-3 and kind != 5 else 0.0
+        self.put(prog, "msoft", feather * min(w, h) / 2 if feather > 1e-3 and kind != 5 else 0.0)
         if kind == 5:
             self.matte.use(2)
-            prog["mtex"].value = 2
-            prog["mluma"].value = 1 if v("matte", "alpha") == "luma" else 0
+            self.put(prog, "mtex", 2)
+            self.put(prog, "mluma", 1 if v("matte", "alpha") == "luma" else 0)
+
+    def put(self, prog, name, value):
+        """prog[name] = value, sent only when it is not what the uniform has already: most of a drawing's twenty are what the
+        drawing before it set (every uniform of these programs is set through here, so what is kept is what the card has)."""
+        key = (id(prog), name)
+        if self.uniforms.get(key, self) != value:
+            prog[name].value = value
+            self.uniforms[key] = value
 
     def _quad(self, tgt, pts):
-        self.vbo.write(np.array([c for q in pts for c in (q.x(), q.y())], "f4").tobytes())
+        a, b, c, d = pts
+        self.vbo.write(_QUAD.pack(a.x(), a.y(), b.x(), b.y(), c.x(), c.y(), d.x(), d.y()))
         tgt.fbo.use()
         self.ctx.viewport = (0, 0, tgt.w, tgt.h)
 
@@ -523,12 +535,12 @@ class GL:
         r = rect.adjusted(-e, -e, e, e)
         pts = [world.map(r.topLeft()), world.map(r.topRight()), world.map(r.bottomLeft()), world.map(r.bottomRight())]
         self._quad(tgt, pts)
-        prog["cround"].value = 1 if corners else 0
+        self.put(prog, "cround", 1 if corners else 0)
         if corners:
             (fw, fh), radii = corners
-            prog["dev_clip"].value = mat3(inv)
-            prog["chalf"].value = (fw / 2, fh / 2)
-            prog["crad"].value = tuple(float(r) for r in radii)
+            self.put(prog, "dev_clip", mat3(inv))
+            self.put(prog, "chalf", (fw / 2, fh / 2))
+            self.put(prog, "crad", tuple(float(r) for r in radii))
         self._common(prog, tgt, tex, straight, inv * rect_uv(rect), opacity, 1, mask, t, disp, inv, blend)
 
     def draw_layer(self, tgt, lay, opacity=1.0, mask=None, t=0, disp=None, inv_world=None, blend=0, add=False):
@@ -537,7 +549,7 @@ class GL:
         pts = [QPointF(0, 0), QPointF(tgt.w, 0), QPointF(0, tgt.h), QPointF(tgt.w, tgt.h)]
         self._quad(tgt, pts)
         to_uv = QTransform.fromScale(1 / tgt.w, 1 / tgt.h)
-        self.composite["cround"].value = 0
+        self.put(self.composite, "cround", 0)
         self._common(self.composite, tgt, lay.tex, False, to_uv, opacity, 0, mask, t, disp, inv_world, blend, add)
 
     def draw_plane(self, tgt, lay, hd, blend=0):
@@ -546,27 +558,27 @@ class GL:
         if not ok:
             return
         self._quad(tgt, [QPointF(0, 0), QPointF(tgt.w, 0), QPointF(0, tgt.h), QPointF(tgt.w, tgt.h)])
-        self.composite["cround"].value = 0
-        self.composite["plane"].value = 1
+        self.put(self.composite, "cround", 0)
+        self.put(self.composite, "plane", 1)
         try:
             self._common(self.composite, tgt, lay.tex, False, inv * QTransform.fromScale(1 / lay.w, 1 / lay.h), 1.0, 1, None, 0, None, None, blend)
         finally:
-            self.composite["plane"].value = 0
+            self.put(self.composite, "plane", 0)
 
     def _common(self, prog, tgt, tex, straight, dev_uv, opacity, edge, mask, t, disp, inv_world, blend, add=False):
-        prog["size"].value = (tgt.w, tgt.h)
-        prog["dev_uv"].value = mat3(dev_uv)
-        prog["straight"].value = 1 if straight else 0
-        prog["edge"].value = edge
-        prog["opacity"].value = float(opacity)
+        self.put(prog, "size", (tgt.w, tgt.h))
+        self.put(prog, "dev_uv", mat3(dev_uv))
+        self.put(prog, "straight", 1 if straight else 0)
+        self.put(prog, "edge", edge)
+        self.put(prog, "opacity", float(opacity))
         self._mask_uniforms(prog, mask, t, disp, inv_world)
-        prog["tex"].value = 0
-        prog["blend"].value = blend
+        self.put(prog, "tex", 0)
+        self.put(prog, "blend", blend)
         if blend:
             back = self.backdrop(tgt)
             tgt.fbo.use()
             back.tex.use(1)
-            prog["backdrop"].value = 1
+            self.put(prog, "backdrop", 1)
             self.ctx.disable(self.mgl.BLEND)
         else:
             self.ctx.enable(self.mgl.BLEND)
@@ -583,12 +595,13 @@ class GL:
         """dst = a and b mixed by strength x mask (whole layers of dst's size; no blending)."""
         prog = self.mixer
         self._quad(dst, [QPointF(0, 0), QPointF(dst.w, 0), QPointF(0, dst.h), QPointF(dst.w, dst.h)])
-        prog["size"].value = (dst.w, dst.h)
-        prog["strength"].value = float(strength)
+        self.put(prog, "size", (dst.w, dst.h))
+        self.put(prog, "strength", float(strength))
         self._mask_uniforms(prog, mask, t, disp, inv_world)
         a.use(0)
         b.use(1)
-        prog["a_tex"].value, prog["b_tex"].value = 0, 1
+        self.put(prog, "a_tex", 0)
+        self.put(prog, "b_tex", 1)
         self.ctx.disable(self.mgl.BLEND)
         self.vao[id(prog)].render(self.mgl.TRIANGLE_STRIP)
 
@@ -598,10 +611,10 @@ class GL:
         edge pixels, repeated (as render.repeat_edges)."""
         prog = self.edger
         self._quad(dst, [QPointF(0, 0), QPointF(dst.w, 0), QPointF(0, dst.h), QPointF(dst.w, dst.h)])
-        prog["size"].value = (dst.w, dst.h)
-        prog["box"].value = tuple(edges)
+        self.put(prog, "size", (dst.w, dst.h))
+        self.put(prog, "box", tuple(edges))
         src.use(0)
-        prog["src"].value = 0
+        self.put(prog, "src", 0)
         self.ctx.disable(self.mgl.BLEND)
         self.vao[id(prog)].render(self.mgl.TRIANGLE_STRIP)
 
@@ -610,12 +623,14 @@ class GL:
         size; no blending)."""
         prog = self.coverer
         self._quad(dst, [QPointF(0, 0), QPointF(dst.w, 0), QPointF(0, dst.h), QPointF(dst.w, dst.h)])
-        prog["size"].value = (dst.w, dst.h)
-        prog["flip"].value = 1 if flip else 0
+        self.put(prog, "size", (dst.w, dst.h))
+        self.put(prog, "flip", 1 if flip else 0)
         a.use(0)
         b.use(1)
         cover.use(2)
-        prog["a_tex"].value, prog["b_tex"].value, prog["c_tex"].value = 0, 1, 2
+        self.put(prog, "a_tex", 0)
+        self.put(prog, "b_tex", 1)
+        self.put(prog, "c_tex", 2)
         self.ctx.disable(self.mgl.BLEND)
         self.vao[id(prog)].render(self.mgl.TRIANGLE_STRIP)
 
@@ -800,12 +815,10 @@ class GLRenderer(render.Renderer):
         tracks = comp["tracks"]
         if matte.get("on") or matte.get("boolean") or comp.get("anchor") or camera.on(comp.get("camera")) or self._has_camera_clips(tracks):
             return False
-        for _i, track in self.tracks_near(tracks, t_us):
-            if track["kind"] == "audio" or not project.visible(track, self.level):
-                continue
-            if transitions.FLAG in track:
+        for _i, _track, clips in self.level_shown(tracks, t_us, fps):
+            if clips is None:                         # (a track with transitions)
                 return False
-            for q in render.clips_at(track["clips"], t_us, fps):
+            for q in clips:
                 if q["type"] == "filter" or q.get("blend", "normal") != "normal" or q.get("expr") or q.get("backdrop") \
                         or q.get("fx_through") or q.get("matte_only") or lights.is_clip(q):
                     return False
@@ -861,11 +874,9 @@ class GLRenderer(render.Renderer):
             self.track_ctx = outer
 
     def _gl_tracks(self, tgt, base, tracks, W, H, fps, t_us, ppu):
-        for i, track in self.tracks_near(tracks, t_us):
-            if track["kind"] == "audio" or not project.visible(track, self.level):
-                continue
-            for c in render.clips_at(track["clips"], t_us, fps) if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
-                if render.on_frame(c, t_us, fps) and (not c.get("matte_only") or c["id"] in self._matte_ok):
+        for i, track, clips in self.level_shown(tracks, t_us, fps):
+            for c in clips if clips is not None else transitions.shown(track, t_us, fps, W, H, self.compounds):
+                if (clips is not None or render.on_frame(c, t_us, fps)) and (not c.get("matte_only") or c["id"] in self._matte_ok):
                     try:
                         times = project.shutter_times(c, t_us, fps)
                         if times:

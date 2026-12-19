@@ -187,6 +187,8 @@ class Renderer:
         self.images = {}            # path -> Mips; (path or asset, size) -> QImage
         self.images_now = set()     # the keys of images used while this frame is drawn (begin): those are not dropped
         self.trust = False          # the view being drawn is a copy whose clips are never written into (view["shared_copy"]): begin
+        self._frames_of = {}        # id(a track's clips) -> (the list, fps, the frame each starts at, the frame each ends at): frame_clips
+        self._shown = {}            # (id(a level's tracks), time, fps) -> (the tracks, level_shown's answer), for the frame being drawn
         self._asset_at = {}         # id(an asset's parameters) -> (them, what they are at every time or None); id(that) -> (it, (its SVG, its fade), ("svg", editing))
         self.texts = {}             # (spec json, scale, ..., part) -> (QImage, the whole picture's size, where the QImage lies in it)
         self.text_bytes = 0         # what they hold: an animated text makes a new picture every frame
@@ -1199,6 +1201,7 @@ class Renderer:
         self.compounds = view.get("compounds") or {}
         self.texts_now = set()
         self.images_now = set()
+        self._shown = {}
         self.matte_preview = view.get("matte_preview")
         self.want_thumbs = set(view.get("thumbs") or ()) if view.get("editing") else set()
         self.thumbs = {}
@@ -1527,6 +1530,8 @@ class Renderer:
         else the level's own cam, else - with a 相機 object somewhere in the level - the default camera (which changes nothing)."""
         if cam and cam.get("free"):
             return cam
+        if self.trust and not self._has_camera_clips(tracks):      # (no 相機 object in the level at any time: none to look for at this one,
+            return cam                                             #  on every track of every level of every frame)
         for track in reversed(tracks):
             if track["kind"] == "audio" or not project.visible(track, self.level):
                 continue
@@ -1578,6 +1583,50 @@ class Renderer:
         out = got[3].get(sec)
         if out is None:
             out = got[3][sec] = [(i, tracks[i]) for i in sorted(got[1].get(sec, set()).union(got[2]))]
+        return out
+
+    def frame_clips(self, clips, t_us, fps):
+        """clips_at(clips, t_us, fps) in a view whose clips are never written into (shared_copy): the frames each clip of
+        the list starts and ends at (as on_frame rounds them) are worked out once, and the clips showing are found among
+        those whole numbers - not by rounding the times of each clip near t_us again for every frame."""
+        got = self._frames_of.get(id(clips))
+        if got is None or got[0] is not clips or got[1] != fps:
+            if len(self._frames_of) > 60000:
+                self._frames_of.clear()
+            starts = [round(c["start_us"] * fps / US) for c in clips]
+            ends = [round((c["start_us"] + c["duration_us"]) * fps / US) for c in clips]
+            ordered = all(a <= b for a, b in zip(starts, starts[1:])) and all(a <= b for a, b in zip(ends, ends[1:]))
+            got = self._frames_of[id(clips)] = (clips, fps, starts, ends) if ordered else (clips, fps, None, None)
+        if got[2] is None:                               # (not in order - an old file: looked through)
+            return clips_at(clips, t_us, fps)
+        f = round(t_us * fps / US)
+        i, j = bisect.bisect_right(got[3], f), bisect.bisect_right(got[2], f)     # (ended by f: before i; not begun by f: from j)
+        return clips[i:j] if i < j else ()
+
+    def level_shown(self, tracks, t_us, fps):
+        """[(its number, track, its clips showing at t_us)] of the tracks of a level that draw (not sound, not hidden), in
+        order; the clips are None for a track with transitions (transitions.shown says what it shows). In a view whose
+        clips are never written into, only the tracks that show something, and the answer is kept while the frame is
+        drawn: a level is asked about twice or more (flat_content, then the drawing itself)."""
+        if not self.trust:
+            return [(i, track, None if transitions.FLAG in track else clips_at(track["clips"], t_us, fps))
+                    for i, track in self.tracks_near(tracks, t_us) if track["kind"] != "audio" and project.visible(track, self.level)]
+        key = (id(tracks), t_us, fps)
+        got = self._shown.get(key)
+        if got is not None and got[0] is tracks:
+            return got[1]
+        out = []
+        level = self.level
+        for i, track in self.tracks_near(tracks, t_us):
+            if track["kind"] == "audio" or not project.visible(track, level):
+                continue
+            if transitions.FLAG in track:
+                out.append((i, track, None))
+                continue
+            clips = self.frame_clips(track["clips"], t_us, fps)
+            if clips:
+                out.append((i, track, clips))
+        self._shown[key] = (tracks, out)                 # (tracks is held: its id is not another list's while this is kept)
         return out
 
     def _has_camera_clips(self, tracks):
