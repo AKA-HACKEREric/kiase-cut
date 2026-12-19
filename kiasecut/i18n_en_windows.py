@@ -1362,6 +1362,7 @@ TEXTS = {
     "複製關鍵幀": "Copy keyframes",
     "貼上關鍵幀（到播放頭）": "Paste keyframes (at the playhead)",
     "預覽用 GPU 繪圖（重新開啟後生效）": "Draw the preview with the GPU (after a restart)",
+    "時間線用 GPU 繪圖（片段很多時快很多；重新開啟後生效）": "Draw the timeline with the GPU (much faster with many clips; after a restart)",
     "預覽直接顯示 GPU 的畫面（省去讀回 CPU，需要上一項；重新開啟後生效）": "Show the GPU's picture directly (needs the option above; after a restart)",
     "長影片的預覽代理檔（影片每隔幾秒才有關鍵幀時，背景做一份小的暫存檔給預覽跳轉用，拖時間軸不再卡；放在緩存資料夾，匯出不受影響）": "Preview proxies for long videos with few keyframes (smoother scrubbing; exports are not affected)",
     "RAM 預覽快取（畫過的幀留在記憶體，再播放、拖到那裡時直接顯示；時間軸尺規下的綠線）": "RAM preview cache (drawn frames replay at once: the green line under the ruler)",

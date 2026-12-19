@@ -98,7 +98,7 @@ from .pentool import PenBar
 from .preview import GL_DEFAULT as PREVIEW_GL_DEFAULT, FullscreenPreview, Preview
 from .preview import base_size as preview_base_size
 from .timebase import button_text, edit_timebase
-from .timeline import MEDIA_MIME, US, Timeline, clock_code, time_text, timebase_of, timecode
+from .timeline import GL_DEFAULT as TIMELINE_GL_DEFAULT, MEDIA_MIME, US, Timeline, clock_code, time_text, timebase_of, timecode
 from .menukeys import Menu, keyed
 
 
@@ -439,6 +439,7 @@ class MainWindow(QMainWindow):
         self.sync = LiveSync(self)       # the values being changed right now (livesync.py)
         self.proj = None
         self.history = None
+        self._snapshots, self._follows = 0, None        # (preview_view: how many snapshots were made; what it found playing)
         self.path = None
         self.root = None                # the project folder (the folder of the project file)
         self.dirty = False
@@ -6311,7 +6312,7 @@ class MainWindow(QMainWindow):
         def show(col):
             for h, _ in old:
                 h["color"] = col.name()
-            self.timeline.update()
+            self.timeline.content_changed()              # (the clips' colours, which the GPU timeline keeps)
 
         col = pick_color(self, initial, title, alpha=False, live=show, anchor=anchor)
         for h, was in old:
@@ -6319,7 +6320,7 @@ class MainWindow(QMainWindow):
                 h.pop("color", None)
             else:
                 h["color"] = was
-        self.timeline.update()
+        self.timeline.content_changed()
         return col
 
     SHAPE_FAMILIES_NOT = project.BOOLEAN_NOT
@@ -7472,7 +7473,15 @@ class MainWindow(QMainWindow):
             if tracks is not view["tracks"]:
                 view = dict(view, tracks=tracks)
             view = self.sync.holds.rack_root(view, self.playhead_us())
-        return pathfollow.resolved(view)
+        follows = None
+        if self.playing:              # (asked for every frame shown: whether anything follows, looked up once while playing -
+            memo = self._follows      #  it went through every clip, 13 ms a frame with 30 000 of them - until an edit)
+            if memo is not None and memo[0] is view["tracks"] and memo[1] is view.get("compounds") and memo[2] == self._snapshots:
+                follows = memo[3]
+            else:
+                follows = pathfollow.has_followers(view)
+                self._follows = (view["tracks"], view.get("compounds"), self._snapshots, follows)
+        return pathfollow.resolved(view, follows)
 
     # -- 轉場 (transitions.py) ---------------------------------------------------------------------
     def on_transition_dropped(self, ref, cid):
@@ -7784,6 +7793,7 @@ class MainWindow(QMainWindow):
         JSON: it keeps what clips share shared (a compound's content, written out again for each of
         its clips by JSON), so an edit or a drag tick of a big project takes 1 ms instead of 70.
         Its 參考 tracks show and sound (editing): an export's copy leaves them out."""
+        self._snapshots += 1                             # (an edit reached the preview: preview_view looks again)
         v = pickle.loads(pickle.dumps(self.view(), pickle.HIGHEST_PROTOCOL))
         v["play_fps"], v["fps"], v["editing"] = self.proj["fps"], self.fps, True
         v["clear_under"] = self.inside_a_layer()
@@ -9303,6 +9313,7 @@ class MainWindow(QMainWindow):
                              root_dir=self.app_root(), autosave_custom=str(self.settings().value("autosave_dir") or ""),
                              ui_scale=ui_scale(), node_gl=str(self.settings().value("node_gl", True)).lower() not in ("false", "0"),
                              preview_gl=str(self.settings().value("preview_gl", PREVIEW_GL_DEFAULT)).lower() not in ("false", "0"),
+                             timeline_gl=str(self.settings().value("timeline_gl", TIMELINE_GL_DEFAULT)).lower() not in ("false", "0"),
                              preview_direct=str(self.settings().value("preview_direct", True)).lower() not in ("false", "0"),
                              menu_anim=menuanim.enabled, splash_extra=splash.extra_seconds(), preview_proxy=proxies.enabled,
                              language=str(self.settings().value("language", i18n.SOURCE)), new_size=default_format()[:2],
@@ -9332,6 +9343,7 @@ class MainWindow(QMainWindow):
         s.setValue("gpu", v["gpu"])
         s.setValue("node_gl", v["node_gl"])
         s.setValue("preview_gl", v["preview_gl"])
+        s.setValue("timeline_gl", v["timeline_gl"])
         s.setValue("preview_direct", v["preview_direct"])
         s.setValue("menu_anim", v["menu_anim"])
         s.setValue(splash.SETTING, v["splash_extra"])

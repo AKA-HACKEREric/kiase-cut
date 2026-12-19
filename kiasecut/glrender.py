@@ -828,7 +828,7 @@ class GLRenderer(render.Renderer):
         for i, track in enumerate(tracks):
             if track["kind"] == "audio" or not project.visible(track, self.level):
                 continue
-            for c in track["clips"] if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
+            for c in render.clips_at(track["clips"], t_us, fps) if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
                 if render.on_frame(c, t_us, fps) and (not c.get("matte_only") or c["id"] in self._matte_ok):
                     try:
                         times = project.shutter_times(c, t_us, fps)
@@ -857,7 +857,7 @@ class GLRenderer(render.Renderer):
         for i, track in enumerate(tracks):
             if track["kind"] == "audio" or not project.visible(track, self.level):
                 continue
-            for c in track["clips"] if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
+            for c in render.clips_at(track["clips"], t_us, fps) if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
                 if render.on_frame(c, t_us, fps) and (not c.get("matte_only") or c["id"] in self._matte_ok) and not camera.is_clip(c) and not lights.is_clip(c):
                     c = propexpr.at(c, t_us - c["start_us"], self.names)
                     t = project.stepped(c, t_us - c["start_us"])
@@ -1026,8 +1026,8 @@ class GLRenderer(render.Renderer):
         for track in reversed(tracks):
             if track["kind"] == "audio" or not project.visible(track, self.level):
                 continue
-            found += [lights.read(c, project.stepped(c, t_us - c["start_us"]), W, H) for c in track["clips"]
-                      if lights.is_clip(c) and render.on_frame(c, t_us, fps)]
+            found += [lights.read(c, project.stepped(c, t_us - c["start_us"]), W, H) for c in render.clips_at(track["clips"], t_us, fps)
+                      if lights.is_clip(c)]
         return lights.rig(found, H)
 
     def solid_part(self, c, t, W, H, fps):

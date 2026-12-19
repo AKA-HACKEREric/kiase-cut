@@ -457,6 +457,9 @@ def _system(dlg):
     dlg.preview_gl, preview_gl_row = _check(tr("預覽用 GPU 繪圖（重新開啟後生效）"))
     dlg.preview_gl.setChecked(init["preview_gl"])
     form.addRow(tr("預覽"), preview_gl_row)
+    dlg.timeline_gl, timeline_gl_row = _check(tr("時間線用 GPU 繪圖（片段很多時快很多；重新開啟後生效）"))
+    dlg.timeline_gl.setChecked(init["timeline_gl"])
+    form.addRow(tr("時間線"), timeline_gl_row)
     dlg.preview_direct, preview_direct_row = _check(tr("預覽直接顯示 GPU 的畫面（省去讀回 CPU，需要上一項；重新開啟後生效）"))
     dlg.preview_direct.setChecked(init["preview_direct"])
     form.addRow("", preview_direct_row)
@@ -502,7 +505,7 @@ class SettingsDialog(QDialog):
 
     def __init__(self, parent, library_dir, default_library, project_dir, autosave_min, use_gpu=True,
                  autosave_limit=30, autosave_dir="", cache_mode=workspace.CACHE_DEFAULT, cache_custom="",
-                 default_cache="", root_dir="", autosave_custom="", ui_scale=100, node_gl=True, preview_gl=True, preview_direct=True, menu_anim=True, preview_proxy=True, splash_extra=0,
+                 default_cache="", root_dir="", autosave_custom="", ui_scale=100, node_gl=True, preview_gl=True, timeline_gl=True, preview_direct=True, menu_anim=True, preview_proxy=True, splash_extra=0,
                  ram_cache=True, ram_idle=True, ram_share=25, cache_limit=10,
                  language=i18n.SOURCE, new_size=(1920, 1080), new_fps=60, export_dir="", snap_on=True, extra_pages=(), mouse_options=None):
         """mouse_options: MouseEditor's fallback / areas (another program's own 按鍵行為 page: KiaseDesign's)."""
@@ -942,7 +945,7 @@ class SettingsDialog(QDialog):
                 "ui_scale": self.ui_scale.value(), "language": self.language.currentData(),
                 "inertia": {"separate": bool(self.inertia_mode.currentData()), "all": self.inertia_all.value(),
                             **{key: box.value() for key, box in self.inertia_each.items()}},
-                "gpu": self.gpu.isChecked(), "node_gl": self.node_gl.isChecked(), "preview_gl": self.preview_gl.isChecked(), "preview_direct": self.preview_direct.isChecked(), "menu_anim": self.menu_anim.isChecked(), "splash_extra": self.splash_extra.value(), "preview_proxy": self.preview_proxy.isChecked(),
+                "gpu": self.gpu.isChecked(), "node_gl": self.node_gl.isChecked(), "preview_gl": self.preview_gl.isChecked(), "timeline_gl": self.timeline_gl.isChecked(), "preview_direct": self.preview_direct.isChecked(), "menu_anim": self.menu_anim.isChecked(), "splash_extra": self.splash_extra.value(), "preview_proxy": self.preview_proxy.isChecked(),
                 "ram_cache": self.ram_cache.isChecked(), "ram_idle": self.ram_idle.isChecked(), "ram_share": self.ram_share.value(), "cache_limit": self.cache_limit.value(), "cache_mode": self.cache_mode.currentData(),
                 "cache_custom": library.norm(self.cache_custom.text().strip()) if self.cache_custom.text().strip() else "",
                 "new_size": tuple(self.new_preset.currentData() or (self.new_width.value(), self.new_height.value())),

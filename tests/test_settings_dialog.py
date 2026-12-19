@@ -32,7 +32,7 @@ class Dialog(unittest.TestCase):
     def make(self):
         d = tempfile.mkdtemp()
         dlg = SettingsDialog(None, d, d, d, 7, use_gpu=False, autosave_limit=12, autosave_dir=d, cache_mode="project",
-                             root_dir=d, ui_scale=120, node_gl=False, preview_gl=True, preview_direct=False,
+                             root_dir=d, ui_scale=120, node_gl=False, preview_gl=True, timeline_gl=False, preview_direct=False,
                              menu_anim=False, preview_proxy=False, ram_cache=True, ram_idle=False, ram_share=40,
                              language="en", new_size=(1080, 1920), new_fps=30, export_dir=d, snap_on=False)
         self.addCleanup(shiboken6.delete, dlg)
@@ -44,7 +44,7 @@ class Dialog(unittest.TestCase):
         self.assertEqual({k: v[k] for k in v if k not in ("inertia", "habits")},
                          {"root": d, "autosave_dir": "", "library": d, "copy_library": False, "project_dir": d,
                           "autosave_min": 7, "autosave_limit": 12, "ui_scale": 120, "language": "en", "gpu": False,
-                          "node_gl": False, "preview_gl": True, "preview_direct": False, "menu_anim": False,
+                          "node_gl": False, "preview_gl": True, "timeline_gl": False, "preview_direct": False, "menu_anim": False,
                           "preview_proxy": False, "ram_cache": True, "ram_idle": False, "ram_share": 40, "cache_limit": 10,
                           "cache_mode": "project", "cache_custom": "", "new_size": (1080, 1920), "new_fps": 30,
                           "export_dir": d, "snap_on": False, "splash_extra": 0})

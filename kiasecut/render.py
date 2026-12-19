@@ -32,6 +32,7 @@ QPainter on QImage is usable from any thread, so the player renders off the UI t
 glrender.py draws the same frames on the GPU (and is used when it can be); this one is the
 reference and the fallback.
 """
+import bisect
 import json
 import math
 import os
@@ -196,6 +197,7 @@ class Renderer:
         self.thumb_memo = {}        # {effect id: {(node id, output): (signature, thumbnail)}}: pictures of nodes that did not change are not read back again
         self.level = frozenset()    # ids of the tracks a 參考 track shows on (project.level_tracks)
         self._matting = set()       # compounds being drawn as a mask now (one cannot cut itself)
+        self._facts_of, self._facts = None, {}
         self._matte_ok = frozenset()  # ids of the 只當遮罩 clips drawn now: those of the track a 軌道 mask is reading
         self.sharp = False          # a canvas zoomed in far, drawn by part (KiaseDesign): shapes and SVG pictures drawn from their
         #                             vectors at the target's own px, only where they land on it (draw_cropped), never through a
@@ -1151,6 +1153,8 @@ class Renderer:
 
     def begin(self, view):
         """Take what a frame of view needs besides its tracks."""
+        if view is not self._facts_of:                       # (what is worked out once for a view: _has_camera_clips)
+            self._facts_of, self._facts = view, {}
         self.compounds = view.get("compounds") or {}
         self.texts_now = set()
         self.matte_preview = view.get("matte_preview")
@@ -1479,12 +1483,21 @@ class Renderer:
         for track in reversed(tracks):
             if track["kind"] == "audio" or not project.visible(track, self.level):
                 continue
-            for c in reversed(track["clips"]):
-                if camera.is_clip(c) and on_frame(c, t_us, fps):
+            for c in reversed(clips_at(track["clips"], t_us, fps)):
+                if camera.is_clip(c):
                     return camera.from_clip(c, project.stepped(c, t_us - c["start_us"]))
         if camera.on(cam):
             return cam
-        return {"on": True} if camera.has_clips(tracks) else cam
+        return {"on": True} if self._has_camera_clips(tracks) else cam
+
+    def _has_camera_clips(self, tracks):
+        """camera.has_clips, once for each level of the view being drawn while its tracks keep their clips (each frame
+        looked through every clip for it): the preview is given a copy of the project made again for each change."""
+        sig = tuple((id(t["clips"]), len(t["clips"])) for t in tracks)
+        got = self._facts.get(id(tracks))
+        if got is None or got[0] is not tracks or got[1] != sig:
+            got = self._facts[id(tracks)] = (tracks, sig, camera.has_clips(tracks))
+        return got[2]
 
     def draw_tracks(self, p, tracks, W, H, fps, t_us, px_per_unit, cam=None):
         """Draw every visible clip at time t_us (us) on a W x H canvas, bottom track first; with a camera (camera.py) as planes in
@@ -1504,7 +1517,7 @@ class Renderer:
             if track["kind"] == "audio" or not project.visible(track, self.level):
                 continue
             # (轉場: inside an overlap the two clips of the junction are one stand-in clip - transitions.shown)
-            for c in track["clips"] if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
+            for c in clips_at(track["clips"], t_us, fps) if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
                 if on_frame(c, t_us, fps) and (not c.get("matte_only") or c["id"] in self._matte_ok):
                     try:
                         times = project.shutter_times(c, t_us, fps) if isinstance(p.device(), QImage) else None
@@ -1533,7 +1546,7 @@ class Renderer:
         for i, track in enumerate(tracks):
             if track["kind"] == "audio" or not project.visible(track, self.level):
                 continue
-            for c in track["clips"] if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
+            for c in clips_at(track["clips"], t_us, fps) if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
                 if on_frame(c, t_us, fps) and (not c.get("matte_only") or c["id"] in self._matte_ok) and not camera.is_clip(c) and not lights.is_clip(c):
                     c = propexpr.at(c, t_us - c["start_us"], self.names)
                     t = project.stepped(c, t_us - c["start_us"])
@@ -2610,6 +2623,54 @@ def on_frame(c, t_us, fps):
     the playhead is (start_us rounded to whole us) shows on that frame and not on its end one."""
     f = round(t_us * fps / US)
     return round(c["start_us"] * fps / US) <= f < round((c["start_us"] + c["duration_us"]) * fps / US)
+
+
+_ORDER = {}              # id(a track's clips) -> (the list, its length, its first and last clip, whether it is in order)
+ORDER_KEPT = 4096
+HALVE_FROM = 24           # (a shorter list is looked through)
+
+
+def in_order(clips):
+    """Whether a track's clips are in order of start and of end (a track keeps them so - edit.py sorts them - and none
+    inside another: a transition's overlap leaves the ends in order too). Looked at once for each list (again when it
+    gets longer or shorter or another first or last clip): an old file might not have them so."""
+    n = len(clips)
+    got = _ORDER.get(id(clips))
+    if got is not None and got[0] is clips and got[1] == n and got[2] is clips[0] and got[3] is clips[-1]:
+        return got[4]
+    ok = True
+    prev_s = prev_e = -math.inf
+    for c in clips:
+        s = c["start_us"]
+        e = s + c["duration_us"]
+        if s < prev_s or e < prev_e:
+            ok = False
+            break
+        prev_s, prev_e = s, e
+    if len(_ORDER) >= ORDER_KEPT:
+        _ORDER.clear()
+    _ORDER[id(clips)] = (clips, n, clips[0], clips[-1], ok)
+    return ok
+
+
+def _clip_end(c):
+    return c["start_us"] + c["duration_us"]
+
+
+def _clip_start(c):
+    return c["start_us"]
+
+
+def clips_at(clips, t_us, fps):
+    """The clips of a track's list that show at t_us (on_frame), in their order: found by halving, so a frame of a
+    timeline of tens of thousands of clips does not go through all of them (each frame did, for the picture, the camera
+    and the canvas boxes)."""
+    if len(clips) < HALVE_FROM or not in_order(clips):
+        return [c for c in clips if on_frame(c, t_us, fps)]
+    pad = US / fps + 1                                   # (on_frame rounds to frames: a frame either side)
+    i = bisect.bisect_left(clips, t_us - pad, key=_clip_end)
+    j = bisect.bisect_right(clips, t_us + pad, lo=i, key=_clip_start)
+    return [c for c in clips[i:j] if on_frame(c, t_us, fps)]
 
 
 def frame_count(view):

@@ -112,15 +112,18 @@ import bisect
 import copy
 import itertools
 import math
+import os
+import sys
 import time
 from collections import OrderedDict
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+                           QPolygonF, QRegion, QStaticText, QTransform)
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit, QScrollBar, QTextEdit, QToolTip, QWidget
 
-from .. import build, components, curves, edit, features, project, shortcuts, transitions, waveform
+from .. import build, components, curves, edit, features, project, sharedgl, shortcuts, transitions, waveform
 from ..session import Selection
 from ..i18n import tr
 from . import escapekey
@@ -130,6 +133,7 @@ from .params import param_menu
 from .menukeys import Menu
 from .speedcurve import s_of, y_of
 from .wrapdrag import WrapDrag
+from . import timeline_gl
 
 US = 1_000_000
 GLIDE_SCALE = 0.5             # how far the view glides on after a middle-button drag or two fingers: half of what the other views do
@@ -151,6 +155,7 @@ WAVE_BYTES = 64 << 20                                # kept up to about this muc
 # a clip is filled with its colour at this alpha and outlined in the colour itself, so even a
 # light colour leaves its name readable
 FILL_ALPHA = 0x50
+LABEL_INK, LABEL_DIM = QColor("#ffffff"), QColor("#9a9aa0")      # a clip's name, on a shown / a hidden (muted) track
 LOST_COLOR = "#e0433f"          # a clip whose file is not there
 
 
@@ -170,6 +175,38 @@ def clip_color(c, track=None):
     """A clip's colour: its own, else its track's (a coloured track colours the clips that
     keep the default), else the default for its kind."""
     return QColor(c.get("color") or (track or {}).get("color") or COLORS.get(clip_kind(c), "#555"))
+
+
+def _start(c):
+    return c["start_us"]
+
+
+def _end(c):
+    return c["start_us"] + c["duration_us"]
+
+
+def span(clips, lo, hi, at=0):
+    """(i, j): clips[i:j] are those of a track that reach into lo .. hi (us; at: where the track's time 0 is on the
+    timeline), found by halving - a track keeps its clips in order and none inside another (a transition's overlap
+    leaves their ends in order too), so a timeline of a hundred thousand clips is not walked to paint or hit a few."""
+    i = bisect.bisect_left(clips, lo - at, key=_end)
+    while i > 0 and _end(clips[i - 1]) >= lo - at:     # (equal ends: the first of them)
+        i -= 1
+    return i, bisect.bisect_right(clips, hi - at, lo=i, key=_start)
+
+
+def _kind_flags(c):
+    """What makes a clip show more than its bar when narrow (timeline_gl.TrackArrays)."""
+    f = 0
+    if c.get("type") in ("audio", "video"):
+        f |= timeline_gl.SOUND
+    if c.get("beat", {}).get("on"):
+        f |= timeline_gl.BEAT
+    if c.get("type") == "group":
+        f |= timeline_gl.GROUP
+    if c.get("matte_only"):
+        f |= timeline_gl.MATTE
+    return f
 
 
 def clip_kind(c):
@@ -332,7 +369,33 @@ def time_text(us, fps, tb=None):
     return beat_code(us, on_frames(tb, fps)) if tb and tb.get("kind") == "bpm" else timecode(us, fps)
 
 
-class Timeline(QWidget):
+# 時間線用 GPU 繪圖 when the setting was never touched (not on a tablet: see preview.GL_DEFAULT - what lies under a
+# QOpenGLWidget is painted again with it there)
+GL_DEFAULT = sys.platform != "android"
+
+
+def _gl_wanted():
+    """Whether the timeline is drawn on the GPU (a QOpenGLWidget, its clips' bars in one draw: timeline_gl.py; 設定 >
+    時間線用 GPU 繪圖, read once at start - it fixes the base class)."""
+    if os.environ.get("KIASECUT_TIMELINE_GL", "1") == "0" or not sharedgl.widgets_supported():
+        return False
+    try:
+        import moderngl  # noqa: F401
+        from PySide6.QtCore import QSettings
+        return str(QSettings("KiaseCut", "KiaseCut").value("timeline_gl", GL_DEFAULT)).lower() not in ("false", "0")
+    except Exception:
+        return False
+
+
+try:
+    from PySide6.QtOpenGLWidgets import QOpenGLWidget
+    GL_TIMELINE = _gl_wanted()
+except ImportError:
+    GL_TIMELINE = False
+_Surface = QOpenGLWidget if GL_TIMELINE else QWidget
+
+
+class Timeline(_Surface):
     mouse_area = "timeline"                          # (按鍵行為: mousemap.py)
     seekRequested = Signal(int)                      # frame
     clipSelected = Signal(object)                    # clip dict or None (the primary selection)
@@ -409,7 +472,19 @@ class Timeline(QWidget):
         self.drag = None
         self.mark_in = self.mark_out = None        # export range, frames
         self.setMinimumHeight(220)
-        self.setAttribute(Qt.WA_OpaquePaintEvent)         # (it fills itself: what lies under it is not painted each time the playhead moves)
+        self._bound_now = None                     # (while painting) _bound()
+        self._dirty = None                         # (GPU) what update() asked to repaint: a QRect, True (all), None (nothing asked)
+        self._drawn_on = None                      # (GPU) the framebuffer the last paint went into: another one starts empty
+        self._arrays = {}                          # id(track) -> timeline_gl.TrackArrays (GPU drawing)
+        # (the base class is QOpenGLWidget then; a test that made its offscreen QApplication after importing this has one
+        # too, where Qt cannot show it: drawn as a plain widget would be)
+        self.gl = GL_TIMELINE and sharedgl.widgets_supported()
+        if self.gl:
+            self.setFormat(sharedgl.widget_format())
+            self.setUpdateBehavior(QOpenGLWidget.PartialUpdate)     # (what is not repainted stays: the playhead's strip alone)
+            self._renderer = timeline_gl.Renderer()
+        else:
+            self.setAttribute(Qt.WA_OpaquePaintEvent)     # (it fills itself: what lies under it is not painted each time the playhead moves)
         self.setMouseTracking(True)
         # fingers: what is dragged in the tracks - a clip, or empty space (a box that picks clips) - is let go by a hold (a clip goes
         # white from it), and a finger that moves first scrolls the view; the ruler selects time once held (and moves the playhead
@@ -451,6 +526,17 @@ class Timeline(QWidget):
         self._wave_bytes = 0
         self.peaksReady.connect(self._on_peaks)
 
+    def content_changed(self):
+        """Clips changed where the timeline was not told (set_project tells it): a colour being picked, say. The arrays
+        the GPU draws the clips from are made again."""
+        self._arrays.clear()
+        self.update()
+
+    def gl_finish(self):
+        """Wait for the GPU to have drawn (measurements)."""
+        if self.gl:
+            self._renderer.finish(self)
+
     def set_peaks(self, peaks):
         self.peaks = peaks
         self._waves.clear()
@@ -470,10 +556,11 @@ class Timeline(QWidget):
         """Clip ids to mark: own lack a file of theirs (red), holding have such a clip inside."""
         if (own, holding) != (self.lost_ids, self.lost_inside):
             self.lost_ids, self.lost_inside = own, holding
-            self.update()
+            self.content_changed()
 
     def set_project(self, proj, keep_view=False):
         self.proj = proj
+        self._arrays.clear()
         if proj is None:                                    # (the project was closed)
             self.rows, self.drag, self.selected_id, self.scroll_y, self.scroll_s = [], None, None, 0, 0
             self.picked_transition = None
@@ -539,6 +626,8 @@ class Timeline(QWidget):
 
     def locked_ids(self):
         """Clips on locked tracks: they can never be selected."""
+        if not any(project.locked(t) for t in self.rows):
+            return set()
         here = {k["id"] for k in self.level_clips()}
         return {c["id"] for t in self.rows if project.locked(t) for c in project.walk_clips([t]) if c["id"] in here}
 
@@ -562,7 +651,40 @@ class Timeline(QWidget):
 
     @property
     def selected(self):
-        return next((c for c in self.level_clips() if c["id"] == self.selected_id), None)
+        """The primary selected clip. Remembered with the track it was found on while it is still there (asked on every
+        mouse move: finding it walked every clip of the level)."""
+        sid = self._primary
+        if sid is None:
+            return None
+        memo = self.__dict__.get("_sel_memo")
+        if memo is not None and memo[0] == sid and memo[1]["id"] == sid:
+            c, clips = memo[1], memo[2]["clips"]
+            a, b = span(clips, c["start_us"], c["start_us"])
+            if any(k is c for k in clips[a:b]) and (any(t is memo[2] for t in self.rows)      # (a row's: no walk into groups)
+                                                    or any(t is memo[2] for t in self._level_tracks())):
+                return c
+        for t in self._level_tracks():
+            for c in t["clips"]:
+                if c["id"] == sid:
+                    self._sel_memo = (sid, c, t)
+                    return c
+        return None
+
+    def _row_of(self, c, by_id=False):
+        """The row whose track holds clip c (itself; by_id: or a clip of its id), or None. Looked for where its start is
+        in each track (`c in clips` compared it with every clip of the timeline, dict by dict)."""
+        for i, t in enumerate(self.rows):
+            clips = t["clips"]
+            a, b = span(clips, c["start_us"], c["start_us"])
+            if any(k is c or (by_id and k["id"] == c["id"]) for k in clips[a:b]):
+                return i
+        if by_id:                                        # (a copy whose times are not the clip's)
+            return next((i for i, t in enumerate(self.rows) if any(k["id"] == c["id"] for k in t["clips"])), None)
+        return None
+
+    def _level_tracks(self):
+        """The rows and the tracks inside their groups (project.all_tracks), with the groups found by type alone."""
+        return project.all_tracks(self.rows)
 
     def select(self, clip):
         if clip and clip["id"] in self.locked_ids():
@@ -704,6 +826,8 @@ class Timeline(QWidget):
         tracks, top one first, each followed by the lanes of the open groups on it; abs0 is
         where the group's content time 0 is on the timeline, lo - hi the part of it the group shows."""
         out, lh = [], self.lane_h()
+        if not self.open_groups:
+            return out
 
         def walk(g, y, at):                              # at: where g starts on the timeline
             abs0 = at - g.get("source_start_us", 0)
@@ -875,6 +999,14 @@ class Timeline(QWidget):
                 self.update_hbar()
             finally:
                 self._syncing_hbar = False
+        if self.__dict__.get("gl"):                  # (a GL widget is always painted whole: what is to change is kept here)
+            if not args or self._dirty is True:
+                self._dirty = True
+            else:
+                r = QRect(*args) if len(args) == 4 else QRect(args[0]) if isinstance(args[0], (QRect, QRectF)) else None
+                self._dirty = True if r is None else r if self._dirty is None else self._dirty.united(r)
+            super().update()
+            return
         super().update(*args)
 
     def update_hbar(self):
@@ -887,7 +1019,7 @@ class Timeline(QWidget):
         if not on:
             return
         view_s = max(0.001, (self.width() - self.header_w) / self.px_per_s)
-        end_s = max((c["start_us"] + c["duration_us"] for t in self.rows for c in t["clips"]), default=0) / US
+        end_s = max((_end(t["clips"][-1]) for t in self.rows if t["clips"]), default=0) / US    # (clips in order: each track's last)
         total = max(end_s, self.scroll_s + view_s) + view_s / 2
         self.hbar.blockSignals(True)
         self.hbar.setRange(0, round((total - view_s) * 1000))
@@ -1067,7 +1199,9 @@ class Timeline(QWidget):
         if pos.y() >= self.tops[row] + self.base_h(row):    # (the lanes of open groups)
             return row, None, None
         edge = EDGE_PX * touch.scale()
-        for c in self.rows[row]["clips"]:
+        clips = self.rows[row]["clips"]
+        a, b = span(clips, self._sec(pos.x() - edge) * US, self._sec(pos.x() + edge) * US)
+        for c in clips[a:b]:
             x0 = self._x(c["start_us"] / US)
             x1 = self._x((c["start_us"] + c["duration_us"]) / US)
             if x0 - edge / 2 <= pos.x() <= x1 + edge / 2:
@@ -1405,9 +1539,27 @@ class Timeline(QWidget):
 
     # -- painting -------------------------------------------------------------------------------
     def paintEvent(self, e):
+        r, engine = e.rect(), None
+        if self.gl:
+            # a GL widget is painted whole, and keeps what it had (PartialUpdate): only what update() was told changes is
+            # painted again (a system clip keeps the rest - the playhead moving repaints its strip, as a plain widget does);
+            # a paint nobody asked for (shown, resized, another window's context) is a whole one
+            where = (self.context(), self.defaultFramebufferObject(), self.width(), self.height(), self.devicePixelRatioF())
+            dirty, self._dirty = self._dirty, None
+            r = self.rect()
+            if isinstance(dirty, QRect) and where == self._drawn_on:
+                r = dirty.intersected(self.rect())
+                if r.isEmpty():
+                    return
+                dpr = self.devicePixelRatioF()
+                engine = self.paintEngine()
+                engine.setSystemClip(QRegion(math.floor(r.x() * dpr), math.floor(r.y() * dpr),
+                                             math.ceil(r.width() * dpr) + 1, math.ceil(r.height() * dpr) + 1))
+            self._drawn_on = where
         p = QPainter(self)
-        r = e.rect()
         self.paint_span = (r.left(), r.right() + 1)  # (clips and headers outside it are not drawn)
+        self.paint_rect = r
+        self._bound_now = self._bound()              # (asked for every clip's label: once a paint)
         try:
             self._paint(p)
             if self.proj:                            # the line that sets the track headers' width
@@ -1417,7 +1569,10 @@ class Timeline(QWidget):
                 p.fillRect(QRectF(x - 5, RULER_H / 2 - 6, 1, 12), QColor("#5a5a62"))
         finally:
             p.end()                                  # never leave the painter open on an error
+            if engine is not None:
+                engine.setSystemClip(QRegion())
             self.paint_span = (-math.inf, math.inf)
+            self._bound_now = None
 
     def _paint_beat_ruler(self, p, w):
         """The ruler on a BPM timebase (時基): a line on every bar - every 2, 4, 8 ... bars when
@@ -1516,9 +1671,12 @@ class Timeline(QWidget):
         group = self.drag["ids"] if self.drag and self.drag["moved"] and self.drag["mode"] == "group" else ()
         trims = self.drag["trim_ids"] - {dragged["id"]} if dragged and self.drag.get("trim_ids") else ()
         tracks = self.proj["tracks"]
-        level = {id(t) for t in project.all_tracks(tracks)}     # (參考 tracks are shown while edited)
+        level = ({id(t) for t in project.all_tracks(tracks)}     # (參考 tracks are shown while edited; only they ask: not
+                 if any(t.get("reference") for t in self.rows) else ())   #  a walk over every clip for each paint)
         p.save()
         p.setClipRect(QRectF(0, RULER_H, w, self.height() - RULER_H))
+        bodies, later = timeline_gl.Bodies(), []
+        batch = self.gl and not self._renderer.failed
         for i, track in enumerate(self.rows):
             if self.tops[i] > self.height() or self.tops[i] + self.row_h(i) < RULER_H:
                 continue
@@ -1572,27 +1730,30 @@ class Timeline(QWidget):
             seen_lo = self._sec(max(self.header_w, self.paint_span[0] - 12 - 1)) * US      # (the clips outside what is painted are not even asked: a
             seen_hi = self._sec(min(self.width(), self.paint_span[1] + 12 + 1)) * US      # long timeline has hundreds, _draw_clip says no to each)
             base_h = self.base_h(i)
-            for c in track["clips"]:
-                if c["start_us"] > seen_hi or c["start_us"] + c["duration_us"] < seen_lo:
-                    continue
-                if copying or (c is not dragged and c["id"] not in group and c["id"] not in trims):
+            hidden = set() if copying else ({dragged["id"]} if dragged else set()) | set(group) | set(trims)
+            if batch:                                          # the bars all at once, after every row's background
+                later.append((i, track, dim, self._gather(bodies, i, track, dim, seen_lo, seen_hi, hidden), (seen_lo, seen_hi, hidden)))
+                continue
+            clips = track["clips"]
+            a, b = span(clips, seen_lo, seen_hi)
+            for c in clips[a:b]:
+                if c["id"] not in hidden:
                     self._draw_clip(p, c, y, c["start_us"], c["duration_us"], track=track, h=base_h, dim=dim, row=i)
-            self._draw_lanes(p, i, dim)
-            if transitions.FLAG in track:                      # 轉場: the blocks on its junctions
-                self._draw_transitions(p, i)
-            if track.get("reference"):                         # 參考: dashed lines along its row
-                p.save()
-                p.setClipRect(QRectF(self.header_w, RULER_H, w - self.header_w, self.height() - RULER_H))
-                p.setPen(QPen(QColor(REF_COLOR), 1, Qt.DashLine))
-                p.drawLine(QPointF(self.header_w, y + 0.5), QPointF(w, y + 0.5))
-                p.drawLine(QPointF(self.header_w, y + h - 2.5), QPointF(w, y + h - 2.5))
-                p.restore()
-            if project.locked(track):                          # locked: hatched over, nothing to grab
-                p.save()
-                p.setClipRect(QRectF(self.header_w, RULER_H, w - self.header_w, self.height() - RULER_H))
-                p.fillRect(QRectF(self.header_w, y, w - self.header_w, h - 2), QBrush(QColor(0, 0, 0, 70)))
-                p.fillRect(QRectF(self.header_w, y, w - self.header_w, h - 2), QBrush(QColor(255, 255, 255, 26), Qt.BDiagPattern))
-                p.restore()
+            self._paint_row_rest(p, i, track, dim)
+        if batch:
+            pr = self.paint_rect
+            x0, x1 = max(self.header_w, pr.left()), min(w, pr.right() + 1)
+            y0, y1 = max(RULER_H, pr.top()), min(self.height(), pr.bottom() + 1)
+            drawn = x1 <= x0 or y1 <= y0 or self._renderer.draw(self, p, bodies.array(), (x0, y0, x1 - x0, y1 - y0))
+            for i, track, dim, shown, (lo_us, hi_us, hidden) in later:
+                y, base_h = self.tops[i], self.base_h(i)
+                if not drawn:                                  # (the GPU could not: every clip by the painter, as without it)
+                    clips = track["clips"]
+                    a, b = span(clips, lo_us, hi_us)
+                    shown = [c for c in clips[a:b] if c["id"] not in hidden]
+                for c in shown:                                # (what is on them: names, waveforms ...)
+                    self._draw_clip(p, c, y, c["start_us"], c["duration_us"], track=track, h=base_h, dim=dim, row=i, body=not drawn)
+                self._paint_row_rest(p, i, track, dim)
         self._paint_into(p)
         self._paint_track_drag(p)
         if group:                                         # the moving clips, on the rows they will land on
@@ -1647,7 +1808,7 @@ class Timeline(QWidget):
         if self.drop_clip is not None:
             lit = self.replace_lit() if self.drop_replace else [self.drop_clip]
             for c in lit:
-                row = next((i for i, t in enumerate(self.rows) if c in t["clips"]), None)
+                row = self._row_of(c)
                 if row is None:
                     continue
                 x0 = max(self._x(c["start_us"] / US), self.header_w)
@@ -1693,6 +1854,113 @@ class Timeline(QWidget):
             p.setPen(QPen(QColor("#ff6b6d") if grab else theme.q("danger"), 3 if grab else 2))
             p.drawLine(int(x), 0, int(x), self.height())
 
+    def _paint_row_rest(self, p, i, track, dim):
+        """What is drawn over a row's clips: the lanes of its open groups, its transitions, the marks of a 參考 or locked track."""
+        w, y, h = self.width(), self.tops[i], self.row_h(i)
+        self._draw_lanes(p, i, dim)
+        if transitions.FLAG in track:                      # 轉場: the blocks on its junctions
+            self._draw_transitions(p, i)
+        if track.get("reference"):                         # 參考: dashed lines along its row
+            p.save()
+            p.setClipRect(QRectF(self.header_w, RULER_H, w - self.header_w, self.height() - RULER_H))
+            p.setPen(QPen(QColor(REF_COLOR), 1, Qt.DashLine))
+            p.drawLine(QPointF(self.header_w, y + 0.5), QPointF(w, y + 0.5))
+            p.drawLine(QPointF(self.header_w, y + h - 2.5), QPointF(w, y + h - 2.5))
+            p.restore()
+        if project.locked(track):                          # locked: hatched over, nothing to grab
+            p.save()
+            p.setClipRect(QRectF(self.header_w, RULER_H, w - self.header_w, self.height() - RULER_H))
+            p.fillRect(QRectF(self.header_w, y, w - self.header_w, h - 2), QBrush(QColor(0, 0, 0, 70)))
+            p.fillRect(QRectF(self.header_w, y, w - self.header_w, h - 2), QBrush(QColor(255, 255, 255, 26), Qt.BDiagPattern))
+            p.restore()
+
+    # -- GPU drawing (timeline_gl.py) -------------------------------------------------------------
+    def _track_arrays(self, track):
+        arr = self._arrays.get(id(track))
+        if arr is None or not arr.ok(track["clips"]):
+            arr = self._arrays[id(track)] = timeline_gl.TrackArrays(
+                track["clips"], lambda c: COLORS.get(clip_kind(c), "#555"), _kind_flags)
+        return arr
+
+    def _gather(self, bodies, i, track, dim, lo_us, hi_us, hidden):
+        """Row i's clips between lo_us and hi_us as bars for the GPU (added to bodies), as _draw_clip would draw them;
+        returns the clips that show more than their bar at this zoom (their names, waveforms ...: painted over them)."""
+        arr = self._track_arrays(track)
+        a, b = arr.span(lo_us, hi_us)
+        if a >= b:
+            return []
+        clips, n, w, hw = track["clips"], b - a, self.width(), self.header_w
+        x0 = hw + (arr.start[a:b] / US - self.scroll_s) * self.px_per_s
+        x1 = hw + (arr.end[a:b] / US - self.scroll_s) * self.px_per_s
+        h = self.base_h(i)
+        left = np.maximum(x0, hw) + 0.5
+        width = np.maximum(1.0, x1 - np.maximum(x0, hw) - 1)
+        rgb = arr.kind_rgb[a:b].copy()
+        if track.get("color"):
+            q = QColor(track["color"])
+            rgb[:] = (q.redF(), q.greenF(), q.blueF())
+        own = arr.has_own[a:b]
+        rgb[own] = arr.own[a:b][own]
+        flags = np.where(x0 < hw, timeline_gl.CUT_L, 0) | np.where(x1 > w, timeline_gl.CUT_R, 0)
+        sel = np.zeros(n, bool)
+        keep = np.ones(n, bool)
+        special = np.zeros(n, bool)               # (never a sliver: _draw_clip's own exceptions)
+
+        def mark(ids, into):                      # (by the ids, or by the clips in view when they are fewer: every clip of a
+            if len(ids) <= n:                     #  timeline picked, or missing, is not looked up for every row)
+                for cid in ids:
+                    k = arr.where(cid)
+                    if k is not None and a <= k < b:
+                        into[k - a] = True
+            else:
+                into[:] = [c["id"] in ids for c in clips[a:b]]
+        mark(self.selected_ids, sel)
+        if self.lost_ids:
+            lost = np.zeros(n, bool)
+            mark(self.lost_ids, lost)
+            q = QColor(LOST_COLOR)
+            rgb[lost] = (q.redF(), q.greenF(), q.blueF())
+            special |= lost
+        if hidden:
+            gone = np.zeros(n, bool)
+            mark(hidden, gone)
+            keep &= ~gone
+        lit = np.zeros(n, bool)
+        if self.lit_id is not None:
+            mark((self.lit_id,), lit)
+        if dim:
+            rgb /= 2.2                            # (QColor.darker(220): its value / 2.2)
+        else:
+            matte = (arr.kflags[a:b] & timeline_gl.MATTE) != 0      # 只當遮罩: dimmed as _draw_clip does
+            rgb[matte] /= 2.2
+        beat = (arr.kflags[a:b] & timeline_gl.BEAT) != 0
+        special |= sel | lit | beat
+        flags |= np.where(sel, timeline_gl.SEL, 0) | np.where(lit, timeline_gl.LIT, 0)
+        flags |= np.where((width < 4) & ~special, timeline_gl.SLIVER, 0)
+        inst = np.empty((n, timeline_gl.STRIDE), np.float32)
+        y = self.tops[i] + 3
+        inst[:, 0] = left
+        inst[:, 1] = y
+        inst[:, 2] = left + width
+        inst[:, 3] = y + h - 8
+        inst[:, 4:7] = rgb
+        inst[:, 7] = np.where(sel, FILL_ALPHA * 3 // 2, FILL_ALPHA) / 255
+        inst[:, 8:11] = rgb
+        inst[:, 11] = 1.0
+        inst[:, 12] = flags
+        bodies.add(inst[keep])
+        # more than a bar: a name (wider than 24 px), a waveform / volume line / beat ticks (6 px), a group's button,
+        # the selected clip's keyframes
+        kf = arr.kflags[a:b]
+        more = (width > 24) | ((width >= 6) & ((kf & (timeline_gl.SOUND | timeline_gl.BEAT)) != 0))
+        if self._primary is not None:
+            k = arr.where(self._primary)
+            if k is not None and a <= k < b:
+                more[k - a] = True
+        if self.lit_id is not None:
+            more |= lit
+        return [clips[a + k] for k in np.flatnonzero(more & keep)]
+
     def _paint_markers(self, p, w):
         """Marker flags on the ruler (a dragged one where it is going), lines down the tracks."""
         d = self.drag if self.drag and self.drag["mode"] == "marker" else None
@@ -1712,6 +1980,36 @@ class Timeline(QWidget):
             p.setBrush(col)
             p.drawPolygon(flag)
             p.setBrush(Qt.NoBrush)
+
+    LABELS_KEPT = 4096
+
+    def _draw_label(self, p, r, text):
+        """A clip's name in r (QRectF), as drawText(r, AlignVCenter) - from a QStaticText kept for it (laid out once:
+        drawText lays the words out each time, half of what a zoomed-in timeline's paint cost), clipped only where it
+        is wider than r."""
+        font = p.font()
+        fk = self.__dict__.get("_font_key")
+        if fk is None or fk[0] != font:              # (QFont.key() is slow: the font is the same for every label)
+            fk = self._font_key = (QFont(font), font.key())
+        key = (text, fk[1])
+        kept = self.__dict__.setdefault("_labels", OrderedDict())
+        st = kept.get(key)
+        if st is None:
+            st = kept[key] = QStaticText(text)
+            st.setTextFormat(Qt.PlainText)
+            st.setPerformanceHint(QStaticText.AggressiveCaching)
+            st.prepare(QTransform(), p.font())
+            if len(kept) > self.LABELS_KEPT:
+                kept.popitem(last=False)
+        size = st.size()
+        at = QPointF(r.left(), r.top() + (r.height() - size.height()) / 2)
+        if size.width() <= r.width() and size.height() <= r.height() + 0.5:
+            p.drawStaticText(at, st)
+        else:
+            p.save()
+            p.setClipRect(r, Qt.IntersectClip)
+            p.drawStaticText(at, st)
+            p.restore()
 
     @staticmethod
     def clip_label(c):
@@ -1863,7 +2161,9 @@ class Timeline(QWidget):
         p.drawPolygon(QPolygonF(pts))
         p.restore()
 
-    def _draw_clip(self, p, c, y, start, dur, ghost=False, track=None, h=TRACK_H, dim=False, lead=0, row=None):
+    def _draw_clip(self, p, c, y, start, dur, ghost=False, track=None, h=TRACK_H, dim=False, lead=0, row=None, body=True):
+        """One clip at start us for dur on a row at y, h tall. body False: all but its bar (fill, outline, the white of
+        a finger's hold) - the GPU drew that (timeline_gl.py)."""
         w = self.width()
         x0, x1 = self._x(start / US), self._x((start + dur) / US)
         lo, hi = self.paint_span
@@ -1878,69 +2178,72 @@ class Timeline(QWidget):
         near.setRight(max(near.left() + 1.0, min(r.right(), min(w, hi) + SEEN_PAD)))
         kind = clip_kind(c)
         lost = c["id"] in self.lost_ids
-        col = QColor(LOST_COLOR) if lost else clip_color(c, track)
         sel = c["id"] in self.selected_ids
         dim = dim or bool(c.get("matte_only"))           # 只當遮罩: not drawn, only read by masks
-        if dim:
-            col = col.darker(220)
-        # the colour on the outline, a see-through tint of it inside (FILL_ALPHA): light
-        # colours no longer swallow the name; a selected clip is tinted a little more, outlined white
-        fill = QColor(col)
-        fill.setAlpha(FILL_ALPHA * (3 if sel else 2) // 2 * (3 if ghost else 4) // 4)
-        edge = QColor(col)
-        edge.setAlpha(190 if ghost else 255)
+        if body:
+            col = QColor(LOST_COLOR) if lost else clip_color(c, track)
+            if dim:
+                col = col.darker(220)
+            # the colour on the outline, a see-through tint of it inside (FILL_ALPHA): light
+            # colours no longer swallow the name; a selected clip is tinted a little more, outlined white
+            fill = QColor(col)
+            fill.setAlpha(FILL_ALPHA * (3 if sel else 2) // 2 * (3 if ghost else 4) // 4)
+            edge = QColor(col)
+            edge.setAlpha(190 if ghost else 255)
         if r.width() < 4 and not (sel or ghost or lost or c["id"] == self.lit_id or c.get("beat", {}).get("on")):
-            p.fillRect(near, edge)                       # (a sliver - a long project zoomed out: its outline would be all there is to it)
+            if body:
+                p.fillRect(near, edge)                       # (a sliver - a long project zoomed out: its outline would be all there is to it)
             return
-        p.setBrush(fill)
-        p.setPen(Qt.NoPen)
-        p.drawRect(near)
-        p.setBrush(Qt.NoBrush)
-        def outline(fade=1.0):
-            if sel:
-                faded = QColor(edge)
-                faded.setAlpha(round(edge.alpha() * fade))
-                p.setPen(QPen(faded, 4))
-                p.drawRect(near.adjusted(1, 1, -1, -1))
-                white = QColor("#ffffff")
-                white.setAlpha(round(255 * fade))
-                p.setPen(QPen(white, 1.5))
-            else:
-                faded = QColor(edge)
-                faded.setAlpha(round(edge.alpha() * fade))
-                p.setPen(QPen(faded, 2))
-            p.drawRect(near.adjusted(1, 1, -1, -1))
-
-        cut_l, cut_r = x0 < self.header_w, x1 > w          # (it goes on out of view: that side has no edge)
-        if cut_l or cut_r:
-            strip = 5.0
-            top, tall = r.top() - 4, r.height() + 8
-            left = r.left() + (strip if cut_l else 0)
-            right = r.right() - (strip if cut_r else 0)
-            bw = 4.0 if sel else 2.0
-
-            def only(rect, fade=1.0):                      # (outline() inside rect alone)
-                p.save()
-                p.setClipRect(rect, Qt.IntersectClip)
-                outline(fade)
-                p.restore()
-
-            only(QRectF(left, top, right - left, tall))
-            for on, sx, inner in ((cut_l, r.left(), r.left() + strip), (cut_r, r.right() - strip, r.right() - strip - bw - 0.5)):
-                if on:
-                    only(QRectF(sx, top, strip, tall), 0.0)
-                    bx, ex = (sx + bw + 0.5, sx + strip) if sx == r.left() else (sx, sx + strip - bw - 0.5)
-                    only(QRectF(bx, top, ex - bx, bw + 3))                    # (the top and bottom lines stay whole:
-                    only(QRectF(bx, r.bottom() - bw - 2, ex - bx, bw + 6))    # only the side is fainter)
-        else:
-            outline()
-        if c["id"] == self.lit_id and not ghost:                 # (held by a finger: white, and it is let go to be dragged)
+        if body:
+            p.setBrush(fill)
             p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 120))
             p.drawRect(near)
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor("#ffffff"), 2))
-            p.drawRect(near.adjusted(1, 1, -1, -1))
+            def outline(fade=1.0):
+                if sel:
+                    faded = QColor(edge)
+                    faded.setAlpha(round(edge.alpha() * fade))
+                    p.setPen(QPen(faded, 4))
+                    p.drawRect(near.adjusted(1, 1, -1, -1))
+                    white = QColor("#ffffff")
+                    white.setAlpha(round(255 * fade))
+                    p.setPen(QPen(white, 1.5))
+                else:
+                    faded = QColor(edge)
+                    faded.setAlpha(round(edge.alpha() * fade))
+                    p.setPen(QPen(faded, 2))
+                p.drawRect(near.adjusted(1, 1, -1, -1))
+
+            cut_l, cut_r = x0 < self.header_w, x1 > w          # (it goes on out of view: that side has no edge)
+            if cut_l or cut_r:
+                strip = 5.0
+                top, tall = r.top() - 4, r.height() + 8
+                left = r.left() + (strip if cut_l else 0)
+                right = r.right() - (strip if cut_r else 0)
+                bw = 4.0 if sel else 2.0
+
+                def only(rect, fade=1.0):                      # (outline() inside rect alone)
+                    p.save()
+                    p.setClipRect(rect, Qt.IntersectClip)
+                    outline(fade)
+                    p.restore()
+
+                only(QRectF(left, top, right - left, tall))
+                for on, sx, inner in ((cut_l, r.left(), r.left() + strip), (cut_r, r.right() - strip, r.right() - strip - bw - 0.5)):
+                    if on:
+                        only(QRectF(sx, top, strip, tall), 0.0)
+                        bx, ex = (sx + bw + 0.5, sx + strip) if sx == r.left() else (sx, sx + strip - bw - 0.5)
+                        only(QRectF(bx, top, ex - bx, bw + 3))                    # (the top and bottom lines stay whole:
+                        only(QRectF(bx, r.bottom() - bw - 2, ex - bx, bw + 6))    # only the side is fainter)
+            else:
+                outline()
+            if c["id"] == self.lit_id and not ghost:                 # (held by a finger: white, and it is let go to be dragged)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(255, 255, 255, 120))
+                p.drawRect(near)
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(QColor("#ffffff"), 2))
+                p.drawRect(near.adjusted(1, 1, -1, -1))
         audio = c["type"] == "audio"
         wx0, wx1 = max(r.left() + 1, self.header_w), min(r.right() - 1, w)
         # sound clips: the waveform under the label; video: a thin strip at the bottom (where the label ends too: set
@@ -1959,7 +2262,7 @@ class Timeline(QWidget):
                     p.drawPixmap(QPointF(tx, wt), pix)
                 p.restore()
         if r.width() > 24:
-            p.setPen(QColor("#9a9aa0") if dim else QColor("#ffffff"))
+            p.setPen(LABEL_DIM if dim else LABEL_INK)
             label = self.clip_label(c).replace("\n", " ")
             if c["type"] == "compound":
                 label = (components.ICON + " " if kind == "component"
@@ -1970,7 +2273,7 @@ class Timeline(QWidget):
                 label += f"  ({sum(len(t['clips']) for t in c['tracks'])})"
             elif c.get("effects"):
                 label += "  ✦" + (str(len(c["effects"])) if len(c["effects"]) > 1 else "")
-            if c["id"] in self._bound():                 # a parameter of the open component sets it
+            if c["id"] in (self._bound_now if self._bound_now is not None else self._bound()):   # a parameter of the open component sets it
                 label += "  " + components.ICON
             if c.get("matte_only"):
                 label = tr("遮罩用 · {name}").format(name=label)
@@ -1988,9 +2291,9 @@ class Timeline(QWidget):
             elif c["type"] == "video" and r.height() >= 24:
                 lr.setBottom(wt - 1 if r.height() > 40 else r.bottom() - 9)
             if lr.left() <= hi + SEEN_PAD and lr.left() + len(label) * LABEL_CHAR_W >= lo - SEEN_PAD:     # (its words reach what is repainted)
-                p.drawText(lr, Qt.AlignVCenter, label)
+                self._draw_label(p, lr, label)
         if row is None:
-            row = next((i for i, t in enumerate(self.rows) if c in t["clips"]), None)
+            row = self._row_of(c)
         if row is not None and not ghost and abs(self.tops[row] - y) < 0.5 and r.width() >= 6:     # (a line of a few px: not worth a clip state)
             if self._speed_line(c):
                 self._draw_speed(p, c, row, r)
@@ -2104,7 +2407,10 @@ class Timeline(QWidget):
         row = self._row_at(pos.y())
         if row is None or pos.x() < self.header_w or project.locked(self.rows[row]):
             return None
-        for c in self.rows[row]["clips"]:
+        clips = self.rows[row]["clips"]
+        at = self._sec(pos.x()) * US
+        i, j = span(clips, at, at)                      # (the clips under the pointer: not every clip of the row)
+        for c in clips[i:j]:
             band = self._vol_band(c, row)
             x0, x1 = self._x(c["start_us"] / US), self._x((c["start_us"] + c["duration_us"]) / US)
             if band is None or not x0 + EDGE_PX <= pos.x() <= x1 - EDGE_PX:
@@ -2186,9 +2492,11 @@ class Timeline(QWidget):
     def _speed_hit(self, pos):
         """(clip, row, point index or None: on the line) of a speed line under pos, or None."""
         row = self._row_at(pos.y())
-        if row is None or pos.x() < self.header_w or project.locked(self.rows[row]):
+        if row is None or pos.x() < self.header_w or project.locked(self.rows[row]) or not self.speed_lines:
             return None
-        for c in self.rows[row]["clips"]:
+        clips = self.rows[row]["clips"]
+        i, j = span(clips, self._sec(pos.x() - 5) * US, self._sec(pos.x() + 5) * US)     # (the clips under the pointer)
+        for c in clips[i:j]:
             if not self._speed_line(c):
                 continue
             band = self._speed_band(c, row)
@@ -2245,7 +2553,7 @@ class Timeline(QWidget):
         c = self.selected
         if c is None:
             return None, None
-        row = next((i for i, t in enumerate(self.rows) if c in t["clips"]), None)
+        row = self._row_of(c)
         if row is None:
             return None, None
         ky = self.tops[row] + 3 + (self.row_h(row) - 8) - 5
@@ -2283,7 +2591,7 @@ class Timeline(QWidget):
             return None
         if escapekey.typing() is not None:               # (a node's words too: the focus is then the node editor's view)
             return None
-        row = next((i for i, t in enumerate(self.rows) if any(k["id"] == c["id"] for k in t["clips"])), None)
+        row = self._row_of(c, by_id=True)
         return None if row is None or project.locked(self.rows[row]) else (c, row)
 
     def _grab_filter(self, obj, e):
