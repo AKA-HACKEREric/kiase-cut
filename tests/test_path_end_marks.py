@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import assets, dashes, edit, render, svgimage, vector  # noqa: E402
@@ -133,6 +134,56 @@ class InspectorTests(unittest.TestCase):
             box = panel.widgets[("fx:" + eff["id"], "expose." + end)]
             self.assertEqual(box.count(), len(dashes.MARKERS))
             self.assertFalse(box.itemIcon(1).isNull())
+
+    def test_line_fits_every_mark_at_any_width_and_size(self):
+        """The line ends square inside the mark it runs into: all one piece (no gap or notch where a ring curves away or a mark sits
+        slanted on a bent line), and nothing of the line shows in the hole of a hollow mark."""
+        import numpy as np
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QPainterPath, QPainterPathStroker, QImage, QPainter, QColor
+        line = QPainterPath(QPointF(0, 200))
+        line.cubicTo(150, 20, 350, 380, 520, 200)
+        for kind in ("ring", "box", "hollow_diamond", "triangle", "swallow", "dot", "square", "diamond"):
+            for w in (3.0, 10.0, 34.0, 60.0):
+                for pct in (50, 100, 150, 300):
+                    s = w * 4 * pct / 100.0
+                    if s < w * 2.2 or s > 250:         # (a line wider than its mark cannot fit it; a mark longer than half the line is another matter)
+                        continue
+                    for start, end in (("none", kind), (kind, "none")):
+                        body, heads = vector.ends_of(line, start, end, pct, pct, w)
+                        st = QPainterPathStroker()
+                        st.setWidth(w)
+                        st.setCapStyle(Qt.FlatCap)
+                        ink = st.createStroke(body).united(heads)
+                        rect = ink.boundingRect().adjusted(-4, -4, 4, 4)
+                        im = QImage(int(rect.width()), int(rect.height()), QImage.Format_Grayscale8)
+                        im.fill(0)
+                        pt = QPainter(im)
+                        pt.translate(-rect.left(), -rect.top())
+                        pt.fillPath(ink, QColor(255, 255, 255))
+                        pt.end()
+                        a = np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width()] > 127
+                        seen = np.zeros_like(a)
+                        parts = 0
+                        for y, x in zip(*np.nonzero(a)):
+                            if seen[y, x]:
+                                continue
+                            size = 0
+                            stack = [(y, x)]
+                            seen[y, x] = True
+                            while stack:
+                                cy, cx = stack.pop()
+                                size += 1
+                                for ny, nx in ((cy + 1, cx), (cy - 1, cx), (cy, cx + 1), (cy, cx - 1)):
+                                    if 0 <= ny < a.shape[0] and 0 <= nx < a.shape[1] and a[ny, nx] and not seen[ny, nx]:
+                                        seen[ny, nx] = True
+                                        stack.append((ny, nx))
+                            parts += size > 6          # (a stray pixel at a sharp tip is not a piece)
+                        self.assertEqual(parts, 1, (kind, w, pct, start, end))
+                        if kind in ("ring", "box") and s / 2 - w > 4:       # (a hole to look into)
+                            c = heads.boundingRect().center()
+                            self.assertFalse(a[int(c.y() - rect.top()), int(c.x() - rect.left())], (kind, w, pct, start, end))
+
 
 if __name__ == "__main__":
     unittest.main()

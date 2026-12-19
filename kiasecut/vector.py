@@ -12,7 +12,7 @@ import threading
 import xml.etree.ElementTree as ET
 
 from PySide6.QtCore import QByteArray, QDataStream, QIODevice, QPointF, QRectF, Qt
-from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QImage, QLinearGradient, QPainter, QPainterPath, QPainterPathStroker, QPen,
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QImage, QLinearGradient, QPainter, QPainterPath, QPainterPathStroker, QPen, QPolygonF,
                            QRadialGradient, QRawFont, QTransform)
 
 from . import assets, dashes, pathops, svgimage, textures  # noqa: E402
@@ -2492,10 +2492,89 @@ def marker_reach(kind, size):
     return 0.0 if marker_key(kind) == "none" else size * 0.62
 
 
+_FIT_CACHE = {}
+
+
+def _outer_of(kind, shape):
+    """The whole area a hollow end mark (ring, box, hollow diamond) fences in, its hole included - None for any other mark."""
+    r = shape.boundingRect()
+    out = QPainterPath()
+    if kind == "ring":
+        out.addEllipse(r)
+    elif kind == "box":
+        out.addRect(r)
+    elif kind == "hollow_diamond":
+        out.addPolygon(QPolygonF([QPointF(r.left(), r.center().y()), QPointF(r.center().x(), r.top()),
+                                  QPointF(r.right(), r.center().y()), QPointF(r.center().x(), r.bottom())]))
+    else:
+        return None
+    return out
+
+
+def _fit_depth(kind, s, w):
+    """How far (px, along the line) from its tip a line `w` px wide may end inside end mark `kind` `s` px long so it fits: the cut end lies
+    wholly on the mark's own ink (no gap where a round or slanted mark curves away from it), and none of the line shows in a hollow one.
+    The shallowest such end, a little further in (so the seam has overlap); None when none fits (a line wider than the mark)."""
+    key = (kind, round(s, 2), round(w, 2))
+    if key in _FIT_CACHE:
+        return _FIT_CACHE[key]
+    shape = _arrow_head(kind, (0.0, 0.0), 0.0, s, w)
+    outer = _outer_of(kind, shape)
+    h = max(w, 0.5) / 2
+    ys = [h * (2 * i / 8 - 1) for i in range(9)]
+    ys_in = [h * (2 * i / 6 - 1) for i in range(7)]
+
+    def fits(a):
+        if any(not shape.contains(QPointF(-a, y)) for y in ys):
+            return False
+        if outer is not None:
+            for i in range(15):
+                x = -a - (s - a) * i / 14.0
+                for y in ys_in:
+                    pt = QPointF(x, y)
+                    if outer.contains(pt) and not shape.contains(pt):
+                        return False
+        return True
+
+    found = None
+    steps = 32
+    for i in range(steps + 1):
+        a = s * (1.0 - i / steps)
+        if fits(a):
+            found = a
+            break
+    if found is not None:
+        extra = max(0.6, w * 0.12)
+        if found - extra > 0 and fits(found - extra):
+            found -= extra
+    if len(_FIT_CACHE) > 512:
+        _FIT_CACHE.clear()
+    _FIT_CACHE[key] = found
+    return found
+
+
+def _chord_back(walk, d, sign, s):
+    """How far along the outline (px) from its end at distance d (sign +1: the line's end, -1: its start) the point is that lies a straight
+    s px from that end - the back of an end mark `s` px long laid along the line - or None when the outline is too short (half of it)."""
+    import numpy as np
+    p = walk.at(d)
+    lo, hi = s, walk.length / 2
+    if hi < lo or float(np.hypot(*(p - walk.at(d - sign * hi)))) < s:
+        return None
+    for _i in range(32):
+        mid = (lo + hi) / 2
+        if float(np.hypot(*(p - walk.at(d - sign * mid)))) < s:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
 def ends_of(path, start="none", end="none", start_size=100.0, end_size=100.0, width=4.0, pull=True):
     """(the line, the end marks) of QPainterPath path: the end marks of the kinds of ARROWS at the start and the end of each of its open
     outlines, `start_size` / `end_size` percent of 4 times `width` long, as one filled QPainterPath; the line, without the stretches the
-    filled marks cover when `pull` (so a round end does not poke out past the tip) - path itself when nothing is cut off."""
+    filled marks cover when `pull` (so a round end does not poke out past the tip) - path itself when nothing is cut off. A line that
+    ends inside a mark ends where it fits that mark whatever its width (see _fit_depth), straight along the mark's axis."""
     start, end = marker_key(start), marker_key(end)
     heads = QPainterPath()
     heads.setFillRule(Qt.WindingFill)
@@ -2510,12 +2589,32 @@ def ends_of(path, start="none", end="none", start_size=100.0, end_size=100.0, wi
             body.addPath(_path_of([(pts, closed)]))
             continue
         a, b = 0.0, walk.length
+        head_far = tail_far = None                  # (where the line ends inside a start / end mark that it fits)
         for which, kind, pct in (("start", start, start_size), ("end", end, end_size)):
             if kind == "none":
                 continue
             s = max(width * 4.0 * pct / 100.0, 0.5)
             d = walk.length if which == "end" else 0.0
-            back = min(s, walk.length) * (1 if which == "end" else -1)
+            sign = 1 if which == "end" else -1
+            t = _chord_back(walk, d, sign, s) if pull and kind in _PULL else None
+            depth = _fit_depth(kind, s, width) if t is not None else None
+            if depth is not None:                   # laid along the chord from the point s px back: the line ends square inside the mark
+                p, q = walk.at(d), walk.at(d - sign * t)
+                v = p - q
+                ux, uy = float(v[0]), float(v[1])
+                n = math.hypot(ux, uy) or 1.0
+                ux, uy = ux / n, uy / n
+                heads.addPath(_arrow_head(kind, (float(p[0]), float(p[1])), math.degrees(math.atan2(uy, ux)), s, width))
+                far = (float(p[0]) - ux * depth, float(p[1]) - uy * depth)
+                if which == "end":
+                    b = d - t
+                    tail_far = far
+                else:
+                    a = t
+                    head_far = far
+                cut_any = True
+                continue
+            back = min(s, walk.length) * sign
             p, q = walk.at(d), walk.at(d - back * 0.5)
             deg = math.degrees(math.atan2(p[1] - q[1], p[0] - q[0]))
             heads.addPath(_arrow_head(kind, (float(p[0]), float(p[1])), deg, s, width))
@@ -2526,8 +2625,12 @@ def ends_of(path, start="none", end="none", start_size=100.0, end_size=100.0, wi
                 else:
                     a = cut
                 cut_any = True
-        run = walk.stretch(a, b) if b > a else []
+        run = walk.stretch(a, b) if b >= a else []
         if len(run) >= 2:
+            if head_far is not None:
+                run = [head_far] + run
+            if tail_far is not None:
+                run = run + [tail_far]
             body.addPath(_path_of([(run, False)]))
     return (body if cut_any else path), heads
 
