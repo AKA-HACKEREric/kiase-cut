@@ -345,8 +345,10 @@ class GL:
             # more than the budget would drop each picture before the next frame, and upload them all again)
             while self.textures and (len(self.textures) >= TEX_CACHE or self.tex_bytes > TEX_CACHE_BYTES):
                 oldest = next(iter(self.textures))
-                if self.tex_frame[oldest][0] == self.frame_no:
-                    break
+                if self.tex_frame[oldest][0] >= self.frame_no - 1:
+                    break                             # (nor one the frame before drew: this frame most likely draws it too, further
+                    #                                   on - when a frame's pictures are more than the budget, those drawn late
+                    #                                   were dropped at its start and sent again, 200 MB of them every frame)
                 old = self.textures.pop(oldest)
                 self.tex_bytes -= self.tex_frame.pop(oldest)[1]
                 old[0].release()
@@ -740,20 +742,22 @@ class GLRenderer(render.Renderer):
                 tex, straight = self.gl.frame_texture(img)
                 self.gl.draw(tgt, tex, straight, rect, base)
             return
-        tracks = project.matte_tracks(comp["tracks"])
+        tracks, first, rest = self.matte_split(comp["tracks"])
         a = project.anchor_of(comp, t_us) if comp.get("group") else None
         moved = QTransform.fromTranslate(a[1] * W / 2, -a[2] * H / 2) * base if a else base   # (中心點跟隨最下層物件)
         if not matte.get("on") or len(tracks) < 2:
-            i = next(i for i, t in enumerate(comp["tracks"]) if t is a[0]) + 1 if a else len(comp["tracks"])
             cam = comp.get("camera")
+            if not a:                                 # (the list itself, not a copy of it: what is kept for a level is found again by it)
+                self.gl_tracks(tgt, base, comp["tracks"], W, H, fps, t_us, ppu, cam)
+                return
+            i = next(i for i, t in enumerate(comp["tracks"]) if t is a[0]) + 1
             self.gl_tracks(tgt, base, comp["tracks"][:i], W, H, fps, t_us, ppu, cam)
-            if a:
-                self.gl_tracks(tgt, moved, comp["tracks"][i:], W, H, fps, t_us, ppu, cam)
+            self.gl_tracks(tgt, moved, comp["tracks"][i:], W, H, fps, t_us, ppu, cam)
             return
         gl = self.gl
         cut, under, above, kept = (gl.layer(tgt.w, tgt.h) for _ in range(4))
         try:
-            self.gl_tracks(cut, base, tracks[:1], W, H, fps, t_us, ppu)
+            self.gl_tracks(cut, base, first, W, H, fps, t_us, ppu)
             if through:
                 gl.ctx.copy_framebuffer(under.tex, tgt.fbo)
             if matte.get("show"):
@@ -764,7 +768,7 @@ class GLRenderer(render.Renderer):
                 # (the shown mask object), so their blend modes mix with it, and kept where the
                 # mask object is (inverted: where it is not)
                 gl.ctx.copy_framebuffer(above.tex, under.fbo)
-                self.gl_tracks(above, moved, tracks[1:], W, H, fps, t_us, ppu)
+                self.gl_tracks(above, moved, rest, W, H, fps, t_us, ppu)
                 gl.mix_cover(kept, under.tex, above.tex, cut.tex, flip=matte.get("invert"))
                 out = kept
             if through:
@@ -825,7 +829,7 @@ class GLRenderer(render.Renderer):
             self.track_ctx = outer
 
     def _gl_tracks(self, tgt, base, tracks, W, H, fps, t_us, ppu):
-        for i, track in enumerate(tracks):
+        for i, track in self.tracks_near(tracks, t_us):
             if track["kind"] == "audio" or not project.visible(track, self.level):
                 continue
             for c in render.clips_at(track["clips"], t_us, fps) if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
@@ -1315,7 +1319,7 @@ class GLRenderer(render.Renderer):
             tw, th = bw * abs(sx) * ppu, bh * abs(sy) * ppu
             rect = QRectF(-bw / 2, -bh / 2, bw, bh)
             if c.get("asset"):                       # drawn from its parameters at t
-                q = assets.at(c["asset"], t)
+                q = self.asset_at(c["asset"], t)
                 if q.get("family") == "empty" and not backdrop and not (self.editing and c["id"] in self.selected):
                     return                           # 空物體: nothing to see (see render.py)
                 pic = self.asset(q, tw, th)

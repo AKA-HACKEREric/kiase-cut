@@ -804,9 +804,31 @@ class TextureCache(unittest.TestCase):
                 if frame:
                     self.assertEqual([t.glo for t in tex], [t.glo for t in first], "uploaded again")
                 first = tex
-            gl.new_frame()                                      # a later frame of one picture lets the idle ones go
+            gl.new_frame()                                      # later frames of one picture let the idle ones go (those
+            gl.picture(QImage(64, 64, QImage.Format_ARGB32_Premultiplied))     # the frame before drew are kept one frame more)
+            gl.new_frame()
             gl.picture(QImage(64, 64, QImage.Format_ARGB32_Premultiplied))
             self.assertLessEqual(len(gl.textures), 3 + 1)
+        finally:
+            glrender.TEX_CACHE_BYTES = old
+            gl.ctx.release()
+
+    def test_a_new_picture_each_frame_does_not_send_the_others_again(self):
+        """Over the budget with one picture that is new every frame (an animated shape, a picture sequence): the pictures
+        drawn after it in the frame were dropped to make room and uploaded again, every frame."""
+        gl = glrender.GL()
+        old = glrender.TEX_CACHE_BYTES
+        glrender.TEX_CACHE_BYTES = 3 * 64 * 64 * 4
+        try:
+            pics = [QImage(64, 64, QImage.Format_ARGB32_Premultiplied) for _ in range(6)]
+            first = None
+            for frame in range(4):
+                gl.new_frame()
+                gl.picture(QImage(64, 64, QImage.Format_ARGB32_Premultiplied))       # (new each frame)
+                tex = [gl.picture(p)[0] for p in pics]
+                if first is not None:
+                    self.assertEqual([t.glo for t in tex], [t.glo for t in first], "uploaded again")
+                first = tex
         finally:
             glrender.TEX_CACHE_BYTES = old
             gl.ctx.release()

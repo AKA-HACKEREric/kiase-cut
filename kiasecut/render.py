@@ -69,6 +69,9 @@ BLEND_OPS = {"normal": QPainter.CompositionMode_SourceOver, "multiply": QPainter
 from .srgb import to_srgb  # noqa: E402,F401  (pictures in sRGB: srgb.py)
 
 
+WHOLE_KEPT_PX = 4_000_000        # a picture of more px than this is not kept whole once a smaller level of it is made (Mips)
+
+
 class Mips:
     """A picture file's mip levels: its size halved n times (level n), while both sides are
     over 64 px. Each is decoded when it is first needed: a JPEG straight at that level's size
@@ -106,6 +109,7 @@ class Mips:
 
     def _make(self, n):
         bigger = [m for m in self.levels if m < n]
+        had_whole = 0 in self.levels
         if not bigger and n and self.partial:
             r = QImageReader(self.path)
             w, h = self.sizes[n]
@@ -124,6 +128,11 @@ class Mips:
         im = self.levels[m]
         for w, h in self.sizes[m + 1:n + 1]:
             im = im.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        if n and m == 0 and not had_whole and self.sizes[0][0] * self.sizes[0][1] > WHOLE_KEPT_PX:
+            # (a big picture shown small: the whole of it - 50 MB of a 3555 x 3555 one - is not kept beside the level drawn.
+            #  Eighteen of them filled the pictures' memory, and each was decoded again for every frame. Shown bigger
+            #  later, it is decoded once more - and kept then: something shows it that big)
+            del self.levels[0]
         return im
 
 
@@ -176,6 +185,9 @@ class Renderer:
         self.video_frame = video_frame
         self.tween = tween.Frames(lambda *a: self.video_frame(*a) if self.video_frame else None)   # 補格, backwards play
         self.images = {}            # path -> Mips; (path or asset, size) -> QImage
+        self.images_now = set()     # the keys of images used while this frame is drawn (begin): those are not dropped
+        self.trust = False          # the view being drawn is a copy whose clips are never written into (view["shared_copy"]): begin
+        self._asset_at = {}         # id(an asset's parameters) -> (them, what they are at every time or None); id(that) -> (it, (its SVG, its fade), ("svg", editing))
         self.texts = {}             # (spec json, scale, ..., part) -> (QImage, the whole picture's size, where the QImage lies in it)
         self.text_bytes = 0         # what they hold: an animated text makes a new picture every frame
         self.texts_now = set()      # the keys of the texts the frame being drawn has used (begin): kept past TEXT_CACHE_BYTES
@@ -230,12 +242,35 @@ class Renderer:
             return None
         return self.tween.video(c, path, project.source_time(c, t), t, w, h)
 
+    def asset_at(self, p, t):
+        """assets.at(p, t). In a view whose clips are never written into (shared_copy: the preview's copy of the project) the
+        parameters of an asset that has no keyframes are worked out once, not for every frame: a pen path's every point
+        was checked again and its SVG written again for each of a hundred shapes in a frame - a quarter of the frame's
+        time. The dict given back must be read only."""
+        if not self.trust:
+            return assets.at(p, t)
+        got = self._asset_at.get(id(p))
+        if got is None or got[0] is not p:
+            if len(self._asset_at) > 60000:
+                self._asset_at.clear()
+            still = not any(curves.is_animated(v) for v in p.values())
+            got = self._asset_at[id(p)] = (p, assets.at(p, 0) if still else None, None)
+            if still:                                    # (asset() finds its SVG's text by the dict it is given)
+                self._asset_at[id(got[1])] = (got[1], None, ("svg", None))
+        return got[1] if got[1] is not None else assets.at(p, t)
+
     def asset(self, p, w, h):
         """A built-in asset with parameters p (assets.at) drawn for about w x h px: at the next
         step at or above it (raster_side), so it stays sharp (as SVG files are)."""
         side = raster_side(w, h)
-        text = assets.svg(p, self.editing)
-        key = ("asset", text, side, round(assets.fade_distance(p), 3))      # (邊緣淡出 is not in the SVG's text)
+        kept = self._asset_at.get(id(p))                 # (parameters asset_at keeps: their SVG is written once, not for every frame)
+        if kept is not None and kept[0] is p and kept[2] == ("svg", self.editing):
+            text, fade = kept[1]
+        else:
+            text, fade = assets.svg(p, self.editing), round(assets.fade_distance(p), 3)
+            if kept is not None and kept[0] is p and kept[2] is not None:
+                self._asset_at[id(p)] = (p, (text, fade), ("svg", self.editing))
+        key = ("asset", text, side, fade)                # (邊緣淡出 is not in the SVG's text)
         im = self.images.get(key)
         if im is None:
             k = side / max(p["w"], p["h"], 1)
@@ -1028,10 +1063,14 @@ class Renderer:
         pixels (a count alone dropped a compound's 60 pictures at every frame, each decoded again)."""
         self.images.pop(key, None)
         self.images[key] = im
+        self.images_now.add(key)
         size = lambda v: sum(x.sizeInBytes() for x in v.levels.values()) if isinstance(v, Mips) else v.sizeInBytes()
         total = sum(size(v) for v in self.images.values())
         while len(self.images) > 1 and (len(self.images) > IMAGE_FILES or total > IMAGE_CACHE_BYTES):
-            total -= size(self.images.pop(next(iter(self.images))))
+            oldest = next(iter(self.images))
+            if oldest in self.images_now:             # (never one this frame has drawn: a frame whose pictures are more than
+                break                                 #  the budget dropped each before the next frame and decoded them all again)
+            total -= size(self.images.pop(oldest))
 
     def image(self, path, w, h):
         """The image at the smallest mip level at least w x h; the painter scales it the rest
@@ -1056,6 +1095,7 @@ class Renderer:
         levels = self.images.pop(path, None)
         if levels is not None:
             self.images[path] = levels                # (used last: the one longest unused goes first)
+            self.images_now.add(path)
         else:
             levels = Mips(path)
             self.keep_image(path, levels)
@@ -1155,14 +1195,21 @@ class Renderer:
         """Take what a frame of view needs besides its tracks."""
         if view is not self._facts_of:                       # (what is worked out once for a view: _has_camera_clips)
             self._facts_of, self._facts = view, {}
+        self.trust = bool(view.get("shared_copy"))
         self.compounds = view.get("compounds") or {}
         self.texts_now = set()
+        self.images_now = set()
         self.matte_preview = view.get("matte_preview")
         self.want_thumbs = set(view.get("thumbs") or ()) if view.get("editing") else set()
         self.thumbs = {}
         self.editing = bool(view.get("editing"))            # (the editor's preview: a node effect shows the node picked with 預覽)
         self.selected = set(view.get("selected") or ())     # (the clips picked on the timeline: an 空物體 shows while it is)
-        self.level = project.level_tracks(view)
+        if self.trust:                                       # (every track of the level, each frame: once for a view that stays as it is)
+            if "level" not in self._facts:
+                self._facts["level"] = project.level_tracks(view)
+            self.level = self._facts["level"]
+        else:
+            self.level = project.level_tracks(view)
         self.missing = frozenset(view.get("missing") or ())
         self.canvas_h = view.get("height") or 1080          # (a text node's size is in px of a 1080-high canvas, as a text clip's)
 
@@ -1490,12 +1537,59 @@ class Renderer:
             return cam
         return {"on": True} if self._has_camera_clips(tracks) else cam
 
+    def matte_split(self, tracks):
+        """(project.matte_tracks(tracks), the first of them in a list, the others): the same lists each time in a view whose
+        clips are never written into, so that what is kept for a level (tracks_near, _has_camera_clips) is found again."""
+        if not self.trust:
+            got = project.matte_tracks(tracks)
+            return got, got[:1], got[1:]
+        got = self._facts.get(("split", id(tracks)))
+        if got is None or got[0] is not tracks:
+            if len(self._facts) > 20000:
+                self._facts.clear()
+            shown = project.matte_tracks(tracks)
+            got = self._facts[("split", id(tracks))] = (tracks, (shown, shown[:1], shown[1:]))
+        return got[1]
+
+    def tracks_near(self, tracks, t_us):
+        """[(its number, track)] of the tracks of a level that may show something at t_us, in order: all of them, or - in a
+        view whose clips are never written into (shared_copy) - only those with a clip within the second t_us is in
+        (kept by second for each level: a level of 500 tracks, each with a clip now and then, was gone through track by
+        track for every frame)."""
+        if not self.trust or len(tracks) < 24:
+            return enumerate(tracks)
+        got = self._facts.get(("near", id(tracks)))
+        if got is None or got[0] is not tracks:
+            if len(self._facts) > 20000:              # (lists made anew for each frame - a group split at its anchor - are never found again)
+                self._facts.clear()
+            by_s, always = {}, []
+            for i, track in enumerate(tracks):
+                if track["kind"] == "audio":
+                    continue
+                if transitions.FLAG in track:
+                    always.append(i)
+                    continue
+                for c in track["clips"]:
+                    s = c["start_us"]
+                    for sec in range(int((s - 100_000) // US), int((s + c["duration_us"] + 100_000) // US) + 1):
+                        by_s.setdefault(sec, set()).add(i)
+            got = self._facts[("near", id(tracks))] = (tracks, by_s, always, {})
+        sec = int(t_us // US)
+        out = got[3].get(sec)
+        if out is None:
+            out = got[3][sec] = [(i, tracks[i]) for i in sorted(got[1].get(sec, set()).union(got[2]))]
+        return out
+
     def _has_camera_clips(self, tracks):
         """camera.has_clips, once for each level of the view being drawn while its tracks keep their clips (each frame
         looked through every clip for it): the preview is given a copy of the project made again for each change."""
-        sig = tuple((id(t["clips"]), len(t["clips"])) for t in tracks)
         got = self._facts.get(id(tracks))
+        if self.trust and got is not None and got[0] is tracks:
+            return got[2]
+        sig = tuple((id(t["clips"]), len(t["clips"])) for t in tracks)
         if got is None or got[0] is not tracks or got[1] != sig:
+            if len(self._facts) > 20000:
+                self._facts.clear()
             got = self._facts[id(tracks)] = (tracks, sig, camera.has_clips(tracks))
         return got[2]
 

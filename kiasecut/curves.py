@@ -12,6 +12,7 @@ A key can also hold a choice instead of a number (a font file, a mask shape, a b
 on / off): such a value cannot blend, so it holds from its key until the next one.
 """
 
+import bisect
 import copy
 from .i18n import tr
 
@@ -28,6 +29,10 @@ def discrete(v):
     return v is None or isinstance(v, (str, bool))
 
 
+def _key_time(k):
+    return k[0]
+
+
 def value(p, t):
     """Value of parameter p at t (us from clip start)."""
     if not is_animated(p):
@@ -41,9 +46,14 @@ def value(p, t):
         return keys[0][1]
     if t >= keys[-1][0]:
         return keys[-1][1]
-    for a, b in zip(keys, keys[1:]):
-        if a[0] <= t <= b[0]:
-            break
+    # the first pair of keys t is between: found by halving (keys are kept in order of time) - going through them, with a
+    # copy of the list each time, was a tenth of a frame's time with a camera of 1 700 keys
+    j = bisect.bisect_left(keys, t, 1, len(keys), key=_key_time)
+    a, b = keys[j - 1], keys[min(j, len(keys) - 1)]
+    if not a[0] <= t <= b[0]:                           # (keys out of order: looked through, as before)
+        for a, b in zip(keys, keys[1:]):
+            if a[0] <= t <= b[0]:
+                break
     if discrete(a[1]):
         return b[1] if t >= b[0] else a[1]
     x0, x3 = a[0], b[0]
