@@ -47,6 +47,35 @@ def _tree(root, kids):
     return out
 
 
+def _linux_tree(root):
+    """root and every process it started, from /proc/<pid>/task/<thread>/children (only its own are read: reading the
+    stat of every process of the system - hundreds of files - every few seconds took the interpreter from the window);
+    None where the kernel does not have those files."""
+    out, todo = [], [root]
+    try:
+        while todo:
+            pid = todo.pop()
+            out.append(pid)
+            try:
+                threads = os.listdir(f"/proc/{pid}/task")
+            except OSError:                              # (it ended meanwhile)
+                continue
+            for tid in threads:
+                try:
+                    with open(f"/proc/{pid}/task/{tid}/children", "rb") as f:
+                        todo += [int(k) for k in f.read().split()]
+                except FileNotFoundError:
+                    if pid == root and not os.path.exists(f"/proc/{pid}/task/{tid}"):
+                        continue                         # (a thread that ended)
+                    if pid == root:
+                        return None                      # (no such file on this kernel)
+                except (OSError, ValueError):
+                    continue
+    except OSError:
+        return None
+    return out
+
+
 if sys.platform == "win32":
     from ctypes import wintypes
 
@@ -143,7 +172,8 @@ def used():
     """Bytes of memory this process and the processes it started hold; None if unknown."""
     try:
         if _proc():
-            return sum(_linux_rss(p) for p in _tree(os.getpid(), _linux_children()))
+            pids = _linux_tree(os.getpid())
+            return sum(_linux_rss(p) for p in (pids if pids is not None else _tree(os.getpid(), _linux_children())))
         if sys.platform == "win32":
             return sum(_win_rss(p) for p in _tree(os.getpid(), _win_children()))
     except Exception:

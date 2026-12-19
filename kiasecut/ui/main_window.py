@@ -64,7 +64,7 @@ from .track_panel import TrackPanel
 from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style, searchbox
-from .. import gpuselect, proxies, sharedgl, vfxtree
+from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
 from . import inputstate, pentool, qtlang, splash, statusbar, systempaste
 from .. import cachelimit, pathfollow
 from .. import textvars, vector, soundedit
@@ -486,6 +486,8 @@ class MainWindow(QMainWindow):
         self.export_panel = None                         # the ExportProgress of the export going on
         self.gone = set()                                # the project's files that are not there (relink.py)
         self._gone_now = None                            # (project, its missing files) as relink() just found them
+        self._rebuilds = 0                               # how many times rebuild() ran
+        self._kept = (None, {})                          # (what the project was, {name: answer}): kept()
         self._relinked = None                            # (what relink() found for the project being opened)
         self.taskCall.connect(self._task_call)
         self.compile_dialog = None
@@ -1026,6 +1028,7 @@ class MainWindow(QMainWindow):
         splash.step(65, "Building the timeline")
         # timeline with its toolbar and the compound breadcrumb
         self.timeline = Timeline(selection=self.session.selection)    # (its selection is the session's)
+        self.timeline.level_stamp = self.project_stamp
         tl = self.timeline
         tl.seekRequested.connect(lambda f: self.seek(f, follow=False))     # the user is looking there
         tl.viewMovedByHand.connect(lambda: self.playing and self.follow_btn.setChecked(False))   # (no longer followed)
@@ -2728,7 +2731,7 @@ class MainWindow(QMainWindow):
                 return
             self.statusBar().showMessage(said, 4000)
             return
-        view = self.snapshot(typing=False, ghost=False)
+        view = self.snapshot(typing=False, ghost=False, shared=True)
         view["selected"] = []                          # (空物體 show only while selected)
         view.pop("matte_preview", None)
         view.pop("thumbs", None)
@@ -3347,6 +3350,7 @@ class MainWindow(QMainWindow):
         redo, self._raw_redo = getattr(self, "_raw_redo", []), []
         if redo:
             self.redevelop_raw(redo)
+        clipstore.keep(collect=True)                     # (the project before this one is gone: what is here now stays)
         return True
 
     def redevelop_raw(self, jobs):
@@ -4572,12 +4576,14 @@ class MainWindow(QMainWindow):
     def clip_time(self, cid, starts=None):
         """Playhead time relative to the start of clip cid (a group's clip: counted from where
         it is on the timeline). starts: edit.abs_starts of the open level, when at hand."""
+        if starts is None and self.proj is not None:
+            starts = self.kept("starts", lambda: edit.abs_starts(self.container()))
         s = starts.get(cid) if starts is not None else None
         return edit.time_in(self.playhead_us(), s if s is not None else edit.abs_start(self.container(), cid), self.fps)
 
     def clip_times(self, ids):
         """{clip id: clip_time} for several clips (one pass over the level)."""
-        starts = edit.abs_starts(self.container())
+        starts = self.kept("starts", lambda: edit.abs_starts(self.container()))
         return {cid: self.clip_time(cid, starts) for cid in ids}
 
     def placed(self, c, starts=None):
@@ -4586,7 +4592,7 @@ class MainWindow(QMainWindow):
         if c is None:
             return None
         if starts is None:
-            starts = edit.abs_starts(self.container())
+            starts = self.kept("starts", lambda: edit.abs_starts(self.container()))
         s = starts.get(c["id"])
         return c if s is None or s == c["start_us"] else dict(c, start_us=s)
 
@@ -4688,8 +4694,8 @@ class MainWindow(QMainWindow):
         if not ids:
             return {}
         level = self.container()
-        starts = edit.abs_starts(level)
-        durs = {c["id"]: c["duration_us"] for t in project.all_tracks(level["tracks"]) for c in t["clips"]}
+        starts = self.kept("starts", lambda: edit.abs_starts(level))
+        durs = self.kept("durations", lambda: {c["id"]: c["duration_us"] for t in project.all_tracks(level["tracks"]) for c in t["clips"]})
         ref = None
         for c in self.timeline.selected_clips_primary_first():
             own = self.clip_time(c["id"], starts)
@@ -4828,10 +4834,10 @@ class MainWindow(QMainWindow):
 
     def show_selection_props(self):
         if self.proj:
-            self.inspector.set_path_choices(pathfollow.candidates(self.container()["tracks"]))
-            self.inspector.set_look_choices(pathfollow.look_candidates(self.container()["tracks"]))
+            self.inspector.set_path_choices(self.kept("paths", lambda: pathfollow.candidates(self.container()["tracks"])))
+            self.inspector.set_look_choices(self.kept("looks", lambda: pathfollow.look_candidates(self.container()["tracks"])))
             self.inspector.set_parent_choices(self.parent_choices(self.timeline.selected_ids, self.timeline.selected_id))
-        starts = edit.abs_starts(self.container()) if self.proj else {}
+        starts = self.kept("starts", lambda: edit.abs_starts(self.container())) if self.proj else {}
         picked, t = self.timeline.selected_clips_primary_first(), self.playhead_us()
         times = self.key_times([c["id"] for c in picked])
         clips = [self.placed(self.sync.holds.clip(c, times[c["id"]]), starts) for c in picked]
@@ -7468,7 +7474,7 @@ class MainWindow(QMainWindow):
         on = self.preview.view3d_on
         self.view3d_btn.setChecked(on)
         self.player.worker.set_overflow(OVERFLOW if on or self.overflow_btn.isChecked() else 0.0)   # (the 3D view has no frame: all of it is drawn)
-        view = self.snapshot(resolve=False)
+        view = self.snapshot(resolve=False, shared=True)
         pathfollow.resolve(view)
         self.player.worker.set_view(view, self.cache_dir())
 
@@ -7797,14 +7803,18 @@ class MainWindow(QMainWindow):
         small = self.audio_page.picture_width() if self.audio_page_open() and not self.fullscreen else None
         self.player.worker.set_small(small)
 
-    def snapshot(self, resolve=True, typing=True, ghost=True):
+    def snapshot(self, resolve=True, typing=True, ghost=True, shared=False, known=False):
         """A private copy of the open level for the renderer thread, counted in the editor's
-        frames (時間線精度) and played at the project's frame rate. Pickled rather than through
-        JSON: it keeps what clips share shared (a compound's content, written out again for each of
-        its clips by JSON), so an edit or a drag tick of a big project takes 1 ms instead of 70.
-        Its 參考 tracks show and sound (editing): an export's copy leaves them out."""
+        frames (時間線精度) and played at the project's frame rate.
+        Its 參考 tracks show and sound (editing): an export's copy leaves them out.
+        shared: the caller only reads the copy (or writes at its top: v["selected"]) - the clips that did not change are
+        then the very copies handed out last time (History.private_copy), not made again: copying every clip took 0.8 s of
+        a project with 14 000 clips, at every edit and every tick of a drag. Without it every clip is the caller's own, to
+        write into. known: the project has not changed since the last copy but through the undo history (a value held
+        live, words being typed): it is not looked through again."""
         self._snapshots += 1                             # (an edit reached the preview: preview_view looks again)
-        v = pickle.loads(pickle.dumps(self.view(), pickle.HIGHEST_PROTOCOL))
+        words = self.typed_words() if typing else None
+        v = self._private_view(shared, known, words)
         v["play_fps"], v["fps"], v["editing"] = self.proj["fps"], self.fps, True
         v["clear_under"] = self.inside_a_layer()
         if self.gone:                                    # (the preview says so where such a picture would be)
@@ -7833,8 +7843,40 @@ class MainWindow(QMainWindow):
         if self.nodes.show_thumbs:                       # the node effects of the selected clip: send each node's picture
             sel = self.timeline.selected
             v["thumbs"] = [e["id"] for e in (sel or {}).get("effects") or [] if e.get("filter") == fx.GRAPH]
-        if typing and (words := self.typed_words()) is not None:
+        if words is not None:
             typecaret.apply(v, *words, self.clip_time(words[0]))                  # (words being typed: as they are now, with the caret and the selection)
+        return v
+
+    def project_stamp(self):
+        """Changes whenever the project or the open level may have: an edit, an undo, rebuild(), another level."""
+        p = self.proj or {}
+        return (id(self.proj), id(self.history), self.history.version if self.history else 0, getattr(self, "edits_done", 0),
+                self._rebuilds, tuple(self.path_ids), p.get("active_timeline"), id(p.get("tracks")))
+
+    def kept(self, name, fn):
+        """fn()'s answer, worked out once and kept while the project is as it is: until an edit, an undo, a new copy handed to
+        the preview (rebuild: whatever else changed the project), another level opened. For what goes through every clip
+        and was asked for again at each selection (14 000 clips: a second of them)."""
+        stamp = self.project_stamp()
+        if self._kept[0] != stamp:
+            self._kept = (stamp, {})
+        got = self._kept[1]
+        if name not in got:
+            got[name] = fn()
+        return got[name]
+
+    def _private_view(self, shared, known, words):
+        """snapshot()'s copy of the open level, before anything is put into it. words: typed_words(), whose clip is written into."""
+        if not shared or self.history is None or self.history.proj is not self.proj or os.environ.get("KIASECUT_SNAPSHOT") == "pickle":
+            # every clip copied. Pickled rather than through JSON: it keeps what clips share shared (a compound's content,
+            # written out again for each of its clips by JSON)
+            return pickle.loads(pickle.dumps(self.view(), pickle.HIGHEST_PROTOCOL))
+        own = set(self.sync.holds.by_clip())             # (the values held live are written into their clips: Holds.apply)
+        if words is not None:
+            own.add(words[0])
+        proj = self.history.private_copy(known, own)
+        v = level_view(proj, self.path_ids, container_of(proj, self.path_ids) if self.path_ids else None)
+        v["shared_copy"] = True                          # (framecache: its clips are never written into)
         return v
 
     def typed_words(self):
@@ -8036,22 +8078,25 @@ class MainWindow(QMainWindow):
     def mask_compounds(self):
         """[(id, name)] of the compounds a clip of the open level can be masked with: not one
         that shows this level (it would cut with itself)."""
-        steps = walk_path(self.proj, self.path_ids)      # (the open level: the last compound's content)
-        here = steps[-1][2] if steps else self.proj["active_timeline"]
-        around = project.holders_of(self.proj, here) | project.group_compounds(self.proj)     # (nor a group: no canvas of its own)
-        return [(kid, ("◧ " if comp.get("static") else "") + (comp.get("name") or kid))
-                for kid, comp in self.proj.get("compounds", {}).items() if kid not in around]
+        def look():
+            steps = walk_path(self.proj, self.path_ids)      # (the open level: the last compound's content)
+            here = steps[-1][2] if steps else self.proj["active_timeline"]
+            around = project.holders_of(self.proj, here) | project.group_compounds(self.proj)     # (nor a group: no canvas of its own)
+            return [(kid, ("◧ " if comp.get("static") else "") + (comp.get("name") or kid))
+                    for kid, comp in self.proj.get("compounds", {}).items() if kid not in around]
+        return list(self.kept("mask compounds", look))
 
     def rebuild(self):
         """Hand the current project state to the live renderer: it shows on the next frame.
         (No MLT document is built for the preview; exports build one.)"""
         self._props_shown = None                         # (what changed may show in the panels: they are filled again after the frame)
+        self._rebuilds += 1
         if self.proj is None:
             return
         w = self.player.worker
         if self.pending_seek is not None:
             w.pos, self.pending_seek = self.pending_seek, None
-        w.set_view(self.snapshot(), self.cache_dir())
+        w.set_view(self.snapshot(shared=True), self.cache_dir())
         self.xml = True
 
     # -- values being changed (livesync.py): every source goes through here ------------------------
@@ -8063,7 +8108,7 @@ class MainWindow(QMainWindow):
 
     def push_view(self):
         """The renderer draws the project with the values being changed."""
-        self.player.worker.set_view(self.snapshot(), self.cache_dir())
+        self.player.worker.set_view(self.snapshot(shared=True, known=True), self.cache_dir())
 
     def show_held(self):
         """The canvas handles follow at once; the panels a moment later (a drag's ticks come

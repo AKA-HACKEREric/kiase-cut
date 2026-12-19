@@ -629,14 +629,29 @@ def there(paths, many=8):
     for d, ps in by_dir.items():
         names = None
         if len(ps) >= many:
-            try:
-                names = set(os.listdir(d or "."))
-            except OSError:
-                names = set()
+            names = _listed(d or ".")
         for p in ps:
             if (names is not None and os.path.basename(p) in names) or os.path.exists(p):
                 out.add(p)
     return out
+
+
+_LISTED = {}                       # folder -> (its modification time, the names in it): there()
+
+
+def _listed(folder):
+    """The names in folder, read again only when the folder changed (its own time changes when a file comes or goes):
+    asked after every edit, and reading a thousand names from a slow drive took up to half a second each time."""
+    try:
+        stamp = os.stat(folder).st_mtime_ns
+        got = _LISTED.get(folder)
+        if got is None or got[0] != stamp:
+            if len(_LISTED) > 500:
+                _LISTED.clear()
+            got = _LISTED[folder] = (stamp, set(os.listdir(folder)))
+        return got[1]
+    except OSError:
+        return set()
 
 
 def external_count(proj, root):

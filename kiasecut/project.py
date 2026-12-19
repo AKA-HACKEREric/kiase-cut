@@ -234,6 +234,12 @@ def _note_name(path):
 def load(path, keep_original=True):
     """Read a project file. TooNew when it needs a newer KiaseCut (nothing is opened or written); an older one is
     brought up to this version - its file first copied once to Backup/ (keep_original, original_copy)."""
+    from . import clipstore
+    with clipstore.no_gc():                               # (millions of objects made at once: see no_gc)
+        return _load(path, keep_original)
+
+
+def _load(path, keep_original):
     with open(path, encoding="utf-8") as fh:
         p = json.load(fh)
     if not isinstance(p, dict) or (p.get("format") != FORMAT and p.get("format") not in OLD_FORMATS):

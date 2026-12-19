@@ -29,6 +29,7 @@ import difflib
 import hashlib
 import io
 import json
+import os
 import pickle
 import re
 
@@ -37,7 +38,9 @@ PAD = 1                                   # frames dropped round a changed clip'
 GLOBAL_SKIP = ("tracks", "compounds", "markers", "guides", "selected", "thumbs", "duration_us")
 # kept in the project, never read to draw a frame. (vfx_nodes: every effect that uses one holds its graph itself.
 # open_component: the open level's own dict, for the timeline. meter_channels: how the sound is mixed for the meters.)
-NOT_DRAWN = ("library", "info", "view", "compound_folders", "vfx_nodes", "open_component", "meter_channels", "typing", "sound_probe")
+# (shared_copy: the view is a copy made by History.private_copy - a clip of it is never written into: see _clip)
+NOT_DRAWN = ("library", "info", "view", "compound_folders", "vfx_nodes", "open_component", "meter_channels", "typing", "sound_probe",
+             "shared_copy")
 SOUND_KEYS = ("master_gain", "buses", "master")      # heard only: what an Audio Visualizer shows has them
 PER_CLIP = ("matte_preview", "meter_generation")     # part of the signatures of the clips they show on
 TRACK_UI = ("clips", "name", "locked", "color", "transitions")      # (transitions: derived from the clips - transitions.py)
@@ -73,53 +76,176 @@ def _canon(obj):
         return _blob(obj)
 
 
-_KNOWN = {}                               # (pickle's digest, compound ids) -> (the compounds it names, holds b"viz", hears a sound)
-_KNOWN_MAX = 20000
+LINKS = ("compound", "tracks", "matte", "variant_comps")     # what project.link_clip puts into a clip that shows a compound
+_KEYS = [()]
+_SEEN = {}                                # what was worked out for a clip, by what it is made of: see _clip()
+_CHECK = bool(os.environ.get("KIASECUT_CHECK_SHARED"))       # (tests: a clip found again by its objects is worked out again and compared)
 
 
-def _known(blob, digest, compounds, keys):
-    """What signatures() looks for in a pickle, kept by its digest: an edit leaves most clips and compounds as they were,
-    and looking through a compound's pickle (megabytes, for a slideshow's) for each clip that names it was most of the time."""
-    k = (digest, keys)
-    got = _KNOWN.get(k)
+class _Clip:
+    """A clip as signatures() reads it: .digest of all it holds (its compound's content left out), .hay - every string and
+    dict key in it, between zero bytes (what it names is looked for there, not in megabytes of keyframes) - and, for the
+    compound ids last asked about (.keys): .names (those it mentions), .viz, .hears, .empty."""
+    __slots__ = ("held", "digest", "hay", "keys", "names", "viz", "hears", "empty")
+
+
+def _plain(keys):
+    """Whether keyframes hold numbers only (looked at: the first, the middle and the last): nothing to read in them."""
+    def number(v):
+        return type(v) in (int, float, bool) or (type(v) in (list, tuple) and all(type(x) in (int, float, bool) for x in v))
+    try:
+        return all(type(r) in (list, tuple) and all(number(v) for v in r) for r in (keys[0], keys[len(keys) // 2], keys[-1]))
+    except (IndexError, TypeError):
+        return False
+
+
+def _hay(obj):
+    """Every string and dict key of obj, each between zero bytes (keyframes of numbers are not gone through)."""
+    out, stack = set(), [obj]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, str):
+            out.add(o)
+        elif isinstance(o, dict):
+            for k, v in o.items():
+                out.add(k if isinstance(k, str) else str(k))
+                if k == "keys" and isinstance(v, list) and v and _plain(v):
+                    continue
+                if not isinstance(v, (int, float, type(None))):
+                    stack.append(v)
+        elif isinstance(o, (list, tuple)):
+            stack.extend(v for v in o if not isinstance(v, (int, float, type(None))))
+    return b"\0" + b"\0".join(w.encode("utf-8", "surrogatepass") for w in out) + b"\0"
+
+
+def _clip(c, now, without=(), again=True):
+    """The _Clip of clip c (now: where the ones used by this call are kept). A clip made of the very objects it was made of
+    the last time is not read again (again; only for a view marked shared_copy): the renderer's copy of a clip that did not
+    change is the same object from one view to the next (clipstore.Store.private), and reading every clip - megabytes of
+    keyframes - for every view took a second."""
+    linked = "compound_id" in c
+    items = [(k, v) for k, v in c.items() if not (linked and k in LINKS) and k not in without]
+    ident = tuple([x for k, v in items for x in (k, id(v))])
+    got = now.get(ident) if again else None
     if got is None:
-        if len(_KNOWN) > _KNOWN_MAX:
-            _KNOWN.clear()
-        got = _KNOWN[k] = (_named(blob, compounds), b"viz" in blob, any(w in blob for w in HEARING))
+        got = _SEEN.get(ident) if again else None     # (again False: a project that is edited in place - the same objects, other content)
+        if got is None or _CHECK:
+            was = got
+            got = _Clip()
+            own = dict(items)
+            got.held = [v for _k, v in items]         # (kept: an id is not given to another object meanwhile)
+            got.digest = _digest(_blob(own))
+            got.hay = _hay(own)
+            got.keys = None
+            if was is not None and (was.digest != got.digest or was.hay != got.hay):
+                raise AssertionError(f"a shared copy of clip {c.get('id')} was written into")
+        now[ident] = got
     return got
+
+
+_IDS = [None, (), {}]                     # the compounds' ids last asked about (signatures' keys), each with its bytes; {hay: its names}
+
+
+def _names(hay, compounds, keys=None):
+    """The compounds whose ids a hay mentions (k1 is not mentioned by k12). keys: signatures' tuple of the ids - what was
+    found for a hay is kept while it is the same."""
+    if keys is None or _IDS[0] is not keys:
+        ids = [(k, k.encode("utf-8", "surrogatepass")) for k in compounds if isinstance(k, str)]
+        if keys is None:
+            return [k for k, kb in ids if kb in hay and re.search(re.escape(kb) + rb"(?![0-9])", hay)]
+        _IDS[:] = [keys, ids, {}]
+    got = _IDS[2].get(hay)
+    if got is None:
+        if len(_IDS[2]) > 50000:
+            _IDS[2].clear()
+        got = _IDS[2][hay] = [k for k, kb in _IDS[1] if kb in hay and re.search(re.escape(kb) + rb"(?![0-9])", hay)]
+    return got
+
+
+def _facts(e, c, compounds, keys):
+    """(the compounds clip c names, holds "viz", hears a sound, holds "empty"), kept on its _Clip e while the project has the
+    same compounds."""
+    if e.keys is not keys:
+        e.names = _names(e.hay, compounds, keys)
+        e.viz, e.hears, e.empty = b"viz" in e.hay, any(w in e.hay for w in HEARING), b"empty" in e.hay
+    e.keys = keys
+    extra = c.get("variant_comps")                    # (a variant's siblings can be shown in its place)
+    return (e.names + [k for k in extra if k not in e.names] if extra else e.names), e.viz, e.hears, e.empty
+
+
+def _has(hay, s):
+    """Whether s is one of the strings of a hay."""
+    return b"\0" + str(s).encode("utf-8", "surrogatepass") + b"\0" in hay
 
 
 def signatures(view, generation=0):
     """(signature of what every frame depends on, {clip id: (first frame, end frame, signature)}, the ids of the
     picture tracks in order, {clip id: its track's id}) of a view."""
+    global _SEEN
     fps = float(view.get("fps") or 30.0)
     compounds = view.get("compounds") or {}
     keys = tuple(compounds)
+    if keys == _KEYS[0]:
+        keys = _KEYS[0]                               # (the same object while the compounds are the same: _facts)
+    else:
+        _KEYS[0] = keys
     preview = view.get("matte_preview")
     shown = preview.get("clip") if preview else None
+    selected = [str(s) for s in view.get("selected") or ()]
+    picked = [s.encode("utf-8", "surrogatepass") for s in selected]
     comp_sigs, comp_facts = {}, {}
+    now = {}
+    again = bool(view.get("shared_copy"))
 
     def comp_sig(cid, seen=()):
-        """(signature, (holds b"viz", hears a sound, holds the clip the 遮罩 tab previews)) of compound cid and those it
-        names."""
+        """(signature, (holds "viz", hears a sound, holds the clip the 遮罩 tab previews, holds "empty", the selected ids
+        mentioned in it)) of compound cid and those it names."""
         if cid in comp_sigs:
             return comp_sigs[cid], comp_facts[cid]
-        blob = _blob(compounds[cid])
-        d = _digest(blob)
-        named, viz, hears = _known(blob, d, compounds, keys)
-        holds = shown is not None and _holds(blob, shown)
-        inner = [comp_sig(k, seen + (cid,)) for k in named if k != cid and k not in seen]
-        for _s, (v, h, o) in inner:
-            viz, hears, holds = viz or v, hears or h, holds or o
+        comp = compounds[cid]
+        own = {k: v for k, v in comp.items() if k != "tracks"}
+        hay = _hay(own)
+        parts = [_canon(own)]
+        named = set(_names(hay, compounds, keys))
+        viz, hears, empty = b"viz" in hay, any(w in hay for w in HEARING), b"empty" in hay
+        holds = shown is not None and _has(hay, shown)
+        found = {s for s in picked if s in hay}
+        for t in comp.get("tracks") or ():
+            about = {k: v for k, v in t.items() if k != "clips"}
+            hay = _hay(about)
+            parts.append(_canon(about))
+            named.update(_names(hay, compounds, keys))
+            viz, hears, empty = viz or b"viz" in hay, hears or any(w in hay for w in HEARING), empty or b"empty" in hay
+            holds = holds or (shown is not None and _has(hay, shown))
+            found.update(s for s in picked if s in hay)
+            for c in t.get("clips") or ():
+                e = _clip(c, now, (), again)
+                parts.append(e.digest)
+                names, v, h, m = _facts(e, c, compounds, keys)
+                named.update(names)
+                viz, hears, empty = viz or v, hears or h, empty or m
+                holds = holds or (shown is not None and _has(e.hay, shown))
+                if picked:
+                    found.update(s for s in picked if s in e.hay)
+            parts.append(b"|")
+        d = _digest(b"".join(parts))
+        inner = [comp_sig(k, seen + (cid,)) for k in compounds if k in named and k != cid and k not in seen]
+        for _s, (v, h, o, m, f) in inner:
+            viz, hears, holds, empty = viz or v, hears or h, holds or o, empty or m
+            found = found | f
         sig = comp_sigs[cid] = _digest(b"".join([d] + [i[0] for i in inner]))
-        comp_facts[cid] = (viz, hears, holds)
+        comp_facts[cid] = (viz, hears, holds, empty, found)
         return sig, comp_facts[cid]
 
     tracks = view.get("tracks") or []
     heard = [t for t in tracks if t.get("kind") == "audio"]
     flags = [(t.get("id"), {k: t[k] for k in TRACK_SOUND if k in t}) for t in tracks if t.get("kind") != "audio"]
-    audio = _digest(_blob(heard) + _canon((flags, {k: view.get(k) for k in SOUND_KEYS})))
-    selected = [str(s) for s in view.get("selected") or ()]
+    sounds = [_canon({k: v for k, v in t.items() if k != "clips"}) for t in heard]
+    for t in heard:
+        for c in t.get("clips") or ():
+            e = _clip(c, now, (), again)
+            sounds.append(e.digest + b"".join(comp_sig(k)[0] for k in _facts(e, c, compounds, keys)[0]))
+    audio = _digest(b"".join(sounds) + _canon((flags, {k: view.get(k) for k in SOUND_KEYS})))
     rest = {k: v for k, v in view.items() if k not in GLOBAL_SKIP + NOT_DRAWN + SOUND_KEYS + PER_CLIP}
     metered = view.get("meter_generation")
     # a global parameter that follows a sound can be read by anything (an expression, a link, a mapping): all of it
@@ -138,16 +264,17 @@ def signatures(view, generation=0):
         about = _canon({k: v for k, v in tr.items() if k not in TRACK_UI + TRACK_SOUND})
         joined = _joins(tr) if "transitions" in tr else ()
         for c in tr.get("clips") or []:
-            blob = _blob(c if not joined or "transition" not in c else {k: v for k, v in c.items() if k != "transition"})
-            d = _digest(blob)
-            names, viz, hears = _known(blob, d, compounds, keys)
-            holds = shown is not None and _holds(blob, shown)
+            e = _clip(c, now, ("transition",) if joined and "transition" in c else (), again)
+            names, viz, hears, empty = _facts(e, c, compounds, keys)
+            holds = shown is not None and _has(e.hay, shown)
             named = [comp_sig(k) for k in names]
-            for _s, (v, h, o) in named:
-                viz, hears, holds = viz or v, hears or h, holds or o
-            parts = [d, about] + [n[0] for n in named]
-            if b"empty" in blob:                      # (an 空物體 shows while it is selected)
-                parts += [s.encode() for s in selected if s.encode() in blob]
+            found = {s for s in picked if s in e.hay}
+            for _s, (v, h, o, m, f) in named:
+                viz, hears, holds, empty = viz or v, hears or h, holds or o, empty or m
+                found = found | f
+            parts = [e.digest, about] + [n[0] for n in named]
+            if empty:                                 # (an 空物體 shows while it is selected)
+                parts += [s for s in picked if s in found]
             if holds:
                 parts.append(_canon(preview))
             if viz:
@@ -163,11 +290,13 @@ def signatures(view, generation=0):
             # 轉場: an overlap is an entry of its own, over its own frames - what the transition is and has (kept out of its
             # clip's signature above, so changing it drops the overlap and not the clip) with what its two clips are
             blob = _blob(j.tr)
-            names = _known(blob, _digest(blob), compounds, keys)[0]
+            names = _names(_hay(j.tr), compounds, keys)
             parts = [_digest(blob)] + [clips[c.get("id") or id(c)][2] for c in (j.a, j.b)] + [comp_sig(k)[0] for k in names]
             key = ("transition", j.b.get("id") or id(j.b))
             clips[key] = (round(j.lo * fps / US), round(j.hi * fps / US), _digest(b"".join(parts)))
             on_track[key] = tr.get("id")
+    if again:
+        _SEEN = now                                   # (what this view does not have is let go)
     return whole, clips, order, on_track
 
 
@@ -175,18 +304,6 @@ def _joins(track):
     """The transitions (transitions.py) of a track that hold."""
     from . import transitions
     return transitions.joins(track)
-
-
-def _named(blob, compounds):
-    """The compounds whose ids a pickled clip mentions (k1 is not mentioned by k12)."""
-    return [k for k in compounds if isinstance(k, str) and k.encode() in blob
-            and re.search(re.escape(k.encode()) + rb"(?![0-9])", blob)]
-
-
-def _holds(blob, s):
-    """Whether the (short) string s is one of the strings of a pickle: SHORT_BINUNICODE, its length, its bytes."""
-    data = str(s).encode()
-    return len(data) < 256 and b"\x8c" + bytes([len(data)]) + data in blob
 
 
 def _reordered(before, after):

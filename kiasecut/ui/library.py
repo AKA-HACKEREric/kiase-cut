@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButt
 
 from .. import theme
 from .. import svgimage
-from ..i18n import N_, tr
+from ..i18n import N_, language, tr
 from . import habits, inplace
 from .menukeys import Menu
 from .viewmode import TreeView
@@ -292,6 +292,7 @@ class LibraryPanel(QWidget):
         lay.addWidget(self.view, 1)
         self.icons = {}
         self.by_path = {}
+        self._shown = None                      # what set_library last showed
         self.thumbs = Thumbs()
         self.thumbs.ready.connect(self._thumb_ready)
         self.unmade = {}                        # path -> the rows waiting for that picture's thumbnail (asked for when one of them shows)
@@ -381,6 +382,12 @@ class LibraryPanel(QWidget):
         not in the project's Media folder (another mark: their words in the warning colour)."""
         self.outside = set(outside)
         self.lost = {i["id"] for i in lib.get("items", []) if i.get("path") in gone} if gone else set()
+        shown = ([(f.get("id"), f.get("name"), f.get("parent")) for f in lib.get("folders", [])],
+                 [(i.get("id"), i.get("name"), i.get("kind"), i.get("path"), i.get("folder"), i.get("duration_us")) for i in lib.get("items", [])],
+                 self.lost, self.outside, language())
+        if shown == self._shown and self.tree.topLevelItemCount():      # (asked for after every edit: the same list is not made again)
+            return
+        self._shown = shown
         expanded = {self.tree.topLevelItem(i).data(0, ROLE_ID) for i in range(self.tree.topLevelItemCount())
                     if self.tree.topLevelItem(i).isExpanded()}
         expanded |= self._expanded_ids()

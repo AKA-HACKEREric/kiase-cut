@@ -11,6 +11,7 @@ nothing else changes while it is off.
 """
 import os
 import sys
+import threading
 
 ENABLED = False
 _surface = None                    # the player context's surface: made on the UI thread (prepare)
@@ -88,18 +89,40 @@ def detect():
         store = moderngl._store
     except (ImportError, AttributeError):                         # (another moderngl: its own way)
         return moderngl.create_context()
-    before = store.default_context
+    with _detecting:
+        before = store.default_context
+        try:
+            moderngl.init_context(_loader(DefaultLoader))
+            return store.default_context
+        finally:
+            store.default_context = before
+
+
+_detecting = threading.Lock()
+_found = {}                        # library name -> where it is (ctypes.util.find_library's answer)
+
+
+def _loader(make):
+    """make() - moderngl's loader - with the libraries it looks for found once: each loader asked ctypes.util.find_library
+    again, which starts ldconfig (a quarter of a second, more on a busy machine) - the player's context at start-up, then
+    the timeline's at its first paint, in the middle of opening a project."""
+    import ctypes.util
+    real = ctypes.util.find_library
+
+    def find(name):
+        if name not in _found:
+            _found[name] = real(name)
+        return _found[name]
+    ctypes.util.find_library = find
     try:
-        moderngl.init_context(DefaultLoader())
-        return store.default_context
+        return make()
     finally:
-        store.default_context = before
+        ctypes.util.find_library = real
 
 
 def make_context():
     """(moderngl, a moderngl context) made current on this thread, in Qt's share group; raises when that cannot be."""
     import moderngl
-    import threading
     from PySide6.QtGui import QOpenGLContext
     if _surface is None:
         raise RuntimeError("sharedgl.prepare() was not called")

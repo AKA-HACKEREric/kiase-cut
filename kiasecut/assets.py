@@ -1445,7 +1445,7 @@ def restore(clips, media_dir):
         if was and was not in there:                    # (each file asked about once: clips share them, and a slow drive answers in ms)
             there[was] = os.path.exists(was)
         if p and not (was and there[was]):
-            new = store(media_dir, normalize(p), have)
+            new = store(media_dir, p, have)             # (store draws it as it is at its start: at() makes every value valid - normalize() first went through every keyframe, twice the time)
             out.append((was, new))
             w, h = size_at(p, 0)
             c["media"] = {"path": new, "width": w, "height": h}

@@ -10,11 +10,12 @@ import copy
 import json
 import math
 import os
+import pickle
 import random
 import time
 import uuid
 
-from . import vfxtree, assets, lengths, camera, components, curves, expr, fonts, fx, lfo, mapping, masks, nodegraph, project, rack, racklinks, soundfx, soundmeter, textanim, textlayout, textvars, transitions, viz
+from . import vfxtree, assets, clipstore, lengths, camera, components, curves, expr, fonts, fx, lfo, mapping, masks, nodegraph, project, rack, racklinks, soundfx, soundmeter, textanim, textlayout, textvars, transitions, viz
 from .i18n import N_, tr
 
 MIN_US = 1_000_000 // 60          # a clip never gets shorter than one 60 fps frame
@@ -27,7 +28,9 @@ class EditError(Exception):
 
 
 class History:
-    """Snapshot undo stack: copies the project before each change (a few hundred KB).
+    """Snapshot undo stack: the state of the project before each change (clipstore.State: clip by clip, a clip that did
+    not change shared between the states - the whole project as JSON text for every step took 0.8 s and 65 MB of a
+    project with 14 000 clips).
     The media library and the project info mirror the project folder, not the edit, so
     they are left out of the snapshots: undo never brings back or hides a file. Nor is
     the saved view (playhead, scroll, track heights): undo leaves the view alone, and the
@@ -39,12 +42,19 @@ class History:
         self.proj = proj
         self.undo_stack, self.redo_stack = [], []
         self.limit = limit
+        self.store = clipstore.Store(self.SIDE)
+        self.version = 0                   # counts the changes made through here (an edit, an undo, a redo, a rewrite)
+        self._now = None                   # (version, the project's state when it was last looked at): now()
 
     def do(self, label, fn, *args, merge=None, **kw):
         """Apply fn(proj, *args, **kw) as one undoable step. Repeated edits with the same
         merge key within MERGE_S seconds (spinning a value, typing) share one step; a key
         starting "drag:" names one drag, whose edits share a step however long it takes."""
-        before = self.snap()                           # shared compounds stored once
+        last = self.undo_stack[-1] if self.undo_stack else None
+        held = isinstance(merge, str) and merge.startswith("drag:")
+        joins = merge is not None and last is not None and last[2] == merge
+        before = self.now(known=joins and held)        # (a drag's next tick: the state its last tick left, when it is known)
+        self.version += 1
         TOUCHED.clear()
         ROOTS.append(self.proj)
         try:
@@ -57,9 +67,7 @@ class History:
         finally:
             ROOTS.pop()
         now = time.monotonic()
-        last = self.undo_stack[-1] if self.undo_stack else None
-        held = isinstance(merge, str) and merge.startswith("drag:")
-        if merge is not None and last and last[2] == merge and (held or now - last[3] < MERGE_S):
+        if joins and (held or now - last[3] < MERGE_S):
             self.undo_stack[-1] = (label, last[1], merge, now)
         else:
             self.undo_stack.append((label, before, merge, now))
@@ -74,28 +82,68 @@ class History:
         del self.undo_stack[:-self.limit]
 
     def snap(self):
-        return json.dumps({k: v for k, v in project.detached(self.proj).items() if k not in self.SIDE},
-                          ensure_ascii=False)
+        """The state of the project now (two of them compare equal when the project is the same in both)."""
+        state = self.store.scan(self.proj)
+        self._now = (self.version, state)
+        return state
 
-    def _restore(self, snapshot):
-        data = json.loads(snapshot)
+    def now(self, known=False):
+        """snap(); known: nothing but this history has changed the project since it was last looked at - the state kept
+        then is given when no change was made here either (a drag's ticks, the preview's copy while a value is held)."""
+        if known and self._now is not None and self._now[0] == self.version:
+            return self._now[1]
+        return self.snap()
+
+    def private_copy(self, known=False, own=()):
+        """A copy of the project for the renderer's thread: (the copy, linked; whether any of its clips is shared with the
+        copy made before - those must not be written into). own: the ids of the clips the caller changes in the copy."""
+        data = self.store.private(self.now(known), own)
+        data.update(pickle.loads(pickle.dumps({k: self.proj[k] for k in self.SIDE if k in self.proj}, pickle.HIGHEST_PROTOCOL)))
+        project.link(data)
+        if self.store.fresh >= 2000:                     # (a new project's worth of clips was read: see clipstore.keep)
+            self.store.fresh = 0
+            clipstore.keep()
+        return data
+
+    def _restore(self, snapshot, reuse=False):
+        """The project becomes snapshot. reuse: it has not changed since snap() (an undo, a redo): only the clips that
+        differ are read."""
+        if isinstance(snapshot, str):                    # (JSON text, as the history once kept)
+            snapshot = self.store.state_of(json.loads(snapshot))
+            reuse = False
+        data = self.store.build(snapshot, reuse)
         keep = {k: self.proj[k] for k in self.SIDE if k in self.proj}
         self.proj.clear()
         self.proj.update(data)
         self.proj.update(keep)
         project.link(self.proj)
+        self.version += 1
+        self.store.live = {}                             # (the project's clips are no longer those of the last scan)
+        self._now = (self.version, snapshot)             # (what the project is now)
 
     def rewrite(self, fn):
-        """Apply fn(text) -> text to every stored snapshot (media files that were renamed)."""
-        self.undo_stack = [(l, fn(s), *rest) for l, s, *rest in self.undo_stack]
-        self.redo_stack = [(l, fn(s)) for l, s in self.redo_stack]
+        """Apply fn(text) -> text to every stored snapshot, as JSON text (media files that were renamed)."""
+        done = {}
+
+        def new(state):
+            if isinstance(state, str):
+                return fn(state)
+            if id(state) not in done:
+                text = state.text()
+                out = fn(text)
+                done[id(state)] = (state, state if out == text else clipstore.Store(self.SIDE).state_of(json.loads(out)))
+            return done[id(state)][1]
+        self.undo_stack = [(l, new(s), *rest) for l, s, *rest in self.undo_stack]
+        self.redo_stack = [(l, new(s)) for l, s in self.redo_stack]
+        self.version += 1
+        self._now = None
 
     def undo(self):
         if not self.undo_stack:
             return None
         label, snap, _, _ = self.undo_stack.pop()
         self.redo_stack.append((label, self.snap()))
-        self._restore(snap)
+        self._restore(snap, reuse=True)
         return label
 
     def redo(self):
@@ -103,7 +151,7 @@ class History:
             return None
         label, snap = self.redo_stack.pop()
         self.undo_stack.append((label, self.snap(), None, 0.0))
-        self._restore(snap)
+        self._restore(snap, reuse=True)
         return label
 
 

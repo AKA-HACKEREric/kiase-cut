@@ -397,6 +397,8 @@ _Surface = QOpenGLWidget if GL_TIMELINE else QWidget
 
 class Timeline(_Surface):
     mouse_area = "timeline"                          # (按鍵行為: mousemap.py)
+    level_stamp = None                               # fn() -> something that changes when the level's clips may have (the window's project_stamp): level_clips is kept by it
+    _level_clips = (None, [])
     seekRequested = Signal(int)                      # frame
     clipSelected = Signal(object)                    # clip dict or None (the primary selection)
     groupMoveRequested = Signal(list, int, int)      # clip ids, shift us, rows down (negative: up)
@@ -561,6 +563,7 @@ class Timeline(_Surface):
     def set_project(self, proj, keep_view=False):
         self.proj = proj
         self._arrays.clear()
+        self._level_clips = (None, [])
         if proj is None:                                    # (the project was closed)
             self.rows, self.drag, self.selected_id, self.scroll_y, self.scroll_s = [], None, None, 0, 0
             self.picked_transition = None
@@ -616,7 +619,10 @@ class Timeline(_Surface):
     def level_clips(self):
         """Every clip of the open level, those inside groups included - each once (groups sharing their content show the
         same clips: an edit given one of them twice, 刪除 say, would find it gone the second time)."""
-        return list({c["id"]: c for t in project.all_tracks(self.rows) for c in t["clips"]}.values())
+        stamp = self.level_stamp() if self.level_stamp is not None else None
+        if stamp is None or self._level_clips[0] != stamp:     # (asked for several times at each click: 14 000 clips, 5 ms each time)
+            self._level_clips = (stamp, list({c["id"]: c for t in project.all_tracks(self.rows) for c in t["clips"]}.values()))
+        return list(self._level_clips[1])
 
     def selected_clips(self):
         return [c for c in self.level_clips() if c["id"] in self.selected_ids]
