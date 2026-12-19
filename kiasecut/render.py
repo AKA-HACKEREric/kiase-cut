@@ -92,6 +92,8 @@ class Mips:
             self.sizes.append((max(1, self.sizes[-1][0] // 2), max(1, self.sizes[-1][1] // 2)))
         if not s.isValid():
             self.levels[0] = self._missing()
+        self.bytes = sum(x.sizeInBytes() for x in self.levels.values())    # what its levels hold now
+        self.tally = None           # [bytes]: the total of the cache that keeps it (Renderer.keep_image), which follows what it holds
 
     @staticmethod
     def _missing():
@@ -110,6 +112,10 @@ class Mips:
         im = self.levels.get(n)
         if im is None:
             im = self.levels[n] = self._make(n)
+            held = sum(x.sizeInBytes() for x in self.levels.values())
+            if self.tally is not None:
+                self.tally[0] += held - self.bytes
+            self.bytes = held
         return im
 
     def _make(self, n):
@@ -307,6 +313,7 @@ class Renderer:
         self.video_frame = video_frame
         self.tween = tween.Frames(lambda *a: self.video_frame(*a) if self.video_frame else None)   # 補格, backwards play
         self.images = {}            # path -> Mips; (path or asset, size) -> QImage
+        self.images_bytes = [0]     # what they hold (keep_image)
         self.ahead = None           # Ahead: pictures being decoded before their frame (look_ahead), made when first needed
         self.images_now = set()     # the keys of images used while this frame is drawn (begin): those are not dropped
         self.trust = False          # the view being drawn is a copy whose clips are never written into (view["shared_copy"]): begin
@@ -1191,16 +1198,26 @@ class Renderer:
     def keep_image(self, key, im):
         """images[key] = im, the ones longest unused dropped past IMAGE_FILES of them or IMAGE_CACHE_BYTES of
         pixels (a count alone dropped a compound's 60 pictures at every frame, each decoded again)."""
-        self.images.pop(key, None)
+        tally = self.images_bytes                     # (kept as pictures come and go, and as a Mips decodes another level: adding
+        #                                               up all of them for each picture kept was 0.2 ms, ten times a frame)
+
+        def counted(v, sign):
+            if isinstance(v, Mips):
+                v.tally = tally if sign > 0 else None
+                tally[0] += sign * v.bytes
+            else:
+                tally[0] += sign * v.sizeInBytes()
+        was = self.images.pop(key, None)
+        if was is not None:
+            counted(was, -1)
         self.images[key] = im
+        counted(im, 1)
         self.images_now.add(key)
-        size = lambda v: sum(x.sizeInBytes() for x in v.levels.values()) if isinstance(v, Mips) else v.sizeInBytes()
-        total = sum(size(v) for v in self.images.values())
-        while len(self.images) > 1 and (len(self.images) > IMAGE_FILES or total > IMAGE_CACHE_BYTES):
+        while len(self.images) > 1 and (len(self.images) > IMAGE_FILES or tally[0] > IMAGE_CACHE_BYTES):
             oldest = next(iter(self.images))
             if oldest in self.images_now:             # (never one this frame has drawn: a frame whose pictures are more than
                 break                                 #  the budget dropped each before the next frame and decoded them all again)
-            total -= size(self.images.pop(oldest))
+            counted(self.images.pop(oldest), -1)
 
     def image(self, path, w, h):
         """The image at the smallest mip level at least w x h; the painter scales it the rest
