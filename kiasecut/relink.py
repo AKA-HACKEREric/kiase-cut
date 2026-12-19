@@ -52,7 +52,8 @@ def paths(proj):
 
 def missing(proj):
     """The files of paths() that are not there."""
-    return {p for p in paths(proj) if not os.path.exists(p)}
+    found = paths(proj)
+    return set(found) - library.there(found)
 
 
 def entries(proj, gone):

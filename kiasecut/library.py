@@ -618,9 +618,30 @@ def outside_items(proj, root):
             and not _own(slash(it["path"]), root) and not in_user_library(it["path"])}
 
 
+def there(paths, many=8):
+    """The ones of paths that exist. A folder holding `many` or more of them is read once instead of asking about each
+    file (a thousand questions to a slow drive - NTFS through FUSE, a network share - took seconds every time a project
+    opened); a name not in that list is still asked about (a system that does not mind case, a link)."""
+    by_dir = {}
+    for p in paths:
+        by_dir.setdefault(os.path.dirname(p), []).append(p)
+    out = set()
+    for d, ps in by_dir.items():
+        names = None
+        if len(ps) >= many:
+            try:
+                names = set(os.listdir(d or "."))
+            except OSError:
+                names = set()
+        for p in ps:
+            if (names is not None and os.path.basename(p) in names) or os.path.exists(p):
+                out.add(p)
+    return out
+
+
 def external_count(proj, root):
     """How many files from outside Media the project uses that could be copied in (they exist)."""
-    return sum(1 for p in _outside(proj, root) if os.path.exists(p))
+    return len(there(_outside(proj, root)))
 
 
 def external_media(proj, root):

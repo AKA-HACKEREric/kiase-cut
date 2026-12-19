@@ -485,6 +485,7 @@ class MainWindow(QMainWindow):
         self.fullscreen = None
         self.export_panel = None                         # the ExportProgress of the export going on
         self.gone = set()                                # the project's files that are not there (relink.py)
+        self._gone_now = None                            # (project, its missing files) as relink() just found them
         self._relinked = None                            # (what relink() found for the project being opened)
         self.taskCall.connect(self._task_call)
         self.compile_dialog = None
@@ -3509,7 +3510,10 @@ class MainWindow(QMainWindow):
             self.watcher.removePaths(old)
         mroot = workspace.media_dir(self.root) if self.root else None
         if mroot and os.path.isdir(mroot):
-            dirs = [d for d, _, _ in os.walk(mroot) if not any(p.startswith(".") for p in d[len(mroot):].split(os.sep))]
+            dirs = []
+            for d, subs, _ in os.walk(mroot):
+                subs[:] = [s for s in subs if not s.startswith(".")]     # (hidden ones are not gone into: .內建素材 may hold thousands of files)
+                dirs.append(d)
             self.watcher.addPaths(dirs)
 
     def request_sync(self, delay=500):
@@ -3566,7 +3570,11 @@ class MainWindow(QMainWindow):
 
     def refresh_library(self):
         """Show the project's library, and the copy button while some media sit outside Media."""
-        self.gone = relink.missing(self.proj) if self.proj else set()
+        known, self._gone_now = self._gone_now, None
+        if known is not None and known[0] is self.proj:
+            self.gone = known[1]
+        else:
+            self.gone = relink.missing(self.proj) if self.proj else set()
         if any(assets.FOLDER in p for p in self.gone):    # (.內建素材 deleted while the project is open)
             self.redraw_builtin()
             self.gone = relink.missing(self.proj)
@@ -3651,8 +3659,10 @@ class MainWindow(QMainWindow):
         self._relinked = None
         from .. import raw
         self._raw_redo = raw.to_redevelop(proj) if raw.available() else []
-        gone = relink.missing(proj) - {old for old, _src, _s in self._raw_redo}    # (RAW photos whose picture is gone: developed again, not asked for)
+        every = relink.missing(proj)
+        gone = every - {old for old, _src, _s in self._raw_redo}    # (RAW photos whose picture is gone: developed again, not asked for)
         if not gone:
+            self._gone_now = (proj, every)               # (refresh_library, in a moment, does not look at every file again)
             return True
         waiting = self.compile_dialog                    # (the shaders' progress waits behind the question)
         if waiting is not None:

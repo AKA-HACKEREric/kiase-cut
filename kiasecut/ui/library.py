@@ -5,10 +5,10 @@ photos took the window a second when a project opened; they show as each one is 
 import queue
 import threading
 
-from PySide6.QtCore import QEvent, QMimeData, QObject, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QImage, QImageReader, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QStyle,
-                               QTreeWidget, QTreeWidgetItem, QTreeWidgetItemIterator, QVBoxLayout, QWidget)
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import theme
 from .. import svgimage
@@ -19,6 +19,7 @@ from .viewmode import TreeView
 
 MIME = "application/x-kiasecut-media"
 ROLE_ID = Qt.UserRole
+ROLE_PATH = Qt.UserRole + 1          # an image row whose thumbnail is not made yet: its file
 KIND_NAMES = {"image": N_("圖片"), "video": N_("影片"), "audio": N_("音訊"), "filter": N_("效果"), "textstyle": N_("文字樣式"),
               "compound": N_("複合片段"), "shape": N_("向量圖形")}
 
@@ -290,8 +291,51 @@ class LibraryPanel(QWidget):
         bar.addWidget(self.view.button)
         lay.addWidget(self.view, 1)
         self.icons = {}
+        self.by_path = {}
         self.thumbs = Thumbs()
         self.thumbs.ready.connect(self._thumb_ready)
+        self.unmade = {}                        # path -> the rows waiting for that picture's thumbnail (asked for when one of them shows)
+        self._ask_timer = QTimer(self)
+        self._ask_timer.setSingleShot(True)
+        self._ask_timer.setInterval(30)
+        self._ask_timer.timeout.connect(self._ask_shown)
+        for view in (self.tree, self.view.grid):          # (whatever makes rows show - a scroll, a folder opened, the panel
+            view.viewport().installEventFilter(self)      #  resized or shown, the grid switched to - paints the list)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Paint and self.unmade and not self._ask_timer.isActive():
+            self._ask_timer.start()
+        return False
+
+    def _shown_rows(self):
+        """The rows (QTreeWidgetItem) in sight now, and those a screen further down."""
+        grid = self.view.grid
+        if self.view.stack.currentWidget() is grid:
+            area = grid.viewport().rect()
+            area.setHeight(area.height() * 2)
+            root, model = grid.rootIndex(), grid.model()
+            for r in range(model.rowCount(root)):
+                index = model.index(r, 0, root)
+                if not grid.isRowHidden(r) and grid.visualRect(index).intersects(area):
+                    node = grid.item(index)
+                    if node is not None:
+                        yield node
+            return
+        tree = self.tree
+        node, bottom = tree.itemAt(0, 0), tree.viewport().height() * 2
+        while node is not None and tree.visualItemRect(node).top() <= bottom:
+            yield node
+            node = tree.itemBelow(node)
+
+    def _ask_shown(self):
+        """Thumbnails are made for the pictures whose rows show, not for the whole library: a thousand pictures took the
+        thread most of a minute after a project opened, everything else slower meanwhile."""
+        if not self.unmade or not self.isVisible():
+            return
+        for node in self._shown_rows():
+            path = node.data(0, ROLE_PATH)
+            if path and path in self.unmade:
+                self.thumbs.get(path)
 
     def set_origin(self, text, tip=""):
         self.head.setText(text)
@@ -322,18 +366,15 @@ class LibraryPanel(QWidget):
             return self.icons.setdefault("#shape", glyph_icon("shape"))
         if it["kind"] == "preset":
             return self.icons.setdefault("#preset", glyph_icon("fx-preset"))
-        if it["kind"] == "image":
-            return self.thumbs.get(it["path"]) or self.style().standardIcon(QStyle.SP_FileIcon)
+        if it["kind"] == "image":                    # (its thumbnail when it is made already; else made once its row shows: _ask_shown)
+            return self.thumbs.cache.get(it["path"]) or self.style().standardIcon(QStyle.SP_FileIcon)
         return self.style().standardIcon(QStyle.SP_MediaVolume if it["kind"] == "audio" else QStyle.SP_MediaPlay)
 
     def _thumb_ready(self, path):
         icon = self.thumbs.get(path)
-        it = QTreeWidgetItemIterator(self.tree)
-        while it.value():
-            node = it.value()
-            if node.toolTip(0) == path and not node.data(0, ROLE_ID).startswith("f"):
-                node.setIcon(0, icon)
-            it += 1
+        self.unmade.pop(path, None)
+        for node in self.by_path.get(path, ()):          # (not every row looked at for every picture: a thousand pictures, a million looks)
+            node.setIcon(0, icon)
 
     def set_library(self, lib, gone=(), outside=()):
         """Show lib; gone: the paths that are not there, whose items are marked; outside: the ids of the items whose file is
@@ -346,6 +387,9 @@ class LibraryPanel(QWidget):
         current = self.tree.currentItem().data(0, ROLE_ID) if self.tree.currentItem() else None
         self.tree.clear()
         nodes = {}
+        tops = []                                    # (given to the tree in one go: a row at a time, everything listening to its
+        self.unmade = {}
+        self.by_path = {}                            # model - the grid - went through all rows for each); path -> its items' rows
         folders = sorted(lib.get("folders", []), key=lambda f: f["name"])
         pending = list(folders)
         while pending:                               # parents before children
@@ -355,7 +399,7 @@ class LibraryPanel(QWidget):
                     node = QTreeWidgetItem([f["name"], tr("資料夾"), ""])
                     node.setData(0, ROLE_ID, f["id"])
                     node.setIcon(0, self.style().standardIcon(QStyle.SP_DirIcon))
-                    (nodes[f["parent"]].addChild(node) if f["parent"] else self.tree.addTopLevelItem(node))
+                    (nodes[f["parent"]].addChild(node) if f["parent"] else tops.append(node))
                     nodes[f["id"]] = node
                 else:
                     rest.append(f)
@@ -367,6 +411,11 @@ class LibraryPanel(QWidget):
             node.setData(0, ROLE_ID, it["id"])
             node.setIcon(0, self._icon(it))
             node.setToolTip(0, it["path"])
+            if it["id"] not in self.lost:               # (a lost one keeps its warning sign)
+                self.by_path.setdefault(it["path"], []).append(node)
+                if it["kind"] == "image" and it["path"] not in self.thumbs.cache:
+                    node.setData(0, ROLE_PATH, it["path"])
+                    self.unmade[it["path"]] = True
             if it["id"] in self.lost:
                 node.setText(1, tr("遺失"))
                 node.setIcon(0, self.style().standardIcon(QStyle.SP_MessageBoxWarning))
@@ -378,8 +427,9 @@ class LibraryPanel(QWidget):
                     node.setForeground(col, theme.q("warning"))
                 node.setToolTip(0, tr("還沒複製進專案的素材資料夾（只是連到原檔）：{path}").format(path=it["path"]))
             parent = nodes.get(it.get("folder"))
-            (parent.addChild(node) if parent else self.tree.addTopLevelItem(node))
+            (parent.addChild(node) if parent else tops.append(node))
             nodes[it["id"]] = node
+        self.tree.addTopLevelItems(tops)
         for ident, node in nodes.items():
             node.setExpanded(ident in expanded)
             if ident == current:

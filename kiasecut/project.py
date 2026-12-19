@@ -1430,6 +1430,17 @@ def normalize(p):
 
     seen = {}
 
+    def inline(tracks):
+        """Whether a clip in tracks (groups' own too) still holds its compound's content."""
+        for t in tracks:
+            for c in t["clips"]:
+                if is_group(c) and "tracks" in c and "compound_id" not in c:
+                    if inline(c["tracks"]):
+                        return True
+                elif c.get("type") == "compound" and "compound_id" not in c and "timeline_id" not in c:
+                    return True
+        return False
+
     def visit(tracks):
         for t in tracks:
             for c in t["clips"]:
@@ -1448,9 +1459,10 @@ def normalize(p):
                     comps[kid] = comp
                     seen[key] = kid
                 c["compound_id"] = seen[key]
-    for cid, comp in list(comps.items()):                  # entries saved before
-        visit(comp["tracks"])
-        seen.setdefault(key_of(comp), cid)
+    if any(inline(comp["tracks"]) for comp in comps.values()):   # (none, as in every file since version 2: no entry's key is
+        for cid, comp in list(comps.items()):              # worked out - 7 s of an 8 s load with 14 000 clips; entries saved before
+            visit(comp["tracks"])
+            seen.setdefault(key_of(comp), cid)
     for comp in comps.values():                            # static compounds once froze at still_us:
         still = comp.pop("still_us", 0)                    # that moment becomes their first frame
         if comp.get("static") and still:

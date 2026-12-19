@@ -1315,13 +1315,22 @@ def svg(p, editing=False, part=None):
     return _shape(p, w, h, part)
 
 
-def store(media_dir, p):
+def store(media_dir, p, have=None):
     """Write the SVG of p (at its start) into media_dir/.內建素材, named after its content
-    (an identical one is reused). Returns its path."""
+    (an identical one is reused). Returns its path. have: {folder: the names in it}, kept by a caller that stores many."""
     text = svg(at(p, 0))
     d = os.path.join(media_dir, FOLDER)
-    os.makedirs(d, exist_ok=True)
-    path = os.path.join(d, f"{p['family']}-{hashlib.sha1(text.encode('utf-8')).hexdigest()[:12]}.svg")
+    name = f"{p['family']}-{hashlib.sha1(text.encode('utf-8')).hexdigest()[:12]}.svg"
+    path = os.path.join(d, name)
+    if have is not None:                                # (restore: thousands of clips - the folder is read once, not asked per clip)
+        if d not in have:
+            os.makedirs(d, exist_ok=True)
+            have[d] = set(os.listdir(d))
+        if name in have[d]:
+            return path.replace("\\", "/")
+        have[d].add(name)
+    else:
+        os.makedirs(d, exist_ok=True)
     if not os.path.exists(path):
         with open(path + ".tmp", "w", encoding="utf-8") as fh:
             fh.write(text)
@@ -1427,17 +1436,22 @@ def restore(clips, media_dir):
     .內建素材, a project copied without hidden files). Returns [(old path, new path)] of the
     clips that changed."""
     out = []
+    have, there = {}, {}
     for c in clips:
         p = c.get("asset")
         was = (c.get("media") or {}).get("path") or ""
         if not was and not p:
             continue
-        if p and not os.path.exists(was):
-            new = store(media_dir, normalize(p))
+        if was and was not in there:                    # (each file asked about once: clips share them, and a slow drive answers in ms)
+            there[was] = os.path.exists(was)
+        if p and not (was and there[was]):
+            new = store(media_dir, normalize(p), have)
             out.append((was, new))
             w, h = size_at(p, 0)
             c["media"] = {"path": new, "width": w, "height": h}
             continue
+        if there[was]:
+            continue                                    # (redraw only makes again what is not there)
         new = redraw(was, media_dir)
         if new:
             out.append((was, new))
@@ -1452,14 +1466,21 @@ def restore_project(proj, media_dir):
     from . import library, project
     moved = {}
 
+    kept = set()                                    # (paths found to need nothing: asked once, not once per clip)
+
     def fix(path, _role, _clip):
+        if path in kept:
+            return path
         new = moved.get(path) or redraw(path, media_dir)
         if not new:
+            kept.add(path)
             return path
         moved[path] = new
         return new
     library.map_paths(proj, fix)                    # (first: an asset may be filled with one of these)
-    moved.update(restore(project.all_clips(proj), media_dir))
+    made = restore(project.all_clips(proj), media_dir)
+    moved.update(made)
+    kept.update(new for _old, new in made)          # (just written or found: not asked about again)
     library.map_paths(proj, fix)                    # (whatever else named an asset's lost file)
     return moved
 
