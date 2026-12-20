@@ -410,6 +410,7 @@ class RecordControl(QObject):
         clips = win.apply_root("錄音", place)
         if clips:
             win._select_new(clips)
+            win.seek(round((start + max(d for _, _, d in kept)) / US * win.fps))   # (the playhead where the take ended)
         win.statusBar().showMessage(tr("已錄下 {s:.1f} 秒").format(s=max(d for _, _, d in kept) / US), 4000)
 
     def _tick(self):
@@ -417,6 +418,11 @@ class RecordControl(QObject):
         tl.levels = self.rec.take_levels()
         if self.rec.recording:
             tl.recording = {tid: (self.start_us, dur, pk) for tid, (dur, pk) in self.rec.live().items()}
+            if not self.win.player.worker.playing and tl.recording:     # (past the timeline's end, or nothing on it yet): the
+                win = self.win                                          # playhead goes on with what is recorded
+                win.pos = round((self.start_us + max(d for _, d, _ in tl.recording.values())) / US * win.fps)
+                tl.set_position(win.pos, follow=True, playing=True)
+                win.show_time()
         tl.update()
 
     # -- the count-in's number over the preview ---------------------------------------------------------

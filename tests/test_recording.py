@@ -216,10 +216,13 @@ class InTheEditor(unittest.TestCase):
         self.assertTrue(win.record.busy())
         wait(0.2)
         self.assertIn("a1", win.timeline.recording)                     # the red clip grows
+        self.assertEqual(win.timeline.pos, round(0.5 * win.fps))         # nothing to play yet: the playhead goes on with the take
         win.toggle_play()                                                 # space stops it
         self.assertFalse(win.record.busy())
         clips = self.track("a1")["clips"]
         self.assertEqual(len(clips), 1)
+        wait(0.3)
+        self.assertEqual(win.pos, win.length - 1)                        # left at the take's end
         c = clips[0]
         self.assertEqual(c["start_us"], 0)
         self.assertAlmostEqual(c["duration_us"], S, delta=50_000)
