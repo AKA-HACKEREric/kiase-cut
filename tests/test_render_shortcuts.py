@@ -98,11 +98,52 @@ class Shortcuts(unittest.TestCase):
     def test_plain_compounds_and_groups_drawn_straight_are_the_same_picture(self):
         p = self.project()
         a, ea = self.frames(p, False)
-        b, eb = self.frames(p, True)
-        self.assertEqual((ea, eb), ([], []))
+        b, eb = self.frames(p, True)                         # (not the preview's view - an export: never drawn straight)
+        c, ec = self.frames(dict(p, shared_copy=True), True)
+        self.assertEqual((ea, eb, ec), ([], [], []))
         self.assertTrue(any(x.any() for x in a))
-        for i, (x, y) in enumerate(zip(a, b)):               # (a level or two of 255 at most: each layer in between rounded once more)
-            self.assertLessEqual(int(abs(x - y).max()), 3, f"frame {i}")
+        differ = 0
+        for i, (x, y, z) in enumerate(zip(a, b, c)):
+            self.assertEqual(int(abs(x - y).max()), 0, f"frame {i}")
+            differ += int((x != z).any())                    # (a level or two of 255 at most: each layer in between rounded once more)
+            self.assertLessEqual(int(abs(x - z).max()), 3, f"frame {i}")
+        self.assertGreater(differ, 0)                        # (the preview did draw them straight)
+
+    def test_a_group_with_an_effect_inside_keeps_its_layer(self):
+        """An effect works on a layer the size of what its clip is drawn on: a group's own layer is 2 px more round the
+        target, so a group with an effect anywhere inside it - or cut by a compound - is not drawn straight."""
+        a_, b_, c_, d_ = self.pics
+        for where in ("child", "deep", "mask"):
+            p = project.new(W, H, 30.0)
+            p["tracks"] = [
+                {"id": "t0", "kind": "video", "name": "", "clips": [clip("bg", a_, 0, 2 * S, scale=1.2)]},
+                {"id": "t1", "kind": "video", "name": "", "clips": [clip("e1", b_, 0, 2 * S, x=-0.3, scale=0.9)]},
+                {"id": "t2", "kind": "video", "name": "", "clips": [clip("e2", c_, 0, 2 * S, x=0.3, y=0.1, scale=0.7)]},
+                {"id": "t3", "kind": "video", "name": "", "clips": [clip("m1", d_, 0, 2 * S, scale=0.8)]},
+            ]
+            project.refresh_duration(p)
+            if where != "mask":
+                edit.add_effect(p, "e1", "builtin:blender_lens_distortion")
+                edit.add_effect(p, "e1", "builtin:mirror")
+                edit.add_effect(p, "e2", "builtin:blur")
+            else:
+                edit.add_effect(p, "m1", "builtin:blur")
+                edit.make_compound(p, p, ["m1"])
+                comp = next(k for t in p["tracks"] for k in t["clips"] if k.get("compound_id"))
+                comp["transform"]["opacity"] = 0.0
+                edit.find(p, "e1")[1]["mask"] = {"kind": "compound", "compound_id": comp["compound_id"], "matte": "alpha", "enabled": True,
+                                                 "invert": False, "cx": 0.0, "cy": 0.0, "w": 1.0, "h": 1.0, "rotation": 0.0, "feather": 0.0, "t_off": 0}
+            g = edit.make_group(p, p, ["e1", "e2"])
+            if where == "deep":
+                edit.make_group(p, p, [g["id"]])             # (the effect is in a group in the group)
+            project.link(p)
+            view = dict(p, shared_copy=True)
+            a, ea = self.frames(view, False)
+            b, eb = self.frames(view, True)
+            self.assertEqual((ea, eb), ([], []), where)
+            for i, (x, y) in enumerate(zip(a, b)):
+                self.assertTrue(x.any())
+                self.assertEqual(int(abs(x - y).max()), 0, f"{where}, frame {i}")
 
     def test_a_view_never_written_into_is_drawn_the_same(self):
         p = self.project()

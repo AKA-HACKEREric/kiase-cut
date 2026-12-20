@@ -40,7 +40,7 @@ AHEAD = os.environ.get("KIASECUT_AHEAD", "1") != "0"       # (render.Renderer.lo
 TINT = os.environ.get("KIASECUT_TINT", "1") != "0"         # (render.Renderer.tint_of; 0: a shape whose colours have keyframes is drawn anew for every frame)
 INK = os.environ.get("KIASECUT_INK", "1") != "0"           # (see GL.draw's ink; 0: a group's layer is always drawn down whole)
 NO_INK = (0, 0, 0, 0)                                      # a layer nothing has been drawn on (Layer.ink)
-FLAT = os.environ.get("KIASECUT_FLAT", "1") != "0"         # (see GLRenderer.flat_content; 0: every compound and group on a layer of its own)
+FLAT = os.environ.get("KIASECUT_FLAT", "1") != "0"         # (see GLRenderer.flat_content: the preview's; 0: every compound and group on a layer of its own)
 
 
 def aligned(m):
@@ -906,7 +906,41 @@ class GLRenderer(render.Renderer):
                 if q["type"] == "filter" or q.get("blend", "normal") != "normal" or q.get("expr") or q.get("backdrop") \
                         or q.get("fx_through") or q.get("matte_only") or lights.is_clip(q):
                     return False
+                # An effect works on a layer the size of what its clip is drawn on, and so does everything in a group or
+                # compound inside, and in a compound used as a mask: on the content's own layer that is the target and 2 px
+                # round it, drawn straight it is the target - a lens distortion, a glare, a mirror came out a few px off.
+                if q.get("effects") or (q.get("mask") or {}).get("kind") in ("compound", "layer"):
+                    return False
+                if q["type"] == "group" and not self.effectless(q.get("tracks") or ()):
+                    return False
+                if q["type"] == "compound" and not self.effectless(((self.compounds.get(q.get("compound_id")) or q.get("compound") or {}).get("tracks")) or (), True):
+                    return False
         return True
+
+    def effectless(self, tracks, known=False, depth=0):
+        """Whether nothing in tracks - at any moment, however deep - has an effect, is a 效果片段 or is cut by a compound:
+        what is drawn of them does not depend on the size of the layer they are drawn on. known: the tracks are a
+        compound's own (kept for the view, found again by the list); a group's tracks are looked through each time."""
+        key = ("effectless", id(tracks))
+        got = self._facts.get(key) if known else None
+        if got is not None and got[0] is tracks:
+            return got[1]
+        ok = depth < 12
+        for track in tracks if ok else ():
+            for q in track.get("clips") or ():
+                if q.get("effects") or q["type"] == "filter" or (q.get("mask") or {}).get("kind") in ("compound", "layer") or q.get("expr") or q.get("links"):
+                    ok = False
+                elif q["type"] == "group":
+                    ok = self.effectless(q.get("tracks") or (), False, depth + 1)
+                elif q["type"] == "compound":
+                    ok = self.effectless(((self.compounds.get(q.get("compound_id")) or q.get("compound") or {}).get("tracks")) or (), True, depth + 1)
+                if not ok:
+                    break
+            if not ok:
+                break
+        if known:
+            self._facts[key] = (tracks, ok)
+        return ok
 
     def gl_through(self, tgt, c, comp, base, t, fps, ppu, opacity, disp, world, inv):
         """穿透 (as Photoshop's pass-through groups): group c's clips drawn straight on tgt, so
@@ -1508,9 +1542,11 @@ class GLRenderer(render.Renderer):
                 to_clip = QTransform(fit, 0, 0, fit, -bw / 2, -bh / 2)
                 self.gl_through(tgt, c, comp, to_clip * world, t, fps, k, opacity, (bw, bh), world, inv)
                 return
-            if FLAT and opacity >= 1 and not backdrop and c.get("blend", "normal") == "normal" and not c.get("effects") \
+            if FLAT and self.trust and opacity >= 1 and not backdrop and c.get("blend", "normal") == "normal" and not c.get("effects") \
                     and not camera.on(c.get("camera")) and not comp.get("static") and not project.static_live(c) \
                     and self.clip_mask(c, t) is None and not project.corner_radii(c, t, (bw, bh), H) and not self.matte_preview:
+                # (Only in the preview - a view never written into: where see-through clips overlap, one rounding less is a level
+                #  of 255 here and there, and an export stays what it was to the last bit.)
                 # A plain compound or group whose content only lies over what is under it, landing on the target's own px
                 # and (a compound, which cuts at its canvas) covering all of it: its clips are drawn straight on the target.
                 # Over is over, on a layer of its own first or not - and the layer was one more picture of the target's
