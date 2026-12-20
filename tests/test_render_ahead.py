@@ -112,6 +112,28 @@ class Pictures(unittest.TestCase):
         finally:
             ahead.close()
 
+    def test_pictures_far_ahead_are_begun_only_when_many_begin_together(self):
+        ahead = render.Ahead()
+        try:
+            for path in self.pics[:3]:                       # three, three seconds off: not yet
+                ahead.want(path, 400, 300, 180, far=True)
+            time.sleep(0.3)
+            ahead.tick()
+            time.sleep(0.2)
+            with ahead.cv:
+                self.assertEqual({j[0] for j in ahead.jobs.values()}, {"wait"})
+            for i, path in enumerate(self.pics[3:3 + render.AHEAD_MANY]):      # a part that opens with many: begun now
+                ahead.want(path, 400, 300, 120 + i % 2, far=True)
+            for path in self.pics[3:3 + render.AHEAD_MANY]:
+                self.wait(ahead, path)
+            with ahead.cv:
+                self.assertEqual({ahead.jobs[q][0] for q in self.pics[:3]}, {"wait"})
+            ahead.want(self.pics[0], 400, 300, 50)           # (within what is decoded ahead anyway)
+            ahead.tick()                                     # (the next frame: those waiting look again)
+            self.wait(ahead, self.pics[0])
+        finally:
+            ahead.close()
+
     def sequence(self):
         p = project.new(W, H, 30.0)
         step = S // 30

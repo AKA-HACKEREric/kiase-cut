@@ -70,7 +70,7 @@ def fit_budgets(info):
     GRAPH_CACHE_BYTES, TEX_CACHE_BYTES = 192 << 20, 256 << 20
     FRAME_MATTE_BYTES = 128 << 20
     render.IMAGE_CACHE_BYTES, render.TEXT_CACHE_BYTES = 384 << 20, 96 << 20
-    render.AHEAD_BYTES = 96 << 20
+    render.AHEAD_BYTES = 256 << 20       # (96 MB: the pictures a part of the project opens with did not fit, and the rest were decoded in the frame that drew them - 0.9 s)
     fx.TARGET_SIZES, fx.LEVEL_TARGETS, fx.LEVEL_BYTES = 5, 64, 256 << 20
     pics = sys.modules.get(__package__ + ".ui.layerpictures")       # (the window's layer list; not there in an export)
     if pics is not None:

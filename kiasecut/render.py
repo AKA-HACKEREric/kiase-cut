@@ -181,8 +181,12 @@ class Mips:
 
 
 AHEAD_US = 1_000_000             # a picture is decoded this long before its clip starts (Ahead): whole seconds
+AHEAD_FAR_US = 3_000_000         # ... and this long before, when many begin at the same moment (whole seconds)
+AHEAD_MANY = 6                   # that many pictures beginning within AHEAD_TOGETHER frames of each other: a part of the project that
+AHEAD_TOGETHER = 6               # opens with eighteen 3555 px pictures stood still for a second, a second ahead being too late for them
+#                                  (all pictures that far ahead: a stretch showing a new 4K picture eight times a second played a quarter slower)
 AHEAD_DEPTH = 6                  # groups inside groups about to begin that are looked into
-AHEAD_BYTES = sysmem.scaled(192 << 20, 48 << 20)     # the most decoded pictures waiting for their frame
+AHEAD_BYTES = sysmem.scaled(384 << 20, 48 << 20)     # the most decoded pictures waiting for their frame
 AHEAD_WORKERS = 2                # (three, and two seconds ahead: a part that begins with twenty pictures had them sooner, and a stretch
 #                                  showing a new 4K picture eight times a second played a quarter slower - they take the processor from the drawing)
 AHEAD_LEFT_FRAMES = 4            # a picture nothing has wanted for this many frames is dropped (the playhead went elsewhere)
@@ -216,7 +220,7 @@ class Ahead:
 
     def __init__(self):
         self.cv = threading.Condition()
-        self.jobs = {}              # path -> [state ("wait", "work", "done"), w, h, the frame it is due at, the frame it was last wanted at, Mips, its level, its bytes, drawn from a smaller level meanwhile]
+        self.jobs = {}              # path -> [state ("wait", "work", "done"), w, h, the frame it is due at, the frame it was last wanted at, Mips, its level, its bytes, drawn from a smaller level meanwhile, further off than AHEAD_US]
         self.skip = set()           # files decoded for a clip that showed and never drew them: not decoded ahead again
         self.bytes = 0              # of the pictures done and not taken
         self.frame = 0
@@ -243,8 +247,9 @@ class Ahead:
                     self.skip.add(path)
             self.cv.notify_all()             # (room again)
 
-    def want(self, path, w, h, frames, sure=False):
-        """path will be asked for at w x h in `frames` frames (0: now; sure: it is being drawn now, from a smaller level)."""
+    def want(self, path, w, h, frames, sure=False, far=False):
+        """path will be asked for at w x h in `frames` frames (0: now; sure: it is being drawn now, from a smaller level;
+        far: further off than pictures are decoded ahead - only begun when many are due together)."""
         with self.cv:
             j = self.jobs.get(path)
             if j is not None:
@@ -252,11 +257,11 @@ class Ahead:
                 if j[0] == "wait" and sure and j[8]:
                     j[1], j[2] = max(j[1], w), max(j[2], h)       # (drawn at two sizes: the bigger one's level makes the other's)
                 elif j[0] == "wait":
-                    j[1], j[2], j[3] = w, h, self.frame + frames
+                    j[1], j[2], j[3], j[9] = w, h, self.frame + frames, far
                 return
             if (path in self.skip and not sure) or self.closed:
                 return
-            self.jobs[path] = ["wait", w, h, self.frame + frames, self.frame, None, 0, 0, sure]
+            self.jobs[path] = ["wait", w, h, self.frame + frames, self.frame, None, 0, 0, sure, far]
             if len(self.threads) < AHEAD_WORKERS:
                 th = threading.Thread(target=self._work, name="pictures-ahead", daemon=True)
                 self.threads.append(th)
@@ -291,7 +296,11 @@ class Ahead:
                 while True:
                     if self.closed:
                         return
-                    waiting = [(j[8], j[3], k) for k, j in self.jobs.items() if j[0] == "wait"]     # (a picture about to begin first: it has nothing to be drawn from meanwhile)
+                    waiting = [(j[8], j[3], k) for k, j in self.jobs.items() if j[0] == "wait" and not j[9]]   # (a picture about to begin first: it has nothing to be drawn from meanwhile)
+                    if not waiting:                      # (nothing due soon: those further off that begin many at a time)
+                        dues = sorted(j[3] for j in self.jobs.values() if j[9] or j[0] != "wait")
+                        waiting = [(False, j[3], k) for k, j in self.jobs.items() if j[0] == "wait" and j[9]
+                                   and bisect.bisect_right(dues, j[3] + AHEAD_TOGETHER) - bisect.bisect_left(dues, j[3] - AHEAD_TOGETHER) >= AHEAD_MANY]
                     if waiting and self.bytes < AHEAD_BYTES:
                         break
                     self.cv.wait()
@@ -1425,12 +1434,12 @@ class Renderer:
         got = self._facts.get(key)
         if got is None or got[0] is not tracks:
             found = []
-            near = {i: track for s in range(AHEAD_US // US + 1) for i, track in self.tracks_near(tracks, t_us + s * US)}
+            near = {i: track for s in range(AHEAD_FAR_US // US + 1) for i, track in self.tracks_near(tracks, t_us + s * US)}
             for track in near.values():
                 if track["kind"] == "audio" or transitions.FLAG in track or not project.visible(track, self.level):
                     continue
                 for c in track["clips"]:
-                    if c.get("expr") or c.get("links") or not (c["start_us"] < sec * US + US + AHEAD_US
+                    if c.get("expr") or c.get("links") or not (c["start_us"] < sec * US + US + AHEAD_FAR_US
                                                               and c["start_us"] + c["duration_us"] > sec * US):
                         continue
                     if c["type"] == "image" and not c.get("asset") and not c.get("viz"):
@@ -1447,7 +1456,7 @@ class Renderer:
             return
         images = self.images
         for start, end, path, c in got[1]:
-            if start - t_us > AHEAD_US or end <= t_us or (path is None and start <= t_us) or (path is not None and path in images):
+            if start - t_us > AHEAD_FAR_US or end <= t_us or (path is None and start <= t_us) or (path is not None and path in images):
                 continue                         # (a group that shows looks ahead itself when it is drawn)
             t = project.stepped(c, max(0, t_us - start))
             tf = c.get("transform") or {}
@@ -1464,7 +1473,7 @@ class Renderer:
             bw, bh = project.picture_size(c, W, H, t=t)
             pl = c.get("place") or {}
             self.ahead.want(path, bw * abs(sx) * ppu * pl.get("w", 1.0), bh * abs(sy) * ppu * pl.get("h", 1.0),
-                            max(0.0, (start - t_us) * fps / US))
+                            max(0.0, (start - t_us) * fps / US), far=start - t_us > AHEAD_US)
 
     def text(self, spec, scale, canvas_h):
         """textlayout image at `scale` px per layout px; its centre is the text box centre."""
