@@ -881,7 +881,7 @@ class GLRenderer(render.Renderer):
         """Whether what a compound's or group's content draws at its time t_us can be kept count of (GL.draw's ink): only
         pictures, shapes, texts and videos lying over what is under them (flat_content), each drawn by GL.draw or
         GL.draw_layer and nothing else - no group inside, no particles, 動態模糊 or 時間降噪."""
-        if not self.flat_content(comp, t_us, fps):
+        if not self.flat_content(comp, t_us, fps, straight=False):      # (on a layer of its own all the same: effects are as ever)
             return False
         for _i, _track, clips in self.level_shown(comp["tracks"], t_us, fps):
             for q in clips:
@@ -891,7 +891,7 @@ class GLRenderer(render.Renderer):
                     return False
         return True
 
-    def flat_content(self, comp, t_us, fps):
+    def flat_content(self, comp, t_us, fps, straight=True):
         """Whether a compound's or group's content at its time t_us only lies over what is under it: every clip showing is
         drawn with the normal blend, none works on what is under it (a 效果片段, 套用至背景, 效果穿透), and there is no matte,
         camera, light or transition - then a layer of its own changes nothing."""
@@ -909,6 +909,8 @@ class GLRenderer(render.Renderer):
                 # An effect works on a layer the size of what its clip is drawn on, and so does everything in a group or
                 # compound inside, and in a compound used as a mask: on the content's own layer that is the target and 2 px
                 # round it, drawn straight it is the target - a lens distortion, a glare, a mirror came out a few px off.
+                if not straight:
+                    continue
                 if q.get("effects") or (q.get("mask") or {}).get("kind") in ("compound", "layer"):
                     return False
                 if q["type"] == "group" and not self.effectless(q.get("tracks") or ()):
