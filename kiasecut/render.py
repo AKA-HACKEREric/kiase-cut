@@ -852,19 +852,69 @@ class Renderer:
         settings reads (a sound linked straight into a number)."""
         return soundmeter.sound_now(e, value, self.level_start + t)
 
+    def clip_of(self, e):
+        """(clip, the level it is on - the project or a compound, as a dict with width / height) of the clip effect e is on, looked for in what is
+        being drawn; (None, None) where there is none."""
+        root = self.root or {}
+        levels = [(root, root.get("tracks") or [])] + [(comp, comp.get("tracks") or []) for comp in (root.get("compounds") or {}).values()]
+        for level, tracks in levels:
+            for tr_ in project.all_tracks(tracks):
+                for c in tr_.get("clips") or ():
+                    if any(x is e or (e.get("id") and x.get("id") == e.get("id") and x.get("graph") is e.get("graph")) for x in c.get("effects") or ()):
+                        return c, level, tr_
+        return None, None, None
+
     def node_names(self, e):
         """values.py: {"project", "clip", "track"} - the names a 名稱 node of effect e gives: the project file's, and those of the clip
         the effect is on and of the track that clip is on (looked for in what is being drawn; "" where there is none)."""
         out = {"project": project.shown_name, "clip": "", "track": ""}
-        root = self.root or {}
-        levels = [root.get("tracks") or []] + [comp.get("tracks") or [] for comp in (root.get("compounds") or {}).values()]
-        for tracks in levels:
-            for tr_ in project.all_tracks(tracks):
-                for c in tr_.get("clips") or ():
-                    if any(x is e or (e.get("id") and x.get("id") == e.get("id") and x.get("graph") is e.get("graph")) for x in c.get("effects") or ()):
-                        out["clip"], out["track"] = str(c.get("name") or ""), str(tr_.get("name") or "")
-                        return out
+        c, _level, tr_ = self.clip_of(e)
+        if c is not None:
+            out["clip"], out["track"] = str(c.get("name") or ""), str(tr_.get("name") or "")
         return out
+
+    def world_size(self, e, what, arg, t):
+        """values.py: (width, height) in px of something the project says, None where it is not known:
+        what "canvas": arg "" the canvas of the level effect e's clip is on, "project" the project's, else a compound's id;
+        what "source": arg a picture / video / compound / track node of e - the size of what it shows (as the file or compound is);
+        what "clip": the media of the clip effect e is on."""
+        root = self.root or {}
+        if what == "canvas":
+            if arg == "project":
+                level = root
+            elif arg:
+                level = (root.get("compounds") or {}).get(arg)
+            else:
+                _c, level, _tr = self.clip_of(e)
+                level = level if level is not None else root
+            w, h = (level or {}).get("width"), (level or {}).get("height")
+            return (float(w), float(h)) if w and h else None
+        if what == "source":
+            src = (e.get("sources") or {}).get(arg)
+            if not src:
+                return None
+            try:
+                got = self.matte_compound(src, t)
+            except Exception:
+                got = None
+            kind = (e.get("graph") or {}).get("nodes", {}).get(arg, {}).get("kind")
+            if not got and kind == "track":
+                _c, got, _tr = self.clip_of(e)
+            elif not got and kind == "compound":                   # (not being drawn: the compounds of the project it is in)
+                got = (root.get("compounds") or {}).get(src.get("compound_id"))
+            w, h = (got or {}).get("width"), (got or {}).get("height")
+            return (float(w), float(h)) if w and h else None
+        if what == "clip":
+            c, _level, _tr = self.clip_of(e)
+            if c is None:
+                return None
+            m = c.get("media") or {}
+            w, h = m.get("width"), m.get("height")
+            if not (w and h) and c.get("type") == "compound":
+                comp = c.get("compound") or {}
+                w, h = comp.get("width"), comp.get("height")
+            return (float(w), float(h)) if w and h else None
+        return None
 
     def sound_label(self, e, value):
         """values.py: the name of sound `value`'s source (a sound linked into words): its track's or bus's, "Master"."""
@@ -2660,7 +2710,8 @@ class Renderer:
                                                 viewer=self.editing, tap=self.thumb_tap(e), overscan=e.get("overscan", "auto"),
                                                 linear=bool(e.get("linear")),
                                                 heard=self.hearing(e, t, disp, fps, start),
-                                                sound=lambda value: self.sound_now(e, value, t), sources=e.get("sources"), start=start)
+                                                sound=lambda value: self.sound_now(e, value, t), sources=e.get("sources"), start=start,
+                                                world=lambda what, arg: self.world_size(e, what, arg, t))
                 out = nodegraph.read_rgba8(tex).copy() if tex is not None else None
             except nodegraph.GraphError as exc:
                 self.errors.append(tr("節點效果：{exc}").format(exc=exc))

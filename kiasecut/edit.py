@@ -4843,6 +4843,22 @@ def set_graph_rack(proj, clip_id, effect_id, nid, name, kind):
     g["links"] = [l for l in g["links"] if l["from"] != nid or l.get("out", "") in left]
 
 
+def set_graph_canvas(proj, clip_id, effect_id, nid, canvas):
+    """Which canvas a 畫布解析度 node reads: "" the one the clip is on, "@project" the project's, or a compound's id."""
+    _, c = find(proj, clip_id)
+    _, g = _graph(c, effect_id)
+    node = g["nodes"].get(nid) or {}
+    if not nodegraph.valuenodes.is_canvas(node):
+        raise EditError(tr("這不是畫布解析度節點"))
+    canvas = str(canvas or "")
+    if canvas and canvas != nodegraph.valuenodes.PROJECT_CANVAS and canvas not in (proj.get("compounds") or {}):
+        raise EditError(tr("沒有這個畫布"))
+    if canvas:
+        node["canvas"] = canvas
+    else:
+        node.pop("canvas", None)
+
+
 def _rack_nodes(root):
     """Every 全局參數 node of the project: in the clips' node effects (all timelines, compounds, groups) and in its VFX Nodes."""
     graphs = [e.get("graph") for c in project.all_clips(root) for e in c.get("effects") or () if isinstance(e, dict)]

@@ -640,6 +640,88 @@ _define_sources()
 SOURCE_REFS = (fx.BUILTIN + "nodes/names", fx.BUILTIN + "nodes/timeline_time")
 
 
+# -- sizes: how many px a source or a canvas has, and a number moved from one range into another ----------------------------------------------
+PROJECT_CANVAS = "@project"                  # (node["canvas"] of a 畫布解析度: the project's own canvas; "" the canvas of the clip's level, else a compound's id)
+SIZE_OUTS = [("width", "float", N_("寬")), ("height", "float", N_("高")), ("size", "vec3", N_("尺寸"))]
+SOURCE_PICTURES = ("image", "video", "compound", "track")
+
+
+def size_outputs(wh, out):
+    """(kind, value) of output `out` of a 解析度 node whose size is wh = (width, height)."""
+    w, h = float(wh[0]), float(wh[1])
+    if out == "height":
+        return K.FLOAT, h
+    if out == "size":
+        return K.VEC3, [w, h, 0.0]
+    return K.FLOAT, w
+
+
+def source_size(v, nid):
+    """(width, height) of the picture linked into 來源解析度 node nid as it is in its file or compound - through the nodes in between (a blur
+    does not change what the picture is); nothing linked in: the media of the clip the effect is on. The size of the effect's own picture
+    where that is not known (a shape, a text…)."""
+    from . import graph as G                 # (graph.py reaches back into this module)
+    link = v.feed(nid, "pic")
+    if link is None:
+        return v.world("clip") or v.disp
+    seen = set()
+    nodes = v.graph["nodes"]
+    cur = link[0]
+    while cur in nodes and cur not in seen:
+        seen.add(cur)
+        node = nodes[cur]
+        kind = node.get("type")
+        if kind == G.REROUTE or kind == G.FILTER and not node.get("mute") and not G.is_cpu_only(node):
+            up = v.feed(cur, "src")
+            if up is None:
+                break
+            cur = up[0]
+            continue
+        if kind == G.SOURCE and node.get("kind") in SOURCE_PICTURES:
+            return v.world("source", cur) or v.disp
+        if kind == G.INPUT:
+            return v.world("clip") or v.disp
+        break
+    return v.disp
+
+
+def canvas_size(v, nid, node):
+    """(width, height) of the canvas 畫布解析度 node nid reads: the project's, a compound's, or - by default - the one the clip is on."""
+    which = str(node.get("canvas") or "")
+    return v.world("canvas", "project" if which == PROJECT_CANVAS else which) or v.disp
+
+
+def _define_sizes():
+    define("source_resolution", N_("來源解析度"),
+           N_("節點用：一張圖原本的大小，單位是像素：接一張圖片、影片、複合片段或軌道的節點進來，量的是檔案或複合片段本來的寬高（中間經過模糊、變換這些節點不影響）。什麼都沒接就量這個片段自己的素材。形狀、文字這些沒有原本大小的，給目前畫面的大小。輸出寬、高（兩個數字），和一個向量 (寬, 高, 0)"),
+           [], SIZE_OUTS, lambda s, out: 0.0, category=N_("輸入"))
+    d = fx.get(fx.BUILTIN + "nodes/source_resolution")
+    d.inputs = [("pic", N_("圖像"))]
+    d.socket_types[("in", "pic")] = "image"
+    values.FILTERS["source_resolution"] = lambda v, nid, node, out: size_outputs(source_size(v, nid), out or "width")
+    define("canvas_resolution", N_("畫布解析度"),
+           N_("節點用：畫布的大小，單位是像素。預設是這個片段所在的那張畫布（專案的畫布，或它在某個複合片段裡就是那個複合片段的畫布），也可以在節點上改選專案的畫布或任何一個複合片段的畫布。輸出寬、高（兩個數字），和一個向量 (寬, 高, 0)"),
+           [], SIZE_OUTS, lambda s, out: 0.0, category=N_("輸入"))
+    values.FILTERS["canvas_resolution"] = lambda v, nid, node, out: size_outputs(canvas_size(v, nid, node), out or "width")
+
+
+_define_sizes()
+SIZE_REFS = tuple(fx.BUILTIN + "nodes/" + n for n in ("source_resolution", "canvas_resolution"))
+
+
+def is_canvas(node):
+    return node.get("type") == "filter" and node.get("ref") == fx.BUILTIN + "nodes/canvas_resolution"
+
+
+define("range_convert", N_("範圍轉換"),
+       N_("節點用：把一個數字從一段範圍換到另一段：「來源最小、來源最大」換成「目標最小、目標最大」，按比例換算（來源的最小換成目標的最小，最大換成目標的最大，中間照比例）。超出來源範圍的數字會照比例延伸出去，不會被卡住。要限制範圍、階梯或平滑，用「映射範圍」"),
+       [fx.Param("value", "float", 0.0, -1e9, 1e9, N_("數值")), fx.Param("from_min", "float", 0.0, -1e9, 1e9, N_("來源最小")),
+        fx.Param("from_max", "float", 1.0, -1e9, 1e9, N_("來源最大")), fx.Param("to_min", "float", 0.0, -1e9, 1e9, N_("目標最小")),
+        fx.Param("to_max", "float", 1.0, -1e9, 1e9, N_("目標最大"))],
+       [("", "float", N_("結果"))],
+       lambda s, out: values.remap(s["value"], s["from_min"], s["from_max"], s["to_min"], s["to_max"], 4, "線性", False), category=N_("轉換器"))
+
+
 # -- 全局參數: a value of the global parameter rack (rack.py) - an LFO's, a sound's, a 動態追蹤's, an expression's ------------------
 # The node keeps which parameter it reads: node["value"] its name, node["kind"] its kind (rack.KINDS) - chosen in the node
 # (edit.set_graph_rack), and its outputs are that kind's only: a number one 數字, a vector 向量 and its X, Y (Z), a colour 顏色, ...

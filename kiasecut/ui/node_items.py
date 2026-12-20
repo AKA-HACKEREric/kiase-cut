@@ -209,6 +209,8 @@ class NodeItem(QGraphicsItem):
                     add("param", p.label, p=p)
         elif ng.valuenodes.is_rack(node):                                # (全局參數: which parameter, picked from a menu)
             add("rackpick", N_("參數"))
+        elif ng.valuenodes.is_canvas(node):                              # (畫布解析度: which canvas, picked from a menu)
+            add("canvaspick", N_("畫布"))
         elif node["type"] == ng.FILTER or ng.is_drawn(node):         # (a built-in shape, a text, a vector or a sound picture node: its fields)
             d = ng.node_def(node)
             socket = lambda p: ng.PARAM + p.name if ng.has_socket(p) else None
@@ -661,7 +663,7 @@ class NodeItem(QGraphicsItem):
             return not (r["socket"] and r["socket"] in self.linked) and r["p"].type not in ("curve", "gradient")
         if r["kind"] in ("text", "font", "sndchannel"):
             return r["socket"] not in self.linked                 # (a string / font node's value replaces the box)
-        return r["kind"] in ("shape", "shapecolor", "plot", "string", "fontvalue", "media", "live", "sndlevel", "rackpick")
+        return r["kind"] in ("shape", "shapecolor", "plot", "string", "fontvalue", "media", "live", "sndlevel", "rackpick", "canvaspick")
 
     def field_at(self, pos):
         """(row, cell) of the field under pos (item coordinates), or the panel header row, else None."""
@@ -955,6 +957,15 @@ class NodeItem(QGraphicsItem):
             p.drawText(box.adjusted(6, 0, -14, 0), Qt.AlignVCenter | Qt.AlignLeft,
                        p.fontMetrics().elidedText(shown or tr("選擇…"), Qt.ElideRight, int(box.width() - 20)))
             p.setPen(text)
+            p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
+            return
+        if kind == "canvaspick":
+            box = self.field_rect(r)
+            self._box(p, box, bg)
+            name = self.editor.canvas_name(str(self.node.get("canvas") or ""))
+            p.setPen(text)
+            p.drawText(box.adjusted(6, 0, -14, 0), Qt.AlignVCenter | Qt.AlignLeft,
+                       p.fontMetrics().elidedText(name, Qt.ElideRight, int(box.width() - 20)))
             p.drawText(box.adjusted(0, 0, -4, 0), Qt.AlignVCenter | Qt.AlignRight, "▾")
             return
         if kind == "media":

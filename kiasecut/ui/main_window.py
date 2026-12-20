@@ -753,6 +753,8 @@ class MainWindow(QMainWindow):
         nd = self.nodes
         nd.rack_source = lambda: [(p["name"], rack.kind_of(p)) for p in rack.params(self.proj)] if self.proj else []
         nd.rackChosen.connect(self.on_node_rack)
+        nd.canvas_source = self.node_canvases
+        nd.canvasChosen.connect(self.on_node_canvas)
         nd.addRequested.connect(self.on_node_add)
         nd.tabRequested.connect(self.node_tab_requested)
         nd.tabAddRequested.connect(self.node_tab_menu)
@@ -10449,6 +10451,17 @@ class MainWindow(QMainWindow):
         cid = self.node_clip()
         if cid:
             self.fx_each("全局參數節點", [cid], eid, lambda lvl, c, e: edit.set_graph_rack(lvl, c, e, nid, name, kind))
+
+    def node_canvases(self):
+        """[(compound id, name)] whose canvas a 畫布解析度 node can read (besides the clip's own and the project's): the compounds and timelines;
+        not a group, which has no canvas of its own, nor a transition."""
+        return [(kid, comp.get("name") or kid) for kid, comp in ((self.proj or {}).get("compounds") or {}).items()
+                if comp.get("canvas") != "parent" and comp.get("kind") != "transition" and comp.get("width") and comp.get("height")]
+
+    def on_node_canvas(self, eid, nid, canvas):
+        cid = self.node_clip()
+        if cid:
+            self.fx_each("畫布解析度節點", [cid], eid, lambda lvl, c, e: edit.set_graph_canvas(lvl, c, e, nid, canvas))
 
     def on_node_sound(self, eid, nid, level, channel):
         cid = self.node_clip()
