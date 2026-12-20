@@ -818,19 +818,23 @@ class Worker(QObject):
                         shown = None
             else:
                 began = time.monotonic()                     # (without the wait for the lock)
-                if self._shared():
-                    try:
-                        shown = self.renderer.render_gpu(v, pos, w, h, margin, region)
-                    except Exception as exc:                 # (no way to show textures here: pictures from now on)
-                        sharedgl.ENABLED = False
-                        self.failed.emit(tr("預覽直接用 GPU 貼圖失敗，改用一般方式：{exc}").format(exc=exc))
-                if shown is None:
-                    img = self.renderer.render(v, pos, w, h, margin=margin, region=region) if margin or region else self.renderer.render(v, pos, w, h)
-                    img.setText("margin", repr(margin))          # (the preview needs to know where the canvas is in it)
+                self.renderer.hurry = self.playing and not self.exporting     # (a playing frame does not wait for a picture's bigger level: render.Renderer.image)
+                try:
+                    if self._shared():
+                        try:
+                            shown = self.renderer.render_gpu(v, pos, w, h, margin, region)
+                        except Exception as exc:                 # (no way to show textures here: pictures from now on)
+                            sharedgl.ENABLED = False
+                            self.failed.emit(tr("預覽直接用 GPU 貼圖失敗，改用一般方式：{exc}").format(exc=exc))
+                    if shown is None:
+                        img = self.renderer.render(v, pos, w, h, margin=margin, region=region) if margin or region else self.renderer.render(v, pos, w, h)
+                        img.setText("margin", repr(margin))          # (the preview needs to know where the canvas is in it)
+                finally:
+                    self.renderer.hurry = False
                 took = time.monotonic() - began              # (both wait for the GPU to be done)
                 if img is not None:
                     img.setText("took", repr(took))
-                if key is not None and self._worth_keeping(took) and not self.approx:      # (a key frame in place of a frame is not the frame's picture)
+                if key is not None and self._worth_keeping(took) and not self.approx and not self.renderer.stood_in:      # (a key frame in place of a frame is not the frame's picture; nor is a picture's smaller level in place of its own)
                     keep = img if shown is None else self.renderer.read_frame(shown)
                     keep.setText("took", repr(took))
                     self.cache.put(pos, key, keep, self._low_memory)

@@ -158,6 +158,167 @@ class Pictures(unittest.TestCase):
         self.assertNotIn(self.pics[9], used.jobs)             # (the clip of no size: its picture was never asked for)
 
 
+class Levels(unittest.TestCase):
+    """A big picture's levels: one that has to be decoded from the file again is stood in for by the level there is while a
+    preview plays (Renderer.hurry) and is the picture itself in any other frame; the levels not drawn lately are dropped
+    before whole pictures (Renderer.fit_images); a picture converted a strip at a time is the same picture (Mips._finish)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtGui import QColorSpace
+        cls.dir = tempfile.mkdtemp()
+        cls.big = []
+        for i, space in enumerate((None, QColorSpace.DisplayP3, None, None)):
+            im = QImage(2400, 1800, QImage.Format_ARGB32 if i != 2 else QImage.Format_RGB32)
+            im.fill(Qt.transparent if i != 2 else Qt.darkGray)
+            p = QPainter(im)
+            g = QLinearGradient(0, 0, 2400, 1800)
+            g.setColorAt(0, QColor.fromHsv(i * 80, 220, 250, 255))
+            g.setColorAt(0.5, QColor.fromHsv(i * 80 + 60, 90, 120, 40))
+            g.setColorAt(1, QColor.fromHsv((i * 80 + 150) % 360, 160, 230, 200))
+            p.fillRect(100, 60 + 40 * i, 2200, 1500, g)
+            p.end()
+            if space is not None:
+                im.setColorSpace(QColorSpace(space))
+            path = os.path.join(cls.dir, f"big{i}.png")
+            im.save(path)
+            cls.big.append(path)
+
+    def wait(self, ahead, path):
+        Pictures.wait(self, ahead, path)
+
+    def next_frame(self, r):
+        r.images_before, r.images_now = r.images_now, set()
+        r.images_frame += 1
+        r.stood_in = False
+
+    def test_a_picture_converted_in_strips_is_the_same(self):
+        for path in self.big:
+            for w, h in ((2400, 1800), (500, 400)):
+                a, b = render.Mips(path), render.Mips(path)
+                b.gently = True
+                x, y = a.at(w, h), b.at(w, h)
+                self.assertEqual(sorted(a.levels), sorted(b.levels))
+                self.assertEqual((x.format(), x.colorSpace()), (y.format(), y.colorSpace()))
+                self.assertTrue(x == y, f"{os.path.basename(path)} at {w}")
+
+    def test_a_playing_frame_draws_the_level_there_is_until_the_bigger_one_is_decoded(self):
+        for path in self.big[:2]:
+            r = render.Renderer()
+            try:
+                small = r.image(path, 500, 375)
+                self.assertEqual(sorted(r.images[path].levels), [2])            # (the whole of it was not kept beside it)
+                self.next_frame(r)
+                r.hurry = True
+                self.assertTrue(r.image(path, 2000, 1500) is small or r.image(path, 2000, 1500) == small)
+                self.assertTrue(r.stood_in)
+                self.wait(r.ahead, path)
+                self.next_frame(r)
+                got = r.image(path, 2000, 1500)
+                self.assertFalse(r.stood_in)
+                here = render.Mips(path)
+                self.assertTrue(got == here.at(2000, 1500))
+                self.assertEqual(sorted(r.images[path].levels), [0, 2])
+                self.assertEqual(r.images_bytes[0], sum(x.sizeInBytes() for x in r.images[path].levels.values()))
+                self.assertTrue(r.image(path, 1100, 800) == here.at(1100, 800))          # (made from the whole it has now)
+                self.assertFalse(r.stood_in)
+            finally:
+                r.close()
+
+    def test_a_picture_drawn_at_two_sizes_gets_the_bigger_level(self):
+        path = self.big[0]
+        r = render.Renderer()
+        try:
+            r.image(path, 250, 180)
+            r.hurry = True
+            for _ in range(400):                         # (frames of a preview playing: one clip shows it big, one smaller)
+                self.next_frame(r)
+                big = r.image(path, 2000, 1500)
+                soft = r.stood_in
+                mid = r.image(path, 1100, 800)
+                if not r.stood_in:
+                    break
+                self.assertTrue(soft)
+                time.sleep(0.005)
+            here = render.Mips(path)
+            self.assertTrue(big == here.at(2000, 1500) and mid == here.at(1100, 800))
+            self.assertEqual(r.ahead.jobs, {})
+        finally:
+            r.close()
+
+    def test_a_frame_that_is_not_played_waits_for_the_level(self):
+        path = self.big[0]
+        r = render.Renderer()
+        try:
+            r.image(path, 500, 375)
+            self.next_frame(r)
+            got = r.image(path, 2000, 1500)
+            self.assertFalse(r.stood_in)
+            self.assertIsNone(r.ahead)
+            self.assertTrue(got == render.Mips(path).at(2000, 1500))
+            r.hurry = True                               # (one being decoded for a played frame is taken, not decoded twice)
+            r.image(self.big[1], 500, 375)
+            self.next_frame(r)
+            r.image(self.big[1], 2000, 1500)
+            self.assertTrue(r.stood_in)
+            r.hurry = False
+            self.next_frame(r)
+            got = r.image(self.big[1], 2000, 1500)
+            self.assertFalse(r.stood_in)
+            self.assertTrue(got == render.Mips(self.big[1]).at(2000, 1500))
+            self.assertEqual(r.ahead.jobs, {})
+        finally:
+            r.close()
+
+    def test_levels_not_drawn_lately_go_before_pictures(self):
+        a, b, c = self.big[0], self.big[2], self.big[3]
+        whole, half = 2400 * 1800 * 4, 1200 * 900 * 4
+        was = render.IMAGE_CACHE_BYTES
+        render.IMAGE_CACHE_BYTES = whole + 5 * half // 2     # (a's whole, a level of it and of b: no room for one more)
+        r = render.Renderer()
+        try:
+            r.image(a, 2000, 1500)                           # zoomed into for a frame
+            for _ in range(3):
+                self.next_frame(r)
+                r.image(b, 1100, 800)
+                r.image(a, 1100, 800)
+            self.assertEqual(sorted(r.images[a].levels), [0, 1])
+            self.next_frame(r)
+            r.image(c, 1100, 800)                            # one more picture: over the budget
+            r.image(b, 1100, 800)
+            r.image(a, 1100, 800)
+            self.assertEqual(list(r.images), [c, b, a])
+            self.assertEqual(sorted(r.images[a].levels), [1])
+            self.assertEqual(r.images_bytes[0], 3 * half)
+            self.assertEqual(r.images_bytes[0], sum(m.bytes for m in r.images.values()))
+        finally:
+            render.IMAGE_CACHE_BYTES = was
+            r.close()
+
+    def test_the_pictures_of_the_frame_before_are_dropped_last(self):
+        a, b, c, d = self.big
+        half = 1200 * 900 * 4
+        was = render.IMAGE_CACHE_BYTES
+        render.IMAGE_CACHE_BYTES = round(2.5 * half)
+        r = render.Renderer()
+        try:
+            r.image(a, 1100, 800)
+            r.image(b, 1100, 800)
+            self.next_frame(r)
+            r.image(c, 1100, 800)                            # (3 of them: over, but not IMAGES_OVER times over)
+            self.assertEqual(list(r.images), [a, b, c])
+            r.image(d, 1100, 800)                            # (4: too many - the one longest undrawn goes)
+            self.assertEqual(list(r.images), [b, c, d])
+            self.next_frame(r)
+            self.next_frame(r)
+            r.image(a, 1100, 800)                            # (none of them drawn for two frames: down to the budget)
+            self.assertEqual(list(r.images), [d, a])
+            self.assertEqual(r.images_bytes[0], 2 * half)
+        finally:
+            render.IMAGE_CACHE_BYTES = was
+            r.close()
+
+
 class FrameClips(unittest.TestCase):
     def test_the_clips_of_a_frame_are_those_looked_through_one_by_one(self):
         rnd = random.Random(7)

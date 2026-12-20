@@ -38,6 +38,7 @@ import math
 import os
 import pickle
 import threading
+import time
 
 import numpy as np
 from PIL.ImageQt import ImageQt
@@ -70,6 +71,8 @@ BLEND_OPS = {"normal": QPainter.CompositionMode_SourceOver, "multiply": QPainter
 from .srgb import to_srgb  # noqa: E402,F401  (pictures in sRGB: srgb.py)
 
 
+GENTLE_PX = 500_000              # px of a strip of a picture converted beside the thread that draws (Mips._finish): 2 ms
+GENTLE_TURN = threading.Lock()
 WHOLE_KEPT_PX = 4_000_000        # a picture of more px than this is not kept whole once a smaller level of it is made (Mips)
 
 
@@ -94,6 +97,8 @@ class Mips:
             self.levels[0] = self._missing()
         self.bytes = sum(x.sizeInBytes() for x in self.levels.values())    # what its levels hold now
         self.tally = None           # [bytes]: the total of the cache that keeps it (Renderer.keep_image), which follows what it holds
+        self.used = {}              # n -> the frame level n was last drawn at (Renderer.image: a level long undrawn goes first)
+        self.gently = False         # made on a thread beside the one that draws (Ahead): see _finish
 
     @staticmethod
     def _missing():
@@ -101,22 +106,87 @@ class Mips:
         im.fill(QColor(255, 0, 255))
         return im
 
+    def _finish(self, src):
+        """A decoded picture as it is kept: in sRGB, premultiplied. Made gently, a big one is done a strip at a time: Qt
+        reads a file with the other threads running, but converts a picture with all of them stopped (45 ms for a
+        3555 px one with a colour profile - two pictures decoded ahead at once held a playing preview's frame 0.1 s).
+        Each px is converted by itself, so the strips are the same picture."""
+        whole = lambda im: to_srgb(im).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        w, h = src.width(), src.height()
+        if not self.gently or w * h <= 2 * GENTLE_PX or src.depth() != 32 or src.colorCount():
+            return whole(src)
+        out = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+        if out.isNull():
+            return whole(src)
+        rows = max(1, GENTLE_PX // w)
+        bpl, to = src.bytesPerLine(), out.bytesPerLine()
+        bits, kept = src.constBits(), out.bits()
+        space = src.colorSpace()
+        with GENTLE_TURN:                  # (one at a time: two of them passed the interpreter between themselves)
+            for y in range(0, h, rows):
+                n = min(rows, h - y)
+                part = QImage(bits[y * bpl:(y + n) * bpl], w, n, bpl, src.format())
+                part.setColorSpace(space)
+                done = whole(part)
+                if done.isNull() or done.bytesPerLine() != to:
+                    return whole(src)
+                kept[y * to:(y + n) * to] = done.constBits()[:n * to]
+                if y == 0:
+                    out.setColorSpace(done.colorSpace())
+                del part, done
+                time.sleep(0.001)          # (the thread that draws goes on meanwhile: letting go for no time at all, it did not)
+        del bits, kept
+        out.setDotsPerMeterX(src.dotsPerMeterX())
+        out.setDotsPerMeterY(src.dotsPerMeterY())
+        return out
+
     def level_for(self, w, h):
         """The number of the smallest level at least w x h (0, the whole picture, when none is)."""
         return next((i for i in range(len(self.sizes) - 1, -1, -1)
                      if self.sizes[i][0] >= w and self.sizes[i][1] >= h), 0)
 
-    def at(self, w, h):
-        """The smallest level at least w x h (the whole picture when none is)."""
+    def at(self, w, h, now=0):
+        """The smallest level at least w x h (the whole picture when none is); now: the frame it is drawn at."""
         n = self.level_for(w, h)
         im = self.levels.get(n)
         if im is None:
             im = self.levels[n] = self._make(n)
-            held = sum(x.sizeInBytes() for x in self.levels.values())
-            if self.tally is not None:
-                self.tally[0] += held - self.bytes
-            self.bytes = held
+            self._count()
+        self.used[n] = now
         return im
+
+    def _count(self):
+        held = sum(x.sizeInBytes() for x in self.levels.values())
+        if self.tally is not None:
+            self.tally[0] += held - self.bytes
+        self.bytes = held
+
+    def needs_file(self, w, h):
+        """Whether the level for w x h is not made and cannot be made from one it has: the file is to be decoded again."""
+        n = self.level_for(w, h)
+        return n not in self.levels and not any(m < n for m in self.levels)
+
+    def nearest(self, now=0):
+        """The biggest level it has (shown in place of a bigger one that is being decoded: Renderer.image), or None."""
+        if not self.levels:
+            return None
+        n = min(self.levels)
+        self.used[n] = now
+        return self.levels[n]
+
+    def adopt(self, other):
+        """Take the levels another Mips of the same file made and this one has not. Each is what this one would have
+        made at that moment: only asked of one that needs_file, when both decode the file the same way."""
+        for n, im in other.levels.items():
+            if all(n < m for m in self.levels):        # (a smaller one it would have made from a level it has, not from the file)
+                self.levels[n] = im
+        self._count()
+
+    def drop(self, n):
+        """Forget level n (made again when it is asked for)."""
+        if self.levels.pop(n, None) is not None:
+            self.used.pop(n, None)
+            self._count()
 
     def _make(self, n):
         bigger = [m for m in self.levels if m < n]
@@ -127,13 +197,13 @@ class Mips:
             r.setScaledSize(QSize(h, w) if self.turned else QSize(w, h))
             im = r.read()
             if not im.isNull():
-                return to_srgb(im).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+                return self._finish(im)
         if not bigger:
             src = QImage(self.path)
             if src.isNull():
                 self.levels[0] = self._missing()
                 return self.levels[0]
-            self.levels[0] = to_srgb(src).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+            self.levels[0] = self._finish(src)
             bigger = [0]
         m = max(bigger)
         im = self.levels[m]
@@ -152,6 +222,8 @@ AHEAD_BYTES = sysmem.scaled(192 << 20, 48 << 20)     # the most decoded pictures
 AHEAD_WORKERS = 2
 AHEAD_LEFT_FRAMES = 4            # a picture nothing has wanted for this many frames is dropped (the playhead went elsewhere)
 AHEAD_KEPT_FRAMES = 30           # ... and one whose clip has been showing this long without drawing it
+STAND_IN = os.environ.get("KIASECUT_STANDIN", "1") != "0"     # (Renderer.image; 0: a played frame waits for its pictures' levels too)
+IMAGES_OVER = 1.5                # the pictures the frame before drew are kept until the cache is this many times its budget
 
 
 class Ahead:
@@ -166,7 +238,7 @@ class Ahead:
 
     def __init__(self):
         self.cv = threading.Condition()
-        self.jobs = {}              # path -> [state ("wait", "work", "done"), w, h, the frame it is due at, the frame it was last wanted at, Mips, its level, its bytes]
+        self.jobs = {}              # path -> [state ("wait", "work", "done"), w, h, the frame it is due at, the frame it was last wanted at, Mips, its level, its bytes, drawn from a smaller level meanwhile]
         self.skip = set()           # files decoded for a clip that showed and never drew them: not decoded ahead again
         self.bytes = 0              # of the pictures done and not taken
         self.frame = 0
@@ -193,40 +265,46 @@ class Ahead:
                     self.skip.add(path)
             self.cv.notify_all()             # (room again)
 
-    def want(self, path, w, h, frames):
-        """path will be asked for at w x h in `frames` frames (0: now)."""
+    def want(self, path, w, h, frames, sure=False):
+        """path will be asked for at w x h in `frames` frames (0: now; sure: it is being drawn now, from a smaller level)."""
         with self.cv:
             j = self.jobs.get(path)
             if j is not None:
                 j[4] = self.frame
-                if j[0] == "wait":
+                if j[0] == "wait" and sure and j[8]:
+                    j[1], j[2] = max(j[1], w), max(j[2], h)       # (drawn at two sizes: the bigger one's level makes the other's)
+                elif j[0] == "wait":
                     j[1], j[2], j[3] = w, h, self.frame + frames
                 return
-            if path in self.skip or self.closed:
+            if (path in self.skip and not sure) or self.closed:
                 return
-            self.jobs[path] = ["wait", w, h, self.frame + frames, self.frame, None, 0, 0]
+            self.jobs[path] = ["wait", w, h, self.frame + frames, self.frame, None, 0, 0, sure]
             if len(self.threads) < AHEAD_WORKERS:
                 th = threading.Thread(target=self._work, name="pictures-ahead", daemon=True)
                 self.threads.append(th)
                 th.start()
             self.cv.notify()
 
-    def take(self, path, w, h):
+    def take(self, path, w, h, wait=True):
         """The Mips of path decoded ahead for w x h, or None (not asked for, not begun, or made for another level: the caller
-        decodes it). One being decoded now is waited for."""
+        decodes it). One being decoded now is waited for - or, with wait off, left to go on (None), and one made for
+        another level is given all the same (the caller takes what it can of it: Mips.adopt)."""
         with self.cv:
             j = self.jobs.get(path)
             if j is None:
                 return None
+            if not wait and j[0] != "done":
+                return None
             while j[0] == "work":
                 self.cv.wait()
-            del self.jobs[path]
+            if self.jobs.get(path) is j:           # (not closed meanwhile)
+                del self.jobs[path]
             if j[0] != "done":
                 return None
             self.bytes -= j[7]
             self.cv.notify_all()
             mips = j[5]
-            return mips if mips is not None and j[6] == mips.level_for(w, h) else None
+            return mips if mips is not None and (not wait or j[6] == mips.level_for(w, h)) else None
 
     def _work(self):
         while True:
@@ -234,11 +312,11 @@ class Ahead:
                 while True:
                     if self.closed:
                         return
-                    waiting = [(j[3], k) for k, j in self.jobs.items() if j[0] == "wait"]
+                    waiting = [(j[8], j[3], k) for k, j in self.jobs.items() if j[0] == "wait"]     # (a picture about to begin first: it has nothing to be drawn from meanwhile)
                     if waiting and self.bytes < AHEAD_BYTES:
                         break
                     self.cv.wait()
-                path = min(waiting)[1]
+                path = min(waiting)[2]
                 j = self.jobs[path]
                 j[0] = "work"
                 w, h = j[1], j[2]
@@ -246,6 +324,7 @@ class Ahead:
             size = 0
             try:
                 mips = Mips(path)
+                mips.gently = True
                 n = mips.level_for(w, h)
                 mips.at(w, h)
                 size = sum(x.sizeInBytes() for x in mips.levels.values())
@@ -316,6 +395,12 @@ class Renderer:
         self.images_bytes = [0]     # what they hold (keep_image)
         self.ahead = None           # Ahead: pictures being decoded before their frame (look_ahead), made when first needed
         self.images_now = set()     # the keys of images used while this frame is drawn (begin): those are not dropped
+        self.images_before = set()  # ... and of the frame before: dropped last (keep_image)
+        self.images_frame = 0       # frames begun: when a picture's level was last drawn (Mips.used)
+        self.images_stale = None    # (frame, [levels not drawn lately, oldest last]): keep_image's, worked out once a frame
+        self.hurry = False          # the frame is one of a playing preview (the player says): a picture whose level has to be
+        #                             decoded from its file is drawn from the level it has meanwhile (image)
+        self.stood_in = False       # ... and this frame drew one so: it is not that frame's picture exactly (not kept as it)
         self.trust = False          # the view being drawn is a copy whose clips are never written into (view["shared_copy"]): begin
         self._frames_of = {}        # id(a track's clips) -> (the list, fps, the frame each starts at, the frame each ends at): frame_clips
         self._shown = {}            # (id(a level's tracks), time, fps) -> (the tracks, level_shown's answer), for the frame being drawn
@@ -1215,11 +1300,42 @@ class Renderer:
         self.images[key] = im
         counted(im, 1)
         self.images_now.add(key)
-        while len(self.images) > 1 and (len(self.images) > IMAGE_FILES or tally[0] > IMAGE_CACHE_BYTES):
-            oldest = next(iter(self.images))
-            if oldest in self.images_now:             # (never one this frame has drawn: a frame whose pictures are more than
-                break                                 #  the budget dropped each before the next frame and decoded them all again)
-            counted(self.images.pop(oldest), -1)
+        self.fit_images()
+
+    def fit_images(self):
+        """Drop pictures until the cache is within IMAGE_FILES and IMAGE_CACHE_BYTES. First the levels of a picture file
+        that have not been drawn for two frames while another of its levels has (one that was zoomed into for a moment
+        kept its whole 50 MB beside the level drawn, and others drawn every frame were dropped for it and decoded
+        again); then the pictures longest unused - those the frame before drew only past IMAGES_OVER times the budget
+        (they are most likely drawn in this one too, further on: dropped, each was decoded again a moment later), and
+        never one this frame has drawn (a frame whose pictures are more than the budget dropped each before the next
+        frame and decoded them all again)."""
+        tally, images = self.images_bytes, self.images
+        if tally[0] > IMAGE_CACHE_BYTES:
+            now = self.images_frame
+            if self.images_stale is None or self.images_stale[0] != now:
+                stale = [(m.used.get(n, 0), key, n) for key, m in images.items() if isinstance(m, Mips) and len(m.levels) > 1
+                         for n in m.levels if m.used.get(n, 0) < now - 1 and m.used.get(n, 0) < max(m.used.values(), default=0)]
+                stale.sort(key=lambda x: -x[0])
+                self.images_stale = (now, stale)
+            stale = self.images_stale[1]
+            while stale and tally[0] > IMAGE_CACHE_BYTES:
+                at, key, n = stale.pop()
+                m = images.get(key)
+                if isinstance(m, Mips) and len(m.levels) > 1 and m.used.get(n, 0) == at:
+                    m.drop(n)
+        while len(images) > 1 and (len(images) > IMAGE_FILES or tally[0] > IMAGE_CACHE_BYTES):
+            oldest = next(iter(images))
+            if oldest in self.images_now:
+                break
+            if oldest in self.images_before and len(images) <= IMAGE_FILES and tally[0] <= IMAGE_CACHE_BYTES * IMAGES_OVER:
+                break
+            v = images.pop(oldest)
+            if isinstance(v, Mips):
+                v.tally = None
+                tally[0] -= v.bytes
+            else:
+                tally[0] -= v.sizeInBytes()
 
     def image(self, path, w, h):
         """The image at the smallest mip level at least w x h; the painter scales it the rest
@@ -1242,13 +1358,32 @@ class Renderer:
                 self.keep_image(key, im)
             return im
         levels = self.images.pop(path, None)
+        now = self.images_frame
         if levels is not None:
             self.images[path] = levels                # (used last: the one longest unused goes first)
             self.images_now.add(path)
+            if levels.needs_file(w, h):
+                # shown bigger than the levels it has (the whole of a big picture is not kept beside a smaller level): the file
+                # is decoded again, 0.13 s for a 3555 px PNG - six of them growing past a step at the same frame stopped a
+                # playing preview for a second. A played frame draws the biggest level it has meanwhile (a little soft, for
+                # the few frames the decoding takes on another thread); any other frame waits for the level, as before.
+                hurry = self.hurry and STAND_IN and levels.levels
+                if self.ahead is None and hurry:
+                    self.ahead = Ahead()
+                got = self.ahead.take(path, w, h, wait=not hurry) if self.ahead is not None else None
+                if got is not None and got.turned == levels.turned and got.sizes == levels.sizes:
+                    levels.adopt(got)
+                if hurry and levels.needs_file(w, h):
+                    self.ahead.want(path, w, h, 0, sure=True)
+                    self.stood_in = True
+                    return levels.nearest(now)
         else:
             levels = (self.ahead.take(path, w, h) if self.ahead is not None else None) or Mips(path)     # (decoded ahead: look_ahead)
             self.keep_image(path, levels)
-        return levels.at(w, h)
+        im = levels.at(w, h, now)
+        if self.images_bytes[0] > IMAGE_CACHE_BYTES:      # (it made another level)
+            self.fit_images()
+        return im
 
     def look_ahead(self, tracks, W, H, fps, t_us, ppu):
         """The pictures the image clips of a level will ask for within AHEAD_US of t_us - and those showing now, after a
@@ -1473,7 +1608,9 @@ class Renderer:
         self.trust = bool(view.get("shared_copy"))
         self.compounds = view.get("compounds") or {}
         self.texts_now = set()
-        self.images_now = set()
+        self.images_before, self.images_now = self.images_now, set()
+        self.images_frame += 1
+        self.stood_in = False
         if self.ahead is not None:
             self.ahead.tick()
         self._shown = {}
