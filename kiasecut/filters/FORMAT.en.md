@@ -109,6 +109,7 @@ Here are all the headers, grouped by use. The details are in the later sections.
 | `// @shared` | With several outputs, the passes before the last are drawn once and shared |
 | `// @alone output names…` | These outputs only use the last pass and do not look at earlier results |
 | `// @bake parameters…` | Writes these menu, integer and tick box parameters into the shader as constants |
+| `// @pixelwise` | Each pixel of the result is made from the same pixel of the picture alone, and a transparent pixel stays transparent (only for a filter with one pass). On a layer with one small thing on it, only that part is worked out |
 | `// @dynamic name` | The sockets and menu options are decided by the node's own data (a generator in `dynamic.py`) |
 | `// @nodes` | This effect is for the node editor: the effect library and a clip's "Add effect" do not list it, while the node editor does. Ones already on clips keep working |
 | `// @library [category]` | Only in `nodes/`: this node is just as useful on its own, so the effect library and a clip's "Add effect" list it too (the node editor still does). Without a category its own `@category` is used; a node's category decides its colour, so write another here to file it elsewhere in the library |

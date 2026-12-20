@@ -1,6 +1,7 @@
 // @filter 色版倍率
 // @category 色彩
 // @description 紅、綠、藍各自乘上一個百分比，透明度乘上一個倍率（在線性光裡運算）
+// @pixelwise
 // @param IN_R float 100 0 100 "紅 %"
 // @param IN_G float 100 0 100 "綠 %"
 // @param IN_B float 100 0 100 "藍 %"

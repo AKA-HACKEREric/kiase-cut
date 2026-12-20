@@ -92,6 +92,8 @@ class FilterDef:
         self.out_label = "圖像"                  # what the main output is called (@socket out - ...)
         self.socket_types = {}                   # @socket: {("in" / "out", name): type} - what a socket carries, as Blender types its sockets (none: a picture)
         self.outputs = []                        # @output: [(name, label)] pictures a node gives (output_index tells which is drawn); none: one
+        self.pixelwise = False                   # @pixelwise: a px of the result comes from that px of the picture alone, and a see-through px stays see-through:
+        #                                          on a layer with one small thing on it only that part is worked out (glrender.GLRenderer._gl_chain)
         self.shared = False                      # @shared: only the last pass looks at output_index, the ones before it are drawn once for every output asked
         self.alone = []                          # @alone: outputs the last pass draws from nothing the earlier passes drew (they are not drawn for it)
         self.skips = []                          # @skip: (first pass, last pass, conditions): not drawn while the conditions hold
@@ -420,6 +422,8 @@ def parse(text, ref, fallback_name="效果"):
                 head["data"] = rest
             elif key == "shared":
                 head["shared"] = True
+            elif key == "pixelwise":                      # @pixelwise: each px of the result is made from that px of the picture alone, and nothing stays nothing
+                head["pixelwise"] = True
             elif key == "nodes":                          # made for the node editor: not in the filter library or a clip's 新增效果
                 head["nodes"] = True
             elif key == "library":                        # @library [category]: a filter of filters/nodes/ that is also an effect of its own (the filter library, 新增效果)
@@ -599,6 +603,7 @@ def parse(text, ref, fallback_name="效果"):
                 d.error = d.error or tr("@input {iname}：「{pname}」不是數字參數").format(iname=iname, pname=pname)
     d.outputs = outputs
     d.shared, d.alone, d.skips = head.get("shared", False), alone, skipped
+    d.pixelwise = bool(head.get("pixelwise")) and d.passes == 1
     d.jumps = head.get("jumps")
     d.shrink = shrink
     d.bakes = bakes

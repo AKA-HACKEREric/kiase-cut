@@ -217,9 +217,10 @@ class Mips:
         return im
 
 
-AHEAD_US = 1_000_000             # a picture is decoded this long before its clip starts (Ahead)
+AHEAD_US = 2_000_000             # a picture is decoded this long before its clip starts (Ahead): whole seconds
+AHEAD_DEPTH = 6                  # groups inside groups about to begin that are looked into
 AHEAD_BYTES = sysmem.scaled(192 << 20, 48 << 20)     # the most decoded pictures waiting for their frame
-AHEAD_WORKERS = 2
+AHEAD_WORKERS = 3
 AHEAD_LEFT_FRAMES = 4            # a picture nothing has wanted for this many frames is dropped (the playhead went elsewhere)
 AHEAD_KEPT_FRAMES = 30           # ... and one whose clip has been showing this long without drawing it
 STAND_IN = os.environ.get("KIASECUT_STANDIN", "1") != "0"     # (Renderer.image; 0: a played frame waits for its pictures' levels too)
@@ -285,10 +286,10 @@ class Ahead:
                 th.start()
             self.cv.notify()
 
-    def take(self, path, w, h, wait=True):
+    def take(self, path, w, h, wait=True, any_level=False):
         """The Mips of path decoded ahead for w x h, or None (not asked for, not begun, or made for another level: the caller
         decodes it). One being decoded now is waited for - or, with wait off, left to go on (None), and one made for
-        another level is given all the same (the caller takes what it can of it: Mips.adopt)."""
+        another level is given all the same (the caller takes what it can of it: Mips.adopt); so it is with any_level."""
         with self.cv:
             j = self.jobs.get(path)
             if j is None:
@@ -304,7 +305,7 @@ class Ahead:
             self.bytes -= j[7]
             self.cv.notify_all()
             mips = j[5]
-            return mips if mips is not None and (not wait or j[6] == mips.level_for(w, h)) else None
+            return mips if mips is not None and (not wait or any_level or j[6] == mips.level_for(w, h)) else None
 
     def _work(self):
         while True:
@@ -1378,34 +1379,53 @@ class Renderer:
                     self.stood_in = True
                     return levels.nearest(now)
         else:
-            levels = (self.ahead.take(path, w, h) if self.ahead is not None else None) or Mips(path)     # (decoded ahead: look_ahead)
+            levels = self.ahead.take(path, w, h, any_level=True) if self.ahead is not None else None     # (decoded ahead: look_ahead)
+            if levels is not None and levels.needs_file(w, h) and not (self.hurry and STAND_IN and levels.levels):
+                levels = None                         # (made for a smaller size than it is drawn at: decoded here, as before)
+            elif levels is not None and levels.level_for(w, h) not in levels.levels and levels.partial:
+                levels = None                         # (a JPEG made bigger than asked: one read at its size is another picture than one made smaller)
+            if levels is None:
+                levels = Mips(path)
             self.keep_image(path, levels)
+            if levels.levels and levels.needs_file(w, h):     # (a playing frame: the smaller one it has for now, as above)
+                self.ahead.want(path, w, h, 0, sure=True)
+                self.stood_in = True
+                return levels.nearest(now)
         im = levels.at(w, h, now)
         if self.images_bytes[0] > IMAGE_CACHE_BYTES:      # (it made another level)
             self.fit_images()
         return im
 
-    def look_ahead(self, tracks, W, H, fps, t_us, ppu):
+    def look_ahead(self, tracks, W, H, fps, t_us, ppu, depth=0):
         """The pictures the image clips of a level will ask for within AHEAD_US of t_us - and those showing now, after a
         jump - are decoded on other threads meanwhile (Ahead). Only in a view whose clips are never written into
         (shared_copy: the preview's): what to look for is kept by level and second. The size a picture will be asked
         for at is worked out as gl_clip does at the clip's first moment; a clip that turns out to ask for another
-        (one that grows from nothing, an expression) decodes its picture itself, as before."""
+        (one that grows from nothing, an expression) decodes its picture itself, as before.
+
+        A group about to begin is looked into as well, as it will be at its first moment (a project whose every part is
+        a group that begins with twenty pictures: none of them was known before the frame that drew them all - two
+        seconds of decoding in that frame)."""
         sec = int(t_us // US)
         key = ("ahead", id(tracks), sec)
         got = self._facts.get(key)
         if got is None or got[0] is not tracks:
             found = []
-            near = {i: track for s in (t_us, t_us + US) for i, track in self.tracks_near(tracks, s)}
+            near = {i: track for s in range(AHEAD_US // US + 1) for i, track in self.tracks_near(tracks, t_us + s * US)}
             for track in near.values():
                 if track["kind"] == "audio" or transitions.FLAG in track or not project.visible(track, self.level):
                     continue
                 for c in track["clips"]:
-                    if c["type"] == "image" and not c.get("asset") and not c.get("viz") and not c.get("expr") and not c.get("links") \
-                            and c["start_us"] < (sec + 2) * US and c["start_us"] + c["duration_us"] > sec * US:
+                    if c.get("expr") or c.get("links") or not (c["start_us"] < sec * US + US + AHEAD_US
+                                                              and c["start_us"] + c["duration_us"] > sec * US):
+                        continue
+                    if c["type"] == "image" and not c.get("asset") and not c.get("viz"):
                         path = (c.get("media") or {}).get("path")
                         if path and path not in self.missing and not svgimage.is_svg(path):
                             found.append((c["start_us"], c["start_us"] + c["duration_us"], path, c))
+                    elif c["type"] == "group" and c.get("tracks") and depth < AHEAD_DEPTH and not c.get("speed_curve") \
+                            and project.speed(c) == 1 and project.frozen(c) is None:
+                        found.append((c["start_us"], c["start_us"] + c["duration_us"], None, c))
             if len(self._facts) > 20000:
                 self._facts.clear()
             got = self._facts[key] = (tracks, found)
@@ -1413,16 +1433,20 @@ class Renderer:
             return
         images = self.images
         for start, end, path, c in got[1]:
-            if path in images or start - t_us > AHEAD_US or end <= t_us:
-                continue
-            if self.ahead is None:
-                self.ahead = Ahead()
+            if start - t_us > AHEAD_US or end <= t_us or (path is None and start <= t_us) or (path is not None and path in images):
+                continue                         # (a group that shows looks ahead itself when it is drawn)
             t = project.stepped(c, max(0, t_us - start))
             tf = c.get("transform") or {}
             sx = curves.value(tf.get("scale", 1.0), t)
             sy = curves.value(tf.get("scale_y", tf.get("scale", 1.0)), t)
+            if path is None:                     # its clips as they are when it begins, that long from now
+                self.look_ahead(c["tracks"], W, H, fps, project.source_time(c, 0) - (start - t_us),
+                                max(abs(sx), abs(sy), 0.01) * ppu, depth + 1)
+                continue
             if not sx or not sy or curves.value(tf.get("opacity", 1.0), t) <= 0:      # (nothing of it is drawn, as it is then)
                 continue
+            if self.ahead is None:
+                self.ahead = Ahead()
             bw, bh = project.picture_size(c, W, H, t=t)
             pl = c.get("place") or {}
             self.ahead.want(path, bw * abs(sx) * ppu * pl.get("w", 1.0), bh * abs(sy) * ppu * pl.get("h", 1.0),

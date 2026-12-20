@@ -38,6 +38,8 @@ TEX_CACHE = 160
 FLUSH_EVERY = int(os.environ.get("KIASECUT_FLUSH", "4"))
 AHEAD = os.environ.get("KIASECUT_AHEAD", "1") != "0"       # (render.Renderer.look_ahead; 0: every picture is decoded in the frame that first draws it)
 TINT = os.environ.get("KIASECUT_TINT", "1") != "0"         # (render.Renderer.tint_of; 0: a shape whose colours have keyframes is drawn anew for every frame)
+INK = os.environ.get("KIASECUT_INK", "1") != "0"           # (see GL.draw's ink; 0: a group's layer is always drawn down whole)
+NO_INK = (0, 0, 0, 0)                                      # a layer nothing has been drawn on (Layer.ink)
 FLAT = os.environ.get("KIASECUT_FLAT", "1") != "0"         # (see GLRenderer.flat_content; 0: every compound and group on a layer of its own)
 
 
@@ -68,7 +70,7 @@ def fit_budgets(info):
     GRAPH_CACHE_BYTES, TEX_CACHE_BYTES = 192 << 20, 256 << 20
     FRAME_MATTE_BYTES = 128 << 20
     render.IMAGE_CACHE_BYTES, render.TEXT_CACHE_BYTES = 384 << 20, 96 << 20
-    render.AHEAD_BYTES = 96 << 20
+    render.AHEAD_BYTES = 160 << 20
     fx.TARGET_SIZES, fx.LEVEL_TARGETS, fx.LEVEL_BYTES = 5, 64, 256 << 20
     pics = sys.modules.get(__package__ + ".ui.layerpictures")       # (the window's layer list; not there in an export)
     if pics is not None:
@@ -289,6 +291,7 @@ class Layer:
         self.tex.filter = (gl.mgl.LINEAR, gl.mgl.LINEAR)
         self.tex.repeat_x = self.tex.repeat_y = False
         self.fbo = gl.ctx.framebuffer(color_attachments=[self.tex])
+        self.ink = None
 
     def release(self):
         self.fbo.release()
@@ -473,6 +476,7 @@ class GL:
         else:
             lay = Layer(self, w, h, dtype)
         lay.fbo.clear(*clear)
+        lay.ink = None             # (x0, y0, x1, y1): the px that may have been drawn on since, when someone keeps count (see draw); None: any of them
         return lay
 
     def release(self, lay):
@@ -529,22 +533,45 @@ class GL:
         self.vbo.write(_QUAD.pack(a.x(), a.y(), b.x(), b.y(), c.x(), c.y(), d.x(), d.y()))
         tgt.fbo.use()
         self.ctx.viewport = (0, 0, tgt.w, tgt.h)
+        tgt.ink = None             # (drawn on: whoever knows where says so afterwards - draw, draw_layer)
 
-    def draw(self, tgt, tex, straight, rect, world, opacity=1.0, mask=None, t=0, disp=None, blend=0, corners=None, tint=None):
+    @staticmethod
+    def _inked(tgt, ink, x0, y0, x1, y1):
+        """tgt.ink after a drawing inside the box x0, y0, x1, y1 (px, any numbers), when it was ink (not None) before."""
+        x0, y0 = max(0, math.floor(x0)), max(0, math.floor(y0))
+        x1, y1 = min(tgt.w, math.ceil(x1)), min(tgt.h, math.ceil(y1))
+        if x1 <= x0 or y1 <= y0:
+            tgt.ink = ink
+        elif ink[2] <= ink[0] or ink[3] <= ink[1]:
+            tgt.ink = (x0, y0, x1, y1)
+        else:
+            tgt.ink = (min(ink[0], x0), min(ink[1], y0), max(ink[2], x1), max(ink[3], y1))
+
+    def draw(self, tgt, tex, straight, rect, world, opacity=1.0, mask=None, t=0, disp=None, blend=0, corners=None, tint=None,
+             part=None):
         """Draw texture tex, which covers clip-space rect, onto layer tgt through world (clip ->
         device), with opacity, mask (in clip space, disp = the clip's size there), blend and
         corners ((w, h) of the frame round the clip's origin, (radii clockwise from top left)):
         圓角. tint ((r, g, b, a), (r, g, b, a)) premultiplied: tex is a shape's coverage (Renderer.tint_picture), drawn
-        with its fill in the first colour and its outline over it in the second."""
+        with its fill in the first colour and its outline over it in the second.
+
+        part: the piece of rect to draw, when the rest of tex is known to be nothing (a group's layer with one small
+        thing on it: GLRenderer.gl_clip) - every px of it comes out as it does drawn whole.
+        A tgt that keeps count of where it was drawn on (tgt.ink not None: asked for by whoever made the layer) still
+        does after this."""
         inv, ok = world.inverted()
         if not ok or rect.isEmpty():               # (縮放 / 字號 0: nothing to draw)
             return
         prog = self.composite
         k = math.sqrt(abs(world.determinant())) or 1.0
         e = 1.5 / k                                       # a pixel and a half around, for the soft edge
-        r = rect.adjusted(-e, -e, e, e)
+        r = (part or rect).adjusted(-e, -e, e, e)
         pts = [world.map(r.topLeft()), world.map(r.topRight()), world.map(r.bottomLeft()), world.map(r.bottomRight())]
+        ink = tgt.ink
         self._quad(tgt, pts)
+        if ink is not None:
+            xs, ys = [q.x() for q in pts], [q.y() for q in pts]
+            self._inked(tgt, ink, min(xs), min(ys), max(xs), max(ys))
         self.put(prog, "cround", 1 if corners else 0)
         if corners:
             (fw, fh), radii = corners
@@ -565,10 +592,22 @@ class GL:
         """A whole layer (the size of tgt) onto tgt, with opacity, mask and blend; add: added to
         what tgt has (its alpha too), as 動態模糊 sums its drawings."""
         pts = [QPointF(0, 0), QPointF(tgt.w, 0), QPointF(0, tgt.h), QPointF(tgt.w, tgt.h)]
+        ink, of = tgt.ink, lay.ink if not blend and (lay.w, lay.h) == (tgt.w, tgt.h) else None
+        if of is not None and (of[2] <= of[0] or of[3] <= of[1]):
+            return                                    # (a layer known to have nothing on it: over anything, nothing changes)
         self._quad(tgt, pts)
         to_uv = QTransform.fromScale(1 / tgt.w, 1 / tgt.h)
         self.put(self.composite, "cround", 0)
-        self._common(self.composite, tgt, lay.tex, False, to_uv, opacity, 0, mask, t, disp, inv_world, blend, add)
+        if of is None:
+            self._common(self.composite, tgt, lay.tex, False, to_uv, opacity, 0, mask, t, disp, inv_world, blend, add)
+            return
+        tgt.fbo.scissor = (of[0], of[1], of[2] - of[0], of[3] - of[1])      # (only where lay has something: the rest of it adds nothing)
+        try:
+            self._common(self.composite, tgt, lay.tex, False, to_uv, opacity, 0, mask, t, disp, inv_world, blend, add)
+        finally:
+            tgt.fbo.scissor = None
+        if ink is not None:
+            self._inked(tgt, ink, *of)
 
     def draw_plane(self, tgt, lay, hd, blend=0):
         """A layer of tgt's size standing in space (攝影機): hd takes its pixels to tgt's (a homography); drawn with a soft edge, in blend."""
@@ -609,8 +648,9 @@ class GL:
             self.sent = 0
             gpusync.flush(self.ctx)
 
-    def mix(self, dst, a, b, strength=1.0, mask=None, t=0, disp=None, inv_world=None):
-        """dst = a and b mixed by strength x mask (whole layers of dst's size; no blending)."""
+    def mix(self, dst, a, b, strength=1.0, mask=None, t=0, disp=None, inv_world=None, part=None):
+        """dst = a and b mixed by strength x mask (whole layers of dst's size; no blending). part (x0, y0, x1, y1): only
+        those px of dst are drawn (a and b are both nothing elsewhere, and dst is too)."""
         prog = self.mixer
         self._quad(dst, [QPointF(0, 0), QPointF(dst.w, 0), QPointF(0, dst.h), QPointF(dst.w, dst.h)])
         self.put(prog, "size", (dst.w, dst.h))
@@ -621,7 +661,13 @@ class GL:
         self.put(prog, "a_tex", 0)
         self.put(prog, "b_tex", 1)
         self.ctx.disable(self.mgl.BLEND)
-        self.vao[id(prog)].render(self.mgl.TRIANGLE_STRIP)
+        if part:
+            dst.fbo.scissor = (part[0], part[1], part[2] - part[0], part[3] - part[1])
+        try:
+            self.vao[id(prog)].render(self.mgl.TRIANGLE_STRIP)
+        finally:
+            if part:
+                dst.fbo.scissor = None
 
 
     def repeat_edges(self, dst, src, edges):
@@ -830,6 +876,20 @@ class GLRenderer(render.Renderer):
         finally:
             for lay in (cut, under, above, kept):
                 gl.release(lay)
+
+    def inked_content(self, comp, t_us, fps):
+        """Whether what a compound's or group's content draws at its time t_us can be kept count of (GL.draw's ink): only
+        pictures, shapes, texts and videos lying over what is under them (flat_content), each drawn by GL.draw or
+        GL.draw_layer and nothing else - no group inside, no particles, 動態模糊 or 時間降噪."""
+        if not self.flat_content(comp, t_us, fps):
+            return False
+        for _i, _track, clips in self.level_shown(comp["tracks"], t_us, fps):
+            for q in clips:
+                if q["type"] not in ("image", "text", "video") or project.has_particles(q) or project.backdrop_of(q)[0]:
+                    return False
+                if q.get("effects") and (project.shutter_times(q, t_us, fps) or project.denoise_times(q, t_us, fps)):
+                    return False
+        return True
 
     def flat_content(self, comp, t_us, fps):
         """Whether a compound's or group's content at its time t_us only lies over what is under it: every clip showing is
@@ -1497,6 +1557,9 @@ class GLRenderer(render.Renderer):
                     k *= cap / max(lw, lh)
                     lw, lh = vis.width() / fit * k, vis.height() / fit * k
                 held = gl.layer(max(1, math.ceil(lw)), max(1, math.ceil(lh)))
+                inside = project.source_time(c, t) if kind == "group" else 0 if comp.get("static") and not live else project.source_time(c, t)
+                if INK and not through and not self.matte_preview and self.inked_content(comp, inside, fps):
+                    held.ink = NO_INK                    # (where its clips are drawn is kept count of: only that much of the layer is drawn down)
                 inner = QTransform()
                 inner.scale(k, k)
                 inner.translate(-(vis.left() + bw / 2) / fit, -(vis.top() + bh / 2) / fit)
@@ -1521,8 +1584,7 @@ class GLRenderer(render.Renderer):
                     self.window = (held.w, held.h, ((shown.left() - vis.left()) * sx - px, (shown.top() - vis.top()) * sy - px,
                                                     (shown.right() - vis.left()) * sx + px, (shown.bottom() - vis.top()) * sy + px))
                 try:
-                    self.gl_content(held, inner, comp, cw, ch, fps, project.source_time(c, t) if kind == "group" else 0 if comp.get("static") and not live
-                                    else project.source_time(c, t), k)
+                    self.gl_content(held, inner, comp, cw, ch, fps, inside, k)
                 finally:
                     self.window = window
                     self.outer, self.clip_dur = outer, outer_dur
@@ -1574,6 +1636,8 @@ class GLRenderer(render.Renderer):
                     gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners)
             elif effects:
                 lay = gl.layer(tgt.w, tgt.h)
+                if tgt.ink is not None:
+                    lay.ink = NO_INK                     # (kept count of here too: an effect of one px at a time works where the clip is)
                 try:
                     gl.draw(lay, tex, straight, rect, world, corners=corners, tint=tint)
                     out = self.gl_effects(effects, lay, t, c["duration_us"], fps, world, disp, ppu,
@@ -1585,8 +1649,19 @@ class GLRenderer(render.Renderer):
                 finally:
                     gl.release(lay)
             else:
-                gl.matte = matte and matte[0].tex
-                gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners, tint)
+                part = None
+                ink = held.ink if held is not None and tex is held.tex and not blend else None
+                if ink is not None:
+                    # a group / compound on a layer of its own (it has a mask) with one small thing in it - a row of 170 tiles, each
+                    # a group cut by the same mask: every one was a whole screen drawn down through the mask. Only the part of
+                    # the layer that was drawn on (and 2 px round it, which the smoothing reads) is drawn: the rest is nothing.
+                    x0, y0, x1, y1 = max(0, ink[0] - 2), max(0, ink[1] - 2), min(held.w, ink[2] + 2), min(held.h, ink[3] + 2)
+                    if ink[2] > ink[0] and ink[3] > ink[1]:
+                        part = QRectF(rect.left() + x0 / held.w * rect.width(), rect.top() + y0 / held.h * rect.height(),
+                                      (x1 - x0) / held.w * rect.width(), (y1 - y0) / held.h * rect.height())
+                if ink is None or part is not None:        # (nothing drawn on it: nothing to draw)
+                    gl.matte = matte and matte[0].tex
+                    gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners, tint, part)
         finally:
             gl.matte = None
             if matte and matte[1]:
@@ -1768,6 +1843,10 @@ class GLRenderer(render.Renderer):
                     gl.release(cur)
                 cur = nxt
                 continue
+            # (a layer with one small thing on it, and an effect that makes each px from that px alone: only where the thing is)
+            ink = cur.ink if INK and d.pixelwise and not e.get("sources") and not window else None
+            if ink is not None and (ink[2] <= ink[0] or ink[3] <= ink[1]):
+                continue                                                 # (nothing on it: nothing comes of it)
             vals = {p.name: fx.uniform_value(p, e["params"].get(p.name), t) for p in d.params}
             pics, sources = [], {}
             for name, src in (e.get("sources") or {}).items():           # colours read from a picture
@@ -1777,7 +1856,7 @@ class GLRenderer(render.Renderer):
                     sources[name] = (pic[0].tex, render.source_map(src, t, disp, world, cur.w, cur.h))
                     if any(q.name == name and q.type == "float" for q in d.params):
                         vals[name + fx.RANGE_MIN], vals[name + fx.RANGE_MAX] = fx.source_range(src, vals.get(name, 0.0), t)
-            gl.fx.window = window[2] if window and e is effects[-1] and window[:2] == (cur.w, cur.h) else None      # (a picture that is more than shows: only the part that shows is worked out)
+            gl.fx.window = ink or (window[2] if window and e is effects[-1] and window[:2] == (cur.w, cur.h) else None)     # (a picture that is more than shows: only the part that shows is worked out)
             try:
                 out = gl.fx.run_tex(d, vals, cur.tex, cur.w, cur.h, time=t / US,
                                     progress=min(1.0, max(0.0, t / max(1, duration))), frame=max(0, round(t * fps / US)),
@@ -1791,7 +1870,8 @@ class GLRenderer(render.Renderer):
                     if give_back:
                         gl.release(pic)
             nxt = gl.layer(cur.w, cur.h)
-            gl.mix(nxt, cur.tex, out, amount, e.get("mask"), t, disp, inv)    # its own mask and 混合程度 limit it
+            gl.mix(nxt, cur.tex, out, amount, e.get("mask"), t, disp, inv, ink)    # its own mask and 混合程度 limit it
+            nxt.ink = ink
             if cur is not lay:
                 gl.release(cur)
             cur = nxt

@@ -397,6 +397,115 @@ class Mattes(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
+class Ink(unittest.TestCase):
+    """A group on a layer of its own (it has a mask) with something small in it: only the part of the layer that was drawn
+    on is drawn down, and an effect that works one px at a time (@pixelwise) only works there (GL.draw's ink,
+    GLRenderer.inked_content) - the frame is the same, pixel for pixel."""
+    setUpClass = classmethod(Pictures.setUpClass.__func__)     # (the same picture files)
+
+    def tiles(self):
+        from kiasecut import edit
+        p = project.new(W, H, 30.0)
+        a, b, c, d = self.pics[:4]
+        tracks = [{"id": "t0", "kind": "video", "name": "", "clips": [clip("bg", a, 0, 2 * S, scale=1.3)]}]
+        spots = [("g0", -0.6, -0.5, {}), ("g1", -0.2, -0.5, {"rotation": 20.0}), ("g2", 0.2, -0.5, {"opacity": 0.6}),
+                 ("g3", 0.6, -0.5, {}), ("g4", -0.6, 0.4, {}), ("g5", -0.2, 0.4, {}), ("g6", 0.2, 0.4, {}), ("g7", 0.6, 0.4, {}),
+                 ("g8", 3.0, 3.0, {}), ("g9", 0.95, 0.0, {})]                # (g8: off the picture; g9: half off it)
+        for i, (cid, x, y, tf) in enumerate(spots):
+            one = clip(cid, (b, c, d)[i % 3], 0, 2 * S, x=x, y=y, scale=0.22, **tf)
+            if i == 4:
+                one["transform"]["x"] = {"keys": [[0, -0.9, 0, 0, 0, 0], [2 * S, 0.9, 0, 0, 0, 0]]}
+            tracks.append({"id": f"t{i + 1}", "kind": "video", "name": "", "clips": [one]})
+        tracks.append({"id": "tm", "kind": "video", "name": "", "clips": [clip("m1", c, 0, 2 * S, scale=0.9, rotation=10.0)]})
+        p["tracks"] = tracks
+        project.refresh_duration(p)
+        edit.add_effect(p, "g1", "builtin:channel_multiply")["params"].update(IN_R=40.0, IN_A=0.8)
+        edit.add_effect(p, "g3", "builtin:channel_multiply")["params"]["IN_G"] = {"keys": [[0, 0.0, 0, 0, 0, 0], [2 * S, 100.0, 0, 0, 0, 0]]}
+        edit.add_effect(p, "g5", "builtin:blur")                              # (reads around: the whole layer, as before)
+        edit.add_effect(p, "g6", "builtin:channel_multiply")["params"]["IN_B"] = 10.0
+        edit.add_effect(p, "g6", "builtin:blur")
+        edit.add_effect(p, "g8", "builtin:channel_multiply")
+        edit.add_effect(p, "g9", "builtin:channel_multiply")["params"]["IN_R"] = 20.0
+        edit.make_compound(p, p, ["m1"])
+        comp = next(k for t in p["tracks"] for k in t["clips"] if k.get("compound_id"))
+        comp["transform"]["opacity"] = 0.0                    # (only its use as a mask shows)
+        groups = []
+        for cid, *_ in spots:
+            g = edit.make_group(p, p, [cid] if cid != "g7" else ["g7"])
+            groups.append(g)
+        for i, g in enumerate(groups):
+            mask = {"enabled": True, "invert": i % 2 == 1, "cx": 0.0, "cy": 0.0, "w": 1.0, "h": 1.0, "rotation": 0.0, "feather": 0.0}
+            if i in (2, 7):                                   # a mask of its own shape, soft
+                g["mask"] = dict(mask, kind="ellipse", feather=0.2, w=0.5, h=0.6)
+            else:
+                g["mask"] = dict(mask, kind="compound", compound_id=comp["compound_id"], matte="alpha", t_off=0)
+        groups[5]["transform"].update(scale=1.2, rotation=-8.0)
+        groups[0]["transform"]["x"] = {"keys": [[0, 0.0, 0, 0, 0, 0], [2 * S, 0.3, 0, 0, 0, 0]]}
+        return project.link(p), groups
+
+    def test_a_group_layer_drawn_down_only_where_it_was_drawn_on_is_the_same_frame(self):
+        frames = (0, 7, 15, 31, 44, 59)
+
+        def draw(view, ink):
+            was, glrender.INK = glrender.INK, ink
+            r = glrender.make(lambda *a: None)
+            parts, whole = [0, 0], glrender.GL.draw
+
+            def counted(gl, tgt, tex, straight, rect, world, *a, **k):
+                parts[0 if len(a) > 7 and a[7] is not None or k.get("part") is not None else 1] += 1
+                return whole(gl, tgt, tex, straight, rect, world, *a, **k)
+            glrender.GL.draw = counted
+            try:
+                return [pixels(r.render(view, f, W, H)) for f in frames], list(r.errors), parts
+            finally:
+                glrender.GL.draw = whole
+                glrender.INK = was
+                r.close()
+        p, groups = self.tiles()
+        self.assertTrue(all(g.get("mask") for g in groups))
+        for view in (p, dict(p, shared_copy=True)):
+            a, ea, na = draw(view, False)
+            b, eb, nb = draw(view, True)
+            self.assertEqual((ea, eb), ([], []))
+            self.assertEqual(na[0], 0)
+            self.assertGreater(nb[0], 6 * len(frames))        # (most of the groups were drawn down by part)
+            for i, (x, y) in enumerate(zip(a, b)):
+                self.assertTrue(x.any())
+                self.assertTrue((x == y).all(), f"frame {frames[i]}: {int((x != y).any(axis=2).sum())} px differ, by up to {int(abs(x - y).max())}")
+
+    def test_every_pixelwise_filter_is_one(self):
+        """A filter marked @pixelwise: nothing stays nothing, and a px of the result does not change when the others do."""
+        from kiasecut import fx
+        rnd = np.random.default_rng(7)
+        names = [ref for ref in fx.builtin_refs() if fx.get(ref).pixelwise]
+        self.assertIn("builtin:channel_multiply", names)
+        eng = glrender.GL()
+        try:
+            for ref in names:
+                d = fx.get(ref)
+                self.assertEqual(d.passes, 1)
+                vals = {q.name: fx.uniform_value(q, None, 0) for q in d.params}
+
+                def run(arr):
+                    tex = eng.ctx.texture((64, 48), 4, np.ascontiguousarray(arr).tobytes())
+                    try:
+                        out = eng.fx.run_tex(d, vals, tex, 64, 48)
+                        return np.frombuffer(out.read(), np.uint8).reshape(48, 64, 4).astype(int)
+                    finally:
+                        tex.release()
+                self.assertFalse(run(np.zeros((48, 64, 4), np.uint8)).any(), ref)
+                a = rnd.integers(0, 256, (48, 64, 4), dtype=np.uint8)
+                a[..., :3] = (a[..., :3].astype(int) * a[..., 3:] // 255).astype(np.uint8)        # (premultiplied)
+                b = a.copy()
+                b[:, 32:] = 0
+                b[:10] = 255
+                x, y = run(a), run(b)
+                self.assertTrue((x[10:, :32] == y[10:, :32]).all(), ref)
+        finally:
+            eng.ctx.release()
+
+
+@unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
 class Solids(unittest.TestCase):
     """A 純色 is one colour from edge to edge: drawn from a picture of the smallest size (Renderer.asset, flat) it is the same
     as from one made as large as it shows."""
