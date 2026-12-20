@@ -30,10 +30,13 @@ def _load():
             fn.restype, fn.argtypes = None, []
             _finish = fn
             try:
-                fl = lib.glFlush
+                # (glFlush comes back at once, so it is called without letting go of Python's lock - ctypes.PyDLL: letting go of
+                #  it ten times a frame, the render thread waited each time for a thread that was converting a picture to
+                #  finish its piece, and a 20 ms frame took 130 ms while pictures were decoded ahead)
+                fl = ctypes.PyDLL(lib._name).glFlush
                 fl.restype, fl.argtypes = None, []
                 _flush = fl
-            except AttributeError:
+            except (OSError, AttributeError):
                 pass
             return
         except (OSError, AttributeError):

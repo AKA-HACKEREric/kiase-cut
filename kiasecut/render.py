@@ -37,6 +37,7 @@ import json
 import math
 import os
 import pickle
+import sys
 import threading
 import time
 
@@ -223,8 +224,22 @@ AHEAD_BYTES = sysmem.scaled(192 << 20, 48 << 20)     # the most decoded pictures
 AHEAD_WORKERS = 3
 AHEAD_LEFT_FRAMES = 4            # a picture nothing has wanted for this many frames is dropped (the playhead went elsewhere)
 AHEAD_KEPT_FRAMES = 30           # ... and one whose clip has been showing this long without drawing it
+AHEAD_LATE_FRAMES = 3            # ... or this long, when others wait for its room
 STAND_IN = os.environ.get("KIASECUT_STANDIN", "1") != "0"     # (Renderer.image; 0: a played frame waits for its pictures' levels too)
 IMAGES_OVER = 1.5                # the pictures the frame before drew are kept until the cache is this many times its budget
+
+
+def behind():
+    """This thread gives way to the others (the one that draws): three of them decoding took the fast cores of a laptop
+    whose processor has two, and the frames drawn meanwhile took 0.13 s each instead of 0.02."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.kernel32.SetThreadPriority(ctypes.windll.kernel32.GetCurrentThread(), -1)     # (THREAD_PRIORITY_BELOW_NORMAL)
+        else:
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)       # (Linux, Android: a thread has a niceness of its own)
+    except Exception:
+        pass
 
 
 class Ahead:
@@ -264,6 +279,19 @@ class Ahead:
                     if len(self.skip) > 4096:
                         self.skip.clear()
                     self.skip.add(path)
+            if self.bytes >= AHEAD_BYTES:
+                # full, with pictures still to decode: those waiting for a frame that has passed go (their clip shows and
+                # did not draw them - 224 MB of such stopped the decoding of a picture sequence for half a second at a
+                # time), then those due after the first one that waits
+                waiting = [j[3] for j in self.jobs.values() if j[0] == "wait"]
+                if waiting:
+                    first = min(waiting)
+                    done = sorted(((j[3], path) for path, j in self.jobs.items() if j[0] == "done"), reverse=True)
+                    late = [x for x in done if self.frame - x[0] > AHEAD_LATE_FRAMES]
+                    for due, path in late[::-1] + [x for x in done if x[0] > first and x not in late]:
+                        if self.bytes < AHEAD_BYTES:
+                            break
+                        self.bytes -= self.jobs.pop(path)[7]
             self.cv.notify_all()             # (room again)
 
     def want(self, path, w, h, frames, sure=False):
@@ -308,6 +336,7 @@ class Ahead:
             return mips if mips is not None and (not wait or any_level or j[6] == mips.level_for(w, h)) else None
 
     def _work(self):
+        behind()
         while True:
             with self.cv:
                 while True:
@@ -342,6 +371,43 @@ class Ahead:
             self.jobs.clear()
             self.bytes = 0
             self.cv.notify_all()
+
+
+def coverage_picture(fill, line):
+    """Two pictures of the same size drawn white on nothing (ARGB32 premultiplied; either may be None) as one RGBA8888
+    picture: red is the first's alpha, green the second's, blue the two multiplied (rounded) and alpha 255. The product is
+    kept apart: the outline hides the fill by that much, and a product of two values the card has already blended between
+    pixels is not the blend of the products - a seam between two tiles came out dark.
+    Worked out a few rows at a time, in whole px (a stretched shape is an 8192 x 8192 picture: a channel at a time
+    over all of it was 0.5 s of the frame it first showed in)."""
+    first = fill if fill is not None else line
+    w, h = first.width(), first.height()
+    im = QImage(w, h, QImage.Format_RGBA8888)
+    out = np.frombuffer(im.bits(), np.uint32).reshape(h, im.bytesPerLine() // 4)[:, :w]
+    px = [np.frombuffer(x.constBits(), np.uint32).reshape(h, x.bytesPerLine() // 4)[:, :w] if x is not None else None for x in (fill, line)]
+    step = max(1, 262144 // w)
+    a, b, both = (np.empty((step, w), np.uint32) for _ in range(3))
+    for y in range(0, h, step):
+        n = min(step, h - y)
+        ta, tb, tp = a[:n], b[:n], both[:n]
+        for t, x in ((ta, px[0]), (tb, px[1])):
+            if x is None:
+                t.fill(0)
+            else:
+                np.right_shift(x[y:y + n], 24, out=t)           # (drawn white: every channel is the coverage)
+        if ta.any() and tb.any():
+            np.multiply(ta, tb, out=tp)
+            tp += 128                                            # (x / 255 rounded, for x up to 255 x 255)
+            tp += tp >> 8
+            tp >>= 8
+            tp <<= 16
+            ta |= tp
+        tb <<= 8
+        ta |= tb
+        ta |= 0xFF000000
+        out[y:y + n] = ta
+    del out
+    return im
 
 
 MAX_VECTOR_PX = 4096                  # longest side of the picture a vector node is drawn into
@@ -1588,15 +1654,7 @@ class Renderer:
                 im = QImage(1, 1, QImage.Format_RGBA8888)
                 im.fill(QColor(0, 0, 0, 255))
             else:
-                out = np.zeros((first.height(), first.width(), 4), np.uint8)
-                out[..., 3] = 255
-                for i, x in enumerate(parts):
-                    if x is not None:                        # (ARGB32 premultiplied, drawn white: every channel is the coverage)
-                        out[..., i] = np.frombuffer(x.constBits(), np.uint8).reshape(x.height(), x.bytesPerLine() // 4, 4)[:, :x.width(), 3]
-                # (how much both cover, kept apart: the outline hides the fill by that much, and a product of two values the
-                # card has already blended between pixels is not the blend of the products - a seam between two tiles came out dark)
-                out[..., 2] = (out[..., 0].astype(np.uint16) * out[..., 1] + 127) // 255
-                im = QImage(out.data, first.width(), first.height(), first.width() * 4, QImage.Format_RGBA8888).copy()
+                im = coverage_picture(*parts)
             self.keep_image(key, im)
         return im
 

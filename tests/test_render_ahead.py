@@ -246,6 +246,53 @@ class Levels(unittest.TestCase):
         finally:
             r.close()
 
+    def test_one_decoded_ahead_for_a_bigger_size_is_made_smaller_not_decoded_again(self):
+        path = self.big[0]
+        r = render.Renderer()
+        try:
+            r.ahead = render.Ahead()
+            r.ahead.want(path, 1100, 800, 0)                 # (thought to begin at this size)
+            self.wait(r.ahead, path)
+            made, whole = [], render.Mips._make
+
+            def counted(mips, n):
+                made.append((sorted(mips.levels), n))
+                return whole(mips, n)
+            render.Mips._make = counted
+            try:
+                got = r.image(path, 500, 375)                # (and drawn smaller)
+            finally:
+                render.Mips._make = whole
+            self.assertEqual(made, [([1], 2)])               # (from the level it had: the file was not read again)
+            self.assertTrue(got == render.Mips(path).at(500, 375))
+            self.assertFalse(r.stood_in)
+            self.assertEqual(r.ahead.jobs, {})
+        finally:
+            r.close()
+
+    def test_the_coverage_picture_is_the_two_alphas_and_their_product(self):
+        rnd = np.random.default_rng(3)
+        for w, h in ((1, 1), (7, 5), (301, 200), (1100, 700)):
+            a, b = (QImage(w, h, QImage.Format_ARGB32_Premultiplied) for _ in range(2))
+            want = np.zeros((h, w, 4), int)
+            want[..., 3] = 255
+            for i, im in enumerate((a, b)):
+                im.fill(Qt.transparent)
+                alpha = rnd.integers(0, 256, (h, w), dtype=np.uint8)
+                alpha[:, : w // 3] = 0 if i else 255
+                px = np.frombuffer(im.bits(), np.uint8).reshape(h, im.bytesPerLine() // 4, 4)
+                px[:, :w] = alpha[..., None]                 # (white, premultiplied)
+                want[..., i] = alpha
+            for parts in ((a, b), (a, None), (None, b)):
+                exp = want.copy()
+                for i, part in enumerate(parts):
+                    if part is None:
+                        exp[..., i] = 0
+                exp[..., 2] = (exp[..., 0] * exp[..., 1] + 127) // 255
+                got = render.coverage_picture(*parts)
+                self.assertEqual(got.format(), QImage.Format_RGBA8888)
+                self.assertTrue((pixels(got) == exp).all(), f"{w} x {h}")
+
     def test_a_frame_that_is_not_played_waits_for_the_level(self):
         path = self.big[0]
         r = render.Renderer()
