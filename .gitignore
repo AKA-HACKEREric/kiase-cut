@@ -16,3 +16,6 @@ __pycache__/
 /design/
 .python/
 .tools/
+
+# the shortcut start_kiasecut.bat makes (it holds this folder's path)
+/KiaseCut.lnk

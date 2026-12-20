@@ -181,6 +181,7 @@ Linux 用系統套件（`mlt` / `libmlt7`）
 
 或者直接用 `start_kiasecut.bat`（Windows）／`./start_kiasecut.sh`（Linux）：第一次會用 Python 3.13 建一個 `.venv` 把套件裝進去（已經有能用的 `.venv` 就照用 不會亂刪）  
 ffmpeg 或 MLT 沒裝會問你要不要裝 Windows 用 winget 裝完馬上就能用 不用重開視窗 後面的參數會原封不動傳進去  
+Windows 的 `start_kiasecut.bat` 準備好之後就會自己關掉終端機視窗 並在旁邊做一個 `KiaseCut.lnk` 捷徑（可以複製到桌面）：從捷徑開完全不會出現終端機。程式印出的訊息在 `.cache\console.log` 想留著視窗看就先 `set KIASECUT_CONSOLE=1`  
 `update.bat` / `./update.sh` 會把最新版拉進 git 資料夾（只做 fast-forward 你在資料夾裡改的東西不會被蓋掉）下次啟動會補裝缺的套件  
 
 ```

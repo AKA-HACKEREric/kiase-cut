@@ -3,11 +3,14 @@ rem Start KiaseCut on Windows. KiaseCut runs on its own Python 3.13 in .venv bes
 rem (from an installed Python 3.13, or - asked first - a private copy fetched with uv into .python\, which changes
 rem nothing on the system and needs no administrator) and installs the packages into it. An existing .venv that already
 rem has everything is used as it is.
+rem The program then runs without this window (pythonw, start_kiasecut.pyw), and KiaseCut.lnk is made beside this file:
+rem started from that, no window opens at all. To keep the window and see the messages: set KIASECUT_CONSOLE=1
 cd /d "%~dp0"
 set "PYVER=3.13"
 set "UV_VER=0.13.14"
 set "UV_SHA=6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113"
 set "VPY=%~dp0.venv\Scripts\python.exe"
+set "VPYW=%~dp0.venv\Scripts\pythonw.exe"
 set "PKGS=PySide6 numpy Pillow moderngl pyclipper"
 
 if exist "%VPY%" "%VPY%" -c "import PySide6,numpy,PIL,moderngl,pyclipper" 2>nul && goto :ready
@@ -52,8 +55,25 @@ rem development: an icon exported into icon\ (Lunacy) is copied to where the pro
 if exist tools\sync_icons.py "%VPY%" tools\sync_icons.py
 rem KIASE_START: the program to start (start_kiasedesign.bat sets it: kiasedesign); everything above is the same for both
 if "%KIASE_START%"=="" set "KIASE_START=kiasecut"
+rem render and marks print their results here (cli.py): they stay in this window
+if /i "%~1"=="render" goto :console
+if /i "%~1"=="marks" goto :console
+if defined KIASECUT_CONSOLE goto :console
+if not exist "%VPYW%" goto :console
+if "%KIASE_START%"=="kiasecut" if not exist KiaseCut.lnk call :shortcut
+start "" "%VPYW%" "%~dp0start_kiasecut.pyw" %*
+exit /b 0
+
+:console
 "%VPY%" -m %KIASE_START% %*
 pause
+exit /b 0
+
+:shortcut
+rem KiaseCut.lnk: pythonw and start_kiasecut.pyw with the program's icon (it can be copied to the desktop)
+if not exist .cache\app-icon.ico "%VPY%" tools\svg_to_ico.py icon\app-icon\kiase-cut\app-Icon.svg .cache\app-icon.ico
+set "KC_DIR=%~dp0"
+powershell -NoProfile -Command "$d=$env:KC_DIR; $s=(New-Object -ComObject WScript.Shell).CreateShortcut($d+'KiaseCut.lnk'); $s.TargetPath=$d+'.venv\Scripts\pythonw.exe'; $s.Arguments=[char]34+$d+'start_kiasecut.pyw'+[char]34; $s.WorkingDirectory=$d; if (Test-Path -LiteralPath ($d+'.cache\app-icon.ico')) { $s.IconLocation=$d+'.cache\app-icon.ico' }; $s.Save()"
 exit /b 0
 
 :rebuild
