@@ -730,7 +730,9 @@ class Tints(unittest.TestCase):
         self.assertEqual(len(t1), 4)                          # (a, b, c, e: one picture each for all the frames)
         for i, (x, y, z) in enumerate(zip(plain, tinted, other)):
             self.assertTrue((x == z).all())
-            self.assertLessEqual(int(abs(x - y).max()), 2, f"frame {frames[i]}")
+            # (2 levels on a card; 3 where OpenGL is drawn by the processor - Mesa's llvmpipe, the test machines - which rounds the
+            #  blend between two px of the coverage its own way)
+            self.assertLessEqual(int(abs(x - y).max()), 3, f"frame {frames[i]}")
             # (where a see-through outline lies over the fill the painter rounded twice, the card once: a level off there)
             self.assertLess(float((abs(x - y).max(axis=2) > 0).mean()), 0.1, f"frame {frames[i]}")
 
