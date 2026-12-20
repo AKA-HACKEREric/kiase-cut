@@ -220,7 +220,7 @@ class Ahead:
 
     def __init__(self):
         self.cv = threading.Condition()
-        self.jobs = {}              # path -> [state ("wait", "work", "done"), w, h, the frame it is due at, the frame it was last wanted at, Mips, its level, its bytes, drawn from a smaller level meanwhile, further off than AHEAD_US]
+        self.jobs = {}              # path -> [state ("wait", "work", "done"), w, h, the frame it is due at, the frame it was last wanted at, Mips, its level, its bytes, drawn from a smaller level meanwhile, further off than AHEAD_US, its file's bytes]
         self.skip = set()           # files decoded for a clip that showed and never drew them: not decoded ahead again
         self.bytes = 0              # of the pictures done and not taken
         self.frame = 0
@@ -261,7 +261,11 @@ class Ahead:
                 return
             if (path in self.skip and not sure) or self.closed:
                 return
-            self.jobs[path] = ["wait", w, h, self.frame + frames, self.frame, None, 0, 0, sure, far]
+            try:
+                heavy = os.path.getsize(path)          # (the bigger the file, the longer it takes to decode)
+            except OSError:
+                heavy = 0
+            self.jobs[path] = ["wait", w, h, self.frame + frames, self.frame, None, 0, 0, sure, far, heavy]
             if len(self.threads) < AHEAD_WORKERS:
                 th = threading.Thread(target=self._work, name="pictures-ahead", daemon=True)
                 self.threads.append(th)
@@ -296,15 +300,18 @@ class Ahead:
                 while True:
                     if self.closed:
                         return
-                    waiting = [(j[8], j[3], k) for k, j in self.jobs.items() if j[0] == "wait" and not j[9]]   # (a picture about to begin first: it has nothing to be drawn from meanwhile)
+                    # a picture about to begin first (it has nothing to be drawn from meanwhile); of those due together the
+                    # biggest files first: a part that opens with 124 pictures is more than may wait decoded, and the ones
+                    # left for the frame that draws them had better be the small ones (5 ms each, not 200)
+                    waiting = [(j[8], round(j[3]), -j[10], k) for k, j in self.jobs.items() if j[0] == "wait" and not j[9]]
                     if not waiting:                      # (nothing due soon: those further off that begin many at a time)
                         dues = sorted(j[3] for j in self.jobs.values() if j[9] or j[0] != "wait")
-                        waiting = [(False, j[3], k) for k, j in self.jobs.items() if j[0] == "wait" and j[9]
+                        waiting = [(False, round(j[3]), -j[10], k) for k, j in self.jobs.items() if j[0] == "wait" and j[9]
                                    and bisect.bisect_right(dues, j[3] + AHEAD_TOGETHER) - bisect.bisect_left(dues, j[3] - AHEAD_TOGETHER) >= AHEAD_MANY]
                     if waiting and self.bytes < AHEAD_BYTES:
                         break
                     self.cv.wait()
-                path = min(waiting)[2]
+                path = min(waiting)[3]
                 j = self.jobs[path]
                 j[0] = "work"
                 w, h = j[1], j[2]
