@@ -60,6 +60,7 @@ from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
 from .. import scopes
 from .track_control import TrackControl
+from .recorder import RecordControl, inputs as recorder_inputs
 from .track_panel import TrackPanel
 from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
@@ -1329,6 +1330,7 @@ class MainWindow(QMainWindow):
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
         self.track_control = TrackControl(self, self.track_panel, self.preview)
+        self.record = RecordControl(self)
         self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
             self.panels[key].visibilityChanged.connect(lambda on, k=key: on and self.fill_key_panels(k))
@@ -1697,6 +1699,7 @@ class MainWindow(QMainWindow):
         add(m, N_("下一個關鍵幀"), lambda: self.jump_key(1))
         m.addSeparator()
         add(m, N_("播放入出點區段"), self.play_mark_range)
+        add(m, N_("錄音"), lambda: self.record.toggle())
         m.addSeparator()
         add(m, N_("時間軸放大"), lambda: self.timeline.zoom_by(1.25, self.pos / self.fps))
         add(m, N_("時間軸縮小"), lambda: self.timeline.zoom_by(0.8, self.pos / self.fps))
@@ -6604,6 +6607,12 @@ class MainWindow(QMainWindow):
             tids = self.timeline.tracks_to_set(flag, on == "1", None if scope == "all" else (sel or {tid}))
             if tids:
                 self.set_track_flags(flag, tids, on == "1")
+        elif action.startswith("rec_input:"):          # 錄音輸入: the microphone it records from
+            ident = action.split(":", 1)[1]
+            name = next((n for i, n in recorder_inputs() if i == ident), "")
+            self.apply("錄音輸入", lambda lvl: edit.track_by_id(lvl, tid).update(rec_input={"id": ident, "name": name})
+                       if ident else edit.track_by_id(lvl, tid).pop("rec_input", None))
+            self.record.arm()
         elif action == "gain":
             g = t.get("gain", 1.0)
             db, ok = QInputDialog.getDouble(self, tr("軌道音量"), tr("音量（dB，-60 以下為靜音）"),
@@ -8488,6 +8497,9 @@ class MainWindow(QMainWindow):
     def toggle_play(self):
         """Space: play, or stop - where playback is, or (播放模式 回到開始處) back where it began."""
         if self.proj is None or (self.editing_static() and not self.player.worker.playing):
+            return
+        if self.record.busy():                     # (錄音: space stops it, or the count-in)
+            self.record.toggle()
             return
         self.settle()                              # (what is being changed is an edit before playback starts or stops)
         w = self.player.worker
@@ -11275,6 +11287,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):
         self.track_control.shutdown()
+        self.record.shutdown()
         if self.proj is not None:
             if not self.close_project():
                 e.ignore()

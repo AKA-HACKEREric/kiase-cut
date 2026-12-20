@@ -34,6 +34,7 @@ PRESETS = (
         "file.export": ["Ctrl+Return"],
         "edit.redo": ["Ctrl+Shift+Z"],
         "edit.split": ["Shift+R"],
+        "play.record": [],
         "edit.delete": ["Del", "Backspace"],
         "edit.deselect": ["Ctrl+Shift+A"],
         "play.prev_edit": ["Alt+Left"],
