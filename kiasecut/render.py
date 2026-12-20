@@ -39,7 +39,6 @@ import os
 import pickle
 import sys
 import threading
-import time
 
 import numpy as np
 from PIL.ImageQt import ImageQt
@@ -72,8 +71,6 @@ BLEND_OPS = {"normal": QPainter.CompositionMode_SourceOver, "multiply": QPainter
 from .srgb import to_srgb  # noqa: E402,F401  (pictures in sRGB: srgb.py)
 
 
-GENTLE_PX = 500_000              # px of a strip of a picture converted beside the thread that draws (Mips._finish): 2 ms
-GENTLE_TURN = threading.Lock()
 WHOLE_KEPT_PX = 4_000_000        # a picture of more px than this is not kept whole once a smaller level of it is made (Mips)
 
 
@@ -99,47 +96,12 @@ class Mips:
         self.bytes = sum(x.sizeInBytes() for x in self.levels.values())    # what its levels hold now
         self.tally = None           # [bytes]: the total of the cache that keeps it (Renderer.keep_image), which follows what it holds
         self.used = {}              # n -> the frame level n was last drawn at (Renderer.image: a level long undrawn goes first)
-        self.gently = False         # made on a thread beside the one that draws (Ahead): see _finish
 
     @staticmethod
     def _missing():
         im = QImage(1, 1, QImage.Format_ARGB32_Premultiplied)
         im.fill(QColor(255, 0, 255))
         return im
-
-    def _finish(self, src):
-        """A decoded picture as it is kept: in sRGB, premultiplied. Made gently, a big one is done a strip at a time: Qt
-        reads a file with the other threads running, but converts a picture with all of them stopped (45 ms for a
-        3555 px one with a colour profile - two pictures decoded ahead at once held a playing preview's frame 0.1 s).
-        Each px is converted by itself, so the strips are the same picture."""
-        whole = lambda im: to_srgb(im).convertToFormat(QImage.Format_ARGB32_Premultiplied)
-        w, h = src.width(), src.height()
-        if not self.gently or w * h <= 2 * GENTLE_PX or src.depth() != 32 or src.colorCount():
-            return whole(src)
-        out = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
-        if out.isNull():
-            return whole(src)
-        rows = max(1, GENTLE_PX // w)
-        bpl, to = src.bytesPerLine(), out.bytesPerLine()
-        bits, kept = src.constBits(), out.bits()
-        space = src.colorSpace()
-        with GENTLE_TURN:                  # (one at a time: two of them passed the interpreter between themselves)
-            for y in range(0, h, rows):
-                n = min(rows, h - y)
-                part = QImage(bits[y * bpl:(y + n) * bpl], w, n, bpl, src.format())
-                part.setColorSpace(space)
-                done = whole(part)
-                if done.isNull() or done.bytesPerLine() != to:
-                    return whole(src)
-                kept[y * to:(y + n) * to] = done.constBits()[:n * to]
-                if y == 0:
-                    out.setColorSpace(done.colorSpace())
-                del part, done
-                time.sleep(0.001)          # (the thread that draws goes on meanwhile: letting go for no time at all, it did not)
-        del bits, kept
-        out.setDotsPerMeterX(src.dotsPerMeterX())
-        out.setDotsPerMeterY(src.dotsPerMeterY())
-        return out
 
     def level_for(self, w, h):
         """The number of the smallest level at least w x h (0, the whole picture, when none is)."""
@@ -198,13 +160,13 @@ class Mips:
             r.setScaledSize(QSize(h, w) if self.turned else QSize(w, h))
             im = r.read()
             if not im.isNull():
-                return self._finish(im)
+                return to_srgb(im).convertToFormat(QImage.Format_ARGB32_Premultiplied)
         if not bigger:
             src = QImage(self.path)
             if src.isNull():
                 self.levels[0] = self._missing()
                 return self.levels[0]
-            self.levels[0] = self._finish(src)
+            self.levels[0] = to_srgb(src).convertToFormat(QImage.Format_ARGB32_Premultiplied)
             bigger = [0]
         m = max(bigger)
         im = self.levels[m]
@@ -218,13 +180,13 @@ class Mips:
         return im
 
 
-AHEAD_US = 2_000_000             # a picture is decoded this long before its clip starts (Ahead): whole seconds
+AHEAD_US = 1_000_000             # a picture is decoded this long before its clip starts (Ahead): whole seconds
 AHEAD_DEPTH = 6                  # groups inside groups about to begin that are looked into
 AHEAD_BYTES = sysmem.scaled(192 << 20, 48 << 20)     # the most decoded pictures waiting for their frame
-AHEAD_WORKERS = 3
+AHEAD_WORKERS = 2                # (three, and two seconds ahead: a part that begins with twenty pictures had them sooner, and a stretch
+#                                  showing a new 4K picture eight times a second played a quarter slower - they take the processor from the drawing)
 AHEAD_LEFT_FRAMES = 4            # a picture nothing has wanted for this many frames is dropped (the playhead went elsewhere)
 AHEAD_KEPT_FRAMES = 30           # ... and one whose clip has been showing this long without drawing it
-AHEAD_LATE_FRAMES = 3            # ... or this long, when others wait for its room
 STAND_IN = os.environ.get("KIASECUT_STANDIN", "1") != "0"     # (Renderer.image; 0: a played frame waits for its pictures' levels too)
 IMAGES_OVER = 1.5                # the pictures the frame before drew are kept until the cache is this many times its budget
 
@@ -279,19 +241,6 @@ class Ahead:
                     if len(self.skip) > 4096:
                         self.skip.clear()
                     self.skip.add(path)
-            if self.bytes >= AHEAD_BYTES:
-                # full, with pictures still to decode: those waiting for a frame that has passed go (their clip shows and
-                # did not draw them - 224 MB of such stopped the decoding of a picture sequence for half a second at a
-                # time), then those due after the first one that waits
-                waiting = [j[3] for j in self.jobs.values() if j[0] == "wait"]
-                if waiting:
-                    first = min(waiting)
-                    done = sorted(((j[3], path) for path, j in self.jobs.items() if j[0] == "done"), reverse=True)
-                    late = [x for x in done if self.frame - x[0] > AHEAD_LATE_FRAMES]
-                    for due, path in late[::-1] + [x for x in done if x[0] > first and x not in late]:
-                        if self.bytes < AHEAD_BYTES:
-                            break
-                        self.bytes -= self.jobs.pop(path)[7]
             self.cv.notify_all()             # (room again)
 
     def want(self, path, w, h, frames, sure=False):
@@ -354,7 +303,6 @@ class Ahead:
             size = 0
             try:
                 mips = Mips(path)
-                mips.gently = True
                 n = mips.level_for(w, h)
                 mips.at(w, h)
                 size = sum(x.sizeInBytes() for x in mips.levels.values())

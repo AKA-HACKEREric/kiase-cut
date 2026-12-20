@@ -161,7 +161,7 @@ class Pictures(unittest.TestCase):
 class Levels(unittest.TestCase):
     """A big picture's levels: one that has to be decoded from the file again is stood in for by the level there is while a
     preview plays (Renderer.hurry) and is the picture itself in any other frame; the levels not drawn lately are dropped
-    before whole pictures (Renderer.fit_images); a picture converted a strip at a time is the same picture (Mips._finish)."""
+    before whole pictures (Renderer.fit_images)."""
 
     @classmethod
     def setUpClass(cls):
@@ -191,16 +191,6 @@ class Levels(unittest.TestCase):
         r.images_before, r.images_now = r.images_now, set()
         r.images_frame += 1
         r.stood_in = False
-
-    def test_a_picture_converted_in_strips_is_the_same(self):
-        for path in self.big:
-            for w, h in ((2400, 1800), (500, 400)):
-                a, b = render.Mips(path), render.Mips(path)
-                b.gently = True
-                x, y = a.at(w, h), b.at(w, h)
-                self.assertEqual(sorted(a.levels), sorted(b.levels))
-                self.assertEqual((x.format(), x.colorSpace()), (y.format(), y.colorSpace()))
-                self.assertTrue(x == y, f"{os.path.basename(path)} at {w}")
 
     def test_a_playing_frame_draws_the_level_there_is_until_the_bigger_one_is_decoded(self):
         for path in self.big[:2]:
