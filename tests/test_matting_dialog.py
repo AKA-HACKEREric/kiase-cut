@@ -163,6 +163,7 @@ class Dialog(unittest.TestCase):
                                       np.float32) / 255.0
         self.fake.segment = soft
         dlg = self.dialog()
+        dlg.store.setCurrentIndex(1)
         self.wait(lambda: dlg.hair is not None, 20000)
         self.assertTrue(dlg.view.hair is not None)
         got = []
@@ -185,7 +186,7 @@ class Dialog(unittest.TestCase):
         self.fake.segment = lambda rgb: np.asarray(Image.fromarray((red_boxes(rgb) * 255).astype(np.uint8)).filter(
             ImageFilter.GaussianBlur(5)), np.float32) / 255.0
         dlg = self.dialog()
-        dlg.hair_on.setChecked(False)
+        dlg.store.setCurrentIndex(0)
         got = []
         dlg.cutReady.connect(got.append)
         dlg.go.click()

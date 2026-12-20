@@ -766,6 +766,7 @@ class Tracker:
 # ----- 髮絲: the soft fringe round the path
 
 HAIR_REACH = 0.06                # how far from the subject (of the picture's long side) a bit of fringe may be
+BITMAP_REACH = 0.12              # the 點陣圖 way of storing reaches further: loose hair far from the body is kept too
 HAIR_FLOOR = 0.04                # a fringe fainter than this is noise
 
 

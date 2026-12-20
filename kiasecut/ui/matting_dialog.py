@@ -335,11 +335,12 @@ class MattingDialog(QDialog):
         self.grow.valueChanged.connect(self.later)
         form.addRow(tr("擴張／收縮"), self.grow)
         self.clean = self.slider(form, tr("去除小區塊"), 0, 100, 20, tr("比這個小的獨立小塊和小洞會被丟掉"))
-        self.hair_on = QCheckBox(tr("保留髮絲"))
-        self.hair_on.setChecked(True)
-        self.hair_on.setToolTip(tr("路徑邊緣一根根的細毛、半透明的部分：另外存成一張很小的灰階圖，疊在路徑旁邊（專案裡只有這一張點陣）；關掉就只有路徑"))
-        self.hair_on.toggled.connect(self.hair_toggled)
-        form.addRow("", self.hair_on)
+        self.store = ComboBox()
+        self.store.addItem(tr("向量圖（體積小）"), "vector")
+        self.store.addItem(tr("點陣圖（體積大）"), "bitmap")
+        self.store.setToolTip(tr("向量圖：只存路徑，體積很小，適合邊界單純的東西。點陣圖：路徑之外另存一張灰階圖，留住邊緣半透明的毛髮，體積比較大"))
+        self.store.currentIndexChanged.connect(self.hair_toggled)
+        form.addRow(tr("儲存方式"), self.store)
         self.feather = QDoubleSpinBox()
         self.feather.setRange(0, 30)
         self.feather.setDecimals(1)
@@ -453,7 +454,7 @@ class MattingDialog(QDialog):
         whole = self.scope.currentData() == "clip"
         self.form.setRowVisible(self.interval, whole)
         self.form.setRowVisible(self.smoothing.row, whole)
-        self.form.setRowVisible(self.hair_on, not whole)
+        self.form.setRowVisible(self.store, not whole)
         self.make_hair()
 
     def run_task(self, fn, done):
@@ -714,7 +715,7 @@ class MattingDialog(QDialog):
     # ----- 髮絲: worked out in a thread once what is cut rests, shown over the cut
 
     def hair_wanted(self):
-        return self.hair_on.isChecked() and not (self.video and self.scope.currentData() == "clip")
+        return self.store.currentData() == "bitmap" and not (self.video and self.scope.currentData() == "clip")
 
     def hair_toggled(self, *_):
         self.make_hair()
@@ -735,7 +736,7 @@ class MattingDialog(QDialog):
             return
         self.hair_key = key
         soft, rgb, thr = self.current(), self.rgb, self.threshold.value() / 100.0
-        task = self.hair_task = Task(lambda _t: matting.hair_matte(rgb, soft, thr))
+        task = self.hair_task = Task(lambda _t: matting.hair_matte(rgb, soft, thr, matting.BITMAP_REACH))
 
         def got(hair):
             if task is self.hair_task and key == self.hair_key:
@@ -751,7 +752,7 @@ class MattingDialog(QDialog):
             return None
         if self.hair is None or self.hair_key != (len(self.edits), id(self.edits[-1][1]) if self.edits else 0, self.threshold.value()):
             self.hair_task = None
-            self.hair = matting.hair_matte(self.rgb, self.current(), self.threshold.value() / 100.0)
+            self.hair = matting.hair_matte(self.rgb, self.current(), self.threshold.value() / 100.0, matting.BITMAP_REACH)
         return matting.hair_png(self.hair) if self.hair is not None else None
 
     # ----- done
