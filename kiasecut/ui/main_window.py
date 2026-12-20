@@ -6571,6 +6571,10 @@ class MainWindow(QMainWindow):
                    lambda lvl: [edit.set_track_flag(lvl, i, flag, on) for i in tids], merge=merge)
 
     def on_track_action(self, action, tid):
+        if not tid:                                     # (the timeline's empty space: no track of its own)
+            if action.startswith("add:") and self.proj is not None:
+                self.apply("新增軌道", edit.add_track, action.split(":", 1)[1])
+            return
         t = edit.track_by_id(self.container(), tid)
         if action == "rename":
             name, ok = inplace.ask_name(self, t.get("name") or t["kind"], self.track_anchor(tid, name=True))

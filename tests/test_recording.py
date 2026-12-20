@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -123,6 +123,29 @@ class Buttons(unittest.TestCase):
         self.tl.grab()                                                    # (draws without an error)
 
 
+class EmptySpaceMenu(unittest.TestCase):
+    def test_right_click_below_the_tracks_adds_tracks(self):
+        from unittest import mock
+        tl = Timeline()
+        tl.resize(1000, 400)
+        tl.set_project(proj())
+        shown, got = [], []
+        tl.trackAction.connect(lambda a, tid: got.append((a, tid)))
+        from kiasecut.ui import timeline as tlmod
+        real = tlmod.Menu
+
+        def menu(*a, **k):
+            m = real(*a, **k)
+            m.exec = lambda *_a: shown.append([x.text() for x in m.actions()])
+            return m
+        with mock.patch.object(tlmod, "Menu", menu):
+            pos = QPoint(500, int(tl.rows_end) + 40)
+            QTest.mouseClick(tl, Qt.RightButton, NONE, pos)
+        self.assertEqual(len(shown), 1)
+        self.assertIn("新增音訊軌道", shown[0])
+        self.assertIn("新增畫面軌道", shown[0])
+
+
 class FakeRecorder:
     """Records a tone of `seconds` instead of a microphone."""
 
@@ -224,6 +247,12 @@ class InTheEditor(unittest.TestCase):
         self.win.record.toggle()
         self.assertEqual(self.track("a1")["clips"], [])
         self.assertEqual(os.listdir(workspace.media_dir(self.tmp + "/one") + "/錄音"), [])
+
+    def test_empty_space_adds_a_track(self):
+        n = len(self.win.proj["tracks"])
+        self.win.on_track_action("add:audio", "")
+        self.assertEqual(len(self.win.proj["tracks"]), n + 1)
+        self.assertEqual(self.win.proj["tracks"][-1]["kind"], "audio")
 
 
 if __name__ == "__main__":

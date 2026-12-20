@@ -3612,10 +3612,13 @@ class Timeline(_Surface):
                 self.speedCurveEdited.emit(sh[0]["id"], [q for j, q in enumerate(pts) if j != sh[2]])
                 return
         row, c, _ = self._hit(QPointF(pos))
-        if row is None:
+        if row is None:                                  # below the tracks (or none yet): new tracks
             menu = Menu(self)
             if self._summon_items(menu):                 # 轉場's own tab, below its tracks: A / B back
-                menu.exec(global_pos)
+                menu.addSeparator()
+            menu.addAction(tr("新增畫面軌道"), lambda: self.trackAction.emit("add:video", ""))
+            menu.addAction(tr("新增音訊軌道"), lambda: self.trackAction.emit("add:audio", ""))
+            menu.exec(global_pos)
             return
         if c is None:                                    # (a clip on an open group's lane)
             c = self._lane_hit(QPointF(pos))[1]
