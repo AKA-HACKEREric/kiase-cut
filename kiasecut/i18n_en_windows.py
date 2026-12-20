@@ -1454,6 +1454,7 @@ TEXTS = {
     "調整聲音節點": "Adjust sound node",
     "調整浮點曲線": "Adjust float curve",
     "全局參數節點": "Global parameter node",
+    "畫布解析度節點": "Canvas Resolution node",
     "{axis}\u3000{part}": "{axis}\u3000{part}",
     "外部輸入來源": "External input source",
     "重新命名框架": "Rename frame",

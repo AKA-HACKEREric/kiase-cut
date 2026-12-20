@@ -121,6 +121,7 @@ class NodeEditor(QWidget):
     placeEdited = Signal(str, str, str, object)             # effect id, node id, where it sits (cx / cy / w / h / rotation), value
     soundChosen = Signal(str, str, str, str)                # effect id, 聲音來源 node, level (timeline / compound) id, channel id
     rackChosen = Signal(str, str, str, str)                 # effect id, 全局參數 node, the parameter's name, its kind
+    canvasChosen = Signal(str, str, str)                    # effect id, 畫布解析度 node, the canvas ("": the clip's own, "@project", or a compound's id)
     lfoEdited = Signal(str, str, dict)                      # effect id, LFO node, its new spec (lfo.py)
     meterEdited = Signal(str, str, dict)                    # effect id, 電平 → 數值 node, {some of soundmeter.DEFAULTS' keys: value}
     mediaChosen = Signal(str, str, str)                     # effect id, picture / video / compound / track node, file or id ("": browse)
@@ -141,6 +142,7 @@ class NodeEditor(QWidget):
         self.vfx_trees = {}                                 # the project's VFX Nodes (what copying a group node takes along)
         self.user_filters = []
         self.rack_source = lambda: []                       # () -> [(name, kind)] of the project's global parameters (全局參數 ▸ each one)
+        self.canvas_source = lambda: []                     # () -> [(id, name)] of the canvases 畫布解析度 can read after the clip's own and the project's: the compounds
         self._sig = None
         self._hidden = {}                                   # node id -> the rows its settings hide (@show), as shown_sig last found them
         self._gsig, self._placed = (None, None), None        # (the graph shown as text and that without the nodes' places; the text the boxes were last put by)
@@ -475,6 +477,14 @@ class NodeEditor(QWidget):
         if bool(on) != self.in_transition:
             self.in_transition = bool(on)
             self.fill_picker()
+
+    def canvas_name(self, canvas):
+        """What a 畫布解析度 node says it reads: "" the canvas the clip is on, "@project", or a compound's name."""
+        if not canvas:
+            return tr("這個片段所在的畫布")
+        if canvas == "@project":
+            return tr("專案的畫布")
+        return next((name for cid, name in self.canvas_source() if cid == canvas), tr("{name}（已經不在）").format(name=canvas))
 
     def set_media(self, images, videos, compounds, tracks=()):
         """What the picture / video / compound / track nodes can show (as the effects panel's source menus have)."""
@@ -1195,6 +1205,16 @@ class NodeEditor(QWidget):
             return
         if kind in SOUND_FIELDS:
             self.sound_menu(nid, SOUND_FIELDS[kind], gp)
+            return
+        if kind == "canvaspick":
+            menu = QMenu(self)
+            now = str(self.graph["nodes"][nid].get("canvas") or "")
+            choices = [("", self.canvas_name(""))] + [("@project", self.canvas_name("@project"))] + [(cid, name) for cid, name in self.canvas_source()]
+            for cid, name in choices:
+                act = menu.addAction(name, lambda _=False, cid=cid: self.canvasChosen.emit(self.eid, nid, cid))
+                act.setCheckable(True)
+                act.setChecked(cid == now)
+            self.popup(menu, gp)
             return
         if kind == "rackpick":
             menu = QMenu(self)

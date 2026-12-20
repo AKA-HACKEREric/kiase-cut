@@ -30,7 +30,7 @@ INPUT = [
     node("圖片", type=ng.SOURCE, kind="image"), node("影片", type=ng.SOURCE, kind="video"),
     node("複合片段", type=ng.SOURCE, kind="compound"), node("時間線（軌道）", type=ng.SOURCE, kind="track"),
     node("文字", type=ng.SOURCE, kind="text"),
-    "nodes/image_info", "nodes/coordinate", SHAPES, PARTICLES,
+    "nodes/image_info", "nodes/source_resolution", "nodes/canvas_resolution", "nodes/coordinate", SHAPES, PARTICLES,
     SEP,
     menu("場景", ["nodes/time", node("LFO", type=ng.LFO)]),
     "nodes/rack_value",                     # (全局參數; the editor lists the project's parameters after it, each a node named already)
@@ -133,7 +133,7 @@ N_("點與曲線")                             # (the name of their menu: transl
 
 UTILITIES = [
     menu("數學", ["nodes/boolean_math", "nodes/clamp", "nodes/compare", "nodes/float_curve", "nodes/integer_math", "nodes/map_range", "nodes/math", "nodes/mix",
-                  SEP, "nodes/stats"]),
+                  SEP, "nodes/range_convert", "nodes/stats"]),
     menu("向量", ["nodes/combine_xyz", "nodes/map_range", "nodes/mix", "nodes/separate_xyz", SEP,
                   "nodes/vector_curves", "nodes/vector_math", "nodes/vector_rotate"]),
     SEP,
@@ -259,6 +259,9 @@ ALIASES = {
     "nodes/time": "frame seconds scene 時間 影格 秒 幀",
     "nodes/coordinate": "uv position coords texture coordinate 座標 位置",
     "nodes/image_info": "size resolution width height 大小 尺寸 解析度 寬 高",
+    "nodes/source_resolution": "source size resolution width height media original 來源 素材 原始 大小 尺寸 解析度 寬 高",
+    "nodes/canvas_resolution": "canvas project size resolution width height 畫布 專案 大小 尺寸 解析度 寬 高",
+    "nodes/range_convert": "map range remap convert min max rescale 範圍 轉換 映射 最大 最小 換算",
     "nodes/value": "float number constant 浮點 數字 常數",
     "nodes/integer": "int number constant 整數 數字 常數",
     "nodes/vector": "xyz constant 向量 常數",

@@ -526,7 +526,7 @@ def _outline_zone(node):
 
 
 def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, fps=30.0, unit=1.0, picture=None, errors=None, viewer=False, tap=None,
-              stamp=None, cache=None, scope=None, input_stamp=None, heard=None, sound=None, sources=None, start=0, linear=False, _given=None,
+              stamp=None, cache=None, scope=None, input_stamp=None, heard=None, sound=None, sources=None, start=0, linear=False, world=None, _given=None,
               _peek=None):
     """Work out graph's output (params: the effect's e["params"]) for the w x h texture src_tex (the effect's input)
     at clip time t.
@@ -544,6 +544,8 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     sound(value) -> how loud the sound an effect parameter or a 聲音來源 node names ("<level>/<channel>") is now, for one linked
     straight into a number (None: 0); sources: the effect's e["sources"] (which sound a 聲音來源 node has chosen).
     start: where the clip begins on its level's timeline (us): what a 時間線時間 node adds to the clip's own time.
+    world(what, arg) -> (width, height) of what the project says (render.Renderer.world_size: a canvas, a source's picture, the clip's own media): what the
+    解析度 nodes give (None: not known).
     linear: 線性光 (as Blender's compositor): the pictures that come in (the clip's, the source nodes') are turned into linear light,
     and so are the colours the nodes are set to (a colour box, a colour node, the effect's colour parameters); the nodes work on
     that, and the result is turned back.
@@ -584,7 +586,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     if out is None:
         return None, None
     # the values the CPU can work out (values.py): effect parameters, constants, number nodes - a picture is read only where one is linked
-    vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start,
+    vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start, world=world,
                           binds={k: v for k, v in bound.items() if v.startswith("@")})
     if any(n.get("ref") == _MAKE_LIST for n in nodes.values()):   # (a 列表 of pictures: a link that hands on one of its items - 取第幾項, or
         swapped = None                                            # the list itself, its first - reads the output that gives that picture)
@@ -600,7 +602,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
         if swapped is not None:
             links = [l for l in swapped if l is not None]
             graph = {**graph, "links": links}
-            vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start,
+            vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start, world=world,
                                   binds={k: v for k, v in bound.items() if v.startswith("@")})
     made_of = {}                                              # (an effect parameter into a picture input: drawn as a constant node would be)
     for i, l in enumerate(links):
@@ -636,7 +638,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                         _given.setdefault(k, params.get(k, _MISSING))
                     params[k] = v
         graph = {**graph, "nodes": nodes, "links": links}
-        vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start,
+        vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start, world=world,
                               binds={k: v for k, v in bound.items() if v.startswith("@")})
     feed = {(l["to"], l["socket"]): (l["from"], l.get("out") or "") for l in links if l["from"] in nodes and l["to"] in nodes
             and not gives_params(nodes[l["from"]], l.get("out")) and nodes[l["from"]]["type"] not in WORDS

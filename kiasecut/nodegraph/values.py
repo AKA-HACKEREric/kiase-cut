@@ -64,8 +64,9 @@ EMPTY = ("\0empty", "")                    # (Values.picked: the list has no ite
 
 
 class Values:
-    def __init__(self, host, e, graph, t, disp=(1920, 1080), fps=30.0, binds=None, sound=None, start=None):
+    def __init__(self, host, e, graph, t, disp=(1920, 1080), fps=30.0, binds=None, sound=None, start=None, world=None):
         self.host, self.e, self.graph, self.t, self.disp, self.fps = host, e, graph, t, disp, fps
+        self._world = world                  # (world(what, arg) -> (width, height) of what the project says: the evaluator of pictures has no host to ask, see world())
         self.params = e["params"]
         self._binds = binds                  # ({(member, socket): "@group/input"}: the group inputs that hold a value of their own)
         self._sound = sound                  # (sound(value) -> its level now, when there is no host to ask: the evaluator of pictures)
@@ -131,6 +132,14 @@ class Values:
         """{"project", "clip", "track"}: the names a 名稱 node gives (the renderer knows them; "" without one)."""
         ask = getattr(self.host, "node_names", None)
         return ask(self.e) if ask else {"project": "", "clip": "", "track": ""}
+
+    def world(self, what, arg=""):
+        """(width, height) in px of something the project says (render.Renderer.world_size: a canvas, a source node's picture, the clip's own
+        media); None where it is not known - a thumbnail, a graph with no clip."""
+        if self._world is not None:
+            return self._world(what, arg)
+        ask = getattr(self.host, "world_size", None)
+        return ask(self.e, what, arg, self.t) if ask else None
 
     def rack(self):
         """{parameter name: (kind, value)} of the global parameter rack (rack.py) now - what a 全局參數 node gives; the renderer
