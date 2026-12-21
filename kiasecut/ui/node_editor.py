@@ -1269,9 +1269,11 @@ class NodeEditor(QWidget):
             if groups:                                          # (a Math node's 運算, a Mix node's 混合模式: groups side by side)
                 said = {c: item.say_choice(q, c) for c in q.items}
                 back = {shown: c for c, shown in said.items()}      # (the menu gives back what it showed)
+                live = self.synced and (lambda name: self.paramLive.emit(self.eid, "fx:" + self.eid, key, back[name]))   # (the mouse on one shows it)
                 self.group_menu = GroupMenu(self, [(tr(title), [said[c] for c in group]) for title, group in groups],
                                             said[q.items[fx.menu_index(q, v)]] if q.items else None,
-                                            lambda name: self.paramEdited.emit(self.eid, key, back[name]))
+                                            lambda name: self.paramEdited.emit(self.eid, key, back[name]),
+                                            live or None, self.liveCancelled.emit if live else None)
                 self.group_menu.show_at(gp)
                 return
             menu = QMenu(self)

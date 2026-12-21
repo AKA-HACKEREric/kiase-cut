@@ -791,6 +791,8 @@ class EffectsPanel(QWidget):
             groups = menugroups.of(p.items)                          # (a long menu with groups opens them side by side: bigcombo)
             box.setProperty("kcGroups", groups and [(tr(title), [say(c) for c in group]) for title, group in groups])
             box.activated.connect(lambda i, g=group, k=p.name, items=p.items: (self._queue(g, k, items[i]), self._flush()))
+            box.kcPreview = lambda i, g=group, k=p.name, items=p.items: self.clip_id and self.liveEdited.emit(list(self.ids), self._real(g), k, items[i])
+            box.kcPreviewCancel = self.liveCancelled.emit      # (a long menu: the mouse or the keys on a choice show it; Esc puts it back)
             self.widgets[(group, p.name)] = box
             self._link_menu(box, group, p.name)
             row.addWidget(box, 1)

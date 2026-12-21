@@ -154,6 +154,8 @@ class Dropdown(QFrame):
             if not QRect(self.mapToGlobal(QPoint(0, 0)), self.size()).contains(global_pos(obj, e)):
                 self.close()
                 return True                                    # (the click only closes it)
+        elif t == QEvent.ShortcutOverride and e.key() == Qt.Key_Escape:
+            e.accept()                                         # (Esc is the open panel's: not the window's 返回上一層 shortcut)
         elif t == QEvent.KeyPress and e.key() == Qt.Key_Escape:
             self.close()
             return True

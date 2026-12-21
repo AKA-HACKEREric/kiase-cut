@@ -961,6 +961,8 @@ class Inspector(QWidget):
                                                               "（像 Photoshop 的群組；群組有特效時當作正常）")
                                                               if c["type"] == "group" else ""))
                 blend.activated.connect(lambda i: self._emit_now(self.paramEdited, "clip", "blend", blend.itemData(i)))
+                blend.kcPreview = lambda i: self.clip_ids and self.liveEdited.emit(list(self.clip_ids), "clip", "blend", blend.itemData(i))
+                blend.kcPreviewCancel = self.liveCancelled.emit     # (the mouse on a mode shows it; Esc puts it back)
                 self.widgets["blend"] = blend
                 form.addRow(tr("混合模式"), self._with_key(blend, "clip", "blend"))
                 if scene and mesh3d.can(c):

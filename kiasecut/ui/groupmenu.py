@@ -1,17 +1,25 @@
 """A menu of choices in groups side by side (menugroups.of): a header over each column, the choices under it. In the window (winmenu.Dropdown): a click picks,
-Esc or a click elsewhere closes it."""
-from PySide6.QtCore import Qt
+Esc or a click elsewhere closes it. preview(name): the choice the mouse rests on is shown (not chosen yet); cancel(): it closed with no choice
+after one was shown."""
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget, QVBoxLayout, QWidget
 
 from .dropdown import Dropdown
 
 
 class GroupMenu(Dropdown):
-    def __init__(self, parent, groups, current, pick):
+    def __init__(self, parent, groups, current, pick, preview=None, cancel=None):
+        from .bigcombo import HOVER_MS
         super().__init__(parent)
         self.setObjectName("groupmenu")
         self.setFrameShape(QFrame.StyledPanel)
         self.pick = pick
+        self.preview, self.cancel = preview, cancel
+        self.chosen, self.shown, self.resting = False, None, None
+        self.hover = QTimer(self)                  # (shown once the mouse rests a moment: not every choice it sweeps over)
+        self.hover.setSingleShot(True)
+        self.hover.setInterval(HOVER_MS)
+        self.hover.timeout.connect(self._show)
         row = QHBoxLayout(self)
         row.setContentsMargins(4, 4, 4, 4)
         row.setSpacing(8)
@@ -39,6 +47,8 @@ class GroupMenu(Dropdown):
             lst.setFixedWidth(max(lst.sizeHintForColumn(0), head.sizeHint().width()) + 24)
             lst.setFixedHeight(len(names) * lst.sizeHintForRow(0) + 4)
             lst.itemClicked.connect(lambda item: self.choose(item.text()))
+            if preview is not None:
+                lst.itemEntered.connect(self._entered)
             col.addWidget(lst)
             col.addStretch(1)
             holder = QWidget()
@@ -48,8 +58,24 @@ class GroupMenu(Dropdown):
             self.lists.append(lst)
 
     def choose(self, name):
+        self.chosen = True
         self.close()
         self.pick(name)
+
+    def _entered(self, item):
+        self.resting = item.text()
+        self.hover.start()
+
+    def _show(self):
+        if not self.closing and self.resting is not None and self.resting != self.shown:
+            self.shown = self.resting
+            self.preview(self.shown)
+
+    def close(self):
+        self.hover.stop()
+        if not self.closing and self.shown is not None and not self.chosen and self.cancel is not None:
+            self.cancel()
+        return super().close()
 
     def show_at(self, pos):
         """Open with its top left corner at the global point `pos` (kept inside the window)."""

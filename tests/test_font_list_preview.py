@@ -1,4 +1,4 @@
-"""The font list of a text clip (and of a text node, a 字體 node in the node editor): ↑ ↓ in its search box step through the fonts (not the timeline's 剪輯點 keys) and the text shows each
+"""The long lists (a text clip's fonts, a text node's, a 字體 node's; the groups side by side of 混合模式, a filter's, a node's grouped menu): ↑ ↓ in its search box step through the fonts (not the timeline's 剪輯點 keys) and the text shows each
 at once; Esc puts the font back with no edit made, Enter makes the shown one the font (one undo step)."""
 import os
 import shutil
@@ -15,7 +15,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from kiasecut import edit, library, project, workspace  # noqa: E402
+from kiasecut import edit, library, menugroups, project, workspace  # noqa: E402
 from kiasecut.ui import look  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -204,6 +204,110 @@ class NodeFontListPreview(unittest.TestCase):
 
     def test_font_node(self):
         self.check(self.font_node, "fontvalue", f"fxnode:{self.eid}:{self.font_node}", "value")
+
+
+
+class GroupMenuPreview(unittest.TestCase):
+    """The groups side by side (GroupMenu): the choice the mouse rests on is shown, Esc / a click elsewhere puts it back, a click
+    chooses it - the clip's 混合模式, a Mix filter's 混合模式 in the effects panel, a Mix node's in the node editor."""
+
+    def setUp(self):
+        from kiasecut import fx
+        from kiasecut.ui.main_window import MainWindow
+        self.tmp = library.norm(tempfile.mkdtemp(prefix="groupprev-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.file = self.tmp + "/one/one.kiasecut.json"
+        os.makedirs(self.tmp + "/one")
+        p = project.new(640, 360, 30)
+        workspace.ensure_info(p, self.file)
+        c = edit.add_text(p, 0, "hello")
+        cid = c["id"] if isinstance(c, dict) else c
+        self.mix = edit.add_effect(p, cid, "builtin:nodes/mix")["id"]
+        self.graph = edit.add_effect(p, cid, fx.GRAPH)["id"]
+        self.mix_node = edit.add_graph_node(p, cid, self.graph, {"type": "filter", "ref": "builtin:nodes/mix"}, 0, 200)
+        edit._graph(edit.find(p, cid)[1], self.graph)[1]["nodes"][self.mix_node]["collapsed"] = False     # (new nodes start folded)
+        workspace.save(p, self.file, backup=False)
+        self.win = w = MainWindow()
+        self.addCleanup(self.close_window)
+        w.resize(1400, 900)
+        w.show()
+        w.activateWindow()
+        self.assertTrue(w.open_path(self.file))
+        wait()
+        self.cid = cid
+        w.timeline.set_selection({cid}, cid)
+        wait()
+
+    close_window = FontListPreview.close_window
+
+    def held(self, group, key):
+        """(what the project has, what the preview draws with)."""
+        c = edit.find(self.win.container(), self.cid)[1]
+        shown = self.win.sync.holds.clip(c, self.win.clip_time(self.cid))
+        if group == "clip":
+            return c.get(key), shown.get(key)
+        return edit.holder(c, group).get(key), edit.holder(shown, group).get(key)
+
+    def rest_on(self, menu, n):
+        """The mouse onto the n-th choice (across the columns); its text."""
+        items = [(lst, lst.item(i)) for lst in menu.lists for i in range(lst.count())]
+        lst, item = items[n]
+        QTest.mouseMove(lst.viewport(), lst.visualItemRect(item).center())
+        wait(0.3)
+        return lst, item
+
+    def check(self, open_menu, group, key):
+        before, undo = self.held(group, key)[0], len(self.win.history.undo_stack)
+        menu = open_menu()
+        self.rest_on(menu, 2)
+        self.rest_on(menu, 4)
+        have, shown = self.held(group, key)
+        self.assertEqual(have, before, "only shown, not an edit yet")
+        self.assertNotEqual(shown, before, "the choice the mouse rests on is shown")
+        QTest.keyClick(QApplication.focusWidget() or self.win, Qt.Key_Escape)
+        wait(0.3)
+        self.assertEqual(self.held(group, key), (before, before))
+        self.assertEqual(len(self.win.history.undo_stack), undo)
+        menu = open_menu()
+        lst, item = self.rest_on(menu, 5)
+        shown = self.held(group, key)[1]
+        QTest.mouseClick(lst.viewport(), Qt.LeftButton, pos=lst.visualItemRect(item).center())
+        wait(0.6)
+        self.assertEqual(self.held(group, key), (shown, shown))
+        self.assertEqual(len(self.win.history.undo_stack), undo + 1)
+
+    def open_combo(self, box):
+        def go():
+            QTest.mouseClick(box, Qt.LeftButton)
+            wait(0.1)
+            return box.popup
+        return go
+
+    def test_clip_blend(self):
+        self.check(self.open_combo(self.win.inspector.widgets["blend"]), "clip", "blend")
+
+    def test_filter_menu_in_the_effects_panel(self):
+        w = self.win.effects.widgets
+        group, key = next(k for k, box in w.items() if len(k) == 2 and k[0] == f"fx:{self.mix}" and box.property("kcGroups"))
+        self.win.effects.show()
+        box = w[(group, key)]
+        box.window().activateWindow()
+        wait(0.1)
+        self.check(self.open_combo(box), group, key)
+
+    def test_node_menu(self):
+        self.win.open_node_editor(self.graph)
+        wait(0.5)
+        nd = self.win.nodes
+        item = nd.view.items_by_id[self.mix_node]
+        row = next(r for r in item.rows if getattr(r.get("p"), "type", None) == "menu" and menugroups.of(r["p"].items))   # (混合模式)
+        key = nd.field_key(self.mix_node, row["p"])
+
+        def go():
+            nd.field_clicked(item, row, 0, item.mapToScene(0, 0).toPoint())
+            wait(0.1)
+            return nd.group_menu
+        self.check(go, f"fx:{self.graph}", key)
 
 
 if __name__ == "__main__":

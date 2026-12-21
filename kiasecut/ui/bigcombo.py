@@ -2,7 +2,7 @@
 every item, which has to size them all each time and scrolls by arrows only. Any combo box (not editable: those have a search of their own, the
 completer) with more than BIG items; polish() in look.py calls watch().
 A combo box can show its rows while the keys step through them or the mouse rests on them: kcPreview(row) on it is called for each (shown, not chosen yet), and
-kcPreviewCancel() when the list closes without a choice (Esc, a click outside) after one was shown."""
+kcPreviewCancel() when the list (or the groups side by side: GroupMenu) closes without a choice (Esc, a click outside) after one was shown."""
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
@@ -157,7 +157,10 @@ class Opener(QObject):
         if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton or (
                 t == QEvent.KeyPress and (ev.key() in (Qt.Key_Space, Qt.Key_F4) or ev.key() == Qt.Key_Down and ev.modifiers() & Qt.AltModifier)):
             if groups:                                  # (menugroups: the choices in groups side by side)
-                o.popup = GroupMenu(o, groups, o.currentText(), lambda name, o=o: (o.setCurrentIndex(o.findText(name)), o.activated.emit(o.currentIndex())))
+                show = getattr(o, "kcPreview", None)
+                o.popup = GroupMenu(o, groups, o.currentText(), lambda name, o=o: (o.setCurrentIndex(o.findText(name)), o.activated.emit(o.currentIndex())),
+                                    show and (lambda name, o=o, show=show: o.findText(name) >= 0 and show(o.findText(name))),
+                                    getattr(o, "kcPreviewCancel", None))
                 o.popup.show_at(o.mapToGlobal(QPoint(0, o.height())))
             else:
                 o.popup = Popup(o)
