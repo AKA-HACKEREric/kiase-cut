@@ -3797,17 +3797,36 @@ class MainWindow(QMainWindow):
             result = self.session.run(label, fn, args, merge)
         except edit.EditError as exc:
             self.statusBar().showMessage(tr("{label}：{exc}").format(label=tr(label, "undo"), exc=exc), 4000)
-            self.timeline.update()
+            self._show_as_it_is()
             self.rebuild()                              # (a live value let go for this edit is no longer drawn)
             return None
         except Exception as exc:                       # a file that cannot be read, say - or a fault of the edit itself
             self.edit_failed(label, exc)
+            self._show_as_it_is()
             self.rebuild()
             return None
         if select is not None:
             self.timeline.selected_id = select(result)
         self.after_edit(label)
         return result
+
+    def _show_as_it_is(self):
+        """After an edit that was refused: the timeline shows the project again. The history put the project back as it was, but
+        the timeline still had the tracks the edit had been working on - a group half made by a 聯集 that could not be done,
+        the halves of a 分割 - until the next edit; picked, they were clips the project did not have."""
+        tl = self.timeline
+        if not self.proj:
+            return
+        sel, ids, drag = tl.selected_id, set(tl.selected_ids), tl.drag
+        tl.set_project(self.view(), keep_view=True)
+        tl.drag = drag                                   # (a drag that goes on past a refused step is not let go of here)
+        there = {c["id"] for c in tl.level_clips()}
+        if sel and sel not in there:
+            sel = next(iter(sorted(ids & there)), None)
+        tl.selected_id = sel
+        if sel:
+            tl.selected_ids = (ids & there) | {sel}
+        tl.update()
 
     def after_edit(self, label):
         self.edits_done = getattr(self, "edits_done", 0) + 1
@@ -3822,8 +3841,9 @@ class MainWindow(QMainWindow):
         self.timeline.set_project(self.view(), keep_view=True)
         there = {c["id"] for c in self.timeline.level_clips()}          # (those inside groups too)
         alive = there - self.timeline.locked_ids()
-        if sel and sel not in alive and sel in there:
-            sel = next(iter(sorted(ids & alive)), None)  # (a track just locked lets go of its clips)
+        if sel and sel not in alive:                     # a track just locked lets go of its clips; an undo (or an edit) took
+            sel = next(iter(sorted(ids & alive)), None)  # the clip away: it stayed selected, and 全選, a drag on the canvas or
+                                                         # the panels then asked for a clip that was not there (EditError)
         self.timeline.selected_id = sel
         if sel:                                          # keep a multiple selection too
             self.timeline.selected_ids = (ids & alive) | {sel}
@@ -5051,8 +5071,12 @@ class MainWindow(QMainWindow):
     def on_preview_params(self, cid, group, values):
         """A drag of the clip or its mask on the canvas: one edit (keyframed values get or
         edit their keyframe at the playhead)."""
-        t = self.clip_time(cid)
-        if self.take_commit(self.canvas_items(cid, group, values), "preview"):
+        try:
+            t = self.clip_time(cid)
+            items = self.canvas_items(cid, group, values)
+        except edit.EditError:                           # (the clip is gone - undone, deleted by a key - while it was dragged)
+            return
+        if self.take_commit(items, "preview"):
             return
         if group == "mask" or group.startswith("fxmask:"):
             label = tr("遮罩路徑") if "paths" in values else tr("遮罩")
@@ -8266,7 +8290,10 @@ class MainWindow(QMainWindow):
 
     def live_params(self, cid, group, values):
         """While a clip or its mask is dragged on the canvas: draw it so without editing yet."""
-        items = self.canvas_items(cid, group, values)
+        try:
+            items = self.canvas_items(cid, group, values)
+        except edit.EditError:                           # (the clip is gone - undone, deleted by a key - while it was dragged)
+            return
         self.sync.change(items, "preview")
         self.push_view()
         parts = {}
