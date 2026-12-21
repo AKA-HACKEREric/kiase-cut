@@ -21,6 +21,7 @@ CHOICES = {
     "follow": ((False, N_("關")), (True, N_("開"))),
     "scrub_sound": ((False, N_("關")), (True, N_("開"))),     # the stopped playhead moved (dragged, stepped): the sound there is heard (player.py)
     "after_add": (("stay", N_("留在原地")), ("end", N_("移到新片段的結尾"))),
+    "count_in": (("0", N_("不倒數")), ("1", N_("1 秒")), ("2", N_("2 秒")), ("3", N_("3 秒"))),    # before 錄音 starts (recorder.py)
     "time_format": (("mmss", N_("分:秒.格（01:23.45）")), ("hmsf", N_("時:分:秒:格（00:01:23:45）")),
                     ("seconds", N_("秒（83.75 秒）")), ("frames", N_("格數（5025）"))),
 }

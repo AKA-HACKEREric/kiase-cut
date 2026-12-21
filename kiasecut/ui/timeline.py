@@ -155,6 +155,7 @@ WAVE_BYTES = 64 << 20                                # kept up to about this muc
 # a clip is filled with its colour at this alpha and outlined in the colour itself, so even a
 # light colour leaves its name readable
 FILL_ALPHA = 0x50
+REC_COLOR = "#e5484d"                                            # 錄音: a readied track's R, the clip being recorded
 LABEL_INK, LABEL_DIM = QColor("#ffffff"), QColor("#9a9aa0")      # a clip's name, on a shown / a hidden (muted) track
 LOST_COLOR = "#e0433f"          # a clip whose file is not there
 
@@ -443,6 +444,7 @@ class Timeline(_Surface):
     peaksReady = Signal(str)                         # emitted from the waveform thread
     vzoomChanged = Signal(float)
     viewMovedByHand = Signal()                       # dragged (middle button) or scrolled sideways: playback stops following
+    armChanged = Signal()                            # the sound tracks readied for 錄音 (armed) or a track's input changed
 
     # the selection is a model of its own (session.Selection), shared with the editing session: these are its fields
     _primary = property(lambda self: self.selection.primary, lambda self, cid: setattr(self.selection, "primary", cid))
@@ -463,6 +465,9 @@ class Timeline(_Surface):
         self._primary = None
         self.selected_ids = set()
         self.selected_tracks = set()               # ids of the tracks picked by their headers
+        self.armed = set()                         # ids of the sound tracks readied for 錄音 (R): the view's, not undone (recorder.py)
+        self.levels = {}                           # armed track id -> how loud its microphone is (0..1)
+        self.recording = {}                        # while recording: track id -> (start us, duration us, peaks)
         self.speed_lines = set()                   # ids of the clips showing their 曲線變速 in place of the volume line
         self.track_anchor = None                   # the track a Shift+click selects from
         self.band = None                           # selection box (QRectF) while dragging
@@ -568,6 +573,7 @@ class Timeline(_Surface):
             self.rows, self.drag, self.selected_id, self.scroll_y, self.scroll_s = [], None, None, 0, 0
             self.picked_transition = None
             self.selected_tracks.clear()
+            self._unarm(set())
             self._layout()
             self.update()
             return
@@ -576,6 +582,7 @@ class Timeline(_Surface):
         audio = [t for t in proj["tracks"] if t["kind"] == "audio"]
         self.rows = list(reversed(visual)) + audio
         self.selected_tracks &= {t["id"] for t in self.rows}
+        self._unarm({t["id"] for t in audio} if keep_view else set())   # (another project or level: nothing stays readied)
         if self.picked_transition and self.picked_join() is None:      # (its transition went with an edit)
             self.transitionPicked.emit("")
         self._layout()
@@ -586,6 +593,12 @@ class Timeline(_Surface):
             self.zoom_fit()
         self._layout()
         self.update()
+
+    def _unarm(self, keep):
+        """Only the readied tracks in keep stay so (a track deleted, another project or level)."""
+        if self.armed - keep:
+            self.armed &= keep
+            self.armChanged.emit()
 
     def zoom_fit(self):
         """Shift+Z: the whole timeline in view."""
@@ -1136,17 +1149,30 @@ class Timeline(_Surface):
 
     @staticmethod
     def _button_flags(tr):
-        """What stands in a header's button columns (None: an empty one): the padlock, the
+        """What stands in a header's button columns (None: an empty one): R (sound: readied for 錄音), the padlock, the
         speaker, then S (sound) or the eye (pictures)."""
         if tr["kind"] == "audio":
-            return ["locked", "muted", "solo"]
+            return ["armed", "locked", "muted", "solo"]
         sound = any(c["type"] in ("video", "compound") for c in tr["clips"])
-        return ["locked", "muted" if sound else None, "hidden"]
+        return [None, "locked", "muted" if sound else None, "hidden"]
+
+    def flag_on(self, track, flag):
+        """Whether a header button is lit: R is the view's (self.armed), the others the track's."""
+        return track["id"] in self.armed if flag == "armed" else bool(track.get(flag))
+
+    def _set_flags(self, flag, ids, on, key, n):
+        """A header button pressed (or dragged over more tracks): R readies them here; the others are an edit."""
+        if flag == "armed":
+            self.armed = (self.armed | set(ids)) if on else (self.armed - set(ids))
+            self.armChanged.emit()
+            self.update()
+        else:
+            self.trackPaint.emit(flag, ids, on, key, n)
 
     def tracks_to_set(self, flag, on, ids=None):
         """Ids of the tracks (of ids; None: of all) that would change when flag is set to on:
         setting: those with its button; clearing: any that has the flag."""
-        return [t["id"] for t in self.rows if (ids is None or t["id"] in ids) and bool(t.get(flag)) != on
+        return [t["id"] for t in self.rows if (ids is None or t["id"] in ids) and self.flag_on(t, flag) != on
                 and (not on or flag in self._button_flags(t))]
 
     def switch_to(self, flag, ids=None):
@@ -1168,7 +1194,7 @@ class Timeline(_Surface):
         ids = self.tracks_to_set(d["flag"], d["on"], passed)
         if ids:
             d["done"] |= set(ids)
-            self.trackPaint.emit(d["flag"], ids, d["on"], d["key"], len(d["done"]))
+            self._set_flags(d["flag"], ids, d["on"], d["key"], len(d["done"]))
 
     def _glide_pan(self, dx, dy):
         """The view goes on after a middle-button drag by the pixels the pointer would have moved it."""
@@ -1730,7 +1756,9 @@ class Timeline(_Surface):
                 else:
                     p.drawText(QRectF(34, y, name_w, min(h - 1, 26)), Qt.AlignVCenter, name)
                 for flag, r in btns:
-                    self._draw_button(p, flag, r, bool(track.get(flag)))
+                    self._draw_button(p, flag, r, self.flag_on(track, flag))
+                if track["id"] in self.armed:              # how loud its microphone is: a bar along the header's foot
+                    self._draw_level(p, y, h, self.levels.get(track["id"], 0.0))
             dim = (project.sounds(track, tracks, level) <= 0) if track["kind"] == "audio" else not project.visible(track, level)
             copying = bool(self.drag and self.drag.get("dup"))      # (Alt: the clips stay, copies move)
             seen_lo = self._sec(max(self.header_w, self.paint_span[0] - 12 - 1)) * US      # (the clips outside what is painted are not even asked: a
@@ -1762,6 +1790,8 @@ class Timeline(_Surface):
                 self._paint_row_rest(p, i, track, dim)
         self._paint_into(p)
         self._paint_track_drag(p)
+        if self.recording:
+            self._paint_recording(p)
         if group:                                         # the moving clips, on the rows they will land on
             dr = self.drag.get("drow", 0)
             for i, track in enumerate(self.rows):
@@ -2038,6 +2068,10 @@ class Timeline(_Surface):
         if flag == "solo":
             p.setFont(QFont("Segoe UI", 8, QFont.Bold))
             p.drawText(r, Qt.AlignCenter, "S")
+        elif flag == "armed":                   # 錄音: a dot, red when readied
+            p.setPen(Qt.NoPen if on else QPen(ink, 1.3))
+            p.setBrush(QColor(REC_COLOR) if on else Qt.NoBrush)
+            p.drawEllipse(QPointF(cx, cy), 4.2, 4.2)
         elif flag == "locked":                  # a padlock; shut when locked
             p.setBrush(ink)
             p.drawRoundedRect(QRectF(cx - 4.5, cy - 0.5, 9, 6.5), 1.2, 1.2)
@@ -2067,6 +2101,44 @@ class Timeline(_Surface):
             if on:
                 p.drawLine(QPointF(cx - 6, cy + 5), QPointF(cx + 6, cy - 5))
         p.restore()
+
+    def _draw_level(self, p, y, h, v):
+        """An armed track's input level along the foot of its header: green, then yellow, red near the top."""
+        x0, x1 = 8.0, self.header_w - 8.0
+        by = y + min(h - 1, 26) + 1 if h >= 34 else y + h - 5
+        p.fillRect(QRectF(x0, by, x1 - x0, 3), QColor("#1c1c20"))
+        if v > 0:
+            db = 20 * math.log10(max(v, 1e-5))
+            f = max(0.0, min(1.0, (db + 60) / 60))
+            col = "#e04040" if db > -3 else "#e0c040" if db > -12 else "#45c060"
+            p.fillRect(QRectF(x0, by, (x1 - x0) * f, 3), QColor(col))
+
+    def _paint_recording(self, p):
+        """What is being recorded: a red clip on each armed track, growing, with the waveform so far."""
+        for i, track in enumerate(self.rows):
+            got = self.recording.get(track["id"])
+            if got is None:
+                continue
+            start, dur, peaks = got
+            x0, x1 = self._x(start / US), self._x((start + dur) / US)
+            y, h = self.tops[i] + 2, self.base_h(i) - 5
+            if x1 <= self.header_w or h <= 2:
+                continue
+            box = QRectF(max(x0, self.header_w), y, max(1.0, x1 - max(x0, self.header_w)), h)
+            p.setPen(QPen(QColor(REC_COLOR), 1))
+            p.setBrush(QColor(200, 50, 50, 170))
+            p.drawRoundedRect(box, 3, 3)
+            if peaks and x1 - x0 >= 2:
+                per_px = len(peaks) / (x1 - x0)
+                mid = y + h / 2
+                path = QPainterPath()
+                px = max(int(x0), int(self.header_w))
+                while px < x1 and px < self.width():
+                    a = int((px - x0) * per_px)
+                    v = max(peaks[a:max(a + 1, int((px + 1 - x0) * per_px))] or [0.0])
+                    path.addRect(QRectF(px, mid - v * h / 2, 1, max(1.0, v * h)))
+                    px += 1
+                p.fillPath(path, QColor(255, 235, 235, 220))
 
     def _wave(self, c, x, wx0, wx1, height):
         """Waveform of an audio / video clip starting at screen x, between screen wx0..wx1, as
@@ -2696,11 +2768,11 @@ class Timeline(_Surface):
             if row is not None:
                 flag = self.header_button_at(row, e.position())
                 if flag is not None:                         # (dragging on: more tracks the same way)
-                    tid, on = self.rows[row]["id"], not self.rows[row].get(flag)
+                    tid, on = self.rows[row]["id"], not self.flag_on(self.rows[row], flag)
                     key = f"drag:tracks:{next(PAINTS)}"
                     self.drag = {"clip": None, "mode": "paint", "flag": flag, "on": on, "row": row,
                                  "done": {tid}, "key": key, "moved": False}
-                    self.trackPaint.emit(flag, [tid], on, key, 1)
+                    self._set_flags(flag, [tid], on, key, 1)
                     return
                 mods = e.modifiers()
                 tid = self.rows[row]["id"]
@@ -3540,10 +3612,13 @@ class Timeline(_Surface):
                 self.speedCurveEdited.emit(sh[0]["id"], [q for j, q in enumerate(pts) if j != sh[2]])
                 return
         row, c, _ = self._hit(QPointF(pos))
-        if row is None:
+        if row is None:                                  # below the tracks (or none yet): new tracks
             menu = Menu(self)
             if self._summon_items(menu):                 # 轉場's own tab, below its tracks: A / B back
-                menu.exec(global_pos)
+                menu.addSeparator()
+            menu.addAction(tr("新增畫面軌道"), lambda: self.trackAction.emit("add:video", ""))
+            menu.addAction(tr("新增音訊軌道"), lambda: self.trackAction.emit("add:audio", ""))
+            menu.exec(global_pos)
             return
         if c is None:                                    # (a clip on an open group's lane)
             c = self._lane_hit(QPointF(pos))[1]
@@ -3567,6 +3642,8 @@ class Timeline(_Surface):
                 items += [(tr("設定所有片段的顏色…"), "clips:pick"), (tr("所有片段改回預設顏色"), "clips:none"), None]
             if track["kind"] == "audio" or any(c["type"] in ("video", "compound") for c in track["clips"]):
                 items += [(tr("軌道音量…"), "gain")]
+            if track["kind"] == "audio":
+                self._input_menu(menu, track)
             items += [(tr("取消參考軌道") if track.get("reference") else tr("設為參考軌道（只在剪輯時看到 / 聽到）"),
                        "toggle:reference"), None]
             items += [(tr("上移", "timeline"), "up"), (tr("下移", "timeline"), "down"), None,
@@ -3687,6 +3764,19 @@ class Timeline(_Surface):
         for w in missing:
             menu.addAction(tr("召回 {w}").format(w=w.upper()), lambda w=w: self.clipAction.emit("summon:" + w, ""))
         return bool(missing)
+
+    def _input_menu(self, menu, track):
+        """錄音輸入: the microphone this sound track records from (the system's default unless picked)."""
+        from .recorder import inputs
+        sub = menu.addMenu(tr("錄音輸入"))
+        have = (track.get("rec_input") or {}).get("id")
+        a = sub.addAction(tr("系統預設"), lambda: self.trackAction.emit("rec_input:", track["id"]))
+        a.setCheckable(True)
+        a.setChecked(not have)
+        for ident, name in inputs():
+            a = sub.addAction(name, lambda i=ident: self.trackAction.emit("rec_input:" + i, track["id"]))
+            a.setCheckable(True)
+            a.setChecked(ident == have)
 
     def _switch_menu(self, menu, tid):
         """Lock, mute, hide and solo in a header's menu: the selected tracks, or every one."""

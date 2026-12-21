@@ -136,6 +136,7 @@ _ROWS = (
     ("play.prev_key", N_("上一個關鍵幀"), PLAY, ("Alt+Left",)),
     ("play.next_key", N_("下一個關鍵幀"), PLAY, ("Alt+Right",)),
     ("play.mark_range", N_("播放入出點區段"), PLAY, ("Ctrl+Alt+P",)),
+    ("play.record", N_("錄音"), PLAY, ("Shift+R",)),
     ("play.zoom_in", N_("時間軸放大"), PLAY, ("Ctrl+=", "Ctrl++")),
     ("play.zoom_out", N_("時間軸縮小"), PLAY, ("Ctrl+-",)),
     ("play.zoom_fit", N_("時間軸縮放至適合"), PLAY, ("Shift+Z",)),
