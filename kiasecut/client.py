@@ -87,5 +87,10 @@ class EngineClient:
             self.proc.wait(timeout=5)
         except Exception:
             self.proc.kill()
+        for pipe in (self.proc.stdin, self.proc.stdout):   # (an engine that was killed: the line never sent is not tried again when
+            try:                                           # the pipe is thrown away - that was an error nobody could catch, and
+                pipe.close()                               # a crash report for every cancelled export)
+            except Exception:
+                pass
         self.shm.close()
         self.shm.unlink()

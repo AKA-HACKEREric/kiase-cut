@@ -9073,18 +9073,31 @@ class MainWindow(QMainWindow):
                 self.taskCall.emit(prog.cancel, running["why"])        # (the window shows it)
             return cancel.is_set()
 
+        def written(r):
+            """r, when the export left its file (or its folder of pictures) - an encoder that could not open the file says
+            nothing, and 匯出完成 was shown with no file made."""
+            made = r.get("done", out)
+            if not (os.path.isdir(made) or (os.path.isfile(made) and os.path.getsize(made) > 0)):
+                raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=made))
+            return r
+
         def work(progress):
             os.makedirs(cache, exist_ok=True)
             os.makedirs(os.path.dirname(out), exist_ok=True)
+            if f.kind != "sequence":                      # the file can be written (not open in a player, not a folder, a name the
+                new = not os.path.exists(out)             # system takes): said now, not after the whole film was drawn
+                open(out, "ab").close()
+                if new:
+                    os.remove(out)
             if heard:
                 stage(tr("分析聲音"))
                 soundmeter.require(snapshot, cache, cancelled)
                 pathfollow.resolve(snapshot)
             if own:
                 # filters, blend modes, the other formats, transparency: our own renderer
-                return renderexport.export(snapshot, out, (fmt["width"], fmt["height"]), fps, first, last, opts,
-                                           progress, cache, cancelled, spec, stage, on_picture)
-            r = mlt_export(progress)
+                return written(renderexport.export(snapshot, out, (fmt["width"], fmt["height"]), fps, first, last, opts,
+                                                   progress, cache, cancelled, spec, stage, on_picture))
+            r = written(mlt_export(progress))
             if spec.get("stems"):
                 stage(tr("分軌音檔"))
                 r = dict(r, stems=renderexport.stems(snapshot, out, fps, first, last, spec["stems"], cache,
