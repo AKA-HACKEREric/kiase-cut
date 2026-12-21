@@ -33,6 +33,7 @@ class Popover(inplace.Overlay):
         self.setObjectName("popover")
         self.setStyleSheet(theme.sheet("QFrame#popover { background: @raised; border: 1px solid @frame; border-radius: 0; }"))
         self.content = content
+        self._home = content.parentWidget() if content is not None else None     # (where it is given back to)
         self._anim = None
         self._base = None
         if content is not None:
@@ -85,4 +86,8 @@ class Popover(inplace.Overlay):
         c = self.content
         if c is not None and shiboken6.isValid(c):
             c.hide()
-            c.setParent(self.window())         # (given back: it is made once and opened many times)
+            # given back (it is made once and opened many times) to where it came from - not to this popover's window: under a
+            # button in a floating panel that window is the floating one, and the content was deleted with it when the panel was
+            # put back or the layout changed; the next J / L (播放速度) then read a box that was gone, and the program ended
+            home = self._home if self._home is not None and shiboken6.isValid(self._home) else None
+            c.setParent(home)
