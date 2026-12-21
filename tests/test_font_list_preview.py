@@ -106,8 +106,11 @@ class FontListPreview(unittest.TestCase):
         self.assertEqual(len(self.win.history.undo_stack), undo + 1)
 
     def hover(self, box, n):
-        """The mouse onto row n of the open list (rests there)."""
+        """The mouse onto row n of the open list (rests there). The list opens scrolled to the clip's font, which on another machine
+        (another default font, more fonts) can be far down: row n is scrolled into view first, as a hand would with the wheel."""
         lst = box.popup.list
+        lst.scrollToItem(lst.item(n))
+        wait(0.05)
         QTest.mouseMove(lst.viewport(), lst.visualItemRect(lst.item(n)).center())
         wait(0.3)
         return box.itemData(box.popup.rows[n])

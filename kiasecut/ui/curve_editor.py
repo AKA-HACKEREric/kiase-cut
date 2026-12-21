@@ -72,7 +72,7 @@ TEXT_CHOICE_LABELS = {          # the choices, switches and colours of a text th
     "shadow_color": N_("陰影顏色"), "bg_on": N_("背景 開關"), "bg_color": N_("背景顏色"), "stroke_dash": N_("外框線型"),
     "stroke_join": N_("外框轉角"), "stroke_cap": N_("虛線端點"), "small_caps": N_("小型大寫"), "script": N_("上下標"), "bold": N_("粗體"), "underline": N_("底線"),
     "strike": N_("刪除線"), "stroke_below": N_("外框在填色下面"), "autofit": N_("自動縮字"), "text_case": N_("大小寫"),
-    "ellipsis": N_("截斷加「…」")}
+    "ellipsis": N_("截斷加「…」"), "fill_gtype": N_("填充漸變形狀"), "stroke_gtype": N_("外框漸變形狀")}
 ANIMATOR_CHOICE_LABELS = {"on": N_("啟用"), "based": N_("範圍單位"), "shape": N_("範圍形狀"), "random": N_("隨機順序")}
 OTHER_CHOICE_LABELS = {("mask", "kind"): N_("遮罩種類"), ("mask", "invert"): N_("遮罩反轉"), ("mask", "paths"): N_("遮罩路徑"),
                        ("clip", "blend"): N_("混合模式")}
