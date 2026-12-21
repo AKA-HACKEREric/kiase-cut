@@ -68,7 +68,9 @@ class FontListPreview(unittest.TestCase):
 
     def open_list(self):
         box = self.win.inspector.widgets["font"]
-        self.assertGreater(box.count(), 24, "needs the long list")
+        if box.count() < 6:
+            self.skipTest("too few fonts on this machine")
+        box.setProperty("kcBigAlways", True)            # (the searchable list however few fonts the machine has: a CI one has few)
         QTest.mouseMove(box)
         QTest.mouseClick(box, Qt.LeftButton)
         wait(0.1)
@@ -125,6 +127,8 @@ class FontListPreview(unittest.TestCase):
     def test_keys_lead_over_a_resting_mouse(self):
         """The mouse rests on the list and Page Down scrolls other rows under it: the row the keys went to stays the one shown."""
         box, field = self.open_list()
+        if box.count() < 30:
+            self.skipTest("the list must scroll a page under the mouse: too few fonts on this machine")
         self.hover(box, 2)
         QTest.keyClick(field, Qt.Key_PageDown)
         wait(0.3)
