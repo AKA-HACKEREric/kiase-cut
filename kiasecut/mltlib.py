@@ -84,6 +84,11 @@ def env(base=None):
         e["PATH"] = loc["bin"] + os.pathsep + e.get("PATH", "")
         e["QT_PLUGIN_PATH"] = loc["bin"]
     e["QT_QPA_PLATFORM"] = "offscreen"          # titles/qimage need Qt, but no window
+    if sys.platform.startswith("linux") and not e.get("DISPLAY"):
+        # MLT's Qt module (qimage, qtblend, titles) refuses to load on Linux without $DISPLAY - it does not look at the offscreen
+        # platform above (Ubuntu 24.04's MLT 7.22): with no X server (a Wayland-only session, a headless machine, CI) pictures and
+        # qtblend's placing were silently left out. Qt draws offscreen and never opens this display; the value only passes the check.
+        e["DISPLAY"] = ":0"
     if loc["data"]:
         e["MLT_DATA"] = loc["data"]
         e["MLT_PROFILES_PATH"] = os.path.join(loc["data"], "profiles")
