@@ -1339,17 +1339,37 @@ void main() {
         return;
     }
     float c = cos(p.rot), s = sin(p.rot);
-    vec2 off = pos * p.size;
+    vec2 grow = (abs(p.size) + 1.0) / max(abs(p.size), vec2(1e-3));     // (a px more on every side: room for the smoothed edge)
+    vec2 off = pos * p.size * grow;
     off = vec2(c * off.x - s * off.y, s * off.x + c * off.y);
     vec2 at = (p.pos + off) / resolution;
     uv_ = at;
     gl_Position = vec4((at * ov_dst_scale + ov_dst_off) * 2.0 - 1.0, 0.0, 1.0);
     pc_ = p.color;
     pd_ = p.data;
-    pq_ = pos;
+    pq_ = pos * grow;
 }
 """
-PARTICLE_FRAGMENT_MAIN = "\nvoid main() { fragColor = sprite(pq_, pc_, pd_); }\n"
+# Each px is the average of sprite() over the px (a grid of points, more of them the smaller the particle): a small particle,
+# or a thin part of one (the arms of 星芒), is not hit or missed whole by the middle of a px, so it moves smoothly instead
+# of jumping from px to px and flickering. A big one is read once, as before. Nothing outside its own quad is drawn.
+PARTICLE_FRAGMENT_MAIN = """
+void main() {
+    vec2 ex_ = dFdx(pq_), ey_ = dFdy(pq_);
+    float px_ = max(length(ex_), length(ey_));                 // (one px, in q: 2 / the particle's width in px)
+    int n_ = px_ > 0.12 ? 4 : px_ > 0.03 ? 2 : 1;
+    vec4 sum_ = vec4(0.0);
+    for (int a_ = 0; a_ < n_; a_++) {
+        for (int b_ = 0; b_ < n_; b_++) {
+            vec2 o_ = (vec2(float(a_), float(b_)) + 0.5) / float(n_) - 0.5;
+            vec2 q_ = pq_ + ex_ * o_.x + ey_ * o_.y;
+            if (max(abs(q_.x), abs(q_.y)) <= 1.0)
+                sum_ += sprite(q_, pc_, pd_);
+        }
+    }
+    fragColor = sum_ / float(n_ * n_);
+}
+"""
 
 
 def particle_sources(d, sampled=(), baked=()):
