@@ -1,6 +1,8 @@
 """文字動畫器 (textanim.py): which letters a range reaches, and what is done to them."""
 import unittest
 
+import numpy as np
+
 from kiasecut import edit, project, textanim, textlayout
 
 
@@ -89,6 +91,46 @@ class PresetTests(unittest.TestCase):
             self.assertTrue(a.getbbox() is None or b.getbbox() is not None, key)
         a = textvars.spec_at(dict(textpresets.fields("text:typewriter"), content="Hello"), 0, textlayout.ANIM_FIELDS + tuple(textlayout.DECOR))
         self.assertEqual(textlayout.shown_text(a), "")
+
+
+class GlyphTileTest(unittest.TestCase):
+    """textlayout._put_glyph makes only the part of a changed letter that has something in it: what is seen is what the whole tile,
+    drawn, scaled, turned and blurred, gives."""
+
+    @staticmethod
+    def whole(mode, ch, f, fill, st, lay, adv):
+        from PIL import Image, ImageDraw, ImageFilter
+        T = int(np.ceil(2 * (f.size + adv / st["sx"]))) + 8
+        tile = Image.new(mode, (T, T), 0)
+        ImageDraw.Draw(tile).text((T / 2 - adv / st["sx"] / 2, T / 2 + (lay["asc"] - lay["desc"]) / 2), ch, font=f, fill=fill, anchor="ls")
+        tile = tile.resize((round(T * st["scale"] * st["sx"]), round(T * st["scale"] * st["sy"])), Image.BICUBIC)
+        tile = tile.rotate(-st["rot"], resample=Image.BICUBIC)
+        return tile.filter(ImageFilter.GaussianBlur(st["blur"] * st["scale"])) if st["blur"] else tile
+
+    @staticmethod
+    def seen(im):
+        a = np.asarray(im).astype(float)
+        return a if a.ndim == 2 else np.concatenate([a[..., :3] * a[..., 3:] / 255, a[..., 3:]], 2)
+
+    def test_the_part_is_what_the_whole_gives(self):
+        from PIL import Image
+        f = textlayout.font(None, 60)
+        lay = {"asc": 54.0, "desc": 15.0}
+        states = [dict(scale=k, sx=sx, sy=sy, rot=rot, blur=blur) for k, sx, sy in ((1.0, 1.0, 1.0), (2.6, 1.0, 1.0), (1.0, 0.5, 1.4), (0.5, 1.5, 1.0))
+                  for rot in (0.0, 33.0, -250.0, 90.0) for blur in (0.0, 4.0)]
+        for st in states:
+            st = dict(st, alpha=1.0, dx=0.0, dy=0.0)
+            for at in ((150.3, 100.0), (5.0, 190.7), (299.0, 4.0), (900.0, 100.0)):
+                for mode, fill in (("RGBA", (255, 160, 40, 255)), ("L", 255)):
+                    with self.subTest(st=st, at=at, mode=mode):
+                        a, b = Image.new(mode, (300, 200), 0), Image.new(mode, (300, 200), 0)
+                        adv = f.getlength("g") * st["sx"]
+                        tile = self.whole(mode, "g", f, fill, st, lay, adv)
+                        textlayout._put(a, tile, round(at[0] - tile.width / 2), round(at[1] - tile.height / 2))
+                        textlayout._put_glyph(b, "g", f, fill, st, 1.0, lay, adv, *at)
+                        self.assertLessEqual(np.abs(self.seen(a) - self.seen(b)).max(), 12)
+                        if at[0] < 200:
+                            self.assertGreater(self.seen(b).max(), 60)
 
 
 if __name__ == "__main__":
