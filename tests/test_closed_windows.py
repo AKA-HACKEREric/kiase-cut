@@ -1,0 +1,136 @@
+"""Closed context menus and dialogs (ui/closedwindows.py): one nothing holds any more is deleted, one still held - by a name,
+an attribute, a closure - stays, and so does a menu that belongs to a button, and a dialog that was never opened."""
+import gc
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QEvent, QPoint, QTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMainWindow, QMenu, QPushButton  # noqa: E402
+
+from kiasecut.ui import closedwindows, winmenu  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+
+
+class Dialog(QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.title = "t"
+        self.label = QLabel("x", self)
+        self.ok = QPushButton("ok", self)
+        self.ok.clicked.connect(self.accept)
+
+
+def settle():
+    gc.collect()
+    APP.processEvents()
+    APP.sendPostedEvents(None, QEvent.DeferredDelete)
+    APP.processEvents()
+
+
+def names(win):
+    return sorted(w.objectName() for w in win.findChildren(QDialog) + win.findChildren(QMenu) if w.objectName())
+
+
+class ClosedWindowsTests(unittest.TestCase):
+    def setUp(self):
+        self.win = QMainWindow()
+        self.win.show()
+        self.addCleanup(self.win.close)
+
+    def opened(self, name, cls=Dialog):
+        """A dialog that was opened by show() and closed again (one run by exec() PySide deletes by itself)."""
+        d = cls(self.win)
+        d.setObjectName(name)
+        d.show()
+        APP.processEvents()
+        d.reject()
+        return d
+
+    def ran(self, name):
+        """A context menu that was run and closed again."""
+        m = winmenu.Menu(self.win)
+        m.setObjectName(name)
+        m.addAction("a").triggered.connect(lambda: None)
+        m.addMenu("sub").addAction("b")
+        QTimer.singleShot(0, m.close)
+        m.exec(QPoint(5, 5))
+        return m
+
+    def test_a_dialog_nothing_holds_is_deleted(self):
+        self.opened("dropped")
+        self.kept = self.opened("attribute")
+        local = self.opened("local")
+        closure = self.opened("closure")
+        self.later = lambda: closure.title
+        settle()
+        self.assertEqual(closedwindows.sweep(), 1)
+        settle()
+        self.assertEqual(names(self.win), ["attribute", "closure", "local"])
+        self.assertEqual((local.title, self.later(), self.kept.label.text()), ("t", "t", "x"))
+        del local, closure, self.later, self.kept
+        settle()
+        self.assertEqual(closedwindows.sweep(), 3)
+        settle()
+        self.assertEqual(names(self.win), [])
+
+    def test_a_dialog_run_by_exec_needs_no_sweep(self):
+        d = Dialog(self.win)
+        d.setObjectName("exec")
+        QTimer.singleShot(0, d.reject)
+        d.exec()
+        del d
+        settle()
+        self.assertEqual(names(self.win), [])
+        self.assertEqual(closedwindows.sweep(), 0)
+
+    def test_a_dialog_never_opened_or_still_open_stays(self):
+        d = Dialog(self.win)
+        d.setObjectName("never opened")
+        del d
+        shown = Dialog(self.win)
+        shown.setObjectName("open")
+        shown.show()
+        del shown
+        settle()
+        self.assertEqual(closedwindows.sweep(), 0)
+        settle()
+        self.assertEqual(names(self.win), ["never opened", "open"])
+
+    def test_a_context_menu_is_deleted_with_its_submenus_a_button_s_menu_is_not(self):
+        self.ran("context")
+        self.kept = self.ran("attribute")
+        button = QPushButton(self.win)
+        menu = QMenu(button)
+        menu.setObjectName("button")
+        menu.addAction("a")
+        button.setMenu(menu)
+        built = QMenu(self.win)                      # (made, filled, never run: some other code opens it)
+        built.setObjectName("not run")
+        del menu, built
+        settle()
+        self.assertEqual(closedwindows.sweep(), 1)
+        settle()
+        self.assertEqual(names(self.win), ["attribute", "button", "not run"])
+        self.assertEqual(len(self.kept.actions()), 2)
+
+    def test_a_dialog_s_own_children_go_with_it_and_a_sweep_with_nothing_to_do_is_harmless(self):
+        d = self.opened("with child")
+        inner = Dialog(d)
+        inner.setObjectName("inner")
+        del d, inner
+        settle()
+        self.assertEqual(closedwindows.sweep(), 1)
+        settle()
+        self.assertEqual(names(self.win), [])
+        for _ in range(3):
+            self.assertEqual(closedwindows.sweep(), 0)
+            settle()
+
+
+if __name__ == "__main__":
+    unittest.main()

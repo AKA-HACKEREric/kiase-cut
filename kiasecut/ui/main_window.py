@@ -66,7 +66,7 @@ from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style, searchbox
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
-from . import inputstate, pentool, qtlang, splash, statusbar, systempaste
+from . import closedwindows, inputstate, pentool, qtlang, splash, statusbar, systempaste
 from .. import cachelimit, pathfollow
 from .. import textvars, vector, soundedit
 from .node_editor import NodeEditor
@@ -11492,6 +11492,7 @@ def run(argv):
     startup_window = len(argv) > 1
     win = MainWindow()
     inputstate.install(win)                          # Ctrl+Alt+Shift+R: lets go of what holds the mouse (inputstate.py)
+    closedwindows.install(win)                       # closed dialogs and context menus nothing holds any more are deleted (closedwindows.py)
     if sys.platform == "android":
         wheelkeys.install()                          # Ctrl / Shift + a mouse's wheel: Qt's events come without the keys
         androidbar.install(win)                      # our own status bar; Android's are hidden (fullscreen) until a swipe from an edge

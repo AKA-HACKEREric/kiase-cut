@@ -892,6 +892,7 @@ class Menu(_QMenu, metaclass=_Meta):
     """QMenu whose exec() and popup() open it in the window (see the top of the file)."""
 
     def exec(self, *args):
+        self.setProperty("kcRan", True)                   # (run as a context menu: thrown away once nothing holds it - closedwindows.py)
         if args and not isinstance(args[0], (QPoint, QPointF)) or not usable(self) or host_for(self) is None:
             return self._native_exec(*args)
         pos = args[0] if args else QCursor.pos()

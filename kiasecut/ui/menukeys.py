@@ -4,6 +4,7 @@ menu bar alike); in a menu each letter is used once, the table's earlier words g
 first (a later one takes its next letter; with all of its own taken, any one left). Items not in the table (names of filters,
 groups, projects) get none."""
 import re
+import weakref
 
 from PySide6.QtWidgets import QMenu
 
@@ -125,7 +126,8 @@ def keyed(menu):
     """menu, its letters given each time it opens (its items may change in between)."""
     if not menu.property("menukeys"):
         menu.setProperty("menukeys", True)
-        menu.aboutToShow.connect(lambda: apply(menu))
+        ref = weakref.ref(menu)                      # (not the menu itself: the connection would hold it for good, and a closed
+        menu.aboutToShow.connect(lambda: ref() is not None and apply(ref()))   # context menu could never be thrown away - closedwindows.py)
     return menu
 
 
