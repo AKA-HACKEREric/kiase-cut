@@ -161,6 +161,16 @@ class ExportFormatTests(unittest.TestCase):
             self.assertNotIn("-vf", args, key)
             self.assertNotIn("-colorspace", args, key)
 
+    def test_a_rate_that_is_not_whole_samples_a_frame_keeps_its_last_frame(self):
+        """23 frames at 23.976 a second: the sound (46046 samples) ends a millionth of a second before the last picture does."""
+        out = os.path.join(self.dir, "ntsc.mp4")
+        renderexport.export(self.proj(), out, (W, H), 23.976, 0, 22, {"crf": 20, "preset": "fast"},
+                            cache_dir=os.path.join(self.dir, "cache"), spec={"format": "mp4_h264"})
+        ffprobe = os.path.join(os.path.dirname(FFMPEG), "ffprobe" + os.path.splitext(FFMPEG)[1])
+        r = subprocess.run([ffprobe if os.path.exists(ffprobe) else "ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                            "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", out], capture_output=True, text=True)
+        self.assertEqual(int(r.stdout.strip().strip(",")), 23)
+
     def test_stem_alone_is_its_track(self):
         p = self.proj()
         view = dict(p, fps=float(FPS))

@@ -412,7 +412,9 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
     inputs, maps = [], [] if fmt.kind == "gif" else ["-map", "0:v"]       # (GIF's filter graph names its output)
     audio = ["-an"]
     if sounds:
-        audio = formats.audio_args(fmt.audio) + ["-shortest"]
+        # (no -shortest: the sound is made for these very frames, and at a rate that is not a whole number of samples a frame -
+        # 23.976, 29.97 - it ends a few millionths of a second before the last picture does, which then was left out)
+        audio = formats.audio_args(fmt.audio)
         for i, (title, path) in enumerate(sounds):
             inputs += ["-i", path]
             maps += ["-map", f"{i + 1}:a"]
