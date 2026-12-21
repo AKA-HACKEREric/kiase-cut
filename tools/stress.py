@@ -55,7 +55,30 @@ def rss_mb():
             import psutil
             return psutil.Process().memory_info().rss / 2 ** 20
         except Exception:
-            return 0.0
+            return _windows_rss_mb()
+
+
+def _windows_rss_mb():
+    """This process's working set on Windows (no psutil needed), MB; 0 elsewhere."""
+    if os.name != "nt":
+        return 0.0
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [
+            (name, ctypes.c_size_t) for name in ("PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage",
+                                                 "QuotaPeakNonPagedPoolUsage", "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage")]
+    try:
+        k32, psapi = ctypes.windll.kernel32, ctypes.windll.psapi
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        c = Counters()
+        c.cb = ctypes.sizeof(c)
+        psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb)
+        return c.WorkingSetSize / 2 ** 20
+    except Exception:
+        return 0.0
 
 
 def _cgroup_dir():
@@ -556,6 +579,10 @@ def part_longrun(args, sk):
 def child(argv):
     sys.path.insert(0, os.environ.get("KIASECUT_BENCH_SRC") or REPO)
     sys.path.insert(1, os.path.join(REPO, "tests"))
+    if os.name == "nt":                                    # Windows keeps settings in the registry, which HOME does not move, and
+        import tests  # noqa: F401                         # offscreen has no fonts of its own: the tests' own home (tests/__init__.py)
+        if os.environ.get("QT_QPA_PLATFORM", "offscreen") == "offscreen":
+            os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen" if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
                           else os.environ.get("QT_QPA_PLATFORM", ""))
     if not os.environ["QT_QPA_PLATFORM"]:
