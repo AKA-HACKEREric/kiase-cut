@@ -734,6 +734,11 @@ class Inspector(QWidget):
             self._inst_menu(font, "font")
             self._fill_fonts()
             form.addRow(tr("字體"), self._with_key(font, "text", "font_path"))
+            color = QPushButton()                       # (the fill colour: used often, so on the first page)
+            color.clicked.connect(lambda: self._pick_color("color"))
+            self.widgets["color"] = color
+            self._inst_menu(color, "text_color")
+            form.addRow(tr("顏色"), self._with_key(color, "text", "color"))
             row = QWidget()
             lay = QHBoxLayout(row)
             lay.setContentsMargins(0, 0, 0, 0)
@@ -805,14 +810,9 @@ class Inspector(QWidget):
             fill.clicked.connect(lambda on: self._emit_now(self.paramEdited, "text", "fill", bool(on)))
             self.widgets["fill"] = fill
             lay.addWidget(fill)
+            lay.addStretch(1)
             lay.addWidget(self._key_button("text", "fill"))
-            color = QPushButton()
-            color.clicked.connect(lambda: self._pick_color("color"))
-            self.widgets["color"] = color
-            self._inst_menu(color, "text_color")
-            lay.addWidget(color, 1)
-            lay.addWidget(self._key_button("text", "color"))
-            form.addRow(tr("填充"), row)
+            form.addRow(tr("填充"), row)              # (its colour is the 顏色 row on the 參數 page)
             row = QWidget()
             lay = QHBoxLayout(row)
             lay.setContentsMargins(0, 0, 0, 0)
