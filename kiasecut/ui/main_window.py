@@ -264,10 +264,10 @@ def same_group(c, other, group):
     """The group of clip other that matches group of clip c: itself, or for a filter's
     parameters (fx:<effect id>, fxmask:, fxmix:) the same filter at the same place among other's
     filters of that kind; None when other has none."""
-    if not group.startswith(("fx:", "fxmask:", "fxmix:", "fxsrc:")):
+    if not group.startswith(("fx:", "fxmask:", "fxmix:", "fxsrc:", "fxnode:")):
         return group
     kind, eid = group.split(":", 1)
-    eid, colon, name = eid.partition(":")                 # (fxsrc:<effect id>:<colour param>)
+    eid, colon, name = eid.partition(":")                 # (fxsrc:<effect id>:<colour param>, fxnode:<effect id>:<node id>)
     mine = c.get("effects") or []
     e = next((e for e in mine if e["id"] == eid), None)
     if e is None:
@@ -288,7 +288,7 @@ def group_holder(c, group, create=False):
     "place:<param id>" for where a component's picture sits)."""
     if group.startswith("place:") and not create:
         return (c.get("places") or {}).get(group[6:]) or {}
-    if group.startswith(("fx:", "fxmask:", "fxmix:", "fxsrc:", "place:", "tvar:", "sfx:")):
+    if group.startswith(("fx:", "fxmask:", "fxmix:", "fxsrc:", "fxnode:", "place:", "tvar:", "sfx:")):
         try:
             return edit.holder(c, group)
         except edit.EditError:

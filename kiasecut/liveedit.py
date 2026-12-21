@@ -12,7 +12,7 @@ from . import curves, edit, project
 
 RACK = ""                          # the clip id of a global parameter's value
 
-_FIELD = {"fx": "effects", "fxmix": "effects", "fxmask": "effects", "fxsrc": "effects", "sfx": "sound_effects",
+_FIELD = {"fx": "effects", "fxmix": "effects", "fxmask": "effects", "fxsrc": "effects", "fxnode": "effects", "sfx": "sound_effects",
           "place": "places", "tvar": "text"}
 
 

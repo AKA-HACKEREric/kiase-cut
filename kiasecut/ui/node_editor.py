@@ -1246,10 +1246,12 @@ class NodeEditor(QWidget):
             self._type_words(item, row, old, lambda got: self.textEdited.emit(self.eid, nid, got, None))
             return
         if kind == "font":
-            self._choose_font(item, row, (self.sources.get(nid) or {}).get("font_path"), lambda path: self.textEdited.emit(self.eid, nid, None, path))
+            self._choose_font(item, row, (self.sources.get(nid) or {}).get("font_path"), lambda path: self.textEdited.emit(self.eid, nid, None, path),
+                              live=lambda path: self.paramLive.emit(self.eid, f"fxsrc:{self.eid}:{nid}", "font_path", path))
             return
         if kind == "fontvalue":
-            self._choose_font(item, row, self.graph["nodes"][nid].get("value"), lambda path: self.fontEdited.emit(self.eid, nid, path))
+            self._choose_font(item, row, self.graph["nodes"][nid].get("value"), lambda path: self.fontEdited.emit(self.eid, nid, path),
+                              live=lambda path: self.paramLive.emit(self.eid, f"fxnode:{self.eid}:{nid}", "value", path))
             return
         if kind == "string":
             old = str(self.graph["nodes"][nid].get("value", ""))
@@ -1500,9 +1502,10 @@ class NodeEditor(QWidget):
         ed.setFocus()
         softkeyboard.show()
 
-    def _choose_font(self, item, row, path, done):
+    def _choose_font(self, item, row, path, done, live=None):
         """A font, picked from a list opened under the node's field: a search box on top, the installed fonts below (as tall as the
-        node editor leaves room for), and a font file to browse; done(path) hears the choice."""
+        node editor leaves room for), and a font file to browse; done(path) hears the choice, live(path) each font the keys step to
+        (shown, not chosen yet: put back with liveCancelled when the list closes without a choice)."""
         from PySide6.QtCore import QRect
         from PySide6.QtWidgets import QFileDialog
         from . import bigcombo
@@ -1529,6 +1532,9 @@ class NodeEditor(QWidget):
                 if hit is not None:
                     done(hit)
         combo.textActivated.connect(chosen)
+        if live is not None and self.synced:
+            combo.kcPreview = lambda i: i < len(self.fonts) and live(self.fonts[i]["path"])
+            combo.kcPreviewCancel = self.liveCancelled.emit
         self.font_popup = bigcombo.Popup(combo, anchor, bounds)
 
     def ask_text(self, title, text, multi=False):

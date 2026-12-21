@@ -1479,6 +1479,12 @@ def _holder(c, group):
         return _effect(c, group[6:])
     if group.startswith("fxsrc:"):
         return _source(c, group)
+    if group.startswith("fxnode:"):              # (a node of a node effect: its "value" - a font node's, while its list is stepped through)
+        eid, _, nid = group[7:].partition(":")
+        node = _graph(c, eid)[1]["nodes"].get(nid)
+        if node is None:
+            raise EditError(tr("找不到這個節點"))
+        return node
     if group == "clip":
         return c
     if group == "mask":
