@@ -33,6 +33,7 @@ glrender.py draws the same frames on the GPU (and is used when it can be); this 
 reference and the fallback.
 """
 import bisect
+import contextlib
 import json
 import math
 import os
@@ -855,6 +856,16 @@ class Renderer:
 
     level_start = 0                   # (where the clip being drawn starts on its level: a sound's time is the clip's plus this)
     root = None                       # (the project-like view being drawn: who knows the names of its sounds)
+    clip_length = None                # (how long the clip being drawn is, us: 場景時間's 片段進度 where values.py works it out)
+
+    @contextlib.contextmanager
+    def clip_lasting(self, length):
+        """Draw a clip `length` us long; the one drawn round it is put back after (a compound clip inside a node effect)."""
+        saved, self.clip_length = self.clip_length, length
+        try:
+            yield
+        finally:
+            self.clip_length = saved
 
     def sound_now(self, e, value, t):
         """values.py: how loud sound `value` ("<level>/<channel>") is at clip time t - what a 電平 → 數值 node with its default
@@ -1297,16 +1308,17 @@ class Renderer:
         layers = make() if fxs else None
         if not layers:
             return None
-        for e in fxs:
-            if self.bake and self.bake[0] == e.get("id") and e["graph"]["nodes"].get(self.bake[1]):     # (bake_vector: what that node draws, where the clip is)
-                saved, self.path_in = self.path_in, layers
-                try:
-                    world = clip_world(c, t, size[0], size[1]) * QTransform().scale(size[2], size[2])
-                    self.baked = (self.baked or []) + [(lay, world) for lay in self.vector_layers(e, e["graph"], self.bake[1], t, (bw, bh), fps)] if size else self.baked
-                finally:
-                    self.path_in = saved
-            self.level_start = c.get("start_us", 0)       # (a 時間線時間 node of the path effect: the clip's place on its level)
-            layers = self.run_pathfx(e, layers, t, (bw, bh), fps, viewer=self.editing)
+        with self.clip_lasting(c.get("duration_us")):
+            for e in fxs:
+                if self.bake and self.bake[0] == e.get("id") and e["graph"]["nodes"].get(self.bake[1]):     # (bake_vector: what that node draws, where the clip is)
+                    saved, self.path_in = self.path_in, layers
+                    try:
+                        world = clip_world(c, t, size[0], size[1]) * QTransform().scale(size[2], size[2])
+                        self.baked = (self.baked or []) + [(lay, world) for lay in self.vector_layers(e, e["graph"], self.bake[1], t, (bw, bh), fps)] if size else self.baked
+                    finally:
+                        self.path_in = saved
+                self.level_start = c.get("start_us", 0)       # (a 時間線時間 node of the path effect: the clip's place on its level)
+                layers = self.run_pathfx(e, layers, t, (bw, bh), fps, viewer=self.editing)
         if after is not None:                             # (a pen path's end marks: on the ends of the lines its 路徑效果s made)
             layers = after(layers)
         box = vector.bounds(layers)
@@ -2763,7 +2775,8 @@ class Renderer:
                 continue
             d = fx.get(e["filter"])
             if e["filter"] == fx.GRAPH:                                  # a node graph (nodegraph.py)
-                out = self.graph_effect(eng, e, arr, t, duration, fps, disp, wt, unit, start)
+                with self.clip_lasting(duration):
+                    out = self.graph_effect(eng, e, arr, t, duration, fps, disp, wt, unit, start)
                 if out is None:
                     continue
                 mk = e.get("mask")

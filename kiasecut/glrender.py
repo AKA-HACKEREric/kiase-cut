@@ -1855,7 +1855,8 @@ class GLRenderer(render.Renderer):
                 continue
             d = fx.get(e["filter"])
             if e["filter"] == fx.GRAPH:                                  # a node graph (nodegraph.py)
-                res = self.gl_graph(e, cur, t, duration, fps, world, disp, ppu, look if cur is lay else None, start)    # (after another effect it is not lay's picture any more)
+                with self.clip_lasting(duration):
+                    res = self.gl_graph(e, cur, t, duration, fps, world, disp, ppu, look if cur is lay else None, start)    # (after another effect it is not lay's picture any more)
                 if res is None:
                     continue
                 nxt = gl.layer(cur.w, cur.h)

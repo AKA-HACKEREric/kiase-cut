@@ -209,6 +209,53 @@ class ScrambleAndDateTests(Graph):
         self.assertEqual(valuenodes._date("不是日期", 0, valuenodes.DATE_STYLES[0]), "2026-01-01 00:00:00")
 
 
+class ClipProgressTests(unittest.TestCase):
+    """場景時間's 片段進度 read by nodes worked out on the CPU (it gave nothing: a typewriter driven by it showed no words)."""
+
+    def test_known_where_the_clip_is_drawn(self):
+        g = ng.new_graph()
+        t = ng.add_node(g, {"type": ng.FILTER, "ref": N + "time"})
+        e = {"id": "e1", "graph": g, "params": {}, "sources": {}}
+        at = lambda r, us, **kw: values.Values(r, e, ng.flatten(g), us, (1920, 1080), 30.0, **kw).out(t, "progress")
+        r = render.Renderer()
+        self.assertIsNone(at(r, 500_000))                                  # (nothing is being drawn: not known)
+        self.assertEqual(at(None, 500_000, length=2_000_000), (K.FLOAT, 0.25))
+        with r.clip_lasting(2_000_000):
+            with r.clip_lasting(1_000_000):                                # (a clip drawn inside another)
+                self.assertEqual(at(r, 500_000), (K.FLOAT, 0.5))
+            self.assertEqual((at(r, 500_000), at(r, 9_000_000)), ((K.FLOAT, 0.25), (K.FLOAT, 1.0)))
+        self.assertIsNone(at(r, 500_000))
+
+    def test_a_typewriter_driven_by_it_types_on_the_picture(self):
+        from kiasecut import edit, glrender
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_edit import proj
+        p = proj()                                                         # (c1: 2 s)
+        e = edit.add_effect(p, "c1", fx.GRAPH)
+        add = lambda node: edit.add_graph_node(p, "c1", e["id"], node)
+        t, words = add({"type": "filter", "ref": N + "time"}), add({"type": "filter", "ref": N + "str_typewriter"})
+        text = add({"type": "source", "kind": "text"})
+        out = next(i for i, n in e["graph"]["nodes"].items() if n["type"] == ng.OUTPUT)
+        e["params"][ng.param_key(words, "text")] = "ABCDEFGHIJ"
+        edit.connect_graph(p, "c1", e["id"], t, words, "param:amount", "progress")
+        edit.connect_graph(p, "c1", e["id"], words, text, ng.TEXT_SOCKET)
+        edit.connect_graph(p, "c1", e["id"], text, out, "src")
+        renderers = [render.Renderer()]
+        try:
+            renderers.append(glrender.GLRenderer())
+        except Exception:                                                  # (no GPU here)
+            pass
+        for r in renderers:
+            def lit(frame):
+                img = r.render(p, frame, 640, 360)
+                self.assertEqual(r.errors, [], type(r).__name__)
+                a = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.width(), 4)[..., :3]
+                return int((a > 128).sum())
+            few, more = (lit(int(p["fps"] * s)) for s in (0.4, 1.8))        # (進度 0.2: two letters; 0.9: nine)
+            self.assertGreater(few, 0, type(r).__name__)
+            self.assertGreater(more, few * 2, type(r).__name__)
+
+
 class ProjectSourceTests(unittest.TestCase):
     def test_names_and_the_time_on_the_timeline(self):
         from kiasecut import edit, project

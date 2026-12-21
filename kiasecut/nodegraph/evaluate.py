@@ -586,7 +586,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     if out is None:
         return None, None
     # the values the CPU can work out (values.py): effect parameters, constants, number nodes - a picture is read only where one is linked
-    vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start, world=world,
+    vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start, world=world, length=duration,
                           binds={k: v for k, v in bound.items() if v.startswith("@")})
     if any(n.get("ref") == _MAKE_LIST for n in nodes.values()):   # (a 列表 of pictures: a link that hands on one of its items - 取第幾項, or
         swapped = None                                            # the list itself, its first - reads the output that gives that picture)
@@ -602,7 +602,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
         if swapped is not None:
             links = [l for l in swapped if l is not None]
             graph = {**graph, "links": links}
-            vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start, world=world,
+            vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start, world=world, length=duration,
                                   binds={k: v for k, v in bound.items() if v.startswith("@")})
     made_of = {}                                              # (an effect parameter into a picture input: drawn as a constant node would be)
     for i, l in enumerate(links):
@@ -638,7 +638,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                         _given.setdefault(k, params.get(k, _MISSING))
                     params[k] = v
         graph = {**graph, "nodes": nodes, "links": links}
-        vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start, world=world,
+        vals = _values.Values(None, {"graph": raw, "params": params, "sources": sources}, graph, t, (w, h), fps, sound=sound, start=start, world=world, length=duration,
                               binds={k: v for k, v in bound.items() if v.startswith("@")})
     feed = {(l["to"], l["socket"]): (l["from"], l.get("out") or "") for l in links if l["from"] in nodes and l["to"] in nodes
             and not gives_params(nodes[l["from"]], l.get("out")) and nodes[l["from"]]["type"] not in WORDS

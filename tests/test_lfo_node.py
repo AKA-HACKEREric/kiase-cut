@@ -62,6 +62,13 @@ class LfoNodeTests(unittest.TestCase):
         edit.connect_graph(self.p, "c1", self.eff["id"], st, self.nid, ng.LFO_TIME, "frame")
         self.assertAlmostEqual(self.number(250_000 / 30), 1.0)         # (frame 0.25 at 30 fps is a quarter second read as 0.25)
 
+    def test_scene_time_clip_progress(self):
+        """片段進度 is the number the wave is read at, where the clip's length is known (it used to give the seconds)."""
+        st = edit.add_graph_node(self.p, "c1", self.eff["id"], {"type": ng.FILTER, "ref": "builtin:nodes/time"})
+        edit.connect_graph(self.p, "c1", self.eff["id"], st, self.nid, ng.LFO_TIME, "progress")
+        with self.r.clip_lasting(2_000_000):
+            self.assertAlmostEqual(self.number(500_000), 1.0)         # (a quarter of the way: a quarter of a 1 Hz sine)
+
     def test_it_feeds_the_picture_graph_as_a_constant(self):
         edit.set_graph_lfo(self.p, "c1", self.eff["id"], self.nid, lfo.make(rate=1.0))
         hear = self.r.hearing(self.eff, 250_000, (100, 100), 30)

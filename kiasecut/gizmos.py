@@ -230,11 +230,12 @@ def _vector_input(e, t, bw, bh):
             if before.get("filter") == fx.PATHFX and not before.get("disabled"):
                 outline = r.run_pathfx(before, outline, t, disp, 30)
         r.path_in = outline
-    links = {l["socket"]: l["from"] for l in graph["links"] if l["to"] == nid}
-    try:
-        layers = vector.add([r.vector_layers(eff, graph, links[s], t, disp, 30) for s in nodegraph.vecop_sockets(node) if s in links])
-    finally:
-        r.path_in = None                                        # (the renderer is shared: no clip's outline left in it)
+    with r.clip_lasting((e.get("clip") or {}).get("duration_us")):
+        links = {l["socket"]: l["from"] for l in graph["links"] if l["to"] == nid}
+        try:
+            layers = vector.add([r.vector_layers(eff, graph, links[s], t, disp, 30) for s in nodegraph.vecop_sockets(node) if s in links])
+        finally:
+            r.path_in = None                                        # (the renderer is shared: no clip's outline left in it)
     return r, eff, graph, nid, layers
 
 

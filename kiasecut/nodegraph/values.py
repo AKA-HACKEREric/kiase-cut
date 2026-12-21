@@ -64,13 +64,14 @@ EMPTY = ("\0empty", "")                    # (Values.picked: the list has no ite
 
 
 class Values:
-    def __init__(self, host, e, graph, t, disp=(1920, 1080), fps=30.0, binds=None, sound=None, start=None, world=None):
+    def __init__(self, host, e, graph, t, disp=(1920, 1080), fps=30.0, binds=None, sound=None, start=None, world=None, length=None):
         self.host, self.e, self.graph, self.t, self.disp, self.fps = host, e, graph, t, disp, fps
         self._world = world                  # (world(what, arg) -> (width, height) of what the project says: the evaluator of pictures has no host to ask, see world())
         self.params = e["params"]
         self._binds = binds                  # ({(member, socket): "@group/input"}: the group inputs that hold a value of their own)
         self._sound = sound                  # (sound(value) -> its level now, when there is no host to ask: the evaluator of pictures)
         self._start = start                  # (where the clip begins on its level, us; None: the host's - the renderer drawing it)
+        self._length = length                # (how long the clip is, us, for 場景時間's 片段進度; None: the host's - the renderer drawing it)
         self._feed = None
         self._socks = {}                     # ({node id: {socket name: Socket}})
         memo = getattr(host, "vmemo", None)   # (while the renderer works out outlines: every node of every round asks, so what is read
@@ -645,16 +646,17 @@ class Values:
             salt = int(float(vals.get("salt") or 0))
         return Z.random_typed(vals, salt)
 
+    def clip_progress(self):
+        """How far through its clip t is, 0 - 1; None when the clip's length is not known here (nothing is being drawn)."""
+        length = self._length if self._length is not None else getattr(self.host, "clip_length", None)
+        return None if length is None else min(1.0, max(0.0, self.t / max(1, length)))
+
     def lfo_seconds(self, nid):
         """The seconds an LFO node reads its wave at: what is linked into its 時間 (a 場景時間 node's 影格 or 秒, a number), else the clip's
         own time."""
         link = self.feed(nid, G.LFO_TIME)
         if link is not None:
-            src = self.node(link[0]) or {}
-            if src.get("ref") == NODES + "time":
-                out = link[1] or "frame"
-                return self.t / G.US * (self.fps if out == "frame" else 1.0) if out in ("frame", "seconds") else self.t / G.US
-            v = self.number(link[0])
+            v = self.number(*link)
             if v is not None:
                 return float(v)
         return self.t / G.US
@@ -875,7 +877,10 @@ def _rgb(v, nid, node, out):
 def _time(v, nid, node, out):
     if out in ("", "frame"):
         return K.FLOAT, v.t / G.US * v.fps
-    return (K.FLOAT, v.t / G.US) if out == "seconds" else None        # (片段進度: the clip's length is not known here)
+    if out == "seconds":
+        return K.FLOAT, v.t / G.US
+    p = v.clip_progress() if out == "progress" else None
+    return None if p is None else (K.FLOAT, p)
 
 
 @node("switch", "index_switch", "menu_switch")
