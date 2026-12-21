@@ -104,7 +104,9 @@ PARAMS = {
              ("bg_pad_b", "背景間隔 下", -500.0, 500.0, 0.5, 1, 1, 12.0),
              ("bg_pad_l", "背景間隔 左", -500.0, 500.0, 0.5, 1, 1, 12.0),
              ("bg_pad_r", "背景間隔 右", -500.0, 500.0, 0.5, 1, 1, 12.0),
-             ("bg_radius", "背景圓角 px", 0.0, 500.0, 0.5, 1, 1, 0.0)),
+             ("bg_radius", "背景圓角 px", 0.0, 500.0, 0.5, 1, 1, 0.0),
+             ("fill_angle", "漸變角度 °", -360.0, 360.0, 1.0, 1, 1, 0.0),          # 漸變 (textlayout.DECOR fill_* / stroke_*)
+             ("stroke_angle", "漸變角度 °", -360.0, 360.0, 1.0, 1, 1, 0.0)),
     "transform": (("x", "位置 X", -10.0, 10.0, 0.01, 3, 1, 0.0),
                   ("y", "位置 Y", -10.0, 10.0, 0.01, 3, 1, 0.0),
                   ("z", "位置 Z", -20.0, 20.0, 0.01, 3, 1, 0.0),            # 攝影機 (camera.py): only in a scene
@@ -170,6 +172,8 @@ SHAPE_NAMES = (("方形", "square"), ("上斜坡", "ramp_up"), ("下斜坡", "ra
 ADV_KEYS = ("word_spacing", "baseline", "scale_h", "scale_v", "indent", "space_before", "space_after", "reveal", "max_chars",
             "max_lines")                                    # (on the 文字進階 page)
 ANIM_RE = re.compile(r"^an\d+_")
+TEXT_PAINTS = (("純色", "solid"), ("漸變", "gradient"))     # (a text's fill / outline: textlayout draws these two)
+GRAD_KEYS = ("fill_angle", "stroke_angle")                 # (in the 顏色 / 外框 rows' gradient part: _text_paint)
 # hard limits (Blender's), in stored units: typing, or dragging with Alt, reaches them; plain
 # dragging stays in PARAMS' min / max (the soft limits). None: no limit that way; not listed:
 # none at all.
@@ -738,7 +742,21 @@ class Inspector(QWidget):
             color.clicked.connect(lambda: self._pick_color("color"))
             self.widgets["color"] = color
             self._inst_menu(color, "text_color")
-            form.addRow(tr("顏色"), self._with_key(color, "text", "color"))
+            self._text_paint_rows = {}
+            self._text_paint(form, "fill", tr("顏色"), color)
+            row = QWidget()                              # 外框: on / off and its colour here too (its look is on the 外觀 page)
+            lay = QHBoxLayout(row)
+            lay.setContentsMargins(0, 0, 0, 0)
+            stroke_on = QCheckBox(tr("啟用"))
+            stroke_on.clicked.connect(lambda on: self._emit_now(self.paramEdited, "text", "stroke_on", bool(on)))
+            self.widgets["stroke_on"] = stroke_on
+            lay.addWidget(stroke_on)
+            lay.addWidget(self._key_button("text", "stroke_on"))
+            stroke_color = QPushButton()
+            stroke_color.clicked.connect(lambda: self._pick_color("stroke_color"))
+            self.widgets["stroke_color"] = stroke_color
+            self._inst_menu(stroke_color, "tc:stroke_color")
+            self._text_paint(form, "stroke", tr("外框"), stroke_color, row)
             row = QWidget()
             lay = QHBoxLayout(row)
             lay.setContentsMargins(0, 0, 0, 0)
@@ -813,21 +831,6 @@ class Inspector(QWidget):
             lay.addStretch(1)
             lay.addWidget(self._key_button("text", "fill"))
             form.addRow(tr("填充"), row)              # (its colour is the 顏色 row on the 參數 page)
-            row = QWidget()
-            lay = QHBoxLayout(row)
-            lay.setContentsMargins(0, 0, 0, 0)
-            stroke_on = QCheckBox(tr("啟用"))
-            stroke_on.clicked.connect(lambda on: self._emit_now(self.paramEdited, "text", "stroke_on", bool(on)))
-            self.widgets["stroke_on"] = stroke_on
-            lay.addWidget(stroke_on)
-            lay.addWidget(self._key_button("text", "stroke_on"))
-            stroke_color = QPushButton()
-            stroke_color.clicked.connect(lambda: self._pick_color("stroke_color"))
-            self.widgets["stroke_color"] = stroke_color
-            self._inst_menu(stroke_color, "tc:stroke_color")
-            lay.addWidget(stroke_color, 1)
-            lay.addWidget(self._key_button("text", "stroke_color"))
-            form.addRow(tr("外框"), row)
             stroke = next(r for r in PARAMS["text"] if r[0] == "stroke")
             form.addRow(tr(stroke[1], "inspector"), self._param_row("text", *stroke))
             stroke_align = ComboBox()
@@ -904,7 +907,7 @@ class Inspector(QWidget):
             for r in PARAMS["text"]:
                 if r[0] == "italic_deg":
                     self._text_switch(form, "bold", *{k: (label, tip) for k, label, tip in TEXT_SWITCHES}["bold"])
-                if r[0] not in BOX_KEYS and r[0] not in DECOR_KEYS and r[0] not in ("stroke", "stroke_feather") and not r[0].startswith(("path_", "stroke_dash_")) \
+                if r[0] not in BOX_KEYS and r[0] not in DECOR_KEYS and r[0] not in GRAD_KEYS and r[0] not in ("stroke", "stroke_feather") and not r[0].startswith(("path_", "stroke_dash_")) \
                         and not ANIM_RE.match(r[0]) and r[0] not in ADV_KEYS:
                     form.addRow(tr(r[1], "inspector"), self._param_row("text", *r))
                 if r[0] == "italic_deg":
@@ -2269,6 +2272,61 @@ class Inspector(QWidget):
         add.clicked.connect(lambda: self._emit_now(self.textAnimAction, "add", None))
         form.addRow(add)
 
+    def _text_paint(self, form, pre, label, color, row=None):
+        """A text's fill ("fill") / outline ("stroke") colour row (`color`, put in `row` when given) and under it how it is painted:
+        純色 / 漸變, and for a gradient its stops, shape and angle (textlayout draws them across the text's frame)."""
+        key = "color" if pre == "fill" else "stroke_color"
+        if row is None:
+            row = QWidget()
+            QHBoxLayout(row).setContentsMargins(0, 0, 0, 0)
+        lay = row.layout()
+        kind = ComboBox()
+        for name, v in TEXT_PAINTS:
+            kind.addItem(tr(name, "node"), v)
+        kind.setToolTip(tr("純色，或漸變（沿著文字框從一個顏色變到另一個）"))
+        kind.activated.connect(lambda i, k=kind: self._emit_now(self.paramEdited, "text", pre + "_type", k.itemData(i)))
+        self.widgets[pre + "_type"] = kind
+        lay.addWidget(kind)
+        lay.addWidget(color, 1)
+        lay.addWidget(self._key_button("text", key))
+        form.addRow(label, row)
+        ed = GradientEditor()
+        ed.changed.connect(lambda st: self._queue("text", pre + "_stops", st))
+        self.widgets[pre + "_stops"] = ed
+        form.addRow("", ed)
+        gtype = ComboBox()
+        for name, v in assets.GRADIENT_TYPES:
+            gtype.addItem(tr(name, "node"), v)
+        gtype.activated.connect(lambda i, k=gtype: self._emit_now(self.paramEdited, "text", pre + "_gtype", k.itemData(i)))
+        self.widgets[pre + "_gtype"] = gtype
+        gtype_row = self._with_key(gtype, "text", pre + "_gtype")
+        form.addRow(tr("漸變類型", "node"), gtype_row)
+        angle = next(r for r in PARAMS["text"] if r[0] == pre + "_angle")
+        angle_row = self._param_row("text", *angle)
+        form.addRow(tr(angle[1], "inspector"), angle_row)
+        self._text_paint_rows[pre] = (color, ed, gtype_row, angle_row)
+
+    def _show_text_paint(self, clips, ts):
+        """The 純色 / 漸變 choices and gradient stops of a text's fill and outline; only what the choice uses is shown."""
+        form = self.cat_form
+        for pre, (color, ed, gtype_row, angle_row) in getattr(self, "_text_paint_rows", {}).items():
+            specs = [{k: curves.value(v, t) for k, v in c["text"].items() if k.startswith((pre, "color"))} for c, t in zip(clips, ts)]
+            kinds = {s.get(pre + "_type") or "solid" for s in specs}
+            gtypes = {s.get(pre + "_gtype") or "linear" for s in specs}
+            self._set_combo(self.widgets[pre + "_type"], kinds.pop() if len(kinds) == 1 else "--")
+            kinds = {s.get(pre + "_type") or "solid" for s in specs}
+            self._set_combo(self.widgets[pre + "_gtype"], next(iter(gtypes)) if len(gtypes) == 1 else "--")
+            self._key_state(self.widgets[("key", "text", pre + "_gtype")], [c["text"].get(pre + "_gtype") for c in clips], clips, ts)
+            grad = "gradient" in kinds
+            if grad and not ed.drag and ("text", pre + "_stops") not in self.pending:
+                first = next(s for s in specs if (s.get(pre + "_type") or "solid") == "gradient")
+                first.setdefault(pre + "_color2", textlayout.DECOR[pre + "_color2"])
+                ed.set_stops([[x, assets.to_rgba(c)] for x, c in assets.stops_of(first, pre)])
+            color.setVisible(kinds != {"gradient"})          # (a gradient's colours are its stops)
+            form.setRowVisible(ed, grad)
+            form.setRowVisible(gtype_row, grad)
+            form.setRowVisible(angle_row, grad and gtypes != {"radial"})
+
     def _param_row(self, group, key, _label, lo, hi, step, dec, factor, _default):
         row = QWidget()
         lay = QHBoxLayout(row)
@@ -3029,6 +3087,7 @@ class Inspector(QWidget):
                                   [curves.value(k["text"].get("stroke_color", [0, 0, 0]), t) for k, t in zip(clips, ts)],
                                   clips, ts)
             self._show_borders([k["text"].get("borders") for k in clips])
+            self._show_text_paint(clips, ts)
             for key in ("shadow_color", "bg_color"):
                 self._show_text_color(key, [curves.value(k["text"].get(key, textlayout.DECOR[key]), t)
                                             for k, t in zip(clips, ts)], clips, ts)

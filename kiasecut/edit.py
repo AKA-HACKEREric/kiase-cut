@@ -986,7 +986,9 @@ TEXT_FIELDS = ("content", "font_path", "size", "color", "fill", "stroke_on", "st
 TEXT_ALIGNS = ("left", "center", "right", "justify")      # 對齊 (justify: 齊頭尾)
 TEXT_VALIGNS = ("top", "middle", "bottom")               # 垂直對齊 in a 文字框
 TEXT_STROKE_ALIGNS = ("inside", "center", "outside")
-TEXT_DASH_CHOICES = {"stroke_dash": ("solid", "dash", "dot", "dashdot"), "stroke_cap": ("round", "butt"), "stroke_join": textlayout.JOINS, "text_case": textlayout.CASES, "script": textlayout.SCRIPTS, **textanim.CHOICE_KEYS}
+TEXT_DASH_CHOICES = {"stroke_dash": ("solid", "dash", "dot", "dashdot"), "stroke_cap": ("round", "butt"), "stroke_join": textlayout.JOINS, "text_case": textlayout.CASES, "script": textlayout.SCRIPTS,
+                     **{f"{pre}_type": ("solid", "gradient") for pre in ("fill", "stroke")}, **{f"{pre}_gtype": ("linear", "radial", "angular", "diamond") for pre in ("fill", "stroke")},
+                     **textanim.CHOICE_KEYS}
 TEXT_BOX_MODES = ("auto", "auto_h", "fixed")             # 自動寬度 / 自動高度 / 固定大小 (Lunacy's)
 TRANSFORM_FIELDS = ("x", "y", "scale", "scale_y", "rotation", "opacity", "pivot_x", "pivot_y",
                     "anchor_x", "anchor_y", "path_progress", "path_shift", "z", "rot_x", "rot_y") + project.CORNERS   # (pivot: 中心點, anchor: 錨點; 圓角)

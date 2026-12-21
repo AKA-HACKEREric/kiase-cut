@@ -66,7 +66,7 @@ class Categories(unittest.TestCase):
     def test_sections_land_in_the_expected_page(self):
         cs = clips()
         t = build(cs["text"])
-        for key, cat in (("content", "params"), ("font", "params"), ("color", "params"), ("fill", "look"), ("stroke_on", "look"),
+        for key, cat in (("content", "params"), ("font", "params"), ("color", "params"), ("fill", "look"), ("stroke_on", "params"), ("stroke_color", "params"), ("fill_type", "params"),
                          (("transform", "x"), "transform"), (("transform", "opacity"), "look"), ("blend", "look")):
             self.assertEqual(t.cat_form.category_of(t.widgets[key]), cat, key)
         v = build(cs["video"])

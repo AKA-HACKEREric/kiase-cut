@@ -18,6 +18,8 @@ TEXTS = {
     # -- text -------------------------------------------------------------------------------------
     "內容": "Content",
     "inspector|靠上（文字框固定高度時）": "Top (when the text box has a fixed height)",
+    "inspector|漸變角度 °": "Gradient angle °",
+    "純色，或漸變（沿著文字框從一個顏色變到另一個）": "A plain colour, or a gradient (from one colour to another across the text box)",
     "inspector|垂直置中（文字框固定高度時）": "Middle (when the text box has a fixed height)",
     "inspector|靠下（文字框固定高度時）": "Bottom (when the text box has a fixed height)",
     "inspector|齊頭尾（左右對齊）": "Justify",

@@ -107,5 +107,33 @@ class TextGradientPanelTests(unittest.TestCase):
         self.assertEqual(w.design.fields["color_name"].text(), "放射漸變")
 
 
+class KiaseCutInspectorTests(unittest.TestCase):
+    """屬性 ▸ 參數: 顏色 / 外框 can be 純色 or 漸變; the gradient's rows show only for a gradient."""
+    def test_choosing_a_gradient_paints_the_text(self):
+        from kiasecut import edit, textvars, render
+        from kiasecut.ui.inspector import Inspector
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_edit import proj
+        p = proj()
+        c = edit.add_text(p, 0, "███")
+        ins = Inspector()
+        ins.show_clips([c], 0, 30)
+        ed, rows = ins.widgets["fill_stops"], ins._text_paint_rows["fill"]
+        self.assertFalse(ins.cat_form.isRowVisible(ed))
+        edit.set_param(p, c["id"], "text", "fill_type", "gradient")
+        edit.set_param(p, c["id"], "text", "fill_stops", [[0, [1, 0, 0, 1]], [1, [0, 0, 1, 1]]])
+        with self.assertRaises(edit.EditError):
+            edit.set_param(p, c["id"], "text", "fill_type", "image")       # (textlayout draws 純色 and 漸變 only)
+        ins.show_clips([c], 0, 30)
+        self.assertTrue(ins.cat_form.isRowVisible(ed))
+        self.assertTrue(ins.cat_form.isRowVisible(rows[3]))                # (漸變角度)
+        self.assertEqual(list(ed.stops[0][1][:3]), [1, 0, 0])
+        a, on, xs = coloured(textlayout.render(textvars.spec_at(c["text"], 0, render.TEXT_FIELDS), 1.0))
+        y = np.nonzero(on.any(axis=1))[0].mean().astype(int)
+        row = [x for x in xs if on[y, x]]
+        self.assertGreater(a[y, row[0], 0], 200)
+        self.assertGreater(a[y, row[-1], 2], 200)
+
+
 if __name__ == "__main__":
     unittest.main()
