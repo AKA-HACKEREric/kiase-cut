@@ -95,10 +95,16 @@ class Popup(Dropdown):
         combo.activated.emit(i)
         combo.textActivated.emit(combo.itemText(i))
 
+    KEYS = (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter)
+
     def eventFilter(self, _o, ev):
-        if ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Up, Qt.Key_Down):
-            row = self.list.currentRow() + (1 if ev.key() == Qt.Key_Down else -1)
-            self.list.setCurrentRow(max(0, min(self.list.count() - 1, row)))
+        if ev.type() == QEvent.ShortcutOverride and ev.key() in self.KEYS and not ev.modifiers() & ~Qt.KeypadModifier:
+            ev.accept()                            # (the search box takes them as key presses: no window shortcut - 剪輯點 ↑ ↓ - fires)
+            return True
+        if ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown):
+            step = {Qt.Key_Up: -1, Qt.Key_Down: 1, Qt.Key_PageUp: -(ROWS - 1), Qt.Key_PageDown: ROWS - 1}[ev.key()]
+            self.list.setCurrentRow(max(0, min(self.list.count() - 1, self.list.currentRow() + step)))
+            self.list.scrollToItem(self.list.currentItem())
             return True
         return super().eventFilter(_o, ev)                  # (a click outside, Esc: Dropdown's)
 
