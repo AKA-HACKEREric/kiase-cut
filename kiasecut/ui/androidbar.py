@@ -1,7 +1,8 @@
 """KiaseCut's own status bar along the top of the window (Android): the time and date in the middle of a black bar, a thin
 white line under it. Drawn after the design (the Lunacy sketch: 7 of 172 high, the line 0.5, the text 3).
 
-Three parts: on the left the window-wide buttons (undo, redo, save), the time exactly in the middle of the bar (it is
+Three parts: on the left the window-wide buttons (undo, redo, save) and the keys a tablet has not got - Shift, Ctrl, Alt: pressed, they
+are held for the fingers (touch.set_modifiers) till they are pressed again -, the time exactly in the middle of the bar (it is
 drawn from the bar's width, so what the sides hold never moves it), on the right 預覽鎖定 (previewlock.py: a desktop's
 CapsLock, which a tablet has no key for).
 
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import QToolButton, QWidget
 
 from .. import androidbars
 from ..i18n import N_, tr
-from . import icons
+from . import icons, touch
 
 BAR_OF_WINDOW = 7 / 172            # the bar's height of the window's
 LINE_OF_BAR = 0.5 / 7 / 2          # the line's of the bar's: half of the sketch's, the line is to be thinner
@@ -32,6 +33,13 @@ BACK_MS, BACK_CURVE = 300, (0, .67, .14, .98)
 ICON_OF_BAR = 0.62                 # a button's icon of the bar's height
 LEFT_BUTTONS = (("undo", N_("復原（Ctrl+Z）"), "do_undo"), ("redo", N_("重做（Ctrl+Y）"), "do_redo"), ("save", N_("儲存專案（Ctrl+S）"), "save_project"))
 RIGHT_BUTTONS = (("lock", N_("鎖定預覽（暫停更新畫面）"), "toggle_preview_lock"),)       # (from the right edge)
+KEY_BUTTONS = (("shift", "Shift", Qt.ShiftModifier, N_("按住 Shift：點一下是加選，拉大小時維持比例；節點編輯器裡按住再拖是加繞線。再點一次放開")),
+               ("ctrl", "Ctrl", Qt.ControlModifier, N_("按住 Ctrl：點一下是加選，拖動時不吸附；節點編輯器裡按住再拖是切斷連線。再點一次放開")),
+               ("alt", "Alt", Qt.AltModifier, N_("按住 Alt：拖動時複製一份。再點一次放開")))
+KEY_OF_BAR = 1.5                   # a key button's width of the bar's height
+KEYS_ROOM = 24                     # (they are left out where they would come this near, in bar heights, to a narrow window's time)
+KEY_STYLE = ("QToolButton{background:transparent;border:0;color:#9a9aa0;font-size:%dpx}QToolButton:pressed{background:#3a3a3a}"
+             "QToolButton:checked{background:#e6e6e6;color:black}")
 BUTTON_STYLE = ("QToolButton{background:transparent;border:0}QToolButton:pressed{background:#3a3a3a}"
                 "QToolButton:checked{background:#c8322d}")
 
@@ -55,6 +63,15 @@ class AndroidBar(QWidget):
             b.setFocusPolicy(Qt.NoFocus)
             b.clicked.connect(lambda _=False, m=method: getattr(window, m)())      # (not save_project(True): the click's argument is dropped)
             self.buttons[key] = b
+        self.keys = {}
+        for key, name, _mod, tip in KEY_BUTTONS:
+            b = QToolButton(self)
+            b.setText(name)
+            b.setCheckable(True)
+            b.setToolTip(tr(tip))
+            b.setFocusPolicy(Qt.NoFocus)
+            b.toggled.connect(self.hold_keys)
+            self.keys[key] = b
         self.text = ""
         self.gone = 0.0                  # 0: the whole bar shows, 1: clipped away
         self.wanted = True
@@ -69,6 +86,14 @@ class AndroidBar(QWidget):
             self.watch.start()
         self.fit()
         self.tick()
+
+    def hold_keys(self, *_):
+        """The keys whose buttons are down are held for the fingers."""
+        mods = Qt.NoModifier
+        for key, _name, mod, _tip in KEY_BUTTONS:
+            if self.keys[key].isChecked():
+                mods |= mod
+        touch.set_modifiers(mods)
 
     def eventFilter(self, obj, event):
         if obj is self.window_ and event.type() == QEvent.Resize:
@@ -89,6 +114,12 @@ class AndroidBar(QWidget):
             b.setIcon(icons.icon(key, on=icons.INK))
             b.setIconSize(QSize(round(h * ICON_OF_BAR), round(h * ICON_OF_BAR)))
             b.setGeometry(x, 0, h, h - self.line_h)
+        for i, b in enumerate(self.keys.values()):
+            b.setStyleSheet(KEY_STYLE % max(8, round(h * TEXT_OF_BAR)))
+            b.setGeometry(round((len(LEFT_BUTTONS) + 0.3 + i * KEY_OF_BAR) * h), 0, round(KEY_OF_BAR * h), h - self.line_h)
+            b.setVisible(self.window_.width() >= KEYS_ROOM * h)
+            if not b.isVisibleTo(self):
+                b.setChecked(False)
         self.raise_()
         self.clip(self.gone)
         self.update()

@@ -5095,6 +5095,7 @@ class MainWindow(QMainWindow):
             label = tr("攝影機")
         else:
             label = tr("路徑進度") if "path_progress" in values else tr("翻轉") if "flip_h" in values or "flip_v" in values else \
+                tr("縮放和旋轉") if "rotation" in values and "scale" in values else \
                 tr("旋轉") if "rotation" in values else tr("縮放") if "scale" in values else \
                 tr("中心點") if "pivot_x" in values else tr("錨點") if "anchor_x" in values else tr("移動位置")
 

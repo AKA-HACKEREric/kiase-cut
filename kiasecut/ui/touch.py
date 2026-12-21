@@ -12,10 +12,14 @@ as well, and a second finger never arrives; so the touches are taken here and th
 Where enable()'s hold_left says a thing there is only dragged once the finger has been held (the timeline's clips), the hold is
 what lets go of it: the finger lights it (the lit callback: it goes white) and buzzes, and from then on it is dragged; a finger
 that moves before that is a swipe of the view (as in a scroll area), not a drag. The same swipe comes before a right-button hold.
+The mouse events made from a finger carry the keys set_modifiers() was given (Shift, Ctrl, Alt: a tablet has none to hold, the bar
+along its top has a button for each: androidbar.py).
 Beyond that, for a widget given to enable():
   * two fingers pinch (a zoom, as a touchpad's pinch: a native gesture event) and move the view (a scroll, as a touchpad's
     two-finger scroll: a wheel event with pixel motion), both at once if the fingers do both - the views already read those;
     lifting them while still moving lets the scroll glide on and slow down (wheel events of the momentum phase);
+  * where enable() has a grip, a second finger put down while the first holds a thing (it is lit) takes hold of that thing instead: it
+    is scaled, turned and moved by the two fingers till one of them lifts (the preview's clip);
   * two or three fingers put down and lifted together, without moving, are a tap of that many fingers: on_tap(n, f) calls f
     (the main window makes two undo and three redo).
 For a scroll area (enable(viewport, scroll=True); install_scrolling() does that for every one in the program) one finger that
@@ -59,6 +63,7 @@ _TOUCH = (QEvent.TouchBegin, QEvent.TouchUpdate, QEvent.TouchEnd, QEvent.TouchCa
 _finger = False          # the last input was a finger
 _taking_back = False     # the release being sent is no click (taken_back)
 _taps = {}               # number of fingers -> what to call
+_modifiers = Qt.NoModifier                 # the keys a finger's mouse events carry (set_modifiers)
 
 
 def slop():
@@ -72,6 +77,16 @@ def slop():
 def scale():
     """1 for the mouse, FINGER_SCALE when the last thing used was a finger: multiply the sizes that are hit (or drawn to be hit) by it."""
     return FINGER_SCALE if _finger else 1.0
+
+
+def modifiers():
+    return _modifiers
+
+
+def set_modifiers(mods):
+    """The keys (Qt.KeyboardModifiers) held for the fingers from now on."""
+    global _modifiers
+    _modifiers = mods
 
 
 def taken_back():
@@ -98,8 +113,9 @@ def _dist(a, b):
 
 
 class _Gestures(QObject):
-    def __init__(self, widget, scroll=False, hold_right=None, hold_left=None, lit=None, glide_scale=1.0):
+    def __init__(self, widget, scroll=False, hold_right=None, hold_left=None, lit=None, glide_scale=1.0, grip=None):
         super().__init__(widget)
+        self.grip = grip                       # f("begin" / "move" / "end" / "cancel", point, point): two fingers on what was held (enable)
         self.w = widget
         self.glide_scale = glide_scale         # how far the scroll glides on when the fingers lift (0.5: half as far)
         self.hold_right = hold_right           # f(point) -> whether a finger held at point and then moved drags with the RIGHT button
@@ -113,7 +129,7 @@ class _Gestures(QObject):
         self.swiping = False                   # ... and has begun to
         self.swipe_from = QPointF()
         self.grab = None                       # the widget that got the press (it gets the moves and the release too)
-        self.mode = "idle"                      # idle, one (a finger down: the mouse), multi (pinch / scroll / tap)
+        self.mode = "idle"                      # idle, one (a finger down: the mouse), multi (pinch / scroll / tap), grip (see grip), done (it has let go)
         self.hold = QTimer(self)
         self.hold.setSingleShot(True)
         self.hold.setInterval(HOLD_MS)
@@ -177,6 +193,8 @@ class _Gestures(QObject):
                 self._release()
             if self.mode == "one" and not self.swiping:
                 self._lift()
+            if self.mode == "grip":
+                self.grip("cancel", QPointF(), QPointF())
             self.swiping = False
             self._finish()
             return True
@@ -203,6 +221,14 @@ class _Gestures(QObject):
         elif self.mode == "multi" and len(down) >= 2:
             self.peak = max(self.peak, len(down))
             self._pinch(down, now)
+        elif self.mode == "grip":
+            if len(down) >= 2:
+                self.grip("move", down[0].position(), down[1].position())
+            else:                                          # (a finger has lifted: it is let go; the other one does nothing more)
+                self.grip("end", QPointF(), QPointF())
+                self.mode = "done"
+        if self.mode == "done" and not down:
+            self._finish()
         if self.mode == "multi" and not down:
             self._tap_or_glide(now)
             self._finish()
@@ -375,8 +401,13 @@ class _Gestures(QObject):
     def _to_multi(self, down, now):
         self.hold.stop()
         self.defer.stop()
+        holds = self.grip is not None and self.lit_on
         if self.pressed:
             self._lift(taken_back=True)
+        if holds and self.grip("begin", down[0].position(), down[1].position()):
+            self.held, self.tap_t, self.mode = False, 0.0, "grip"
+            haptic.tick()
+            return
         if self.swiping and self.scrolling:
             self._wheel(QPoint(0, 0), Qt.ScrollEnd, self.last)
         self.swiping = self.held = False
@@ -492,20 +523,21 @@ class _Gestures(QObject):
         target = self.grab                                         # (and keeps the moves and the release, as under a mouse)
         local = QPointF(target.mapFrom(self.w, at.toPoint())) if target is not self.w else at
         g = QPointF(target.mapToGlobal(local.toPoint()))
-        self._send(target, QMouseEvent(kind, local, g, button, buttons, Qt.NoModifier))
+        self._send(target, QMouseEvent(kind, local, g, button, buttons, _modifiers))
         if kind == QEvent.MouseButtonRelease:
             self.grab = None
 
 
-def enable(widget, scroll=False, hold_right=None, hold_left=None, lit=None, glide_scale=1.0):
+def enable(widget, scroll=False, hold_right=None, hold_left=None, lit=None, glide_scale=1.0, grip=None):
     """Fingers zoom, scroll and right-click on widget (see the module notes; scroll: widget is a scroll area's viewport;
     hold_right: f(point), true where a finger that is held and then moved drags with the right button, as the timeline's
     selection of time ("late": a finger that moves first is the left button's drag at once, not a swipe - the ruler) - elsewhere on the widget a held finger is the left button's drag, as it is without it); hold_left:
     f(point), true where the thing is dragged only once held, and lit(point, on) lights it from the hold to the lifting
     (a finger that moves first swipes the view); glide_scale: how far the view glides on after two fingers lift (1: as the
-    others, 0.5: half as far).
+    others, 0.5: half as far); grip: f(what, point, point), told of two fingers on what the first one held - "begin" (whether it takes
+    it; else they pinch the view), "move", then "end" or "cancel".
     Returns the helper (kept alive by widget)."""
-    return _Gestures(widget, scroll, hold_right, hold_left, lit, glide_scale)
+    return _Gestures(widget, scroll, hold_right, hold_left, lit, glide_scale, grip)
 
 
 def install_scrolling():

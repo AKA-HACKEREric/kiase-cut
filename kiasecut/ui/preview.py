@@ -477,7 +477,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.setMouseTracking(True)
         self.lit_id = None                      # the clip a finger has held, to be dragged: it is white
         if interactive:                         # (a finger swipes the view; what is on it is picked and dragged only once held)
-            touch.enable(self, hold_left=self._holds, lit=self._light_box)
+            touch.enable(self, hold_left=self._holds, lit=self._light_box, grip=self._grip)
         else:
             touch.enable(self)                  # (fingers: pinch zooms, two fingers move the view)
         self.accept_media = False               # media may be dropped on it (a static compound is open)
@@ -1050,7 +1050,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         if box is not None and not self.mask_mode and not self.multi() and not getattr(box, "group", False):
             return (self._near(box.rot_handle(bk), bm, bk) or self._grabs_anchor(box, bm, bk, Qt.NoModifier)
                     or self._grabs_pivot(box, bm, bk, Qt.NoModifier)
-                    or any(self._near(pt, bm, bk) for _sx, _sy, pt in box.handles()))
+                    or self._side_at(box, bm, bk) is not None)
         return self._gap_at(m, k) is not None
 
     def _light_box(self, pos, on):
@@ -1577,6 +1577,53 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.wrap.start()                                # (endless, as a middle-button drag: the pointer wraps at the edges)
         self.setCursor(Qt.SizeAllCursor)
         self.update()
+
+    GRIP_TURN = 8.0                           # degrees two fingers turn before the clip does: a pinch alone does not tilt it
+
+    def _grip(self, what, a, b):
+        """Two fingers on the selected clip a finger held (touch.py): it is scaled, turned and moved with them - what
+        lay between them stays between them -, shown live; one edit when a finger lifts. Whether it was taken."""
+        if what == "begin":
+            if not self._can_grab("scale"):
+                return False
+            a, b = (QPointF(*self._to_canvas(QPointF(p))) for p in (a, b))
+            box = self.selected_box()
+            d = {"kind": "grip", "box": box, "m0": a, "m": a, "moved": True, "modal": True, "axis": None, "num": "", "mods": Qt.NoModifier,
+                 "angle": 0.0}
+            if box.pxf is not None:                          # (a clip inside groups: in its group's canvas)
+                d.update(self._drag_xf(box, a, self._k()), box=unlift(box))
+                a, b = d["inv"].map(a), d["inv"].map(b)
+            d["from"] = d["to"] = (a, b)
+            self.drag = d
+            self.update()
+            return True
+        d = self.drag
+        if d is None or d["kind"] != "grip":                 # (Esc has put it back meanwhile)
+            return False
+        if what == "move":
+            a, b = (QPointF(*self._to_canvas(QPointF(p))) for p in (a, b))
+            d["to"] = (d["inv"].map(a), d["inv"].map(b)) if "inv" in d else (a, b)
+            self._grab_update()
+        else:
+            self._grab_end(what == "end")
+        return True
+
+    def _grip_values(self, d):
+        """The transform that takes what lay under the two fingers of a _grip to where they are now."""
+        box, (a0, b0), (a1, b1) = d["box"], d["from"], d["to"]
+        r0 = max(math.hypot(b0.x() - a0.x(), b0.y() - a0.y()), 20 * self._kd())
+        f = max(0.02, math.hypot(b1.x() - a1.x(), b1.y() - a1.y()) / r0)
+        turn = math.degrees(math.atan2(b1.y() - a1.y(), b1.x() - a1.x()) - math.atan2(b0.y() - a0.y(), b0.x() - a0.x()))
+        d["angle"] += (turn - d["angle"] + 180) % 360 - 180           # (on from the last: past half a turn it does not jump back)
+        turn = math.copysign(max(0.0, abs(d["angle"]) - self.GRIP_TURN), d["angle"])
+        deg = snap_angle(box.deg + turn, False) if turn else box.deg
+        size = lambda s: math.copysign(max(0.01, abs(s * f)), s or 1.0)
+        rad = math.radians(deg - box.deg)
+        c, s = math.cos(rad) * f, math.sin(rad) * f
+        p, m0, m1 = box.pivot_pt(), (a0 + b0) / 2, (a1 + b1) / 2       # (its pivot stays put when it is scaled and turned: moved to where the fingers take it)
+        x, y = p.x() - m0.x(), p.y() - m0.y()
+        moved = box.shift_vals(m1.x() + c * x - s * y - p.x(), m1.y() + s * x + c * y - p.y())
+        return {"scale": round(size(box.s), 4), "scale_y": round(size(box.sy), 4), "rotation": round(deg, 2), **moved}
 
     def _grab_update(self):
         d = self.drag
@@ -2702,6 +2749,23 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
     def _near(self, a, b, k):
         return math.hypot(a.x() - b.x(), a.y() - b.y()) <= PICK_PX * touch.scale() * k
 
+    def _side_at(self, box, m, k):
+        """The size handle (sx, sy) of box near m, or None: the nearest. For a finger, whose reach is wide, a small clip's handles
+        reach inward only a quarter of its size: what is between them is still the clip, to be held and moved."""
+        near = []
+        for sx, sy, pt in box.handles():
+            if self._near(pt, m, k):
+                near.append((math.hypot(pt.x() - m.x(), pt.y() - m.y()), sx, sy))
+        if not near:
+            return None
+        far, sx, sy = min(near)
+        if touch.scale() > 1 and far > PICK_PX * k and box.contains(m.x(), m.y()):
+            pts = [QPointF(pt) for _x, _y, pt in box.handles()]
+            size = min(max(p.x() for p in pts) - min(p.x() for p in pts), max(p.y() for p in pts) - min(p.y() for p in pts))
+            if far > size / 4:
+                return None
+        return sx, sy
+
     # -- 形狀工具: drag a shape out on the picture (as the design programs do) ---------------------------------------------------
     SHAPE_CLICK = 160.0                       # (a click without a drag: a shape this big, canvas px, centred there)
 
@@ -2901,7 +2965,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             if self._grabs_pivot(box, bm, bk, e.modifiers()):
                 self.drag = {"kind": "pivot", "box": box, "m0": bm, "moved": False, **lx}
                 return
-            side = next(((sx, sy) for sx, sy, pt in box.handles() if self._near(pt, bm, bk)), None)
+            side = self._side_at(box, bm, bk)
             if side is not None:
                 self.drag = {"kind": "scale", "box": box, "m0": bm, "moved": False, "side": side,
                              "others": snap_others(self.visible_boxes(), {box.clip["id"]}), **lx}
@@ -3176,6 +3240,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             if d.get("modal") and self._typed(d) is not None:
                 return "transform", {"rotation": round(box.deg + self._typed(d), 2)}
             return "transform", {"rotation": round(snap_angle(box.deg + a1 - a0, free), 2)}
+        if kind == "grip":                                     # (two fingers)
+            return "transform", self._grip_values(d)
         if kind == "gscale":                                   # S: the scale follows how far the pointer is from the pivot
             c = box.pivot_pt()
             r0 = max(math.hypot(d["m0"].x() - c.x(), d["m0"].y() - c.y()), 30 * self._kd())

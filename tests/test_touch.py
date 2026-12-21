@@ -583,5 +583,81 @@ class OnTheViews(unittest.TestCase):
         s.release(0, QPoint(200, 230), pv).release(1, QPoint(400, 230), pv).commit()
 
 
+class HeldKeys(unittest.TestCase):
+    def tearDown(self):
+        touch.set_modifiers(Qt.NoModifier)
+
+    def test_the_bars_keys_go_with_the_fingers_clicks(self):
+        from PySide6.QtWidgets import QMainWindow
+        from kiasecut.ui.androidbar import AndroidBar
+        win = QMainWindow()
+        win.resize(1358, 907)
+        bar = AndroidBar(win)
+        self.addCleanup(win.close)
+        self.assertTrue(all(b.isVisibleTo(bar) for b in bar.keys.values()))
+        bar.keys["ctrl"].click()
+        bar.keys["shift"].click()
+        self.assertEqual(touch.modifiers(), Qt.ControlModifier | Qt.ShiftModifier)
+        w = Probe()
+        got = []
+        w.mousePressEvent = lambda e: got.append(e.modifiers())
+        w.show()
+        self.addCleanup(w.close)
+        touch.enable(w)
+        s = QTest.touchEvent(w, QTest.createTouchDevice())
+        s.press(0, QPoint(50, 50), w).commit()
+        s.release(0, QPoint(50, 50), w).commit()
+        QTest.qWait(10)
+        self.assertEqual(got, [Qt.ControlModifier | Qt.ShiftModifier])
+        bar.keys["shift"].click()
+        self.assertEqual(touch.modifiers(), Qt.ControlModifier)
+        win.resize(500, 907)                                      # (too narrow for them: none stays held unseen)
+        bar.fit()
+        self.assertEqual(touch.modifiers(), Qt.NoModifier)
+
+
+class GripTest(unittest.TestCase):
+    def setUp(self):
+        self.w = Probe()
+        self.w.show()
+        self.addCleanup(self.w.close)
+        self.told, self.takes = [], True
+
+        def grip(what, a, b):
+            self.told.append((what, a.x(), b.x()))
+            return self.takes
+        self.g = touch.enable(self.w, hold_left=lambda p: True, lit=lambda p, on: None, grip=grip)
+        self.s = QTest.touchEvent(self.w, QTest.createTouchDevice())
+
+    def hold(self):
+        self.s.press(0, QPoint(100, 100), self.w).commit()
+        self.g._held()
+
+    def test_a_second_finger_on_what_is_held_takes_hold_of_it_and_the_view_stays(self):
+        self.hold()
+        self.s.press(1, QPoint(200, 100), self.w).commit()
+        self.s.move(0, QPoint(80, 100), self.w).move(1, QPoint(240, 100), self.w).commit()
+        self.s.stationary(0).release(1, QPoint(240, 100), self.w).commit()
+        self.s.move(0, QPoint(20, 100), self.w).commit()                      # (the finger left does nothing more)
+        self.s.release(0, QPoint(20, 100), self.w).commit()
+        self.assertEqual([t[0] for t in self.told], ["begin", "move", "end"])
+        self.assertEqual(self.told[1], ("move", 80, 240))
+        self.assertFalse([x for x in self.w.log if x[0] in ("pinch", "wheel")])
+        self.assertEqual(self.g.mode, "idle")
+
+    def test_without_the_hold_or_when_it_is_not_taken_two_fingers_pinch_the_view(self):
+        self.s.press(0, QPoint(100, 100), self.w).press(1, QPoint(200, 100), self.w).commit()
+        self.s.move(0, QPoint(50, 100), self.w).move(1, QPoint(250, 100), self.w).commit()
+        self.s.release(0, QPoint(50, 100), self.w).release(1, QPoint(250, 100), self.w).commit()
+        self.assertEqual(self.told, [])
+        self.takes = False
+        self.hold()
+        self.s.press(1, QPoint(200, 100), self.w).commit()
+        self.s.move(0, QPoint(50, 100), self.w).move(1, QPoint(250, 100), self.w).commit()
+        self.assertEqual([t[0] for t in self.told], ["begin"])
+        self.assertEqual(len([x for x in self.w.log if x[0] == "pinch"]), 2)
+        self.s.release(0, QPoint(50, 100), self.w).release(1, QPoint(250, 100), self.w).commit()
+
+
 if __name__ == "__main__":
     unittest.main()

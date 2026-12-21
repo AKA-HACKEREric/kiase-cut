@@ -603,7 +603,7 @@ class GraphView(QGraphicsView):
             return
         if e.button() != Qt.LeftButton:
             return
-        socket = self.socket_near(pos)
+        socket = self.socket_near(pos, radius=(HIT_R + 2) * touch.scale())
         if socket:
             self.start_link(socket, pos)
             return
