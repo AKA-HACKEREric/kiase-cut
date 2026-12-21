@@ -9,7 +9,9 @@ texture / framebuffer / program / buffer / vertex_array / copy_framebuffer / vie
 (multisampled) renderbuffers, a depth attachment, max_samples and textures of 1 or 2 float channels.
 
 The shaders are KiaseCut's own, written as #version 330; program() turns them into #version 300 es.
-ctypes lets go of Python's lock during every call, so a long shader compile does not freeze the other threads.
+A call that can take long (SLOW: a compile, a wait for the card, a transfer) lets go of Python's lock, so the other threads run on;
+the small ones (a uniform, a binding: a thousand or more a frame) keep it - getting it back from a busy UI thread takes up to the
+interpreter's switch interval, each time. What is bound already is not bound again (Context's _unit, _tex2d, _fbo, _vao).
 """
 import ctypes as C
 import re
@@ -32,6 +34,7 @@ GL_ACTIVE_UNIFORMS, GL_UNSIGNED_BYTE, GL_HALF_FLOAT, GL_FLOAT = 0x8B86, 0x1401, 
 GL_TEX_MAG, GL_TEX_MIN, GL_TEX_WRAP_S, GL_TEX_WRAP_T, GL_CLAMP_TO_EDGE, GL_REPEAT = 0x2800, 0x2801, 0x2802, 0x2803, 0x812F, 0x2901
 GL_SWIZZLE = (0x8E42, 0x8E43, 0x8E44, 0x8E45)                  # TEXTURE_SWIZZLE_R, _G, _B, _A
 GL_SWIZZLE_VALUES = {"R": 0x1903, "G": 0x1904, "B": 0x1905, "A": 0x1906, "0": 0, "1": 1}
+GL_SCISSOR_TEST = 0x0C11
 UNPACK_ALIGNMENT, PACK_ALIGNMENT = 0x0CF5, 0x0D05
 SCRATCH_UNIT = 31                                            # texture parameters are set through this unit, so a texture
                                                              # the caller bound with use() stays where it is
@@ -120,6 +123,34 @@ def _gradient_per_uniform(text):
     return text[:fn.end()] + "".join(copies) + text[fn.end():]
 
 
+# any other function that takes an array by value first (rgb_curves: through(float c[128], x)): the Adreno compiler copies the array
+# for every call at every pixel (1328 x 747: 254 ms, where this way takes 2). Each uniform it is called with gets a copy of the function too.
+ARRAY_FN = re.compile(r"^(\w+) (\w+)\((?:const |in )?float (\w+)\[\d+\](?:, ([^)]*))?\)\s*\{(?:([^\n]*)\}\n|(.*?)\n\}\n)", re.S | re.M)
+ARRAY_IS = r"^[ \t]*(?:uniform|const)\s+float\s*(?:\[\d*\]\s*%s\b|%s\s*\[)[^;]*;"
+
+
+def _array_per_uniform(text):
+    for _ in range(8):                                   # (one that calls another: the copies call that with the uniform too)
+        before = text
+        for kind, name, arg, more, line, body in ARRAY_FN.findall(text):
+            inside = line or body + "\n"
+            for a in dict.fromkeys(re.findall(r"\b%s\((\w+)\s*[,)]" % name, text)):
+                made = re.search(ARRAY_IS % (a, a), text, re.M)
+                if made is None or re.search(r"\b%s\b" % a, more + inside):       # (a parameter of the function round the call; a name that hides the array's)
+                    continue
+                copy = f"{kind} {name}_{a}_({more}) {{{re.sub(r'(?<![.\w])%s(?!\w)' % arg, a, inside)}}}\n"
+                fn = next(m for m in ARRAY_FN.finditer(text) if m.group(2) == name)
+                at = fn.end() if fn.end() > made.end() else text.index("\n", made.end()) + 1
+                text = text[:at] + copy + text[at:]
+                text = re.sub(r"\b%s\(%s\s*(?:,\s*|(?=\)))" % (name, a), f"{name}_{a}_(", text)
+        for m in reversed(list(ARRAY_FN.finditer(text))):       # (what nothing calls any more: the Adreno linker chokes on it all the same)
+            if len(re.findall(r"\b%s\(" % m.group(2), text)) == 1:
+                text = text[:m.start()] + text[m.end():]
+        if text == before:
+            break
+    return text
+
+
 # Blender's compatible_mod: an int times a float
 INT_TIMES_FLOAT = ("return a - N * b;", "return a - float(N) * b;")
 PASTE_MACRO = re.compile(r"^#define[ \t]+(\w+)\(\s*(\w+)\s*\)[ \t]*(.*##.*)$", re.M)
@@ -144,7 +175,7 @@ def converted(source):
     if not first.startswith("#version 330"):
         raise GLError(f"expected a #version 330 shader, got {first!r}")
     rest = CURVE_EASE_FN.sub(lambda m: CURVE_EASE_MACRO, rest, count=1).replace(*INT_TIMES_FLOAT)
-    rest = _gradient_per_uniform(_paste_macros(rest))
+    rest = _array_per_uniform(_gradient_per_uniform(_paste_macros(rest)))
     return ES_HEAD + _floats_in_array_constructors(_undefined_as_zero(rest))
 
 
@@ -204,7 +235,11 @@ GL_FUNCS = {
     "glUniform3iv": (None, [i32, i32, vp]), "glUniform4iv": (None, [i32, i32, vp]),
     "glUniformMatrix2fv": (None, [i32, i32, C.c_ubyte, vp]), "glUniformMatrix3fv": (None, [i32, i32, C.c_ubyte, vp]),
     "glUniformMatrix4fv": (None, [i32, i32, C.c_ubyte, vp]),
+    "glInvalidateFramebuffer": (None, [u32, i32, up]), "glScissor": (None, [i32] * 4),
 }
+SLOW = {"glFinish", "glReadPixels", "glTexImage2D", "glTexImage3D", "glTexSubImage2D", "glGenerateMipmap", "glBlitFramebuffer",
+        "glCompileShader", "glLinkProgram", "glGetProgramiv", "glGetShaderiv", "glDrawArrays", "glDrawArraysInstanced",
+        "glDeleteProgram", "glRenderbufferStorageMultisample", "glBufferData"}      # called without Python's lock
 
 
 def _open(names):
@@ -216,17 +251,27 @@ def _open(names):
     raise GLError("no " + names[0] + " here")
 
 
+class _Functions:
+    """The GL functions by name: those of SLOW through a library that lets go of Python's lock, the rest through one that does not."""
+
+    def __init__(self, lib):
+        quick = C.PyDLL(lib._name)
+        for name, (res, args) in GL_FUNCS.items():
+            fn = getattr(lib if name in SLOW else quick, name)
+            fn.restype, fn.argtypes = res, args
+            setattr(self, name, fn)
+
+
 def libs():
     """(egl, gl): the libraries, with every function's types set. Android's own names first."""
     with _lock:
         if not _lib:
             egl = _open(["libEGL.so", "libEGL.so.1"])
             gl = _open(["libGLESv3.so", "libGLESv2.so", "libGLESv2.so.2"])
-            for lib, funcs in ((egl, EGL_FUNCS), (gl, GL_FUNCS)):
-                for name, (res, args) in funcs.items():
-                    fn = getattr(lib, name)
-                    fn.restype, fn.argtypes = res, args
-            _lib["egl"], _lib["gl"] = egl, gl
+            for name, (res, args) in EGL_FUNCS.items():
+                fn = getattr(egl, name)
+                fn.restype, fn.argtypes = res, args
+            _lib["egl"], _lib["gl"] = egl, _Functions(gl)
         return _lib["egl"], _lib["gl"]
 
 
@@ -282,6 +327,9 @@ class Context:
         self.garbage = []                    # (delete function, name) of objects dropped without release(): see Context.collect
         self._make_current()
         self.program_in_use = 0
+        self._unit, self._tex2d = None, {}   # the active texture unit; unit -> the 2D texture bound there
+        self._fbo = self._vao = None         # the framebuffer (for drawing and reading) and the vertex array that are bound; None: not known
+        self._scissor = None                 # the scissor box in force
         self._viewport, self._blend = (0, 0, 0, 0), (ONE, ZERO)
         self.info = {k: (gl.glGetString(v) or b"").decode() for k, v in (("vendor", 0x1F00), ("renderer", 0x1F01),
                                                                          ("version", 0x1F02))}
@@ -306,12 +354,58 @@ class Context:
         while bin_:
             fn, glo = bin_.pop()
             try:
-                if fn == "glDeleteProgram":
-                    self.gl.glDeleteProgram(glo)
-                else:
-                    getattr(self.gl, fn)(1, C.byref(C.c_uint(glo)))
+                self.delete(fn, glo)
             except Exception:
                 pass
+
+    def delete(self, fn, glo):
+        """Delete the object glo with the GL function named fn, and forget where it was bound: the card unbinds it, and gives its number
+        to the next one made."""
+        if fn == "glDeleteProgram":
+            self.gl.glDeleteProgram(glo)
+            return
+        getattr(self.gl, fn)(1, C.byref(C.c_uint(glo)))
+        if fn == "glDeleteTextures":
+            for unit in [u for u, t in self._tex2d.items() if t == glo]:
+                del self._tex2d[unit]
+        elif fn == "glDeleteFramebuffers" and self._fbo == glo:
+            self._fbo = None
+        elif fn == "glDeleteVertexArrays" and self._vao == glo:
+            self._vao = None
+
+    def bind_texture(self, unit, glo):
+        if self._tex2d.get(unit) == glo:
+            return                                       # (the active unit stays: _bind() asks for its own)
+        self.active(unit)
+        self.gl.glBindTexture(GL_TEXTURE_2D, glo)
+        self._tex2d[unit] = glo
+
+    def active(self, unit):
+        if self._unit != unit:
+            self.gl.glActiveTexture(GL_TEXTURE0 + unit)
+            self._unit = unit
+
+    def bind_framebuffer(self, glo):
+        if self._fbo != glo:
+            self.gl.glBindFramebuffer(GL_FRAMEBUFFER, glo)
+            self._fbo = glo
+
+    def bind_vertices(self, glo):
+        if self._vao != glo:
+            self.gl.glBindVertexArray(glo)
+            self._vao = glo
+
+    def scissor_to(self, box):
+        """Draw only inside box (x, y, w, h), or everywhere (None)."""
+        if box == self._scissor:
+            return
+        if box is None:
+            self.gl.glDisable(GL_SCISSOR_TEST)
+        else:
+            if self._scissor is None:
+                self.gl.glEnable(GL_SCISSOR_TEST)
+            self.gl.glScissor(*box)
+        self._scissor = box
 
     def _make_current(self):
         if not self.egl.eglMakeCurrent(self.dpy, self.surface, self.surface, self.ctx):
@@ -346,8 +440,10 @@ class Context:
 
     @viewport.setter
     def viewport(self, v):
-        self._viewport = tuple(int(x) for x in v)
-        self.gl.glViewport(*self._viewport)
+        v = tuple(int(x) for x in v)
+        if v != self._viewport:
+            self._viewport = v
+            self.gl.glViewport(*v)
 
     def enable(self, flags):
         self.gl.glEnable(flags)
@@ -410,9 +506,13 @@ class Context:
             finally:
                 between.release()
             return
+        w, h = src.size
+        if target.size == src.size:
+            target.discard()                                 # (every px of it is written)
+        self.scissor_to(None)                                # (a scissor cuts a blit too)
         gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, src.glo)
         gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.glo)
-        w, h = src.size
+        self._fbo = None
         gl.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, 0x2600)
 
 
@@ -455,12 +555,11 @@ class Texture:
     height = property(lambda self: self.size[1])
 
     def _bind(self):
-        self.ctx.gl.glActiveTexture(GL_TEXTURE0 + SCRATCH_UNIT)
-        self.ctx.gl.glBindTexture(GL_TEXTURE_2D, self.glo)
+        self.ctx.bind_texture(SCRATCH_UNIT, self.glo)
+        self.ctx.active(SCRATCH_UNIT)
 
     def use(self, location=0):
-        self.ctx.gl.glActiveTexture(GL_TEXTURE0 + location)
-        self.ctx.gl.glBindTexture(GL_TEXTURE_2D, self.glo)
+        self.ctx.bind_texture(location, self.glo)
 
     @property
     def filter(self):
@@ -533,7 +632,7 @@ class Texture:
         if self._fbo is not None:
             self._fbo.release()
         if self.glo:
-            self.ctx.gl.glDeleteTextures(1, C.byref(C.c_uint(self.glo)))
+            self.ctx.delete("glDeleteTextures", self.glo)
             self.glo = 0
 
 
@@ -568,11 +667,11 @@ class Texture3D:
                         C.c_char_p(data) if data is not None else None)
 
     def _bind(self):
-        self.ctx.gl.glActiveTexture(GL_TEXTURE0 + SCRATCH_UNIT)
+        self.ctx.active(SCRATCH_UNIT)
         self.ctx.gl.glBindTexture(self.GL_TEXTURE_3D, self.glo)
 
     def use(self, location=0):
-        self.ctx.gl.glActiveTexture(GL_TEXTURE0 + location)
+        self.ctx.active(location)
         self.ctx.gl.glBindTexture(self.GL_TEXTURE_3D, self.glo)
 
     @property
@@ -606,7 +705,7 @@ class Texture3D:
 
     def release(self):
         if self.glo:
-            self.ctx.gl.glDeleteTextures(1, C.byref(C.c_uint(self.glo)))
+            self.ctx.delete("glDeleteTextures", self.glo)
             self.glo = 0
 
 
@@ -639,8 +738,11 @@ class Renderbuffer:
 
     def release(self):
         if self.glo:
-            self.ctx.gl.glDeleteRenderbuffers(1, C.byref(C.c_uint(self.glo)))
+            self.ctx.delete("glDeleteRenderbuffers", self.glo)
             self.glo = 0
+
+
+_COLOR = (u32 * 1)(GL_COLOR_ATTACHMENT0)
 
 
 class Framebuffer:
@@ -651,8 +753,9 @@ class Framebuffer:
         tex = self.attachments[0] if self.attachments else depth
         self.size, self.dtype = (max(1, tex.size[0] >> level), max(1, tex.size[1] >> level)), tex.dtype
         self.samples = getattr(tex, "samples", 0)
+        self._scissor = None
         self.glo = _gen(gl.glGenFramebuffers)
-        gl.glBindFramebuffer(GL_FRAMEBUFFER, self.glo)
+        ctx.bind_framebuffer(self.glo)
         for att in self.attachments[:1]:
             if isinstance(att, Renderbuffer):
                 gl.glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, att.glo)
@@ -669,12 +772,31 @@ class Framebuffer:
     height = property(lambda self: self.size[1])
 
     def use(self):
-        self.ctx.gl.glBindFramebuffer(GL_FRAMEBUFFER, self.glo)
+        self.ctx.bind_framebuffer(self.glo)
         self.ctx.viewport = (0, 0, *self.size)
+        self.ctx.scissor_to(self._scissor)
+
+    @property
+    def scissor(self):
+        return self._scissor
+
+    @scissor.setter
+    def scissor(self, box):
+        """Only this box (x, y, w, h) of it is drawn on from now on (None: all of it), as moderngl has it."""
+        self._scissor = None if box is None else tuple(int(v) for v in box)
+        if self.ctx._fbo == self.glo:
+            self.ctx.scissor_to(self._scissor)
+
+    def discard(self):
+        """What it holds is not needed any more: every px of it is about to be drawn over. A tablet's card draws in tiles, and reads the
+        old picture into each of them first unless it is told so."""
+        self.ctx.bind_framebuffer(self.glo)
+        self.ctx.gl.glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, _COLOR)
 
     def clear(self, red=0.0, green=0.0, blue=0.0, alpha=0.0, depth=1.0):
         gl = self.ctx.gl
-        gl.glBindFramebuffer(GL_FRAMEBUFFER, self.glo)
+        self.ctx.bind_framebuffer(self.glo)
+        self.ctx.scissor_to(None)                                      # (all of it is cleared; use() puts its scissor back)
         gl.glClearColor(red, green, blue, alpha)
         bits = GL_COLOR_BUFFER_BIT
         if self.depth is not None:                                     # (as moderngl: the depth too, when there is one)
@@ -688,7 +810,7 @@ class Framebuffer:
             raise GLError(f"reading {components} components as {dtype}")
         gl = self.ctx.gl
         w, h = self.size
-        gl.glBindFramebuffer(GL_FRAMEBUFFER, self.glo)
+        self.ctx.bind_framebuffer(self.glo)
         if dtype == self.dtype and dtype == "f1":                        # (a float target is read as floats, ES has no more)
             out = np.empty((h, w, 4), np.uint8)
             gl.glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, out.ctypes.data)
@@ -712,7 +834,7 @@ class Framebuffer:
         dst = (C.c_char * (w * h * DTYPES[dtype][3])).from_buffer(buffer)
         if dtype == self.dtype == "f1":
             gl = self.ctx.gl
-            gl.glBindFramebuffer(GL_FRAMEBUFFER, self.glo)
+            self.ctx.bind_framebuffer(self.glo)
             gl.glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, C.addressof(dst))
             return
         data = self.read(components, dtype)
@@ -729,7 +851,7 @@ class Framebuffer:
 
     def release(self):
         if self.glo:
-            self.ctx.gl.glDeleteFramebuffers(1, C.byref(C.c_uint(self.glo)))
+            self.ctx.delete("glDeleteFramebuffers", self.glo)
             self.glo = 0
 
 
@@ -762,7 +884,7 @@ class Buffer:
 
     def release(self):
         if self.glo:
-            self.ctx.gl.glDeleteBuffers(1, C.byref(C.c_uint(self.glo)))
+            self.ctx.delete("glDeleteBuffers", self.glo)
             self.glo = 0
 
 
@@ -770,6 +892,7 @@ class Uniform:
     def __init__(self, program, name, loc, gltype, size):
         self.program, self.name, self.loc, self.size = program, name, loc, size
         self.letter, self.count = UNIFORM_TYPES.get(gltype, (None, 1))
+        self.room = None                     # (one value of several numbers is put in here: a numpy array for each took longer than the call)
 
     @property
     def value(self):
@@ -787,6 +910,16 @@ class Uniform:
             else:
                 gl.glUniform1i(self.loc, int(v))
             return
+        if self.size == 1 and type(v) in (tuple, list) and len(v) == self.count:
+            if self.room is None:
+                self.room = ((C.c_float if self.letter in "fm" else C.c_int) * self.count)()
+            try:
+                self.room[:] = v
+            except TypeError:                                # (numpy's own integers, nested rows)
+                pass
+            else:
+                self._send(1, self.room)
+                return
         arr = np.ascontiguousarray(v, dtype=np.float32 if self.letter in "fm" else np.int32).ravel()
         self._set(arr, min(self.size, arr.size // self.count))
 
@@ -796,11 +929,14 @@ class Uniform:
         self._set(arr, min(self.size, arr.size // self.count))
 
     def _set(self, arr, n):
+        self._send(n, arr.ctypes.data)
+
+    def _send(self, n, at):
         gl = self.program.ctx.gl
         if self.letter == "m":
-            getattr(gl, f"glUniformMatrix{round(self.count ** 0.5)}fv")(self.loc, n, 0, arr.ctypes.data)
+            getattr(gl, f"glUniformMatrix{round(self.count ** 0.5)}fv")(self.loc, n, 0, at)
         else:
-            getattr(gl, f"glUniform{self.count}{self.letter}v")(self.loc, n, arr.ctypes.data)
+            getattr(gl, f"glUniform{self.count}{self.letter}v")(self.loc, n, at)
 
 
 class Program:
@@ -882,7 +1018,7 @@ class VertexArray:
         gl = self.gl = ctx.gl
         self.ctx, self.program = ctx, program
         self.glo = _gen(gl.glGenVertexArrays)
-        gl.glBindVertexArray(self.glo)
+        ctx.bind_vertices(self.glo)
         self.vertices = 0
         for buf, fmt, *names in content:
             parts = []                                       # (floats of an attribute, or None for padding, bytes)
@@ -904,11 +1040,11 @@ class VertexArray:
                         gl.glVertexAttribPointer(loc, n, GL_FLOAT, 0, stride, C.c_void_p(offset) if offset else None)
                 offset += nbytes
             self.vertices = buf.size // stride
-        gl.glBindVertexArray(0)
+        ctx.bind_vertices(0)
 
     def render(self, mode=TRIANGLE_STRIP, vertices=-1, first=0, instances=-1):
         self.ctx.use_program(self.program.glo)
-        self.gl.glBindVertexArray(self.glo)
+        self.ctx.bind_vertices(self.glo)
         count = self.vertices if vertices < 0 else vertices
         if instances < 0:
             self.gl.glDrawArrays(mode, first, count)
@@ -926,5 +1062,5 @@ class VertexArray:
 
     def release(self):
         if self.glo:
-            self.gl.glDeleteVertexArrays(1, C.byref(C.c_uint(self.glo)))
+            self.ctx.delete("glDeleteVertexArrays", self.glo)
             self.glo = 0

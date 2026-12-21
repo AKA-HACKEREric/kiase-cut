@@ -1878,6 +1878,8 @@ class Engine:
             if part:
                 x0, y0 = max(0, int(part[0])), max(0, int(part[1]))
                 dst_fbo.scissor = (x0, y0, max(1, min(tw, int(math.ceil(part[2]))) - x0), max(1, min(th, int(math.ceil(part[3]))) - y0))
+            elif hasattr(dst_fbo, "discard"):             # (gles.py: every px is drawn, the tiles need not be filled with the old picture)
+                dst_fbo.discard()
             read.use(0)
             src.use(1)
             if ex is not None:
