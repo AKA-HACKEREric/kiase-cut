@@ -332,7 +332,8 @@ class Builder:
     # -- effects ----------------------------------------------------------------------------------
     def visual(self, c, f0, f1, clip_start_us, base=None, disp=None, off=0, size=None):
         """qtblend (+ shape) effects for a visual clip covering frames [f0, f1).
-        base: on-screen size at scale 1 (default: the frame, which MLT fits media into)."""
+        base: on-screen size at scale 1 (default: the frame). qtblend stretches the clip's own picture over the rect
+        (distort), so a picture or a video gets its size fitted into the frame, not the frame's."""
         tf = c.get("transform", {})
         x, y, sc = tf.get("x", 0.0), tf.get("y", 0.0), tf.get("scale", 1.0)
         scy = tf.get("scale_y", sc)
@@ -521,7 +522,7 @@ class Builder:
             else:
                 src = self.proxy(m["path"], m["width"], m["height"])
             pid = self.media_producer(src, "image", track)
-            return pid, 0, length, f0, self.visual(c, f0, f1, s_us, None, (bw, bh))
+            return pid, 0, length, f0, self.visual(c, f0, f1, s_us, (bw, bh), (bw, bh))
         if t in ("video", "audio"):
             m = c["media"]
             src_in = self.fr(c["source_start_us"]) + head
@@ -529,8 +530,8 @@ class Builder:
             fx = self.audio(c, f0, f1, s_us, src_in)
             if t == "video":
                 fit = min(self.W / m["width"], self.H / m["height"])
-                fx = self.visual(c, f0, f1, s_us, None, (m["width"] * fit, m["height"] * fit),
-                                 src_in) + fx
+                fitted = (m["width"] * fit, m["height"] * fit)
+                fx = self.visual(c, f0, f1, s_us, fitted, fitted, src_in) + fx
             return pid, src_in, length, f0, fx
         if t == "compound":
             comp = c["compound"]
