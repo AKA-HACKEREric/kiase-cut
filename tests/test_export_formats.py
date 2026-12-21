@@ -148,7 +148,11 @@ class ExportFormatTests(unittest.TestCase):
                 continue
             out, _ = self.export(f"colour-{key}{formats.get(key).ext}", {"format": key})
             v = [s for s in probe(out) if s["codec_type"] == "video"][0]
-            self.assertEqual((v.get("color_space"), v.get("color_range")), ("bt709", "tv"), key)
+            # (ProRes has no range in its frames, nor MOV's colr box: it is limited range by definition. A newer ffprobe says "tv",
+            #  ffmpeg 6.1 - Ubuntu 24.04's, the CI machine's - says nothing; the Y and V below show the range all the same)
+            ranges = ("tv", None) if key.startswith("mov_prores") else ("tv",)
+            self.assertEqual(v.get("color_space"), "bt709", key)
+            self.assertIn(v.get("color_range"), ranges, key)
             r = subprocess.run([FFMPEG, "-v", "error", "-i", out, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv444p", "-"],
                                capture_output=True)
             y, v_ = r.stdout[(H // 2) * W + W // 2], r.stdout[2 * W * H + (H // 2) * W + W // 2]    # (the middle: in the red)
