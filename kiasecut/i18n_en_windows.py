@@ -2032,7 +2032,6 @@ TEXTS = {
     "筆刷": 'Brush',
     "筆刷大小": 'Brush size',
     "線圈到的範圍太大（像是整個背景），只留線蓋到的地方": 'The line takes in too much (like the whole background): only what the line covers is used',
-    "路徑邊緣一根根的細毛、半透明的部分：另外存成一張很小的灰階圖，疊在路徑旁邊（專案裡只有這一張點陣）；關掉就只有路徑": "The fine, half-see-through hairs at the path's edge: kept as one small grey picture next to the path (the only bitmap in the project); off: only the path",
     "髮絲": 'Hair',
     "點一下：AI 找出點到的整個東西。左鍵留下，右鍵（或 Alt + 左鍵）去掉": 'Click: the AI finds the whole thing you clicked. Left button keeps it, right button (or Alt + left) takes it away',
     "點選": 'Click',

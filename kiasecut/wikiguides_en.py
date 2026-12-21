@@ -450,6 +450,14 @@ Compounds and groups are mixed inside first, then come outside as one clip. What
 <li><b>Order and color</b>: drag names left and right to reorder (this only changes the mixer, not the tracks on the timeline). Right-click a name to change its color, rename it, or delete the selected buses at once.</li>
 </ul>
 <p>A track's volume can be set on the timeline too: right-click the track's name ▸ Track volume… and type it in dB (−60 or lower is silent).</p>
+<h3>Recording</h3>
+<ul>
+<li>Press the <b>R</b> button in a sound track's header on the timeline to arm that track (hold and drag across several to arm them together); an armed track shows the microphone's level under its header.</li>
+<li>{{key:play.record|Shift+R}} (Play menu ▸ Record) records from the playhead: the other tracks play as usual, and the microphone is not played back. Press it again, or Space, to stop.</li>
+<li>While recording, a red clip on the track grows its waveform as you go; recording carries on past the end of the timeline. Where a clip is already in the way, the new recording goes on a new sound track right below and the clip that was there is left alone.</li>
+<li>The recorded files are in a folder of their own inside the project's Media folder and in the library's Recordings folder (for a project not saved yet, they are moved there at its first save).</li>
+<li>Right-click the header ▸ Recording input picks the microphone for that track; "Count-in before recording" in Settings ▸ Habits counts 1 to 3 seconds down before it starts.</li>
+</ul>
 <h3>Effects</h3>
 <ul>
 <li>"+ Add effect" adds to the end of the effect chain, which is processed from top to bottom; ↑↓ change the order.</li>
