@@ -693,6 +693,40 @@ class Tints(unittest.TestCase):
             self.assertTrue(seen, key)
         self.assertLessEqual(worst, 2.0)                      # (the SVG reader rounds a see-through outline cut by its mask more than once)
 
+    def test_a_shape_squeezed_one_way_is_drawn_that_way(self):
+        """A line stretched far wider than it is high is not a square picture of which a few rows show: the squeezed side
+        is drawn at what shows of it (8192 x 8192, 268 MB each, were more than the pictures kept: drawn again every frame)."""
+        from PIL import Image
+        r = render.Renderer()
+        q = r.tint_of(self.shape("path.pen", color=self.KEYED), 0)[0]              # (300 x 180)
+        square = r.tint_picture(q, 4000.0, 2400.0)                                 # (as it is: its own proportions)
+        self.assertEqual((square.width(), square.height()), (4096, 2458))
+        wide = r.tint_picture(q, 4000.0, 20.0)
+        self.assertEqual((wide.width(), wide.height()), (4096, 128))               # (twice the step 20 px are drawn at)
+        self.assertEqual(r.tint_picture(q, 4000.0, 24.0).cacheKey(), wide.cacheKey())
+        self.assertEqual(r.tint_picture(q, 4000.0, 400.0).cacheKey(), square.cacheKey())    # (not four times too big: as it was)
+        a = np.asarray(Image.fromarray(pixels(square)[..., 0].astype(np.uint8)).resize((4096, 128), Image.BOX), float)
+        b = pixels(wide)[..., 0].astype(float)
+        self.assertLess(float(abs(a - b).mean()), 1.0)                             # (the square, squeezed: the same coverage)
+        tall = r.tint_picture(q, 20.0, 4000.0)
+        self.assertEqual((tall.width(), tall.height()), (128, 2458))          # (the long side as it was: by the longer side shown, in the shape's proportions)
+
+    def test_every_size_past_the_most_is_one_picture(self):
+        """Pictures of a shape are never longer than svgimage.MAX_PX: every size asked for past that is the same picture, kept once."""
+        from kiasecut import svgimage
+        self.assertEqual(render.kept_side(4096, 300), 4096)
+        self.assertEqual(render.kept_side(8192, 300), "most")
+        self.assertEqual(render.kept_side(5793, 300, 200), "most")                  # (with what the outline adds it is past it)
+        self.assertEqual(render.kept_side(131072, 130), render.kept_side(262144, 130))
+        r = render.Renderer()
+        q = dict(r.tint_of(self.shape("shape.star", color=self.KEYED), 0)[0], w=64, h=64)
+        a, b = r.asset(q, 20000.0, 20000.0), r.asset(q, 90000.0, 90000.0)
+        self.assertEqual(max(a.width(), a.height()), svgimage.MAX_PX)
+        self.assertEqual(a.cacheKey(), b.cacheKey())
+        self.assertNotEqual(r.asset(q, 3000.0, 3000.0).cacheKey(), a.cacheKey())
+        t = r.tint_picture(q, 20000.0, 20000.0)
+        self.assertEqual(t.cacheKey(), r.tint_picture(q, 90000.0, 90000.0).cacheKey())
+
     @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
     def test_shapes_coloured_as_they_are_drawn_are_the_same_picture(self):
         p = project.new(1280, 720, 30.0)

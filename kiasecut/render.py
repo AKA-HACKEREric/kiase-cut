@@ -192,6 +192,7 @@ AHEAD_WORKERS = 2                # (three, and two seconds ahead: a part that be
 AHEAD_LEFT_FRAMES = 4            # a picture nothing has wanted for this many frames is dropped (the playhead went elsewhere)
 AHEAD_KEPT_FRAMES = 30           # ... and one whose clip has been showing this long without drawing it
 STAND_IN = os.environ.get("KIASECUT_STANDIN", "1") != "0"     # (Renderer.image; 0: a played frame waits for its pictures' levels too)
+TINT_SQUEEZED = 4                # (Renderer.tint_picture) a side of a shape's picture this many times what shows of it is drawn smaller
 IMAGES_OVER = 1.5                # the pictures the frame before drew are kept until the cache is this many times its budget
 
 
@@ -406,6 +407,14 @@ def raster_side(w, h):
     return math.ceil(2 ** (max(12, math.ceil(2 * math.log2(max(w, h, 1)) - 1e-9)) / 2))
 
 
+def kept_side(side, long, pad=0.0):
+    """What a vector picture drawn at raster_side `side` is kept under: side itself, or one name for every side at which
+    the picture would be longer than svgimage.MAX_PX (long: the longer of the drawing's own sides, pad: what is added to
+    it) - it is drawn MAX_PX long then, the same picture whatever was asked for. A line stretched 26 000 to 200 000 px
+    wide as it grew was kept as a new 8192 x 8192 picture (268 MB) at every step, six of them drawn again for each frame."""
+    return "most" if (long + pad) * side / max(long, 1) >= svgimage.MAX_PX else side
+
+
 def frame_geometry(width, height, margin=0.0, region=None):
     """(w, h of the frame in px, where the canvas's top left is in it, rect): a canvas drawn width x height with margin (a
     fraction of it more on every side) or only the part region (left, top, right, bottom: fractions of the canvas); rect is the
@@ -525,7 +534,7 @@ class Renderer:
             text, fade = assets.svg(p, self.editing), round(assets.fade_distance(p), 3)
             if kept is not None and kept[0] is p and kept[2] is not None:
                 self._asset_at[id(p)] = (p, (text, fade), ("svg", self.editing))
-        key = ("asset", text, side, fade)                # (邊緣淡出 is not in the SVG's text)
+        key = ("asset", text, kept_side(side, max(p["w"], p["h"]), 2 * assets.overflow(p)), fade)     # (邊緣淡出 is not in the SVG's text)
         im = self.images.get(key)
         if im is None:
             k = side / max(p["w"], p["h"], 1)
@@ -1426,7 +1435,7 @@ class Renderer:
         stays sharp however far it is zoomed."""
         if svgimage.is_svg(path):
             side = raster_side(w, h)
-            key = (path, side)
+            key = (path, kept_side(side, 1))
             im = self.images.get(key)
             if im is None:
                 try:
@@ -1656,12 +1665,26 @@ class Renderer:
             kept = self._tints[id(q)] = (q, (assets.svg(white, part="fill") if q.get("fill", True) else None,
                                              assets.svg(white, part="stroke") if assets.stroked(q) else None))
         fill, line = kept[1]
-        key = ("tint", fill, line, side)
+        k = side / max(q["w"], q["h"], 1)
+        pad = 2 * assets.overflow(q)
+        size = ((q["w"] + pad) * k, (q["h"] + pad) * k)
+        # a shape shown far smaller one way than the other - a line stretched 100 000 px wide and 25 high - is drawn that
+        # way: its picture was a square of 8192 (268 MB, of which 25 rows' worth showed; six of them were more than the
+        # pictures kept, and each was drawn again for every frame: 1 - 3 s a frame). The side it is squeezed along is drawn
+        # at twice the step it shows at, when the square's is TINT_SQUEEZED times that or more; the card stretches the
+        # picture over the shape's frame either way.
+        most = min(1.0, svgimage.MAX_PX / max(size[0], size[1], 1))
+        drawn = [size[0] * most, size[1] * most]
+        squeezed = False
+        for i, (shown, own) in enumerate(((w, q["w"]), (h, q["h"]))):
+            enough = 2 * raster_side(shown * (1 + pad / max(own, 1)), 1)
+            if drawn[i] >= TINT_SQUEEZED * enough:
+                drawn[i], squeezed = enough, True
+        key = ("tint", fill, line, kept_side(side, max(q["w"], q["h"]), pad), (drawn[0], drawn[1]) if squeezed else None)
         im = self.images.get(key)
         if im is None:
-            k = side / max(q["w"], q["h"], 1)
-            pad = 2 * assets.overflow(q)
-            size = ((q["w"] + pad) * k, (q["h"] + pad) * k)
+            if squeezed:
+                size = drawn
             parts = [svgimage.raster_text(text, *size) if text else None for text in (fill, line)]
             first = next((x for x in parts if x is not None), None)
             if first is None:                                # (neither: nothing of it shows)
