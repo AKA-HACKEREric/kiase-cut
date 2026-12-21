@@ -1657,7 +1657,8 @@ class Inspector(QWidget):
         if prop and self.clip_ids and self.menu_extender is not None:
             self.menu_extender(menu, list(self.clip_ids), prop)
         menu.exec(spin.lineEdit().mapToGlobal(pos))
-        menu.deleteLater()
+        if shiboken6.isValid(menu):                      # (the item chosen may have made the panel again: the field and its menu are gone)
+            menu.deleteLater()
 
     def _inst_menu(self, w, prop):
         """The right-click menu of a component parameter's field (text, colour, picture, check box): its usual one, then the

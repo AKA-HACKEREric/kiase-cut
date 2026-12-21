@@ -706,7 +706,8 @@ class EffectsPanel(QWidget):
         if self.ids and self.menu_extender is not None:
             self.menu_extender(menu, list(self.ids), self._real_prop(prop))
         menu.exec(spin.lineEdit().mapToGlobal(pos))
-        menu.deleteLater()
+        if isValid(menu):                                # (the item chosen may have made the panel again: the field and its menu are gone)
+            menu.deleteLater()
 
     def _check_menu(self, box, prop):
         """A check box's right-click menu: in a component, 設為元件參數 (a 勾選 parameter that switches it)."""
@@ -720,7 +721,8 @@ class EffectsPanel(QWidget):
         self.menu_extender(menu, list(self.ids), self._real_prop(prop))
         if not menu.isEmpty():
             menu.exec(box.mapToGlobal(pos))
-        menu.deleteLater()
+        if isValid(menu):
+            menu.deleteLater()
 
     def _link_menu(self, field, group, name):
         """綁定全局參數 on the right-click of a filter's colour, menu, words or font."""
