@@ -2545,6 +2545,8 @@ class MainWindow(QMainWindow):
 
     def default_location(self):
         s = self.settings().value("project_dir")
+        if s and self.app_only(str(s)):                     # (remembered before the app might use the shared storage)
+            s = os.path.join(self.app_root(), "Projects").replace("\\", "/")
         if s and os.path.isdir(str(s)):
             return self.projects_root(str(s))
         docs = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation) or os.path.expanduser("~")
@@ -2563,6 +2565,19 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
         return root
+
+    def app_only(self, folder):
+        """Android: whether folder is a projects folder in the app's own storage (what was at hand before the user allowed
+        "all files access"; Android deletes it along with the app) that the shared Documents can take the place of: it is
+        empty, and the user did not choose it."""
+        if sys.platform != "android" or not androidfs.documents() or \
+                self.settings().value("project_dir_chosen") in (True, "true"):
+            return False
+        own = QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+        folder = os.path.abspath(folder)
+        if not own or not folder.startswith(os.path.abspath(own) + os.sep):
+            return False
+        return not os.path.isdir(folder) or not os.listdir(folder)
 
     def projects_root(self, folder):
         """The projects folder: what 設定 or the manager's ✎ chose. A folder left behind by the old way (every opened project made its folder
