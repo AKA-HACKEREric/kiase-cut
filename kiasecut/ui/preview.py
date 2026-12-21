@@ -275,7 +275,21 @@ in vec2 pos; in vec2 uv; out vec2 v_uv;
 void main() { v_uv = uv; gl_Position = vec4(pos, 0.0, 1.0); }"""
 QUAD_FRAG = """#version 330
 uniform sampler2D t; in vec2 v_uv; out vec4 c;
-void main() { c = vec4(texture(t, v_uv).rgb, 1.0); }"""
+void main() {
+    vec2 ex = dFdx(v_uv), ey = dFdy(v_uv);
+    vec2 size = vec2(textureSize(t, 0));
+    int n = int(clamp(ceil(max(length(ex * size), length(ey * size))), 1.0, 6.0));
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            vec2 o = (vec2(float(i), float(j)) + 0.5) / float(n) - 0.5;
+            sum += texture(t, v_uv + ex * o.x + ey * o.y).rgb;
+        }
+    }
+    c = vec4(sum / float(n * n), 1.0);
+}"""
+# (shown smaller than it is: each px the average of the texels it covers, a grid of smoothed reads - one read alone skips
+# most of them, and a small thing that moves, a particle, a thin line, flickers and jumps from px to px)
 
 
 # 預覽用 GPU 繪圖 when the setting was never touched. Not on a tablet: Qt paints what lies under a QOpenGLWidget again each
