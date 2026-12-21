@@ -42,7 +42,7 @@ import time
 
 import numpy as np
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QThread, Signal, Slot
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
@@ -704,6 +704,13 @@ class Worker(QObject):
     def _stop_sink(sink):
         if sink is not None:
             sink.stop()
+            # this thread runs no Qt event loop (run() never returns to it), and a sound output tidies up after itself through
+            # events posted to its own thread: never delivered, every play / stop left ~18 of the system's handles open (Windows:
+            # measured, and none with this). Only this thread's events - on the UI thread its own loop delivers them.
+            app = QCoreApplication.instance()
+            if app is not None and QThread.currentThread() is not app.thread():
+                QCoreApplication.sendPostedEvents(None, 0)
+                QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         return None
 
     def _close_scrub(self):
