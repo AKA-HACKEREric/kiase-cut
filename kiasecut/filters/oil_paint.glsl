@@ -122,15 +122,14 @@ vec4 anisotropic(vec2 uv) {
     float envelope = (1.5 * PI) / float(SECTORS);
     float cross_overlap = (centre_overlap + cos(envelope)) / sq(sin(envelope));
 
-    vec4 mean_c[8], mean_c2[8];
-    float wsum[8];
+    // The eight sectors as matrices, a column each: sectors 0 - 3 and 4 - 7. A pixel and the one across the centre go into opposite
+    // sectors with the same weight, so both halves have the same sums of weights. (Arrays of 8, written in a loop, were kept in slow
+    // memory by a tablet's card: 96 ms a frame where this takes 77.)
     vec4 centre = original(uv);
     float centre_w = 1.0 / float(SECTORS) / (stride * stride);
-    for (int k = 0; k < SECTORS; k++) {
-        mean_c[k] = centre * centre_w;
-        mean_c2[k] = centre * centre * centre_w;
-        wsum[k] = centre_w;
-    }
+    vec4 wsum = vec4(centre_w);
+    mat4 c_a = outerProduct(centre, wsum), c_b = c_a;
+    mat4 c2_a = outerProduct(centre * centre, wsum), c2_b = c2_a;
     int nj = min(CAP, int(floor(bounds.y / stride))), ni = min(CAP, int(floor(bounds.x / stride)));     // (only the steps inside the bounds: a small ellipse does not walk all of CAP)
     for (int jj = 0; jj <= nj; jj++) {
         float j = float(jj) * stride;
@@ -140,38 +139,31 @@ vec4 anisotropic(vec2 uv) {
             vec2 dp = inv_ellipse * vec2(i, j);
             float len2 = dot(dp, dp);
             if (len2 > 1.0) continue;
-            float sw[8];
             vec2 poly = centre_overlap - cross_overlap * sq(dp);
-            sw[0] = sq(max(0.0, dp.y + poly.x));
-            sw[2] = sq(max(0.0, -dp.x + poly.y));
-            sw[4] = sq(max(0.0, -dp.y + poly.x));
-            sw[6] = sq(max(0.0, dp.x + poly.y));
             vec2 rp = 0.70710678118 * vec2(dp.x - dp.y, dp.x + dp.y);
             vec2 rpoly = centre_overlap - cross_overlap * sq(rp);
-            sw[1] = sq(max(0.0, rp.y + rpoly.x));
-            sw[3] = sq(max(0.0, -rp.x + rpoly.y));
-            sw[5] = sq(max(0.0, -rp.y + rpoly.x));
-            sw[7] = sq(max(0.0, rp.x + rpoly.y));
-            float sws = sw[0] + sw[1] + sw[2] + sw[3] + sw[4] + sw[5] + sw[6] + sw[7];
-            float radial = exp(-PI * len2) / sws;
+            vec4 wa = max(vec4(0.0), vec4(dp.y + poly.x, rp.y + rpoly.x, -dp.x + poly.y, -rp.x + rpoly.y));
+            vec4 wb = max(vec4(0.0), vec4(-dp.y + poly.x, -rp.y + rpoly.x, dp.x + poly.y, rp.x + rpoly.y));
+            wa *= wa;
+            wb *= wb;
+            float radial = exp(-PI * len2) / (dot(wa, vec4(1.0)) + dot(wb, vec4(1.0)));
+            wa *= radial;
+            wb *= radial;
             vec4 up = at(uv, vec2(i, j)), lo = at(uv, -vec2(i, j));
             vec4 up2 = up * up, lo2 = lo * lo;
-            for (int k = 0; k < SECTORS; k++) {
-                float w = sw[k] * radial;
-                wsum[k] += w;
-                mean_c[k] += up * w;
-                mean_c2[k] += up2 * w;
-                int other = (k + SECTORS / 2) % SECTORS;
-                wsum[other] += w;
-                mean_c[other] += lo * w;
-                mean_c2[other] += lo2 * w;
-            }
+            wsum += wa + wb;
+            c_a += outerProduct(up, wa) + outerProduct(lo, wb);
+            c_b += outerProduct(up, wb) + outerProduct(lo, wa);
+            c2_a += outerProduct(up2, wa) + outerProduct(lo2, wb);
+            c2_b += outerProduct(up2, wb) + outerProduct(lo2, wa);
         }
     }
     float total = 0.0;
     vec4 acc = vec4(0.0);
     for (int k = 0; k < SECTORS; k++) {
-        vec4 m = mean_c[k] / wsum[k], m2 = mean_c2[k] / wsum[k];
+        bool first_half = k < 4;
+        int col = k % 4;
+        vec4 m = (first_half ? c_a[col] : c_b[col]) / wsum[col], m2 = (first_half ? c2_a[col] : c2_b[col]) / wsum[col];
         vec4 variance = abs(m2 - m * m);
         float sd = dot(sqrt(variance.rgb), vec3(1.0));
         float w = 1.0 / pow(max(0.02, sd), 16.0 * sharpness * sharpness);   // (the socket's 0 - 1 reaches Blender's shader as 16 x square)
