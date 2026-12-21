@@ -20,7 +20,7 @@ APP = QGuiApplication.instance() or QGuiApplication([])
 S = 1_000_000
 try:
     fx.make_context()
-    HAVE_GL = not fx.use_gles()
+    HAVE_GL = True
 except Exception:
     HAVE_GL = False
 

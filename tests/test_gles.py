@@ -120,6 +120,30 @@ class StateTest(unittest.TestCase):
             pic.release() if i % 2 else None
             del pic
 
+    def test_planes_of_bytes(self):
+        """A video picture's planes: one and two bytes a pixel, rows of any width."""
+        self.reads["t"].value = 0
+        for n, data in ((1, bytes(range(9))), (2, bytes(range(18)))):
+            tex = self.ctx.texture((3, 3), n)
+            tex.filter = (gles.NEAREST, gles.NEAREST)
+            tex.write(data)
+            fbo = self.ctx.framebuffer([self.ctx.texture((3, 3), 4)])
+            fbo.use()
+            tex.use(0)
+            self.vr.render(gles.TRIANGLE_STRIP)
+            got = np.frombuffer(fbo.read(), np.uint8).reshape(-1, 4)
+            self.assertEqual(got[:, :n].tobytes(), data)
+
+    def test_the_framebuffer_in_use(self):
+        self.fbo.use()
+        self.assertIs(self.ctx.fbo, self.fbo)
+        other = self.ctx.framebuffer([self.ctx.texture((2, 2), 4)])       # (made, not used: moderngl says the same)
+        self.assertIs(self.ctx.fbo, self.fbo)
+        other.use()
+        self.assertIs(self.ctx.fbo, other)
+        other.release()
+        self.assertIsNone(self.ctx.fbo)
+
     def test_discard_then_draw(self):
         self.paint((1.0, 1.0, 1.0, 1.0))
         self.fbo.discard()

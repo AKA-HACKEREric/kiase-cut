@@ -16,6 +16,7 @@ interpreter's switch interval, each time. What is bound already is not bound aga
 import ctypes as C
 import re
 import threading
+import weakref
 
 import numpy as np
 
@@ -42,8 +43,9 @@ SCRATCH_UNIT = 31                                            # texture parameter
 # dtype -> (internal format, pixel type, numpy dtype, bytes per pixel)
 DTYPES = {"f1": (0x8058, GL_UNSIGNED_BYTE, np.uint8, 4), "f2": (0x881A, GL_HALF_FLOAT, np.float16, 8),
           "f4": (0x8814, GL_FLOAT, np.float32, 16)}
-# textures of fewer channels (float only: shadows.py's depth pair): (dtype, components) -> (internal format, format)
-FEW = {("f2", 1): (0x822D, 0x1903), ("f2", 2): (0x822F, 0x8227), ("f4", 1): (0x822E, 0x1903), ("f4", 2): (0x8230, 0x8227)}
+# textures of fewer channels (bytes: the planes of a video picture; floats: shadows.py's depth pair): (dtype, components) -> (internal format, format)
+FEW = {("f1", 1): (0x8229, 0x1903), ("f1", 2): (0x822B, 0x8227),
+       ("f2", 1): (0x822D, 0x1903), ("f2", 2): (0x822F, 0x8227), ("f4", 1): (0x822E, 0x1903), ("f4", 2): (0x8230, 0x8227)}
 
 # GLSL uniform types: gl type -> (letter of the glUniform call, numbers in one value)
 UNIFORM_TYPES = {0x1406: ("f", 1), 0x8B50: ("f", 2), 0x8B51: ("f", 3), 0x8B52: ("f", 4),
@@ -330,6 +332,7 @@ class Context:
         self._unit, self._tex2d = None, {}   # the active texture unit; unit -> the 2D texture bound there
         self._fbo = self._vao = None         # the framebuffer (for drawing and reading) and the vertex array that are bound; None: not known
         self._scissor = None                 # the scissor box in force
+        self._used = None                    # a weak reference to the framebuffer last used (fbo)
         self._viewport, self._blend = (0, 0, 0, 0), (ONE, ZERO)
         self.info = {k: (gl.glGetString(v) or b"").decode() for k, v in (("vendor", 0x1F00), ("renderer", 0x1F01),
                                                                          ("version", 0x1F02))}
@@ -444,6 +447,12 @@ class Context:
         if v != self._viewport:
             self._viewport = v
             self.gl.glViewport(*v)
+
+    @property
+    def fbo(self):
+        """The framebuffer last used (Framebuffer.use), as moderngl's: None when it is gone."""
+        got = self._used() if self._used is not None else None
+        return got if got is not None and got.glo else None
 
     def enable(self, flags):
         self.gl.glEnable(flags)
@@ -772,6 +781,7 @@ class Framebuffer:
     height = property(lambda self: self.size[1])
 
     def use(self):
+        self.ctx._used = weakref.ref(self)
         self.ctx.bind_framebuffer(self.glo)
         self.ctx.viewport = (0, 0, *self.size)
         self.ctx.scissor_to(self._scissor)

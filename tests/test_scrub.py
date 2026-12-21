@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -121,7 +122,6 @@ class ScrubTests(unittest.TestCase):
         kept = [n for n in os.listdir(folder) if n.startswith("keys-")]
         self.assertEqual(kept, [f"keys-{proxies.key(self.path)}.json"])
         scrub._times.clear()                         # another run: read from the folder, not from the file
-        from unittest import mock
         with mock.patch.object(scrub, "read", side_effect=AssertionError("read again")):
             self.assertEqual(self.keys(folder), [0, 1_000_000, 2_000_000])
 
@@ -162,7 +162,6 @@ class ScrubTests(unittest.TestCase):
 
     def test_before_the_key_frames_are_known_the_frame_is_read_as_for_a_jump(self):
         r = self.readers()
-        from unittest import mock
         with mock.patch.object(scrub, "before", lambda *a: None):
             self.assertIsNone(r.scrub(self.path, round(47 * S / 30), 640, 360))
         self.assertEqual(len(r.kept.pictures), 0)
@@ -183,6 +182,42 @@ class ScrubTests(unittest.TestCase):
         r = self.readers()
         for n, t in zip((0, 24, 48, 72), keys):
             self.assertEqual(self.frame_of(r._one(path, t, 640, 360, inf, None)), n)
+        for yuv in (False, True):                    # the same from one ffmpeg, those after it and then those before it
+            r = self.readers(yuv)
+            with mock.patch.object(scrub, "times", lambda *a: keys), mock.patch.object(r, "_one", side_effect=AssertionError("one by one")):
+                got = r.scrub(path, keys[2] + 5, 640, 360)
+                self.assertEqual((self.frame_of(got[0]), got[1]), (48, False))
+                self.finish(r)
+                run = r.keys
+                for n, t in zip((0, 24, 48, 72), keys):
+                    self.assertEqual(self.frame_of(r.scrub(path, t + 5, 640, 360)[0]), n)
+                self.assertIs(r.keys, run)               # (all of them were there: no other ffmpeg)
+
+    def finish(self, r):
+        end = time.time() + 30
+        while not r.keys.ended and time.time() < end:
+            time.sleep(0.01)
+
+    def test_key_frames_there_already_are_not_decoded_again(self):
+        self.keys()
+        r = self.readers()
+        r.scrub(self.path, round(75 * S / 30), 640, 360)
+        self.finish(r)
+        first = r.keys
+        r._take_keys()
+        self.assertEqual(sorted(k for _g, k in r.kept.pictures), [0, 30, 60])
+        r.scrub(self.path, round(5 * S / 30), 640, 360)
+        self.assertIs(r.keys, first)
+        r.kept.pictures.clear(), r.kept.frames.clear()
+        r.scrub(self.path, round(35 * S / 30), 640, 360)
+        self.assertIsNot(r.keys, first)
+
+    def test_a_run_that_gives_nothing_leaves_it_to_one_picture(self):
+        self.keys()
+        r = self.readers()
+        with mock.patch.object(videoreader.KeyRun, "command", staticmethod(lambda *a: [find_ffmpeg(), "-v", "quiet", "-i", "no such file"])):
+            img, exact = r.scrub(self.path, round(47 * S / 30), 640, 360)
+        self.assertEqual((self.frame_of(img), exact), (30, False))
 
     def test_a_stream_at_the_frame_reads_on(self):
         self.keys()
@@ -239,7 +274,6 @@ class PlayerVideoTests(unittest.TestCase):
 
     def worker(self, **kw):
         from types import SimpleNamespace
-        from unittest import mock
         from kiasecut.ui import player
         readers = mock.Mock()
         readers.get.return_value = None

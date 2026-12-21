@@ -36,15 +36,18 @@ Exports, the CPU renderer, files that are not 4:2:0 (a 4:4:4 screen recording wo
 get RGBA pictures as before.
 
 Dragging (Readers.scrub, scrub.py): while the playhead is dragged the preview takes the key frame before the frame asked for -
-one picture decoded by an ffmpeg of its own - and pictures it already has (Readers.kept); the frame itself comes when the drag
-rests.
+one picture decoded by an ffmpeg that goes on to the key frames round it in the background (KeyRun; where a card decodes, by one of
+its own) - and pictures it already has (Readers.kept); the frame itself comes when the drag rests.
 
 Readers belong to one thread (the player's worker, or an export): each makes its own.
 """
+import bisect
 import collections
+import io
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -62,10 +65,11 @@ FOLLOW_S = 0.5                # a request this soon after an earlier one (same f
 MAX_STREAMS = 6
 ENGINE = sys.platform != "android"      # (Android has no MLT engine: a jump starts a stream too)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-PIPE_SIZE = 1031 if sys.platform.startswith("linux") else 0          # (fcntl's F_SETPIPE_SZ)
+PIPE_SIZE = 1031 if sys.platform.startswith(("linux", "android")) else 0          # (fcntl's F_SETPIPE_SZ)
 WIN_PIPE_MAX = 36 << 20       # the largest pipe asked of Windows (a 4K RGBA picture is 32 MB)
 PUMP_AHEAD = 3                # frames a stream's thread reads ahead of the renderer
 PART_AHEAD_S = 0.5            # this long before the end of a part of a proxy, the next part's stream is started
+KEYS_ON = 12                  # a key frame decoded for a drag: this many from it on are decoded by the same ffmpeg, then as many before it
 SCRUB_READ_ON = 12            # while dragging, a stream this few frames before the one asked for reads on to it
 
 _info = {}
@@ -398,6 +402,121 @@ class Stream:
             pass
 
 
+class KeyRun:
+    """Key frames of a file decoded one after another by one ffmpeg, for dragging over them: starting it is nearly all that one costs
+    (a tablet: 240 ms for the first, 20 for each after it). spans: [(first, last + 1), ...] indexes into `times` (scrub.times), one ffmpeg
+    each, in turn; what is decoded waits in `done` for the renderer's thread (take)."""
+
+    def __init__(self, path, times, spans, w, h, inf, yuv):
+        self.path, self.times, self.spans, self.w, self.h, self.inf, self.yuv = path, times, list(spans), w, h, inf, yuv
+        self.what = (path, w, h, yuv)
+        self.done = collections.deque()      # (index of the key frame, its picture)
+        self.span = self.spans.pop(0)        # what is being decoded: (the next one, the end)
+        self.cv = threading.Condition()
+        self.closed = self.ended = False
+        self.proc = None
+        threading.Thread(target=self._work, name="video-keys", daemon=True).start()
+
+    @staticmethod
+    def command(path, us, n, w, h, inf, yuv):
+        cmd = Stream.command(path, us, w, h, inf["fps"], None, inf["matrix"], None, inf["codec"], yuv)
+        at = cmd.index("-ss")
+        cmd[at:at] = ["-threads", "1", "-skip_frame", "nokey", "-noaccurate_seek"]
+        cmd[cmd.index("-v") + 1] = "info"                        # (showinfo tells which time each picture is of)
+        cmd[1:1] = ["-hide_banner", "-nostats"]
+        cmd[cmd.index("-vf") + 1] += ",showinfo=checksum=0"
+        at = cmd.index("-fps_mode")                              # (no picture made up for the frames left out)
+        cmd[at:at + 4] = ["-fps_mode", "passthrough", "-frames:v", str(n)]
+        return cmd
+
+    def _work(self):
+        try:
+            while True:
+                self._run(*self.span)
+                with self.cv:
+                    if self.closed or not self.spans:
+                        return
+                    self.span = self.spans.pop(0)
+        except (OSError, ValueError):                            # (closed under it; no ffmpeg)
+            pass
+        finally:
+            with self.cv:
+                self.ended = True
+                self.cv.notify_all()
+
+    def _run(self, first, end):
+        size = YuvImage.size(self.w, self.h) if self.yuv else self.w * self.h * 4
+        proc = subprocess.Popen(self.command(self.path, self.times[first], end - first, self.w, self.h, self.inf, self.yuv), bufsize=0,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+        with self.cv:
+            self.proc = proc
+            if self.closed:
+                proc.kill()
+        out, said, half = proc.stdout, io.BufferedReader(proc.stderr), 0.5 * US / self.inf["fps"]
+        try:
+            while True:
+                data = bytearray(size)
+                view, got = memoryview(data), 0
+                while got < size:
+                    n = out.readinto(view[got:])
+                    if not n:
+                        return
+                    got += n
+                us = None
+                for line in said:
+                    m = re.search(rb"pts_time:\s*(-?[\d.]+)", line)
+                    if m:
+                        us = self.times[first] + float(m.group(1)) * US
+                        break
+                if us is None:
+                    return
+                i = bisect.bisect_left(self.times, us - half)
+                if not first <= i < end or abs(self.times[i] - us) > half:
+                    continue                                     # (no key frame the file's index names)
+                if self.yuv:
+                    img = YuvImage(self.w, self.h, self.yuv["matrix"], self.yuv["full"], data)
+                else:
+                    img = QImage(data, self.w, self.h, self.w * 4, QImage.Format_RGBA8888).copy()
+                with self.cv:
+                    if self.closed:
+                        return
+                    self.done.append((i, img))
+                    self.span = (i + 1, end)
+                    self.cv.notify_all()
+        finally:
+            proc.kill()
+            out.close()
+            said.close()
+            proc.wait()
+
+    def take(self):
+        """[(time of the key frame, its picture)] decoded since the last time."""
+        with self.cv:
+            got = [(self.times[i], img) for i, img in self.done]
+            self.done.clear()
+        return got
+
+    def coming(self, i):
+        """Whether key frame i is one the ffmpeg running now gets to."""
+        with self.cv:
+            return not self.ended and self.span[0] <= i < self.span[1]
+
+    def wait(self, i):
+        """Until key frame i is decoded, or it is clear that it will not be."""
+        until = time.monotonic() + STALL_S
+        with self.cv:
+            while (not self.ended and self.span[0] <= i < self.span[1] and not any(k == i for k, _img in self.done)
+                   and time.monotonic() < until):
+                self.cv.wait(0.5)
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            self.done.clear()
+            if self.proc is not None:
+                self.proc.kill()
+
+
 class Readers:
     def __init__(self, proxy_dir=None, preview=False):
         self.preview = preview               # the preview's: pictures read smaller than the file may be scaled by the card's decoder
@@ -410,6 +529,7 @@ class Readers:
         self.no_gpu = set()                  # files the GPU could not decode: CPU from then on
         self.recent = {}                     # path -> the last few source times asked for
         self.frame = 0                       # counts the frames drawn (next_frame); 0: not counted
+        self.keys = None                     # the KeyRun of the file dragged over last
 
     def through_proxy(self, path, w, h, us=0):
         """(the file to read, whether it is a proxy, the source time in microseconds its first frame is at): the preview proxy of
@@ -516,6 +636,7 @@ class Readers:
             return None
         group, (sw, sh), yuv = self._group(path, inf, w, h)
         frame = self._frame(inf, us)
+        self._take_keys()
         img = self.kept.get(group, frame)
         if img is not None:
             return img, True
@@ -535,11 +656,47 @@ class Readers:
         near = self.kept.nearest(group, first, frame) or self.kept.nearest(keys, first, first)
         if near is not None:
             return near[1], False
-        img = self._one(path, key_us, sw, sh, inf, yuv)
+        img = self._key(path, key_us, sw, sh, inf, yuv)
+        if img is None:
+            img = self._one(path, key_us, sw, sh, inf, yuv)
         if img is None:
             return None
         self.kept.put(keys, first, img)
         return img, False
+
+    def _take_keys(self):
+        """The key frames decoded meanwhile go to the kept pictures."""
+        run = self.keys
+        if run is not None:
+            for us, img in run.take():
+                self.kept.put((run.path, run.w, run.h, bool(run.yuv), "key"), self._frame(run.inf, us), img)
+
+    def _key(self, path, us, w, h, inf, yuv):
+        """The picture of the key frame at source time us, and those round it in the background (KeyRun): None where the card decodes
+        the file (it is quick), or when that key frame did not come."""
+        if alpha_decoder(inf) or (path not in self.no_gpu and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"])):
+            return None
+        times = scrub.times(path, self.proxy_dir)
+        if not times:
+            return None
+        i = min(bisect.bisect_left(times, us), len(times) - 1)
+        run = self.keys
+        if run is None or run.what != (path, w, h, yuv) or not run.coming(i):
+            if run is not None:
+                run.close()
+            size = YuvImage.size(w, h) if yuv else w * h * 4
+            n = max(1, min(KEYS_ON, self.kept.limit // size // 3))                   # (never so many that they push each other out)
+            group = (path, w, h, bool(yuv), "key")
+            have = {k for k in range(max(0, i - n), min(len(times), i + n)) if self.kept.get(group, self._frame(inf, times[k])) is not None}
+            end, start = i + 1, i                                                    # (up to the first one there already, both ways)
+            while end < min(len(times), i + n) and end not in have:
+                end += 1
+            while start > max(0, i - n) and start - 1 not in have:
+                start -= 1
+            run = self.keys = KeyRun(path, times, [(i, end)] + ([(start, i)] if start < i else []), w, h, inf, yuv)
+        run.wait(i)
+        self._take_keys()
+        return self.kept.get((path, w, h, bool(yuv), "key"), self._frame(inf, times[i]))
 
     def _one(self, path, us, w, h, inf, yuv):
         """The picture of the key frame at source time us (scrub.before's), from an ffmpeg that decodes only it; None when it
@@ -549,6 +706,8 @@ class Readers:
               and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
         cmd = Stream.command(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"], yuv)
         cmd[cmd.index("-f"):cmd.index("-f")] = ["-frames:v", "1"]
+        if not hw:                                           # (decoding on many threads, ffmpeg gives its first picture only once each has one:
+            cmd[cmd.index("-ss"):cmd.index("-ss")] = ["-threads", "1"]       # a tablet 260 ms, this way 190)
         size = YuvImage.size(w, h) if yuv else w * h * 4
         try:
             raw = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20,
@@ -625,6 +784,9 @@ class Readers:
         return img
 
     def close(self):
+        if self.keys is not None:
+            self.keys.close()
+            self.keys = None
         for s in self.streams:
             s.close()
         self.streams.clear()
