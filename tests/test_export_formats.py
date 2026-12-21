@@ -140,6 +140,27 @@ class ExportFormatTests(unittest.TestCase):
             titles = [s.get("tags", {}).get(tag) for s in probe(out) if s["codec_type"] == "audio"]
             self.assertEqual(titles, ["混音", "01 旁白", "02 音樂_BGM"])
 
+    def test_yuv_formats_are_bt709_and_say_so(self):
+        """The red picture is BT.709's red (Y 63, V 240), not BT.601's (Y 81) that a player would show as another red, and
+        the file is marked."""
+        for key in ("mp4_h264", "mp4_h265", "mov_prores", "mov_prores4444", "webm_vp9", "mkv_ffv1"):
+            if not formats.usable(formats.get(key)):
+                continue
+            out, _ = self.export(f"colour-{key}{formats.get(key).ext}", {"format": key})
+            v = [s for s in probe(out) if s["codec_type"] == "video"][0]
+            self.assertEqual((v.get("color_space"), v.get("color_range")), ("bt709", "tv"), key)
+            r = subprocess.run([FFMPEG, "-v", "error", "-i", out, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv444p", "-"],
+                               capture_output=True)
+            y, v_ = r.stdout[(H // 2) * W + W // 2], r.stdout[2 * W * H + (H // 2) * W + W // 2]    # (the middle: in the red)
+            self.assertLess(abs(y - 63), 4, (key, y))
+            self.assertGreater(v_, 232, (key, v_))
+
+    def test_rgb_formats_are_left_alone(self):
+        for key, alpha in (("mov_qtrle", False), ("mov_png", True), ("mkv_ffv1", True), ("png_seq", True), ("gif", False)):
+            args = formats.video_args(formats.get(key), {}, (W, H), alpha)
+            self.assertNotIn("-vf", args, key)
+            self.assertNotIn("-colorspace", args, key)
+
     def test_stem_alone_is_its_track(self):
         p = self.proj()
         view = dict(p, fps=float(FPS))

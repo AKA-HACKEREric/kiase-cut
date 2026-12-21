@@ -105,8 +105,27 @@ def stem_codec(ext):
     return get(ext.lstrip(".")).audio
 
 
+BT709 = ("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv")
+
+
+def bt709(args):
+    """args, with the picture turned from RGB to its YUV pixel format the BT.709 way, and the file saying so. Left to
+    itself ffmpeg uses BT.601's numbers and says nothing: a player takes an unmarked HD file for BT.709, and shows every
+    colour a little off (a pure green came out darker and bluer). RGB formats are as they were."""
+    if "-pix_fmt" not in args or not args[args.index("-pix_fmt") + 1].startswith("yuv"):
+        return args
+    i = args.index("-pix_fmt")
+    how = (f"scale=out_color_matrix=bt709:out_range=tv,format={args[i + 1]},"
+           "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv")
+    return [*args[:i], "-vf", how, *args[i:], *BT709]
+
+
 def video_args(fmt, opts, size, alpha):
     """ffmpeg arguments that encode the picture (rgba frames in) as fmt; alpha: keep transparency."""
+    return bt709(_video_args(fmt, opts, size, alpha))
+
+
+def _video_args(fmt, opts, size, alpha):
     crf = int(opts.get("crf", 18))
     k = fmt.key
     if k == "mp4_h264":
