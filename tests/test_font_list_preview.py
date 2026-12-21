@@ -1,4 +1,5 @@
-"""The long lists (a text clip's fonts, a text node's, a 字體 node's; the groups side by side of 混合模式, a filter's, a node's grouped menu): ↑ ↓ in its search box step through the fonts (not the timeline's 剪輯點 keys) and the text shows each
+"""The long lists (a text clip's fonts, a text node's, a 字體 node's; the groups side by side of 混合模式, a filter's, a node's grouped menu;
+an image / video mask's pictures): ↑ ↓ in its search box step through the fonts (not the timeline's 剪輯點 keys) and the text shows each
 at once; Esc puts the font back with no edit made, Enter makes the shown one the font (one undo step)."""
 import os
 import shutil
@@ -68,6 +69,7 @@ class FontListPreview(unittest.TestCase):
     def open_list(self):
         box = self.win.inspector.widgets["font"]
         self.assertGreater(box.count(), 24, "needs the long list")
+        QTest.mouseMove(box)
         QTest.mouseClick(box, Qt.LeftButton)
         wait(0.1)
         field = QApplication.focusWidget()
@@ -119,6 +121,18 @@ class FontListPreview(unittest.TestCase):
         wait(0.3)
         self.assertEqual((self.font(), self.shown()), (before, before))
         self.assertEqual(len(self.win.history.undo_stack), undo)
+
+    def test_keys_lead_over_a_resting_mouse(self):
+        """The mouse rests on the list and Page Down scrolls other rows under it: the row the keys went to stays the one shown."""
+        box, field = self.open_list()
+        self.hover(box, 2)
+        QTest.keyClick(field, Qt.Key_PageDown)
+        wait(0.3)
+        pop = box.popup
+        self.assertEqual(pop.list.currentRow(), 2 + 13)
+        self.assertEqual(self.shown(), box.itemData(pop.rows[15]))
+        QTest.keyClick(field, Qt.Key_Escape)
+        wait(0.3)
 
     def test_hover_then_click_chooses(self):
         undo = len(self.win.history.undo_stack)
@@ -278,6 +292,7 @@ class GroupMenuPreview(unittest.TestCase):
 
     def open_combo(self, box):
         def go():
+            QTest.mouseMove(box)
             QTest.mouseClick(box, Qt.LeftButton)
             wait(0.1)
             return box.popup
@@ -308,6 +323,104 @@ class GroupMenuPreview(unittest.TestCase):
             wait(0.1)
             return nd.group_menu
         self.check(go, f"fx:{self.graph}", key)
+
+
+
+class MaskMediaPreview(unittest.TestCase):
+    """An image / video mask's list (opened as the searchable list however short): the mouse resting on a picture, or the keys
+    stepping to it, shows the mask cut with it; Esc puts the one before back, a click / Enter chooses (one undo step)."""
+
+    def setUp(self):
+        import subprocess
+        from PIL import Image
+        from kiasecut.build import find_ffmpeg
+        from kiasecut.ui.main_window import MainWindow
+        self.tmp = library.norm(tempfile.mkdtemp(prefix="maskprev-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.file = self.tmp + "/one/one.kiasecut.json"
+        os.makedirs(self.tmp + "/one")
+        pics, vids = [], []
+        for i, size in enumerate(((64, 32), (32, 64), (48, 48))):
+            path = f"{self.tmp}/pic{i}.png"
+            Image.new("RGBA", size, (255, 255, 255, 255 if i % 2 else 128)).save(path)
+            pics.append(path)
+        for i, size in enumerate(("64x32", "32x64")):
+            path = f"{self.tmp}/vid{i}.mp4"
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=size={size}:rate=10:duration=1",
+                            "-pix_fmt", "yuv420p", path], check=True)
+            vids.append(path)
+        p = project.new(640, 360, 30)
+        workspace.ensure_info(p, self.file)
+        library.add_files(p, pics + vids)
+        a = edit.add_text(p, 0, "image")
+        b = edit.add_text(p, 0, "video")
+        self.img_clip = a["id"] if isinstance(a, dict) else a
+        self.vid_clip = b["id"] if isinstance(b, dict) else b
+        edit.set_mask(p, self.img_clip, "image")
+        edit.set_mask_image(p, self.img_clip, pics[0], 64, 32)
+        edit.set_mask(p, self.vid_clip, "video")
+        edit.set_mask_video(p, self.vid_clip, vids[0], 64, 32, 1_000_000)
+        workspace.save(p, self.file, backup=False)
+        self.win = w = MainWindow()
+        self.addCleanup(self.close_window)
+        w.resize(1400, 900)
+        w.show()
+        w.activateWindow()
+        self.assertTrue(w.open_path(self.file))
+        wait()
+
+    close_window = FontListPreview.close_window
+
+    def held(self, cid, key):
+        """(what the project has, what the preview draws with) of the clip's mask."""
+        c = edit.find(self.win.container(), cid)[1]
+        return c["mask"].get(key), self.win.sync.holds.clip(c, self.win.clip_time(cid))["mask"].get(key)
+
+    def check(self, cid, widget, key):
+        w = self.win
+        w.timeline.set_selection({cid}, cid)
+        wait()
+        box = w.mask_panel.widgets[widget]
+        before, undo = self.held(cid, key)[0], len(w.history.undo_stack)
+
+        def open_list():
+            QTest.mouseMove(box)                               # (the mouse goes to the box to click it, as a hand's does)
+            QTest.mouseClick(box, Qt.LeftButton)
+            wait(0.1)
+            self.assertIsNotNone(getattr(box, "popup", None), "a short list opens as the searchable one too")
+            return box.popup
+
+        pop = open_list()                                      # the mouse rests on another picture: shown, not chosen
+        n = next(r for r in range(pop.list.count()) if box.itemData(pop.rows[r]) not in ("", before))
+        QTest.mouseMove(pop.list.viewport(), pop.list.visualItemRect(pop.list.item(n)).center())
+        wait(0.3)
+        other = box.itemData(pop.rows[n])
+        self.assertEqual(self.held(cid, key), (before, other))
+        self.assertNotEqual(self.held(cid, "w")[1] / self.held(cid, "h")[1], self.held(cid, "w")[0] / self.held(cid, "h")[0],
+                            "the mask takes the shown picture's proportions")
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Escape)
+        wait(0.3)
+        self.assertEqual(self.held(cid, key), (before, before))
+        self.assertEqual(self.held(cid, "w")[0], self.held(cid, "w")[1])
+        self.assertEqual(len(w.history.undo_stack), undo)
+        pop = open_list()                                      # the keys step to it, Enter chooses it
+        box_field = QApplication.focusWidget()
+        while box.itemData(pop.rows[pop.list.currentRow()]) != other:
+            QTest.keyClick(box_field, Qt.Key_Down)
+        wait(0.1)
+        self.assertEqual(self.held(cid, key), (before, other))
+        QTest.keyClick(box_field, Qt.Key_Return)
+        wait(0.6)
+        self.assertEqual(self.held(cid, key), (other, other))
+        self.assertEqual(self.held(cid, "w")[0], self.held(cid, "w")[1])
+        self.assertEqual(len(w.history.undo_stack), undo + 1)
+        self.assertFalse(any(k[0] == cid for k in w.sync.holds.values), "nothing of it is held after the choice")
+
+    def test_image_mask(self):
+        self.check(self.img_clip, "mask_image", "image")
+
+    def test_video_mask(self):
+        self.check(self.vid_clip, "mask_video", "video")
 
 
 if __name__ == "__main__":

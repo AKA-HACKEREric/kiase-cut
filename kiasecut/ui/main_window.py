@@ -681,6 +681,7 @@ class MainWindow(QMainWindow):
         mp.ghostChosen.connect(self.set_mask_ghost)
         mp.maskImageChosen.connect(self.on_mask_image)
         mp.maskVideoChosen.connect(self.on_mask_video)
+        mp.maskMediaPreviewed.connect(self.preview_mask_media)
         mp.maskTrackChosen.connect(lambda ids, tid: self.apply_each(
             "遮罩軌道", lambda lvl, cid: edit.set_mask_track(lvl, cid, tid, self.level_size()), ids))
         mp.matteRegionChosen.connect(lambda _on: self._update_matte_region())
@@ -8065,8 +8066,40 @@ class MainWindow(QMainWindow):
         return [(it["path"], it.get("name") or os.path.basename(it["path"]))
                 for it in library.lib(self.proj)["items"] if it.get("kind") == "video" and it.get("path")]
 
+    MASK_MEDIA = ("image", "img_w", "img_h", "video", "vid_w", "vid_h", "vid_dur", "w", "h")
+
+    def preview_mask_media(self, ids, kind, path):
+        """The image / video mask of clips ids shown with the file at path (its list stepped through, the mouse resting on one): held,
+        not an edit; cancel_live("panel") puts it back, on_mask_image / on_mask_video let it go as they make the edit."""
+        cache = self.__dict__.setdefault("_mask_probed", {})
+        if path not in cache:                                # (a video is probed once, not each time the mouse comes back to it)
+            try:
+                cache[path] = library.probe(path) if os.path.exists(path) else {}
+            except Exception:
+                cache[path] = {}
+        info, level, items = cache[path], self.container(), []
+        if kind == "video" and info.get("kind") != "video":
+            return
+        for cid in ids:
+            try:
+                c = edit.find(level, cid)[1]
+                if (c.get("mask") or {}).get("kind") != kind:
+                    continue
+                fields = edit.mask_media_fields(c, kind, path, info.get("width"), info.get("height"), info.get("duration_us"))
+            except edit.EditError:
+                continue
+            items += [(cid, "mask", k, v) for k, v in fields.items()]
+        if items:
+            self.sync.hold_whole(items, "panel")
+            self.push_view()
+            self.show_held()
+
+    def _release_mask_media(self, ids):
+        self.sync.release([(cid, "mask", k) for cid in ids for k in self.MASK_MEDIA])
+
     def on_mask_video(self, ids, path):
         """A video mask's video: one of the library's, or ("") a file picked now."""
+        self._release_mask_media(ids)
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, tr("遮罩影片"), self.root or "",
                                                   tr("影片 (*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.gif)"))
@@ -8087,6 +8120,7 @@ class MainWindow(QMainWindow):
 
     def on_mask_image(self, ids, path):
         """An image mask's picture: one of the library's, or ("") a file picked now."""
+        self._release_mask_media(ids)
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, tr("遮罩圖片"), self.root or "",
                                                   tr("圖片 (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff *.svg)"))

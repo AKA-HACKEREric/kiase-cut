@@ -2,6 +2,7 @@
 Esc or a click elsewhere closes it. preview(name): the choice the mouse rests on is shown (not chosen yet); cancel(): it closed with no choice
 after one was shown."""
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QAbstractItemView, QFrame, QHBoxLayout, QLabel, QListWidget, QVBoxLayout, QWidget
 
 from .dropdown import Dropdown
@@ -16,6 +17,7 @@ class GroupMenu(Dropdown):
         self.pick = pick
         self.preview, self.cancel = preview, cancel
         self.chosen, self.shown, self.resting = False, None, None
+        self.mouse_at = QCursor.pos()
         self.hover = QTimer(self)                  # (shown once the mouse rests a moment: not every choice it sweeps over)
         self.hover.setSingleShot(True)
         self.hover.setInterval(HOVER_MS)
@@ -63,6 +65,10 @@ class GroupMenu(Dropdown):
         self.pick(name)
 
     def _entered(self, item):
+        at = QCursor.pos()
+        if at == self.mouse_at:                    # (opened under a mouse that has not moved yet)
+            return
+        self.mouse_at = at
         self.resting = item.text()
         self.hover.start()
 

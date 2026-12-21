@@ -583,6 +583,7 @@ class Inspector(QWidget):
     maskCompoundChosen = Signal(list, str)          # clip ids, compound id (a compound mask's)
     maskImageChosen = Signal(list, str)             # clip ids, picture file (an image mask's; "" : browse)
     maskVideoChosen = Signal(list, str)             # clip ids, video file (a video mask's; "" : browse)
+    maskMediaPreviewed = Signal(list, str, str)     # clip ids, "image" / "video", file: shown, not chosen yet (liveCancelled puts it back)
     maskTrackChosen = Signal(list, str)             # clip ids, track id (a 軌道 mask's: of the clip's level)
     matteRegionChosen = Signal(bool)                # 編輯區域: a compound mask's part, on the timeline
     maskMatteChosen = Signal(list, str)             # clip ids, "alpha" / "luma"
@@ -1355,6 +1356,13 @@ class Inspector(QWidget):
         box.setCurrentIndex(-1)
         box.blockSignals(False)
 
+    def _media_preview(self, pick, kind):
+        """An image / video mask's list shows the one the mouse rests on (or the keys step to); Esc puts it back. It opens the
+        searchable list however few there are (bigcombo: kcBigAlways)."""
+        pick.kcPreview = lambda i: pick.itemData(i) and self.clip_ids and self.maskMediaPreviewed.emit(list(self.clip_ids), kind, pick.itemData(i))
+        pick.kcPreviewCancel = self.liveCancelled.emit
+        pick.setProperty("kcBigAlways", True)
+
     def _font_preview(self, i):
         path = self.widgets["font"].itemData(i)
         if path and path not in (self.RESCAN, self.BROWSE) and self.clip_ids:
@@ -1501,6 +1509,7 @@ class Inspector(QWidget):
                 pick.addItem(name, path)
             pick.addItem(tr("瀏覽影片檔…"), "")
             pick.activated.connect(lambda i: self._emit_now(self.maskVideoChosen, pick.itemData(i)))
+            self._media_preview(pick, "video")
             pick.setToolTip(tr("用這個影片的畫面裁切，跟著片段播放（專案素材裡的影片，或瀏覽一個影片檔）"))
             self.widgets["mask_video"] = pick
             form.addRow(tr("影片"), self._with_pick(pick, ("video",), lambda path: self._emit_now(self.maskVideoChosen, path)))
@@ -1527,6 +1536,7 @@ class Inspector(QWidget):
                 pick.addItem(name, path)
             pick.addItem(tr("瀏覽圖片檔…"), "")
             pick.activated.connect(lambda i: self._emit_now(self.maskImageChosen, pick.itemData(i)))
+            self._media_preview(pick, "image")
             pick.setToolTip(tr("用這張圖片裁切（專案素材裡的圖片，或瀏覽一個圖片檔；也可以把素材或圖片檔拖進來）"))
             PictureDrop(pick, lambda md: self.picture_of(md), lambda path: self._emit_now(self.maskImageChosen, path))
             self.widgets["mask_image"] = pick

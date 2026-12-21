@@ -2815,6 +2815,18 @@ def set_freeze(proj, clip_id, on, src_us=None):
     return c
 
 
+def mask_media_fields(c, kind, path, width, height, duration_us=None):
+    """What an image ("image") or video ("video") mask of clip c holds with the file at path (width x height px; a video
+    duration_us long): the file, and the mask's size - the picture's proportions fitted into the clip."""
+    if not path or not width or not height:
+        raise EditError(tr("找不到這張圖片") if kind == "image" else tr("找不到這個影片"))
+    a, b = _aspect(c), width / height
+    w, h = (1.0, round(a / b, 4)) if b > a else (round(b / a, 4), 1.0)
+    if kind == "image":
+        return {"image": path, "img_w": int(width), "img_h": int(height), "w": w, "h": h}
+    return {"video": path, "vid_w": int(width), "vid_h": int(height), "vid_dur": int(duration_us or 0), "w": w, "h": h}
+
+
 def set_mask_image(proj, clip_id, path, width, height):
     """An image mask's picture: the file at path (width x height px); the mask takes its
     proportions, fitted into the clip."""
@@ -2822,11 +2834,7 @@ def set_mask_image(proj, clip_id, path, width, height):
     m = c.get("mask")
     if not m or m.get("kind") != "image":
         raise EditError(tr("這個片段的遮罩不是圖片"))
-    if not path or not width or not height:
-        raise EditError(tr("找不到這張圖片"))
-    a, b = _aspect(c), width / height
-    m.update(image=path, img_w=int(width), img_h=int(height))
-    m["w"], m["h"] = (1.0, round(a / b, 4)) if b > a else (round(b / a, 4), 1.0)
+    m.update(mask_media_fields(c, "image", path, width, height))
     return c
 
 
@@ -2837,11 +2845,7 @@ def set_mask_video(proj, clip_id, path, width, height, duration_us):
     m = c.get("mask")
     if not m or m.get("kind") != "video":
         raise EditError(tr("這個片段的遮罩不是影片"))
-    if not path or not width or not height:
-        raise EditError(tr("找不到這個影片"))
-    a, b = _aspect(c), width / height
-    m.update(video=path, vid_w=int(width), vid_h=int(height), vid_dur=int(duration_us or 0))
-    m["w"], m["h"] = (1.0, round(a / b, 4)) if b > a else (round(b / a, 4), 1.0)
+    m.update(mask_media_fields(c, "video", path, width, height, duration_us))
     return c
 
 

@@ -1,10 +1,11 @@
 """A combo box with many items (the fonts: hundreds) opens a search box over a list with a scroll bar of its own, in place of Qt's list of
 every item, which has to size them all each time and scrolls by arrows only. Any combo box (not editable: those have a search of their own, the
-completer) with more than BIG items; polish() in look.py calls watch().
+completer) with more than BIG items, or with the property kcBigAlways (a mask's pictures: shown as the mouse rests on them); polish() in
+look.py calls watch().
 A combo box can show its rows while the keys step through them or the mouse rests on them: kcPreview(row) on it is called for each (shown, not chosen yet), and
 kcPreviewCancel() when the list (or the groups side by side: GroupMenu) closes without a choice (Esc, a click outside) after one was shown."""
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
 
 from ..i18n import tr
@@ -27,6 +28,7 @@ class Popup(Dropdown):
         self.picked = False
         self.previewed = False                     # (a row was shown with kcPreview: put back unless one is chosen)
         self.shown = None                          # (the combo box's row shown last)
+        self.mouse_at = QCursor.pos()              # (where the mouse was when it last picked a row: opened under a resting one, none yet)
         self.setObjectName("bigcombo")
         self.setFrameShape(QFrame.StyledPanel)
         lay = QVBoxLayout(self)
@@ -109,6 +111,10 @@ class Popup(Dropdown):
     KEYS = (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape)
 
     def entered(self, item):
+        at = QCursor.pos()
+        if at == self.mouse_at:                    # (the rows moved under a mouse that did not: the keys scrolled the list - they lead)
+            return
+        self.mouse_at = at
         self.list.setCurrentItem(item)
         if getattr(self.combo, "kcPreview", None) is not None:
             self.hover.start()
@@ -152,7 +158,7 @@ class Opener(QObject):
         if t not in (QEvent.MouseButtonPress, QEvent.KeyPress):     # (the combo is not touched for any other event: one being deleted is sent
             return False                                           #  some, and asking it for its items then is a crash - seen in a file dialog's loop)
         groups = o.property("kcGroups") if isinstance(o, QComboBox) else None
-        if not isinstance(o, QComboBox) or o.isEditable() or not (groups or o.count() > BIG) or not o.isEnabled():
+        if not isinstance(o, QComboBox) or o.isEditable() or not (groups or o.count() > BIG or o.property("kcBigAlways")) or not o.isEnabled():
             return False
         if t == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton or (
                 t == QEvent.KeyPress and (ev.key() in (Qt.Key_Space, Qt.Key_F4) or ev.key() == Qt.Key_Down and ev.modifiers() & Qt.AltModifier)):
