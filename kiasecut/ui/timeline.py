@@ -233,6 +233,7 @@ MIN_H, MAX_H = 22, 240                               # track heights
 MIN_ZOOM_FLOOR = 0.005                             # px per second: the widest the timeline zooms out, whatever the project (min_zoom)
 EDGE_PX, SNAP_PX, DRAG_PX = 6, 8, 3
 PLAYHEAD_PX = 4                 # how near the playhead line the mouse grabs it
+CACHED_LINE_MS = 250            # (GPU timeline) the RAM preview's line under the ruler is painted again this long after it changed
 BEAT_PX = 5                                          # beat grid lines at least this far apart show
 # beat grid lines by their place in the beat (edit.beat_grid; 0: a bar's first beat): colour,
 # tick length - a bar's first beat reaches about half way down, the other beats less
@@ -396,6 +397,29 @@ except ImportError:
 _Surface = QOpenGLWidget if GL_TIMELINE else QWidget
 
 
+class PlayheadLine(QWidget):
+    """The playhead's line over a timeline drawn on the GPU, as a widget of its own: moving it does not paint the timeline.
+    (A GL widget is painted whole, with the painter's every call a call to the card: while playing, the timeline's paint for
+    each step of the line took the card from the thread that draws the preview - on an RTX 3050 a part played at 29
+    pictures a second plays at 48 with the line apart; with the timeline drawn by the processor only its strip was painted.)"""
+    HALF = 4                                         # (the widget reaches this far either side of the line)
+
+    def __init__(self, timeline):
+        super().__init__(timeline)
+        self.held = False                            # the mouse is on it, or drags it: lighter and thicker
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_NoSystemBackground)
+        self.lower()                                 # (under the scroll bars, as the painted line was)
+        self.hide()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)       # (as the timeline's painter has it: the same pixels)
+        p.setPen(QPen(QColor("#ff6b6d") if self.held else theme.q("danger"), 3 if self.held else 2))
+        p.drawLine(self.HALF, 0, self.HALF, self.height())
+        p.end()
+
+
 class Timeline(_Surface):
     mouse_area = "timeline"                          # (按鍵行為: mousemap.py)
     level_stamp = None                               # fn() -> something that changes when the level's clips may have (the window's project_stamp): level_clips is kept by it
@@ -490,6 +514,8 @@ class Timeline(_Surface):
             self.setFormat(sharedgl.widget_format())
             self.setUpdateBehavior(QOpenGLWidget.PartialUpdate)     # (what is not repainted stays: the playhead's strip alone)
             self._renderer = timeline_gl.Renderer()
+            self._cached_timer = QTimer(self, interval=CACHED_LINE_MS, singleShot=True)     # (set_cached)
+            self._cached_timer.timeout.connect(lambda: self.update(0, 0, self.width(), RULER_H))
         else:
             self.setAttribute(Qt.WA_OpaquePaintEvent)     # (it fills itself: what lies under it is not painted each time the playhead moves)
         self.setMouseTracking(True)
@@ -507,6 +533,7 @@ class Timeline(_Surface):
         self.selection.changed.connect(self._clips_picked)
         self.hover_playhead = False                # the mouse is on the playhead line (it can be dragged)
         self.paint_span = (-math.inf, math.inf)    # x range being painted (paintEvent)
+        self.paint_rect = None                     # ... and the rectangle (None: all of it)
         self.drop_clip = None                      # clip a filter from the VFX tab would go onto
         self.drop_replace = False                  # drop_clip would get the dragged media as its source (Alt)
         self.matte_region = None                   # 編輯區域: {clip, t_off, duration, name} or None
@@ -522,6 +549,7 @@ class Timeline(_Surface):
         self.vbar = QScrollBar(Qt.Vertical, self)
         self.vbar.hide()
         self.vbar.valueChanged.connect(self._on_vscroll)
+        self._head = PlayheadLine(self) if self.gl else None     # (GPU) the playhead's line: see PlayheadLine
         self.hbar = QScrollBar(Qt.Horizontal, self)      # 使用習慣's 橫向捲軸: under the tracks, in ms (update_hbar)
         self.hbar.hide()
         self.hbar.valueChanged.connect(self._on_hscroll)
@@ -779,6 +807,10 @@ class Timeline(_Surface):
     def set_cached(self, runs):
         """The runs of frames the RAM preview keeps (framecache.py): a green line under the ruler."""
         self.cached = list(runs or [])
+        if self.gl:                          # (drawn on the GPU: not a paint of the timeline for every frame played and kept -
+            if not self._cached_timer.isActive():       # the line follows a few times a second)
+                self._cached_timer.start()
+            return
         self.update(0, 0, self.width(), RULER_H)
 
     def set_position(self, frame, follow=True, playing=False):
@@ -797,9 +829,28 @@ class Timeline(_Surface):
             self.scroll_s = max(0.0, frame / self.fps - (self.width() - self.header_w) * 0.2 / self.px_per_s)
             self.update()
             return
+        if self._head is not None:          # (GPU: the line is a widget of its own, the timeline is not painted)
+            self._place_head()
+            return
         for f in (was, frame):              # only the line moved: where it was and where it is
             x = int(self._x(f / self.fps))
             self.update(x - 4, 0, 9, self.height())
+
+    def _place_head(self):
+        """(GPU) The playhead's widget where the line is now, and as it looks now (PlayheadLine)."""
+        head = self.__dict__.get("_head")
+        if head is None:
+            return
+        x = self._x(self.pos / self.fps) if self.proj else -1
+        if x < self.header_w:
+            head.hide()
+            return
+        grab = bool(self.hover_playhead or (self.drag and self.drag["mode"] == "seek"))
+        if grab != head.held:
+            head.held = grab
+            head.update()
+        head.setGeometry(int(x) - head.HALF, 0, 2 * head.HALF + 1, self.height())
+        head.show()
 
     # -- geometry -------------------------------------------------------------------------------
     def _x(self, sec):
@@ -1018,6 +1069,7 @@ class Timeline(_Surface):
                 self.update_hbar()
             finally:
                 self._syncing_hbar = False
+        self._place_head()                           # (the scroll, the zoom, the size, the mouse on the line: whatever asked for a paint)
         if self.__dict__.get("gl"):                  # (a GL widget is always painted whole: what is to change is kept here)
             if not args or self._dirty is True:
                 self._dirty = True
@@ -1604,6 +1656,7 @@ class Timeline(_Surface):
             if engine is not None:
                 engine.setSystemClip(QRegion())
             self.paint_span = (-math.inf, math.inf)
+            self.paint_rect = None
             self._bound_now = None
 
     def _paint_beat_ruler(self, p, w):
@@ -1709,10 +1762,14 @@ class Timeline(_Surface):
         p.setClipRect(QRectF(0, RULER_H, w, self.height() - RULER_H))
         bodies, later = timeline_gl.Bodies(), []
         batch = self.gl and not self._renderer.failed
+        pr = self.paint_rect or self.rect()
         for i, track in enumerate(self.rows):
             if self.tops[i] > self.height() or self.tops[i] + self.row_h(i) < RULER_H:
                 continue
             y, h = self.tops[i], self.row_h(i)
+            if pr.bottom() < RULER_H or y > pr.bottom() + 2 or y + h < pr.top() - 2:    # (a row the painted rectangle does not reach - the ruler's strip alone is
+                continue                                       #  painted when the RAM preview's line grows, at every frame played: each
+                                                               #  track's header and buttons were drawn again for it, clipped away)
             p.fillRect(0, y, w, h - 1, row_color(track))       # the track colour: its row, and clip_color
             if self.paint_span[0] < self.header_w:      # (a moving playhead repaints only near it)
                 picked = track["id"] in self.selected_tracks
@@ -1775,7 +1832,6 @@ class Timeline(_Surface):
                     self._draw_clip(p, c, y, c["start_us"], c["duration_us"], track=track, h=base_h, dim=dim, row=i)
             self._paint_row_rest(p, i, track, dim)
         if batch:
-            pr = self.paint_rect
             x0, x1 = max(self.header_w, pr.left()), min(w, pr.right() + 1)
             y0, y1 = max(RULER_H, pr.top()), min(self.height(), pr.bottom() + 1)
             drawn = x1 <= x0 or y1 <= y0 or self._renderer.draw(self, p, bodies.array(), (x0, y0, x1 - x0, y1 - y0))
@@ -1885,7 +1941,7 @@ class Timeline(_Surface):
                 p.drawLine(QPointF(gx, RULER_H), QPointF(gx, self.height()))
         p.restore()
         x = self._x(self.pos / self.fps)
-        if x >= self.header_w:
+        if x >= self.header_w and self._head is None:        # (GPU: the line is PlayheadLine's)
             grab = self.hover_playhead or (self.drag and self.drag["mode"] == "seek")
             p.setPen(QPen(QColor("#ff6b6d") if grab else theme.q("danger"), 3 if grab else 2))
             p.drawLine(int(x), 0, int(x), self.height())

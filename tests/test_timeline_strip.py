@@ -51,6 +51,48 @@ class StripTests(unittest.TestCase):
         self.tl.timebase = {"kind": "bpm", "bpm": 128.0, "div": 4, "meter": 4, "offset_us": 0}
         self.same("bars and beats")
 
+    def test_the_rulers_band_alone_draws_no_track(self):
+        """The RAM preview's line grows at every frame played: the ruler's band is painted for it, and no track's header."""
+        from kiasecut.ui.timeline import RULER_H
+        whole = self.tl.grab().toImage()
+        k = whole.devicePixelRatio()
+        drawn, real = [], self.tl._draw_button
+        self.tl._draw_button = lambda *a, **kw: (drawn.append(1), real(*a, **kw))[1]
+        r = QRect(0, 0, self.tl.width(), RULER_H)
+        band = self.tl.grab(r).toImage()
+        self.assertEqual(drawn, [])
+        self.assertEqual(band.convertToFormat(whole.format()), whole.copy(QRect(0, 0, band.width(), round(RULER_H * k))))
+        self.tl.grab()
+        self.assertTrue(drawn)                       # (the whole does draw them)
+
+    def test_the_playheads_own_widget_is_the_painted_line(self):
+        """On the GPU the line is a widget over the timeline (PlayheadLine), moved without painting the timeline: the same
+        pixels as the line the timeline paints, there only past the headers."""
+        from kiasecut.ui.timeline import PlayheadLine
+        tl = self.tl
+        tl.px_per_s, tl.scroll_s = 100.0, 0.0
+        tl.set_position(round(2.5 * tl.fps))
+        painted = tl.grab().toImage()
+        tl._head = PlayheadLine(tl)
+        asked = []
+        real = tl.update
+        tl.update = lambda *a: (asked.append(a), real(*a))[1]
+        tl.set_position(round(2.5 * tl.fps))
+        self.assertEqual(asked, [])                  # (the timeline is not painted for it)
+        self.assertTrue(tl._head.isVisibleTo(tl))
+        self.assertEqual(tl._head.geometry().center().x(), int(tl._x(2.5)))
+        self.assertEqual(tl.grab().toImage(), painted)
+        tl.hover_playhead = True                     # (the mouse on it: lighter, thicker)
+        tl.update()
+        with_widget = tl.grab().toImage()
+        tl._head.setParent(None)
+        tl._head = None
+        self.assertEqual(with_widget, tl.grab().toImage())
+        tl._head = PlayheadLine(tl)
+        tl.scroll_s = 5.0                            # (the line is left of the view: under the headers it is not shown)
+        tl.update()
+        self.assertFalse(tl._head.isVisibleTo(tl))
+
 
 if __name__ == "__main__":
     unittest.main()

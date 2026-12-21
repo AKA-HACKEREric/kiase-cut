@@ -1992,6 +1992,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         return True
 
     def selected_box(self):
+        if self.selected_id is None:        # (nothing selected: every clip's box is not worked out to find none - asked at each paint,
+            return None                     #  14 ms of the interface's thread for every frame played, taken from the thread that draws)
         return next((b for b in self.visible_boxes() if b.clip["id"] == self.selected_id), None)
 
     def multi(self):
