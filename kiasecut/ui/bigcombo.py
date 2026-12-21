@@ -1,6 +1,8 @@
 """A combo box with many items (the fonts: hundreds) opens a search box over a list with a scroll bar of its own, in place of Qt's list of
 every item, which has to size them all each time and scrolls by arrows only. Any combo box (not editable: those have a search of their own, the
-completer) with more than BIG items; polish() in look.py calls watch()."""
+completer) with more than BIG items; polish() in look.py calls watch().
+A combo box can show its rows while the keys step through them: kcPreview(row) on it is called for each (shown, not chosen yet), and
+kcPreviewCancel() when the list closes without a choice (Esc, a click outside) after one was shown."""
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
@@ -21,6 +23,8 @@ class Popup(Dropdown):
     def __init__(self, combo, anchor=None, bounds=None):
         super().__init__(combo)
         self.combo = combo
+        self.picked = False
+        self.previewed = False                     # (a row was shown with kcPreview: put back unless one is chosen)
         self.setObjectName("bigcombo")
         self.setFrameShape(QFrame.StyledPanel)
         lay = QVBoxLayout(self)
@@ -89,22 +93,37 @@ class Popup(Dropdown):
         if item is None or not item.flags() & Qt.ItemIsEnabled:
             return
         i = self.rows[self.list.row(item)]
+        self.picked = True
         self.close()
         combo = self.combo
         combo.setCurrentIndex(i)
         combo.activated.emit(i)
         combo.textActivated.emit(combo.itemText(i))
 
-    KEYS = (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter)
+    KEYS = (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape)
+
+    def preview(self):
+        show, item = getattr(self.combo, "kcPreview", None), self.list.currentItem()
+        if show is not None and item is not None and item.flags() & Qt.ItemIsEnabled:
+            self.previewed = True
+            show(self.rows[self.list.row(item)])
+
+    def close(self):
+        if not self.closing and self.previewed and not self.picked:
+            cancel = getattr(self.combo, "kcPreviewCancel", None)
+            if cancel is not None:
+                cancel()
+        return super().close()
 
     def eventFilter(self, _o, ev):
         if ev.type() == QEvent.ShortcutOverride and ev.key() in self.KEYS and not ev.modifiers() & ~Qt.KeypadModifier:
-            ev.accept()                            # (the search box takes them as key presses: no window shortcut - 剪輯點 ↑ ↓ - fires)
+            ev.accept()                            # (the search box takes them as key presses: no window shortcut - 剪輯點 ↑ ↓, 返回上一層 Esc - fires)
             return True
         if ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown):
             step = {Qt.Key_Up: -1, Qt.Key_Down: 1, Qt.Key_PageUp: -(ROWS - 1), Qt.Key_PageDown: ROWS - 1}[ev.key()]
             self.list.setCurrentRow(max(0, min(self.list.count() - 1, self.list.currentRow() + step)))
             self.list.scrollToItem(self.list.currentItem())
+            self.preview()
             return True
         return super().eventFilter(_o, ev)                  # (a click outside, Esc: Dropdown's)
 

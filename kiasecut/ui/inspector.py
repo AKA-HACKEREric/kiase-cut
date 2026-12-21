@@ -734,6 +734,8 @@ class Inspector(QWidget):
             font.setPlaceholderText("--")
             font.setMaxVisibleItems(20)
             font.activated.connect(self._font_chosen)
+            font.kcPreview = self._font_preview                # (↑ ↓ in its list: the text shows that font; Esc puts it back)
+            font.kcPreviewCancel = self.liveCancelled.emit
             self.widgets["font"] = font
             self._inst_menu(font, "font")
             self._fill_fonts()
@@ -1350,6 +1352,11 @@ class Inspector(QWidget):
         box.addItem(tr("重新掃描字體"), self.RESCAN)
         box.setCurrentIndex(-1)
         box.blockSignals(False)
+
+    def _font_preview(self, i):
+        path = self.widgets["font"].itemData(i)
+        if path and path not in (self.RESCAN, self.BROWSE) and self.clip_ids:
+            self.liveEdited.emit(list(self.clip_ids), "text", "font_path", path)
 
     def _font_chosen(self, i):
         box = self.widgets["font"]
