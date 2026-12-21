@@ -14,6 +14,14 @@ export ANDROID_SDK_ROOT=/mnt/kstore/android-sdk ANDROID_HOME=/mnt/kstore/android
 # what the spec points at inside the build folder: Qt's Java side (jars out of the PySide6 wheel) and the ffmpeg programs
 [ -f "$BUILD/deployment/jar/PySide6/jar/Qt6AndroidBindings.jar" ] || unzip -o -q /mnt/kstore/wheels/pyside6-*.whl 'PySide6/jar/*' -d "$BUILD/deployment/jar"
 mkdir -p "$BUILD/libs/arm64-v8a" && cp /mnt/kstore/ffmpeg-build/out/arm64-v8a/*.so "$BUILD/libs/arm64-v8a/"
+# AI 去背's networks run on Microsoft's onnxruntime (its C library by ctypes: kiasecut/ortc.py), from the package on Maven Central;
+# without it the app is built all the same and says that AI 去背 is not there
+if [ -f /mnt/kstore/onnxruntime/arm64-v8a/libonnxruntime.so ]; then
+    cp /mnt/kstore/onnxruntime/arm64-v8a/libonnxruntime.so "$BUILD/libs/arm64-v8a/"
+else
+    rm -f "$BUILD/libs/arm64-v8a/libonnxruntime.so"
+    echo "No onnxruntime in /mnt/kstore/onnxruntime (see .github/workflows/android-apk.yml): this APK has no AI 去背."
+fi
 # the sound effects' C library, with the NDK's compiler (loaded as "libkcdsp.so": kiasecut/dsp)
 NDK=$(sed -n 's/^android.ndk_path = //p' "$HERE/buildozer.spec")
 CLANG=$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android28-clang)

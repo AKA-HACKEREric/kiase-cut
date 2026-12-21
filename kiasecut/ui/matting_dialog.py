@@ -9,7 +9,9 @@ bitmap is kept. The frame at the playhead is cut first and shown with the result
 What it makes comes back as cutReady({"mode": "frame", "paths", "t_us", "feather"}) or ({"mode": "video", "frames": [(clip time, paths)],
 "feather"}); the main window puts it in the clip's mask and opens the path for editing with the pen. The models are downloaded by the
 download manager (downloads.py) when first needed: with a progress bar here, and 在背景下載 to close the window meanwhile."""
+import sys
 from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
@@ -18,7 +20,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDoubleSpinBox, QFormLayout, 
 
 from .. import masks, matting, theme
 from ..i18n import N_, tr
-from . import downloads
+from . import downloads, touch, wheel
 from .inspector import ComboBox
 
 VIEWS = (("dim", N_("遮住背景")), ("checker", N_("棋盤格")), ("outline", N_("只看輪廓")))
@@ -52,7 +54,9 @@ class CutView(QWidget):
     """The frame with what is cut out of it: the rest dimmed, or on a chessboard, or only the outline drawn. A click says keep
     (left button) or take away (right button, or Alt + left) at that place of the picture (clicked(x, y, keep), picture pixels).
     The tool 標記 / 筆刷 draws with the same buttons: a stroke (stroked(points, radius, keep), picture pixels) instead of a click.
-    The wheel zooms (at the pointer), a drag pans (with a stroke tool: the middle button, or Space + drag), Ctrl + 0 fits the picture again."""
+    The wheel zooms (at the pointer), a drag pans (with a stroke tool: the middle button, or Space + drag), Ctrl + 0 fits the picture again.
+    With fingers: a tap keeps, a held one lifted takes away, two of them zoom and pan; `take` turns the left button (a tap, a stroke) into
+    take away, as a finger has no right button to paint with."""
     clicked = Signal(float, float, bool)
     stroked = Signal(list, float, bool)
     ZOOM_MAX = 40.0
@@ -66,6 +70,8 @@ class CutView(QWidget):
         self.tool, self.radius = "click", 12.0       # (radius: of the stroke tools, picture pixels)
         self.stroke = None                           # (the stroke being drawn: [points in picture pixels, keep])
         self.hair, self.hover, self.space = None, None, False
+        self.take = False
+        touch.enable(self)
         self.setMouseTracking(True)
         self.setMinimumSize(520, 320)
         self.setCursor(Qt.CrossCursor)
@@ -151,10 +157,24 @@ class CutView(QWidget):
     def wheelEvent(self, e):
         if self.image is None:
             return
+        if touch.scale() > 1 and wheel.touchpad(e):                    # (two fingers on the screen move the picture)
+            self.pan += QPointF(e.pixelDelta())
+            self.limit_pan()
+            self.update()
+            e.accept()
+            return
         d = e.angleDelta().y() or e.angleDelta().x()
         if d:
             self.zoom_to(self.zoom * 1.25 ** (d / 120), e.position())
         e.accept()
+
+    def event(self, e):
+        k = wheel.pinch(e)
+        if k is not None:
+            if self.image is not None:
+                self.zoom_to(self.zoom * k, e.position())
+            return True
+        return super().event(e)
 
     def paintEvent(self, _e):
         p = QPainter(self)
@@ -228,7 +248,7 @@ class CutView(QWidget):
         self.press = [e.button(), e.position(), QPointF(self.pan), False, alt, pans]
         if not pans:
             x, y = self.picture_point(e.position())
-            self.stroke = [[(x, y)], e.button() == Qt.LeftButton and not alt]
+            self.stroke = [[(x, y)], e.button() == Qt.LeftButton and not alt and not self.take]
             self.update()
 
     def mouseMoveEvent(self, e):
@@ -275,14 +295,14 @@ class CutView(QWidget):
             pts, keep = self.stroke
             self.stroke = None
             self.update()
-            if any(self.inside(x, y) for x, y in pts):
+            if not touch.taken_back() and any(self.inside(x, y) for x, y in pts):
                 self.stroked.emit(pts, self.radius, keep)
             return
-        if press[3] or press[0] == Qt.MiddleButton:
+        if press[3] or press[0] == Qt.MiddleButton or touch.taken_back():
             return
         x, y = self.picture_point(press[1])
         if self.inside(x, y):
-            self.clicked.emit(x, y, press[0] == Qt.LeftButton and not press[4])
+            self.clicked.emit(x, y, press[0] == Qt.LeftButton and not press[4] and not self.take)
 
 
 class MattingDialog(QDialog):
@@ -324,6 +344,12 @@ class MattingDialog(QDialog):
             self.tool.setItemData(self.tool.count() - 1, tr(tip), Qt.ToolTipRole)
         self.tool.currentIndexChanged.connect(self.tool_changed)
         form.addRow(tr("工具"), self.tool)
+        self.take = QPushButton(tr("點到、畫到的要去掉"))
+        self.take.setCheckable(True)
+        self.take.setToolTip(tr("按下時：點到、畫到的東西是要去掉的；沒按下：要留下的"))
+        self.take.toggled.connect(lambda on: setattr(self.view, "take", on))
+        form.addRow("", self.take)
+        form.setRowVisible(self.take, sys.platform == "android")         # (a mouse has its right button)
         self.brush = self.slider(form, tr("筆刷大小"), 2, 200, 30, tr("標記、筆刷的粗細（以一張 1000 像素寬的圖計）"), live=False)
         self.brush.valueChanged.connect(self.tool_changed)
         self.precision = self.slider(form, tr("精細度"), 0, 100, 60, tr("越高，路徑的點越多、越貼著邊；越低越平滑簡單"))
@@ -583,7 +609,10 @@ class MattingDialog(QDialog):
         self.view.set_image(self.rgb)
         self.tool_changed()
         self.retrace()
-        self.say(tr("左鍵點一個東西：留下；右鍵：去掉。調整好按「套用」。"))
+        if sys.platform == "android":
+            self.say(tr("點一下東西：留下；長按再放開：去掉。調整好按「套用」。"))
+        else:
+            self.say(tr("左鍵點一個東西：留下；右鍵：去掉。調整好按「套用」。"))
 
     def later(self, *_):
         if self.base is not None:

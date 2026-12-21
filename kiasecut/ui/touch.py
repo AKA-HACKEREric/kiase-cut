@@ -57,6 +57,7 @@ RELEASED = QEventPoint.State.Released
 _TOUCH = (QEvent.TouchBegin, QEvent.TouchUpdate, QEvent.TouchEnd, QEvent.TouchCancel)
 
 _finger = False          # the last input was a finger
+_taking_back = False     # the release being sent is no click (taken_back)
 _taps = {}               # number of fingers -> what to call
 
 
@@ -71,6 +72,12 @@ def slop():
 def scale():
     """1 for the mouse, FINGER_SCALE when the last thing used was a finger: multiply the sizes that are hit (or drawn to be hit) by it."""
     return FINGER_SCALE if _finger else 1.0
+
+
+def taken_back():
+    """Whether the mouse release being handled only takes back the finger's press - a second finger has come (a pinch begins), or
+    the finger was held and its right click follows: what a left click there would start is not wanted."""
+    return _taking_back
 
 
 def on_tap(fingers, func):
@@ -292,13 +299,18 @@ class _Gestures(QObject):
             self.scrolling = True
             self.samples = [s for s in self.samples if now - s[0] <= SAMPLE_S] + [(now, whole.x(), whole.y())]
 
-    def _lift(self):
+    def _lift(self, taken_back=False):
         """The release that ends the press (made first if the finger was up before the press was due)."""
+        global _taking_back
         self.hold.stop()
         self.defer.stop()
         self._press()
         self._flush_move()
-        self._mouse(QEvent.MouseButtonRelease, self.last, Qt.RightButton if self.right_down else Qt.LeftButton, Qt.NoButton)
+        _taking_back = taken_back
+        try:
+            self._mouse(QEvent.MouseButtonRelease, self.last, Qt.RightButton if self.right_down else Qt.LeftButton, Qt.NoButton)
+        finally:
+            _taking_back = False
         self.pressed = self.right_down = self.right = False
         self._light(None, False)
 
@@ -328,7 +340,7 @@ class _Gestures(QObject):
         now, self.mode = self.up_at, "one"
         held, moved, double, last = self.held, self.moved, self.double, self.last
         self.held = False
-        self._lift()
+        self._lift(taken_back=held and not moved)
         self.mode = "idle"
         if held and not moved:
             self.tap_t = 0.0
@@ -364,7 +376,7 @@ class _Gestures(QObject):
         self.hold.stop()
         self.defer.stop()
         if self.pressed:
-            self._lift()
+            self._lift(taken_back=True)
         if self.swiping and self.scrolling:
             self._wheel(QPoint(0, 0), Qt.ScrollEnd, self.last)
         self.swiping = self.held = False
