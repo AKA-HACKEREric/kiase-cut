@@ -101,6 +101,35 @@ class FontListPreview(unittest.TestCase):
         self.assertEqual(self.font(), seen)
         self.assertEqual(len(self.win.history.undo_stack), undo + 1)
 
+    def hover(self, box, n):
+        """The mouse onto row n of the open list (rests there)."""
+        lst = box.popup.list
+        QTest.mouseMove(lst.viewport(), lst.visualItemRect(lst.item(n)).center())
+        wait(0.3)
+        return box.itemData(box.popup.rows[n])
+
+    def test_hover_previews_esc_puts_back(self):
+        before, undo = self.font(), len(self.win.history.undo_stack)
+        box, field = self.open_list()
+        self.hover(box, 3)
+        rested = self.hover(box, 5)
+        self.assertEqual(self.shown(), rested)
+        self.assertEqual(self.font(), before)
+        QTest.keyClick(field, Qt.Key_Escape)
+        wait(0.3)
+        self.assertEqual((self.font(), self.shown()), (before, before))
+        self.assertEqual(len(self.win.history.undo_stack), undo)
+
+    def test_hover_then_click_chooses(self):
+        undo = len(self.win.history.undo_stack)
+        box, _field = self.open_list()
+        rested = self.hover(box, 4)
+        lst = box.popup.list
+        QTest.mouseClick(lst.viewport(), Qt.LeftButton, pos=lst.visualItemRect(lst.item(4)).center())
+        wait(0.6)
+        self.assertEqual((self.font(), self.shown()), (rested, rested))
+        self.assertEqual(len(self.win.history.undo_stack), undo + 1)
+
 
 class NodeFontListPreview(unittest.TestCase):
     """The same in the node editor: a text node's font, a 字體 node's font."""

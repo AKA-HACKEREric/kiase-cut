@@ -1,9 +1,9 @@
 """A combo box with many items (the fonts: hundreds) opens a search box over a list with a scroll bar of its own, in place of Qt's list of
 every item, which has to size them all each time and scrolls by arrows only. Any combo box (not editable: those have a search of their own, the
 completer) with more than BIG items; polish() in look.py calls watch().
-A combo box can show its rows while the keys step through them: kcPreview(row) on it is called for each (shown, not chosen yet), and
+A combo box can show its rows while the keys step through them or the mouse rests on them: kcPreview(row) on it is called for each (shown, not chosen yet), and
 kcPreviewCancel() when the list closes without a choice (Esc, a click outside) after one was shown."""
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
 
@@ -14,6 +14,7 @@ from .searchbox import ALSO_ROLE
 
 BIG = 24                                           # items: more than this opens the list below
 ROWS = 14                                          # the list shows this many at a time
+HOVER_MS = 60                                      # the mouse rests this long on a row: it is shown (kcPreview)
 
 
 class Popup(Dropdown):
@@ -25,6 +26,7 @@ class Popup(Dropdown):
         self.combo = combo
         self.picked = False
         self.previewed = False                     # (a row was shown with kcPreview: put back unless one is chosen)
+        self.shown = None                          # (the combo box's row shown last)
         self.setObjectName("bigcombo")
         self.setFrameShape(QFrame.StyledPanel)
         lay = QVBoxLayout(self)
@@ -50,7 +52,11 @@ class Popup(Dropdown):
         self.names = names
         self.also = [str(combo.itemData(i, ALSO_ROLE) or "") for i in range(combo.count())]    # (found by these too)
         self.fill("")
-        self.list.itemEntered.connect(self.list.setCurrentItem)
+        self.hover = QTimer(self)                  # (the mouse over a row shows it too, once it rests a moment: not every row it sweeps over)
+        self.hover.setSingleShot(True)
+        self.hover.setInterval(HOVER_MS)
+        self.hover.timeout.connect(self.preview)
+        self.list.itemEntered.connect(self.entered)
         self.list.itemClicked.connect(self.pick)
         self.search.textChanged.connect(self.fill)
         self.search.returnPressed.connect(lambda: self.pick(self.list.currentItem()))
@@ -102,13 +108,23 @@ class Popup(Dropdown):
 
     KEYS = (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape)
 
+    def entered(self, item):
+        self.list.setCurrentItem(item)
+        if getattr(self.combo, "kcPreview", None) is not None:
+            self.hover.start()
+
     def preview(self):
+        self.hover.stop()
         show, item = getattr(self.combo, "kcPreview", None), self.list.currentItem()
-        if show is not None and item is not None and item.flags() & Qt.ItemIsEnabled:
-            self.previewed = True
-            show(self.rows[self.list.row(item)])
+        if self.closing or show is None or item is None or not item.flags() & Qt.ItemIsEnabled:
+            return
+        i = self.rows[self.list.row(item)]
+        if i != self.shown:
+            self.previewed, self.shown = True, i
+            show(i)
 
     def close(self):
+        self.hover.stop()
         if not self.closing and self.previewed and not self.picked:
             cancel = getattr(self.combo, "kcPreviewCancel", None)
             if cancel is not None:
