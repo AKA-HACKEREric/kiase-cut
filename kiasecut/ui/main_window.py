@@ -2624,6 +2624,18 @@ class MainWindow(QMainWindow):
             self._manager.raise_()
             self._manager.activateWindow()
             return
+        # The editor window is hidden while there is no project, so the manager closing is Qt's "last window closed": the quit it
+        # asks for ends the program as soon as the next loop runs - the system's file dialog of 開啟其他專案… (no Qt window) never
+        # showed. Held until the editor window is shown; giving up in the manager quits by itself (below).
+        quits = QApplication.quitOnLastWindowClosed()
+        QApplication.setQuitOnLastWindowClosed(False)
+        try:
+            self._project_manager_loop()
+        finally:
+            QApplication.setQuitOnLastWindowClosed(quits)
+
+    def _project_manager_loop(self):
+        """show_project_manager's: the manager until a project is open, or the program is left."""
         while True:
             # (the editor window hidden - started without a project, or closed by hand - the manager is a window of its
             # own: on Windows a dialog owned by a hidden window gets no button on the task bar)

@@ -16,7 +16,7 @@ os.environ.setdefault("KIASECUT_NO_WIKI_DEMOS", "1")
 os.environ.setdefault("KIASECUT_PREVIEW_GL", "0")
 os.environ.setdefault("KIASECUT_NODE_GL", "0")
 
-from PySide6.QtCore import QSettings  # noqa: E402
+from PySide6.QtCore import QSettings, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import assets, edit, lengths, library, project, workspace  # noqa: E402
@@ -149,6 +149,16 @@ class Window(unittest.TestCase):
         w.settings().setValue("recent", [self.tmp + "/gone/gone.kiasecut.json", self.file])
         w.start_without_file()                              # (the last one is gone: the manager)
         self.assertEqual((shown, w.proj), ([True], None))
+
+    def test_browsing_from_the_manager_does_not_quit(self):
+        """開啟其他專案…: the manager closing is the last window closing; a quit then ended the program before the file
+        dialog showed."""
+        w, seen = self.win, []
+        w.open_project = lambda: seen.append(QApplication.quitOnLastWindowClosed()) or True
+        before = QApplication.quitOnLastWindowClosed()
+        QTimer.singleShot(0, lambda: w._manager._done(("browse",)))
+        w.show_project_manager()
+        self.assertEqual((seen, QApplication.quitOnLastWindowClosed()), ([False], before))
 
     def test_undo_limit(self):
         habits.state["undo_limit"] = 30
