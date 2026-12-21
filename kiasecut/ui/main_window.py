@@ -673,8 +673,8 @@ class MainWindow(QMainWindow):
         mp.maskEnabledChosen.connect(
             lambda ids, on: self.apply_each("啟用遮罩" if on else "停用遮罩", edit.set_mask_enabled, ids, on))
         mp.maskHairChosen.connect(lambda ids, on: self.apply_each("髮絲", edit.set_mask_hair, ids, on))
-        mp.maskCompoundChosen.connect(lambda ids, kid: self.apply_each(
-            "遮罩複合片段", lambda lvl, cid: edit.set_mask_compound(lvl, cid, kid, self.proj["compounds"].get(kid)), ids))
+        mp.maskCompoundChosen.connect(lambda ids, kid: (self._release_mask_media(ids), self.apply_each(
+            "遮罩複合片段", lambda lvl, cid: edit.set_mask_compound(lvl, cid, kid, self.proj["compounds"].get(kid)), ids)))
         mp.maskMatteChosen.connect(lambda ids, matte: self.apply_each(
             "遮罩類型", lambda lvl, cid: edit.set_mask_compound(lvl, cid, matte=matte), ids))
         mp.mattePreviewChosen.connect(lambda _on: self._matte_preview_changed(force=True))
@@ -8066,18 +8066,18 @@ class MainWindow(QMainWindow):
         return [(it["path"], it.get("name") or os.path.basename(it["path"]))
                 for it in library.lib(self.proj)["items"] if it.get("kind") == "video" and it.get("path")]
 
-    MASK_MEDIA = ("image", "img_w", "img_h", "video", "vid_w", "vid_h", "vid_dur", "w", "h")
+    MASK_MEDIA = ("image", "img_w", "img_h", "video", "vid_w", "vid_h", "vid_dur", "compound_id", "w", "h")
 
     def preview_mask_media(self, ids, kind, path):
-        """The image / video mask of clips ids shown with the file at path (its list stepped through, the mouse resting on one): held,
-        not an edit; cancel_live("panel") puts it back, on_mask_image / on_mask_video let it go as they make the edit."""
+        """The image / video / compound mask of clips ids shown with the file at path (a compound: its id) - its list stepped through,
+        the mouse resting on one: held, not an edit; cancel_live("panel") puts it back, the edit (on_mask_image, ...) lets it go."""
         cache = self.__dict__.setdefault("_mask_probed", {})
-        if path not in cache:                                # (a video is probed once, not each time the mouse comes back to it)
+        if kind != "compound" and path not in cache:          # (a video is probed once, not each time the mouse comes back to it)
             try:
                 cache[path] = library.probe(path) if os.path.exists(path) else {}
             except Exception:
                 cache[path] = {}
-        info, level, items = cache[path], self.container(), []
+        info, level, items = cache.get(path, {}), self.container(), []
         if kind == "video" and info.get("kind") != "video":
             return
         for cid in ids:
@@ -8085,7 +8085,8 @@ class MainWindow(QMainWindow):
                 c = edit.find(level, cid)[1]
                 if (c.get("mask") or {}).get("kind") != kind:
                     continue
-                fields = edit.mask_media_fields(c, kind, path, info.get("width"), info.get("height"), info.get("duration_us"))
+                fields = edit.mask_compound_fields(c, path, self.proj["compounds"].get(path)) if kind == "compound" else \
+                    edit.mask_media_fields(c, kind, path, info.get("width"), info.get("height"), info.get("duration_us"))
             except edit.EditError:
                 continue
             items += [(cid, "mask", k, v) for k, v in fields.items()]

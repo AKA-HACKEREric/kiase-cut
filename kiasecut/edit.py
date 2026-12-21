@@ -2133,6 +2133,16 @@ def set_mask_cut_keys(proj, clip_id, frames, feather=None):
     return c
 
 
+def mask_compound_fields(c, compound_id, comp):
+    """What a compound mask of clip c holds with compound compound_id (its entry comp): the id, and the mask's size - the
+    compound's proportions fitted into the clip."""
+    if comp is None:
+        raise EditError(tr("找不到這個複合片段"))
+    a, b = _aspect(c), comp["width"] / comp["height"]      # the clip's material, the compound
+    w, h = (1.0, round(a / b, 4)) if b > a else (round(b / a, 4), 1.0)
+    return {"compound_id": compound_id, "w": w, "h": h}
+
+
 def set_mask_compound(proj, clip_id, compound_id=None, comp=None, matte=None):
     """A compound mask's compound (compound_id, its entry comp: the mask takes the compound's
     proportions, fitted into the clip) and / or what of its picture cuts: "alpha" or "luma"."""
@@ -2141,11 +2151,7 @@ def set_mask_compound(proj, clip_id, compound_id=None, comp=None, matte=None):
     if not m or m.get("kind") not in PICTURE_MASKS or (compound_id is not None and m.get("kind") != "compound"):
         raise EditError(tr("這個片段的遮罩不是複合片段"))
     if compound_id is not None:
-        if comp is None:
-            raise EditError(tr("找不到這個複合片段"))
-        a, b = _aspect(c), comp["width"] / comp["height"]      # the clip's material, the compound
-        m["compound_id"] = compound_id
-        m["w"], m["h"] = (1.0, round(a / b, 4)) if b > a else (round(b / a, 4), 1.0)
+        m.update(mask_compound_fields(c, compound_id, comp))
     if matte is not None:
         if matte not in MATTES:
             raise EditError(f"unknown matte {matte}")

@@ -583,7 +583,7 @@ class Inspector(QWidget):
     maskCompoundChosen = Signal(list, str)          # clip ids, compound id (a compound mask's)
     maskImageChosen = Signal(list, str)             # clip ids, picture file (an image mask's; "" : browse)
     maskVideoChosen = Signal(list, str)             # clip ids, video file (a video mask's; "" : browse)
-    maskMediaPreviewed = Signal(list, str, str)     # clip ids, "image" / "video", file: shown, not chosen yet (liveCancelled puts it back)
+    maskMediaPreviewed = Signal(list, str, str)     # clip ids, "image" / "video" / "compound", file (compound id): shown, not chosen yet (liveCancelled puts it back)
     maskTrackChosen = Signal(list, str)             # clip ids, track id (a 軌道 mask's: of the clip's level)
     matteRegionChosen = Signal(bool)                # 編輯區域: a compound mask's part, on the timeline
     maskMatteChosen = Signal(list, str)             # clip ids, "alpha" / "luma"
@@ -1357,7 +1357,7 @@ class Inspector(QWidget):
         box.blockSignals(False)
 
     def _media_preview(self, pick, kind):
-        """An image / video mask's list shows the one the mouse rests on (or the keys step to); Esc puts it back. It opens the
+        """An image / video / compound mask's list shows the one the mouse rests on (or the keys step to); Esc puts it back. It opens the
         searchable list however few there are (bigcombo: kcBigAlways)."""
         pick.kcPreview = lambda i: pick.itemData(i) and self.clip_ids and self.maskMediaPreviewed.emit(list(self.clip_ids), kind, pick.itemData(i))
         pick.kcPreviewCancel = self.liveCancelled.emit
@@ -1490,6 +1490,7 @@ class Inspector(QWidget):
             for kid, name in self.compounds:
                 pick.addItem(name, kid)
             pick.activated.connect(lambda i: self._emit_now(self.maskCompoundChosen, pick.itemData(i)))
+            self._media_preview(pick, "compound")
             pick.setToolTip(tr("用這個複合片段的畫面裁切；一般的複合片段跟著片段的時間播放，靜態片段用它那一格"))
             self.widgets["mask_compound"] = pick
             form.addRow(tr("複合片段"), self._with_pick(pick, ("compound",),

@@ -1,5 +1,5 @@
 """The long lists (a text clip's fonts, a text node's, a 字體 node's; the groups side by side of 混合模式, a filter's, a node's grouped menu;
-an image / video mask's pictures): ↑ ↓ in its search box step through the fonts (not the timeline's 剪輯點 keys) and the text shows each
+an image / video / compound mask's pictures): ↑ ↓ in its search box step through the fonts (not the timeline's 剪輯點 keys) and the text shows each
 at once; Esc puts the font back with no edit made, Enter makes the shown one the font (one undo step)."""
 import os
 import shutil
@@ -327,7 +327,7 @@ class GroupMenuPreview(unittest.TestCase):
 
 
 class MaskMediaPreview(unittest.TestCase):
-    """An image / video mask's list (opened as the searchable list however short): the mouse resting on a picture, or the keys
+    """An image / video / compound mask's list (opened as the searchable list however short): the mouse resting on a picture, or the keys
     stepping to it, shows the mask cut with it; Esc puts the one before back, a click / Enter chooses (one undo step)."""
 
     def setUp(self):
@@ -354,6 +354,12 @@ class MaskMediaPreview(unittest.TestCase):
         library.add_files(p, pics + vids)
         a = edit.add_text(p, 0, "image")
         b = edit.add_text(p, 0, "video")
+        k = edit.add_text(p, 0, "compound")
+        self.comp_clip = k["id"] if isinstance(k, dict) else k
+        wide, tall = edit.add_compound(p, size=(640, 160)), edit.add_compound(p, size=(160, 640))
+        edit.set_mask(p, self.comp_clip, "compound")
+        edit.set_mask_compound(p, self.comp_clip, wide, p["compounds"][wide])
+        self.assertNotEqual(wide, tall)
         self.img_clip = a["id"] if isinstance(a, dict) else a
         self.vid_clip = b["id"] if isinstance(b, dict) else b
         edit.set_mask(p, self.img_clip, "image")
@@ -380,10 +386,12 @@ class MaskMediaPreview(unittest.TestCase):
         w = self.win
         w.timeline.set_selection({cid}, cid)
         wait()
-        box = w.mask_panel.widgets[widget]
+        box = None
         before, undo = self.held(cid, key)[0], len(w.history.undo_stack)
 
         def open_list():
+            nonlocal box
+            box = w.mask_panel.widgets[widget]                 # (Esc puts the clip back: the panel may have built its fields anew)
             QTest.mouseMove(box)                               # (the mouse goes to the box to click it, as a hand's does)
             QTest.mouseClick(box, Qt.LeftButton)
             wait(0.1)
@@ -421,6 +429,9 @@ class MaskMediaPreview(unittest.TestCase):
 
     def test_video_mask(self):
         self.check(self.vid_clip, "mask_video", "video")
+
+    def test_compound_mask(self):
+        self.check(self.comp_clip, "mask_compound", "compound_id")
 
 
 if __name__ == "__main__":
