@@ -8,7 +8,6 @@ history on the whole project, applied to whichever level is open.
 """
 import atexit
 import copy
-import functools
 import hashlib
 import json
 import shiboken6
@@ -27,7 +26,7 @@ import weakref
 from PySide6.QtCore import (QEvent, QFile, QFileSystemWatcher, QMimeData, QObject, QPointF, QRect, QSettings, QSize,
                             QStandardPaths, Qt, QProcess, QProcessEnvironment,
                             QThread, QTimer, QUrl, Signal, Slot)
-from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QDrag, QGuiApplication, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QDrag, QGuiApplication, QIcon, QImage
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QGraphicsView,
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenuBar, QPlainTextEdit, QMessageBox,
                                QProgressDialog, QSpinBox, QMenu, QToolButton, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QStackedWidget,
@@ -52,7 +51,7 @@ from .font_dialog import FontMapDialog
 from . import missing_folder
 from .relink_dialog import DONT_OPEN, RelinkDialog
 from . import ask as questions
-from .compounds import PREFIX as COMPOUND_PREFIX, CompoundPanel
+from .compounds import CompoundPanel
 from .docks import Dock, Panels
 from .curve_editor import CurveEditor, param_rows as curve_param_rows
 from .keysheet import KeySheet
@@ -67,16 +66,16 @@ from . import node_editor, node_style
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
 from . import closedwindows, followmenu, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste
 from .. import cachelimit, pathfollow
-from .. import textvars, vector, soundedit
+from .. import vector, soundedit
 from .node_editor import NodeEditor
 from .export_dialog import QUALITY, ExportDialog, ExportProgress, InputLock
 from .inspector import Inspector
-from .library import LibraryPanel, dropped_paths
+from .library import LibraryPanel
 from .layers import LayerPanel
 from .toolstrip import ToolStrip
 from .params import ParamList, clip_name
 from .player import PLAY_SCALES, RATES, Player
-from .project_dialogs import CompoundSizeDialog, NewProjectDialog, ProjectInfoDialog, default_format
+from .project_dialogs import NewProjectDialog, ProjectInfoDialog, default_format
 from .project_manager import ProjectManager
 from .settings_dialog import SettingsDialog
 from .still_dialog import StillDialog
@@ -84,11 +83,13 @@ from .subtitle_panel import SubtitlePanel
 from .subtitle_list import SubtitleList
 from .userlib_panel import UserLibraryPanel
 from .browsers import CATEGORY_BROWSER as BROWSER_OF, LazyPage, MinePage, SourceBrowser
-from .vfx_panel import VfxPanel, dropped_fx
-from .vfxnodes import dropped_vfx
+from .vfx_panel import VfxPanel
 from .vfxnodes import VfxNodePanel
-from .window_common import many, same_group
+from .window_common import _adds_clips, many, same_group
 from .window_nodes import NodesWindow
+from .window_compounds import CompoundsWindow
+from .window_layers import LayersWindow
+from .window_paths import PathsWindow
 from . import (androidbar, androidfiles, appevents, autosub_dialog, matting_dialog, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep,
                sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock,
                sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheelkeys)
@@ -284,22 +285,6 @@ def group_holder(c, group, create=False):
 LAYER_THUMB_WAIT_MS = 200
 
 
-def unplaced(c):
-    """Clip c as far as its picture goes: its node effects without where each node sits in the editor (a node moved there
-    changed nothing of the picture, and drawing the layer's small picture again made letting go of a node take half a second)."""
-    es = c.get("effects")
-    if not es or not any(isinstance(e.get("graph"), dict) for e in es):
-        return c
-    return dict(c, effects=[dict(e, graph=dict(e["graph"], nodes={
-        nid: {k: v for k, v in n.items() if k not in ("x", "y")} for nid, n in e["graph"]["nodes"].items()}))
-        if isinstance(e.get("graph"), dict) and isinstance(e["graph"].get("nodes"), dict) else e for e in es])
-
-
-def static_label(comp):
-    """轉為靜態複合片段, or 轉為靜態元件 for a component."""
-    return tr("轉為靜態元件") if components.is_component(comp) else tr("轉為靜態複合片段")
-
-
 class _Transport:
     """The preview's playback, for a dialog that lets it go on (sounddialog.py)."""
 
@@ -325,22 +310,6 @@ class _Transport:
 
     def alone(self, samples):
         self.win.player.worker.set_alone(samples)
-
-
-def _adds_clips(fn):
-    """A MainWindow method that adds clips at once (from a list, a drop): with 加入片段後播放頭 移到新片段的結尾 the playhead goes
-    to their end (MainWindow.watch_added); nothing is waited for after it returns."""
-    @functools.wraps(fn)
-    def run(self, *a, **k):
-        watch = getattr(self, "watch_added", None)      # (tests run these methods on stand-ins of the window)
-        if watch is not None:
-            watch()
-        try:
-            return fn(self, *a, **k)
-        finally:
-            if watch is not None:
-                self.added_watch = None
-    return run
 
 
 def too_new_box(parent, path, exc):
@@ -401,7 +370,7 @@ class _ClipNumber(followmenu.Follower):
         self.win.paste_prop_lfo(self.ids, self.prop)
 
 
-class MainWindow(NodesWindow, QMainWindow):
+class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, QMainWindow):
     taskCall = Signal(object, object)          # (function, argument): run on the UI thread
     shaderCompile = Signal(str, bool)          # (filter name, finished): a node's shader is being compiled (by the player's thread)
     prewarm = None                             # the shaders compiled ahead (prewarm.py): only in the program itself (run), not in tests
@@ -2341,63 +2310,6 @@ class MainWindow(NodesWindow, QMainWindow):
         return any(camera.on(g.get("camera")) and any(k is c or k.get("id") == c.get("id") for k in project.walk_clips(g["tracks"]))
                    for g in project.walk_clips(v["tracks"]) if project.is_group(g) and g.get("camera"))
 
-    def show_compound(self, tl_id, parent_path, cid):
-        """From the compound list: open the tab holding the clip, select it, seek to it."""
-        try:
-            node, parent_clip = self.proj, None
-            for pid in parent_path:
-                parent_clip = edit.find(node, pid)[1]
-                node = parent_clip["compound"]
-            _, c = edit.find(node, cid)
-        except edit.EditError:
-            return
-        if parent_clip is not None:
-            ref = project.ref_of(parent_clip)
-            if ref:
-                self.open_in_tab(ref)
-        elif tl_id:
-            self.open_in_tab(tl_id)
-        self._switch_level(round(c["start_us"] / US * self.fps), select=c)
-
-    def open_compound_path(self, tl_id, path):
-        """From the compound list: open that compound in a tab of its own."""
-        try:
-            node, c = self.proj, None
-            for pid in path:
-                c = edit.find(node, pid)[1]
-                node = c["compound"]
-        except edit.EditError:
-            return
-        ref = project.ref_of(c) if c else None
-        if ref:
-            self.open_in_tab(ref)
-
-    def open_compound_entry(self, kid):
-        """From the compound list: open compound kid in a tab of its own."""
-        if not self.proj or kid not in self.proj.get("compounds", {}):
-            return
-        self.open_in_tab(kid)
-
-    def enter_compound(self, cid):
-        _, c = edit.find(self.container(), cid)
-        ref = project.ref_of(c)
-        if ref:
-            self.open_in_tab(ref)
-
-    def scene_group(self):
-        """A group or compound of the open level whose own camera is on, to open the 3D 視角 in: the selected one, else the only one under
-        the playhead. None when there is none (or the open level is a scene itself)."""
-        if self.preview.view3d.available() or not self.proj:
-            return None
-        has = lambda c: c is not None and c.get("compound_id") and camera.on(c.get("camera"))
-        sel = self.timeline.selected if len(self.timeline.selected_ids) == 1 else None
-        if has(sel):
-            return sel
-        t = self.playhead_us()
-        here = [c for tr in self.view()["tracks"] if tr["kind"] != "audio" for c in tr["clips"]
-                if has(c) and c["start_us"] <= t < c["start_us"] + c["duration_us"]]
-        return here[0] if len(here) == 1 else None
-
     def enter_scene(self, c):
         """Go into group / compound clip c as a level of the path (its camera is that level's), at the time the playhead shows in it."""
         if project.is_static(c):
@@ -2414,29 +2326,6 @@ class MainWindow(NodesWindow, QMainWindow):
             if c is not None:
                 self.enter_scene(c)
         self.view3d_btn.setChecked(self.preview.set_view3d(on))
-
-    def leave_compound(self):
-        if not self.path_ids:
-            if self.fullscreen:
-                self.fullscreen.close()
-            return
-        cid = self.path_ids.pop()
-        if cid.startswith(OPEN_PREFIX):                  # a compound opened by itself: back where it was opened
-            self.path_ids = [p for p in getattr(self, "_return_path", []) if not p.startswith(OPEN_PREFIX)]
-            try:
-                self.container()
-            except (edit.EditError, KeyError):
-                self.path_ids = []
-            self._switch_level(getattr(self, "return_pos", 0) if not self.path_ids else 0)
-            return
-        _, c = edit.find(self.container(), cid)
-        if project.is_static(c):                         # (its time does not map onto the outer one)
-            outer = round(c["start_us"] / US * self.fps)
-        else:
-            k = project.speed(c)                         # inner time back to outer time
-            outer = round((c["start_us"] + (self.pos / self.fps * US - c.get("source_start_us", 0)) / k)
-                          / US * self.fps)
-        self._switch_level(max(0, outer), select=c)
 
     def _switch_level(self, pos, select=None):
         self.player.worker.set_playing(False)
@@ -4035,14 +3924,6 @@ class MainWindow(NodesWindow, QMainWindow):
         else:
             self.statusBar().showMessage(tr("先選取要重新命名的片段或軌道"), 3000)
 
-    def do_make_compound(self):
-        """Alt+G: the selected clips into a new compound clip."""
-        ids = sorted(self.timeline.selected_ids)
-        if not self.proj or not ids:
-            self.statusBar().showMessage(tr("先在時間軸上選取片段"), 3000)
-            return
-        self.on_clip_action("make_compound", ids[0])
-
     def do_delete(self):
         """Delete: the selected clips go, leaving their places empty - or, with 使用習慣's 後面的片段補上空隙, as Shift+Delete
         (which then leaves the places empty)."""
@@ -4351,111 +4232,6 @@ class MainWindow(NodesWindow, QMainWindow):
     def _select_new(self, clips):
         if clips:
             self.timeline.set_selection({c["id"] for c in clips}, clips[-1]["id"])
-
-    def delete_compound_item(self, kid):
-        """From the compound list: a fit compound (what a timeline was), or a compound with the clips that show it."""
-        if self.is_fit(kid):
-            self.timeline_do("delete", kid)
-            return
-        if kid.startswith("cf"):
-            self.apply_root("刪除資料夾", edit.delete_compound_folder, kid)
-            return
-        n = len(project.compound_uses(self.proj).get(kid, []))
-        name = self.proj["compounds"][kid].get("name") or tr("複合片段")
-        msg = tr("刪除「{name}」？").format(name=name) + (tr("\n時間軸上有 {n} 個片段在使用它，會一起刪除。").format(n=n) if n else "")
-        if questions.question(self, "delete_compound", tr("刪除複合片段"), msg):
-            self.timeline.selected_id = None
-            self.apply_root("刪除複合片段", lambda root: edit.delete_compound(root, kid, force=True))
-
-    def clone_compound_item(self, kid):
-        """From the compound list: a copy of a fit compound, or of a compound as one of its own."""
-        if self.is_fit(kid):
-            self.timeline_do("duplicate", kid)
-        else:
-            self.apply_root("建立副本", edit.clone_compound, kid)
-
-    def create_from_panel(self, kind):
-        """From the compound list's menu: a new timeline, or a new empty compound / static
-        compound, opened by itself to be filled (drag it onto a timeline to use it)."""
-        if not self.proj:
-            return
-        if kind == "timeline":
-            self.blank_tab = None
-            self.apply_root("新增時間線", edit.add_timeline)
-            return
-        component = kind in ("component", "static_component")
-        static = kind in ("static", "static_component")
-        label = tr("新增{kind}").format(kind=tr(edit.kind_name(static, component)))
-        dlg = CompoundSizeDialog(self, edit.new_name(self.proj.get("compounds", {}), static, component),
-                                 self.proj["width"], self.proj["height"], static, label)
-        if dlg.exec() != QDialog.Accepted:
-            return
-        name, size = dlg.result()
-
-        def make(root):
-            kid = edit.add_compound(root, static, size, component)
-            if name:
-                root["compounds"][kid]["name"] = name
-            return kid
-        kid = self.apply_root(label, make)
-        if kid:
-            self.open_compound_entry(kid)
-
-    def resize_compound(self, kid):
-        """解析度… of a compound in the compound list: the size dialog with its size first; its content is scaled to look the same."""
-        comp = (self.proj.get("compounds") or {}).get(kid)
-        if comp is None:
-            return
-        dlg = CompoundSizeDialog(self, comp.get("name", ""), self.proj["width"], self.proj["height"],
-                                 title=tr("解析度：{name}").format(name=comp.get("name", "")),
-                                 current=(comp.get("width") or self.proj["width"], comp.get("height") or self.proj["height"]))
-        if dlg.exec() != QDialog.Accepted:
-            return
-        _name, size = dlg.result()
-        if tuple(size) != (comp.get("width"), comp.get("height")):
-            self.apply_root("解析度", edit.resize_compound, kid, size, dlg.scale_fx.isChecked())
-
-    def component_kind(self, kid, on):
-        """Make a compound a component (元件), or a component a plain compound again (asking
-        first when clips have set its parameters: those values go)."""
-        if on:
-            self.apply_root("轉為元件", edit.make_component, kid)
-            return
-        label = tr("轉回{kind}").format(kind=tr(edit.kind_name(self.proj["compounds"][kid].get("static"))))
-        n = sum(1 for _tl, _p, c in project.compound_uses(self.proj).get(kid) or [] if c.get("params"))
-        if n and not questions.question(self, "unmake_component", label, tr("有 {n} 個片段自己設定了這個元件的參數，{label}後這些設定會消失。要繼續嗎？").format(n=n, label=label)):
-            return
-        self.apply_root(label, edit.unmake_component, kid)
-
-    def ask_lfo_kept(self, clips):
-        """Turning clips into a static one: when they have LFOs, whether they stay ("keep": a static clip has no keyframes, but its LFOs
-        swing as the clip made from it plays) or become the numbers they give now ("bake"). None: the user said no to all of it."""
-        if not edit.has_lfo(clips):
-            return "keep"
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Question)
-        box.setWindowTitle(tr("保留 LFO？"))
-        box.setText(tr("這些片段上有 LFO。"))
-        box.setInformativeText(tr("靜態片段沒有關鍵幀，但 LFO 可以留著：片段的「讀取時間」打開時（保留 LFO 會幫你打開）就會依片段的時間擺動"
-                               "（在靜態片段裡面編輯時，看到的是 LFO 起點的樣子）。\n\n"
-                               "「烘焙」是把 LFO 換成現在這一刻的數值，之後不會動。"))
-        keep = box.addButton(tr("保留 LFO"), QMessageBox.AcceptRole)
-        bake = box.addButton(tr("烘焙成現在的值"), QMessageBox.DestructiveRole)
-        box.addButton(tr("取消"), QMessageBox.RejectRole)
-        box.setDefaultButton(keep)
-        box.exec()
-        return "keep" if box.clickedButton() is keep else "bake" if box.clickedButton() is bake else None
-
-    def compound_to_static(self, kid):
-        """轉為靜態複合片段 (or 靜態元件): a compound whose content all lasts its whole length."""
-        mode = self.ask_lfo_kept([c for t in self.proj["compounds"][kid]["tracks"] for c in t["clips"]])
-        if mode is None:
-            return
-        self.apply_root(static_label(self.proj["compounds"][kid]), edit.to_static, kid, mode)
-
-    def delete_use(self, tl_id, path, cid):
-        self.timeline.selected_id = None
-        self.apply_root("刪除片段", lambda root: edit.delete_use(root, tl_id, path, cid))
 
     def do_text(self):
         if self.proj:
@@ -5189,122 +4965,6 @@ class MainWindow(NodesWindow, QMainWindow):
         if getattr(self, "tool_strip", None) is not None:
             self.tool_strip.sync()
 
-    def toggle_pen(self):
-        """The 鋼筆 button: start drawing a path, or end the tool (an open path is kept as it is)."""
-        if self.pen_btn.isChecked():
-            if not self.preview.pen_begin():
-                if not self.preview.pen_edit():
-                    self.pen_btn.setChecked(False)
-        elif self.preview.pen is not None:
-            self.preview._pen_finish() if self.preview.pen["edit"] is None else self.preview.pen_end()
-
-    def toggle_pencil(self):
-        """The 鉛筆 button: start the pencil, or end the tool."""
-        if self.pencil_btn.isChecked():
-            if not self.preview.pencil_begin():
-                self.pencil_btn.setChecked(False)
-        else:
-            self.preview.pencil_end()
-
-    def on_pencil_toggled(self, on):
-        """The pencil started or ended (a key, a button, another tool): its button and the tool strip follow."""
-        self.pencil_btn.setChecked(on)
-        if on and not self.guides_btn.isChecked():
-            self.guides_btn.setChecked(True)
-            self.toggle_guides()
-        if getattr(self, "tool_strip", None) is not None:
-            self.tool_strip.sync()
-
-    def on_shape_drawn(self, key, rect):
-        """A shape dragged out on the picture (形狀工具): a new shape clip of that size, where it was drawn, at the playhead."""
-        if not self.ensure_project():
-            return
-        made = self.new_asset(assets.ident(key, *self.assets.colors))
-        if made is None:
-            return
-        params = dict(made[0], w=max(1, round(rect.width())), h=max(1, round(rect.height())))
-        path = self.store_asset(params)
-        if not path:
-            return
-        level = self.container()
-        W, H = level.get("width") or self.proj["width"], level.get("height") or self.proj["height"]
-        start = self.edge_us()
-
-        def fn(lvl):
-            c = library.place_item(lvl, assets.item(params, path), None, start)
-            c["asset"] = params
-            tf = c.setdefault("transform", {})
-            tf["x"], tf["y"] = round((rect.center().x() - W / 2) / (W / 2), 5), round((H / 2 - rect.center().y()) / (H / 2), 5)
-            return c
-        self.apply("加入內建素材", fn, select=lambda c: c["id"])
-
-    def on_pen_toggled(self, on):
-        """The pen tool started or ended: its points are drawn with the preview's guides, so starting it turns them on."""
-        self.pen_btn.setChecked(on)
-        if on and not self.guides_btn.isChecked():
-            self.guides_btn.setChecked(True)
-            self.toggle_guides()
-
-    def on_pen_finished(self, paths):
-        """A path drawn with the pen tool: a new 路徑 clip at the playhead, as big as the path, where it was drawn."""
-        self.add_path_clip(paths, "鋼筆路徑")
-
-    def add_path_clip(self, paths, label, color="#ffffff", remove=(), keep=None, blend=None, look=None, into=None, swap=None):
-        """A new 路徑 clip of paths (canvas px) at the playhead, where they are (remove: clips taken away in the same undo step;
-        into: the id of a group it goes into, on a new track on top of its clips - paths in that group's canvas; swap: the id
-        of a clip it takes the place of, on that clip's track - paths in the canvas of the level or group that clip is in)."""
-        self.add_path_clips([(paths, color, look)], label, remove, keep, blend, into, swap)
-
-    def add_path_clips(self, items, label, remove=(), keep=None, blend=None, into=None, swap=None):
-        """add_path_clip of every (paths, color, look) of items, in one undo step (the last one selected)."""
-        if not self.ensure_project():
-            return
-        made = []
-        for paths, color, paint in items:
-            params, centre = assets.path_params(paths, color)
-            if paint:                                    # (a vector layer's own paint)
-                params = assets.normalize(dict(params, **paint))
-            path = self.store_asset(params)
-            if path:
-                made.append((params, centre, path))
-        if not made:
-            return
-        level = self.container()
-        W, H = level.get("width") or self.proj["width"], level.get("height") or self.proj["height"]
-        start = self.edge_us()
-
-        if into is not None:                             # (a group's clips are timed from its content's start)
-            try:
-                start -= edit.abs_start(level, into) - edit.find(level, into)[1].get("source_start_us", 0)
-            except edit.EditError:
-                return
-
-        def fn(lvl):
-            spot = None
-            if swap is not None:                         # (its track and place there: what it is drawn over stays so)
-                t, old = edit.find(lvl, swap)
-                spot = (t, t["clips"].index(old))
-            if remove:
-                edit.delete_many(lvl, list(remove))
-            for params, (cx, cy), path in made:
-                if spot is not None:
-                    c = library.clip_from(assets.item(params, path), start)
-                    spot[0]["clips"].insert(spot[1], c)
-                else:
-                    holder = edit.find(lvl, into)[1] if into is not None else lvl
-                    c = library.place_item(holder, assets.item(params, path), None, start)
-                c["asset"] = params
-                for k, v in (keep or {}).items():
-                    c[k] = copy.deepcopy(v)
-                if blend and blend[0]:
-                    c["blend"] = blend[0]
-                tf = c.setdefault("transform", {})
-                tf["x"], tf["y"] = round((cx - W / 2) / (W / 2), 5), round((H / 2 - cy) / (H / 2), 5)
-                if blend and blend[1] is not None:
-                    tf["opacity"] = blend[1]
-            return c
-        self.apply(label, fn, select=lambda c: c["id"])
-
     def ask_grid_size(self):
         n, ok = QInputDialog.getInt(self, tr("格線間距"), tr("格線間距（畫布像素）："), self.preview.grid_size, 1, 2000)
         if ok:
@@ -5803,12 +5463,6 @@ class MainWindow(NodesWindow, QMainWindow):
                 fh.write(rack.export_text(self.proj))
             self.statusBar().showMessage(tr("已匯出 {path}").format(path=path), 4000)
 
-    def open_component(self):
-        """The component being edited (its content), or None."""
-        kid = self.open_kid()
-        comp = self.proj["compounds"].get(kid) if kid and self.proj else None
-        return comp if components.is_component(comp) else None
-
     def layer_param_expr(self, pid, cid, prop):
         """The 映射 a number parameter sets a layer's prop through, asked for now."""
         self.ask_bind_mapping(pid, [cid], prop)
@@ -5929,494 +5583,6 @@ class MainWindow(NodesWindow, QMainWindow):
         if kid and components.param(self.proj["compounds"].get(kid), pid) is not None:
             self.apply_root("參數預設值", edit.set_param_default, kid, pid, path.replace("\\", "/"))
 
-    def media_at(self, gp, kinds):
-        """點選來源: what is under global point gp that a picker of kinds ("image", "video",
-        "compound") can use - a picture's / video's path (or a compound's id) of a clip on the
-        timeline, of 專案素材 or the Library, or of the compound list; None when nothing there."""
-        w = QApplication.widgetAt(gp)
-        while w is not None:
-            if w is self.timeline:
-                _row, c, _zone = w._hit(QPointF(w.mapFromGlobal(gp)))
-                if c is None:
-                    return None
-                if c["type"] == "compound" and "compound" in kinds and c.get("compound_id"):
-                    return c["compound_id"]
-                if c["type"] in kinds and c.get("media") and not c.get("asset"):
-                    return c["media"]["path"]
-                return None
-            if isinstance(w, QAbstractItemView):
-                idx = w.indexAt(w.viewport().mapFromGlobal(gp))
-                md = w.model().mimeData([idx]) if idx.isValid() else None
-                return self._media_of(md, kinds) if md is not None else None
-            w = w.parentWidget()
-        return None
-
-    def _media_of(self, md, kinds):
-        """The first path / compound id of kinds that drag data md carries (as media_at)."""
-        if not md.hasFormat(MEDIA_MIME):
-            return None
-        for iid in bytes(md.data(MEDIA_MIME)).decode("utf-8").split(","):
-            if iid.startswith(COMPOUND_PREFIX):
-                if "compound" in kinds:
-                    return iid[len(COMPOUND_PREFIX):]
-                continue
-            if iid.startswith("mu"):
-                it = self.ulib.find(iid)[1] if self.ulib else None
-            else:
-                it = next((i for i in library.lib(self.proj)["items"] if i["id"] == iid), None) if self.proj else None
-            ext = os.path.splitext((it or {}).get("path") or "")[1].lower()
-            kind = "image" if ext in library.IMAGE_EXT else "video" if ext in userlib.VIDEO_EXT else None
-            if kind in kinds:
-                return it["path"]
-        return None
-
-    def dropped_picture(self, md):
-        """The picture a drag carries: a picture of the media library or of the user's Library,
-        or a picture file from the file manager (the first one); None when it carries none."""
-        is_pic = lambda path: bool(path) and os.path.splitext(path)[1].lower() in library.IMAGE_EXT
-        if md.hasFormat(MEDIA_MIME):
-            for iid in bytes(md.data(MEDIA_MIME)).decode("utf-8").split(","):
-                if iid.startswith(assets.TEST_PREFIX):
-                    it = self.test_picture(iid)
-                elif iid.startswith("mu"):
-                    it = self.ulib.find(iid)[1] if self.ulib else None
-                else:
-                    it = next((i for i in library.lib(self.proj)["items"] if i["id"] == iid), None) if self.proj else None
-                if it and is_pic(it.get("path")):
-                    return it["path"]
-            return None
-        return next((path for path in dropped_paths(md) if is_pic(path) and os.path.isfile(path)), None)
-
-    def _update_layers(self):
-        """The layer panel in the timeline's place while a static compound is open."""
-        static = self.editing_static()
-        kid = self.open_kid()
-        comp = self.proj["compounds"].get(kid) if kid and self.proj else None
-        live = comp is not None and not static               # (a plain compound too: a parameter added there makes it a component)
-        self.tl_params.setVisible(live)
-        if live:
-            self.tl_params.set_component(comp)
-        page = self.retouch_open
-        self.lower_stack.setCurrentIndex(2 if self.blank_tab else 1 if static and not page else 0)
-        (self.layers_dock if page else self.layers_slot).layout().addWidget(self.layers)     # (one list: where the page has it)
-        panels = getattr(self, "panels", None)
-        if panels is not None:
-            panels.set_usable("layers", static and page)
-            if not page and not static and "layers" in panels.docks:     # (the 剪輯 page: layers in front would be an empty note; the timeline is what is wanted)
-                g = panels.layout.group_of("layers")
-                if g is not None and g.front_first()[0] == "layers" and "timeline" in g.front_first() and not panels.docks["timeline"].user_closed:
-                    panels.show("timeline", raise_=False)
-            if page and static != getattr(self, "_layers_shown", False):       # (a picture opened or left: its layers, or the timeline, to the front)
-                self._layers_shown = static
-                front = "layers" if static else "timeline"
-                if not panels.docks[front].user_closed:
-                    panels.show(front)
-        self.static_btn.setVisible(bool(comp) and not static and edit.steady(comp))
-        if comp:
-            self.static_btn.setText(static_label(comp))
-        for k in ("split",):
-            self.buttons[k].setVisible(not static)
-        for w in self.time_tools:                        # (a picture has no time: no 播放, 精度 or 時基 for it)
-            w.setVisible(not static)
-        for b in self.transport:                        # nothing to play in one picture (the preview's quality stays: it is drawn too)
-            b.setVisible(not static)
-        if static and self.player.worker.playing:
-            self.player.worker.set_playing(False)
-        self.preview.accept_media = static              # (the layers of a static compound: groups take drops)
-        if static:
-            self.layers.set_layers(self.container(), self.timeline.selected_ids, self.timeline.selected_id)
-
-    def restack_layers(self, orders):
-        """{group id or "": its layers' ids, top first}: restacked in one edit (those that changed)."""
-        def fn(level):
-            for parent, ids in orders.items():
-                holder = edit.find(level, parent)[1] if parent else level
-                if [c["id"] for c in edit.layers(holder)] != ids:
-                    edit.set_layer_order(level, ids, parent or None)
-        self.apply("圖層順序", fn)
-
-    def layer_thumb(self, c, level):
-        """A layer's small picture: the clip alone at the picture's moment (its own start when it
-        is not there), on a checkerboard; kept until the clip (or what it shows) changes."""
-        cache = self.__dict__.setdefault("_layer_thumbs", {})
-        comps = self.proj.get("compounds", {})
-        key = json.dumps([unplaced(c), level["width"], level["height"], fonts.map_key()],   # (a compound clip holds
-                         sort_keys=True, default=str)                                       # what it shows)
-        pix = cache.get(key)
-        last = self.__dict__.setdefault("_layer_thumb_last", {})     # layer id -> the picture it last had
-        if pix is not None:
-            last[c["id"]] = pix
-            return pix
-        timer = getattr(self, "layer_thumb_timer", None)
-        if timer is not None and c["id"] in last and not getattr(self, "_layer_thumbs_now", False):
-            # (the layer changed: its picture is drawn - the clip rendered with its effects, the interface waiting - a moment
-            #  after the last edit, not inside every one: the old picture stays till then)
-            self.__dict__.setdefault("_layer_thumbs_due", set()).add(c["id"])
-            timer.start()
-            return last[c["id"]]
-        from .layers import THUMB_H
-        dpr = self.devicePixelRatioF()
-        bw, bh = round(THUMB_H * 16 / 9), THUMB_H
-        k = min(bw / level["width"], bh / level["height"])
-        w, h = max(2, round(level["width"] * k * dpr)), max(2, round(level["height"] * k * dpr))
-        at = 0 if c["start_us"] <= 0 < c["start_us"] + c["duration_us"] else c["start_us"]
-        view = {"width": level["width"], "height": level["height"], "fps": self.proj["fps"],
-                "duration_us": at + 1, "tracks": [{"id": "_", "kind": "video", "clips": [c]}],
-                "compounds": comps}
-        def job():
-            if getattr(self, "_thumb_renderer", None) is None:     # (one for all: its pictures are decoded once)
-                self._thumb_renderer = render.Renderer(self._thumb_video)
-            try:
-                return self._thumb_renderer.render(view, at / US * self.proj["fps"], w, h, alpha=True)
-            finally:
-                self._thumb_renderer.errors.clear()
-        if getattr(self, "_thumb_pool", None) is None:           # (a thread of its own: the filters' OpenGL context made on the UI
-            from concurrent.futures.thread import ThreadPoolExecutor   # (the submodule: Python 3.15's package lazily imports it, and the name came out a 'lazy_import' object) thread, beside the preview's, crashed the card's driver when a project opened)
-            self._thumb_pool = ThreadPoolExecutor(1, "layer thumbnails")
-        try:
-            with gpu.ui_lock:
-                img = self._thumb_pool.submit(job).result()
-        except Exception:
-            return None
-        out = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
-        p = QPainter(out)
-        cell = max(2, round(4 * dpr))
-        for y in range(0, h, cell):
-            for x in range(0, w, cell):
-                p.fillRect(x, y, cell, cell, QColor("#3a3a40" if (x // cell + y // cell) % 2 else "#2a2a2f"))
-        p.drawImage(0, 0, img)
-        p.end()
-        pix = QPixmap.fromImage(out)
-        pix.setDevicePixelRatio(dpr)
-        if len(cache) > 300:
-            cache.clear()
-        cache[key] = pix
-        if len(last) > 2000:
-            last.clear()
-        last[c["id"]] = pix
-        return pix
-
-    def draw_due_layer_thumbs(self):
-        """The small pictures of the layers that changed since they were drawn (layer_thumb put them off)."""
-        due, self._layer_thumbs_due = getattr(self, "_layer_thumbs_due", set()), set()
-        if not due or not self.proj or not self.editing_static():
-            return
-        self._layer_thumbs_now = True
-        try:
-            for cid in due:
-                self.layers.remake_row(cid)
-        finally:
-            self._layer_thumbs_now = False
-
-    def layer_action(self, action):
-        """The layer panel's buttons."""
-        level = self.container()
-        ids = [c["id"] for t in project.all_tracks(level["tracks"]) for c in t["clips"]   # (inside groups too)
-               if c["id"] in self.timeline.selected_ids]
-        if action.startswith("into:"):
-            self.move_into_group(ids, action[5:])
-        elif action == "flatten":
-            self.flatten_booleans([c for c in project.walk_clips(level["tracks"]) if c["id"] in ids and project.is_group(c)
-                                   and (c.get("matte") or {}).get("boolean")])
-        elif action.startswith("bool:"):
-            op = action[5:]
-            self.path_boolean(op, next(n for n, o in pentool.OPS if o == op))
-        elif action == "text":
-            self.do_text()
-        elif action == "delete":
-            self.do_delete()
-        elif action == "group":
-            self.make_group(ids)
-        elif action == "group_matte":
-            self.toggle_group_matte(ids)
-        elif action == "group_invert":
-            self.toggle_group_matte(ids, "invert")
-        elif action == "unique":
-            self.make_groups_unique(ids)
-        elif action == "copy" and ids:                       # copies right above, at the same moment
-            self._select_new(self.apply_root("複製圖層", lambda root: edit.duplicate_moved(
-                root, self.container(root), ids, moves={}, own=self.editing_static())))
-        elif action in ("up", "down") and ids:
-            orders = {}                                       # each layer moves inside its own group
-            step = -1 if action == "up" else 1
-            for cid in ids:
-                parent = edit.layer_parent(level, cid) or ""
-                if parent not in orders:
-                    holder = edit.find(level, parent)[1] if parent else level
-                    orders[parent] = [c["id"] for c in edit.layers(holder)]
-            for order in orders.values():
-                for cid in [k for k in (order if step < 0 else reversed(order)) if k in ids]:
-                    i = order.index(cid)
-                    j = i + step
-                    if 0 <= j < len(order) and order[j] not in ids:
-                        order[i], order[j] = order[j], order[i]
-            self.restack_layers(orders)
-
-    def layer_drop(self, idents, paths, above, at=None, group=None):
-        """Media dropped on the layer list (or the preview): new layers, `above` layers from the
-        top (of the group's layers when group: they go into it), centred at transform position
-        at (x, y) when given. They are placed as on the timeline (at the picture's moment, 0) and
-        moved there when they come (_place_dropped_layers; files are imported first)."""
-        if not self.proj:
-            return
-        self.layer_drop_at = (above, {c["id"] for c in edit.layers(self.container())}, time.monotonic(), at, group)
-        if paths:
-            self.drop_files(paths, self.library.current_folder(), ("", 0, False))
-            return
-        self._place_idents(idents, "", 0)
-        self.layer_drop_at = None                        # (placed by now; only imports come later)
-
-    def preview_drop(self, idents, paths, x, y, group):
-        """Media dropped on the picture: layers of a static compound, else clips at the playhead
-        (as dropped on the timeline there), centred at transform position x, y."""
-        if not self.proj:
-            return
-        if self.editing_static():
-            self.layer_drop(idents, paths, 0, (x, y), group or None)
-            return
-        before = {c["id"] for c in project.walk_clips(self.container()["tracks"])}
-        self.centre_drop = (before, (x, y), time.monotonic())
-        start = self.edge_us()
-        if paths:
-            self.drop_files(paths, self.library.current_folder(), ("", start, False))
-            return
-        self._place_idents(idents, "", start)
-        self.centre_drop = None                          # (placed by now; only imports come later)
-
-    def _centre_dropped(self):
-        """After an edit: clips that came from a drop on the picture are centred where it was."""
-        pend = self.centre_drop
-        if not pend or self.editing_static():
-            return
-        before, (x, y), when = pend
-        if time.monotonic() - when > 120:                # (an import that never came)
-            self.centre_drop = None
-            return
-        new = [c for c in project.walk_clips(self.container()["tracks"]) if c["id"] not in before]
-        if not new:
-            return
-        self.centre_drop = None
-        for c in new:
-            tf = c.get("transform")
-            if tf is not None and not curves.is_animated(tf.get("x")) and not curves.is_animated(tf.get("y")):
-                tf["x"], tf["y"] = x, y
-
-    def watch_added(self):
-        """Clips are about to be added (from a list, by a drop): with 加入片段後播放頭 移到新片段的結尾 (設定 ▸ 使用習慣), the playhead
-        goes to the end of the new ones once they are there (after_added) - for files, after they are imported."""
-        if habits.state["after_add"] == "end" and self.proj:
-            self.added_watch = ({c["id"] for c in project.walk_clips(self.container()["tracks"])}, time.monotonic())
-
-    def after_added(self):
-        """After an edit: the end of the clips watch_added waits for, the playhead put there."""
-        pend = self.added_watch
-        if not pend:
-            return
-        before, when = pend
-        if time.monotonic() - when > 120:                # (an import that never came)
-            self.added_watch = None
-            return
-        level = self.container()
-        new = [c for c in project.walk_clips(level["tracks"]) if c["id"] not in before]
-        if not new:
-            return
-        self.added_watch = None
-        starts = edit.abs_starts(level)
-        end = max(starts.get(c["id"], c["start_us"]) + c["duration_us"] for c in new)
-        self.seek_when_loaded = round(end / US * self.fps)      # (the player has the old length until the edit reaches it: on_loaded)
-        self.seek(self.seek_when_loaded)
-
-    def _place_idents(self, idents, tid, start):
-        """Media / assets / compounds by their drag idents, onto the level at start."""
-        media = [i for i in idents if i.startswith("m")]
-        if len(media) > 1:
-            self.place_media_many(media, tid, start, False)
-        else:
-            for ident in idents:
-                if ident.startswith("cmp:"):
-                    self.place_compound(ident[4:], tid, start)
-                elif ident.startswith((assets.PREFIX, assets.TEST_PREFIX, "viz:", "scene3d:", textpresets.PREFIX)):
-                    self.place_asset(ident, tid, start)
-                elif ident.startswith("m"):
-                    self.place_media(ident, tid, start)
-
-    def make_groups_unique(self, ids):
-        """設為獨立 of the selected groups that share their content with others, one undo step."""
-        def fn(root):
-            level = self.container(root)
-            groups = [c for c in (edit.find(level, i)[1] for i in ids) if project.is_group(c)]
-            done = [edit.make_unique(root, level, c["id"]) for c in groups
-                    if project.shown_by(root, c["compound_id"]) > 1]
-            if groups and not done:
-                edit.make_unique(root, level, groups[0]["id"])       # (says why not)
-            return done
-        self.apply_root("設為獨立", fn)
-
-    def layers_into_group(self, ids, gid, order):
-        """Layers dragged into a group in the layer list: moved in, then stacked as dropped."""
-        if not self.proj:
-            return
-
-        def fn(root):
-            level = self.container(root)
-            out = edit.move_into_group(root, level, ids, gid)
-            g = edit.find(level, gid)[1]
-            have = [c["id"] for c in edit.layers(g)]
-            want = [i for i in order if i in have]
-            if sorted(want) == sorted(have) and want != have:
-                edit.set_layer_order(level, want, gid)
-            return out
-        if self.apply_root("移入群組", fn) is not None:
-            self.layers.opened.add(gid)
-            self.timeline.open_groups.add(gid)
-        self._update_layers()                            # (refused: the list as it was)
-
-    def layers_out_of_group(self, ids, order):
-        """Layers dragged out of their groups in the layer list: moved to the level, then stacked as dropped."""
-        if not self.proj:
-            return
-
-        def fn(root):
-            level = self.container(root)
-            out = edit.move_out_of_group(root, level, ids)
-            have = [c["id"] for c in edit.layers(level)]
-            want = [i for i in order if i in have]
-            if sorted(want) == sorted(have) and want != have:
-                edit.set_layer_order(level, want)
-            return out
-        self.apply_root("移出群組", fn)
-        self._update_layers()                            # (refused: the list as it was)
-
-    def layers_dropped(self, ids, parent, order):
-        """Layers dragged in the layer list and dropped where its line showed: into group parent ("": the level), out of
-        their own groups as they must to get there, then stacked as order (parent's layers, top first) - one undo step."""
-        if not self.proj:
-            return
-        gid = parent or None
-
-        def fn(root):
-            level = self.container(root)
-            out = [cid for cid in ids if gid is None and edit.layer_parent(level, cid) is not None]
-            if out:
-                edit.move_out_of_group(root, level, out)
-            need = [cid for cid in ids if gid is not None and edit.layer_parent(level, cid) != gid]
-            if need:
-                edit.move_into_group(root, level, need, gid)
-            holder = edit.find(level, gid)[1] if gid else level
-            have = [c["id"] for c in edit.layers(holder)]
-            want = [i for i in order if i in have]
-            want += [i for i in have if i not in want]
-            if want != have:
-                edit.set_layer_order(level, want, gid)
-            return True
-        now = self.container(self.proj)
-        was = {cid: edit.layer_parent(now, cid) for cid in ids}
-        label = ("移入群組" if gid and any(p != gid for p in was.values()) else
-                 "移出群組" if any(p != gid for p in was.values()) else "圖層順序")
-        if self.apply_root(label, fn) is not None and gid:
-            self.layers.opened.add(gid)
-            self.timeline.open_groups.add(gid)
-        self._update_layers()                            # (refused: the list as it was)
-
-    def move_into_group(self, ids, gid, track_id=None, start_us=None):
-        """移入群組: clips of the open level into one of its groups, one undo step."""
-        ids = [i for i in ids if i != gid]
-        if not self.proj or not ids:
-            return
-        if self.apply_root("移入群組", lambda root: edit.move_into_group(
-                root, self.container(root), ids, gid, track_id or None, start_us)) is not None:
-            self.timeline.open_groups.add(gid)
-            self.layers.opened.add(gid)
-            self.timeline._layout()
-            self.timeline.update()
-
-    def group_drop(self, idents, paths, gid, track_id, start):
-        """Media dropped on an open group's lane: placed, then moved into the group there."""
-        if not self.proj:
-            return
-        before = {c["id"] for c in project.walk_clips(self.container()["tracks"])}
-        self.group_drop_at = (gid, track_id, start, before, time.monotonic())
-        if paths:
-            self.drop_files(paths, self.library.current_folder(), ("", start, False))
-            return
-        self._place_idents(idents, "", start)
-        self.group_drop_at = None
-
-    def _place_into_group(self):
-        """After an edit: clips that came from a drop on a group's lane go into it."""
-        pend = self.group_drop_at
-        if not pend:
-            return
-        gid, tid, start, before, when = pend
-        if time.monotonic() - when > 120:
-            self.group_drop_at = None
-            return
-        level = self.container()
-        new = [c["id"] for c in project.walk_clips(level["tracks"]) if c["id"] not in before]
-        if not new:
-            return
-        self.group_drop_at = None
-        try:                                             # (part of the same undo step)
-            edit.move_into_group(self.proj, level, new, gid, tid, start)
-        except edit.EditError as exc:
-            self.statusBar().showMessage(tr("沒有放進群組：{exc}").format(exc=exc), 5000)
-            return
-        self.timeline.open_groups.add(gid)
-
-    def _place_dropped_layers(self):
-        """After an edit: layers that came from a drop on the layer list go where it was."""
-        pend = self.layer_drop_at
-        if not pend or not self.editing_static():
-            return
-        above, before, when, at, group = pend
-        if time.monotonic() - when > 120:                # (an import that never came)
-            self.layer_drop_at = None
-            return
-        level = self.container()
-        order = [c["id"] for c in edit.layers(level)]
-        new = [cid for cid in order if cid not in before]
-        if not new:
-            return
-        self.layer_drop_at = None
-        old = [cid for cid in order if cid in before]
-        i = min(above, len(old)) if not group else 0
-        if order != old[:i] + new + old[i:]:             # (part of the same undo step)
-            edit.set_layer_order(level, old[:i] + new + old[i:])
-        for cid in new if at else ():                    # dropped on the preview: centred there
-            tf = edit.find(level, cid)[1].get("transform")
-            if tf is not None and not curves.is_animated(tf.get("x")) and not curves.is_animated(tf.get("y")):
-                tf["x"], tf["y"] = at
-        if group:                                        # into the group, `above` of its layers from its top
-            try:
-                edit.move_into_group(self.proj, level, new, group)
-            except edit.EditError as exc:
-                self.statusBar().showMessage(tr("沒有放進群組：{exc}").format(exc=exc), 5000)
-                return
-            g = edit.find(level, group)[1]
-            inner = [c["id"] for c in edit.layers(g) if c["id"] not in new]
-            j = min(above, len(inner))
-            edit.set_layer_order(level, inner[:j] + new + inner[j:], group)
-            self.layers.opened.add(group)
-
-    def layer_fx_drop(self, payload, cid, above):
-        """An effect dropped on the layer list: onto the layer it landed on, or a filter layer
-        between layers."""
-        if cid:
-            self.on_filter_dropped(payload, cid, "", 0)
-            return
-        top = edit.layers(self.container())[:1]
-        if above == 0 and top and top[0]["type"] == "filter":      # on top of a filter layer already: stacked in it
-            self.on_filter_dropped(payload, top[0]["id"], "", 0)
-            return
-        vid = dropped_vfx(payload)
-        ref, effect, _src = ("", None, None) if vid else dropped_fx(payload)
-        self.layer_drop_at = (above, {c["id"] for c in edit.layers(self.container())}, time.monotonic(), None, None)
-        if vid:
-            self.add_vfx_filter_clip(vid, "", 0)
-        else:
-            self.add_filter_clip(ref, "", 0, effect)
-        self.layer_drop_at = None
-
     def toggle_group_matte(self, ids, field="on"):
         """最下面的物件當遮罩 (field "on") or 反轉遮罩 ("invert") from a menu: on for the groups when
         any is off, else off."""
@@ -6436,65 +5602,6 @@ class MainWindow(NodesWindow, QMainWindow):
         on = not all(project.group_anchor(g) for g in groups)
         self.apply("中心點跟隨最下層物件" if on else "取消中心點跟隨最下層物件",
                    lambda lvl: [edit.set_group_anchor(lvl, g["id"], on) for g in groups])
-
-    def make_group(self, ids=None):
-        """建立群組 (Ctrl+G): the selected picture clips into a new group, opened."""
-        ids = ids if ids else sorted(self.timeline.selected_ids)
-        if not self.proj or not ids:
-            self.statusBar().showMessage(tr("先選取要放進群組的片段"), 3000)
-            return
-        g = self.apply_root("建立群組", lambda root: edit.make_group(root, self.container(root), ids),
-                            select=lambda g: g["id"])
-        if g:
-            self.timeline.open_groups.add(g["id"])
-            self.timeline._layout()
-            self.timeline.update()
-
-    def ungroup(self, gid=None):
-        """解散群組 (Ctrl+Shift+G): the selected groups' clips back onto the level's tracks (gid:
-        the group right-clicked - all the selected ones when it is one of them)."""
-        if gid is not None and gid not in self.timeline.selected_ids:
-            ids = [gid]
-        else:
-            ids = [c["id"] for c in self.timeline.selected_clips() if project.is_group(c)]
-        if not self.proj or not ids:
-            self.statusBar().showMessage(tr("先選取群組"), 3000)
-            return
-        self._select_new(self.apply_root("解散群組", lambda root: edit.ungroup_many(root, self.container(root), ids)))
-
-    def expand_compound(self, cid=None):
-        """展開到時間線 (Alt+Shift+G): what the selected compound clips show, back onto the level's tracks in their place
-        (cid: the clip right-clicked - all the selected ones when it is one of them). What they had of their own and could not
-        be put into the clips (effects, a mask...) is said in the status bar."""
-        if cid is not None and cid not in self.timeline.selected_ids:
-            ids = [cid]
-        else:
-            ids = [c["id"] for c in self.timeline.selected_clips() if c["type"] == "compound" and c.get("compound_id")]
-        if not self.proj or not ids:
-            self.statusBar().showMessage(tr("先選取複合片段"), 3000)
-            return
-        done = self.apply_root("展開複合片段到時間線", lambda root: edit.expand_compounds(root, self.container(root), ids))
-        if done:
-            clips, left, wider = done
-            self._select_new(clips)
-            say = []
-            if left:
-                say.append(tr("複合片段自己的這些設定沒有帶出來：{what}").format(what=tr("、").join(left)))
-            if wider:
-                say.append(tr("裡面的效果片段現在會作用到下面所有的軌道"))
-            if say:
-                self.statusBar().showMessage(tr("已展開。{notes}").format(notes=tr("；").join(say)), 9000)
-
-    def on_freeze(self, ids, on, t):
-        """凍結幀 switched, or its frame chosen (t: clip time, None: keep the one it has)."""
-        level = self.container()
-
-        def src(cid):
-            c = edit.find(level, cid)[1]
-            return None if t is None else project.source_time(dict(c, freeze=None), t)
-        srcs = {cid: src(cid) for cid in ids}
-        self.apply("凍結幀" if on else "取消凍結幀",
-                   lambda lvl: [edit.set_freeze(lvl, cid, on, srcs[cid]) for cid in ids])
 
     def align_or_space(self, label, moves):
         """The align / spacing buttons: the selected clips go to moves (one edit)."""
@@ -6548,45 +5655,6 @@ class MainWindow(NodesWindow, QMainWindow):
         self.timeline.content_changed()
         return col
 
-    SHAPE_FAMILIES_NOT = project.BOOLEAN_NOT
-
-    def _outline_of(self, box):
-        """(QPainterPath in canvas px, colour #rrggbb[aa]) of a shape clip's or text clip's outline as drawn at the playhead, or None."""
-        c = box.clip
-        if c.get("asset") and c["asset"].get("family") not in self.SHAPE_FAMILIES_NOT:
-            q = assets.at(c["asset"], box.t)
-            qp = vector.parse_d(assets.outline_d(q, q["w"], q["h"]))
-            qp.translate(-q["w"] / 2, -q["h"] / 2)
-            return box.xf().map(qp), q.get("color") or "#ffffff"
-        if c["type"] == "text":
-            spec = textvars.spec_at(c["text"], box.t, render.TEXT_FIELDS)
-            layers = vector.text_layers(spec, box.H)
-            if layers:
-                col = assets.hex_of(layers[0].fill) if layers[0].fill else "#ffffff"
-                return box.xf().map(layers[0].path), col
-        return None
-
-    def to_path(self, boxes):
-        """轉成路徑: shapes and texts become 路徑 clips (same place in time, mask, effects, blend, opacity), the old ones go."""
-        done = 0
-        for b in boxes:
-            got = self._outline_of(b)
-            if got is None:
-                continue
-            paths = pentool.paths_of_qpath(got[0])
-            if not paths:
-                continue
-            old = b.clip
-            keep = {k: copy.deepcopy(old[k]) for k in ("mask", "effects", "start_us", "duration_us") if old.get(k) is not None}
-            blend = (old.get("blend"), (old.get("transform") or {}).get("opacity"))
-            # (a clip inside a group - a boolean group's operand too - stays in it, where it was among its clips: its outline
-            # is in that group's canvas, b being measured there)
-            swap = old["id"] if getattr(b, "lifted", False) else None
-            self.add_path_clip(paths, "轉成路徑", got[1], remove=[old["id"]], keep=keep, blend=blend, swap=swap)
-            done += 1
-        if not done:
-            self.statusBar().showMessage(tr("轉成路徑：只能轉形狀和文字"), 4000)
-
     def preview_menu(self, pos, cid):
         """The right-click menu of the preview."""
         if not self.proj:
@@ -6637,86 +5705,6 @@ class MainWindow(NodesWindow, QMainWindow):
         """The selected clips of the open level (inside groups too) that keep(clip) accepts."""
         ids = set(self.timeline.selected_ids)
         return [c for c in project.walk_clips(self.container()["tracks"]) if c["id"] in ids and keep(c)]
-
-    def path_boolean(self, op, name):
-        """路徑運算 (非破壞性): the selected shapes / texts / boolean groups (two or more) go into a new boolean group, drawn
-        as one path - 聯集, 差集 (the lowest one minus the others), 交集 or 排除 - painted as the lowest; they stay as they are
-        inside it, so they can still be moved, turned and animated, and a boolean group among them is combined as the one
-        path it draws (nested: a boolean of booleans). One boolean group selected alone changes its operation instead.
-        轉成路徑 makes it a path of its own (to_path)."""
-        done = [c for c in self.selected_clips_of(lambda c: project.is_group(c) and (c.get("matte") or {}).get("boolean"))]
-        if len(done) == 1 and len(self.timeline.selected_ids) == 1:
-            self.apply("路徑運算：{name}".format(name=name), lambda lvl: [edit.set_group_boolean(lvl, g["id"], op) for g in done])
-            return
-        picked = self.selected_clips_of(project.boolean_operand)
-        inside = {k["id"] for c in picked if project.is_group(c) for k in project.walk_clips(c["tracks"])}
-        ids = [c["id"] for c in picked if c["id"] not in inside]     # (an operand of a boolean group picked with it: the group)
-        if len(ids) < 2:
-            self.statusBar().showMessage(tr("路徑運算：先選兩個以上的形狀、文字或布林群組（Shift+點）"), 5000)
-            return
-
-        def fn(root):
-            level = self.container(root)
-            g = edit.make_group(root, level, ids)
-            edit.set_group_boolean(level, g["id"], op)
-            g["name"] = tr("路徑運算：{name}").format(name=tr(name))
-            return g
-        g = self.apply_root("路徑運算：{name}".format(name=name), fn, select=lambda g: g["id"])
-        if g:
-            self.timeline.open_groups.add(g["id"])
-            self.timeline._layout()
-            self.timeline.update()
-
-    def flatten_booleans(self, groups):
-        """轉成路徑 of boolean groups: each becomes a 路徑 clip of what it draws now (same place in time, mask, effects, blend,
-        opacity), the group and its shapes go."""
-        W, H = self.level_size()
-        fps = self.proj["fps"]
-        done = 0
-        for g in groups:
-            t = min(max(self.edge_us() - g["start_us"], 0), g["duration_us"])
-            got = render.boolean_path(render.group_content(g, W, H), project.source_time(g, t), W, H, fps)
-            if not got:
-                continue
-            world = render.clip_world(g, t, W, H)
-            paths = pentool.paths_of_qpath(world.map(got[0].translated(-W / 2, -H / 2)))
-            if not paths:
-                continue
-            keep = {k: copy.deepcopy(g[k]) for k in ("mask", "effects", "start_us", "duration_us") if g.get(k) is not None}
-            self.add_path_clip(paths, "轉成路徑", got[1], remove=[g["id"]], keep=keep,
-                               blend=(g.get("blend"), (g.get("transform") or {}).get("opacity")))
-            done += 1
-        if not done:
-            self.statusBar().showMessage(tr("轉成路徑：這個布林群組現在沒有東西"), 4000)
-
-    def mask_by_shape(self):
-        """選取一個內建形狀或鋼筆路徑，再加選要被切的片段：它們用那個形狀當遮罩（形狀本身只當遮罩、不畫出來；它的軌道不變）。"""
-        tl = self.timeline
-        if not self.proj or not tl.selected_ids:
-            return
-        clips = {c["id"]: c for c in project.walk_clips(self.container()["tracks"]) if c["id"] in tl.selected_ids}
-        shapes = [c for c in clips.values() if c.get("asset") and c["asset"].get("family") not in ("solid", "gradient", "empty", "grid")]
-        shape = next((c for c in shapes if c["asset"].get("family") == "path"), shapes[0] if shapes else None)
-        others = [i for i in clips if shape is None or i != shape["id"]]
-        if shape is None or not others:
-            self.statusBar().showMessage(tr("先選一個形狀或鋼筆路徑，再加選要被它切的片段（Ctrl+點）"), 5000)
-            return
-        size = self.level_size()
-        self.apply("用路徑當遮罩", lambda lvl: edit.mask_by_shape(lvl, shape["id"], others, size))
-
-    def cut_by_shapes(self):
-        """用形狀切開: the one selected clip that is not a shape, cut into a piece for each selected shape (edit.cut_by_shapes)."""
-        tl = self.timeline
-        if not self.proj or not tl.selected_ids:
-            return
-        clips = [c for c in project.walk_clips(self.container()["tracks"]) if c["id"] in tl.selected_ids]
-        shapes = [c for c in clips if c.get("asset") and c["asset"].get("family") not in ("solid", "gradient", "empty", "grid")]
-        others = [c for c in clips if c not in shapes]
-        if not shapes or len(others) != 1:
-            self.statusBar().showMessage(tr("選一個要切的片段，再加選幾個形狀或鋼筆路徑（Ctrl+點）：每個形狀切出一片"), 5000)
-            return
-        size = self.level_size()
-        self.apply("用形狀切開", lambda lvl: edit.cut_by_shapes(lvl, others[0]["id"], [c["id"] for c in shapes], size))
 
     def picked_tracks(self):
         """Ids of the tracks a track key works on: those picked, else those of the selected clips."""
@@ -7240,79 +6228,6 @@ class MainWindow(NodesWindow, QMainWindow):
             if ok:
                 self.after_edit("移除素材" if link_only else "刪除素材")
                 self.request_sync(300)
-
-    def place_library_compound(self, path, track_id, start_us):
-        """A compound saved in the Library: into the project (once per version of the file) and
-        onto the open level, as a compound clip."""
-        try:
-            pack = userlib.load_compound(path)
-        except (OSError, ValueError) as exc:
-            self.statusBar().showMessage(tr("讀不到複合片段：{exc}").format(exc=exc), 5000)
-            return
-
-        def fn(root):
-            return edit.place_library_compound(root, self.container(root), pack, track_id or None, start_us, self.asset_media_dir())
-        self.apply_root("加入複合片段", fn, select=lambda c: c["id"])
-
-    def save_compound_to_library(self, kid, folder=None, clip=None):
-        """存到 Library: compound kid (with what it shows) as a file in the Library's 複合片段,
-        to use in any project. clip: the clip it was saved from (a 3D 場景's camera is that clip's)."""
-        if not self.proj or not self.ulib or kid not in self.proj.get("compounds", {}):
-            return
-        comp = self.proj["compounds"][kid]
-        name, ok = QInputDialog.getText(self, tr("存到 Library"), tr("名稱"), text=comp.get("name") or tr("複合片段"))
-        if not ok or not name.strip():
-            return
-        base = library.folder_dir(self.ulib.proj("compounds"), self.ulib.mirror("compounds"), folder)
-        try:
-            userlib.save_compound(self.ulib.root, base, name.strip(), self.proj, kid, clip)
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, tr("存到 Library"), str(exc))
-            return
-        self.ul_epoch += 1
-        self.request_ul_sync(0)
-        self.show_library_category("compounds")
-        self.statusBar().showMessage(tr("已存到 Library > 複合片段：{v}").format(v=name.strip()), 4000)
-
-    def save_selected_compound(self, folder):
-        """The Library's 存選取的複合片段: the compound the selected compound clip shows."""
-        c = next((k for k in self.timeline.selected_clips_primary_first() if k.get("type") == "compound" and k.get("compound_id")), None)
-        if c is None:
-            self.statusBar().showMessage(tr("先在時間軸選一個複合片段（或在「複合片段」分頁按右鍵 > 存到 Library）"), 5000)
-            return
-        self.save_compound_to_library(c["compound_id"], folder, c)
-
-    @_adds_clips
-    def place_compound(self, kid, track_id, start_us):
-        if not self.proj:
-            return
-        self.apply_root("加入複合片段",
-                        lambda root: edit.place_compound(root, self.container(root), kid, track_id or None, start_us),
-                        select=lambda c: c["id"])
-
-    def new_compound_folder(self, parent):
-        if not self.proj:
-            return
-        name, ok = QInputDialog.getText(self, tr("新資料夾"), tr("名稱"), text=tr("新資料夾"))
-        if ok:
-            self.apply_root("新資料夾", edit.add_compound_folder, name, parent)
-
-    def move_compound_item(self, ident, folder):
-        self.apply_root("移到資料夾", edit.move_to_compound_folder, ident, folder)
-
-    def rename_compound(self, kid):
-        if self.is_fit(kid):                                        # (its tab shows the name being typed)
-            self.timeline_do("rename", kid)
-            return
-        if kid.startswith("cf"):
-            name, ok = inplace.ask_name(self, edit.compound_folder(self.proj, kid)["name"])
-            if ok:
-                self.apply_root("重新命名資料夾", edit.rename_compound_folder, kid, name)
-            return
-        comp = self.proj["compounds"][kid]
-        name, ok = inplace.ask_name(self, comp.get("name") or "")
-        if ok:
-            self.apply_root("重新命名複合片段", edit.rename_compound, kid, name)
 
     @_adds_clips
     def place_media(self, item_id, track_id, start_us):
@@ -9900,27 +8815,6 @@ class MainWindow(NodesWindow, QMainWindow):
 
         self.run_task(work, done, failed)
 
-    def path_presets(self):
-        """[(name, path)] of the Library's 效果預設 that hold a 路徑效果 (the path effect menu's 我的預設)."""
-        out = []
-        for it in sorted(self.ulib.lib("presets")["items"], key=lambda i: i["name"].lower()):
-            try:
-                with open(it["path"], encoding="utf-8") as fh:
-                    if fx.PATHFX in {e.get("filter") for e in json.load(fh).get("effects") or []}:
-                        out.append((it["name"], it["path"]))
-            except (OSError, ValueError, AttributeError):
-                continue
-        return out
-
-    def use_preset_on(self, ids, path):
-        """A 效果預設's effects put on clips ids, one undo step."""
-        try:
-            effects = userlib.load_preset(path)
-        except (OSError, ValueError) as exc:
-            self.statusBar().showMessage(tr("讀不到效果預設：{exc}").format(exc=exc), 5000)
-            return
-        self.apply(tr("套用效果預設") + many(ids), lambda lvl: [edit.put_effect(lvl, cid, e) for cid in ids for e in effects])
-
     def refresh_user_filters(self):
         if not self.ulib:
             return
@@ -10359,47 +9253,6 @@ class MainWindow(NodesWindow, QMainWindow):
         self.request_ul_sync(0)
         self.show_library_category("textstyles")
         self.statusBar().showMessage(tr("已存到 Library > 文字樣式：{v}").format(v=name.strip()), 4000)
-
-    def save_selected_shape(self, folder):
-        """The Library's 存選取的路徑: the selected path clip's drawing, as a 向量圖形."""
-        clip = next((c for c in self.timeline.selected_clips_primary_first()
-                     if (c.get("asset") or {}).get("family") == "path"), None)
-        if clip is None or not self.ulib:
-            self.statusBar().showMessage(tr("先在時間軸選一個路徑片段（用鋼筆工具畫的曲線或線）"), 5000)
-            return
-        name, ok = QInputDialog.getText(self, tr("存成向量圖形"), tr("名稱"), text=clip.get("name") or tr("我的路徑"))
-        if not ok or not name.strip():
-            return
-        base = library.folder_dir(self.ulib.proj("shapes"), self.ulib.mirror("shapes"), folder)
-        try:
-            userlib.save_shape(base, name.strip(), clip["asset"])
-        except OSError as exc:
-            QMessageBox.warning(self, tr("向量圖形"), str(exc))
-            return
-        self.ul_epoch += 1
-        self.request_ul_sync(0)
-        self.show_library_category("shapes")
-        self.statusBar().showMessage(tr("已存到 Library > 向量圖形：{v}").format(v=name.strip()), 4000)
-
-    def place_library_shape(self, path, track_id="", start_us=None):
-        """A 向量圖形 of the Library as a new 路徑 clip, in the middle of the canvas."""
-        try:
-            params = userlib.load_shape(path)
-        except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, tr("向量圖形"), tr("讀不到向量圖形：{exc}").format(exc=exc))
-            return
-        if not self.ensure_project():
-            return
-        file = self.store_asset(params)
-        if not file:
-            return
-        start = self.edge_us() if start_us is None else round(start_us)
-
-        def fn(lvl):
-            c = library.place_item(lvl, assets.item(params, file), track_id or None, start)
-            c["asset"] = params
-            return c
-        self.apply("加入路徑", fn, select=lambda c: c["id"])
 
     # -- layouts (佈局) -----------------------------------------------------------------------------
     def layout_dir(self):
