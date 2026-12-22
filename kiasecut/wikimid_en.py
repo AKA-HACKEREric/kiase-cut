@@ -103,7 +103,7 @@ GUIDES_MID = {
 <li>With several clips selected, tick Edit together: the other clips' keyframes on the same parameter, less than a frame apart, change with them (each keeping its own difference in value).</li>
 </ul>
 <h3>The Keyframes panel</h3>
-<p>The Keyframes panel (beside the timeline) shows each parameter of the clip as a row, its keyframes a line of diamonds, like DaVinci Resolve's Keyframes. It suits tidying the timing of many keyframes at once.</p>
+<p>The Keyframes panel (beside the timeline) shows each parameter of the clip as a row, its keyframes a line of diamonds, like DaVinci Resolve's Keyframes. It suits tidying the timing of many keyframes at once. A clip with a <b>speed curve</b> has one more row at the top, Speed curve: its points can be dragged, added and deleted, and ∿ opens its graph, where dragging up and down changes the speed. The first and last points stay at the clip's ends; when you let go, the clip's length follows.</p>
 <p align="center"><img src="shot:mid_keysheet"></p>
 <ul>
 <li>◀ ◆ ▶ at the left of each row: the previous keyframe, add or remove one at the playhead, the next one; ↺ removes every keyframe, back to the default value.</li>

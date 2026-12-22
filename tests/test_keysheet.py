@@ -465,5 +465,108 @@ class SheetTests(unittest.TestCase):
         self.sh.grab()
 
 
+class SpeedRowTests(unittest.TestCase):
+    """A clip's 曲線變速 as a row: its points move, come and go there, its ends stay."""
+
+    def setUp(self):
+        from kiasecut import edit, project
+        self.edit, self.project = edit, project
+        c = {"id": "v", "type": "video", "name": "x", "start_us": 0, "duration_us": 4 * S, "source_start_us": S,
+             "media": {"path": "x.mp4", "duration_us": 40 * S, "width": 64, "height": 36},
+             "transform": {"x": {"keys": [[0, 0.0, 0, 0, 0, 0], [S, 1.0, 0, 0, 0, 0]]}}, "volume": 1.0}
+        self.p = project.new(64, 36, 30)
+        self.p["tracks"][:] = [{"id": "t", "kind": "video", "name": "v", "clips": [c]}]
+        project.link(self.p)
+        self.c = edit.set_speed_curve(self.p, "v", [[0, 1], [0.5, 2], [1, 1]])
+        self.ks = KeySheet()
+        self.ks.resize(900, 700)
+        self.sh = self.ks.sheet
+        self.got, self.keys = [], []
+        self.ks.speedCurveChanged.connect(lambda cid, pts: self.got.append(pts))
+        self.ks.keysChanged.connect(lambda cid, ch, final: self.keys.append((ch, final)))
+        self.show()
+
+    def show(self, t=S // 2):
+        self.ks.set_clip(self.c, t, 30.0)
+
+    def drag(self, a, b, mods=Qt.NoModifier):
+        vp = self.sh.viewport()
+        QTest.mousePress(vp, Qt.LeftButton, mods, a.toPoint())
+        QTest.mouseMove(vp, ((a + b) / 2).toPoint())
+        QTest.mouseMove(vp, b.toPoint())
+        QTest.mouseRelease(vp, Qt.LeftButton, mods, b.toPoint())
+
+    def test_it_is_the_first_row(self):
+        r = self.sh.rows[0]
+        self.assertEqual((r["g"], r["k"]), keysheet.SPEED)
+        self.assertEqual([k[1] for k in r["keys"]], [1, 2, 1])
+        self.assertEqual(self.sh.items[:2], [("head", "speed", self.sh.items[0][2]), ("row", 0)])
+        self.sh.grab()
+        self.c = self.edit.set_speed(self.p, "v", 1.0)
+        self.show()
+        self.assertNotIn(keysheet.SPEED, {(r["g"], r["k"]) for r in self.sh.rows})
+
+    def test_drag_a_point_along(self):
+        self.ks.magnet.setChecked(False)
+        a = self.sh.key_pos(0, 1)
+        self.drag(a, a + QPointF(60, 0))
+        self.assertEqual(len(self.got), 1)                                    # (one edit, when it is let go)
+        self.assertEqual(self.keys, [])
+        (pts,) = self.got
+        self.assertGreater(pts[1][0], 0.55)
+        self.assertEqual([pts[0], pts[2]], [[0.0, 1.0], [1.0, 1.0]])
+        self.edit.set_speed_curve(self.p, "v", pts)
+        self.show()
+        self.assertEqual(self.project.curve_shown(self.c)[1][0], pts[1][0])
+
+    def test_the_ends_stay(self):
+        a = self.sh.key_pos(0, 0)
+        self.drag(a, a + QPointF(80, 0))
+        self.assertEqual(self.got, [])
+        self.sh._set_sel({(0, 0), (0, 1), (0, 2)})
+        self.sh.delete_selected()
+        self.assertEqual(self.got, [[[0.0, 1.0], [1.0, 1.0]]])
+
+    def test_up_and_down_in_the_graph(self):
+        self.sh.expanded = {keysheet.SPEED}
+        self.sh._layout()
+        self.sh.grab()
+        n = self.sh._gitem(0)
+        k = self.sh.rows[0]["keys"][1]
+        at_ = QPointF(self.sh.x(k[0]), self.sh.gy(0, n, k[1]))
+        self.drag(at_, at_ + QPointF(0, -2000))
+        self.assertEqual(self.got[0][1][1], self.project.CURVE_MAX)           # (no faster than a curve goes)
+        self.show()
+        self.drag(at_, at_ + QPointF(0, 2000))
+        self.assertEqual(self.got[1][1][1], self.project.CURVE_MIN)
+
+    def test_add_at_the_playhead_and_by_a_double_click(self):
+        n = self.sh.items.index(("row", 0))
+        QTest.mouseClick(self.sh.viewport(), Qt.LeftButton, Qt.NoModifier, self.sh._buttons(n)["key"].center().toPoint())
+        self.assertEqual(len(self.got[0]), 4)
+        self.assertAlmostEqual(self.got[0][1][1], self.project.curve_speed(self.c, S // 2), places=2)
+        self.show()
+        QTest.mouseDClick(self.sh.viewport(), Qt.LeftButton, Qt.NoModifier,
+                          QPointF(self.sh.x(self.c["duration_us"] * 0.8), self.sh.line_y(n) + ROW_H / 2).toPoint())
+        self.assertEqual(len(self.got[1]), 4)
+        self.assertEqual(self.keys, [])
+
+    def test_not_selected_with_keyframes(self):
+        x = next(i for i, r in enumerate(self.sh.rows) if r["k"] == "x")
+        QTest.keyClick(self.sh, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual({ri for ri, _i in self.sh.sel}, {x})
+        self.sh._set_sel(self.sh.sel | {(0, 1)}, (0, 1))
+        self.assertEqual(self.sh.sel, {(0, 1)})
+
+    def test_a_cut_clip_shows_its_part(self):
+        right = self.edit.split(self.p, "v", self.c["duration_us"] // 2)
+        self.c = right
+        self.show()
+        r = self.sh.rows[0]
+        self.assertEqual([k[0] for k in r["keys"]], [0, right["duration_us"]])
+        for t in (0, right["duration_us"] // 3, right["duration_us"]):
+            self.assertAlmostEqual(self.sh._value(r, t), self.project.curve_speed(right, t))
+
+
 if __name__ == "__main__":
     unittest.main()

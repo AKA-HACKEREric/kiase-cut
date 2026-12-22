@@ -8,7 +8,12 @@ Delete removes it, double-click on a row adds a key there. A click on the ruler 
 The wheel scrolls the rows, Ctrl+wheel zooms time around the mouse, Shift+wheel and the middle button move the view.
 Click a row's name to pick it: the curve view shows the picked rows (all of them while none is picked).
 
-Its edits are the curve editor's (keysChanged: clip id, [(group, key, keys, value if none are left)], final), so
+A clip with a 曲線變速 has it as a row of its own (SPEED), first: its points are the curve's, the first and the last stay at the
+clip's ends, and as in its own editor the clip's length follows when a change is let go (speedCurveChanged: clip id, points).
+Its points and the keyframes of the other rows are not selected together: one is where the clip plays its source, the others
+move with the clip.
+
+Its other edits are the curve editor's (keysChanged: clip id, [(group, key, keys, value if none are left)], final), so
 the window handles both alike.
 """
 import bisect
@@ -20,7 +25,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (QAbstractScrollArea, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import curves, shortcuts, theme
+from .. import curves, project, shortcuts, theme
 from ..i18n import tr
 from . import mousebind, viewglide, wheel, zoomglide
 from .wrapdrag import WrapDrag
@@ -38,9 +43,16 @@ SNAP_PX = 7                              # how near (px) a dragged key must come
 EXTRAP_MARK = {"loop": " ↻", "pingpong": " ⇄", "linear": " ↗"}       # (after a row's name: it goes on by itself)
 GROUPS = {"transform": "變形", "asset": "素材", "text": "文字", "mask": "遮罩", "clip": "片段", "camera": "攝影機", "light": "燈光",
           "solid": "立體", "params": "元件參數"}
+SPEED = ("speed", "curve")               # the row of a clip's 曲線變速 (group, key: no parameter of edit.set_param's)
+
+
+def is_speed(r):
+    return (r["g"], r["k"]) == SPEED
 
 
 def group_title(g, label):
+    if g == SPEED[0]:
+        return tr("速度", "inspector")
     if g in GROUPS:
         return tr(GROUPS[g])
     if g.startswith("tvar:"):
@@ -51,6 +63,7 @@ def group_title(g, label):
 class SheetCanvas(QAbstractScrollArea):
     mouse_area = "keysheet"                                  # (按鍵行為: mousemap.py)
     keysChanged = Signal(str, list, bool)
+    speedCurveChanged = Signal(str, list)   # clip id, the points of its 曲線變速
     seekRequested = Signal(float)           # clip time, us
     addAtPlayhead = Signal(str, list)
     keyJump = Signal(int)
@@ -105,6 +118,11 @@ class SheetCanvas(QAbstractScrollArea):
         old = {(r["g"], r["k"]): r for r in self.rows}
         keep = {(self.rows[ri]["g"], self.rows[ri]["k"], i) for ri, i in self.sel}
         self.rows = []
+        if c is not None and c.get("speed_curve"):
+            dur = max(int(c["duration_us"]), 1)
+            keys = [[int(round(u * dur)), s, 0.0, 0.0, 0.0, 0.0] for u, s in project.curve_shown(c)]
+            self.rows.append({"g": SPEED[0], "k": SPEED[1], "label": tr("速度曲線 ×"), "factor": 1, "default": 1.0, "keys": keys,
+                              "extrap": None, "color": False, "made": copy.deepcopy(keys)})
         for g, k, label, factor, default in (param_rows(c, choices=True) if c else []):
             p = holder(c, g).get(k)
             keys = copy.deepcopy(p["keys"]) if curves.is_animated(p) else []
@@ -221,12 +239,31 @@ class SheetCanvas(QAbstractScrollArea):
         return bool(r["keys"]) and not r["color"] and all(isinstance(k[1], (int, float)) and not isinstance(k[1], bool)
                                                            for k in r["keys"])
 
+    def _value(self, r, t):
+        """What row r's keys give at clip time t."""
+        if not is_speed(r):
+            return curves.value({"keys": r["keys"], "extrap": r["extrap"]}, t)
+        if r["keys"] == r["made"]:                       # (as the clip has it: of a cut one, the very part of the curve it plays)
+            return project.curve_speed(self.clip, t)
+        return project.curve_speed_at(self._points(r["keys"]), t / self.duration)
+
+    def _points(self, keys):
+        """A speed row's keys as points of the curve."""
+        return [[round(k[0] / self.duration, 4), round(k[1], 4)] for k in keys]
+
+    def _speed_limits(self):
+        return (-project.CURVE_MAX if project.curve_reverses(self.clip) else project.CURVE_MIN), project.CURVE_MAX
+
+    def _fixed(self, ri, i):
+        """Whether key i of row ri stays where it is in time: the ends of a speed curve."""
+        return is_speed(self.rows[ri]) and i in (0, len(self.rows[ri]["keys"]) - 1)
+
     def _range(self, ri):
         """(lo, hi) the values of row ri's graph run through, with room for its handles."""
         if ri in self.gzoom:
             return self.gzoom[ri]
         r = self.rows[ri]
-        vals = [curves.value({"keys": r["keys"], "extrap": r["extrap"]}, self.duration * i / 60) for i in range(61)]
+        vals = [self._value(r, self.duration * i / 60) for i in range(61)]
         vals += [k[1] + k[5] for k in r["keys"]] + [k[1] + k[3] for k in r["keys"]] + [k[1] for k in r["keys"]]
         lo, hi = min(vals), max(vals)
         if hi - lo < 1e-9:
@@ -251,6 +288,8 @@ class SheetCanvas(QAbstractScrollArea):
         """[(side, dt, dv)] of key i's handles in the graph; one of no length stands a third of the way to the next key."""
         keys, k = self.rows[ri]["keys"], self.rows[ri]["keys"][i]
         out = []
+        if is_speed(self.rows[ri]):                       # (it eases by itself)
+            return out
         if i + 1 < len(keys):
             out.append(("r", k[4], k[5]) if k[4] or k[5] else ("r", (keys[i + 1][0] - k[0]) / 3, (keys[i + 1][1] - k[1]) / 3))
         if i > 0:
@@ -441,7 +480,7 @@ class SheetCanvas(QAbstractScrollArea):
         steps = max(2, int((self.x(b) - self.x(a)) / 2)) if b > a else 0
         for i in range(steps + 1):
             t = a + (b - a) * i / steps
-            pt = QPointF(self.x(t), self.gy(ri, n, curves.value({"keys": r["keys"], "extrap": r["extrap"]}, t)))
+            pt = QPointF(self.x(t), self.gy(ri, n, self._value(r, t)))
             path.moveTo(pt) if i == 0 else path.lineTo(pt)
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(col, 2))
@@ -498,9 +537,15 @@ class SheetCanvas(QAbstractScrollArea):
         out = []
         for ri in sorted(rows):
             r = self.rows[ri]
+            if is_speed(r):
+                if final and rows[ri] != r["made"]:
+                    self.speedCurveChanged.emit(self.clip["id"], self._points(rows[ri]))
+                self.viewport().update()
+                continue
             keep = self._keep(r)
             out.append((r["g"], r["k"], rows[ri], keep))
-        self.keysChanged.emit(self.clip["id"], out, final)
+        if out:
+            self.keysChanged.emit(self.clip["id"], out, final)
 
     def _hit(self, pos):
         n = self.line_at(pos.y())
@@ -516,21 +561,28 @@ class SheetCanvas(QAbstractScrollArea):
     def _bounds(self):
         frame = US / self.fps
         lo, hi = -math.inf, math.inf
-        for ri, i in self.sel:
+        moves = {(ri, i) for ri, i in self.sel if not self._fixed(ri, i)}
+        for ri, i in moves:
             keys = self.rows[ri]["keys"]
             t = keys[i][0]
             if i == 0:
                 lo = max(lo, -t)
-            elif (ri, i - 1) not in self.sel:
+            elif (ri, i - 1) not in moves:
                 lo = max(lo, keys[i - 1][0] + frame - t)
             if i + 1 == len(keys):
                 hi = min(hi, self.duration - t)
-            elif (ri, i + 1) not in self.sel:
+            elif (ri, i + 1) not in moves:
                 hi = min(hi, keys[i + 1][0] - frame - t)
-        return lo, hi
+        return (lo, hi) if moves else (0.0, 0.0)
 
-    def _set_sel(self, sel):
-        self.sel = set(sel)
+    def _set_sel(self, sel, ref=None):
+        """ref: the key pressed. Points of the speed curve and keyframes are not selected together: those of ref's kind stay
+        (without one, the keyframes)."""
+        sel = set(sel)
+        speed = {s for s in sel if is_speed(self.rows[s[0]])}
+        if speed and speed != sel:
+            sel = speed if ref is not None and is_speed(self.rows[ref[0]]) else sel - speed
+        self.sel = sel
         self.viewport().update()
 
     def _on_edge(self, pos):
@@ -558,16 +610,30 @@ class SheetCanvas(QAbstractScrollArea):
                 self.seekRequested.emit(min(cands) if name == "next" else max(cands))
         elif name == "key":
             i = self._key_here(r)
-            if i is None:
+            if is_speed(r) and i is None:
+                self._add_speed_key(ri, int(min(max(self.snap_t(self.t), 0), self.duration)))
+            elif i is None:
                 self.addAtPlayhead.emit(self.clip["id"], [(r["g"], r["k"])])
-            else:
+            elif not self._fixed(ri, i):
                 self._emit({ri: [k for j, k in enumerate(r["keys"]) if j != i]}, True)
         elif name == "graph":
             self.expanded ^= {(r["g"], r["k"])}
             self._layout()
             self.viewport().update()
+        elif name == "reset" and is_speed(r):               # (its editor's 重設: 1x all along)
+            self._emit({ri: [[k[0], 1.0, 0.0, 0.0, 0.0, 0.0] for k in r["keys"]]}, True)
         elif name == "reset" and r["keys"]:
             self._emit({ri: []}, True)
+
+    def _add_speed_key(self, ri, t):
+        """A point on the speed curve at clip time t (none next to another), selected."""
+        r = self.rows[ri]
+        if any(abs(k[0] - t) < US / self.fps for k in r["keys"]):
+            return
+        keys = sorted(copy.deepcopy(r["keys"]) + [[t, self._value(r, t), 0.0, 0.0, 0.0, 0.0]], key=lambda k: k[0])
+        r["keys"] = keys
+        self.sel = {(ri, next(i for i, k in enumerate(keys) if k[0] == t))}
+        self._emit({ri: keys}, True)
 
     # -- mouse ------------------------------------------------------------------------------------
     def mousePressEvent(self, e):
@@ -626,7 +692,7 @@ class SheetCanvas(QAbstractScrollArea):
         ref = (gh[1], gh[2]) if gh is not None else self._hit(pos)
         if ref is not None:
             if adding:
-                self._set_sel(self.sel ^ {ref})
+                self._set_sel(self.sel ^ {ref}, ref)
                 if ref not in self.sel:
                     return
             elif ref not in self.sel:
@@ -717,9 +783,13 @@ class SheetCanvas(QAbstractScrollArea):
                 lo, hi = d["range"]
                 dv = -(pos.y() - d["pos"].y()) / (self.graph_h - 12) * (hi - lo)
             for ri, i in self.sel:
-                self.rows[ri]["keys"][i][0] = int(round(d["orig"][ri][i][0] + dt))
+                if not self._fixed(ri, i):
+                    self.rows[ri]["keys"][i][0] = int(round(d["orig"][ri][i][0] + dt))
                 if ri == d.get("gri"):
-                    self.rows[ri]["keys"][i][1] = d["orig"][ri][i][1] + dv
+                    v = d["orig"][ri][i][1] + dv
+                    if is_speed(self.rows[ri]):
+                        v = min(max(v, self._speed_limits()[0]), self._speed_limits()[1])
+                    self.rows[ri]["keys"][i][1] = v
             ri, i = d["ref"]
             self._follow_x(self.x(self.rows[ri]["keys"][i][0]))      # (the pressed key stays in view)
             self.viewport().update()
@@ -732,6 +802,8 @@ class SheetCanvas(QAbstractScrollArea):
         tol = SNAP_PX / self.area_w() * (self.t1 - self.t0)
         best = None
         for ri, i in d["sel"]:
+            if self._fixed(ri, i):
+                continue
             o = d["orig"][ri][i][0]
             for g in goals:
                 gap = g - (o + raw)
@@ -789,6 +861,12 @@ class SheetCanvas(QAbstractScrollArea):
             if self.items[n][0] == "row" and self._line_button(pos)[1] is None:
                 r = self.rows[self.items[n][1]]
                 self.pick = {(r["g"], r["k"])}
+                if is_speed(r):                              # (the curve editor has no such row: its graph here)
+                    self.pick = set()
+                    self.expanded |= {SPEED}
+                    self._layout()
+                    self.viewport().update()
+                    return
                 self.picked.emit()
                 self.openCurve.emit()
             return
@@ -798,6 +876,9 @@ class SheetCanvas(QAbstractScrollArea):
         r = self.rows[ri]
         t = int(self.snap_t(min(max(self.t_of(pos.x()), 0), self.duration)))
         if any(abs(k[0] - t) < US / self.fps for k in r["keys"]):
+            return
+        if is_speed(r):
+            self._add_speed_key(ri, t)
             return
         cur = holder(self.clip, r["g"]).get(r["k"])
         v = curves.value({"keys": r["keys"]} if r["keys"] else (cur if cur is not None else r["default"]), t)
@@ -895,6 +976,8 @@ class SheetCanvas(QAbstractScrollArea):
     def _extrap_menu(self, e, n):
         """Right-click on a row's name: what the parameter does after its last key and before its first."""
         r = self.rows[self.items[n][1]]
+        if is_speed(r):
+            return
         baked = f"{r['g']}.{r['k']}" in (self.clip.get("expr") or {})
         if not baked and len(r["keys"]) < 2:
             return
@@ -935,7 +1018,9 @@ class SheetCanvas(QAbstractScrollArea):
 
     def _plan(self, times):
         """({row: keys}, selection) for selected keys at new times {(row, key index): us}, or None. Rows are put in time
-        order again; a result that puts two keys less than half a frame apart, or a key outside the clip, is refused."""
+        order again; a result that puts two keys less than half a frame apart, or a key outside the clip, is refused. (The ends
+        of a speed curve stay where they are.)"""
+        times = {(ri, i): t for (ri, i), t in times.items() if not self._fixed(ri, i)}
         if not times:
             return None
         gap = US / self.fps / 2
@@ -1058,7 +1143,7 @@ class SheetCanvas(QAbstractScrollArea):
         """The segment after every selected key shaped like the CSS cubic-bezier spec (x1, y1, x2, y2); False if no selected
         key has a key after it."""
         rows = {}
-        for ri, i in sorted(self.sel):
+        for ri, i in sorted(s for s in self.sel if not is_speed(self.rows[s[0]])):
             keys = rows.setdefault(ri, copy.deepcopy(self.rows[ri]["keys"]))
             if i + 1 < len(keys):
                 curves.apply_bezier(keys[i], keys[i + 1], *spec)
@@ -1079,7 +1164,7 @@ class SheetCanvas(QAbstractScrollArea):
         for ri, idx in self._per_row().items():
             keys = self.rows[ri]["keys"]
             a, b = keys[idx[0]][0], keys[idx[-1]][0]
-            if len(idx) < 2 or b - a < 2 * step:
+            if len(idx) < 2 or b - a < 2 * step or is_speed(self.rows[ri]):
                 continue
             step_ = step * max(1, math.ceil((b - a) / step / 20000))             # (a long span is read more coarsely)
             samples, t = [], a
@@ -1108,7 +1193,7 @@ class SheetCanvas(QAbstractScrollArea):
         out = {}
         for ri, idx in self._per_row().items():
             r = self.rows[ri]
-            if r["color"]:
+            if r["color"] or is_speed(r):
                 continue
             keys = copy.deepcopy(r["keys"])
             for i in idx:
@@ -1137,7 +1222,7 @@ class SheetCanvas(QAbstractScrollArea):
             return
         rows = {}
         for ri in {ri for ri, _ in self.sel}:
-            gone = {i for rj, i in self.sel if rj == ri}
+            gone = {i for rj, i in self.sel if rj == ri and not self._fixed(rj, i)}
             rows[ri] = [copy.deepcopy(k) for i, k in enumerate(self.rows[ri]["keys"]) if i not in gone]
         self._set_sel(set())
         self._emit(rows, True)
@@ -1146,6 +1231,7 @@ class SheetCanvas(QAbstractScrollArea):
 class KeySheet(QWidget):
     """The panel: the key sheet and, on its button, the curve editor (curve_editor.py) showing the picked rows."""
     keysChanged = Signal(str, list, bool)
+    speedCurveChanged = Signal(str, list)
     seekRequested = Signal(float)
     addAtPlayhead = Signal(str, list)
     keyJump = Signal(int)
@@ -1228,6 +1314,7 @@ class KeySheet(QWidget):
             src.addAtPlayhead.connect(self.addAtPlayhead)
             src.keyJump.connect(self.keyJump)
         self.sheet.extrapChanged.connect(self.extrapChanged)
+        self.sheet.speedCurveChanged.connect(self.speedCurveChanged)
         self.store = None                              # (get(key, default), set(key, value)) of what the panel remembers: use_store()
         self.only.toggled.connect(lambda on: self._remember("keysheet_only", on))
         self.magnet.toggled.connect(lambda on: self._remember("keysheet_snap", on))
@@ -1299,7 +1386,7 @@ class KeySheet(QWidget):
         self.sheet_btn.setChecked(not curve)
         self.curve_btn.setChecked(curve)
         if curve:
-            self.editor.show_only(self.sheet.pick)
+            self.editor.show_only(self.sheet.pick - {SPEED})
         self.stack.setCurrentWidget(self.editor if curve else self.sheet)
 
     # -- the window's side: the same calls as the curve editor ------------------------------------
