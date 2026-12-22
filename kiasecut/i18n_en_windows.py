@@ -71,6 +71,7 @@ TEXTS = {
     "這不是複合片段": "This is not a compound clip",
     "這一段裡面沒有片段": "There are no clips in the part it shows",
     "聲音效果和混音": "sound effects and mixing",
+    "軌道的表達式和 LFO": "the tracks' expressions and LFOs",
     "元件參數有關鍵幀：先拿掉再展開": "The component's parameters have keyframes: remove them before expanding",
     "裡面有片段加上這個速度後會超出範圍：先把複合片段的速度調回 1 倍": "A clip inside would go past the speed limits: set the compound clip's speed back to 1x first",
     "複合片段有旋轉或翻轉：先歸零再展開": "The compound clip is rotated or flipped: reset it before expanding",

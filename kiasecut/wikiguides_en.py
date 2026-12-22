@@ -486,6 +486,7 @@ Compounds and groups are mixed inside first, then come outside as one clip. What
 </ul>
 <h3>Automation lanes: editing on the timeline</h3>
 <p>Press "Auto" in a track's header and its automation lanes open under the track, lined up with the waveform: one lane per parameter. Those of the buses and the Master are at the bottom of the timeline.</p>
+<p>Faders, pans, sends and effect parameters can also be bound to a global parameter, given an [[guide:expr|expression]] or an [[guide:driven|LFO]] from their right-click menu: an LFO that swings the pan from side to side, for example. What a number follows is written under the lane's name, and its number in the mixer has a frame. Mute has keyframes only.</p>
 <ul>
 <li><b>Choosing parameters</b>: right-click the "Auto" button, a bus's or the Master's row, or a lane's name, and tick volume, pan, mute, send levels or any effect's parameters (◆ marks those that have keyframes). The same is in the right-click menus of track headers, mixer strip names and effect parameters. Open lanes also show on the Edit page.</li>
 <li><b>Adding and deleting points</b>: double-click to add a point, double-click a point to delete it. Drag a box over empty space to select many points (across several lanes too), Ctrl+click to add to the selection, Delete to remove them, Ctrl+C and Ctrl+V to copy them to the playhead.</li>

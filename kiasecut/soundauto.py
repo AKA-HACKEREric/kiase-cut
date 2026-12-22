@@ -16,11 +16,11 @@ import math
 
 import numpy as np
 
-from . import curves, edit, soundedit, soundfx, soundnodes
+from . import curves, edit, soundedit, soundfx, soundmeter, soundnodes
 from .i18n import N_, tr
 
 MASTER_LANE = ("master", "", "gain")         # 主音量
-FADER_DB = (-60.0, 12.0)                    # a 推桿's numbers; under the first it is silence
+FADER_DB = soundfx.FADER_DB
 TAPER = 0.35                                # its lane's height is (gain / the most) ** this: most of it for the loud end, silence its foot
 RECORD_ERROR = 0.01                         # a recorded move is kept as the points that stay this near it (of the lane's height)
 
@@ -307,6 +307,61 @@ def toggle_key(root, level, lane, t):
         p["value"] = gone[1]
     put(root, level, lane, p)
     return i is None
+
+
+# -- what a lane's number follows --------------------------------------------------------------------
+def can_follow(lane):
+    """Whether the number of a lane can follow an expression, a 映射, a global parameter or an LFO (a switch cannot)."""
+    return lane[2] in ("gain", "pan") and lane[0] != "clip" or lane[2].startswith(("send:", "fx:"))
+
+
+def _kept_in(level, lane):
+    """(dict with "expr", name in it) of a lane's number; a route's is as it is kept."""
+    kind, ident, what = lane
+    if what.startswith("fx:"):
+        address, name = _fx(lane)
+        return soundedit.effect(level, (kind, ident), address), name
+    if what.startswith("send:"):
+        return soundedit.route_to(level, (kind, ident), what[5:]) or {}, "gain"
+    return soundedit.holder(level, (kind, ident)), what
+
+
+def followed(level, lane):
+    """What a lane's number follows (an expression, a 映射 or an LFO's spec), or None."""
+    try:
+        h, name = _kept_in(level, lane)
+    except edit.EditError:
+        return None
+    return (h.get("expr") or {}).get(name)
+
+
+def follow(root, level, lane, what):
+    """what (an expression, a 映射, an LFO's spec; "": nothing) is what a lane's number follows; refused when a global parameter's
+    meter would come to hear its own number. The master's 主音量, the project's while it is one number, is kept with the level then: as
+    one keyframe."""
+    kind, ident, name = lane
+    if name.startswith("fx:"):
+        address, param = _fx(lane)
+        soundedit.bind(root, level, (kind, ident), address, param, what)
+        return
+    if not can_follow(lane) or spec(level, lane) is None:
+        raise edit.EditError(tr("這條自動化線的參數已經不在了"))
+    what = soundedit.checked(what)
+    heard = soundmeter.loops(root)
+    if name.startswith("send:"):
+        soundedit.set_route_expr(level, (kind, ident), name[5:], what)
+    else:
+        own = get(root, level, lane)
+        if kind == "master" and what and not curves.is_animated(own):
+            put(root, level, lane, {"keys": [[0, own, 0.0, 0.0, 0.0, 0.0]]})
+        h = soundedit.holder(level, (kind, ident), make=True)
+        soundedit.keep_expr(h, name, what)
+        if kind == "master" and not what and curves.is_animated(own) and len(own["keys"]) == 1:
+            put(root, level, lane, own["keys"][0][1])
+    try:
+        soundmeter.refuse_new_loops(root, heard)
+    except soundmeter.MeterError as exc:
+        raise edit.EditError(str(exc)) from None
 
 
 # -- 邊播邊錄 ----------------------------------------------------------------------------------------

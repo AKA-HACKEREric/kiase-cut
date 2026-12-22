@@ -14,9 +14,12 @@ level (project.mix_of): "buses": [{id, name, gain, pan, muted, solo, output, sen
 sound_effects}], "master": {"sound_effects", "gain": keyframes of its volume (master_gain)}. A track has the same pan, output, sends next
 to its gain, muted and solo. output: a bus id, absent: the master. sends: [{"bus": id,
 "gain": dB (number or curve), "pre": before the fader}]. pan: -1 (left) ... 1 (right).
-gain, pan and muted can have keyframes, at the level's time.
+gain, pan and muted can have keyframes, at the level's time; "expr" {"gain" / "pan": an expression, a 映射 or an LFO's spec} (a
+send's: {"gain"}) is what they follow, in the units the mixer shows (channel_number).
 The signal's way is soundgraph.py's.
 """
+import math
+
 import numpy as np
 
 from . import curves, impulse, project
@@ -393,17 +396,49 @@ def followed(e, name, v, t_us, names):
     if not text:                            # (first: spec() is a search, and this is asked for every parameter of
         return v                            # every effect each block of sound)
     p = spec(e, name)
-    if p is None:
-        return v
+    return v if p is None else follow(text, v, t_us, names, p["min"], p["max"])
+
+
+def follow(text, v, t_us, names, lo, hi):
+    """What number v is under text (an expression, a 映射 or an LFO) at t_us of its own time, kept between lo and hi."""
     from . import lfo, propexpr, rack
     if lfo.is_lfo(text):                    # (its clock: the chain's time, which began at t_us before the moment the names are of)
         start = getattr(names, "t_us", None)
         out = float(lfo.safe(text, t_us / 1_000_000, v, None, None if start is None else rack.clock(names, start - t_us)))
-        return min(p["max"], max(p["min"], out)) if out == out else v
+        return min(hi, max(lo, out)) if out == out else v
     env = {"time": t_us / 1_000_000}
     env.update(names or {})
     out = float(propexpr.follow(text, v, env, names, t_us / 1_000_000, 1.0))
-    return min(p["max"], max(p["min"], out)) if out == out else v
+    return min(hi, max(lo, out)) if out == out else v
+
+
+# -- a channel's own numbers: 推桿, 聲像 and what a line sends -----------------------------------------
+FADER_DB = (-60.0, 12.0)                    # a 推桿's numbers; under the first it is silence
+
+
+def channel_number(h, name, default, t_us, names=None):
+    """The "gain" or "pan" of a track, bus or master (h), or the "gain" of a route of one (dB), at t_us of the level's time: its
+    value or keyframes, and what its expression, 映射 or LFO makes of them - h["expr"] {name: ...}, which reads and gives what the mixer
+    shows: a 推桿 and a line in dB, 聲像 -100 ... 100."""
+    v = float(curves.value(h.get(name, default), t_us))
+    text = (h.get("expr") or {}).get(name)
+    if not text:
+        return v
+    if name == "pan":
+        return follow(text, v * 100, t_us, names, -100.0, 100.0) / 100
+    if "to" in h:                           # (a route)
+        return follow(text, v, t_us, names, SEND_OFF_DB, FADER_DB[1])
+    db = follow(text, FADER_DB[0] if v <= 10 ** (FADER_DB[0] / 20) else 20 * math.log10(v), t_us, names, *FADER_DB)
+    return 0.0 if db <= FADER_DB[0] else 10 ** (db / 20)
+
+
+def channel_exprs(root):
+    """Every {"gain" / "pan": what it follows} of the project's tracks, buses, masters and the lines between them."""
+    for h in list((root.get("compounds") or {}).values()) or [root]:
+        for one in [*(h.get("buses") or ()), h.get(MASTER) or {}, *project.all_tracks(h.get("tracks") or [], inline=False)]:
+            for d in (one, *(one.get("routes") or ())):
+                if d.get("expr"):
+                    yield d["expr"]
 
 
 def values(e, t_us, names=None):
@@ -488,8 +523,8 @@ def pan_of(holder):
 
 
 def moving(holder):
-    """Whether a channel's 推桿 or 靜音 has keyframes (its 聲像 always needs the engine: routed)."""
-    return curves.is_animated(holder.get("gain")) or curves.is_animated(holder.get("muted"))
+    """Whether a channel's 推桿 or 靜音 has keyframes, or its 推桿 or 聲像 follows something (a 聲像 always needs the engine: routed)."""
+    return curves.is_animated(holder.get("gain")) or curves.is_animated(holder.get("muted")) or bool(holder.get("expr"))
 
 
 def master_gain(view):
@@ -512,7 +547,7 @@ def routes_of(holder):
         return holder["routes"]
     if holder.get("output") or holder.get("sends"):         # (as first written: one output, and sends)
         return [{"to": holder.get("output") or MASTER}] + \
-            [{"to": s["bus"], **{k: s[k] for k in ("gain", "pre") if k in s}} for s in holder.get("sends") or ()]
+            [{"to": s["bus"], **{k: s[k] for k in ("gain", "pre", "expr") if k in s}} for s in holder.get("sends") or ()]
     return to_master()
 
 

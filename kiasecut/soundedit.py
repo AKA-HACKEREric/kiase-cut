@@ -205,9 +205,14 @@ def _spec(e, name):
 
 def set_expr(level, target, effect_id, name, text):
     """What a parameter follows: an expression, a 映射 of a global parameter, an LFO (lfo.py's spec) or "" (nothing)."""
-    from . import lfo
     e = effect(level, target, effect_id)
     _spec(e, name)
+    keep_expr(e, name, checked(text))
+
+
+def checked(text):
+    """What a number is to follow (an expression, a 映射, an LFO's spec), as it is kept; EditError when it cannot be worked out."""
+    from . import lfo
     if lfo.is_lfo(text):
         why = lfo.check(text)
         if why:
@@ -221,12 +226,17 @@ def set_expr(level, target, effect_id, name, text):
         why = expr.check(text) if text else None
     if why:
         raise edit.EditError(tr("表達式有問題：{why}").format(why=why))
+    return text
+
+
+def keep_expr(h, name, text):
+    """text is what number `name` of h (an effect's entry, a channel, a route) follows; "": nothing."""
     if text:
-        e.setdefault("expr", {})[name] = text
+        h.setdefault("expr", {})[name] = text
     else:
-        (e.get("expr") or {}).pop(name, None)
-        if not e.get("expr"):
-            e.pop("expr", None)
+        (h.get("expr") or {}).pop(name, None)
+        if not h.get("expr"):
+            h.pop("expr", None)
 
 
 def bind(root, level, target, effect_id, name, text):
@@ -710,6 +720,13 @@ def set_route_param(level, target, dest, param):
         r.pop("gain", None)
     else:
         r["gain"] = param
+    _keep_routes(holder(level, target), found)
+
+
+def set_route_expr(level, target, dest, what):
+    """What the gain of the line to dest follows (soundauto.follow)."""
+    found, r = _route(level, target, dest)
+    keep_expr(r, "gain", what)
     _keep_routes(holder(level, target), found)
 
 
