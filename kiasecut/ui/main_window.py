@@ -6795,9 +6795,12 @@ class MainWindow(QMainWindow):
             mode = self.ask_lfo_kept([edit.find(self.container(), i)[1] for i in ids]) if static else "keep"
             if mode is None:
                 return
-            self.apply_root(tr("建立{kind}").format(kind=tr(edit.kind_name(static, comp))),
-                            lambda root: edit.make_compound(root, self.container(root), ids, at, static, comp, mode),
-                            select=lambda c: c["id"])
+            gone = []                                          # (what does not show at the playhead is not in the picture)
+            made = self.apply_root(tr("建立{kind}").format(kind=tr(edit.kind_name(static, comp))),
+                                   lambda root: edit.make_compound(root, self.container(root), ids, at, static, comp, mode, gone),
+                                   select=lambda c: c["id"])
+            if made and gone:
+                self.statusBar().showMessage(tr("播放頭那一刻沒有顯示的 {n} 個片段沒有放進圖片裡，已經拿掉（可以復原）").format(n=len(gone)), 8000)
             return
         if action == "make_scene":
             sel = self.timeline.selected_ids

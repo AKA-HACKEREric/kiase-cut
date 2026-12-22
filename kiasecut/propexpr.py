@@ -8,9 +8,10 @@ volume, a shape's numbers). The expression replaces the number: it reads
 
 so `value + wiggle(2, 30)` shakes a keyframed position, `100 * Math.abs(Math.sin(time))` pulses an
 opacity. A broken expression, or one that gives no number, leaves the number as it is. Both
-renderers draw the clip given by at(); the editor's boxes and handles keep to the clip's own numbers.
+renderers draw the clip given by at() (a static compound's layer reads the moment it was made at: clip["expr_clock"],
+project.expr_time); the editor's boxes and handles keep to the clip's own numbers.
 """
-from . import components, curves, expr, lfo, mapping, racklinks
+from . import components, curves, expr, lfo, mapping, project, racklinks
 
 
 def exprs_of(c):
@@ -27,16 +28,16 @@ def at(c, t_us, names=None):
     e = exprs_of(c)
     if not e:
         return c
-    dur = max(c.get("duration_us") or 1, 1)
-    base = {"time": t_us / curves.US, "progress": min(1.0, max(0.0, t_us / dur)), "duration": dur / curves.US}
-    base.update(names or {})
+    length = max(c.get("duration_us") or 1, 1)
     out = c
     for prop, text in e.items():
+        t, dur = project.expr_time(c, prop, t_us, length)
+        base = {"time": t / curves.US, "progress": min(1.0, max(0.0, t / dur)), "duration": dur / curves.US, **(names or {})}
         try:
             cur = components.number_at(c, prop, t_us)
         except (KeyError, ValueError, TypeError):
             continue                                         # (a prop the clip has not got any more)
-        out = components._put(out, prop, follow(text, cur, base, names, t_us / curves.US, dur / curves.US))
+        out = components._put(out, prop, follow(text, cur, base, names, t / curves.US, dur / curves.US))
     return out
 
 

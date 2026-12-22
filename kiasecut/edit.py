@@ -12,6 +12,7 @@ import math
 import os
 import pickle
 import random
+import re
 import time
 import uuid
 
@@ -5964,8 +5965,8 @@ def freeze_at(tracks, t_us):
                 continue
             if c["start_us"] < t_us:
                 d = t_us - c["start_us"]
+                _source_on(c, d)
                 c["start_us"], c["duration_us"] = t_us, c["duration_us"] - d
-                c["source_start_us"] = c.get("source_start_us", 0) + d
                 shift_keys(c, d)
                 if c.get("fade_in_us"):
                     c["fade_in_us"] = 0
@@ -5975,12 +5976,166 @@ def freeze_at(tracks, t_us):
     return tracks
 
 
+def _source_on(c, d):
+    """Clip c's source from what it shows d us in: its start moved on at the clip's speed. A 曲線變速 is read against the clip's
+    length, which is about to change: the speed it has there instead (played backwards or standing there: held)."""
+    if c["type"] not in TIMED or project.is_static(c):
+        c["source_start_us"] = c.get("source_start_us", 0) + d
+        return
+    if project.frozen(c) is not None:
+        c["freeze"] = dict(c["freeze"], src_us=int(project.frozen(c)))
+    src = max(0, round(project.source_time(c, d)))
+    curve = c.pop("speed_curve", None)
+    if project.frozen(c) is not None:
+        return
+    if curve:
+        v = project.curve_speed_at(curve["points"], d / max(1, c["duration_us"]))
+        if v > 0:
+            c["speed"] = min(max(v, SPEED_MIN), SPEED_MAX)
+        else:
+            c.pop("speed", None)
+            c["freeze"] = {"on": True, "src_us": src}
+    c["source_start_us"] = src
+
+
+READS_CLOCK = re.compile(r"\b(time|progress|duration|wiggle)\b")
+
+
+def _to_moment(c, d, base, frame):
+    """Clip c (not a group's content) as a layer one frame long that starts as it is d us in: its source, keyframes and what
+    its expressions read (project.expr_time). base: how far before its level's 0 the static clip's own 0 is - a kept LFO
+    goes on swinging where it was on the timeline, counted from the clip's start."""
+    clock = {}
+    for prop, text in (c.get("expr") or {}).items():
+        off, long = (c.get("expr_clock") or {}).get(prop) or (0, 0)
+        if lfo.is_lfo(text):
+            off += base - c["start_us"]
+            if off:
+                clock[prop] = [int(off), 0]
+        elif READS_CLOCK.search(json.dumps(text)):
+            clock[prop] = [int(off + d), int(long or c["duration_us"])]
+    c.pop("expr_clock", None)
+    if clock:
+        c["expr_clock"] = clock
+    if d or c.get("speed_curve"):
+        _source_on(c, d)
+    if d:
+        shift_keys(c, d)
+    for f in ("fade_in_us", "fade_out_us", transitions.KEY):
+        c.pop(f, None)
+    c["start_us"], c["duration_us"] = 0, frame
+
+
+def _path_refs(obj, out):
+    """Into out: the clips whose path obj follows or is written along."""
+    for k, v in obj.items() if isinstance(obj, dict) else enumerate(obj) if isinstance(obj, list) else ():
+        if k in ("path_id", "on_path") and isinstance(v, str):
+            out.add(v)
+        elif isinstance(v, (dict, list)) and k not in ("compound", "tracks", "variant_comps", "keys"):
+            _path_refs(v, out)
+
+
+def is_still_frame(tracks, frame):
+    """Whether tracks are a static compound's as they are kept: one clip a track, all at 0 and `frame` us long, groups' too."""
+    return all(len(t["clips"]) <= 1 and all(
+        c["start_us"] == 0 and c["duration_us"] == frame and
+        (not project.is_group(c) or not c.get("source_start_us") and is_still_frame(c["tracks"], frame))
+        for c in t["clips"]) for t in tracks)
+
+
+def still_frame(root, tracks, t_us, size, origin=0, gone=None, keep=False):
+    """Content as the one frame a static compound is, looking as it does at t_us: every clip that shows then (groups' too) is a
+    layer at 0, a frame long, that starts as it was; the others go (their names into the list gone) - or with keep, for a
+    static compound of before this was done as it was made, become hidden layers. A group used elsewhere too gets content of
+    its own here. size: the canvas; origin: where the tracks' 0 is on the timeline (frames are counted there). Returns {old
+    clip id: new} of the groups made separate."""
+    from . import parenting
+    fps = float(root.get("fps") or 30.0)
+    frame = max(1, round(US / fps))
+    groups, done, renamed = {}, set(), {}
+
+    def shows(c, t, origin):
+        f = lambda us: round((us + origin) * fps / US)                      # noqa: E731  (as render.on_frame)
+        return f(c["start_us"]) <= f(t) < f(end(c))
+
+    def look(tracks, t, origin):
+        for tr_ in tracks:
+            for c in tr_["clips"]:
+                if project.is_group(c) and (shows(c, t, origin) or keep):
+                    u = round(project.source_time(c, max(0, t - c["start_us"])))
+                    who, times, _uses = groups.setdefault(c["compound_id"], (set(), set(), project.shown_by(root, c["compound_id"])))
+                    who.add(c["id"])
+                    if u not in times:
+                        times.add(u)
+                        look(c["tracks"], u, 0)
+
+    def settle(tracks, t, origin, base):
+        by = {c["id"]: c for tr_ in tracks for c in tr_["clips"]}
+        on = {cid for cid, c in by.items() if shows(c, t, origin)}
+        refs = set()
+        for cid in on:
+            _path_refs(by[cid], refs)
+            if by[cid].get("parent") in by and by[cid]["parent"] not in on and not keep:
+                parenting.bind(tracks, cid, None, t, *size)                 # (what it was bound to goes: it stays where it is)
+        out = []
+        for tr_ in tracks:
+            clips, tr_["clips"] = tr_["clips"], []
+            out.append(tr_)
+            for c in clips:
+                here = c["id"] in on
+                if not here and not keep and c["id"] not in refs:
+                    if gone is not None and c["type"] != "audio":
+                        gone.append(project.clip_name(c))
+                    continue
+                at = tr_
+                if tr_["clips"]:                                            # (one clip a track: the layers' rule)
+                    at = {"id": "g" + uuid.uuid4().hex[:8], "kind": tr_["kind"], "name": tr_.get("name", ""), "clips": []}
+                    out.append(at)
+                at["clips"].append(c)
+                if not here:
+                    at["hidden"] = True
+                d = max(0, t - c["start_us"]) if here else 0
+                if project.is_group(c):
+                    inside(c, d, base)
+                _to_moment(c, d, base, frame)
+                if project.is_group(c):
+                    c["source_start_us"] = 0
+        tracks[:] = out                                                     # (in place: a group's list is its compound's)
+
+    def inside(c, d, base):
+        u, kid = round(project.source_time(c, d)), c["compound_id"]
+        if u == 0 and is_still_frame(c["tracks"], frame):
+            return
+        # (uses: counted before any track was taken apart)
+        who, times, uses = groups.get(kid) or ({c["id"]}, {u}, project.shown_by(root, kid))
+        if not keep and (len(times) > 1 or uses > len(who)):
+            renamed.update(_own_group(root, c))
+        if c["compound_id"] not in done:
+            done.add(c["compound_id"])
+            settle(c["tracks"], u, 0, base + c.get("source_start_us", 0) - c["start_us"])
+            c["compound"]["duration_us"] = frame
+
+    look(tracks, t_us, origin)
+    settle(tracks, t_us, origin, 0)
+    return renamed
+
+
+def _rebind(level, renamed):
+    """What component level's parameters set in clips that have new ids ({old: new}) is set in those too."""
+    for p in level.get("params") or []:
+        p["binds"] = (p.get("binds") or []) + [[renamed[cid], prop] for cid, prop in p.get("binds") or [] if cid in renamed]
+        for k, x in list((p.get("exprs") or {}).items()):
+            cid, prop = k.split(":", 1)
+            if cid in renamed:
+                p["exprs"][components.expr_key(renamed[cid], prop)] = x
+
+
 def flatten_static(level, fps):
     """A static compound's content as one frame: every layer (inside its groups too) starts at 0
     and lasts one frame, a track holding more than one clip hands the others to tracks of their
     own right above it, and the compound lasts that frame - whatever is added fills the picture
     (a layer put after the first frame used never to show)."""
-    frame = max(1, round(US / fps))
+    frame, was = max(1, round(US / fps)), level.get("duration_us")
     taken = {t["id"] for t in project.all_tracks(level["tracks"])}      # (ids are the level's, groups' too)
 
     def new_id():
@@ -6000,12 +6155,13 @@ def flatten_static(level, fps):
                 out.append({"id": new_id(), "kind": t["kind"], "name": t.get("name", ""), "clips": [c]})
         for t in out:
             for c in t["clips"]:
-                if c["start_us"] or c["duration_us"] != frame:
-                    c["start_us"], c["duration_us"] = 0, frame
-                    for f in ("fade_in_us", "fade_out_us"):
-                        c.pop(f, None)
+                if not c["start_us"] and c["duration_us"] == was:   # (a layer already: the project's frame rate changed)
+                    c["duration_us"] = frame
+                elif c["start_us"] or c["duration_us"] != frame:
+                    _to_moment(c, 0, c["start_us"], frame)          # (it shows as it starts)
                 if project.is_group(c):                  # (in place: the list is its compound's, shared by
                     c["tracks"][:] = flat(c["tracks"])   # every group showing it - a new one would part them)
+                    c["source_start_us"] = 0
         return out
     level["tracks"][:] = flat(level["tracks"])           # (in place too: an open group's content is this list)
     level["duration_us"] = frame
@@ -6039,14 +6195,15 @@ def bake_lfo(tracks, t_us):
                     cur = components.number_at(c, prop, local)
                 except (KeyError, ValueError, TypeError):
                     continue
-                c.update(components._put(c, prop, lfo.safe(text, local / US, cur, (c.get("duration_us") or 0) / US or None)))
+                at, long = project.expr_time(c, prop, local, c.get("duration_us") or 0)
+                c.update(components._put(c, prop, lfo.safe(text, at / US, cur, long / US)))
             left = {k: x for k, x in (c.get("expr") or {}).items() if not lfo.is_lfo(x)}
             if left:
                 c["expr"] = left
             else:
                 c.pop("expr", None)
             if project.is_group(c):
-                bake_lfo(c["tracks"], local)
+                bake_lfo(c["tracks"], local + c.get("source_start_us", 0))
 
 
 def has_lfo(clips):
@@ -6054,13 +6211,13 @@ def has_lfo(clips):
     return any(components.lfo_layers([{"clips": [c]}]) for c in clips)
 
 
-def make_compound(root, container, clip_ids, at_us=None, static=False, component=False, lfo_mode="keep"):
+def make_compound(root, container, clip_ids, at_us=None, static=False, component=False, lfo_mode="keep", gone=None):
     """Move clips of the open level into a new shared compound and leave one clip showing it
     in their place: over their whole span, on the topmost picture track they used (or a new
     one above it when that has no room). The tracks they were on come along, in order.
     static makes a static compound (靜態片段), which shows only its first frame, like a
-    picture: the content is re-timed (freeze_at) so the moment at at_us (the playhead, kept
-    inside the span) is that frame. component makes it a component (元件; with static a
+    picture: the content becomes the moment at at_us (the playhead, kept inside the span)
+    (still_frame: the clips that do not show then go, their names into the list gone). component makes it a component (元件; with static a
     靜態元件). A static one keeps the LFOs of its layers (lfo_mode "keep": they swing as the clip made from it plays, its 讀取時間 on,
     components.content) or has them worked out at that moment ("bake")."""
     picked = [find(container, cid) for cid in dict.fromkeys(clip_ids)]
@@ -6084,17 +6241,21 @@ def make_compound(root, container, clip_ids, at_us=None, static=False, component
     comps = root.setdefault("compounds", {})
     comp = {"name": new_name(comps, static, component), "width": size.get("width", 1920),
             "height": size.get("height", 1080), "duration_us": int(span), "tracks": inner}
-    if static:
-        t = span // 2 if at_us is None else at_us - s0
-        t = min(max(t, 0), max(0, span - 1))
-        if lfo_mode == "bake":
-            bake_lfo(inner, t)
-        freeze_at(inner, t)
-        comp["static"] = True
     if component:
         comp.update(component=True, params=[])
     kid = project.new_compound_id(root)
     comps[kid] = comp
+    if static:
+        frame = max(1, round(US / float(root.get("fps") or 30.0)))
+        t = span // 2 if at_us is None else int(at_us) - s0
+        t = min(max(t, 0), max(0, span - frame))
+        if lfo_mode == "bake":
+            bake_lfo(inner, t)
+        still_frame(root, inner, t, (comp["width"], comp["height"]), s0, gone)
+        if not any(not k.get("hidden") for k in inner if k["clips"]):
+            raise EditError(tr("播放頭的位置沒有畫面：先把播放頭移到要變成圖片的那一刻"))
+        comp["duration_us"] = frame
+        comp["static"] = True
     clip = {"id": new_clip_id(), "type": "compound", "name": comp["name"], "start_us": int(s0),
             "duration_us": int(span), "source_start_us": 0, "compound_id": kid, "compound": comp,
             "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
@@ -6142,11 +6303,18 @@ def to_static(root, kid, lfo_mode="keep"):
         raise EditError(tr("裡面的片段要全部從頭開始、長度一樣，而且沒有聲音"))
     if lfo_mode == "bake":
         bake_lfo(comp["tracks"], 0)
+    _rebind(comp, still_frame(root, comp["tracks"], 0, (comp.get("width") or 1920, comp.get("height") or 1080)))
+    comp["duration_us"] = max(1, round(US / float(root.get("fps") or 30.0)))
     comp["static"] = True
-    if lfo_mode == "keep" and components.swings(comp):          # (kept LFOs move only with 讀取時間 on)
-        for c in project.all_clips(root):
-            if project.ref_of(c) == kid:
+    live = lfo_mode == "keep" and components.swings(comp)       # (kept LFOs move only with 讀取時間 on)
+    for c in project.all_clips(root):
+        if project.ref_of(c) == kid:
+            for k in ("speed", "speed_curve", "freeze", "keep_pitch", "frame_interp"):       # (a picture has no time of its own)
+                c.pop(k, None)
+            c["source_start_us"] = 0
+            if live:
                 c["static_live"] = True
+    project.link(root)
 
 
 def new_static(root, container, at_us, track_id=None):
@@ -6351,12 +6519,7 @@ def make_unique(root, container, clip_id):
         if project.shown_by(root, c["compound_id"]) < 2:
             raise EditError(tr("這個群組沒有和別的群組共用內容"))
         renamed = _own_group(root, c)
-        for p in container.get("params") or []:
-            p["binds"] = (p.get("binds") or []) + [[renamed[cid], prop] for cid, prop in p.get("binds") or [] if cid in renamed]
-            for k, x in list((p.get("exprs") or {}).items()):
-                cid, prop = k.split(":", 1)
-                if cid in renamed:
-                    p["exprs"][components.expr_key(renamed[cid], prop)] = x
+        _rebind(container, renamed)
         project.link(root)
         return c
     kid = _copy_compound(root, c["compound"])
@@ -6603,6 +6766,9 @@ def set_prop_expr(proj, clip_id, prop, text):
         why = expr.check(text) if text else None
         if why:
             raise EditError(tr("表達式有問題：{why}").format(why=why))
+    (c.get("expr_clock") or {}).pop(prop, None)              # (the new one reads the layer's own time)
+    if not c.get("expr_clock"):
+        c.pop("expr_clock", None)
     if text:
         c.setdefault("expr", {})[prop] = text
     else:

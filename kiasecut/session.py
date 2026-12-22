@@ -239,6 +239,10 @@ class Session(QObject):
             inner = fn
 
             def fn(root, *a):
+                level = self.container(root)
+                if not any(edit.is_still_frame(level["tracks"], us) for us in (max(1, round(edit.US / self._proj["fps"])), level.get("duration_us"))):
+                    # (made before stills were one frame from the start: what did not show in it goes on not showing)
+                    edit.still_frame(root, level["tracks"], 0, (level.get("width") or 1920, level.get("height") or 1080), keep=True)
                 out = inner(root, *a)
                 edit.flatten_static(self.container(root), self._proj["fps"])
                 return out

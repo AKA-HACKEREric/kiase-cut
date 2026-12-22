@@ -39,7 +39,7 @@ GUIDES_MID = {
 <h3>Making a still clip</h3>
 <ul>
 <li>Right-click an empty place on a picture track ▸ new blank still clip.</li>
-<li>Or select some picture, text and shape clips, then right-click ▸ Make still clip: they become one picture, as they look at the playhead.</li>
+<li>Or select some picture, text and shape clips, then right-click ▸ Make still clip: they become one picture, as they look at the playhead; clips that do not show at that moment are left out.</li>
 </ul>
 <p>Double-click a still clip to edit it. The timeline's place then shows a <b>list of layers</b>: each clip is a layer, the top one in front; drag to reorder, hide or lock them. Esc goes back out.</p>
 <h3>The Design page</h3>

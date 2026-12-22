@@ -123,11 +123,11 @@ class StaticTests(unittest.TestCase):
         self.assertEqual((st["start_us"], st["duration_us"]), (0, 7 * S))
         self.assertNotIn("still_us", comp)
         inner = [c["id"] for t in comp["tracks"] for c in t["clips"]]
-        self.assertEqual(sorted(inner), ["c1", "c2"])
-        # the playhead moment (1.5 s) is its first frame: c1 starts there, c2 follows
-        c1 = edit.find(comp, "c1")[1]
-        self.assertEqual((c1["start_us"], c1["duration_us"], c1["source_start_us"]), (0, S // 2, int(1.5 * S)))
-        self.assertEqual(edit.find(comp, "c2")[1]["start_us"], int(3.5 * S))
+        # the playhead moment (1.5 s) is the picture, one frame long: c1 as it is there; c2, which does not show then, is not in it
+        self.assertEqual(inner, ["c1"])
+        c1, frame = edit.find(comp, "c1")[1], round(S / self.p["fps"])
+        self.assertEqual((c1["start_us"], c1["duration_us"], c1["source_start_us"]), (0, frame, int(1.5 * S)))
+        self.assertEqual(comp["duration_us"], frame)
         with self.assertRaises(edit.EditError):                      # gone from the timeline
             edit.find(self.p, "c1")
         with self.assertRaises(edit.EditError):                      # sound is not a picture
@@ -186,6 +186,7 @@ class StaticTests(unittest.TestCase):
         data = __import__("json").loads(project.dumps(p))
         comp = data["compounds"][st["compound_id"]]
         comp["still_us"] = S // 2                                          # saved by an older version
+        comp["tracks"][0]["clips"][0]["duration_us"] = 2 * S               # (which kept its clips' lengths)
         back = project.normalize(data)
         comp = back["compounds"][st["compound_id"]]
         self.assertNotIn("still_us", comp)

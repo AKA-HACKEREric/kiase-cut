@@ -143,6 +143,8 @@ TEXTS = {
     "靜態片段只放畫面：選取裡有聲音片段": "A still clip holds pictures only: the selection contains audio clips",
     "只有複合片段可以轉成靜態片段（時間線不行）": "Only compounds can become still clips (timelines cannot)",
     "已經是靜態片段": "It is already a still clip",
+    "播放頭的位置沒有畫面：先把播放頭移到要變成圖片的那一刻": "Nothing shows at the playhead: first move the playhead to the moment that is to become the picture",
+    "播放頭那一刻沒有顯示的 {n} 個片段沒有放進圖片裡，已經拿掉（可以復原）": "{n} clips that did not show at the playhead are not in the picture and were removed (undo brings them back)",
     "裡面的片段要全部從頭開始、長度一樣，而且沒有聲音": "The clips inside must all start at the beginning, have the same length, and have no sound",
     "讀不到：{v}": "Cannot read: {v}",
     "表面只能放圖片或影片": "A surface can only be a picture or a video",

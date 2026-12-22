@@ -135,7 +135,7 @@ from kiasecut.i18n import tr
 
 FORMAT = "kiasecut"
 OLD_FORMATS = ("tesetoa",)        # the program's earlier name: those projects still open
-VERSION = 13                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py)
+VERSION = 14                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock)
 # The rule for the two numbers every saved project carries ("version", "min_reader"):
 #   adding optional data (a new key an older program can leave alone) bumps only VERSION;
 #   changing the meaning of existing data (an older program would misread it) also bumps MIN_READER to the new VERSION.
@@ -857,6 +857,14 @@ def sounds(track, tracks, level=(), solo=None):
     if (any_solo(tracks, level) if solo is None else solo) and not track.get("solo"):
         return 0.0
     return float(track.get("gain", 1.0))
+
+
+def expr_time(c, prop, t_us, dur_us):
+    """(time, duration) in us that the expression or LFO on prop of clip c reads at clip time t_us of a clip dur_us long: its
+    own, or - for a layer of a static compound, which was put at 0 and made one frame long (edit.still_frame) - what the
+    clip it was made from had there: expr_clock {prop: [us further on, the length it had or 0]}."""
+    off, long = (c.get("expr_clock") or {}).get(prop) or (0, 0)
+    return max(0, t_us + off), long or max(1, dur_us + off)
 
 
 def speed(c):
