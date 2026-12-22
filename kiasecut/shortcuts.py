@@ -82,6 +82,7 @@ _ROWS = (
     ("edit.group", N_("建立群組"), EDIT, ("Ctrl+G",)),
     ("edit.ungroup", N_("解散群組"), EDIT, ("Ctrl+Shift+G",)),
     ("edit.compound", N_("建立複合片段"), EDIT, ("Alt+G",)),
+    ("edit.expand_compound", N_("展開複合片段到時間線"), EDIT, ("Alt+Shift+G",)),
     ("edit.relink", N_("重新連結素材…"), EDIT, ()),
     ("edit.fonts", N_("字體對應…"), EDIT, ()),
     ("edit.rescan_fonts", N_("重新掃描字體"), EDIT, ()),

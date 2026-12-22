@@ -110,8 +110,28 @@ class ResizeTests(unittest.TestCase):
         edit.resize_compound(p, kid, (1920, 1080))
         after = [dict(c.get("transform") or {}) for c in project.walk_clips(p["compounds"][kid]["tracks"])]
         for b, a in zip(before, after):
-            for k in ("x", "y", "pivot_x", "radius_tl"):
+            for k in ("x", "y", "radius_tl"):
                 self.assertEqual(a.get(k), b.get(k))
+        self.assertEqual([a["pivot_x"] for a in after if "pivot_x" in a], [round(0.05 / 3, 6)])     # (the shape is 80 px wide on a canvas
+        # 3 times as wide: the same spot of it)
+
+    def test_a_shape_turned_about_its_pivot_stays(self):
+        """中心點 and 錨點 of clips that grow with the canvas (shapes, pictures of other proportions), bound ones too."""
+        for size, out, part in (((1920, 1080), (320, 180), (0, 0)), ((640, 640), (320, 320), (70, 0))):
+            for bound in (False, True):
+                with self.subTest(size=size, bound=bound):
+                    p, kid = scene()
+                    clips = {c["id"]: c for c in project.walk_clips(p["compounds"][kid]["tracks"])}
+                    if not bound:
+                        edit.set_parent(p["compounds"][kid], "b", None)
+                        clips["b"]["transform"].update(x=0.2, y=0.3, scale=1.4)
+                    clips["b"]["transform"].update(rotation=70.0, pivot_x=0.3, pivot_y=-0.2, anchor_x=0.1)
+                    clips["p"]["transform"].update(pivot_y=0.4)
+                    before = draw(p, kid, 320, 180)
+                    edit.resize_compound(p, kid, size)
+                    after = draw(p, kid, *out)[part[0]:part[0] + 180]
+                    self.assertLess(np.abs(after - before).mean(), 1.5)
+                    self.assertLess(np.percentile(np.abs(after - before), 99), 60)
 
     def test_clip_showing_it_and_mask_take_new_proportions(self):
         p, kid = scene()

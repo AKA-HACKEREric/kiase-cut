@@ -3041,6 +3041,347 @@ def ungroup_many(root, level, group_ids):
     return out
 
 
+# -- 展開到時間線: a compound clip taken apart --------------------------------------------------------
+def _plain_track(t):
+    """Whether a track adds nothing of its own to the clips on it (not hidden, muted, louder, through an effect...)."""
+    return not any(t.get(k) for k in ("muted", "solo", "hidden", "locked", "reference")) and not soundfx.routed(t) \
+        and abs(float(t.get("gain", 1.0)) - 1.0) < 1e-9
+
+
+def _named(obj, kid):
+    """Whether kid (a compound's id) is said anywhere in obj."""
+    if isinstance(obj, dict):
+        return any(_named(v, kid) for v in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return any(_named(v, kid) for v in obj)
+    return obj == kid
+
+
+def _used_elsewhere(root, kid):
+    """Whether anything of the project names compound kid: a clip showing it, a mask, an effect's source, a node..."""
+    for comp in root["compounds"].values():
+        if _named({k: v for k, v in comp.items() if k != "tracks"}, kid) or _named(project._tracks_out(comp["tracks"]), kid):
+            return True
+    return _named({k: v for k, v in root.items() if k not in ("compounds", "tracks", "view", "active_timeline")}, kid)
+
+
+def _own_tracks(root, tracks, renamed):
+    """Copies of tracks with clips of their own (new ids: renamed gets {old: new}), the groups among them with content of
+    their own - what they show here, which may be a component instance's. What names one of the clips names its copy."""
+    out = []
+    for t in tracks:
+        clips = []
+        for c in t["clips"]:
+            k = copy.deepcopy(project.unlinked(c))
+            renamed[c["id"]] = k["id"] = new_clip_id()
+            if project.is_group(c):
+                src = c["compound"]
+                comp = {x: copy.deepcopy(v) for x, v in src.items() if x not in ("id", "tracks")}
+                inside = {}
+                comp["tracks"] = _own_tracks(root, c["tracks"], inside)
+                names = {ct["id"]: "g" + uuid.uuid4().hex[:8] for ct in comp["tracks"]}
+                for ct in comp["tracks"]:
+                    ct["id"] = names[ct["id"]]
+                _rename_in(comp["tracks"], names)
+                renamed.update({a: b for a, b in inside.items() if a not in renamed})
+                k["compound_id"] = project.new_compound_id(root)
+                root["compounds"][k["compound_id"]] = comp
+            if "compound_id" in k:
+                project.link_clip(root["compounds"], k)
+            clips.append(k)
+        out.append(dict({x: copy.deepcopy(v) for x, v in t.items() if x != "clips"}, clips=clips))
+    _rename_in(out, renamed)
+    return out
+
+
+def _rename_in(tracks, renamed):
+    """_repoint in the clips of tracks and of the groups on them, not in what else they are linked to."""
+    for t in tracks:
+        for c in t["clips"]:
+            plain = project.unlinked(c)                  # (a shallow copy, or c itself: only its own "parent" is put back)
+            _repoint(plain, renamed)
+            if "parent" in plain:
+                c["parent"] = plain["parent"]
+            if project.is_group(c):
+                _rename_in(c["tracks"], renamed)
+
+
+def _held_values(obj):
+    """obj with every curve in it as the number it has at 0."""
+    if curves.is_animated(obj):
+        return curves.value(obj, 0)
+    if isinstance(obj, dict):
+        return {k: _held_values(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_held_values(v) for v in obj]
+    return obj
+
+
+def _hold(tracks, dur, live):
+    """A static compound's layers as clips dur long that look as its picture does (its first moment): one clip a track,
+    what plays held there. live (讀取時間): LFOs go on swinging, else they are worked out at 0."""
+    if not live:
+        bake_lfo(tracks, 0)
+    for t in tracks:
+        t["clips"] = [c for c in t["clips"] if c["start_us"] <= 0 < end(c)][:1]
+        for c in t["clips"]:
+            links = {k: c[k] for k in project.linked_keys(c)}
+            if c["type"] in TIMED and not project.is_static(c) and project.frozen(c) is None:
+                c["freeze"] = {"on": True, "src_us": int(project.source_time(c, -c["start_us"]))}
+            shift_keys(c, -c["start_us"])
+            held = _held_values(project.unlinked(c))
+            c.clear()
+            c.update(held, **links)
+            c.pop(transitions.KEY, None)
+            c["start_us"], c["duration_us"] = 0, int(dur)
+            if project.is_static(c) and live and components.swings(c["compound"]):
+                c["static_live"] = True
+            if project.is_group(c):
+                c["source_start_us"] = 0
+                _hold(c["tracks"], dur, live)
+                c["compound"]["duration_us"] = int(dur)
+
+
+def _quicken(c, sp):
+    """Clip c (its start left alone) as it is inside something playing sp times as fast."""
+    scale_keys(c, 1 / sp)
+    for f in ("fade_in_us", "fade_out_us"):
+        if c.get(f):
+            c[f] = int(c[f] / sp)
+    if isinstance(c.get(transitions.KEY), dict) and c[transitions.KEY].get("duration_us"):
+        c[transitions.KEY]["duration_us"] = int(c[transitions.KEY]["duration_us"] / sp)
+    if c["type"] in TIMED and not project.is_static(c):
+        was = project.speed(c)
+        curve = c.get("speed_curve")
+        pts = [[p[0], p[1] * sp] + list(p[2:]) for p in curve["points"]] if curve else []
+        if not SPEED_MIN <= was * sp <= SPEED_MAX or any(abs(p[1]) > project.CURVE_MAX or 0 < p[1] < project.CURVE_MIN for p in pts):
+            raise EditError(tr("裡面有片段加上這個速度後會超出範圍：先把複合片段的速度調回 1 倍"))
+        if curve:
+            c["speed_curve"] = dict(curve, points=pts)
+        if abs(was - 1) < 1e-9:
+            c.pop("keep_pitch", None)                    # (it did nothing: the compound's speed takes the pitch along)
+        if abs(was * sp - 1) < 1e-9:
+            c.pop("speed", None)
+        else:
+            c["speed"] = was * sp
+    if project.is_group(c):
+        c["source_start_us"] = round(c.get("source_start_us", 0) / sp)
+        c["compound"]["duration_us"] = round((c["compound"].get("duration_us") or 0) / sp)
+        for t in c["tracks"]:
+            for k in t["clips"]:
+                a, b = round(k["start_us"] / sp), round(end(k) / sp)
+                _quicken(k, sp)
+                k["start_us"], k["duration_us"] = a, max(1, b - a)
+
+
+def _why_not_flat(c):
+    """Why compound clip c cannot be taken apart with its clips staying where they are seen, or None."""
+    tf = c.get("transform") or {}
+    if any(curves.is_animated(v) for v in tf.values()) or any(p.startswith("transform.") for p in c.get("expr") or {}) or tf.get("path_id"):
+        return tr("複合片段的位置、縮放或不透明度會動（關鍵幀、運算式或路徑跟隨）：先把它們拿掉再展開")
+    if any(abs(float(tf.get(k) or 0.0)) > 1e-9 for k in ("rotation", "rot_x", "rot_y")) or tf.get("flip_h") or tf.get("flip_v"):
+        return tr("複合片段有旋轉或翻轉：先歸零再展開")
+    if float(tf.get("scale", 1.0)) <= 1e-9 or float(tf.get("scale_y", tf.get("scale", 1.0))) <= 1e-9:
+        return tr("複合片段的縮放是 0")
+    if c.get("speed_curve") or (project.frozen(c) is not None and not project.is_static(c)):
+        return tr("複合片段有曲線變速或凍結幀：先關掉再展開")
+    if any(curves.is_animated(v) for v in (c.get("params") or {}).values()):
+        return tr("元件參數有關鍵幀：先拿掉再展開")
+    return None
+
+
+def _left_behind(level, t, c, comp):
+    """What compound clip c (on track t) has of its own that its clips cannot take along, as words for the user."""
+    tf, out = c.get("transform") or {}, []
+    if any(not e.get("disabled") for e in c.get("effects") or ()) or (c.get("backdrop") or {}).get("on"):
+        out.append(tr("效果"))
+    if c.get("mask") and c["mask"].get("enabled", True):
+        out.append(tr("遮罩"))
+    if curves.is_animated(c.get("blend")) or c.get("blend", "normal") != "normal":
+        out.append(tr("混合模式"))
+    if tf.get("shadow_on"):
+        out.append(tr("陰影"))
+    if any(tf.get(k) for k in project.CORNERS):
+        out.append(tr("圓角"))
+    if camera.on(c.get("camera")) or camera.on(comp.get("camera")):
+        out.append(tr("攝影機"))
+    if soundfx.own_chain(c) or soundfx.channels_of(c) != "normal" or comp.get("buses") or (comp.get("master") or {}).get("sound_effects"):
+        out.append(tr("聲音效果和混音"))
+    after = next((k for k in t["clips"] if k["start_us"] == end(c)), {})
+    if c.get(transitions.KEY) or after.get(transitions.KEY):
+        out.append(tr("轉場"))
+    return out
+
+
+def _move_out(c, size, by, place, canvas):
+    """The rest of the compound's place put into clip c, which is bound to nothing, its content being scaled as a whole already:
+    size (scale x, scale y; 1, 1 unless they differ) and, with place, by (x, y)."""
+    ktf = c["transform"]
+    if place:
+        ptf = project.placed_tf(c, 0, *canvas)
+        piv, anc = _pivot(ptf), _anchor(ptf)
+        for i, k in enumerate(("x", "y")):
+            s = size[i]
+            ktf[k] = _map_value(ktf.get(k, 0.0), lambda v: by[i] + s * v + (s - 1) * piv[i] + (1 - s) * anc[i])
+    if abs(size[0] - 1) > 1e-9 or abs(size[1] - 1) > 1e-9:
+        sx = ktf.get("scale", 1.0)
+        ktf["scale_y"] = _map_value(ktf.get("scale_y", sx), lambda v: v * size[1])
+        ktf["scale"] = _map_value(sx, lambda v: v * size[0])
+
+
+def expand_compound(root, level, clip_id):
+    """展開到時間線: compound clip clip_id of the level goes and what it shows comes out in its place - each track of its content
+    on the clip's own track or a new one right above the last (sounds on sound tracks), only the part of the time the clip
+    shows, at its speed, with its place, size and opacity put into the clips and a canvas of another size worked in. Copies
+    come out while anything else uses the compound, or it is one to be used again (a component); else the very clips, and
+    the compound goes. A static one gives its layers, as long as the clip.
+
+    A turned, flipped or moving clip is refused (as ungroup does). Returns (the clips, [what of the clip's own was left
+    behind: its effects, mask..., in words], whether what worked only on what was in the compound - effect clips, 套用至背景 -
+    now works on all that is under it)."""
+    from . import parenting
+    t, c = find(level, clip_id)
+    if c["type"] != "compound" or not c.get("compound_id"):
+        raise EditError(tr("這不是複合片段"))
+    why = _why_not_flat(c)
+    if why:
+        raise EditError(why)
+    kid, stored = c["compound_id"], c["compound"]
+    static = bool(stored.get("static"))
+    comp = components._content(c, 0) if components.is_component(stored) or components.VARIANT in (c.get("params") or {}) else stored
+    left = _left_behind(level, t, c, comp)
+    _sever(level, [clip_id])
+    t["clips"].remove(c)
+    keep = stored.get("fit") or components.is_component(stored) or "kdesign" in stored or stored.get("name") == project.THUMBNAIL \
+        or _used_elsewhere(root, kid)
+    groups = [k for ct in project.all_tracks(comp["tracks"]) for k in ct["clips"] if project.is_group(k)]
+    own = keep or static or comp is not stored or any(project.shown_by(root, g["compound_id"]) > 1 for g in groups)
+    before = set(root["compounds"])
+    renamed = {}
+    tracks = _own_tracks(root, comp["tracks"], renamed) if own else comp["tracks"]
+    if not keep:
+        root["compounds"].pop(kid, None)
+
+    # the time: what the clip shows of it, at its speed
+    sp = 1.0 if static else project.speed(c)
+    ss = 0 if static else c.get("source_start_us", 0)
+    shown = c["duration_us"] * sp
+    if static:
+        _hold(tracks, c["duration_us"], project.static_live(c))
+    W0, H0 = comp.get("width") or root.get("width", 1920), comp.get("height") or root.get("height", 1080)
+    inside = {k["id"] for ct in tracks for k in ct["clips"] if k["start_us"] < ss + shown and end(k) > ss}
+    parenting.sever(tracks, inside, W0, H0)              # (one bound to a clip that is not shown: free, where it is)
+    for ct in tracks:
+        kept = []
+        for k in ct["clips"]:
+            if k["id"] not in inside:
+                continue
+            a, b = max(k["start_us"], ss), min(end(k), ss + shown)
+            d = a - k["start_us"]
+            if d > 0:
+                k["source_start_us"] = round(k.get("source_start_us", 0) + d * project.speed(k))
+                shift_keys(k, d)
+                k.pop(transitions.KEY, None)
+                if k.get("fade_in_us"):
+                    k["fade_in_us"] = max(0, int(k["fade_in_us"] - d))
+            if end(k) > b and k.get("fade_out_us"):
+                k["fade_out_us"] = max(0, int(k["fade_out_us"] - (end(k) - b)))
+            if abs(sp - 1) > 1e-9:
+                _quicken(k, sp)
+            k["start_us"] = c["start_us"] + round((a - ss) / sp)
+            k["duration_us"] = c["start_us"] + round((b - ss) / sp) - k["start_us"]
+            if k["duration_us"] > 0:
+                kept.append(k)
+        ct["clips"] = kept
+    tracks = [ct for ct in tracks if ct["clips"]]
+    if not tracks:
+        raise EditError(tr("這一段裡面沒有片段"))
+
+    # the place: the whole content scaled as the clip shows it, then moved
+    tf = c.get("transform") or {}
+    W, H = _canvas(level)
+    fw, fh = comp.get("fit_as") or (W0, H0)              # (render.draw_clip's)
+    gs = float(tf.get("scale", 1.0))
+    gsy = float(tf.get("scale_y", gs))
+    by, op = _placed(tf, gs, gsy), float(tf.get("opacity", 1.0))
+    even = abs(gs - gsy) < 1e-9
+    s = _fit(fw, fh, W, H) * (gs if even else 1.0)
+    size = (1.0, 1.0) if even else (gs, gsy)
+    if abs(s - 1) > 1e-9 or (W0, H0) != (W, H):
+        rescale_tracks(tracks, root["compounds"], (W0, H0), (W, H), s)
+    out = [k for ct in tracks for k in ct["clips"]]
+    ids = {k["id"] for k in out}
+    for k in out:
+        ktf = k.get("transform")
+        if ktf is None or k["type"] in ("audio", "filter"):
+            continue
+        if k.get("parent") not in ids:                   # (父子綁定, 路徑跟隨: what it goes by takes it along)
+            _move_out(k, size, by, ktf.get("path_id") not in ids, (W, H))
+        if abs(op - 1) > 1e-9:
+            ktf["opacity"] = _map_value(ktf.get("opacity", 1.0), lambda v: v * op)
+    wider = not c.get("fx_through") and any(k["type"] == "filter" or (k.get("backdrop") or {}).get("on") for k in out)
+
+    # the tracks: a stack in the clip's place
+    outer = group_of(level, t)
+    holder = outer["tracks"] if outer is not None else level["tracks"]
+    solo = any(ct.get("solo") for ct in tracks)
+    at, first = holder.index(t), True
+    for ct in tracks:
+        extra = {k: copy.deepcopy(ct[k]) for k in ("muted", "hidden", "locked", "reference", "sound_effects", "pan") if ct.get(k)}
+        if solo and not ct.get("solo"):
+            extra["muted"] = True
+        if abs(float(ct.get("gain", 1.0)) - 1) > 1e-9:
+            extra["gain"] = float(ct["gain"])
+        fits = lambda x: all(free_range(x, k["start_us"], end(k)) is not None for k in ct["clips"])
+        dst = None
+        if ct["kind"] == "audio":
+            if not extra and _plain_track(t):
+                dst = next((x for x in holder if x["kind"] == "audio" and _plain_track(x) and fits(x)), None)
+        elif first and not extra and t["kind"] == ct["kind"] and fits(t):
+            dst = t
+        elif not first and not extra and _plain_track(t) and at + 1 < len(holder):
+            x = holder[at + 1]                           # (only the next one up: further up it would come out over clips it was under)
+            free = free_range(x, c["start_us"], end(c)) is not None        # (all the time the clip showed: the next one goes over it)
+            dst = x if x["kind"] == ct["kind"] and _plain_track(x) and free else None
+        if dst is None:
+            for k in ("solo", "muted", "hidden", "reference", "routes", "output", "sends", "pan"):      # (as the clip's track had it)
+                if t.get(k) not in (None, False) and not extra.get(k):
+                    extra[k] = copy.deepcopy(t[k])
+            if t.get("sound_effects"):
+                extra["sound_effects"] = extra.get("sound_effects", []) + copy.deepcopy(t["sound_effects"])
+            if abs(float(t.get("gain", 1.0)) - 1) > 1e-9:
+                extra["gain"] = extra.get("gain", 1.0) * float(t["gain"])
+            n = sum(1 for x in holder if x["kind"] == ct["kind"]) + 1
+            dst = {"id": "g" + uuid.uuid4().hex[:8] if outer is not None else new_track_id(level), "kind": ct["kind"],
+                   "name": f"{ct['kind']} {n}", "clips": [], **extra}
+            holder.insert(len(holder) if ct["kind"] == "audio" else at + 1, dst)
+        dst["clips"] += ct["clips"]
+        _sort(dst)
+        renamed[ct["id"]] = dst["id"]
+        if ct["kind"] != "audio":
+            at, first = holder.index(dst), False
+    _rename_in([{"clips": out}], {ct["id"]: renamed[ct["id"]] for ct in tracks})     # (masks and effects that name a track)
+    for k in out:
+        if k.get("compound_id") in root["compounds"]:
+            project.link_clip(root["compounds"], k)
+    for x in [x for x in root["compounds"] if root["compounds"][x].get("canvas") == "parent"]:     # (groups' content nothing shows any more)
+        if (x not in before or any(g["compound_id"] == x for g in groups)) and not project.shown_by(root, x):
+            root["compounds"].pop(x)
+    project.link(root)
+    return out, left, wider
+
+
+def expand_compounds(root, level, clip_ids):
+    """Several compound clips taken apart at once: expand_compound's results together."""
+    out, left, wider = [], [], False
+    for cid in dict.fromkeys(clip_ids):
+        clips, lost, w = expand_compound(root, level, cid)
+        out += clips
+        left += [x for x in lost if x not in left]
+        wider = wider or w
+    return out, left, wider
+
+
 def _flat_group(g):
     """(x, y, scale x, scale y) of a group that is not turned, flipped or animated in place
     or size (its clips' canvas place folds in and out of it exactly), else EditError."""
@@ -3398,13 +3739,29 @@ def rescale_tracks(tracks, comps, old, new, s, effects=True):
             tf = c.get("transform")
             if tf is not None:
                 rp = r.get(c.get("parent"), 1.0)           # 父子綁定: its place and size are in its parent's space
+                was = project.placed_tf(c, 0, W0, H0)
+                piv, anc, held = _pivot(was), _anchor(was), c.get("parent") in r
+                rel = c["type"] == "text" and tf.get("pivot_rel")         # (a text's can be in its box's widths / heights)
+                unit = project.pivot_size(c, 0, W0, H0) if rel else (1.0, 1.0)
                 for k, a in (("x", ax / rp), ("y", ay / rp), ("scale", r[c["id"]] / rp), ("scale_y", r[c["id"]] / rp)):
                     if k in tf or (k == "scale" and abs(a - 1) > 1e-12):
                         tf[k] = _times(tf.get(k, 1.0), a)
-                if c.get("type") != "text" or not tf.get("pivot_rel"):    # (a text's can be in its box's widths / heights)
-                    for k in project.PIVOT_KEYS:
-                        if k in tf:
-                            tf[k] = _times(tf[k], ax if k.endswith("x") else ay)
+                for i, (k, a) in enumerate((("x", ax), ("y", ay))):
+                    # 中心點: the same spot of the clip's picture (whose size before the clip's own scale changes by 1 / r); 錨點: a
+                    # place on the canvas. What turning and scaling about the spot moves the clip by is made up for in x / y - or in the
+                    # 錨點 of a clip bound to another, whose x / y are in that one's space (its 中心點 and 錨點 are not: parenting._at)
+                    own = a / r[c["id"]]
+                    d = a * piv[i] - own * piv[i]
+                    if not rel:
+                        for name, b in (("pivot_" + k, own), ("anchor_" + k, a)):
+                            if name in tf:
+                                tf[name] = _times(tf[name], b)
+                    else:
+                        d -= (a - own) * anc[i]            # (kept in the box's widths / heights it has changed by own)
+                    if abs(d) > 1e-9 and held:
+                        tf["anchor_" + k] = _map_value(tf.get("anchor_" + k, 0.0), lambda v: round(v - d / (unit[i] * own if rel else 1.0), 6))
+                    elif abs(d) > 1e-9:
+                        tf[k] = _map_value(tf.get(k, 0.0), lambda v: round(v + d, 6))
                 if c["type"] in ("image", "video", "compound") and not c.get("asset"):
                     gone = r[c["id"]] * H1 / H0 / s        # 圓角: px of a 1080-high canvas on the clip's picture before its scale
                     for k in project.CORNERS:

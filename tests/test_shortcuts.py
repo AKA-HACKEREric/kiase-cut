@@ -232,6 +232,7 @@ class RegistryTests(unittest.TestCase):
             if entry[0] == "分割":
                 entry[1].append("S")                             # (added since: S cuts too, as in Shotcut)
         cls.old.append(["錄音", ["Shift+R"], "WindowShortcut"])        # (added since: 錄音 on sound tracks)
+        cls.old.append(["展開複合片段到時間線", ["Alt+Shift+G"], "WindowShortcut"])        # (added since)
         cls.win = MainWindow()
 
     @classmethod
