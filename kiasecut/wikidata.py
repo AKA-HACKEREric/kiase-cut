@@ -496,7 +496,7 @@ GUIDES = {
 </ul>
 <h3>資料夾與儲存</h3>
 <ul>
-<li><b>[[set:folders/root|根資料夾]]</b>：KiaseCut 放 Library、專案、自動存檔、佈局和工具資料的地方。</li>
+<li><b>[[set:folders/root|根資料夾]]</b>：KiaseCut 放 Library、專案和自動存檔的地方。你自己存的快速鍵、按鍵行為、主題、佈局、LFO、曲線和色卡都在裡面的 preset 資料夾，備份那一個就好（以前在 tools 的會複製過去，原本的不刪）。</li>
 <li><b>[[set:folders/library|Library 位置]]</b>：可以放到別的磁碟或雲端同步的資料夾；改的時候可以勾「把目前 Library 的內容複製到新位置」，「恢復預設位置」回到原本的。</li>
 <li><b>[[set:folders/projects|新專案預設位置]]</b>、<b>[[set:folders/autosave|自動存檔間隔]]</b>（{{setting:autosave_min|每 5 分鐘}}）、<b>[[set:folders/autosave_limit|自動存檔上限]]</b>（{{setting:autosave_limit|30 份}}）、<b>[[set:folders/autosave_dir|自動存檔位置]]</b>、<b>[[set:folders/cache_mode|緩存位置]]</b>（代理檔、波形、畫好的圖；磁碟空間不夠時移到大一點的磁碟）、<b>[[set:folders/cache_limit|緩存大小上限]]</b>（預設 10 GB：超過時刪最久沒用的聲音緩存和代理檔，要用時會重做）。</li>
 </ul>

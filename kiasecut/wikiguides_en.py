@@ -123,7 +123,7 @@ GUIDES_EDIT = {
 </ul>
 <h3>Folders and storage</h3>
 <ul>
-<li><b>[[set:folders/root|Root folder]]</b>: where KiaseCut keeps the Library, projects, auto-saves, layouts and the tools' data.</li>
+<li><b>[[set:folders/root|Root folder]]</b>: where KiaseCut keeps the Library, projects and auto-saves. The shortcuts, mouse buttons, themes, layouts, LFOs, curves and color cards you saved are all in its preset folder: that one is enough to back up (what used to be in tools is copied there, and left where it was).</li>
 <li><b>[[set:folders/library|Library location]]</b>: can be on another disk or a cloud-synced folder; when changing it, tick Copy the current Library's content to the new location; Restore the default location goes back.</li>
 <li><b>[[set:folders/projects|Default location of new projects]]</b>, <b>[[set:folders/autosave|Auto-save interval]]</b> ({{setting:autosave_min|every 5 minutes}}), <b>[[set:folders/autosave_limit|Auto-save limit]]</b> ({{setting:autosave_limit|30}}), <b>[[set:folders/autosave_dir|Auto-save location]]</b>, <b>[[set:folders/cache_mode|Cache location]]</b> (proxies, waveforms, drawn pictures; move it to a bigger disk when space runs short), <b>[[set:folders/cache_limit|Cache size limit]]</b> (10 GB by default: over it, the least recently used decoded sound and proxy files are deleted and made again when needed).</li>
 </ul>

@@ -24,7 +24,7 @@ class ToolsDataTests(unittest.TestCase):
     def test_curves(self):
         self.assertEqual(toolsdata.load_curves(self.root), [])
         toolsdata.save_curves(self.root, [{"name": "彈跳", "value": [0.34, 1.56, 0.64, 1]}])
-        self.assertTrue(toolsdata.curves_file(self.root).endswith(os.path.join("tools", "cubic-bezier-tools", "curves.json")))
+        self.assertTrue(toolsdata.curves_file(self.root).endswith(os.path.join("preset", "curve", "curves.json")))
         self.assertEqual(toolsdata.load_curves(self.root), [{"name": "彈跳", "value": [0.34, 1.56, 0.64, 1.0]}])
         self.assertEqual(toolsdata.bezier_text([0.34, 1.56, 0.64, 1.0]), "cubic-bezier(0.34, 1.56, 0.64, 1)")
 
@@ -44,6 +44,62 @@ class ToolsDataTests(unittest.TestCase):
             json.dump([1, 2], fh)
         with self.assertRaises(ValueError):
             toolsdata.import_colors(out)
+
+
+class MovedTests(unittest.TestCase):
+    """What was kept in tools/ is copied into preset/ once, and stays in tools/ as well."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.put("tools/cubic-bezier-tools/curves.json", [{"name": "舊曲線", "value": [0.1, 0.2, 0.3, 1.0]}])
+        self.put("tools/lfo/presets.json", [])
+        self.put("tools/palette/海.json", {"name": "海", "info": "", "colors": ["#1e90ff"]})
+        self.put("tools/palette/山.json", {"name": "山", "info": "", "colors": ["#228822"]})
+
+    def put(self, rel, data):
+        path = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False)
+        return path
+
+    def again(self):
+        toolsdata._moved.clear()                                    # (the program started again)
+
+    def test_copied_once_and_left_there(self):
+        self.assertEqual([c["name"] for c in toolsdata.load_curves(self.root)], ["舊曲線"])
+        cards = toolsdata.load_cards(self.root)
+        self.assertEqual({c["name"] for c in cards}, {"海", "山"})
+        self.assertTrue(all(os.path.join("preset", "palette") in c["file"] for c in cards))
+        self.assertTrue(os.path.exists(os.path.join(self.root, "tools", "palette", "海.json")))
+        toolsdata.delete_card(next(c for c in cards if c["name"] == "海"))
+        self.again()
+        self.assertEqual([c["name"] for c in toolsdata.load_cards(self.root)], ["山"])        # (what was deleted does not come back)
+
+    def test_what_is_new_is_not_written_over(self):
+        self.put("preset/palette/海.json", {"name": "海", "info": "new", "colors": []})
+        self.assertEqual([(c["name"], c["info"]) for c in toolsdata.load_cards(self.root)], [("海", "new")])
+
+    def test_a_first_save_keeps_the_old_ones(self):
+        toolsdata.save_curves(self.root, toolsdata.load_curves(self.root) + [{"name": "新", "value": [0, 0, 1, 1]}])
+        self.again()
+        self.assertEqual([c["name"] for c in toolsdata.load_curves(self.root)], ["舊曲線", "新"])
+        path = toolsdata.save_card(self.root, {"name": "天", "info": "", "colors": []})
+        self.assertEqual(len(toolsdata.load_cards(self.root)), 3)
+        self.assertTrue(os.path.exists(path))
+
+    def test_a_copy_that_failed_is_tried_again(self):
+        from unittest import mock
+        with mock.patch("shutil.copytree", side_effect=OSError("disk full")):
+            self.assertEqual(toolsdata.load_curves(self.root), [])
+        self.assertEqual([c["name"] for c in toolsdata.load_curves(self.root)], ["舊曲線"])
+
+    def test_nothing_there(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.assertEqual((toolsdata.load_curves(root), toolsdata.load_lfos(root), toolsdata.load_cards(root)), ([], [], []))
+        self.assertEqual(os.listdir(root), [])
 
 
 class BezierPlayTests(unittest.TestCase):

@@ -1,14 +1,19 @@
-"""What the extra tools (工具 menu: ui/tools.py) keep, in the KiaseCut root folder (設定 > 根資料夾):
+"""What the extra tools (工具 menu: ui/tools.py) keep, in the KiaseCut root folder (設定 > 根資料夾), beside the user's other sets
+(快速鍵, 按鍵行為, 主題, 佈局):
 
-    tools/cubic-bezier-tools/curves.json   my curves: [{name, value: [x1, y1, x2, y2]}]
-    tools/lfo/presets.json                 my LFO presets: [{name, lfo: the fields of lfo.SHAPE}]
-    tools/palette/<name>.json              colour cards: {name, info, colors: ["#rrggbb", …]}
+    preset/curve/curves.json     my curves: [{name, value: [x1, y1, x2, y2]}]
+    preset/lfo/presets.json      my LFO presets: [{name, lfo: the fields of lfo.SHAPE}]
+    preset/palette/<name>.json   colour cards: {name, info, colors: ["#rrggbb", …]}
+
+They were in tools/ (cubic-bezier-tools, lfo, palette) before 2026-12-23: what is there is copied over the first time a folder is
+asked for, and left where it was - an older KiaseCut still finds it.
 
 A colour card is exported as the plain list of its colours (a JSON string[]), and a file like
 that is imported as a new card named after the file."""
 import json
 import os
 import re
+import shutil
 
 from . import lfo, workspace
 from .i18n import tr
@@ -16,13 +21,30 @@ from .i18n import tr
 HEX = re.compile(r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 
 
-def tools_dir(root):
-    return os.path.join(root, "tools")
+WAS = {"curve": "cubic-bezier-tools", "lfo": "lfo", "palette": "palette"}        # folder of preset/ -> its place in tools/ before
+_moved = set()                                    # the folders looked at in this run
+
+
+def folder(root, kind):
+    """The folder in preset/ of a kind of WAS; what tools/ held of it is copied there when it is not there yet."""
+    new = os.path.join(root, "preset", kind)
+    if new not in _moved:
+        old = os.path.join(root, "tools", WAS[kind])
+        try:
+            if not os.path.exists(new) and os.path.isdir(old):
+                part = os.path.join(root, "preset", f".{kind}.part")          # (whole or not at all: half a copy would pass for all of it)
+                shutil.rmtree(part, ignore_errors=True)
+                shutil.copytree(old, part)
+                os.replace(part, new)
+            _moved.add(new)
+        except OSError:                           # (a full or read-only disk: looked at again next time)
+            pass
+    return new
 
 
 # -- cubic-bezier ---------------------------------------------------------------------------------
 def curves_file(root):
-    return os.path.join(tools_dir(root), "cubic-bezier-tools", "curves.json")
+    return os.path.join(folder(root, "curve"), "curves.json")
 
 
 def bezier_text(v):
@@ -59,7 +81,7 @@ def save_curves(root, curves):
 
 # -- LFO presets ----------------------------------------------------------------------------------
 def lfo_file(root):
-    return os.path.join(tools_dir(root), "lfo", "presets.json")
+    return os.path.join(folder(root, "lfo"), "presets.json")
 
 
 def load_lfos(root):
@@ -88,7 +110,7 @@ def save_lfos(root, presets):
 
 # -- colour cards ---------------------------------------------------------------------------------
 def palette_dir(root):
-    return os.path.join(tools_dir(root), "palette")
+    return folder(root, "palette")
 
 
 def clean_colors(values):
