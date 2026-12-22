@@ -1572,6 +1572,7 @@ class MainWindow(QMainWindow):
         add(m, N_("建立群組"), lambda: self.make_group())
         add(m, N_("解散群組"), lambda: self.ungroup())
         add(m, N_("建立複合片段"), self.do_make_compound)
+        add(m, N_("展開複合片段到時間線"), lambda: self.expand_compound())
         m.addSeparator()
         add(m, N_("重新連結素材…"), lambda: self.relink_media())
         add(m, N_("字體對應…"), lambda: self.check_fonts(auto=False))
@@ -6343,6 +6344,29 @@ class MainWindow(QMainWindow):
             return
         self._select_new(self.apply_root("解散群組", lambda root: edit.ungroup_many(root, self.container(root), ids)))
 
+    def expand_compound(self, cid=None):
+        """展開到時間線 (Alt+Shift+G): what the selected compound clips show, back onto the level's tracks in their place
+        (cid: the clip right-clicked - all the selected ones when it is one of them). What they had of their own and could not
+        be put into the clips (effects, a mask...) is said in the status bar."""
+        if cid is not None and cid not in self.timeline.selected_ids:
+            ids = [cid]
+        else:
+            ids = [c["id"] for c in self.timeline.selected_clips() if c["type"] == "compound" and c.get("compound_id")]
+        if not self.proj or not ids:
+            self.statusBar().showMessage(tr("先選取複合片段"), 3000)
+            return
+        done = self.apply_root("展開複合片段到時間線", lambda root: edit.expand_compounds(root, self.container(root), ids))
+        if done:
+            clips, left, wider = done
+            self._select_new(clips)
+            say = []
+            if left:
+                say.append(tr("複合片段自己的這些設定沒有帶出來：{what}").format(what=tr("、").join(left)))
+            if wider:
+                say.append(tr("裡面的效果片段現在會作用到下面所有的軌道"))
+            if say:
+                self.statusBar().showMessage(tr("已展開。{notes}").format(notes=tr("；").join(say)), 9000)
+
     def on_freeze(self, ids, on, t):
         """凍結幀 switched, or its frame chosen (t: clip time, None: keep the one it has)."""
         level = self.container()
@@ -6795,6 +6819,8 @@ class MainWindow(QMainWindow):
             self.timeline.toggle_group(c)
         elif action == "ungroup":
             self.ungroup(cid)
+        elif action == "expand":
+            self.expand_compound(cid)
         elif action == "group_matte":
             self.toggle_group_matte([cid])
         elif action == "group_anchor":

@@ -228,7 +228,8 @@ TRACK_SWITCHES = (("locked", "鎖定軌道", "解除鎖定軌道"), ("muted", "�
 SWITCH_KEYS = {"locked": "play.lock_track", "muted": "play.marker", "hidden": "play.hide_track"}     # (their 快速鍵; M mutes with tracks picked)
 CLIP_KEYS = {"copy": "edit.copy", "cut": "edit.cut", "paste": "edit.paste", "duplicate": "edit.duplicate", "rename": "edit.rename",
              "split": "edit.split", "snap_beats": "edit.snap_beats", "shuffle": "edit.shuffle", "reverse_rows": "edit.reverse_rows",
-             "delete": "edit.delete", "group": "edit.group", "ungroup": "edit.ungroup", "make_compound": "edit.compound"}
+             "delete": "edit.delete", "group": "edit.group", "ungroup": "edit.ungroup", "make_compound": "edit.compound",
+             "expand": "edit.expand_compound"}
 #            (the clip menu's items a key does too: shortcuts.hint)
 ALL_SWITCHES = {"locked": ("全部鎖定", "全部解除鎖定"), "muted": ("全部靜音", "全部取消靜音"),   # 全部軌道's
                 "hidden": ("全部隱藏", "全部顯示"), "solo": (None, "全部取消獨奏")}       # (soloing all: nothing)
@@ -3740,6 +3741,7 @@ class Timeline(_Surface):
                 if c.get("compound_id") and not project.is_static(c) and edit.steady(c["compound"]):
                     head.append((tr("轉為靜態元件") if comp else tr("轉為靜態複合片段"), "to_static"))
                 if c.get("compound_id"):                     # (not a nested timeline)
+                    head.insert(1, (tr("展開到時間線"), "expand"))
                     head.append((tr("存到 Library…"), "save_library"))
                 if features.has_design() and "kdesign" in (c.get("compound") or {}):   # (linked to a KiaseDesign file: importers/kdesign.py)
                     head.insert(1, (tr("在 KiaseDesign 中編輯"), "edit_design"))

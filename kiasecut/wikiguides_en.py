@@ -407,6 +407,8 @@ A group's effects, mask and blend mode act on the whole group.
 <li>Select clips and right-click ▸ Make compound clip: they go into a new compound, leaving one clip in their place.</li>
 <li>Double-click a compound (or right-click ▸ Edit compound) to edit inside it. The breadcrumbs at the top show where you are; {{key:play.leave_compound|Esc}} or "Up one level" goes back.</li>
 <li>A compound is stored once in the project, and several clips can show it at once; a change inside one of them changes every place that uses it. To make one independent, right-click ▸ Make independent.</li>
+<li>To take one apart, right-click ▸ Expand onto timeline ({{key:edit.expand_compound|Alt+Shift+G}}): the clips inside go back onto the tracks around it, with its position, size, opacity, speed and trimmed ends worked into each of them, so it looks as it did. While something else uses the same compound, copies come out and the other place is not affected.
+The compound clip's own effects, mask and blend mode are left behind (the status bar says which); what the edge of its canvas cut off can now be seen; if it is rotated, flipped or has keyframes, remove those first.</li>
 <li>The Compound panel (This project) lists every timeline and compound in the project; drag one onto the timeline to use it again. Press "My Library" to see those saved in the Library.</li>
 <li>Right-click ▸ Save to Library to use it in other projects (good for transitions, titles and lower thirds).</li>
 <li>Timelines are compounds too: the tabs above are the open ones, and "+" adds one. Any compound can be opened in a tab of its own (right-click ▸ Open in a new tab) or dragged into another. "Export" exports the tab you are looking at.</li>

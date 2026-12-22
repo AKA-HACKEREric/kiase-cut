@@ -61,6 +61,12 @@ TEXTS = {
     "建立群組": "Group",
     "解散群組": "Ungroup",
     "建立複合片段": "Make compound clip",
+    "展開複合片段到時間線": "Expand compound onto timeline",
+    "undo|展開複合片段到時間線": "Expand compound onto timeline",
+    "先選取複合片段": "Select a compound clip first",
+    "已展開。{notes}": "Expanded. {notes}",
+    "複合片段自己的這些設定沒有帶出來：{what}": "These settings of the compound clip itself were left behind: {what}",
+    "裡面的效果片段現在會作用到下面所有的軌道": "The effect clips inside now work on every track under them",
     "字體對應…": "Font replacement…",
     "重新掃描字體": "Rescan fonts",
 

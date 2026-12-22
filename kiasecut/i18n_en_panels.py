@@ -570,6 +570,7 @@ TEXTS = {
     "轉為元件": "Turn into component",
     "轉為靜態元件": "Turn into still component",
     "存到 Library…": "Save to Library…",
+    "展開到時間線": "Expand onto timeline",
     "摺疊群組": "Fold group",
     "展開群組": "Unfold group",
     "✓ 最下面的物件當遮罩": "✓ Bottom object is the mask",

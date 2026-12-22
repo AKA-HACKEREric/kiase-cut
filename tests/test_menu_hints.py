@@ -14,7 +14,7 @@ from PySide6.QtGui import QAction, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMainWindow, QMenu  # noqa: E402
 
-from kiasecut import shortcuts  # noqa: E402
+from kiasecut import edit, shortcuts  # noqa: E402
 from kiasecut.ui import main_window, timeline  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 from kiasecut.ui.winmenu import shortcut_text  # noqa: E402
@@ -93,6 +93,26 @@ class TimelineMenuTests(unittest.TestCase):
                          {"複製": "Ctrl+C", "剪下": "Ctrl+X", "貼上到播放頭": "Ctrl+V", "在播放頭分割": "Ctrl+B", "建立群組": "Ctrl+G",
                           "建立複合片段": "Alt+G", "重新命名…": "F2"})
         self.assertEqual((got["建立靜態片段"], got["建立元件"], got["顏色…"]), ("", "", ""))     # (no key does these)
+
+    def test_a_compound_is_expanded_from_its_menu_and_by_its_key(self):
+        win = self.win
+        self.addCleanup(win.set_project, proj())
+        c = win.apply_root("x", lambda root: edit.make_compound(root, root, ["c1", "c2"]))
+        c["blend"] = "multiply"
+        win.rebuild()
+        got = self.at(win.timeline._x(0.5), c["id"])
+        self.assertEqual((got["展開到時間線"], got["編輯複合片段"]), ("Alt+Shift+G", "Tab"))
+        self.assertNotIn("展開到時間線", self.at(win.timeline._x(2.5), "c3"))        # (a sound)
+        self.assertIn("展開複合片段到時間線", [a.text().partition("(")[0] for a in win.findChildren(QAction)])
+        win.timeline.clipAction.emit("expand", c["id"])
+        self.assertEqual([k["id"] for t in win.proj["tracks"] for k in t["clips"] if k["type"] != "audio"], ["c1", "c2"])
+        self.assertEqual(win.timeline.selected_ids, {"c1", "c2"})
+        self.assertIn("混合模式", win.statusBar().currentMessage())
+        win.do_undo()
+        self.assertEqual([k["type"] for t in win.proj["tracks"] for k in t["clips"] if k["type"] != "audio"], ["compound"])
+        win.timeline.set_selection({c["id"]}, c["id"])
+        win.expand_compound()                                    # (what the key and the 編輯 menu do)
+        self.assertEqual(len([k for t in win.proj["tracks"] for k in t["clips"] if k["type"] == "image"]), 2)
 
     def test_follows_the_users_keys(self):
         shortcuts.set_changes({"edit.compound": ("Ctrl+Alt+M",)})
