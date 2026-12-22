@@ -1,0 +1,198 @@
+"""Every number of a clip that can have keyframes can follow an expression, a 映射, a global parameter or an LFO too (numberinfo.DRIVEN):
+the value is put in with the units the property field shows, and both renderers draw it whatever comes out."""
+import copy
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from kiasecut import assets, components, curves, edit, lfo, mapping, numberinfo, pathfollow, project, propexpr, rack, render  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+S = 1_000_000
+W, H = 192, 108
+
+
+def pixels(im):
+    im = im.convertToFormat(im.Format.Format_RGBA8888)
+    return np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width() * 4].astype(int).copy()
+
+
+def gl_renderer():
+    from kiasecut import glrender
+    try:
+        return glrender.GLRenderer()
+    except Exception:
+        return None
+
+
+def shape(p, cid="c1", key="shape.rect", w=600, h=400, start=0, dur=4 * S):
+    a = assets.make(assets.get(key), "#ff4020", "#000000", 1920, 1080)
+    a.update(w=w, h=h)
+    c = {"id": cid, "type": "image", "name": cid, "start_us": start, "duration_us": dur, "source_start_us": 0,
+         "media": {"path": "", "width": w, "height": h}, "asset": a,
+         "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+    p["tracks"].append({"id": "t" + cid, "kind": "video", "name": cid, "clips": [c]})
+    return c
+
+
+class NumbersTests(unittest.TestCase):
+    def setUp(self):
+        self.p = project.new(1920, 1080, 30)
+        self.p["tracks"][:] = []
+        self.c = shape(self.p)
+        self.t = edit.add_text(self.p, 0, "文字 Ab", duration_us=4 * S)
+        edit.add_animator(self.p, self.t["id"])
+        edit.add_animator(self.p, self.t["id"])
+        project.refresh_duration(self.p)
+
+    def stored(self, c, prop):
+        g, k = prop.split(".", 1)
+        return curves.value((components._holder_of(c, g)).get(k), 0)
+
+    def test_an_expression_sets_each_in_the_fields_units(self):
+        for c in (self.c, self.t):
+            props = [p for p in components.number_props_of(c) if p.split(".")[0] in ("transform", "text")]
+            self.assertGreater(len(props), 20 if c is self.c else 80)
+            for prop in props:
+                if prop == numberinfo.ALL_SIDES:
+                    continue
+                _label, _default, factor, lo, hi = components.number_info(c, prop)
+                shown = 0.5 * factor
+                edit.set_prop_expr(self.p, c["id"], prop, str(shown))
+                out = propexpr.at(c, 0)
+                want = min(max(0.5, -1e9 if lo is None else lo), 1e9 if hi is None else hi)
+                self.assertAlmostEqual(self.stored(out, prop), want, msg=prop)
+                self.assertAlmostEqual(components.number_at(out, prop, 0), want * factor, msg=prop)
+                edit.set_prop_expr(self.p, c["id"], prop, "")
+            self.assertNotIn("expr", c)
+
+    def test_whatever_has_keyframes_takes_them(self):
+        """No number of the table is left out for a clip that has it."""
+        for c in (self.c, self.t):
+            can = set(components.number_props_of(c))
+            for group in ("transform", "text"):
+                if group == "text" and c is self.c:
+                    continue
+                for r in numberinfo.PARAMS[group]:
+                    n = numberinfo.animator(f"{group}.{r[0]}")
+                    if n is None or n[0] <= 2:
+                        self.assertIn(f"{group}.{r[0]}", can)
+                    else:
+                        self.assertNotIn(f"{group}.{r[0]}", can)           # (an animator it has not got)
+
+    def test_wild_values_are_drawn_by_both(self):
+        """An LFO goes where a field does not let one drag: nothing fails, nothing hangs."""
+        gl = gl_renderer()
+        cpu = render.Renderer()
+        for c in (self.c, self.t):
+            for prop in components.number_props_of(c):
+                if prop.split(".")[0] not in ("transform", "text") or prop in ("transform.scale", "transform.scale_y", "text.size"):
+                    continue
+                if (numberinfo.animator(prop) or (1,))[0] > 1:
+                    continue
+                r = numberinfo.row(*prop.split(".", 1)) or numberinfo.row("text", "bg_pad_l")
+                lo, hi = r[2], min(r[3], 500)
+                for v in (lo - (hi - lo) * 0.1, hi + (hi - lo) * 0.1):         # (a little past what the field drags over)
+                    c["expr"] = {prop: str(v)}
+                    if c is self.t and (prop.startswith("text.shadow") or prop.startswith("text.bg")):
+                        c["text"].update(shadow_on=True, bg_on=True)
+                    if prop.startswith("transform.shadow"):
+                        c["transform"]["shadow_on"] = True
+                    for ren in (cpu, gl):
+                        if ren is not None:
+                            ren.errors = []
+                            ren.render(dict(self.p), 0, W, H)
+                            self.assertEqual(list(ren.errors), [], f"{prop} = {v}")
+            c.pop("expr")
+
+    def test_lfo_mapping_and_a_global_parameter(self):
+        edit.set_prop_expr(self.p, "c1", "transform.rot_y", lfo.make(amp=30.0, rate=1.0))
+        self.assertAlmostEqual(self.stored(propexpr.at(self.c, S // 4), "transform.rot_y"), 30.0, places=3)
+        edit.add_rack_param(self.p, "deep", 0.5)
+        m = mapping.make(src="deep")
+        m.update(mode="linear", out=[0.0, 40.0])
+        m["in"] = [0.0, 1.0]
+        edit.set_prop_expr(self.p, "c1", "transform.shadow_x", m)
+        out = propexpr.at(self.c, 0, rack.values(self.p, 0))
+        self.assertAlmostEqual(self.stored(out, "transform.shadow_x"), 20.0)
+        edit.rename_rack_param(self.p, self.p["rack"][0]["id"], "far")
+        self.assertEqual(self.c["expr"]["transform.shadow_x"]["src"], "far")
+
+    def test_baked_to_keyframes(self):
+        edit.set_prop_expr(self.p, "c1", "transform.shadow_opacity", "time * 25")
+        edit.bake_prop_expr(self.p, "c1", "transform.shadow_opacity", 30)
+        self.assertNotIn("expr", self.c)
+        self.assertAlmostEqual(curves.value(self.c["transform"]["shadow_opacity"], 2 * S), 0.5, places=2)
+
+    def test_a_filter_clips_strength(self):
+        edit.add_track(self.p, "video")
+        f = edit.add_filter_clip(self.p, "builtin:blur", 0)
+        f = f if isinstance(f, dict) else edit.find(self.p, f)[1]
+        edit.set_prop_expr(self.p, f["id"], "transform.opacity", "time * 50")
+        self.assertAlmostEqual(self.stored(propexpr.at(f, S), "transform.opacity"), 0.5)
+
+    def test_the_menu_puts_the_new_ones_in_parts(self):
+        from PySide6.QtWidgets import QMenu
+        from kiasecut.ui.params import param_menu
+        menu = QMenu()
+        param_menu(menu, {"params": []}, [self.t], lambda *a: None, lambda *a: None)
+        numbers = next(a.menu() for a in menu.actions()[0].menu().actions() if a.menu())
+        names = [a.text() for a in numbers.actions()]
+        self.assertLess(len(names), 45)
+        for part in ("片段陰影", "3D", "文字進階", "動畫器 1", "動畫器 2"):
+            self.assertIn(part, names)
+        self.assertNotIn("路徑跟隨", names)                           # (where it is on a path is worked out before a component's values)
+
+
+class FollowTests(unittest.TestCase):
+    """路徑進度 by an expression: the clip is where the path is at that progress, at every moment."""
+
+    def setUp(self):
+        self.p = project.new(1920, 1080, 30)
+        self.p["tracks"][:] = []
+        self.line = shape(self.p, "path", "shape.circle", 800, 800)
+        self.c = shape(self.p, "c1", w=60, h=60)
+        project.refresh_duration(self.p)
+        edit.set_path_follow(self.p, "c1", "path")
+
+    def places(self, times):
+        view = pathfollow.resolved(self.p)
+        c = edit.find(view, "c1")[1]
+        out = []
+        for t in times:
+            tf = propexpr.at(c, t, rack.values(view, t))["transform"]
+            out.append((curves.value(tf["x"], t), curves.value(tf["y"], t)))
+        return np.array(out)
+
+    def test_as_keyframes_would(self):
+        times = [int(i * S / 30) for i in range(0, 115, 7)]
+        self.c["transform"]["path_progress"] = {"keys": [[0, 0.0, 0, 0, 0, 0], [4 * S, 1.0, 0, 0, 0, 0]]}
+        want = self.places(times)
+        self.assertGreater(np.ptp(want[:, 0]), 0.5)
+        self.c["transform"]["path_progress"] = 0.0
+        edit.set_prop_expr(self.p, "c1", "transform.path_progress", "time * 25")
+        self.assertLess(np.abs(self.places(times) - want).max(), 2e-3)
+        self.assertIn("expr", self.c)                                           # (the project itself is not touched)
+
+    def test_a_global_parameter_and_an_lfo(self):
+        edit.add_rack_param(self.p, "far", 25.0)
+        edit.set_prop_expr(self.p, "c1", "transform.path_progress", "far")
+        a = self.places([0])
+        self.c.pop("expr")
+        self.c["transform"]["path_progress"] = 0.25
+        self.assertLess(np.abs(self.places([0]) - a).max(), 1e-3)
+        edit.set_prop_expr(self.p, "c1", "transform.path_shift", lfo.make(amp=100.0, rate=1.0))
+        got = self.places([0, S // 4, S * 3 // 4])
+        self.assertGreater(np.abs(got[1] - got[2]).max(), 0.05)
+        self.assertLess(np.abs(got[0] - a[0]).max(), 1e-3)
+
+
+if __name__ == "__main__":
+    unittest.main()

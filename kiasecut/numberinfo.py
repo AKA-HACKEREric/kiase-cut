@@ -5,7 +5,10 @@ added here is known to all of them (tests/test_numbers.py finds one that can hav
 
 A number is called "group.key" (a prop): group and key as edit.set_param takes them.
 """
+import re
+
 from . import textanim
+from .i18n import tr
 
 # group, key, label, min, max, step, decimals, display factor, default
 PARAMS = {
@@ -135,14 +138,20 @@ LABELS = {
     "mask.rotation": "遮罩 旋轉 °",
     "mask.feather": "遮罩 羽化",
 }
-# the numbers an expression, a 映射, an LFO or a parameter can set, in the order menus list them
-DRIVEN = ("transform.x", "transform.y", "transform.scale", "transform.scale_y", "transform.rotation", "transform.opacity",
+LABELS.update({"transform.shadow_opacity": "片段陰影不透明度 %", "transform.shadow_x": "片段陰影 X px", "transform.shadow_y": "片段陰影 Y px",
+               "transform.shadow_blur": "片段陰影模糊 px", "transform.shadow_spread": "片段陰影擴張 px",
+               "text.fill_angle": "填充漸變角度 °", "text.stroke_angle": "外框漸變角度 °", "text.path_shift": "文字離路徑距離 px"})
+# the numbers an expression, a 映射, an LFO or a parameter can set: these first, in the order menus list them, then every
+# other row of PARAMS (in menus under SECTIONS)
+FIRST = ("transform.x", "transform.y", "transform.scale", "transform.scale_y", "transform.rotation", "transform.opacity",
           "transform.anchor_x", "transform.anchor_y", "transform.radius_tl", "transform.radius_tr", "transform.radius_bl",
           "transform.radius_br", "text.size", "text.stroke", "text.stroke_dash_len", "text.stroke_dash_gap",
           "text.stroke_dash_offset", "text.letter_spacing", "text.line_spacing", "text.italic_deg", "text.box_w", "text.box_h",
           "text.shadow_x", "text.shadow_y", "text.shadow_blur", "text.bg_pad", "text.bg_pad_l", "text.bg_pad_r",
           "text.bg_pad_t", "text.bg_pad_b", "text.bg_radius", "mask.cx", "mask.cy", "mask.w", "mask.h", "mask.rotation",
           "mask.feather", "clip.volume")
+DRIVEN = FIRST + tuple(p for g in ("transform", "text") for p in (f"{g}.{r[0]}" for r in PARAMS[g]) if p not in FIRST)
+FOLLOWING = ("transform.path_progress", "transform.path_shift")      # (worked out before a component's own values are: pathfollow.py)
 # lowest and highest value one of them is held to where HARD has none for its field (a field may hold what is drawn as 0)
 HELD = {"transform.radius_tl": (0.0, None), "transform.radius_tr": (0.0, None), "transform.radius_bl": (0.0, None),
         "transform.radius_br": (0.0, None), "text.shadow_blur": (0.0, None), "text.bg_radius": (0.0, None)}
@@ -152,6 +161,28 @@ ALL_SIDES = "text.bg_pad"                # (four stored numbers set as one: it h
 def row(group, key):
     """The PARAMS row of a number, or None."""
     return _ROWS.get((group, key))
+
+
+def section(prop):
+    """The part of a long list of numbers prop is in (its name), or "" for the ones that stand on their own."""
+    if prop in FIRST or "." not in prop:
+        return ""
+    group, key = prop.split(".", 1)
+    n = animator(prop)
+    if n:
+        return tr("動畫器 {n}").format(n=n[0])
+    if group == "transform":
+        return tr("片段陰影") if key.startswith("shadow_") else tr("路徑跟隨") if key.startswith("path_") else "3D" if key in ("z", "rot_x", "rot_y") \
+            else tr("中心點") if key.startswith("pivot_") else ""
+    if group == "text":
+        return tr("路徑文字") if key.startswith("path_") else tr("文字進階")
+    return ""
+
+
+def animator(prop):
+    """(animator number, its field) of a 文字動畫器's number, or None."""
+    m = re.match(r"^text\.an(\d+)_(\w+)$", prop)
+    return (int(m.group(1)), m.group(2)) if m else None
 
 
 def driven():

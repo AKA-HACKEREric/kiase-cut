@@ -35,7 +35,7 @@ frame). It reaches the layer as layer["place"] (the renderers draw the picture t
 """
 import os
 
-from . import assets, autolayout, curves, expr, fx, lfo, mapping, numberinfo, project, svgimage, textvars
+from . import assets, autolayout, curves, expr, fx, lfo, mapping, numberinfo, project, svgimage, textanim, textvars
 from .i18n import tr
 
 ICON = "❖"
@@ -91,7 +91,8 @@ def props_of(c):
         out.append("source")
     if c["type"] != "filter":
         out.append("visible")
-    return out + check_props_of(c) + [q for q in number_props_of(c) if not q.startswith("params.")] + instance_bind_props(c)
+    return out + check_props_of(c) + [q for q in number_props_of(c) if not q.startswith("params.") and q not in numberinfo.FOLLOWING] \
+        + instance_bind_props(c)
 
 
 def instance_bind_props(c):
@@ -185,7 +186,9 @@ def number_info(c, prop):
     if group == "params":                                # a component instance's own value
         p = param(c["compound"], key)
         return p["name"], 0.0, 1, None, None
-    return (tr(NUMBERS[prop][0], "inspector"), *NUMBERS[prop][1:])
+    label = tr(NUMBERS[prop][0], "inspector")
+    n = numberinfo.animator(prop)
+    return (tr("動畫器 {n}：{name}").format(n=n[0], name=label) if n else label, *NUMBERS[prop][1:])
 
 
 def _effect_of(c, eid):
@@ -209,8 +212,11 @@ def number_props_of(c):
     t = c["type"]
     if t not in NO_NUMBERS:
         out += [k for k in NUMBERS if k.startswith("transform.")]
+    elif t == "filter":
+        out.append("transform.opacity")                  # (its 強度)
     if t == "text":
-        out += [k for k in NUMBERS if k.startswith("text.")]
+        made = textanim.count(c["text"])                 # (the 文字動畫器 it has)
+        out += [k for k in NUMBERS if k.startswith("text.") and (numberinfo.animator(k) or (0,))[0] <= made]
     if c.get("mask"):
         out += [k for k in NUMBERS if k.startswith("mask.")]
     if "volume" in c or t in ("video", "audio"):

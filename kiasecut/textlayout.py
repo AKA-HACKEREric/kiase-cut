@@ -448,7 +448,7 @@ def _layout_at(spec, scale, canvas_h):
     asc, desc = (m / 1000 * base_em for m in font(path, 1000).getmetrics())
     line_h = asc + desc
     step = line_h + lsp * base_em
-    content_w = max(w for _, w in lines)
+    content_w = max(0.0, max(w for _, w in lines))              # (a 字距 or 首行縮排 far under 0 would make it less)
 
     def ink(glyphs, top):
         vals = [(-g[2].getbbox(g[1], anchor="ls")[1]) if top else g[2].getbbox(g[1], anchor="ls")[3]

@@ -10,7 +10,7 @@ from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
-from .. import assets, components, mapping, shortcuts
+from .. import assets, components, mapping, numberinfo, shortcuts
 from ..i18n import tr
 from ..project import clip_name                 # noqa: F401  (a core function: the ui imports it from here)
 from .library import PictureDrop
@@ -66,14 +66,17 @@ def param_menu(menu, comp, clips, bind, unbind):
     ids = [c["id"] for c in clips]
     sub = menu.addMenu(tr("設為參數"))
     sub.setEnabled(bool(props))
-    numbers = None
+    numbers, sections = None, {}
     for prop in props:
         label = components.prop_label(clips[0], prop)
         kind = components.prop_kind(prop)
         at = sub
         if kind == "number":                              # (many: in a menu of their own, one each)
             numbers = numbers or sub.addMenu(tr("數字"))
-            at = numbers.addMenu(label)
+            part = numberinfo.section(prop)               # (the less used ones by what they are of)
+            if part and part not in sections:
+                sections[part] = numbers.addMenu(part)
+            at = (sections[part] if part else numbers).addMenu(label)
             at.addAction(tr("新參數"), lambda pr=prop: bind("", pr, ids))
         else:
             at.addAction(tr("新參數：{what}").format(what=label), lambda pr=prop: bind("", pr, ids))

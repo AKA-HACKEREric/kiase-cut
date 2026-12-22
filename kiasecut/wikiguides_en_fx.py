@@ -156,7 +156,7 @@ GUIDES_FX = {
 <h3>Where to use it</h3>
 <table border="1" cellspacing="0" cellpadding="4">
 <tr><th>Where</th><th>How to open it</th><th>Names you can use</th></tr>
-<tr><td>A clip's own numbers (position, scale, rotation, opacity, text size, mask, volume, a shape's numbers)</td><td>Right-click the field ▸ Custom expression…</td><td><b>value</b>: the number's own value (what the keyframes give); <b>time</b>: seconds within the clip; <b>progress</b>: 0–1; <b>duration</b>: the clip's length in seconds; and global parameters' names</td></tr>
+<tr><td>A clip's own numbers (position, scale, rotation, 3D, opacity, shadow, progress along a path, texts and text animators, mask, volume, a shape's numbers)</td><td>Right-click the field ▸ Custom expression…</td><td><b>value</b>: the number's own value (what the keyframes give); <b>time</b>: seconds within the clip; <b>progress</b>: 0–1; <b>duration</b>: the clip's length in seconds; and global parameters' names</td></tr>
 <tr><td>Global parameters</td><td>The expression button beside the parameter in the Global parameters panel</td><td><b>input</b>: the parameter's own value; <b>time</b>: the timeline's seconds; other global parameters' names (they must not loop back and read this one)</td></tr>
 <tr><td>A component's number parameters, mappings</td><td>Right-click the parameter ▸ Make a component parameter / mapping</td><td><b>input</b>, <b>time</b>, <b>progress</b>, <b>duration</b>; mappings also have <b>t</b> (the position, 0–1), <b>lo</b> and <b>hi</b> (the number's minimum and maximum)</td></tr>
 </table>
