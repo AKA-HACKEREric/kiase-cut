@@ -343,7 +343,14 @@ TEXTS = {
     "16 拍": "16 beats",
     "常用長度": "Common lengths",
     "從聲音片段…": "From a sound clip…",
-    "用一個開了 BPM 對齊的聲音片段的速度，並讓週期從它的拍子上開始。抄下來的是現在的 BPM 和位置：之後改了那段聲音，或移動了這個片段，要再按一次": "Use the tempo of a sound clip with BPM alignment on, and start the cycles on its beats. What it copies is the BPM and the position as they are now: after changing that sound or moving this clip, press it again",
+    "跟著一個開了 BPM 對齊的聲音片段：用它的速度，週期從它的拍子上開始。之後改了那段聲音的 BPM、移動或變速，都會自己更新；自己輸入 BPM 就不再跟":
+        "Follow a sound clip with BPM alignment on: its tempo, with the cycles starting on its beats. When that sound's BPM, place or speed is "
+        "changed later, this is updated by itself; typing a BPM of your own stops it",
+    "用一個開了 BPM 對齊的聲音片段的速度，並讓週期從它的拍子上開始（這裡只抄下現在的，之後不會跟著改）":
+        "Use the tempo of a sound clip with BPM alignment on, and start the cycles on its beats (here only as it is now: later changes are not followed)",
+    "跟著聲音片段…": "Follow a sound clip…",
+    "跟著「{name}」": "Follows “{name}”",
+    "自己輸入（不再跟著聲音）": "My own (stop following the sound)",
     "✓ 對齊拍子": "✓ On the beat",
     "{name}（{bpm} BPM）": "{name} ({bpm} BPM)",
     "（沒有開 BPM 對齊的聲音片段）": "(No sound clip with BPM alignment on)",

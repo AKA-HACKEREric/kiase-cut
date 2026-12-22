@@ -5654,7 +5654,7 @@ class MainWindow(QMainWindow):
 
     def lfo_beats(self, ids):
         """edit.beats_for the clips ids of the open level: where the beats of its sounds are on each one's own clock."""
-        return edit.beats_for(self.container(), [edit.abs_start(self.container(), cid) for cid in ids])
+        return edit.beats_for(self.container(), [edit.abs_start(self.container(), cid) for cid in ids], ids=True)
 
     def dialog_transport(self):
         """The preview's playback, for a dialog that lets it go on."""
@@ -5758,7 +5758,7 @@ class MainWindow(QMainWindow):
                 tr("這個全局參數會是低頻振盪器的輸出（時間是時間線的秒數）：值 = 偏移 ± 振幅 × 波形；"
                    "原本的值不再用，表達式的 input 會是 LFO 的輸出。"),
                 live=lambda got: live([(liveedit.RACK, rid, "lfo", got[0])]), now=lambda: self.playhead_us() / US,
-                transport=self.dialog_transport(), beats=lambda: edit.beats_for(self.proj, [0]),
+                transport=self.dialog_transport(), beats=lambda: edit.beats_for(self.proj, [0], ids=True),
                 controls=self.lfo_controls(p), by=rack.Moments(self.proj, 0)))
             if out is not None:
                 self.apply_root("全局參數 LFO", edit.set_rack_lfo, rid, out)

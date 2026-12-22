@@ -321,15 +321,18 @@ class LfoDialog(QDialog):
     """Edit one LFO. `clip`: it is for a clip's number (a 疊加在原本的值上 box is offered). specs: the LFOs of
     several clips - a field they do not agree on shows "--" and is only written to them once it is changed.
     live(specs): what is set so far, to be shown (each change that can be worked out). seconds: how long the clip lasts.
-    beats(): [(name, BPM, [where its beat 0 is on each LFO's clock])] of the sounds an LFO can keep time with.
+    beats(): [(name, BPM, [where its beat 0 is on each LFO's clock], clip id)] of the sounds an LFO can keep time with; follows: whether
+    it then goes on doing so when the sound is changed (beat_of), or only takes its numbers now.
     controls: {"amp": [...], "rate": [...]}: the global parameters that can control the amplitude and the speed. by: what the first
     LFO reads of them, for its picture (rack.Moments).
     now(): the seconds the playhead is at on the LFO's own clock, or None. transport: the preview's playback - playing(), toggle()."""
 
-    def __init__(self, parent, title, s, note="", clip=False, specs=None, live=None, seconds=None, now=None, transport=None, beats=None, controls=None, by=None):
+    def __init__(self, parent, title, s, note="", clip=False, specs=None, live=None, seconds=None, now=None, transport=None, beats=None, controls=None, by=None, follows=True):
         super().__init__(parent)
         specs = self.given = [lfo.clean(sp) for sp in specs or [s]]
         self.beats, self.beat0s = beats, [sp.get("beat0") for sp in specs]
+        self.follows, self.beat_of = follows, specs[0].get("beat_of") or "" if all(sp.get("beat_of") == specs[0].get("beat_of") for sp in specs) else ""
+        self.beat_set = False                           # (which sound it keeps time with was changed here)
         self.live, self.now, self.transport, self.clip = live, now, transport, clip
         self.shown = None                               # (what live() was last given)
         self.touched = set()
@@ -380,9 +383,10 @@ class LfoDialog(QDialog):
         self.form.addRow(tr("速度", "lfo"), row)
         self.bpm = self.mix("bpm", s["bpm"], 3)
         self.bpm.setSingleStep(1.0)
-        self.take = QPushButton(tr("從聲音片段…"))
+        self.take = QPushButton()
         self.take.setAutoDefault(False)
-        self.take.setToolTip(tr("用一個開了 BPM 對齊的聲音片段的速度，並讓週期從它的拍子上開始。抄下來的是現在的 BPM 和位置：之後改了那段聲音，或移動了這個片段，要再按一次"))
+        self.take.setToolTip(tr("跟著一個開了 BPM 對齊的聲音片段：用它的速度，週期從它的拍子上開始。之後改了那段聲音的 BPM、移動或變速，都會自己更新；自己輸入 BPM 就不再跟")
+                             if follows else tr("用一個開了 BPM 對齊的聲音片段的速度，並讓週期從它的拍子上開始（這裡只抄下現在的，之後不會跟著改）"))
         self.take.clicked.connect(self._take_menu)
         self.take.setVisible(beats is not None)
         self.on_beat = QLabel()
@@ -532,6 +536,7 @@ class LfoDialog(QDialog):
         self.live_timer = QTimer(self, interval=15, singleShot=True)       # (a drag's ticks come faster than pictures)
         self.live_timer.timeout.connect(self._show_live)
         self.finished.connect(lambda _r: self.live_timer.stop())
+        self.bpm.valueChanged.connect(self._bpm_changed)
         for w in (self.rate, self.bpm, self.amp, self.offset, self.phase, self.fade, self.fade_out, self.ramp, self.ramp_out, self.hold, self.predelay, self.ramp_from, self.pulse, self.smooth, self.seed, *self.bz):
             w.valueChanged.connect(self._changed)
         for w in (self.wave, self.loop, self.unit, *self.controls.values()):
@@ -590,6 +595,8 @@ class LfoDialog(QDialog):
         new, out = self.spec(), []
         for sp, beat0 in zip(self.given, self.beat0s):
             sp = dict(sp, beat0=beat0)                   # (each clip starts somewhere else in the music)
+            if self.beat_set:
+                sp["beat_of"] = self.beat_of
             for k in self.touched:
                 sp[k] = copy.deepcopy(new[k])
             out.append(sp)
@@ -657,23 +664,47 @@ class LfoDialog(QDialog):
         menu = Menu(self)
         found = self.beats() if self.beats is not None else []
         for got in found:
-            menu.addAction(tr("{name}（{bpm} BPM）").format(name=got[0], bpm=f"{got[1]:g}"), lambda got=got: self._take(got))
+            a = menu.addAction(tr("{name}（{bpm} BPM）").format(name=got[0], bpm=f"{got[1]:g}"), lambda got=got: self._take(got))
+            if self.follows and got[3:] == (self.beat_of,):
+                a.setCheckable(True)
+                a.setChecked(True)
         if not found:
             menu.addAction(tr("（沒有開 BPM 對齊的聲音片段）")).setEnabled(False)
+        if self.beat_of:
+            menu.addSeparator()
+            menu.addAction(tr("自己輸入（不再跟著聲音）"), self._own_beat)
         if any(b is not None for b in self.beat0s):
             menu.addSeparator()
             menu.addAction(tr("不對齊拍子（從頭開始算）"), self._untake)
         menu.exec(self.take.mapToGlobal(self.take.rect().bottomLeft()))
 
     def _take(self, got):
-        _name, bpm, self.beat0s = got
+        _name, bpm, self.beat0s = got[:3]
         self.touch("bpm")
         self.bpm.setValue(bpm)
+        self.beat_of, self.beat_set = got[3] if self.follows and len(got) > 3 else "", True      # (after: a BPM typed lets go of it)
+        self._changed()
+
+    def _bpm_changed(self, _v):
+        """Typed (or stepped): the user's own."""
+        if self.beat_of:
+            self.beat_of, self.beat_set = "", True
+
+    def _own_beat(self):
+        """The BPM is the user's own from now on (as it is, until it is typed)."""
+        self.beat_of, self.beat_set = "", True
         self._changed()
 
     def _untake(self):
         self.beat0s = [None] * len(self.given)
+        self.beat_of, self.beat_set = "", True
         self._changed()
+
+    def _followed_name(self):
+        """What the sound it keeps time with is called, "" for none."""
+        if not self.beat_of or self.beats is None:
+            return ""
+        return next((got[0] for got in self.beats() if got[3:] == (self.beat_of,)), "")
 
     def mix(self, key, value, decimals=3):
         sp = MixSpin(value, decimals, key, self)
@@ -710,7 +741,7 @@ class LfoDialog(QDialog):
 
     def _read(self):
         return {"wave": self.wave.currentData(), "unit": self.unit.currentData(), "rate": self.rate.value(),
-                "bpm": self.bpm.value(), "beat0": self.beat0s[0],
+                "bpm": self.bpm.value(), "beat0": self.beat0s[0], "beat_of": self.beat_of,
                 "amp": self.amp.value(), "offset": self.offset.value(), "phase": self.phase.value(),
                 "fade": self.fade.value(), "fade_out": self.fade_out.value(), "ramp": self.ramp.value(), "ramp_out": self.ramp_out.value(), "hold": self.hold.value(), "predelay": self.predelay.value(), "ramp_from": self.ramp_from.value() / 100, "loop": self.loop.currentData(), "width": self.pulse.value(),
                 "bezier": [b.value() for b in self.bz], "curve": [list(k) for k in self.cfield.keys],
@@ -723,6 +754,9 @@ class LfoDialog(QDialog):
         self.ramp_from.setEnabled(s["ramp"] > 0 or s["ramp_out"] > 0)
         self.lengths.setVisible(s["unit"] == "beat")
         self.on_beat.setText(tr("✓ 對齊拍子") if any(b is not None for b in self.beat0s) else "")
+        name = self._followed_name()
+        self.take.setText(tr("跟著「{name}」").format(name=name if len(name) < 16 else name[:15] + "…") if name else
+                          tr("跟著聲音片段…") if self.follows else tr("從聲音片段…"))
         show = {"bpm": s["unit"] == "beat", "loop": w in lfo.MIRRORABLE, "width": w == "square", "seed": w in ("random", "noise"), "smooth": w in ("square", "random"),
                 "control": self.controlled,
                 "presets": w == "bezier", "bezier": w == "bezier"}

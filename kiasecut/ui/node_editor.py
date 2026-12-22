@@ -1715,7 +1715,7 @@ class NodeEditor(QWidget):
                        tr("沒有接「時間」時用片段的時間（秒）；接了就用接進來的數字當秒數"),
                        live=lambda got: self.paramLive.emit(eid, f"fxnode:{eid}:{nid}", "lfo", got[0]),
                        now=None if linked else lambda: self.t / ng.US, transport=self.transport,
-                       beats=None if linked else self.beats)
+                       beats=None if linked else self.beats, follows=not str(self.tab_key or "").startswith("vfx:"))
         self.liveCancelled.emit()                                # (what was shown while it was set)
         if spec is not None:
             self.lfoEdited.emit(eid, nid, spec)

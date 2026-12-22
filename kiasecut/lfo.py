@@ -7,7 +7,9 @@ spec {wave, unit, rate, amp, offset, phase, fade, fade_out, loop, width, bezier,
   wave     sine / triangle / saw / square / bezier (a CSS cubic-bezier over one cycle) / curve (a curve of any
            number of keys over one cycle, curves.unit_value) / random (a new value each cycle) / noise (smooth)
   unit     "hz": `rate` is cycles per second;  "sec": `rate` is the seconds one cycle lasts;  "beat": the beats one cycle lasts
-  bpm      beats a minute (unit "beat" only), written down: it does not follow the sound it was taken from
+  bpm      beats a minute (unit "beat" only)
+  beat_of  the id of the sound clip whose beats it keeps time with ("": none, bpm and beat0 are the user's own): after every edit
+           edit.sync_beats writes that clip's BPM and beat into bpm and beat0, which are all that is read when it is worked out
   beat0    where a beat is on the LFO's own clock, in seconds (unit "beat"; None: nowhere) - a cycle starts there, whatever `rate` is
   amp      how far the wave swings either way (bipolar) - its height (not bipolar)
   offset   the centre it swings about (the value of the wave's 0)
@@ -49,13 +51,14 @@ DEFAULT_CURVE = [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0, 0.0, 0.0]]
 
 
 def make(wave="sine", unit="hz", rate=1.0, amp=1.0, offset=0.0, phase=0.0, fade=0.0, fade_out=0.0, ramp=0.0, ramp_out=0.0, hold=0.0, predelay=0.0, ramp_from=0.2, loop="repeat", width=0.5,
-         bezier=DEFAULT_BEZIER, curve=None, bipolar=True, rel=False, seed=0, bpm=BPM, beat0=None, smooth=0.0, amp_by="", rate_by=""):
+         bezier=DEFAULT_BEZIER, curve=None, bipolar=True, rel=False, seed=0, bpm=BPM, beat0=None, smooth=0.0, amp_by="", rate_by="", beat_of=""):
     return {"wave": wave, "unit": unit, "rate": float(rate), "amp": float(amp), "offset": float(offset),
             "phase": float(phase), "fade": float(fade), "fade_out": float(fade_out), "ramp": float(ramp), "ramp_out": float(ramp_out), "hold": float(hold), "predelay": float(predelay), "ramp_from": float(ramp_from), "loop": loop, "width": float(width),
             "bezier": [float(x) for x in bezier], "curve": copy.deepcopy(curve or DEFAULT_CURVE),
             "bipolar": bool(bipolar), "rel": bool(rel), "seed": int(seed),
             "bpm": float(bpm), "beat0": None if beat0 is None else float(beat0),
-            "smooth": float(smooth), "amp_by": str(amp_by or ""), "rate_by": str(rate_by or "")}
+            "smooth": float(smooth), "amp_by": str(amp_by or ""), "rate_by": str(rate_by or ""),
+            "beat_of": str(beat_of or "")}
 
 
 def clean(s):
@@ -296,6 +299,8 @@ def pasted(s, centre, scale=1.0, clip=True, later=None, controls=True):
         s["amp_by"] = s["rate_by"] = ""
     if s["beat0"] is not None:
         s["beat0"] = None if later is None else s["beat0"] - later
+    if later is None:
+        s["beat_of"] = ""                                # (on another level: the sound is not on it)
     return s
 
 

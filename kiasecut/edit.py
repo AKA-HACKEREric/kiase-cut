@@ -68,6 +68,7 @@ class History:
         try:
             result = fn(self.proj, *args, **kw)
             project.sync_vfx(self.proj, TOUCHED)
+            sync_beats(self.proj)
             transitions.settle(self.proj)      # (轉場: one whose two clips no longer meet goes with the edit that parted them)
         except Exception:
             self._restore(before)              # never leave a half-applied edit behind
@@ -2732,24 +2733,94 @@ def level_beats(proj):
     return sorted(out)
 
 
-def beats_for(proj, starts):
+def beats_for(proj, starts, ids=False):
     """[(name, BPM, [where its beat 0 is, in seconds from each of starts])] of the level's sound clips with BPM alignment on, for
     something that keeps time with one (lfo.py). starts: times of the level in us; a clip that sounds at the first of them comes
-    first. Of a grid with change points, the stretch the first of starts is in."""
+    first. Of a grid with change points, the stretch the first of starts is in. ids: each with its clip's id as well, last."""
     out = []
     at = starts[0]
     for c, s in _level_starts(proj["tracks"]):
-        beat = c.get("beat") or {}
-        if not beat.get("on") or not beat.get("bpm"):
-            continue
-        k, source = project.speed(c), c.get("source_start_us", 0)
-        inside = min(max(at, s), s + c["duration_us"] - 1)
-        for a, b, bpm, _meter, zero in beat_segments(beat):
-            if a <= source + (inside - s) * k < b:
-                beat0 = s + (zero - source) / k
-                out.append((not s <= at < s + c["duration_us"], (c.get("name") or c["id"], bpm * k, [(beat0 - x) / US for x in starts])))
-                break
+        got = _beat_at(c, s, at)
+        if got is not None:
+            bpm, beat0 = got
+            out.append((not s <= at < s + c["duration_us"], (c.get("name") or c["id"], bpm, [(beat0 - x) / US for x in starts])
+                        + ((c["id"],) if ids else ())))
     return [got for _far, got in sorted(out, key=lambda x: x[0])]
+
+
+def _beat_at(c, s, at):
+    """(BPM, where its beat 0 is) of sound clip c, which starts at s of its level, for something that starts at `at` of it (us); None
+    without BPM alignment."""
+    beat = c.get("beat") or {}
+    if not beat.get("on") or not beat.get("bpm"):
+        return None
+    k, source = project.speed(c), c.get("source_start_us", 0)
+    inside = min(max(at, s), s + c["duration_us"] - 1)
+    for a, b, bpm, _meter, zero in beat_segments(beat):
+        if a <= source + (inside - s) * k < b:
+            return bpm * k, s + (zero - source) / k
+    return None
+
+
+# -- LFOs that keep time with a sound -------------------------------------------------------------
+FOLLOWED_BEATS = "beat_follow"          # project key: some LFO of it may have a beat_of (else no edit looks for one)
+
+
+def note_beats(spec):
+    """An LFO's spec is about to be kept in the project: History.do is to look after it when it keeps time with a sound."""
+    if spec.get("beat_of") and ROOTS:
+        ROOTS[-1][FOLLOWED_BEATS] = True
+
+
+def _beat_lfos(level, clips):
+    """(spec, where its clock starts in the level, us) of every LFO of a level that keeps time with a sound: clips' numbers, LFO nodes
+    and sound effects, and those of its tracks, buses and master. clips: _level_starts of it."""
+    def of(exprs):
+        return [x for x in (exprs or {}).values() if lfo.is_lfo(x) and x.get("beat_of")]
+
+    def chain(h):
+        return [x for _path, e in soundfx.entries(h.get("sound_effects")) for x in of(e.get("expr"))]
+    for c, s in clips:
+        for x in of(c.get("expr")) + chain(c):
+            yield x, s
+        for e in c.get("effects") or ():
+            if e.get("graph") and not e.get("vfx"):       # (a VFX Node's graph is shared by clips that start anywhere)
+                for node in e["graph"]["nodes"].values():
+                    if node.get("type") == nodegraph.LFO and (node.get("lfo") or {}).get("beat_of"):
+                        yield node["lfo"], s
+    for h in [*level["tracks"], *(level.get("buses") or ()), level.get(soundfx.MASTER) or {}]:
+        for x in of(h.get("expr")) + chain(h) + [x for r in h.get("routes") or () for x in of(r.get("expr"))]:
+            yield x, 0
+
+
+def sync_beats(root):
+    """Every LFO that keeps time with a sound clip (beat_of) gets the BPM and the beat that clip has now, wherever the two have been
+    moved, trimmed or sped up. One whose clip is gone from its level keeps the last ones as its own."""
+    if not root.get(FOLLOWED_BEATS):
+        return
+    levels = list((root.get("compounds") or {}).values()) or [root]
+    found, lost, any_left = set(), [], False
+    main = root["tracks"]
+    for level in levels:
+        clips = [(c, s) for c, s in _level_starts(level["tracks"])]
+        by = {c["id"]: (c, s) for c, s in clips}
+        mine = list(_beat_lfos(level, clips))
+        if level["tracks"] is main:                      # (the global parameters': along the project's timeline)
+            mine += [(p["lfo"], 0) for p in rack.params(root) if lfo.is_lfo(p.get("lfo")) and p["lfo"].get("beat_of")]
+        for spec, at in mine:
+            if spec["beat_of"] not in by:
+                lost.append(spec)                        # (a group's clip: its sound may be on the level the group is on)
+                continue
+            found.add(id(spec))
+            any_left = True
+            got = _beat_at(*by[spec["beat_of"]], at)
+            if got is not None:                          # (switched off for now: it goes on as it was)
+                spec["bpm"], spec["beat0"] = float(got[0]), (got[1] - at) / US
+    for spec in lost:
+        if id(spec) not in found:
+            spec["beat_of"] = ""
+    if not any_left:
+        root.pop(FOLLOWED_BEATS, None)
 
 
 def snap_to_beats(proj, clip_ids):
@@ -5521,6 +5592,9 @@ def set_graph_lfo(proj, clip_id, effect_id, nid, spec):
     bad = lfo.check(spec)
     if bad:
         raise EditError(bad)
+    if _effect(c, effect_id).get("vfx"):                   # (shared by clips that start anywhere: the numbers as they are now)
+        spec["beat_of"] = ""
+    note_beats(spec)
     node["lfo"] = spec
 
 
@@ -7017,6 +7091,7 @@ def set_prop_expr(proj, clip_id, prop, text):
         if why:
             raise EditError(tr("LFO 有問題：{why}").format(why=why))
         text = copy.deepcopy(text)
+        note_beats(text)
     elif mapping.is_mapping(text):
         why = mapping.check(text)
         if why:
@@ -7258,6 +7333,7 @@ def set_rack_lfo(root, rid, spec):
     before = {k: p[k] for k in ("lfo", "sound") if k in p}
     heard = soundmeter.loops(root)
     p["lfo"] = copy.deepcopy(spec)
+    note_beats(spec)
     p.pop("sound", None)
 
     def undo():
