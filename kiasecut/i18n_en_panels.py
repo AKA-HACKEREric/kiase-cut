@@ -175,11 +175,13 @@ TEXTS = {
     "目標長度：要片段變成多長，速度自動算出來（播放的還是同一段素材）": "Target length: how long the clip should be; the speed is worked out (the same footage plays)",
     "倍率": "Rate",
     "目標長度": "Length",
-    "變速時聲音保持原本的音高（不像錄音帶那樣變高變低）；預覽和匯出都是": "Keep the sound's pitch when the speed changes (no tape-like highs and lows), in preview and export",
+    "變速時聲音保持原本的音高（不像錄音帶那樣變高變低）；預覽和匯出都是。\n曲線變速也可以；倒著播和停住的地方，音高還是跟著速度":
+        "Keep the sound's pitch when the speed changes (no tape-like highs and lows), in preview and export.\n"
+        "Works with a speed curve too; where it plays backwards or stands still the pitch follows the speed",
     "曲線變速": "Speed curve",
-    "速度沿著片段變化（像剪映的曲線變速）：在下面的曲線上拉點，這裡快、那裡慢；\n播放的還是同一段素材，片段的長度跟著變；聲音的音高跟著速度":
+    "速度沿著片段變化（像剪映的曲線變速）：在下面的曲線上拉點，這裡快、那裡慢；\n播放的還是同一段素材，片段的長度跟著變；聲音的音高跟著速度，勾「保持音高」就不變":
         "The speed changes along the clip: drag points on the curve below, fast here and slow there.\n"
-        "The same footage plays and the clip's length follows; the sound's pitch follows the speed",
+        "The same footage plays and the clip's length follows; the sound's pitch follows the speed unless Keep pitch is ticked",
     "inspector|補格": "In-between frames",
     "最近幀": "Nearest frame",
     "光流": "Optical flow",

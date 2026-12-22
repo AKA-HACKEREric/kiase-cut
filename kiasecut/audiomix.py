@@ -4,7 +4,7 @@ Follows the export rules (build.py / MLT): a clip plays source time source_start
 volume and fades apply as in build.Builder.audio, and an MP3's start_time (encoder delay)
 shifts its sound later. A clip with a speed (project.speed) plays its source faster or slower
 - resampled, so the pitch follows, as a tape would (with 保持音高, clip["keep_pitch"], it is
-time-stretched once at its own pitch instead: stretch.stretch_all) - and so does everything inside a compound
+time-stretched once at its own pitch instead: stretch.stretch_all, stretch_curve) - and so does everything inside a compound
 clip with a speed; a frozen clip (凍結幀) is silent. Decoding runs in a background thread; clips not decoded yet are
 silent until they are.
 
@@ -13,6 +13,7 @@ soundgraph.Engine, which takes each clip's sound from mix_window here and sends 
 """
 import errno
 import hashlib
+import math
 import os
 import re
 import subprocess
@@ -45,14 +46,18 @@ class Source:
         self.offset = 0                       # samples of leading silence (encoder delay)
         self.xfade = None                     # 轉場: the fades it is under, in mixed time (transitions.fades_of), or None
         sp = project.speed(clip)
-        self.pitched = bool(clip.get("keep_pitch")) and abs(sp - 1.0) > 1e-9 and not clip.get("speed_curve")
+        self.pitched = bool(clip.get("keep_pitch")) and (abs(sp - 1.0) > 1e-9 or bool(clip.get("speed_curve")))
 
     def key(self):
         return key_of(self.clip)
 
     def dkey(self):
         """What its decoded sound is kept under: the source range, and with 保持音高 the speed it
-        was stretched to (that sound is already at the clip's pace)."""
+        (or 曲線變速) it was stretched to (that sound is already at the clip's pace)."""
+        c = self.clip
+        if self.pitched and c.get("speed_curve"):
+            return self.key() + ("curve", c["duration_us"], project.curve_window(c),
+                                 tuple(map(tuple, c["speed_curve"]["points"])))
         return self.key() + (("pitch", project.speed(self.clip)) if self.pitched else ())
 
 
@@ -527,6 +532,8 @@ class Mixer:
         trimmed plays part of what was read), so it sounds at once. Call with the lock held."""
         k = s.dkey()
         path, src_us, dur_us, stream = k[:4]
+        if s.pitched and s.clip.get("speed_curve"):   # (stretched along its curve: no part of it is another clip's)
+            return False
         sp = k[5] if s.pitched else 1.0               # (保持音高: the kept sound is at the clip's pace)
         for o, (pcm, offset) in self.decoded.items():
             if o[0] != path or o[3] != stream or o[4:] != k[4:] or not len(pcm):
@@ -610,8 +617,7 @@ class Mixer:
                 continue
             normalize.remember(s.key(), pcm, s.clip)
             if s.pitched:                               # 保持音高: stretched to the clip's pace once
-                sp = project.speed(s.clip)
-                pcm, offset = stretch.stretch_all(pcm, sp), round(offset / sp)
+                pcm, offset = at_own_pitch(s.clip, pcm, offset)
             with self.lock:
                 self._take_in(s.dkey(), (pcm, offset), stamp)
                 for o in self._sharing(s):
@@ -690,6 +696,17 @@ class Mixer:
         return np.clip(acc, -32768, 32767).astype(np.int16).tobytes()
 
 
+def at_own_pitch(c, pcm, offset):
+    """(sound, samples of silence before it) of clip c with 保持音高: its decoded sound at the clip's own pace, once."""
+    sp = project.speed(c)
+    if not c.get("speed_curve"):
+        return stretch.stretch_all(pcm, sp), round(offset / sp)
+
+    def place(k):
+        return project.curve_source_offsets(c, np.asarray(k, float) * US / RATE) * RATE / US - offset
+    return stretch.stretch_curve(pcm, math.ceil(c["duration_us"] * RATE / US) + 1, place, lambda k: project.curve_speed(c, k * US / RATE)), 0
+
+
 def mix_window(srcs, n, t_us, master=1.0, plain=False):
     """n samples (float32 [n, 2], not clipped) of the decoded sources srcs starting at mixed
     time t_us: volumes, fades, speeds and 標準化 as the clips sound. plain: without the fades of transitions."""
@@ -715,7 +732,7 @@ def mix_window(srcs, n, t_us, master=1.0, plain=False):
             continue
         sp = 1.0 if s.pitched else project.speed(c)    # (保持音高: decoded at the clip's pace already)
         step = s.rate * sp                          # source samples per mixed sample
-        if c.get("speed_curve"):                    # 曲線變速: each sample where the curve has got to
+        if c.get("speed_curve") and not s.pitched:  # 曲線變速: each sample where the curve has got to
             pos = project.curve_source_offsets(c, t + np.arange(n) * s.rate * US / RATE) / US * RATE - s.offset
             ok = (pos >= 0) & (pos < len(s.pcm) - 1)
             if ok.any():

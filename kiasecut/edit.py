@@ -2952,7 +2952,6 @@ def set_speed_curve(proj, clip_id, points, reverse=None):
     c["duration_us"] = new_dur
     c["speed_curve"] = {"points": pts, "reverse": True} if reverse else {"points": pts}
     c["speed"] = round(mean, 6)
-    c.pop("keep_pitch", None)                           # (a curve's sound follows its speed)
     return c
 
 

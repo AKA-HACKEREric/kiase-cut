@@ -78,7 +78,7 @@ GUIDES_BASIC = {
 <ul>
 <li><b>Rate</b>: 2 × is twice as fast, and the clip becomes half as long; 0.5 × is half as fast, and the clip twice as long. Drag it or type a number (from 0.01 × to 100 ×).</li>
 <li><b>Length</b>: type the seconds you want and the rate follows, to fit a 12 second video into an 8 second gap, for example.</li>
-<li><b>Keep pitch</b>: when ticked, the sound does not go higher or lower with the speed (unlike a tape). Untick it and fast sound gets squeaky, slow sound deep.</li>
+<li><b>Keep pitch</b>: when ticked, the sound does not go higher or lower with the speed (unlike a tape). Untick it and fast sound gets squeaky, slow sound deep. It works with a speed curve too; where the clip plays backwards or stands still the pitch follows the speed.</li>
 </ul>
 <p align="center"><img src="shot:basic_speed"></p>
 <p>The same footage is always played, only faster or slower, so changing the rate changes the length of the clip; the clips after it do not move by themselves.</p>
