@@ -140,6 +140,8 @@ def _effect_still(e):
         return all(_source_still(src) for src in (e.get("sources") or {}).values())
     if ref == project.PATH_FILTER:                # (路徑效果: its numbers may move the outline whatever the picture does)
         return False
+    if ref in project.GHOST_FILTERS:              # (殘影, 軌跡: what was drawn before shows after the clip stops moving)
+        return False
     if ref in project.PLACE_FILTERS:              # (降低幀數, 凍結, 動態模糊: only what moves changes under them)
         return True
     try:
