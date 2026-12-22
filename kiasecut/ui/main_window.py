@@ -5491,8 +5491,13 @@ class MainWindow(QMainWindow):
 
     def field_range(self, c, prop):
         """(lo, hi) a number usually runs between: what its field drags across (a mapping's output at first)."""
-        from .inspector import PARAMS
+        from .inspector import PARAMS, PLACE_ROWS
         g, k = prop.split(".", 1)
+        if g.startswith("fxmix:"):
+            return 0.0, 100.0
+        if g.startswith(("fxmask:", "fxsrc:", "place:")):
+            k = prop.rpartition(".")[2]
+            return next(((float(r[2]), float(r[3])) for r in (PLACE_ROWS if g.startswith("place:") else PARAMS["mask"]) if r[0] == k), (-1.0, 1.0))
         for r in PARAMS.get(g, ()):
             if r[0] == k:
                 return float(r[2]), float(r[3])

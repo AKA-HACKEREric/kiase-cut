@@ -86,6 +86,23 @@ def hard_limits(group, key):
     return HARD.get((group, key), (None, None))
 
 
+def mark_bound(w, names, text):
+    """Number field w outlined, and its tooltip saying what it follows: text (an expression, a 映射 or an LFO), names (the component
+    parameters that set it)."""
+    if (names, text) == getattr(w, "bound_names", None):
+        return
+    if getattr(w, "bound_names", None) is None:
+        w.own_tip = w.toolTip()                          # (what the field itself says: shown again when it follows nothing)
+    w.bound_names = (names, text)
+    look.set_sheet(w, "QDoubleSpinBox { border: 1px solid #e0a030; }" if text else
+                   "QDoubleSpinBox { border: 1px solid #b07cff; }" if names else "")
+    said = "" if not text else lfo.label(text) if lfo.is_lfo(text) else \
+        tr("映射：{src}　{what}").format(src=text.get("src", ""), what=mapping.label(text)) if mapping.is_mapping(text) else \
+        tr("表達式：{text}").format(text=text) if isinstance(text, str) else ""           # (an LFO and a 映射 are dicts, not the words of an expression)
+    w.setToolTip(said + ("\n" if said and names else "") +
+                 (tr("元件參數：{names}").format(names=tr("、").join(names)) if names else "") or w.own_tip)
+
+
 MASK_NAMES = (("無", None), ("線性", "line"), ("鏡面", "mirror"), ("圓形", "circle"), ("矩形", "rectangle"), ("路徑", "path"),
               ("複合片段", "compound"), ("圖片", "image"), ("影片", "video"), ("軌道", "track"))
 MATTE_NAMES = (("Alpha（不透明度）", "alpha"), ("明度", "luma"))
@@ -1561,7 +1578,7 @@ class Inspector(QWidget):
             return prop if prop in components.NUMBERS else None
         if g == "asset":
             return prop if k in assets.FIELD_INFO and assets.FIELD_INFO[k][1] == "number" and k not in ("w", "h") else None
-        if g == "params" or g.startswith("tvar:"):
+        if g == "params" or g.startswith(("tvar:", "place:")):
             return prop
         return None
 
@@ -1637,16 +1654,7 @@ class Inspector(QWidget):
                 continue
             prop = f"{key[0]}.{key[1]}"
             names, text = sets.get(prop), exprs.get(prop)
-            if (names, text) == getattr(w, "bound_names", None):
-                continue
-            w.bound_names = (names, text)
-            look.set_sheet(w, "QDoubleSpinBox { border: 1px solid #e0a030; }" if text else
-                           "QDoubleSpinBox { border: 1px solid #b07cff; }" if names else "")
-            said = "" if not text else lfo.label(text) if lfo.is_lfo(text) else \
-                tr("映射：{src}　{what}").format(src=text.get("src", ""), what=mapping.label(text)) if mapping.is_mapping(text) else \
-                tr("表達式：{text}").format(text=text) if isinstance(text, str) else ""           # (an LFO and a 映射 are dicts, not the words of an expression)
-            w.setToolTip(said + ("\n" if said and names else "") +
-                         (tr("元件參數：{names}").format(names=tr("、").join(names)) if names else ""))
+            mark_bound(w, names, text)
 
     def _unit(self, key):
         """How many shown units one stored unit is: 中心點 is stored in half-canvas units and shown in widths /

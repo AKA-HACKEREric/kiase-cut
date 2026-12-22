@@ -131,7 +131,8 @@ def effect_id_of(prop):
         return prop.split(":", 1)[1].split(".")[0]
     if prop.startswith("fx:"):
         return prop[3:].split(".")[0]
-    return None
+    at = numberinfo.effect_prop(prop)
+    return at[1] if at else None
 
 
 def prop_in(c0, prop, c):
@@ -155,6 +156,13 @@ def prop_alive(c, prop):
     """Whether layer c still has what prop sets (a filter that was deleted leaves its bindings behind, unused)."""
     if is_inst_prop(prop) or prop.startswith("params."):
         return param(of_clip(c), prop.split(":", 2)[2] if is_inst_prop(prop) else prop.split(".", 1)[1]) is not None
+    at = numberinfo.effect_prop(prop)
+    if at:
+        e = next((e for e in c.get("effects") or [] if e["id"] == at[1]), None)
+        return e is not None and (at[0] == "fxmix" or bool(e.get("mask")) if at[0] != "fxsrc" else at[2] in (e.get("sources") or {}))
+    if prop.startswith("place:"):
+        p = param(of_clip(c), prop[6:].rpartition(".")[0])
+        return p is not None and p["kind"] == "image"
     if is_check_prop(prop):
         eid = prop.split(":", 1)[1].split(".")[0]
     elif prop.startswith("fx:"):
@@ -171,6 +179,23 @@ def prop_kind(prop):
 
 def number_info(c, prop):
     """(label, default, factor, lo, hi) of number prop "group.key" of layer c."""
+    at = numberinfo.effect_prop(prop)
+    if at:
+        e = _effect_of(c, at[1])
+        d = fx.def_of(e)
+        name = fx.words(d, d.name)
+        if at[0] == "fxmix":
+            return tr("{name}·混合程度 %").format(name=name), 1.0, 100, 0.0, 1.0
+        label, dflt, factor, lo, hi = numberinfo.placed(at[3])
+        if at[0] == "fxmask":
+            return tr("{name}·遮罩{what}").format(name=name, what=label), dflt, factor, lo, hi
+        what = next((fx.words(d, p.label) for p in d.params if p.name == at[2]), at[2])
+        return tr("{name}·{label}來源{what}").format(name=name, label=what, what=label), dflt, factor, lo, hi
+    if prop.startswith("place:"):                        # where a component's picture sits in its frame
+        pid, _, key = prop[6:].rpartition(".")
+        r = next(r for r in numberinfo.PLACE_ROWS if r[0] == key)
+        return f"{param(of_clip(c), pid)['name']}·{tr('位置', 'inspector') if key in ('cx', 'cy') else tr('大小', 'inspector')} {tr(r[1], 'inspector')}", \
+            r[7], r[6], 0.01 if key in ("w", "h") else None, None
     group, key = prop.split(".", 1)
     if group == "asset":
         info = assets.FIELD_INFO[key]
@@ -203,6 +228,12 @@ def _holder_of(c, group):
         return c
     if group.startswith("fx:"):
         return _effect_of(c, group[3:])["params"]
+    at = numberinfo.effect_prop(group + ".")
+    if at:
+        e = _effect_of(c, at[1])
+        return e if at[0] == "fxmix" else (e.get("mask") if at[0] == "fxmask" else (e.get("sources") or {}).get(at[2])) or {}
+    if group.startswith("place:"):
+        return (c.get("places") or {}).get(group[6:]) or {}
     if group.startswith("tvar:"):
         return textvars.find(c.get("text") or {}, group[5:]) or {}
     return c.get(group) or {}
@@ -240,15 +271,26 @@ def number_props_of(c):
             out += [f"fx:{e['id']}.{q.name}" for q in fx.def_of(e).params if q.type in ("float", "int") and _public(e, q)]
         except Exception:
             pass
+        out.append(f"fxmix:{e['id']}.mix")               # (混合程度, its mask's and its sources' places)
+        if e.get("mask"):
+            out += [f"fxmask:{e['id']}.{r[0]}" for r in numberinfo.PARAMS["mask"]]
+        for name, src in (e.get("sources") or {}).items():
+            if "cx" in src or src.get("kind") in ("image", "video", "compound", "track"):
+                out += [f"fxsrc:{e['id']}:{name}.{k}" for k in ("cx", "cy", "w", "h", "rotation")
+                        + (("anchor_x", "anchor_y") if e.get("filter") in fx.GRAPHS else ())]
     if c.get("text"):                                    # and of its text variables
         out += [f"tvar:{v['name']}.value" for v in textvars.variables(c["text"]) if v["kind"] in ("number", "float", "time")]
     return out
 
 
 def instance_props(c):
-    """The numbers a component instance's own number parameters are (they take expressions too)."""
+    """The numbers a component instance's own number parameters are, and where its picture parameters' pictures sit (they take
+    expressions too)."""
     comp = of_clip(c)
-    return [f"params.{p['id']}" for p in params(comp) if p["kind"] == "number"] if comp is not None else []
+    if comp is None:
+        return []
+    return [f"params.{p['id']}" for p in params(comp) if p["kind"] == "number"] + \
+        [f"place:{p['id']}.{r[0]}" for p in params(comp) if p["kind"] == "image" for r in numberinfo.PLACE_ROWS]
 
 
 def number_prop_for(c, group, key):
@@ -319,6 +361,8 @@ def number_at(c, prop, t):
     if group == "params":                                # (its own value, else the component's default)
         own = (c.get("params") or {}).get(key)
         return float(default(c["compound"], param(c["compound"], key)) if own is None else curves.value(own, t))
+    if group.startswith(("fxsrc:", "place:")):          # (a parameter's name or a node's id may have a point in it)
+        group, _, key = prop.rpartition(".")
     h = _holder_of(c, group)
     if group == "camera" and c["type"] in ("group", "compound"):
         t = project.source_time(c, t)                    # (its keyframes are in the time of what is inside: edit._params)
@@ -579,6 +623,15 @@ def _subst(tracks, over):
     return out if changed else tracks
 
 
+def _effect_with(e, at, v):
+    """A copy of effect e with its number `at` (numberinfo.effect_prop) set to v."""
+    if at[0] == "fxmix":
+        return dict(e, mix=v)
+    if at[0] == "fxmask":
+        return dict(e, mask=dict(e["mask"], **{at[3]: v}))
+    return dict(e, sources=dict(e["sources"], **{at[2]: dict(e["sources"][at[2]], **{at[3]: v})}))
+
+
 def _put(c, prop, v):
     """A copy of layer c with prop set to v."""
     if prop == "content":
@@ -623,6 +676,13 @@ def _put(c, prop, v):
         v = min(max(v, -1e12 if lo is None else lo), 1e12 if hi is None else hi)
         if group == "clip":
             return dict(c, **{key: v})
+        at = numberinfo.effect_prop(prop)
+        if at:
+            return dict(c, effects=[_effect_with(e, at, v) if e["id"] == at[1] else e for e in c["effects"]])
+        if prop.startswith("place:"):
+            pid, _, key = prop[6:].rpartition(".")
+            held = c.get("places") or {}
+            return dict(c, places=dict(held, **{pid: dict(held.get(pid) or {}, **{key: v})}))
         if group == "params":
             return dict(c, params=dict(c.get("params") or {}, **{key: v}))
         if group.startswith("fx:"):

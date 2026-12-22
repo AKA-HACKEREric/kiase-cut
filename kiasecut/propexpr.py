@@ -37,7 +37,7 @@ def at(c, t_us, names=None):
         base = {"time": t / curves.US, "progress": min(1.0, max(0.0, t / dur)), "duration": dur / curves.US, **(names or {})}
         try:
             cur = components.number_at(c, prop, t_us)
-        except (KeyError, ValueError, TypeError):
+        except (KeyError, ValueError, TypeError, StopIteration):
             continue                                         # (a prop the clip has not got any more)
         start = None
         if lfo.is_lfo(text) and lfo.names(text) and names is not None:

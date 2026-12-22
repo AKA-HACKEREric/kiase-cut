@@ -318,5 +318,125 @@ class SceneTests(unittest.TestCase):
         self.assertAlmostEqual(pv.view3d.scene_camera()["fov"] - before["fov"], 10.0, places=5)
 
 
+class EffectTests(unittest.TestCase):
+    """混合程度, an effect's mask and its sources' places follow expressions too; what is bound to an effect goes where it goes."""
+
+    def setUp(self):
+        self.p = project.new(1920, 1080, 30)
+        self.p["tracks"][:] = []
+        self.c = shape(self.p)
+        self.d = shape(self.p, "c2", start=4 * S)
+        self.e = edit.add_effect(self.p, "c1", "builtin:blur")
+        self.eid = self.e["id"]
+        edit.set_effect_mask(self.p, "c1", self.eid, "circle")
+        project.refresh_duration(self.p)
+
+    def drive(self, prop, text):
+        edit.set_prop_expr(self.p, "c1", prop, text)
+        return propexpr.at(self.c, S)
+
+    def test_mix_and_mask(self):
+        out = self.drive(f"fxmix:{self.eid}.mix", "time * 25")
+        self.assertAlmostEqual(out["effects"][0]["mix"], 0.25)
+        self.assertNotIn("mix", self.c["effects"][0])
+        out = self.drive(f"fxmask:{self.eid}.cx", "time * 0.5")
+        self.assertAlmostEqual(out["effects"][0]["mask"]["cx"], 0.5)
+        self.assertAlmostEqual(out["effects"][0]["mix"], 0.25)                 # (both)
+        for prop in components.number_props_of(self.c):
+            if prop.startswith("fxm"):
+                info = components.number_info(self.c, prop)
+                self.assertIn("·", info[0])
+                self.assertEqual(components.number_at(self.c, prop, 0) / info[2],
+                                 curves.value(components._holder_of(self.c, prop.rpartition(".")[0]).get(prop.rpartition(".")[2], info[1]), 0))
+
+    def test_drawn_the_same_by_both_as_keyframes(self):
+        prop = f"fxmix:{self.eid}.mix"
+        self.e["params"][next(k for k, v in self.e["params"].items() if isinstance(v, (int, float)))] = 40.0
+        edit.set_effect_mask(self.p, "c1", self.eid, None)
+        for ren in (render.Renderer(), gl_renderer()):
+            if ren is None:
+                continue
+            self.e["mix"] = {"keys": [[0, 0.0, 0, 0, 0, 0], [2 * S, 1.0, 0, 0, 0, 0]]}
+            want = pixels(ren.render(copy.deepcopy(self.p), 30, W, H))
+            self.e.pop("mix")
+            plain = pixels(ren.render(copy.deepcopy(self.p), 30, W, H))
+            edit.set_prop_expr(self.p, "c1", prop, "time * 50")
+            got = pixels(ren.render(copy.deepcopy(self.p), 30, W, H))
+            edit.set_prop_expr(self.p, "c1", prop, "")
+            self.assertLess(np.abs(got - want).max(), 3)
+            self.assertGreater(np.abs(got - plain).max(), 5)
+
+    def test_where_a_source_sits(self):
+        name = next(iter([q.name for q in __import__("kiasecut.fx", fromlist=["get"]).get("builtin:stroke_shadow").params if q.type == "color"]))
+        e = edit.add_effect(self.p, "c1", "builtin:stroke_shadow")
+        edit.set_effect_source(self.p, "c1", e["id"], name, "image")
+        prop = f"fxsrc:{e['id']}:{name}.cx"
+        self.assertIn(prop, components.number_props_of(self.c))
+        out = self.drive(prop, "0.3")
+        self.assertAlmostEqual(out["effects"][1]["sources"][name]["cx"], 0.3)
+        self.assertNotAlmostEqual(self.c["effects"][1]["sources"][name].get("cx", 0.0), 0.3)
+        edit.bake_prop_expr(self.p, "c1", prop, 30)
+        self.assertAlmostEqual(curves.value(self.c["effects"][1]["sources"][name]["cx"], 0), 0.3)
+
+    def test_a_deleted_effect_takes_its_bindings_along(self):
+        """Before, the clip was not drawn at all any more."""
+        number = next(k for k, v in self.e["params"].items() if isinstance(v, (int, float)) and not isinstance(v, bool))
+        for prop in (f"fx:{self.eid}.{number}", f"fxmix:{self.eid}.mix", f"fxmask:{self.eid}.w"):
+            self.drive(prop, "1")
+        self.drive("transform.x", "0.1")
+        self.c["links"] = {f"fxon:{self.eid}": "go", "ac:color": "paint"}
+        left = copy.deepcopy(self.c)
+        left["effects"] = []                                                      # (an older project that still has them)
+        self.assertAlmostEqual(propexpr.at(left, 0)["transform"]["x"], 0.1)
+        edit.remove_effect(self.p, "c1", self.eid)
+        self.assertEqual(self.c["expr"], {"transform.x": "0.1"})
+        self.assertEqual(self.c["links"], {"ac:color": "paint"})
+
+    def test_the_mask_taken_off_lets_go(self):
+        self.drive(f"fxmask:{self.eid}.w", "2")
+        self.drive(f"fxmix:{self.eid}.mix", "50")
+        edit.set_effect_mask(self.p, "c1", self.eid, None)
+        self.assertEqual(list(self.c["expr"]), [f"fxmix:{self.eid}.mix"])
+
+    def test_copied_to_another_clip(self):
+        swing = lfo.make(amp=20.0, offset=50.0)
+        edit.set_prop_expr(self.p, "c1", f"fxmix:{self.eid}.mix", swing)
+        what = edit.effect_to_copy(self.c, self.e)
+        self.assertNotIn("binds", self.e)
+        new = edit.put_effect(self.p, "c2", what)
+        self.assertNotIn("binds", new)
+        self.assertNotEqual(new["id"], self.eid)
+        self.assertEqual(self.d["expr"], {f"fxmix:{new['id']}.mix": swing})
+        f = edit.add_filter_clip(self.p, self.e["filter"], 0, effect=what)
+        f = f if isinstance(f, dict) else edit.find(self.p, f)[1]
+        self.assertEqual(list(f["expr"].values()), [swing])
+        self.assertNotIn("binds", f["effects"][0])
+
+    def test_swapped_for_another_filter(self):
+        number = next(k for k, v in self.e["params"].items() if isinstance(v, (int, float)) and not isinstance(v, bool))
+        self.drive(f"fx:{self.eid}.{number}", "1")
+        self.drive(f"fxmix:{self.eid}.mix", "50")
+        edit.swap_filter(self.p, "c1", self.eid, "builtin:grayscale")
+        self.assertEqual(list(self.c["expr"]), [f"fxmix:{self.eid}.mix"])
+
+    def test_the_panel_has_the_menu_and_marks_them(self):
+        from kiasecut.ui.effects_panel import EffectsPanel
+        self.drive(f"fxmix:{self.eid}.mix", "time * 5")
+        panel = EffectsPanel()
+        panel.show_clips([self.c], 0, 30)
+        w = panel.widgets[("fxmix:" + self.eid, "mix")]
+        self.assertIn("time * 5", w.toolTip())
+        asked = []
+        panel.menu_extender = lambda menu, ids, prop: asked.append((ids, prop))
+        from PySide6.QtCore import QPoint, QTimer
+        for key in (("fxmix:" + self.eid, "mix"), ("fxmask:" + self.eid, "cx")):
+            QTimer.singleShot(50, lambda: QApplication.activePopupWidget() and QApplication.activePopupWidget().close())
+            panel._number_menu(panel.widgets[key], ".".join(key), QPoint(1, 1))
+        self.assertEqual(asked, [(["c1"], f"fxmix:{self.eid}.mix"), (["c1"], f"fxmask:{self.eid}.cx")])
+        edit.set_prop_expr(self.p, "c1", f"fxmix:{self.eid}.mix", "")
+        panel.show_clips([self.c], 0, 30)
+        self.assertNotIn("time", panel.widgets[("fxmix:" + self.eid, "mix")].toolTip())
+
+
 if __name__ == "__main__":
     unittest.main()
