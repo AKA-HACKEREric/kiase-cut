@@ -47,7 +47,7 @@ from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QImageReader, QPainter, QPainterPath, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
-from . import assets, camera, components, curves, dashes, fonts, fx, lfo, lights, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
+from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, lfo, lights, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
 from .i18n import tr
 
 US = 1_000_000
@@ -2208,6 +2208,10 @@ class Renderer:
             for c in clips_at(track["clips"], t_us, fps) if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
                 if on_frame(c, t_us, fps) and (not c.get("matte_only") or c["id"] in self._matte_ok):
                     try:
+                        ghost = ghosts.plan(c, t_us, fps) if isinstance(p.device(), QImage) and c.get("effects") else None
+                        if ghost:
+                            self.draw_ghosts(p, c, ghost, W, H, fps, t_us, px_per_unit)
+                            continue
                         times = project.shutter_times(c, t_us, fps) if isinstance(p.device(), QImage) else None
                         if times:
                             self.draw_blurred(p, c, times, W, H, fps, px_per_unit)
@@ -2339,6 +2343,53 @@ class Renderer:
         p.setCompositionMode(BLEND_OPS.get(curves.value(c.get("blend", "normal"), project.stepped(c, times[0] - c["start_us"])),
                                            QPainter.CompositionMode_SourceOver))
         p.drawImage(0, 0, pic)
+        p.restore()
+
+    def draw_ghosts(self, p, c, g, W, H, fps, t_us, px_per_unit):
+        """殘影 / 軌跡 (ghosts.plan g): clip c drawn at each of its times on a clear layer the size of p's - faded, tinted,
+        grown as the plan says - put together on one layer (ghosts.order), and that put on p in the clip's blend mode."""
+        dev = p.device()
+        plain = dict(c, blend="normal")
+        m = p.worldTransform()
+        acc = QImage(dev.width(), dev.height(), QImage.Format_ARGB32_Premultiplied)
+        acc.fill(Qt.transparent)
+        ap = QPainter(acc)
+        try:
+            for u, alpha, tint, k, blend in ghosts.order(g):
+                u = t_us if u is None else u
+                layer = QImage(dev.width(), dev.height(), QImage.Format_ARGB32_Premultiplied)
+                layer.fill(Qt.transparent)
+                lp = QPainter(layer)
+                lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+                lp.setTransform(m)
+                try:
+                    q = propexpr.at(plain, u - c["start_us"], self.names)
+                    self.draw_clip(lp, ghosts.scaled(q, u - c["start_us"], k), W, H, fps, u, px_per_unit)
+                finally:
+                    lp.end()
+                if tint > 0:
+                    arr = image_to_array(layer).astype(np.float32)
+                    col = np.array(g["tint"][:3], np.float32) * 255
+                    arr[..., :3] += (col * (arr[..., 3:4] / 255) - arr[..., :3]) * tint
+                    layer = array_to_image(arr.round().clip(0, 255).astype(np.uint8))
+                if blend != "normal" and alpha < 1:     # (faded first, as the card does: Qt's 相加 at an opacity is cut at 1 before it fades)
+                    faded = QImage(layer.size(), QImage.Format_ARGB32_Premultiplied)
+                    faded.fill(Qt.transparent)
+                    fp = QPainter(faded)
+                    fp.setOpacity(alpha)
+                    fp.drawImage(0, 0, layer)
+                    fp.end()
+                    layer, alpha = faded, 1.0
+                ap.setOpacity(alpha)
+                ap.setCompositionMode(BLEND_OPS.get(blend, QPainter.CompositionMode_SourceOver))
+                ap.drawImage(0, 0, layer)
+        finally:
+            ap.end()
+        p.save()
+        p.resetTransform()
+        p.setCompositionMode(BLEND_OPS.get(curves.value(c.get("blend", "normal"), project.stepped(c, t_us - c["start_us"])),
+                                           QPainter.CompositionMode_SourceOver))
+        p.drawImage(0, 0, acc)
         p.restore()
 
     def draw_blurred(self, p, c, times, W, H, fps, px_per_unit):

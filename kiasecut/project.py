@@ -1059,7 +1059,8 @@ MOTION_BLUR_FILTER = "builtin:transform_motion_blur"   # 動態模糊: the clip 
 PATH_FILTER = "nodes:pathfx"            # 路徑效果 (fx.PATHFX): works on a shape's outline before it is drawn, not on the picture
 AI_DENOISE_FILTER = "builtin:ai_denoise"      # AI 降噪: worked out on the CPU (aidenoise.py) by the renderers, not by its shader
 TEMPORAL_DENOISE_FILTER = "builtin:temporal_denoise"   # 時間降噪: the clip drawn at the frames round this one, merged (denoise_times)
-PLACE_FILTERS = TIME_FILTERS + (MOTION_BLUR_FILTER, PATH_FILTER, TEMPORAL_DENOISE_FILTER)   # effects the program does itself, not on the picture
+GHOST_FILTERS = ("builtin:echo", "builtin:trail")   # 殘影, 軌跡: the clip drawn again at times before this one (ghosts.py)
+PLACE_FILTERS = TIME_FILTERS + (MOTION_BLUR_FILTER, PATH_FILTER, TEMPORAL_DENOISE_FILTER) + GHOST_FILTERS   # effects the program does itself, not on the picture
 
 
 def stepped(c, t):

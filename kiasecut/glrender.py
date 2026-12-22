@@ -24,7 +24,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QImage, QTransform
 
-from . import assets, camera, components, curves, fx, gpusync, lights, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, videoreader
+from . import assets, camera, components, curves, fx, ghosts, gpusync, lights, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, videoreader
 from .i18n import tr
 from .render import TEXT_FIELDS, US, quantize
 
@@ -880,14 +880,15 @@ class GLRenderer(render.Renderer):
     def inked_content(self, comp, t_us, fps):
         """Whether what a compound's or group's content draws at its time t_us can be kept count of (GL.draw's ink): only
         pictures, shapes, texts and videos lying over what is under them (flat_content), each drawn by GL.draw or
-        GL.draw_layer and nothing else - no group inside, no particles, 動態模糊 or 時間降噪."""
+        GL.draw_layer and nothing else - no group inside, no particles, 殘影, 軌跡, 動態模糊 or 時間降噪."""
         if not self.flat_content(comp, t_us, fps, straight=False):      # (on a layer of its own all the same: effects are as ever)
             return False
         for _i, _track, clips in self.level_shown(comp["tracks"], t_us, fps):
             for q in clips:
                 if q["type"] not in ("image", "text", "video") or project.has_particles(q) or project.backdrop_of(q)[0]:
                     return False
-                if q.get("effects") and (project.shutter_times(q, t_us, fps) or project.denoise_times(q, t_us, fps)):
+                if q.get("effects") and (project.shutter_times(q, t_us, fps) or project.denoise_times(q, t_us, fps)
+                                         or ghosts.effect_of(q)):
                     return False
         return True
 
@@ -1000,7 +1001,11 @@ class GLRenderer(render.Renderer):
             for c in clips if clips is not None else transitions.shown(track, t_us, fps, W, H, self.compounds):
                 if (clips is not None or render.on_frame(c, t_us, fps)) and (not c.get("matte_only") or c["id"] in self._matte_ok):
                     try:
-                        if c.get("effects"):                  # (動態模糊 and 時間降噪 are effects of the clip)
+                        if c.get("effects"):                  # (殘影, 軌跡, 動態模糊 and 時間降噪 are effects of the clip)
+                            ghost = ghosts.plan(c, t_us, fps)
+                            if ghost:
+                                self.gl_ghosts(tgt, base, c, ghost, W, H, fps, t_us, ppu)
+                                continue
                             times = project.shutter_times(c, t_us, fps)
                             if times:
                                 self.gl_blurred(tgt, base, c, times, W, H, fps, ppu)
@@ -1411,6 +1416,36 @@ class GLRenderer(render.Renderer):
         finally:
             gl.release(one)
             gl.release(acc)
+
+    def gl_ghosts(self, tgt, base, c, g, W, H, fps, t_us, ppu):
+        """殘影 / 軌跡 (as render.draw_ghosts): clip c drawn at each of the plan g's times on a clear layer - faded, tinted by
+        filters/_ghost_tint.glsl, grown - put together on one layer (ghosts.order), and that put on tgt in its blend mode."""
+        gl = self.gl
+        plain = dict(c, blend="normal")
+        acc = gl.layer(tgt.w, tgt.h)
+        one = gl.layer(tgt.w, tgt.h)
+        tinted = None
+        try:
+            for u, alpha, tint, k, blend in ghosts.order(g):
+                u = t_us if u is None else u
+                one.fbo.clear(0.0, 0.0, 0.0, 0.0)
+                q = propexpr.at(plain, u - c["start_us"], self.names)
+                self.gl_clip(one, base, ghosts.scaled(q, u - c["start_us"], k), W, H, fps, u, ppu)
+                src = one
+                if tint > 0:
+                    if tinted is None:
+                        tinted = gl.layer(tgt.w, tgt.h)
+                    d = fx.get(ghosts.TINT)
+                    vals = {"tint": tuple(float(x) for x in g["tint"]), "amount": float(tint)}
+                    gl.fx.run_tex(d, vals, one.tex, tgt.w, tgt.h, dest=(tinted.tex, tinted.fbo))
+                    src = tinted
+                gl.draw_layer(acc, src, alpha, blend=BLEND_INDEX.get(blend, 0))
+            t = project.stepped(c, t_us - c["start_us"])
+            gl.draw_layer(tgt, acc, blend=BLEND_INDEX.get(curves.value(c.get("blend", "normal"), t), 0))
+        finally:
+            for lay in (one, acc, tinted):
+                if lay is not None:
+                    gl.release(lay)
 
     def gl_denoised(self, tgt, base, c, times, strength, W, H, fps, ppu):
         """時間降噪 (as render.draw_denoised): clip c drawn at each of times (this frame first) on a clear layer, merged by
