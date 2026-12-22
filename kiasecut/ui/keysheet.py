@@ -25,7 +25,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (QAbstractScrollArea, QCheckBox, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import curves, project, shortcuts, theme
+from .. import components, curves, project, shortcuts, theme
 from ..i18n import tr
 from . import mousebind, viewglide, wheel, zoomglide
 from .wrapdrag import WrapDrag
@@ -105,6 +105,7 @@ class SheetCanvas(QAbstractScrollArea):
         self.band = None
         self.snap_on = True       # 吸附: dragged keys stick to the playhead, other keys and the clip's ends (Alt: not now)
         self.guide = None         # the time a dragged key has stuck to
+        self.menu_extender = None  # f(menu, clip ids, number prop): what a row's number can follow (main_window.number_menu)
         self.linked = {}          # {(g, k): {key index: other clips with an alike key}} (批量)
 
     # -- state ------------------------------------------------------------------------------------
@@ -978,10 +979,16 @@ class SheetCanvas(QAbstractScrollArea):
         r = self.rows[self.items[n][1]]
         if is_speed(r):
             return
-        baked = f"{r['g']}.{r['k']}" in (self.clip.get("expr") or {})
-        if not baked and len(r["keys"]) < 2:
-            return
+        prop = f"{r['g']}.{r['k']}"
+        baked = prop in (self.clip.get("expr") or {})
         menu = QMenu(self)
+        if self.menu_extender is not None and prop in components.number_props_of(self.clip) + components.instance_props(self.clip):
+            self.menu_extender(menu, [self.clip["id"]], prop)     # (what it can follow: as its field's menu)
+            menu.addSeparator()
+        if not baked and len(r["keys"]) < 2:
+            if not menu.isEmpty():
+                menu.exec(e.globalPos())
+            return
         if baked:                                           # (an expression, 映射 or LFO drives it)
             menu.addAction(tr("烘焙成關鍵幀")).triggered.connect(
                 lambda _=False: self.bakeRequested.emit(self.clip["id"], r["g"], r["k"]))

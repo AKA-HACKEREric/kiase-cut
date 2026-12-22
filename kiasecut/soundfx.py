@@ -395,7 +395,11 @@ def followed(e, name, v, t_us, names):
     p = spec(e, name)
     if p is None:
         return v
-    from . import propexpr
+    from . import lfo, propexpr, rack
+    if lfo.is_lfo(text):                    # (its clock: the chain's time, which began at t_us before the moment the names are of)
+        start = getattr(names, "t_us", None)
+        out = float(lfo.safe(text, t_us / 1_000_000, v, None, None if start is None else rack.clock(names, start - t_us)))
+        return min(p["max"], max(p["min"], out)) if out == out else v
     env = {"time": t_us / 1_000_000}
     env.update(names or {})
     out = float(propexpr.follow(text, v, env, names, t_us / 1_000_000, 1.0))
