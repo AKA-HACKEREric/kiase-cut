@@ -112,6 +112,55 @@ class WaveTests(unittest.TestCase):
         self.assertEqual(lfo.safe(lfo.make(rate=float("nan")), 1.0, 7.0), 7.0)
 
 
+class BeatTests(unittest.TestCase):
+    def test_a_cycle_lasts_so_many_beats(self):
+        s = lfo.make("saw", unit="beat", rate=2, bpm=120, bipolar=False)        # (2 beats of half a second)
+        self.assertAlmostEqual(lfo.hz(s), 1.0)
+        self.assertAlmostEqual(lfo.value(s, 0.25), 0.25)
+        self.assertIsNotNone(lfo.check(dict(s, rate=0.0)))
+        self.assertIsNotNone(lfo.check(dict(s, bpm=0.0)))
+        self.assertIn("120 BPM", lfo.label(s))
+
+    def test_cycles_start_on_the_beat_whatever_their_length_and_the_predelay(self):
+        for rate in (0.25, 1 / 3, 1, 4):
+            for pre in (0.0, 0.3):
+                s = lfo.make("saw", unit="beat", rate=rate, bpm=93, bipolar=False, beat0=-1.7, predelay=pre)
+                x = -1.7 + rate * 60 / 93 * (40 if rate < 1 else 20)            # (whole cycles past beat 0)
+                self.assertAlmostEqual(lfo.value(s, x + 1e-3), 1e-3 * lfo.hz(s), places=6)       # (just past the start of one)
+
+    def test_the_beats_of_a_sound_on_the_clocks_of_clips(self):
+        level = {"tracks": [{"id": "a", "kind": "audio", "clips": [
+            {"id": "s0", "name": "early", "type": "audio", "start_us": 0, "duration_us": S, "beat": {"on": True, "bpm": 90.0, "offset_us": 0}},
+            {"id": "s1", "name": "song", "type": "audio", "start_us": 2 * S, "duration_us": 20 * S, "source_start_us": S, "speed": 2.0,
+             "beat": {"on": True, "bpm": 60.0, "offset_us": S + S // 2, "points": [{"time_us": 21 * S, "bpm": 75.0}]}},
+            {"id": "s2", "type": "audio", "start_us": 0, "duration_us": S, "beat": {"on": False, "bpm": 100.0, "offset_us": 0}}]}]}
+        got = edit.beats_for(level, [3 * S, 5 * S])
+        self.assertEqual([g[0] for g in got], ["song", "early"])                # (the one that sounds there first; one that is off not)
+        self.assertAlmostEqual(got[0][1], 120.0)                                # (played twice as fast)
+        self.assertEqual(got[0][2], [-0.75, -2.75])                             # (beat 0: 0.5 s into the source it shows, at 2.25 s)
+        grid = [t for t, _d in edit.beat_grid(dict(level["tracks"][0]["clips"][1], beat={"on": True, "bpm": 60.0, "offset_us": S + S // 2}))]
+        self.assertAlmostEqual(grid[0] / S - 3, got[0][2][0])
+        late = edit.beats_for(level, [15 * S])[0]                               # (past the change point: its own BPM and beat 0)
+        self.assertAlmostEqual(late[1], 150.0)
+        self.assertAlmostEqual(late[2][0], 12.0 - 15.0)
+
+    def test_the_dialog_takes_a_sound_for_each_clip(self):
+        from kiasecut.ui.lfodialog import LfoDialog
+        a, b = lfo.make(rate=1), lfo.make(rate=3)
+        d = LfoDialog(None, "x", a, "", True, [a, b], beats=lambda: [("song", 128.0, [0.5, -1.5])])
+        d.unit.setCurrentIndex(d.unit.findData("beat"))
+        d.unit.activated.emit(d.unit.currentIndex())
+        got = d.specs()
+        self.assertEqual([(s["unit"], s["bpm"], s["beat0"], s["rate"]) for s in got], [("beat", 128.0, 0.5, 1.0), ("beat", 128.0, -1.5, 3.0)])
+        d.lengths_menu.actions()[1].trigger()
+        self.assertAlmostEqual(d.specs()[1]["rate"], 1 / 3, places=6)
+        d._untake()
+        self.assertEqual([s["beat0"] for s in d.specs()], [None, None])
+        one = LfoDialog(None, "x", lfo.make(rate=1.5))
+        self.assertEqual(one.rate.text(), "1.5")
+        self.assertEqual(one.specs(), [lfo.make(rate=1.5)])
+
+
 class UseTests(unittest.TestCase):
     def setUp(self):
         p = proj()

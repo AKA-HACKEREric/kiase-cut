@@ -2569,6 +2569,26 @@ def level_beats(proj):
     return sorted(out)
 
 
+def beats_for(proj, starts):
+    """[(name, BPM, [where its beat 0 is, in seconds from each of starts])] of the level's sound clips with BPM alignment on, for
+    something that keeps time with one (lfo.py). starts: times of the level in us; a clip that sounds at the first of them comes
+    first. Of a grid with change points, the stretch the first of starts is in."""
+    out = []
+    at = starts[0]
+    for c, s in _level_starts(proj["tracks"]):
+        beat = c.get("beat") or {}
+        if not beat.get("on") or not beat.get("bpm"):
+            continue
+        k, source = project.speed(c), c.get("source_start_us", 0)
+        inside = min(max(at, s), s + c["duration_us"] - 1)
+        for a, b, bpm, _meter, zero in beat_segments(beat):
+            if a <= source + (inside - s) * k < b:
+                beat0 = s + (zero - source) / k
+                out.append((not s <= at < s + c["duration_us"], (c.get("name") or c["id"], bpm * k, [(beat0 - x) / US for x in starts])))
+                break
+    return [got for _far, got in sorted(out, key=lambda x: x[0])]
+
+
 def snap_to_beats(proj, clip_ids):
     """Alt+Q: trim each clip's start and end to the nearest beat grid line (level_beats); the
     end goes to the next line after the start when both would land on one. Edges that move

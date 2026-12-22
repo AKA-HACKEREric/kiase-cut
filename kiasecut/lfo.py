@@ -6,7 +6,9 @@
 spec {wave, unit, rate, amp, offset, phase, fade, fade_out, loop, width, bezier, curve, bipolar, rel, seed}
   wave     sine / triangle / saw / square / bezier (a CSS cubic-bezier over one cycle) / curve (a curve of any
            number of keys over one cycle, curves.unit_value) / random (a new value each cycle) / noise (smooth)
-  unit     "hz": `rate` is cycles per second;  "sec": `rate` is the seconds one cycle lasts
+  unit     "hz": `rate` is cycles per second;  "sec": `rate` is the seconds one cycle lasts;  "beat": the beats one cycle lasts
+  bpm      beats a minute (unit "beat" only), written down: it does not follow the sound it was taken from
+  beat0    where a beat is on the LFO's own clock, in seconds (unit "beat"; None: nowhere) - a cycle starts there, whatever `rate` is
   amp      how far the wave swings either way (bipolar) - its height (not bipolar)
   offset   the centre it swings about (the value of the wave's 0)
   phase    degrees into the cycle at time 0
@@ -33,18 +35,20 @@ from .i18n import tr
 WAVES = (("sine", "正弦"), ("triangle", "三角"), ("saw", "鋸齒"), ("square", "方波"), ("bezier", "cubic-bezier 曲線"),
          ("curve", "自訂曲線（多個點）"), ("random", "隨機（每週期換一個）"), ("noise", "平滑雜訊"))
 LOOPS = (("repeat", "重複"), ("mirror", "鏡像"))
-UNITS = (("hz", "頻率（每秒幾次）"), ("sec", "週期（一次幾秒）"))
+UNITS = (("hz", "頻率（每秒幾次）"), ("sec", "週期（一次幾秒）"), ("beat", "節拍（一次幾拍）"))
+BPM = 120.0
 MIRRORABLE = ("saw", "square", "bezier", "curve")
 DEFAULT_BEZIER = (0.42, 0.0, 0.58, 1.0)
 DEFAULT_CURVE = [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0, 0.0, 0.0]]
 
 
 def make(wave="sine", unit="hz", rate=1.0, amp=1.0, offset=0.0, phase=0.0, fade=0.0, fade_out=0.0, ramp=0.0, ramp_out=0.0, hold=0.0, predelay=0.0, ramp_from=0.2, loop="repeat", width=0.5,
-         bezier=DEFAULT_BEZIER, curve=None, bipolar=True, rel=False, seed=0):
+         bezier=DEFAULT_BEZIER, curve=None, bipolar=True, rel=False, seed=0, bpm=BPM, beat0=None):
     return {"wave": wave, "unit": unit, "rate": float(rate), "amp": float(amp), "offset": float(offset),
             "phase": float(phase), "fade": float(fade), "fade_out": float(fade_out), "ramp": float(ramp), "ramp_out": float(ramp_out), "hold": float(hold), "predelay": float(predelay), "ramp_from": float(ramp_from), "loop": loop, "width": float(width),
             "bezier": [float(x) for x in bezier], "curve": copy.deepcopy(curve or DEFAULT_CURVE),
-            "bipolar": bool(bipolar), "rel": bool(rel), "seed": int(seed)}
+            "bipolar": bool(bipolar), "rel": bool(rel), "seed": int(seed),
+            "bpm": float(bpm), "beat0": None if beat0 is None else float(beat0)}
 
 
 def is_lfo(x):
@@ -57,11 +61,13 @@ def check(s):
         return tr("不認得的波形")
     if s.get("unit") not in dict(UNITS) or s.get("loop") not in dict(LOOPS):
         return tr("不認得的單位或循環方式")
-    nums = [s.get(k) for k in ("rate", "amp", "offset", "phase", "fade", "width")] + [s.get("fade_out", 0.0), s.get("ramp", 0.0), s.get("ramp_out", 0.0), s.get("hold", 0.0), s.get("predelay", 0.0), s.get("ramp_from", 0.2)] + list(s.get("bezier") or [])
+    nums = [s.get(k) for k in ("rate", "amp", "offset", "phase", "fade", "width")] + [s.get("fade_out", 0.0), s.get("ramp", 0.0), s.get("ramp_out", 0.0), s.get("hold", 0.0), s.get("predelay", 0.0), s.get("ramp_from", 0.2), s.get("bpm", BPM), s.get("beat0") or 0.0] + list(s.get("bezier") or [])
     if len(s.get("bezier") or []) != 4 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in nums):
         return tr("數字要是有限的")
     if s["unit"] == "sec" and s["rate"] <= 0:
         return tr("週期要大於 0 秒")
+    if s["unit"] == "beat" and (s["rate"] <= 0 or s.get("bpm", BPM) <= 0):
+        return tr("拍數和 BPM 要大於 0")
     if s["rate"] < 0 or s["fade"] < 0 or s.get("fade_out", 0.0) < 0 or s.get("ramp", 0.0) < 0 or s.get("ramp_out", 0.0) < 0 or s.get("hold", 0.0) < 0 or s.get("predelay", 0.0) < 0:
         return tr("頻率和漸入不能是負的")
     if not 0.0 <= s.get("ramp_from", 0.2) <= 1.0:
@@ -78,6 +84,8 @@ def check(s):
 
 def hz(s):
     """Cycles per second."""
+    if s["unit"] == "beat":
+        return s.get("bpm", BPM) / 60.0 / s["rate"] if s["rate"] else 0.0
     return s["rate"] if s["unit"] == "hz" else (1.0 / s["rate"] if s["rate"] else 0.0)
 
 
@@ -145,6 +153,8 @@ def value(s, t, cur=0.0, dur=None):
     if pre > 0:                                          # (the whole thing starts `pre` seconds late)
         t, dur = max(0.0, t - pre), None if dur is None else dur - pre
     x = cycles(s, t, dur) + s["phase"] / 360.0
+    if s["unit"] == "beat" and s.get("beat0") is not None:
+        x -= (s["beat0"] - pre) * hz(s)
     if dur is not None and s.get("hold", 0.0) > 0:       # (nothing of it moves in the hold: the fades are over too)
         dur = max(0.0, dur - s["hold"])
         t = min(t, dur)
@@ -170,5 +180,6 @@ def points(s, seconds, n=160, start=0.0, dur=None):
 
 def label(s):
     """A short description (for menus and tooltips)."""
-    rate = f"{s['rate']:g} Hz" if s["unit"] == "hz" else tr("{s} 秒一次").format(s=f"{s['rate']:g}")
+    rate = f"{s['rate']:g} Hz" if s["unit"] == "hz" else tr("{s} 秒一次").format(s=f"{s['rate']:g}") if s["unit"] == "sec" else \
+        tr("{n} 拍一次（{bpm} BPM）").format(n=f"{s['rate']:g}", bpm=f"{s.get('bpm', BPM):g}")
     return f"LFO　{tr(dict(WAVES).get(s['wave'], s['wave']))}　{rate}　{s['offset']:g} ± {s['amp']:g}"

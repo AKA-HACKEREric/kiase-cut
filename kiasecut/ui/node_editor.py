@@ -119,6 +119,7 @@ class NodeEditor(QWidget):
     paramLive = Signal(str, str, str, object)               # effect id, group ("fx:<id>" / "fxsrc:<id>:<node>"), key, value: still being changed
     liveCancelled = Signal()                                # a colour being picked was given up
     transport = None                                        # the preview's playback, for the LFO dialog (set by the window)
+    beats = None                                            # () -> the sounds it can keep time with (likewise)
     placeEdited = Signal(str, str, str, object)             # effect id, node id, where it sits (cx / cy / w / h / rotation), value
     soundChosen = Signal(str, str, str, str)                # effect id, 聲音來源 node, level (timeline / compound) id, channel id
     rackChosen = Signal(str, str, str, str)                 # effect id, 全局參數 node, the parameter's name, its kind
@@ -1713,7 +1714,8 @@ class NodeEditor(QWidget):
         spec = ask_lfo(self, tr("LFO：{name}").format(name=node.get("label") or "LFO"), node.get("lfo"),
                        tr("沒有接「時間」時用片段的時間（秒）；接了就用接進來的數字當秒數"),
                        live=lambda got: self.paramLive.emit(eid, f"fxnode:{eid}:{nid}", "lfo", got[0]),
-                       now=None if linked else lambda: self.t / ng.US, transport=self.transport)
+                       now=None if linked else lambda: self.t / ng.US, transport=self.transport,
+                       beats=None if linked else self.beats)
         self.liveCancelled.emit()                                # (what was shown while it was set)
         if spec is not None:
             self.lfoEdited.emit(eid, nid, spec)

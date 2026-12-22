@@ -809,6 +809,7 @@ class MainWindow(QMainWindow):
         nd.meterEdited.connect(self.on_node_meter)
         nd.lfoEdited.connect(self.on_node_lfo)
         nd.transport = self.dialog_transport()
+        nd.beats = lambda: self.lfo_beats([self.node_clip()]) if self.node_clip() else []
         nd.groupSocketEdited.connect(lambda eid, gid, kind, name, f: self.on_node_group_socket(N_("修改群組插槽"), edit.edit_group_socket, eid, gid, kind, name, f))
         nd.groupSocketMoved.connect(lambda eid, gid, kind, name, d: self.on_node_group_socket(N_("移動群組插槽"), edit.move_group_socket, eid, gid, kind, name, d))
         nd.groupSocketRemoved.connect(lambda eid, gid, kind, name: self.on_node_group_socket(N_("刪除群組插槽"), edit.remove_group_socket, eid, gid, kind, name))
@@ -5559,10 +5560,14 @@ class MainWindow(QMainWindow):
             self, tr("LFO：{v}").format(v=components.prop_label(c, prop)), specs,
             tr("這個數字會跟著低頻振盪器擺動（時間是片段內的秒數）：數字 = 偏移 ± 振幅 × 波形。"), clip=True,
             live=lambda got: live([(cid, "expr", prop, sp) for cid, sp in zip(ids, got)]), seconds=seconds, now=now,
-            transport=self.dialog_transport()))
+            transport=self.dialog_transport(), beats=lambda: self.lfo_beats(ids)))
         if out is not None:
             by = dict(zip(ids, out))
             self.apply("LFO", lambda level: [edit.set_prop_expr(level, cid, prop, by[cid]) for cid in ids])
+
+    def lfo_beats(self, ids):
+        """edit.beats_for the clips ids of the open level: where the beats of its sounds are on each one's own clock."""
+        return edit.beats_for(self.container(), [edit.abs_start(self.container(), cid) for cid in ids])
 
     def dialog_transport(self):
         """The preview's playback, for a dialog that lets it go on."""
@@ -5666,7 +5671,7 @@ class MainWindow(QMainWindow):
                 tr("這個全局參數會是低頻振盪器的輸出（時間是時間線的秒數）：值 = 偏移 ± 振幅 × 波形；"
                    "原本的值不再用，表達式的 input 會是 LFO 的輸出。"),
                 live=lambda got: live([(liveedit.RACK, rid, "lfo", got[0])]), now=lambda: self.playhead_us() / US,
-                transport=self.dialog_transport()))
+                transport=self.dialog_transport(), beats=lambda: edit.beats_for(self.proj, [0])))
             if out is not None:
                 self.apply_root("全局參數 LFO", edit.set_rack_lfo, rid, out)
         elif action == "lfo_off":
