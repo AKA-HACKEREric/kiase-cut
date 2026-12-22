@@ -252,11 +252,11 @@ TEXTS = {
     "全局參數「{name}」": "Global parameter “{name}”",
     "新的全局參數「{name}」": "New global parameter “{name}”",
     "表達式：{name}": "Expression: {name}",
-    "value 是原本的數值，time 是秒，全局參數直接寫名稱：":
-        "value is the number as set, time is in seconds; write global parameters by name:",
+    "value 是原本的數值，time 是秒，全局參數直接寫名稱。例：value + lfo(0.5, 3)":
+        "value is the number as it is, time is seconds, global parameters are written by name. For example: value + lfo(0.5, 3)",
+    "這個參數會跟著低頻振盪器擺動：數字 = 偏移 ± 振幅 × 波形。": "This parameter will swing with a low frequency oscillator: number = offset ± amplitude × waveform.",
     "表達式有問題：{why}": "Problem in the expression: {why}",
     "新增全局參數並綁定…": "New global parameter and bind…",
-    "映射…（{how}）": "Mapping… ({how})",
     "自訂表達式…": "Custom expression…",
     "解除綁定／清除表達式": "Unbind / clear expression",
 

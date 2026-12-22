@@ -204,10 +204,16 @@ def _spec(e, name):
 
 
 def set_expr(level, target, effect_id, name, text):
-    """What a parameter follows: an expression, a 映射 of a global parameter, or "" (nothing)."""
+    """What a parameter follows: an expression, a 映射 of a global parameter, an LFO (lfo.py's spec) or "" (nothing)."""
+    from . import lfo
     e = effect(level, target, effect_id)
     _spec(e, name)
-    if mapping.is_mapping(text):
+    if lfo.is_lfo(text):
+        why = lfo.check(text)
+        if why:
+            raise edit.EditError(tr("LFO 有問題：{why}").format(why=why))
+        text = copy.deepcopy(text)
+    elif mapping.is_mapping(text):
         why = mapping.check(text)
         text = copy.deepcopy(text)
     else:

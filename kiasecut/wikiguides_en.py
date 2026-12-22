@@ -482,7 +482,7 @@ Compounds and groups are mixed inside first, then come outside as one clip. What
 <ul>
 <li>The ◇ beside a parameter adds a keyframe at the playhead. Faders and pans have one too (the Master's is the master volume); for mute, right-click M. For a clip's effects, the curve can also be seen and edited in "Keyframe curves" on the Edit page. Keyframes on tracks, buses and the Master use the timeline's time.</li>
 <li>A fader, pan or M with keyframes follows the playhead; dragging it while paused changes the point at the playhead (or adds one).</li>
-<li>Right-click a parameter (on a node too) to <b>bind it to a global parameter</b> (through a mapping) or write a custom [[guide:expr|expression]]; bound fields have a frame around them.</li>
+<li>Right-click a parameter (on a node too) to <b>bind it to a global parameter</b> (through a mapping), write a custom [[guide:expr|expression]] or give it an [[guide:driven|LFO]]; bound fields have a frame around them.</li>
 </ul>
 <h3>Automation lanes: editing on the timeline</h3>
 <p>Press "Auto" in a track's header and its automation lanes open under the track, lined up with the waveform: one lane per parameter. Those of the buses and the Master are at the bottom of the timeline.</p>

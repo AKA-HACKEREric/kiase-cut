@@ -66,7 +66,7 @@ from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style, searchbox
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
-from . import closedwindows, inputstate, pentool, qtlang, splash, statusbar, systempaste
+from . import closedwindows, followmenu, inputstate, pentool, qtlang, splash, statusbar, systempaste
 from .. import cachelimit, pathfollow
 from .. import textvars, vector, soundedit
 from .node_editor import NodeEditor
@@ -392,6 +392,34 @@ def repaired_note(parent, path):
                         .format(lines=lines, path=path))
 
 
+class _ClipNumber(followmenu.Follower):
+    """Number prop of clips ids of the open level, for the menu of what it can follow."""
+
+    def __init__(self, win, ids, prop, have):
+        self.win, self.ids, self.prop, self.have = win, ids, prop, have
+
+    def put(self, what, label="綁定全局參數"):
+        self.win.set_prop_exprs(label, self.ids, self.prop, what)
+
+    def bind(self, name):
+        self.win.bind_rack(self.ids, self.prop, name)
+
+    def bind_new(self):
+        self.win.new_rack_and_bind(self.ids, self.prop)
+
+    def ask_expression(self):
+        self.win.ask_prop_expr(self.ids, self.prop)
+
+    def ask_lfo(self):
+        self.win.ask_prop_lfo(self.ids, self.prop)
+
+    def copy_lfo(self):
+        self.win.copy_prop_lfo(self.ids[0], self.prop)
+
+    def paste_lfo(self):
+        self.win.paste_prop_lfo(self.ids, self.prop)
+
+
 class MainWindow(QMainWindow):
     taskCall = Signal(object, object)          # (function, argument): run on the UI thread
     shaderCompile = Signal(str, bool)          # (filter name, finished): a node's shader is being compiled (by the player's thread)
@@ -651,9 +679,9 @@ class MainWindow(QMainWindow):
         ins.menu_extender = self.number_menu
         ins.vizEdited.connect(lambda ids, fields: self.apply_each("Audio Visualizer", lambda lvl, cid: edit.set_viz(lvl, cid, **fields), ids,
                                                                    merge=("viz", tuple(ids), tuple(sorted(fields)))))
-        ins.exprChosen.connect(lambda ids, prop, text: self.apply_each("綁定全局參數", edit.set_prop_expr, ids, prop, text))
+        ins.exprChosen.connect(lambda ids, prop, text: self.set_prop_exprs("綁定全局參數", ids, prop, text))
         ins.rack_names = lambda: [p["name"] for p in rack.params(self.proj)] if self.proj else []
-        ins.exprCleared.connect(lambda ids, prop: self.apply_each("清除表達式", edit.set_prop_expr, ids, prop, ""))
+        ins.exprCleared.connect(lambda ids, prop: self.set_prop_exprs("清除表達式", ids, prop, ""))
         ins.keyToggled.connect(self.on_key_toggled)
         ins.easingChosen.connect(self.on_easing)
         ins.paramReset.connect(lambda ids, pids: self.apply_each(
@@ -747,6 +775,7 @@ class MainWindow(QMainWindow):
         ks.addAtPlayhead.connect(self.add_key_at_playhead)
         ks.keyJump.connect(self.jump_key)
         ks.bakeRequested.connect(self.on_bake_expr)
+        ks.sheet.menu_extender = self.number_menu
         ks.extrapChanged.connect(lambda cid, g, k, mode: self.on_extrap(cid, g, k, mode, ks))
         ks.editor.saved_curves = cv.saved_curves
         ks.use_store(lambda k, d: self.settings().value(k, d), lambda k, v: self.settings().setValue(k, v))
@@ -5397,31 +5426,7 @@ class MainWindow(QMainWindow):
         if prop not in components.number_props_of(c) + components.instance_props(c):
             return
         menu.addSeparator()
-        have = (c.get("expr") or {}).get(prop)
-        sub = menu.addMenu(tr("綁定全局參數"))
-        sub.addAction(tr("新增全局參數並綁定…"), lambda: self.new_rack_and_bind(ids, prop))
-        names = [p["name"] for p in rack.params(self.proj) if rack.kind_of(p) in rack.NUMERIC]
-        vectors = [p for p in rack.params(self.proj) if rack.kind_of(p) in rack.SIZES]
-        if names or vectors:
-            sub.addSeparator()
-        for n in names:
-            sub.addAction(n, lambda n=n: self.bind_rack(ids, prop, n))
-        for p in vectors:                              # (one of a vector's numbers, as it is)
-            parts = sub.addMenu(p["name"])
-            for i, axis in enumerate("XYZ"[:rack.SIZES[rack.kind_of(p)]]):
-                text = f"{p['name']}[{i}]"
-                parts.addAction(tr("{axis}　{text}").format(axis=axis, text=text), lambda text=text: self.apply_each("綁定全局參數", edit.set_prop_expr,
-                                                                                  ids, prop, text))
-        if mapping.is_mapping(have) and have.get("src"):
-            menu.addAction(tr("映射…（{v}）").format(v=mapping.label(have)), lambda: self.bind_rack(ids, prop, have["src"]))
-        menu.addAction(tr("自訂表達式…"), lambda: self.ask_prop_expr(ids, prop))
-        menu.addAction(tr("LFO…（{v}）").format(v=lfo.label(have)) if lfo.is_lfo(have) else "LFO…", lambda: self.ask_prop_lfo(ids, prop))
-        if lfo.is_lfo(have):
-            menu.addAction(tr("複製 LFO"), lambda: self.copy_prop_lfo(ids[0], prop))
-        if lfodialog.copied is not None:
-            menu.addAction(tr("貼上 LFO"), lambda: self.paste_prop_lfo(ids, prop))
-        if have:
-            menu.addAction(tr("解除綁定／清除表達式"), lambda: self.apply_each("清除表達式", edit.set_prop_expr, ids, prop, ""))
+        followmenu.add_items(menu, self.proj, _ClipNumber(self, ids, prop, (c.get("expr") or {}).get(prop)))
         comp = self.open_component()
         if comp is not None:
             sub = menu.addMenu(tr("設為元件參數"))
@@ -5436,6 +5441,24 @@ class MainWindow(QMainWindow):
             if mine:
                 menu.addAction(tr("解除元件參數「{names}」").format(names=tr("、", "list").join(dict.fromkeys(p["name"] for _c, p in mine))),
                                lambda: self.unbind_params(pairs))
+
+    def same_props(self, ids, prop):
+        """[(clip id, its prop)] of number prop of clip ids[0] on each of clips ids that has it (an effect's: the one at the same place in
+        each chain, whose id is another)."""
+        level = self.container()
+        c0 = edit.find(level, ids[0])[1]
+        out = []
+        for cid in ids:
+            c = edit.find(level, cid)[1]
+            mine = components.prop_in(c0, prop, c)
+            if mine is not None and mine in components.number_props_of(c) + components.instance_props(c):
+                out.append((cid, mine))
+        return out
+
+    def set_prop_exprs(self, label, ids, prop, text):
+        """text (an expression, a 映射, an LFO; "": none) is what number prop of clips ids follows."""
+        pairs = self.same_props(ids, prop)
+        self.apply(label, lambda level: [edit.set_prop_expr(level, cid, pr, text) for cid, pr in pairs])
 
     def link_pairs(self, ids, prop):
         """[(clip id, its prop)] of prop of clip ids[0] on each of clips ids (a filter's: the one at the same place in each chain)."""
@@ -5523,7 +5546,7 @@ class MainWindow(QMainWindow):
         out = mapdialog.ask_mapping(self, tr("綁定：{v}").format(v=components.prop_label(c, prop)), m, tr("全局參數「{name}」").format(name=name),
                                     None if x is None else float(x), vals, self.field_range(c, prop))
         if out is not None:
-            self.apply_each("綁定全局參數", edit.set_prop_expr, ids, prop, out)
+            self.set_prop_exprs("綁定全局參數", ids, prop, out)
 
     def new_rack_and_bind(self, ids, prop):
         """新增全局參數並綁定: a rack parameter with the number's value now, and the number follows it."""
@@ -5547,12 +5570,13 @@ class MainWindow(QMainWindow):
                                     tr("新的全局參數「{name}」").format(name=name), cur, {name: cur}, self.field_range(c, prop))
         if out is None:
             return
+        pairs = self.same_props(ids, prop)
 
         def fn(root):
             edit.add_rack_param(root, name, cur)
             level = self.container(root)
-            for cid in ids:
-                edit.set_prop_expr(level, cid, prop, out)
+            for cid, pr in pairs:
+                edit.set_prop_expr(level, cid, pr, out)
         self.apply_root("新增全局參數並綁定", fn)
 
     def ask_prop_expr(self, ids, prop):
@@ -5568,17 +5592,18 @@ class MainWindow(QMainWindow):
             note=tr("value 是這個數字原本的值（關鍵幀的結果）；time 是片段內的秒數、progress 是 0–1 的進度；"
                  "全局參數直接寫名字。例：value + wiggle(2, 30)、100 * Math.abs(Math.sin(time))。"))
         if text is not None:
-            self.apply_each("表達式", edit.set_prop_expr, ids, prop, "" if text == "value" else text)
+            self.set_prop_exprs("表達式", ids, prop, "" if text == "value" else text)
 
     def ask_prop_lfo(self, ids, prop):
         """LFO…: the number swings along a wave of its own (lfo.py), asked for now. Several clips: a field they do
         not agree on shows "--", and only the fields changed are written (each keeps its own for the rest)."""
-        specs = []
-        for cid in ids:
+        specs, pairs = [], self.same_props(ids, prop)
+        ids = [cid for cid, _pr in pairs]
+        for cid, pr in pairs:
             c = edit.find(self.container(), cid)[1]
-            have = (c.get("expr") or {}).get(prop)
-            lo, hi = self.field_range(c, prop)
-            specs.append(have if lfo.is_lfo(have) else lfo.make(offset=components.number_at(c, prop, 0), amp=(hi - lo) / 10))
+            have = (c.get("expr") or {}).get(pr)
+            lo, hi = self.field_range(c, pr)
+            specs.append(have if lfo.is_lfo(have) else lfo.make(offset=components.number_at(c, pr, 0), amp=(hi - lo) / 10))
         c = edit.find(self.container(), ids[0])[1]
         seconds = project.expr_time(c, prop, 0, c["duration_us"])[1] / US
 
@@ -5589,12 +5614,11 @@ class MainWindow(QMainWindow):
         out = self.while_live("lfo", lambda live: lfodialog.ask_lfo_each(
             self, tr("LFO：{v}").format(v=components.prop_label(c, prop)), specs,
             tr("這個數字會跟著低頻振盪器擺動（時間是片段內的秒數）：數字 = 偏移 ± 振幅 × 波形。"), clip=True,
-            live=lambda got: live([(cid, "expr", prop, sp) for cid, sp in zip(ids, got)]), seconds=seconds, now=now,
+            live=lambda got: live([(cid, "expr", pr, sp) for (cid, pr), sp in zip(pairs, got)]), seconds=seconds, now=now,
             transport=self.dialog_transport(), beats=lambda: self.lfo_beats(ids), controls=self.lfo_controls(),
             by=rack.Moments(self.view(), edit.abs_start(self.container(), ids[0]) - project.expr_time(c, prop, 0, 0)[0])))
         if out is not None:
-            by = dict(zip(ids, out))
-            self.apply("LFO", lambda level: [edit.set_prop_expr(level, cid, prop, by[cid]) for cid in ids])
+            self.apply("LFO", lambda level: [edit.set_prop_expr(level, cid, pr, sp) for (cid, pr), sp in zip(pairs, out)])
 
     def copy_prop_lfo(self, cid, prop):
         c = edit.find(self.container(), cid)[1]
@@ -5604,13 +5628,15 @@ class MainWindow(QMainWindow):
 
     def paste_prop_lfo(self, ids, prop):
         """The LFO copied, on this number of clips ids: about where each one's number is, as far of its range as it went of its own."""
+        pairs = self.same_props(ids, prop)
+
         def paste(level):
-            for cid in ids:
+            for cid, pr in pairs:
                 c = edit.find(level, cid)[1]
-                have = (c.get("expr") or {}).get(prop)
-                centre = have["offset"] if lfo.is_lfo(have) and not have.get("rel") else components.number_at(c, prop, 0)
-                lo, hi = self.field_range(c, prop)
-                edit.set_prop_expr(level, cid, prop, lfodialog.paste_lfo(centre, hi - lo, True, (self.level_key(), edit.abs_start(level, cid) / US)))
+                have = (c.get("expr") or {}).get(pr)
+                centre = have["offset"] if lfo.is_lfo(have) and not have.get("rel") else components.number_at(c, pr, 0)
+                lo, hi = self.field_range(c, pr)
+                edit.set_prop_expr(level, cid, pr, lfodialog.paste_lfo(centre, hi - lo, True, (self.level_key(), edit.abs_start(level, cid) / US)))
 
         self.apply("貼上 LFO", paste)
 
