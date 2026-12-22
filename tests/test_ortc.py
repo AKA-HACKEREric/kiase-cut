@@ -48,6 +48,18 @@ class Telemetry(unittest.TestCase):
             matting.runtime()
             self.assertEqual(os.environ.get("ORT_DISABLE_TELEMETRY"), "1")
 
+    def test_the_package_is_told_too(self):
+        """The Windows package does not know the variable: its events are stopped by the call only."""
+        package = mock.Mock()
+        with mock.patch.dict(os.environ), mock.patch.dict(sys.modules, {"onnxruntime": package}):
+            self.assertIs(matting.runtime(), package)
+        package.disable_telemetry_events.assert_called_with()
+
+    @unittest.skipUnless(LIBRARY, "no onnxruntime package")
+    def test_the_package_has_the_call(self):
+        self.assertTrue(callable(onnxruntime.disable_telemetry_events))
+        self.assertIs(matting.runtime(), onnxruntime)
+
 
 @unittest.skipUnless(LIBRARY, "no onnxruntime package with a library of its own")
 class SameAsThePackage(unittest.TestCase):

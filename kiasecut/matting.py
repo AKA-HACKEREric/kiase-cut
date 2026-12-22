@@ -135,14 +135,17 @@ def download_model(key, progress=None, cancelled=None):
 def runtime():
     """onnxruntime, or its C library by ourselves where there is no Python package of it (Android: ortc.py); None without either.
 
-    Microsoft's builds send usage events home unless they are told not to: this has to be said before the library is loaded, then
-    neither the sender nor its device number is made (its Privacy.md). AI 去背 promises that nothing leaves the computer."""
+    Microsoft's builds report how they are used unless they are told not to (its Privacy.md), and AI 去背 promises that nothing
+    leaves the computer. There are two ways, each with its own switch: the Linux, macOS and Android builds send events over the
+    network, stopped by the variable, which has to be set before the library is loaded; the Windows package has no sender but
+    writes events for Windows itself to collect (ETW), does not know the variable and is stopped by the call."""
     os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     try:
         import onnxruntime
-        return onnxruntime
     except ImportError:
-        return ortc if ortc.available() else None
+        return ortc if ortc.available() else None               # (ortc makes the call itself)
+    onnxruntime.disable_telemetry_events()
+    return onnxruntime
 
 
 def available():
