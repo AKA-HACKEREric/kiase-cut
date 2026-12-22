@@ -19,6 +19,7 @@ send's: {"gain"}) is what they follow, in the units the mixer shows (channel_num
 The signal's way is soundgraph.py's.
 """
 import math
+import uuid
 
 import numpy as np
 
@@ -281,19 +282,29 @@ KEYWORDS = {"gain": "volume 音量", "highpass": "高通 low cut", "lowpass": "�
             "exciter": "高頻 激勵 harmonics", "tape": "磁帶 analog 類比", "crusher": "bitcrusher lofi 壓碎"}
 
 
-# 聲道: how a clip's two channels are rearranged before its 內建 EQ (clip["channels"], absent = 正常)
+# 聲道: how a clip's two channels are rearranged before its effects (clip["channels"], absent = 正常)
 CHANNEL_MODES = [("normal", "正常"), ("l2r", "左聲道複製到右"), ("r2l", "右聲道複製到左"), ("swap", "左右交換"),
                  ("mono", "單聲道混合"), ("left", "只留左聲道（右靜音）"), ("right", "只留右聲道（左靜音）")]
-BUILTIN_EQ = "builtin-eq"        # the id of the entry a clip's 內建 EQ (clip["eq"]) runs as
+BUILTIN_EQ = "builtin-eq"        # the id a 內建 EQ kept apart (take_in_eq) runs as, where a clip has not been brought up to date
 
 
-def eq_of(c):
-    """The 內建 EQ of a clip as an effect entry (the same parameters as the 參數等化器), or None when it is off or
-    not there. clip["eq"] = {"enabled": bool (default true), "params": {name: number}}."""
-    one = c.get("eq")
-    if not one or not one.get("enabled", True):
-        return None
-    return {"id": BUILTIN_EQ, "effect": "eq", "params": one.get("params") or {}}
+def clip_eq(c):
+    """The EQ the properties show and edit (屬性's 等化器): the 參數等化器 that is first in the clip's chain, as its entry - or None."""
+    chain = c.get("sound_effects") or ()
+    return chain[0] if chain and chain[0].get("effect") == "eq" else None
+
+
+def take_in_eq(c):
+    """A clip of before 2026-12-23 kept its 內建 EQ apart (clip["eq"] = {"enabled", "params"}), run before its chain: now it is the first
+    effect of the chain. It sounds the same."""
+    one = c.pop("eq", None)
+    if not one:
+        return
+    e = new_effect("eq", "s" + uuid.uuid4().hex[:8])
+    e["params"].update(one.get("params") or {})
+    if not one.get("enabled", True):
+        e["enabled"] = False
+    c.setdefault("sound_effects", []).insert(0, e)
 
 
 def channels_of(c):
@@ -320,9 +331,10 @@ def arrange(x, mode):
 
 
 def own_chain(c):
-    """The effects a clip runs: its 內建 EQ, then its own chain."""
-    eq = eq_of(c)
-    return ([eq] if eq else []) + list(c.get("sound_effects") or ())
+    """The effects a clip runs."""
+    old = c.get("eq")
+    first = [{"id": BUILTIN_EQ, "effect": "eq", "params": old.get("params") or {}}] if old and old.get("enabled", True) else []
+    return first + list(c.get("sound_effects") or ())
 
 
 def curve_value(v, t_us):
