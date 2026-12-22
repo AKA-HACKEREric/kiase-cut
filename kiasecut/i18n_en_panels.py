@@ -179,6 +179,7 @@ TEXTS = {
         "Keep the sound's pitch when the speed changes (no tape-like highs and lows), in preview and export.\n"
         "Works with a speed curve too; where it plays backwards or stands still the pitch follows the speed",
     "曲線變速": "Speed curve",
+    "速度曲線 ×": "Speed curve ×",
     "速度沿著片段變化（像剪映的曲線變速）：在下面的曲線上拉點，這裡快、那裡慢；\n播放的還是同一段素材，片段的長度跟著變；聲音的音高跟著速度，勾「保持音高」就不變":
         "The speed changes along the clip: drag points on the curve below, fast here and slow there.\n"
         "The same footage plays and the clip's length follows; the sound's pitch follows the speed unless Keep pitch is ticked",

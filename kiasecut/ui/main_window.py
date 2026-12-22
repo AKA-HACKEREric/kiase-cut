@@ -742,6 +742,7 @@ class MainWindow(QMainWindow):
         self.keysheet = KeySheet()                      # 關鍵幀 (keysheet.py): the key sheet, the curve editor behind a button
         ks = self.keysheet
         ks.keysChanged.connect(lambda cid, changes, final: self.on_curve_keys(cid, changes, final, ks))
+        ks.speedCurveChanged.connect(lambda cid, pts: self.apply_each("曲線變速", edit.set_speed_curve, [cid], pts))
         ks.seekRequested.connect(self.seek_clip_time)
         ks.addAtPlayhead.connect(self.add_key_at_playhead)
         ks.keyJump.connect(self.jump_key)
