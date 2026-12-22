@@ -20,7 +20,7 @@ from PySide6.QtGui import QTransform
 
 import numpy as np
 
-from . import assets, camera, curves, parenting, project, rack, vector
+from . import assets, camera, curves, numberinfo, parenting, project, propexpr, rack, vector
 
 FIELDS = ("path_id", "path_progress", "path_rotate", "path_loop", "path_reverse", "path_shift")
 NOT_PATHS = ("solid", "gradient", "empty", "grid")
@@ -277,6 +277,30 @@ def _apply(c, p, W, H, fps):
         tf["rotation"] = {"keys": rs}
 
 
+def _drive(c, names_at, fps):
+    """The expression, 映射 or LFO follower c's 路徑進度 / 離路徑距離 has written down as numbers at every frame (c: a private
+    copy's; names_at(T): what the global parameters are at its level's time T): where it is on the path is worked out from them."""
+    mine = {k: v for k, v in (c.get("expr") or {}).items() if k in numberinfo.FOLLOWING}
+    if not mine:
+        return
+    one = {k: v for k, v in c.items() if k not in ("links", "effects", "mask", "backdrop", "compound", "tracks")}
+    one["expr"] = mine
+    dur = max(int(c.get("duration_us") or 0), 1)
+    step = max(1_000_000 / max(fps, 1.0), dur / MAX_KEYS)
+    times = [int(i * step) for i in range(int(dur / step) + 1)]
+    if times[-1] < dur:
+        times.append(dur)
+    got = [propexpr.at(one, t, names_at(c["start_us"] + t))["transform"] for t in times]
+    tf = c["transform"]
+    for prop in mine:
+        k = prop.split(".", 1)[1]
+        vals = [float(curves.value(g.get(k, 0.0), t)) for t, g in zip(times, got)]
+        tf[k] = vals[0] if max(vals) - min(vals) < 1e-9 else {"keys": [[t, v, 0.0, 0.0, 0.0, 0.0] for t, v in zip(times, vals)]}
+    c["expr"] = {k: v for k, v in c["expr"].items() if k not in mine}
+    if not c["expr"]:
+        del c["expr"]
+
+
 def _shifted(param, d):
     """A number or curve with d added to every value."""
     if curves.is_animated(param):
@@ -325,6 +349,7 @@ def resolve(root):
                 c.setdefault("transform", {})["_followed"] = True
             elif tf and tf.get("path_id"):
                 found = True
+                _drive(c, lambda T: rack.values(root, T), fps)
                 _apply(c, by_id.get(tf["path_id"]), W, H, fps)
                 tf["_followed"] = True
                 for k in FIELDS:
