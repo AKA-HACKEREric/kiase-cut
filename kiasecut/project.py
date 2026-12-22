@@ -880,7 +880,8 @@ def sounds(track, tracks, level=(), solo=None):
         return 0.0
     if (any_solo(tracks, level) if solo is None else solo) and not track.get("solo"):
         return 0.0
-    return float(curves.max_abs(track.get("gain", 1.0)))
+    most = float(curves.max_abs(track.get("gain", 1.0)))
+    return most or (1.0 if (track.get("expr") or {}).get("gain") else 0.0)       # (one all the way down may be brought up by an LFO)
 
 
 def expr_time(c, prop, t_us, dur_us):

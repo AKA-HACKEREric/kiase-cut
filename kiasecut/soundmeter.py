@@ -55,7 +55,7 @@ RANGES = {"lo_hz": (LO_HZ, HI_HZ), "hi_hz": (LO_HZ, HI_HZ), "floor_db": (MIN_DB,
 # what of a clip and of a track or bus has a say in the sound (all a signature and a tap look at)
 CLIP_KEYS = ("id", "type", "start_us", "duration_us", "source_start_us", "speed", "speed_curve", "keep_pitch", "volume",
              "fade_in_us", "fade_out_us", "normalize", "freeze", "audio_stream", "sound_effects", "eq", "channels")
-CHANNEL_KEYS = ("id", "kind", "gain", "pan", "muted", "routes", "output", "sends", "sound_effects", "reference")
+CHANNEL_KEYS = ("id", "kind", "gain", "pan", "muted", "expr", "routes", "output", "sends", "sound_effects", "reference")
 
 
 class MeterError(Exception):
@@ -313,7 +313,7 @@ def _copy_clip(root, c, entries, depth):
         inner["tracks"].append(one)
     inner["buses"] = [_copy_channel(b, entries) for b in comp.get("buses") or ()]
     master = comp.get(soundfx.MASTER) or {}
-    inner["master"] = _copy_master(master)
+    inner["master"] = _copy_master(master, entries)
     entries += _entries(inner["master"]["sound_effects"])
     out["compound"] = inner
     if project.is_group(c):
@@ -321,17 +321,20 @@ def _copy_clip(root, c, entries, depth):
     return out
 
 
-def _copy_master(h):
+def _copy_master(h, entries):
     out = {"sound_effects": copy.deepcopy(h.get("sound_effects") or [])}
     if curves.is_animated(h.get("gain")):
         out["gain"] = copy.deepcopy(h["gain"])
+        if h.get("expr"):
+            out["expr"] = copy.deepcopy(h["expr"])
+            entries.append(out)
     return out
 
 
 def _copy_channel(h, entries):
     out = {k: copy.deepcopy(h[k]) for k in CHANNEL_KEYS if k in h}
-    entries += _entries(out.get("sound_effects"))
-    return out
+    entries += _entries(out.get("sound_effects")) + [d for d in (out, *(out.get("routes") or ())) if d.get("expr")]     # (its fader's, 聲像's
+    return out                                                                                                    # and lines' expressions too)
 
 
 def holder(root, level):
@@ -414,7 +417,7 @@ def snapshot(root, level, channel):
     buses = [one(b, False) for b in comp.get("buses") or ()]
     master = {}
     if soundfx.MASTER in wanted:
-        master = _copy_master(comp.get(soundfx.MASTER) or {})
+        master = _copy_master(comp.get(soundfx.MASTER) or {}, entries)
         entries += _entries(master["sound_effects"])
     view = {"fps": root.get("fps", 30.0), "tracks": tracks, "buses": buses, "master": master, "compounds": {},
             "rack": copy.deepcopy(root.get("rack") or []), "meter_channels": True,

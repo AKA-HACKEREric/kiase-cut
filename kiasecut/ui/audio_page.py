@@ -805,6 +805,8 @@ class Strip(QFrame):
             self.pan.setPrefix(tr("聲像 "))
             self.pan.lineEdit().setTextMargins(4, 0, 0, 0)
             self.pan.edited.connect(self.pan_set)
+            self.pan.lineEdit().setContextMenuPolicy(Qt.CustomContextMenu)
+            self.pan.lineEdit().customContextMenuRequested.connect(lambda at: self.lane_menu(self.pan.lineEdit(), at, "pan"))
             row = QHBoxLayout()
             row.setSpacing(2)
             row.addWidget(self.pan, 1)
@@ -835,6 +837,9 @@ class Strip(QFrame):
         row.setSpacing(2)
         row.addWidget(self.db, 1)
         self.gain_key = self.key_button("gain")
+        for w in (self.fader, self.db):
+            w.setContextMenuPolicy(Qt.CustomContextMenu)
+            w.customContextMenuRequested.connect(lambda at, w=w: self.lane_menu(w, at, "gain"))
         row.addWidget(self.gain_key)
         lay.addLayout(row)
         self.mute = self.solo = None
@@ -899,6 +904,9 @@ class Strip(QFrame):
         lane = (*self.target, what)
         menu.addAction(tr("加上 / 移除關鍵幀"), lambda: self.page.win.sound_auto.toggle(lane))
         menu.addAction(tr("在時間線顯示自動化線"), lambda: self.page.win.timeline.auto.show([lane]))
+        if soundauto.can_follow(lane):
+            menu.addSeparator()
+            sound_follow.add_lane_items(menu, self.page.win, lane)
         menu.exec(widget.mapToGlobal(at))
 
     def mute_menu(self, at):
@@ -1015,6 +1023,8 @@ class Strip(QFrame):
             here = keyed and edit.key_at(route["gain"], page.level_time()) is not None
             menu.addAction(tr("移除這裡的關鍵幀") if here else tr("在播放頭加關鍵幀"), lambda: page.edit_target(
                 first, "送出量關鍵幀", soundedit.toggle_route_key, dest, page.level_time()))
+            menu.addSeparator()
+            sound_follow.add_lane_items(menu, page.win, (*first, "send:" + dest))
         menu.exec(at)
 
     def rename(self):
@@ -1123,6 +1133,20 @@ class Strip(QFrame):
         if not self.fader.isSliderDown():
             self.show_gain(auto.shown(lane("gain")))
         self.mark_key(self.gain_key, auto.param(lane("gain")), t)
+        self.mark_followed(self.db, lane("gain"), "QLabel", "QLabel { font-family: Consolas, monospace; }")
+        if self.kind != "master":
+            self.mark_followed(self.pan, lane("pan"), "QDoubleSpinBox")
+
+    def mark_followed(self, field, lane, kind, sheet=""):
+        """The fader's number or 聲像 outlined, and saying so, while it follows something."""
+        source = soundauto.followed(self.page.level(), lane)
+        if source == getattr(field, "follows", None):
+            return
+        if not hasattr(field, "follows"):
+            field.own_tip = field.toolTip()
+        field.follows = source
+        look.set_sheet(field, sheet + (f"{kind} {{ border: 1px solid #e0a030; }}" if source else ""))
+        field.setToolTip(sound_follow.said(source) if source else field.own_tip)
 
     def mark_key(self, button, held, t):
         mark = key_mark(held, t)

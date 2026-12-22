@@ -3416,6 +3416,8 @@ def _left_behind(level, t, c, comp):
     if soundfx.own_chain(c) or soundfx.channels_of(c) != "normal" or comp.get("buses") or (comp.get("master") or {}).get("sound_effects") \
             or curves.is_animated((comp.get("master") or {}).get("gain")):
         out.append(tr("聲音效果和混音"))
+    if any(d.get("expr") for ct in comp.get("tracks") or () for d in (ct, *(ct.get("routes") or ()))):     # (they count the time of the compound)
+        out.append(tr("軌道的表達式和 LFO"))
     after = next((k for k in t["clips"] if k["start_us"] == end(c)), {})
     if c.get(transitions.KEY) or after.get(transitions.KEY):
         out.append(tr("轉場"))
@@ -3558,7 +3560,7 @@ def expand_compound(root, level, clip_id):
             free = free_range(x, c["start_us"], end(c)) is not None        # (all the time the clip showed: the next one goes over it)
             dst = x if x["kind"] == ct["kind"] and _plain_track(x) and free else None
         if dst is None:
-            for k in ("solo", "muted", "hidden", "reference", "routes", "output", "sends", "pan"):      # (as the clip's track had it)
+            for k in ("solo", "muted", "hidden", "reference", "routes", "output", "sends", "pan", "expr"):      # (as the clip's track had it)
                 if t.get(k) not in (None, False) and not extra.get(k):
                     extra[k] = copy.deepcopy(t[k])
             if t.get("sound_effects"):
@@ -7178,6 +7180,8 @@ def rename_rack_param(root, rid, name):
         for _path, e in soundfx.entries(chain):
             if e.get("expr"):
                 e["expr"] = {k: rack.rename_expr(x, old, name) for k, x in e["expr"].items()}
+    for d in soundfx.channel_exprs(root):                # (tracks', buses' and lines' faders)
+        d.update({k: rack.rename_expr(x, old, name) for k, x in d.items()})
     for c in rack.clips_with_exprs(root):
         if c.get("expr"):
             c["expr"] = {k: rack.rename_expr(x, old, name) for k, x in c["expr"].items()}

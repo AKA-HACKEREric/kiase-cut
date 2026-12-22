@@ -134,6 +134,7 @@ class Channel:
     def __init__(self, cid, kind, holder, name):
         self.id, self.kind, self.holder, self.name = cid, kind, holder, name
         self.clips, self.chain = [], []
+        self.driven = bool(holder.get("expr")) or any(r.get("expr") for r in holder.get("routes") or ())    # (a number of it follows something)
         self.off = False                    # muted all along, another one soloed, or a 參考 track out of level
         self.routes = []                    # [(channel id, send entry or None: the output)]
         self.in_latency = self.latency = 0
@@ -143,12 +144,13 @@ class Channel:
         """Whether it is off at time t_us of its level."""
         return self.off or bool(curves.value(self.holder.get("muted"), t_us))
 
-    def fader(self, t_us):
-        """推桿 at time t_us, 0 when off. The master's: only one with keyframes is its own (soundfx.master_gain)."""
+    def fader(self, t_us, names=None):
+        """推桿 at time t_us, 0 when off. The master's: only one with keyframes is its own (soundfx.master_gain). names: what the global
+        parameters are then, for one that follows them."""
         gain = self.holder.get("gain", 1.0)
         if self.kind == "master" and not curves.is_animated(gain):
             return 1.0
-        return 0.0 if self.silent(t_us) else max(0.0, float(curves.value(gain, t_us)))
+        return 0.0 if self.silent(t_us) else max(0.0, soundfx.channel_number(self.holder, "gain", 1.0, t_us, names))
 
 
 class Level:
@@ -608,8 +610,9 @@ class Engine:
             x, lat = self._chain(ch.chain, x, pos, ch.in_latency, t_of, posts, post_latency, top)
             before = x
             now = t_of((pos - lat) * US / RATE)
-            fader = ch.fader(now)
-            pan = 0.0 if ch.kind == "master" else max(-1.0, min(1.0, float(curves.value(soundfx.pan_of(ch.holder), now))))
+            names = self.names((pos - lat) * US / RATE) if ch.driven else None
+            fader = ch.fader(now, names)
+            pan = 0.0 if ch.kind == "master" else max(-1.0, min(1.0, soundfx.channel_number(ch.holder, "pan", 0.0, now, names)))
             x = self._ramp(lv.key + ("fader", cid), x, fader * min(1.0, 1.0 - pan), fader * min(1.0, 1.0 + pan))
             posts[cid], post_latency[cid] = x, lat
             if top and self.capture is not None and self.capture[0] == cid:
@@ -618,7 +621,7 @@ class Engine:
                 peak = np.abs(x).max(axis=0)
                 self._remember(self.tap, cid, pos - lat, (float(peak[0]), float(peak[1])))
             for dst, route in ch.routes:
-                db = float(curves.value(route.get("gain", 0.0), now))
+                db = soundfx.channel_number(route, "gain", 0.0, now, names)
                 g = 0.0 if db <= soundfx.SEND_OFF_DB else 10 ** (db / 20)
                 part = x
                 if route.get("pre"):                     # before the fader; a muted channel sends nothing

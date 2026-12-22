@@ -79,6 +79,8 @@ class AutoLanes(QObject):
         self.last = None                    # the lane clicked last: Ctrl+V pastes into it
         self.mutes = {}                     # track id -> 靜音 at the playhead, of those with keyframes
         self.texts, self.told = {}, 0.0     # lane -> the number in its header
+        self.follow_items = None            # f(menu, lane): adds what its number can follow (the window's: sound_follow.add_lane_items)
+        self.said = str                     # what a number follows, in words
 
     # -- what shows ---------------------------------------------------------------------------------
     @property
@@ -682,6 +684,9 @@ class AutoLanes(QObject):
                 menu.addSeparator()
                 menu.addAction(tr("選取這條線的所有點"), lambda: self.select_lane(s))
                 menu.addAction(tr("清除這條線的關鍵幀"), lambda: self.clear(s))
+            if self.follow_items is not None and soundauto.can_follow(s.lane):
+                menu.addSeparator()
+                self.follow_items(menu, s.lane)
             menu.addSeparator()
         sub = menu.addMenu(tr("自動化線")) if menu.actions() else menu
         self.fill_menu(sub, s.lane[:2])
@@ -819,7 +824,8 @@ class AutoLanes(QObject):
         d = self.tl.drag
         if d and "shown" in d and d.get("lane") == s.lane:
             return s.spec.text(d["shown"])
-        return s.spec.text(self._value_now(s))
+        source = soundauto.followed(self.proj, s.lane)            # (what makes another number of it: said beside its own)
+        return s.spec.text(self._value_now(s)) + (f"　← {self.said(source)}" if source else "")
 
     # -- painting ----------------------------------------------------------------------------------------
     def _seen(self, y, h):
@@ -1031,7 +1037,10 @@ class AutoLanes(QObject):
         text = self._head_text(s)
         self.texts[s.lane] = text
         if s.h >= 42:
-            p.drawText(QRectF(10, s.y + 22, key.left() - 14, BTN), Qt.AlignVCenter, text)
+            if "←" in text:
+                p.setPen(theme.q("info"))
+            p.drawText(QRectF(10, s.y + 22, key.left() - 14, BTN), Qt.AlignVCenter,
+                       p.fontMetrics().elidedText(text, Qt.ElideRight, int(key.left() - 14)))
         here = edit.key_at(s.param, self.now(s)) is not None if curves.is_animated(s.param) else False
         c = key.center()
         k = 4.5
@@ -1046,6 +1055,8 @@ class AutoLanes(QObject):
         if got is None:
             return None
         what, s, _more = got
+        source = soundauto.followed(self.proj, s.lane) if what == "name" else None
         return {"button": tr("在軌道下面顯示／收起自動化線；右鍵選要顯示的參數"), "head": tr("顯示／收起自動化線；右鍵選要顯示的參數"),
                 "close": tr("收起這條自動化線（關鍵幀還在）"), "key": tr("在播放頭加上 / 移除關鍵幀"),
-                "name": tr("{name}\n按一下選要顯示的參數").format(name=s.spec.title) if what == "name" else ""}.get(what)
+                "name": tr("{name}\n按一下選要顯示的參數").format(name=s.spec.title + (f"\n{self.said(source)}" if source else ""))
+                if what == "name" else ""}.get(what)

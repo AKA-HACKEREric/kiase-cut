@@ -1,5 +1,6 @@
 """One menu of what a number can follow (followmenu.py): a clip's number, an effect's, a sound effect's and a sound node's have the same
 items; sound numbers take LFOs; several clips get theirs on the alike effect of each; the 關鍵幀 panel's rows have it as well."""
+import copy
 import os
 import sys
 import unittest
@@ -146,6 +147,112 @@ class SoundTests(unittest.TestCase):
         self.assertGreater(first, 5 * second)                                       # (0 dB, then -40 dB)
 
 
+class ChannelTests(unittest.TestCase):
+    """推桿, 聲像, what a line sends and the master's volume follow expressions and LFOs, in the units the mixer shows."""
+
+    def setUp(self):
+        from kiasecut import audiomix, soundauto
+        self.auto, self.audiomix = soundauto, audiomix
+        self.p = make()
+        self.track = next(t for t in self.p["tracks"] if any(c["id"] == "c1" for c in t["clips"]))
+        self.c = edit.find(self.p, "c1")[1]
+        self.lane = ("track", self.track["id"], "gain")
+        self.eng = None
+
+    def heard(self, seconds=1.0, at=0.0):
+        """[loudest of left, right] of each tenth of a second from `at` into the clip on."""
+        from kiasecut import soundgraph
+        R = self.audiomix.RATE
+        tone = np.full((R * 4, 2), 8000, np.int16)
+
+        def source(clip, s, win, rate):
+            src = self.audiomix.Source_of(clip, s, win, rate)
+            src.pcm, src.offset = (tone if clip["id"] == "c1" else tone[:0]), 0
+            return src
+        eng = soundgraph.Engine(source)
+        eng.set_view(self.p)
+        a = round((self.c["start_us"] / S + at) * R)
+        out = eng.render(a, a + round(seconds * R))
+        return np.array([np.abs(out[i:i + R // 10]).max(axis=0) for i in range(0, len(out) - 10, R // 10)])
+
+    def test_a_fader_in_db(self):
+        flat = self.heard()
+        self.auto.follow(self.p, self.p, self.lane, "-20")
+        self.assertTrue(soundfx.used(self.p))                                     # (it needs the engine now)
+        self.assertLess(np.abs(self.heard()[2:] / flat[2:] - 0.1).max(), 0.01)
+        soundedit.set_gain(self.p, self.lane[:2], 0.5)
+        self.auto.follow(self.p, self.p, self.lane, "value - 6.0206")              # (its own number: -6.02 dB)
+        self.assertLess(np.abs(self.heard()[2:] / flat[2:] - 0.25).max(), 0.01)
+        self.auto.follow(self.p, self.p, self.lane, "-60")
+        self.assertEqual(self.heard()[3:].max(), 0.0)                              # (the foot of a fader is silence)
+        self.auto.follow(self.p, self.p, self.lane, "")
+        self.assertNotIn("expr", self.track)
+
+    def test_a_silent_fader_brought_up(self):
+        soundedit.set_gain(self.p, self.lane[:2], 0.0)
+        self.assertEqual(project.sounds(self.track, self.p["tracks"]), 0.0)
+        self.auto.follow(self.p, self.p, self.lane, "0")
+        self.assertGreater(self.heard()[3:].min(), 0.1)
+
+    def test_pan_swings_from_side_to_side(self):
+        start = self.c["start_us"] / S
+        self.auto.follow(self.p, self.p, (*self.lane[:2], "pan"), f"time < {start + 0.5} ? -100 : 100")
+        got = self.heard()
+        self.assertEqual(got[2:4, 1].max(), 0.0)
+        self.assertGreater(got[2:4, 0].min(), 0.1)
+        self.assertEqual(got[7:9, 0].max(), 0.0)
+        self.assertGreater(got[7:9, 1].min(), 0.1)
+
+    def test_an_lfo_on_a_line_and_the_master(self):
+        flat = self.heard()
+        self.auto.follow(self.p, self.p, (*self.lane[:2], "send:" + soundfx.MASTER), "-20")
+        self.assertLess(np.abs(self.heard()[2:] / flat[2:] - 0.1).max(), 0.01)
+        self.auto.follow(self.p, self.p, (*self.lane[:2], "send:" + soundfx.MASTER), "")
+        self.assertNotIn("routes", self.track)
+        edit.set_master_gain(self.p, 0.5)
+        master = self.auto.MASTER_LANE
+        self.auto.follow(self.p, self.p, master, "value - 14")                     # (-6 dB of its own)
+        self.assertAlmostEqual(self.auto.value(self.p, self.p, master, 0), 0.5)
+        self.assertLess(np.abs(self.heard()[2:] / flat[2:] - 0.1).max(), 0.01)
+        self.auto.follow(self.p, self.p, master, "")
+        self.assertEqual(self.p["master_gain"], 0.5)                                # (one number of the project again)
+        self.assertFalse(soundfx.used(self.p))
+
+    def test_global_parameters(self):
+        edit.add_rack_param(self.p, "low", -20.0)
+        flat = self.heard()
+        for lane in (self.lane, (*self.lane[:2], "send:" + soundfx.MASTER)):
+            self.auto.follow(self.p, self.p, lane, "low / 2")
+        self.assertEqual(rack.users(self.p, "low"), 2)
+        self.assertLess(np.abs(self.heard()[2:] / flat[2:] - 0.1).max(), 0.01)
+        edit.rename_rack_param(self.p, self.p["rack"][0]["id"], "down")
+        self.assertEqual(rack.users(self.p, "down"), 2)
+        self.assertLess(np.abs(self.heard()[2:] / flat[2:] - 0.1).max(), 0.01)
+
+    def test_a_parameter_that_hears_the_track_cannot_turn_it(self):
+        from kiasecut import soundmeter
+        r = edit.add_rack_param(self.p, "loud", 0.0)
+        edit.set_rack_sound(self.p, r["id"], soundmeter.make(self.p["active_timeline"], self.track["id"]))
+        for what in ("gain", "pan", "send:" + soundfx.MASTER):
+            q = project.link(copy.deepcopy(self.p))
+            if what.startswith("send:"):
+                edit.set_rack_sound(q, r["id"], soundmeter.make(q["active_timeline"], soundfx.MASTER))
+            with self.assertRaises(edit.EditError, msg=what):
+                self.auto.follow(q, q, (*self.lane[:2], what), "loud * 10")
+
+    def test_switches_and_clips_do_not(self):
+        self.assertFalse(self.auto.can_follow((*self.lane[:2], "muted")))
+        self.assertFalse(self.auto.can_follow(("clip", "c1", "gain")))
+        with self.assertRaises(edit.EditError):
+            self.auto.follow(self.p, self.p, (*self.lane[:2], "muted"), "1")
+
+    def test_saved_and_loaded(self):
+        import json
+        self.auto.follow(self.p, self.p, self.lane, lfo.make(amp=3.0))
+        back = project.normalize(json.loads(project.dumps(self.p))) or None
+        self.assertEqual(next(t for t in back["tracks"] if t["id"] == self.track["id"])["expr"], {"gain": lfo.make(amp=3.0)})
+
+
 class WindowTests(unittest.TestCase):
     """The clips' side, in the window."""
 
@@ -219,6 +326,26 @@ class WindowTests(unittest.TestCase):
                     return QPoint(0, 0)
             ks._extrap_menu(E(), n)
         self.assertEqual(got, [(["c0"], "transform.x")])
+
+    def test_a_tracks_lane_and_strip(self):
+        from kiasecut import soundauto
+        w = self.win
+        track = w.proj["tracks"][0]["id"]
+        lane = ("track", track, "gain")
+        menu = QMenu()
+        w.timeline.auto.follow_items(menu, lane)
+        self.assertEqual(texts(menu)[:3], ["綁定全局參數", "自訂表達式…", "LFO…"])
+        one = sound_follow._LaneNumber(w, lane)
+        self.assertEqual((one.current(), one.range), (0.0, (-60.0, 12.0)))
+        one.put(lfo.make(amp=3.0, rate=2.0))
+        self.assertEqual(soundauto.followed(w.container(), lane)["amp"], 3.0)
+        w.timeline.auto.show([lane])
+        self.assertIn("LFO", w.timeline.auto._head_text(w.timeline.auto.found[0]) if w.timeline.auto.found else "LFO")
+        w.do_undo()
+        self.assertIsNone(soundauto.followed(w.container(), lane))
+        menu = QMenu()
+        w.timeline.auto.follow_items(menu, ("track", track, "muted"))
+        self.assertEqual(texts(menu), [])
 
     def test_the_same_words_everywhere(self):
         menu = QMenu()

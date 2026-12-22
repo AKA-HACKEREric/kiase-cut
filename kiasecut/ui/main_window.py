@@ -66,7 +66,7 @@ from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style, searchbox
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
-from . import closedwindows, followmenu, inputstate, pentool, qtlang, splash, statusbar, systempaste
+from . import closedwindows, followmenu, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste
 from .. import cachelimit, pathfollow
 from .. import textvars, vector, soundedit
 from .node_editor import NodeEditor
@@ -1101,6 +1101,8 @@ class MainWindow(QMainWindow):
         tl.clipAction.connect(self.on_clip_action)
         tl.paramBind.connect(self.layer_param_bind)
         self.sound_auto = SoundAuto(self)                    # 自動化線's edits, 邊播邊錄
+        self.timeline.auto.follow_items = lambda menu, lane: sound_follow.add_lane_items(menu, self, lane)
+        self.timeline.auto.said = sound_follow.said
         tl.paramUnbind.connect(self.unbind_params)
         tl.mediaDropped.connect(self.place_media)
         tl.mediaManyDropped.connect(self.place_media_many)
