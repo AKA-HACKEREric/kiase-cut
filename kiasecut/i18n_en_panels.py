@@ -829,6 +829,11 @@ TEXTS = {
     "把時間軸上選取的複合片段（連同它用到的東西）存進 Library，在任何專案都能用：\n拖到時間軸上，或在「複合片段」分頁按右鍵 > 存到 Library":
         "Save the compound selected on the timeline (with what it uses) to the Library, for any project:\ndrag it onto the timeline, or right-click in the Compounds tab > Save to Library",
     "存選取片段的效果": "Save selected clip's effects",
+    "存選取片段的聲音效果": "Save selected clip's sound effects",
+    "把選取的聲音片段的效果鏈存成一個預設；之後拖到有聲音的片段上、按兩下或按右鍵套用": "Save the selected sound clip's effect chain as a preset; then drag it onto a clip with sound, double-click it or right-click it to apply",
+    "聲音效果預設 (*.kcsfx)": "Sound effect presets (*.kcsfx)",
+    "先在時間軸選一個有聲音的片段": "First select a clip with sound on the timeline",
+    "效果預設": "Effect preset",
     "把時間軸上選取的片段身上所有的效果（設定、關鍵幀、範圍都一起）存成一個預設；\n之後拖到片段上、按兩下或按右鍵就能一次套用":
         "Save all the effects of the selected clip (settings, keyframes and ranges too) as one preset.\nLater, drag it onto a clip, double-click or right-click to apply them at once",
 

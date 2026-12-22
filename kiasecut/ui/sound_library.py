@@ -92,8 +92,10 @@ class SoundLibrary(QWidget):
         first = not self.tree.topLevelItemCount()
         self.tree.clear()
         mine = self._top(tr("我的預設（Library）"))
+        folders = {"": mine}
         for name, path in userlib.sound_presets(self.page.library_root()):
-            self._leaf(mine, name, "mine", path)
+            where, _, said = name.rpartition("/")
+            self._leaf(self._folder(folders, where), said, "mine", path, also=where)
         if not mine.childCount():
             note = QTreeWidgetItem(mine, [tr("（用下面的「存成預設…」存一個）")])
             note.setFlags(Qt.NoItemFlags)
@@ -112,6 +114,13 @@ class SoundLibrary(QWidget):
             item = self.tree.topLevelItem(i)
             item.setExpanded(first and i < 2 or item.text(0) in open_)
         self._filter(self.search.text())
+
+    def _folder(self, made, where):
+        """The item of folder `where` ("a/b") under the user's own, made when it is not there yet."""
+        if where not in made:
+            above, _, name = where.rpartition("/")
+            made[where] = QTreeWidgetItem(self._folder(made, above), [name])
+        return made[where]
 
     def _top(self, text):
         item = QTreeWidgetItem(self.tree, [text])

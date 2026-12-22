@@ -583,6 +583,7 @@ class MainWindow(QMainWindow):
         self.ulpanel.saveStyleRequested.connect(self.save_text_style)
         self.ulpanel.saveCompoundRequested.connect(self.save_selected_compound)
         self.ulpanel.savePresetRequested.connect(self.save_effect_preset)
+        self.ulpanel.saveSoundRequested.connect(lambda: self.clip_sound.save_preset_here())
         self.ulpanel.docRequested.connect(self.show_filter_doc)
         self.ulpanel.checkRequested.connect(self.check_filters)
         for key, panel in self.ulpanel.panels.items():
@@ -607,7 +608,7 @@ class MainWindow(QMainWindow):
 
         def mine(keys):
             return MinePage([(k, (cats[k], ul[k])) for k in keys], self.open_settings)
-        self.mine_pages = {"library": mine(("videos", "images", "sounds")), "assets": mine(("textstyles", "shapes")),
+        self.mine_pages = {"library": mine(("videos", "images", "sounds", "soundpresets")), "assets": mine(("textstyles", "shapes")),
                            "vfx": mine(("filters", "presets")), "compounds": mine(("compounds",))}
         store = (lambda k, d: self.settings().value(k, d), lambda k, v: self.settings().setValue(k, v))
         self.browsers = {
@@ -7348,6 +7349,8 @@ class MainWindow(QMainWindow):
                 self.place_library_compound(it["path"], track_id, start_us)
             elif key == "presets":
                 self.use_effect_preset(it["path"], track_id, start_us)
+            elif key == "soundpresets":
+                self.use_sound_preset(it["path"], track_id, start_us)
             elif key == "shapes":
                 self.place_library_shape(it["path"], track_id, start_us)
             else:
@@ -7368,7 +7371,7 @@ class MainWindow(QMainWindow):
         for iid in item_ids:
             if iid.startswith("mu"):                         # the user's Library: media only
                 key, it = self.ulib.find(iid)
-                if it is not None and key not in ("filters", "textstyles", "compounds", "presets", "shapes"):
+                if it is not None and key not in ("filters", "textstyles", "compounds", "presets", "soundpresets", "shapes"):
                     items.append(it)
             else:
                 it = next((i for i in library.lib(self.proj)["items"] if i["id"] == iid), None)
@@ -9905,6 +9908,8 @@ class MainWindow(QMainWindow):
             for key, r in res.items():
                 if ulib.apply(key, r):
                     self.ulpanel.panels[key].set_library(ulib.lib(key))
+                    if key == "soundpresets":
+                        self.refresh_sound_presets()
             self.refresh_user_filters()
             self.watch_userlib()
 
@@ -9963,6 +9968,8 @@ class MainWindow(QMainWindow):
         finally:
             self.ul_epoch += 1
             self.ulpanel.panels[key].set_library(self.ulib.lib(key))
+            if key == "soundpresets":
+                self.refresh_sound_presets()
             self.refresh_user_filters()
             self.watch_userlib()
         return True, result
@@ -10051,7 +10058,7 @@ class MainWindow(QMainWindow):
         "images": N_("圖片 (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.tif *.tiff *.svg)"),
         "sounds": N_("音效 (*.mp3 *.wav *.m4a *.aac *.flac *.ogg *.opus *.wma)"),
         "filters": N_("GLSL 效果 (*.glsl)"), "textstyles": N_("文字樣式 (*.json)"), "compounds": N_("複合片段 (*.kccomp)"),
-        "presets": N_("效果預設 (*.kcfx)"), "shapes": N_("向量圖形 (*.kcpath)")}
+        "presets": N_("效果預設 (*.kcfx)"), "soundpresets": N_("聲音效果預設 (*.kcsfx)"), "shapes": N_("向量圖形 (*.kcpath)")}
 
     def ul_import(self, key, folder):
         files, _ = QFileDialog.getOpenFileNames(self, tr("加入 Library"), "", self.IMPORT_FILTERS[key] + ";;All files (*)")
@@ -10130,6 +10137,8 @@ class MainWindow(QMainWindow):
             menu.addAction(tr("套用到選取的片段"), lambda: self.use_effect_preset(it["path"], "", None, clip_ids=True))
             menu.addAction(tr("放成效果片段（播放頭位置）"), lambda: self.use_effect_preset(it["path"], "", self.edge_us(),
                                                                                   clip_ids=False))
+        elif key == "soundpresets":
+            menu.addAction(tr("套用到選取的片段"), lambda: self.use_sound_preset(it["path"]))
         elif key == "shapes":
             menu.addAction(tr("放到播放頭"), lambda: self.place_library_shape(it["path"], "", self.edge_us()))
         elif key == "textstyles":
@@ -10195,6 +10204,35 @@ class MainWindow(QMainWindow):
         targets = [("clip", i) for i in ids if soundedit.sounding(edit.find(self.container(), i)[1])]
         if targets:
             self.apply("套用聲音效果預設", soundedit.add_presets, targets, entries)
+
+    def use_sound_preset(self, path, track_id="", start_us=None):
+        """A 聲音效果預設 of the Library: its effects added to the clip with sound it was dropped on (track_id, start_us), else to the
+        selected ones."""
+        level = self.container()
+        hit = next((c for t in level["tracks"] if track_id and t["id"] == track_id for c in t["clips"]
+                    if start_us is not None and c["start_us"] <= start_us < edit.end(c)), None)
+        chosen = self.timeline.selected_clips_primary_first()
+        clips = chosen if hit is None or any(c["id"] == hit["id"] for c in chosen) else [hit]
+        targets = [("clip", c["id"]) for c in clips if soundedit.sounding(c)]
+        if not targets:
+            self.statusBar().showMessage(tr("先在時間軸選一個有聲音的片段"), 4000)
+            return
+        try:
+            entries = userlib.load_sound_preset(path)
+        except (OSError, ValueError) as exc:
+            self.statusBar().showMessage(tr("讀不了這個預設：{why}").format(why=exc), 6000)
+            return
+        self.apply("套用聲音效果預設", soundedit.add_presets, targets, entries)
+        self.panels.show("effects")
+
+    def refresh_sound_presets(self, changed=False):
+        """The lists of 聲音效果預設 read the Library again (changed: from here - the Library's own list as well)."""
+        for page in (self.clip_sound, getattr(self, "audio_page", None)):
+            if page is not None:
+                page.library.refresh()
+        if changed:
+            self.ul_epoch += 1
+            self.request_ul_sync(0)
 
     def on_filter_dropped(self, payload, cid, track_id, start_us):
         """A filter dragged from the VFX tab, or an effect from the effects panel (a copy with
