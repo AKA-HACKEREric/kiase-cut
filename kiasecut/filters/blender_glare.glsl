@@ -207,8 +207,9 @@ vec4 bloom_up(vec2 uv, int l) {
 }
 vec3 bloom(vec2 uv) { return bloom_length() < 2 ? extra(uv).rgb : src(uv).rgb; }
 
+// (the ghosts are mirrored through the middle of the picture - on a clip, of the clip's own frame: obj_uv / frame_uv)
 vec3 ghosts_sampled(vec2 uv, vec2 R, float q) {
-    vec2 y = uv - 0.5;
+    vec2 y = obj_uv(uv) - 0.5;
     float D = 2.0 * length(y);
     float cg = 1.0 - clamp(color_modulation, 0.0, 1.0);
     // Blender's ghosts: 4 copies of the blurred highlights, then 4 copies of that sum (scale, strength, colour)
@@ -231,7 +232,7 @@ vec3 ghosts_sampled(vec2 uv, vec2 R, float q) {
         float dz = 2.0 * length(z);
         float wsm = max(0.0, 1.0 - dz * 2.13), wbg = max(0.0, 1.0 - dz * 0.97);
         if (wsm <= 0.0 && wbg <= 0.0) continue;
-        vec2 cs = 0.5 + z * 2.13, cb = 0.5 - z * 0.97;
+        vec2 cs = frame_uv(0.5 + z * 2.13), cb = frame_uv(0.5 - z * 0.97);
         vec3 acc = vec3(0.0);
         for (int i = 0; i < ns; i++) {          // (each term turned differently: their noise averages out)
             vec2 rq = r2(i, jr, rot + 0.618034 * float(t));
@@ -445,19 +446,19 @@ vec4 ghost_blur(vec2 uv) {
 // a picture of the blurred highlights read at p, none outside the frame: the small ghosts' (extra) or the big ones' (src)
 vec3 ghost_small(vec2 p) { return inside_or_none(extra(p), p).rgb; }
 vec3 ghost_big(vec2 p) { return inside_or_none(src(p), p).rgb; }
-vec3 ghost_base(vec2 p) {                                       // the small ghost and the big one, as Blender's base
+vec3 ghost_base(vec2 p) {                                       // the small ghost and the big one, as Blender's base (p: on the clip's own frame)
     vec2 z = p - 0.5;
     float dz = 2.0 * length(z);
     float wsm = max(0.0, 1.0 - dz * 2.13), wbg = max(0.0, 1.0 - dz * 0.97);
     vec3 c = vec3(0.0);
-    if (wsm > 0.0) c += wsm * ghost_small(0.5 + z * 2.13);
-    if (wbg > 0.0) c += wbg * ghost_big(0.5 - z * 0.97);
+    if (wsm > 0.0) c += wsm * ghost_small(frame_uv(0.5 + z * 2.13));
+    if (wbg > 0.0) c += wbg * ghost_big(frame_uv(0.5 - z * 0.97));
     return c;
 }
 vec3 ghost_tint(int i) { return pow(vec3(max(1.0 - clamp(color_modulation, 0.0, 1.0), 1e-6)), GHOST_TINT[i]); }    // (pow(0, 0) is undefined)
 // pass 28: the 4 scaled copies of the base
 vec4 ghost_acc(vec2 uv) {
-    vec2 y = uv - 0.5;
+    vec2 y = obj_uv(uv) - 0.5;
     float D = 2.0 * length(y);
     vec3 g = vec3(0.0);
     for (int i = 0; i < 4; i++) {
@@ -469,12 +470,12 @@ vec4 ghost_acc(vec2 uv) {
 // the gather: pass 28's picture and 4 scaled copies of it
 vec3 ghosts(vec2 uv, vec2 R, float q) {
     if (ov_scale != vec2(1.0)) return ghosts_sampled(uv, R, q);
-    vec2 y = uv - 0.5;
+    vec2 y = obj_uv(uv) - 0.5;
     float D = 2.0 * length(y);
     vec3 g = inside_or_none(src(uv), uv).rgb;
     for (int j = 0; j < 4; j++) {
         float a = max(0.0, 1.0 - D * abs(GHOST_OUTER[j])) * 0.25;
-        vec2 p = 0.5 + y * GHOST_OUTER[j];
+        vec2 p = frame_uv(0.5 + y * GHOST_OUTER[j]);
         if (a > 0.0) g += a * ghost_tint(j) * inside_or_none(src(p), p).rgb;
     }
     return g;
@@ -488,6 +489,8 @@ vec3 ghosts(vec2 uv, vec2 R, float q) {
 // Runs are read between the pixels of pass 24 (bilinear), which softens the beams across by about a glare pixel; the
 // steps nearest the pixel, which weigh the most, are still read one by one.
 const int SUN_RUN = 16;
+// the sun on this picture: y up from the bottom, as Blender's (pictures are stored top row first); on a clip, a point of its own frame
+vec2 sun_uv() { return frame_uv(vec2(sun_position.x, 1.0 - sun_position.y)); }
 const int SUN_NEAR = 32;                                       // steps read one by one before the runs
 float sun_steps(float L, float step_px) { return clamp(ceil(L / step_px), 1.0, 2304.0); }
 
@@ -500,7 +503,7 @@ vec4 sun_runs(vec2 uv) {
     float q = quality == 0 ? 1.0 : quality == 1 ? 2.0 : 4.0;
     float step_px = max(1.0, q * k);
     vec2 P = uv * G;
-    vec2 v = vec2(sun_position.x, 1.0 - sun_position.y) * G - P;
+    vec2 v = sun_uv() * G - P;
     vec2 dir = v / max(length(v), 1e-6);
     vec3 s = vec3(0.0);
     float m = 0.0;
@@ -515,7 +518,7 @@ vec4 sun_runs(vec2 uv) {
 vec3 sun_beams(vec2 uv, vec2 R, float q) {
     float k = pass_px.x / R.x;                                 // this pass's px per canvas px
     vec2 P = uv * pass_px;
-    vec2 v = vec2(sun_position.x, 1.0 - sun_position.y) * pass_px - P;     // (y up from the bottom, as Blender's: pictures are stored top row first)
+    vec2 v = sun_uv() * pass_px - P;
     float dist = length(v);
     vec2 dir = v / max(dist, 1e-6);
     float L = min(max(size, 0.0) * length(pass_px), dist);

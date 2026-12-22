@@ -6,9 +6,10 @@
 vec4 effect(vec2 uv) {
     if (amount <= 0.0) return src(uv);
     vec4 sum = vec4(0.0);
+    vec2 p = obj_uv(uv);                              // (on a clip: about a point of its own frame)
     for (int i = 0; i < 48; i++) {
         float f = float(i) / 47.0;
-        sum += src(center + (uv - center) * (1.0 - amount * f));
+        sum += src(frame_uv(center + (p - center) * (1.0 - amount * f)));
     }
     return sum / 48.0;
 }

@@ -209,6 +209,8 @@ Each parameter declared by `@param` grows a field in the Effects panel, and in t
 | `input_name(vec2 uv)` → `vec4` | Reads a picture declared with `@input` (premultiplied alpha); fully transparent when nothing is connected |
 | `has_src()`, `has_input_name()` → `bool` | Whether that picture is connected |
 | `unpremultiply(vec4)` / `premultiply(vec4)` | Convert between premultiplied and ordinary RGBA |
+| `obj_uv(vec2 uv)` / `frame_uv(vec2 p)` → `vec2` | When the effect is on a clip, the clip's **own frame**: `obj_uv` turns `uv` into a place in the clip's box (0~1, (0,0) top left, as the preview's handles have it), `frame_uv` turns it back. Work out centres and sizes that belong to the picture with them, so the effect follows the clip when it is moved, scaled or turned. Off a clip (an effect clip, a node preview) they give back what they are given |
+| `obj_px()` → `vec2`, `obj_center()` → `vec2` | The clip box's size (canvas px, before the clip's scale) and where the clip's middle is in `uv`; off a clip, `resolution` and (0.5, 0.5) |
 | `rand(vec2 p)` → `float` | A pseudo-random number from 0 to 1; the same `p` always gives the same result |
 | `curve_ease(float c[128], float x)` → `float` | A `curve` parameter's value at x (0~1) |
 | `gradient_eval(…)` → `vec4` | A `gradient` parameter's color at x (0~1) (see section 4) |

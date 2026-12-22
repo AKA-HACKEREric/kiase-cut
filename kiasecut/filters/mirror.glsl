@@ -6,10 +6,10 @@
 // @param sym_x bool false "左右對稱"
 // @param sym_y bool false "上下對稱"
 vec4 effect(vec2 uv) {
-    vec2 p = uv;
+    vec2 p = obj_uv(uv);                              // (on a clip: about its own middle, where it stands)
     if (flip_x) p.x = 1.0 - p.x;
     if (flip_y) p.y = 1.0 - p.y;
     if (sym_x && p.x > 0.5) p.x = 1.0 - p.x;
     if (sym_y && p.y > 0.5) p.y = 1.0 - p.y;
-    return src(p);
+    return src(frame_uv(p));
 }

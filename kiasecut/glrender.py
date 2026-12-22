@@ -1875,10 +1875,13 @@ class GLRenderer(render.Renderer):
         # (self.window is for the last effect alone: what the others work out - and what is drawn for them, the
         # pictures and node sources they read - a later one may read from anywhere)
         window, self.window = self.window, None
+        place = self.gl.fx.place
+        self.gl.fx.place = fx.place_of(render.source_map({}, t, disp, world, lay.w, lay.h), disp, (lay.w / ppu, lay.h / ppu))    # (the clip's own frame: its centre, its box)
         try:
             return self._gl_chain(window, list(effects), lay, t, duration, fps, world, disp, ppu, look, start)
         finally:
             self.window = window
+            self.gl.fx.place = place
 
     def _gl_chain(self, window, effects, lay, t, duration, fps, world, disp, ppu, look, start):
         gl = self.gl

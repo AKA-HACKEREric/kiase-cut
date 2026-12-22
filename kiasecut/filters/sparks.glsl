@@ -71,7 +71,7 @@ bool particle(int i, out Particle p) {
         pos = v0 * s + 0.5 * acc * s * s;
     }
     float ea = R(i, k, 4.0) * 6.2831853;
-    pos += origin * resolution + radius * sqrt(R(i, k, 5.0)) * vec2(cos(ea), sin(ea));
+    pos += frame_uv(origin) * resolution + radius * sqrt(R(i, k, 5.0)) * vec2(cos(ea), sin(ea));
 
     float sz = size * (1.0 - 0.6 * u);
     float speed_now = length(vel);

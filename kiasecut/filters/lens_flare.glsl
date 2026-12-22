@@ -17,8 +17,8 @@ float ghost(vec2 p, vec2 at, float r) {
 
 vec4 effect(vec2 uv) {
     vec4 c = src(uv);
-    vec2 asp = vec2(resolution.x / resolution.y, 1.0);
-    vec2 p = (uv - 0.5) * asp;
+    vec2 asp = vec2(obj_px().x / obj_px().y, 1.0);       // (on a clip: in its own frame - the light where its handle is, the ghosts through its middle)
+    vec2 p = (obj_uv(uv) - 0.5) * asp;
     vec2 s = (position - 0.5) * asp;
     vec2 d = p - s;
     float r = length(d);

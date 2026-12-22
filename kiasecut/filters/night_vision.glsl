@@ -14,7 +14,7 @@ vec4 effect(vec2 uv) {
     l *= 1.0 - 0.15 * fine * (0.5 + 0.5 * sin(uv.y * resolution.y * 1.5708));
     vec3 rgb = clamp(l, 0.0, 1.2) * tint.rgb;
     rgb = mix(rgb, vec3(1.0), max(l - 1.0, 0.0));
-    vec2 d = (uv - 0.5) * vec2(resolution.x / resolution.y, 1.0);
+    vec2 d = (obj_uv(uv) - 0.5) * vec2(obj_px().x / obj_px().y, 1.0);      // (on a clip: round its own picture)
     if (scope) {
         // two overlapping circles
         float r = min(length(d - vec2(0.27, 0.0)), length(d + vec2(0.27, 0.0)));

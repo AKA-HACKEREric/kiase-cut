@@ -13,9 +13,10 @@ float wobble(float x, float seed) {
 }
 vec4 effect(vec2 uv) {
     float t = time * speed;
-    vec2 asp = vec2(resolution.x / resolution.y, 1.0);
-    vec2 off = vec2(wobble(t, 1.0), wobble(t, 2.0)) * amount / resolution;
+    vec2 R = obj_px();                                // (on a clip: its own picture shakes, about its middle)
+    vec2 asp = vec2(R.x / R.y, 1.0);
+    vec2 off = vec2(wobble(t, 1.0), wobble(t, 2.0)) * amount / R;
     float a = wobble(t, 3.0) * radians(rotation);
-    vec2 d = mat2(cos(a), sin(a), -sin(a), cos(a)) * ((uv - 0.5) * asp) / max(zoom, 0.01);
-    return src(0.5 + d / asp + off);
+    vec2 d = mat2(cos(a), sin(a), -sin(a), cos(a)) * ((obj_uv(uv) - 0.5) * asp) / max(zoom, 0.01);
+    return src(frame_uv(0.5 + d / asp + off));
 }

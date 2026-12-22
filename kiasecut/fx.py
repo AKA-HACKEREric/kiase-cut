@@ -1070,7 +1070,17 @@ uniform vec2 ov_off;
 uniform mat4 scene_m;                               // (a particle system in a 3D 場景: its own space to the scene camera's, and that camera's focal length in px - 0: not in one)
 uniform float scene_f;
 uniform vec2 scene_z;                               // (and the stretch of depth - the camera's z, px - whose particles it draws)
+uniform bool obj_on_;                               // (an effect on a clip: obj_m_ takes this picture's uv to the uv of the clip's own frame -
+uniform mat3 obj_m_;                                //  0 - 1 over its box, y down, as the preview's handles have it -, obj_inv_ back, obj_px_ the
+uniform mat3 obj_inv_;                              //  box's size in canvas px before the clip's scale; off a clip the frame is the picture's own)
+uniform vec2 obj_px_;
 vec2 ov_(vec2 uv) { return clamp(uv * ov_scale + ov_off, 0.0, 1.0); }
+// the clip's own frame: obj_uv(uv) where this pixel is on it, frame_uv(p) where a point of it is on this picture, obj_px() its size
+// (canvas px), obj_center() where its middle is. Off a clip (an effect clip, a node graph's preview) they are the picture's own
+vec2 obj_uv(vec2 uv) { if (!obj_on_) return uv; vec3 q = obj_m_ * vec3(uv, 1.0); return q.xy / q.z; }
+vec2 frame_uv(vec2 p) { if (!obj_on_) return p; vec3 q = obj_inv_ * vec3(p, 1.0); return q.xy / q.z; }
+vec2 obj_px() { return obj_on_ ? obj_px_ : resolution; }
+vec2 obj_center() { return frame_uv(vec2(0.5)); }
 // whether a uv has a picture under it: the frame, and with 延伸範圍 the margin round it (what a transform may bring into the frame)
 bool in_picture(vec2 uv) {
     vec2 lo = -ov_off / ov_scale, hi = (1.0 - ov_off) / ov_scale;
@@ -1486,6 +1496,22 @@ class Prog:
         self.last.pop(name, None)
 
 
+_IDENT3 = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+
+
+def place_of(m, box, frame=None):
+    """Engine.place for a clip: m the 3 x 3 matrix (9 numbers by columns, render.source_map's) from the picture's uv to the
+    uv of the clip's own frame, box that frame's size (canvas px); None when it cannot be turned back (a clip seen edge on), or
+    when it is the picture itself (frame: the picture's size in canvas px) - a clip that fills the canvas as it is."""
+    a = np.array(m, dtype=np.float64).reshape(3, 3).T          # (by columns)
+    if abs(np.linalg.det(a)) < 1e-12 or box[0] <= 0 or box[1] <= 0:
+        return None
+    if frame is not None and np.abs(a - np.eye(3)).max() < 1e-6 and abs(box[0] - frame[0]) < 1e-3 and abs(box[1] - frame[1]) < 1e-3:
+        return None
+    inv = np.linalg.inv(a)
+    return (tuple(float(x) for x in a.T.ravel()), tuple(float(x) for x in inv.T.ravel()), (float(box[0]), float(box[1])))
+
+
 _NO_SCENE = (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
 PROGRAMS = sysmem.scaled(1024, 256)     # compiled filter programs kept (each a filter with its baked settings)
 TARGET_SIZES = sysmem.scaled(7, 4)       # sizes the working targets are kept for (the preview's size changes with the layout: the old ones are dead weight)
@@ -1502,6 +1528,7 @@ class Engine:
         self.window = None                    # (x0, y0, x1, y1) px of the full-size result: the last pass draws only there (glrender's static_live compounds)
         self.scene = None                     # (16 numbers of a mat4 by columns, focal px) while a particle system is drawn in a 3D 場景 (camera.scene_matrix)
         self.overscan = None                  # (scale, offset) of the pictures read and of the one drawn, while a node effect with 延伸範圍 runs (nodegraph._evaluate)
+        self.place = None                     # (9 numbers of a 3 x 3 matrix by columns: the picture's uv -> the clip's own frame's, its box's size in canvas px) while a clip's effects run (place_of)
         if ctx is None:
             mgl, ctx = make_context()
         self.mgl, self.ctx = mgl, ctx
@@ -1747,6 +1774,9 @@ class Engine:
             for name, v in (("resolution", (w / unit * ov[1][0], h / unit * ov[1][1])), ("ov_scale", ov[0][:2]), ("ov_off", ov[0][2:]),
                             ("ov_dst_scale", ov[1][:2]), ("ov_dst_off", ov[1][2:]), ("time", float(time)), ("progress", float(progress)),
                             ("frame", int(frame)), ("scale", 1.0)):
+                prog.put(name, v)
+            m, inv_m, box = self.place or (_IDENT3, _IDENT3, (0.0, 0.0))
+            for name, v in (("obj_on_", self.place is not None), ("obj_m_", m), ("obj_inv_", inv_m), ("obj_px_", box)):
                 prog.put(name, v)
             for p in d.params:
                 if p.type == "gradient" and p.name in values:

@@ -6,5 +6,5 @@
 // @param center vec2 0.5,0.5 0 1 "中心"
 vec4 effect(vec2 uv) {
     float s = 1.0 + amount * (0.5 - 0.5 * cos(6.2831853 * time * frequency));
-    return src(center + (uv - center) / s);
+    return src(frame_uv(center + (obj_uv(uv) - center) / s));       // (on a clip: about a point of its own frame)
 }
