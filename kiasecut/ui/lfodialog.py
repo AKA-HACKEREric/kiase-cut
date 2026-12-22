@@ -493,10 +493,10 @@ class LfoDialog(QDialog):
         self.preview = WavePreview()
         self.preview.clip, self.preview.end, self.preview.by = clip, seconds, by
         self.field = BezierField()
-        self.field.setMinimumSize(220, 300)
+        self.field.setMinimumSize(220, 200)
         self.field.set_value(s["bezier"])
         self.field.setToolTip(tr("拖曳兩個圓點調整一個週期的波形（y 可以超出 0 – 1）"))
-        self.cfield = CurveField()
+        self.cfield = CurveField(compact=True)
         self.cfield.set_value(s["curve"])
         self.cfield.setMinimumWidth(220)
         self.cfield.setToolTip(tr("一個週期的波形：拖曳點調整曲線，點一下新增點，Delete 刪除（0 – 1 的高度）"))
