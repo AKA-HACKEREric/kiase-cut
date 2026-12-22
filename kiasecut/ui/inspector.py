@@ -523,6 +523,7 @@ class Inspector(QWidget):
     throughChosen = Signal(list, bool)              # compound clip ids, 效果穿透 on
     normalizeChosen = Signal(list, object)          # clip ids, 標準化's (level, mode "peak" / "lufs" or None: as it is) or None (off)
     channelsChosen = Signal(list, str)              # clip ids, 聲道 mode (soundfx.CHANNEL_MODES)
+    shadowKindChosen = Signal(list, str)            # text clip ids, 陰影 of "text" (the words) or "clip" (edit.set_shadow_kind)
     eqChosen = Signal(list, dict)                   # clip ids, the EQ first in their chains: {"values": {..}, "enabled": bool, "reset": True}
     freezeChosen = Signal(list, bool, object)       # clip ids, frozen, frame (clip time us) or None: keep it
     spacingRequested = Signal(object)               # the gap between the selected clips (None: their average)
@@ -787,6 +788,16 @@ class Inspector(QWidget):
             self._build_borders(form)
             for part, label, tip in (("shadow", N_("陰影"), N_("文字（和外框）的陰影：顏色可以有透明度")),
                                      ("bg", N_("背景"), N_("文字框後面的底色：內間隔可以是負數（比文字範圍小）"))):
+                if part == "shadow":                     # (one section for the words' 陰影 and the whole clip's: project.shadow_kind)
+                    form.addRow(section(tr("陰影")))
+                    self._build_shadow_kind(form)
+                    if self.shadow_shown == "clip":
+                        self._build_shadow(form)
+                        continue
+                    if self.shadow_shown == "both":
+                        form.addRow("", QLabel(tr("只有字")))
+                else:
+                    form.addRow(section(tr("文字背景")))
                 row = QWidget()
                 lay = QHBoxLayout(row)
                 lay.setContentsMargins(0, 0, 0, 0)
@@ -802,7 +813,6 @@ class Inspector(QWidget):
                 self._inst_menu(col, f"tc:{part}_color")
                 lay.addWidget(col, 1)
                 lay.addWidget(self._key_button("text", part + "_color"))
-                form.addRow(section(tr(N_("文字陰影") if part == "shadow" else N_("文字背景"))))
                 form.addRow(tr(label, "inspector"), row)
                 if part == "bg":                         # 內間隔: all four sides at once, then each (上 | 下, 左 | 右)
                     every = SpinBox()
@@ -818,6 +828,9 @@ class Inspector(QWidget):
                 for r in PARAMS["text"]:
                     if r[0] in DECOR_ROWS[part] and not r[0].startswith("bg_pad_"):
                         form.addRow(tr(r[1], "inspector"), self._param_row("text", *r))
+                if part == "shadow" and self.shadow_shown == "both":
+                    form.addRow("", QLabel(tr("整個片段（含背景）")))
+                    self._build_shadow(form)
             form.cat = "params"
             for r in PARAMS["text"]:
                 if r[0] == "italic_deg":
@@ -889,8 +902,9 @@ class Inspector(QWidget):
                 if c["type"] in ("image", "video", "compound") and not c.get("asset"):
                     form.addRow(section(tr("圓角")))
                     self._build_corners(form)
-                form.addRow(section(tr("陰影")))
-                self._build_shadow(form)
+                if not c.get("text"):                     # (a text's is with its words': above)
+                    form.addRow(section(tr("陰影")))
+                    self._build_shadow(form)
         form.cat = "params"
         if c["type"] in ("group", "compound") and not components.is_component(c.get("compound")):
             self._build_camera(form)
@@ -2086,6 +2100,19 @@ class Inspector(QWidget):
         rows = [r for r in PARAMS["transform"] if r[0] in project.CORNERS]
         self._rows(form, "transform", rows, (("radius_tl", "radius_tr", ""), ("radius_bl", "radius_br", "")))
 
+    def _build_shadow_kind(self, form):
+        """範圍 of a text's 陰影: the words alone, or the whole clip with its background."""
+        box = ComboBox()
+        for name, value in ((N_("只有字"), "text"), (N_("整個片段（含背景）"), "clip")):
+            box.addItem(tr(name), value)
+        box.setPlaceholderText(tr("兩種都有"))
+        box.setCurrentIndex(box.findData(self.shadow_shown))
+        box.setToolTip(tr("只有字：陰影在文字背景上面，跟著片段一起轉和縮放；整個片段：連文字背景一起投影，方向固定，多了「擴張」。\n"
+                          "換的時候顏色、位移、模糊和關鍵幀會一起帶過去"))
+        box.activated.connect(lambda i: self._emit_now(self.shadowKindChosen, box.itemData(i)))
+        self.widgets["shadow_kind"] = box
+        form.addRow(tr("範圍", "mask"), box)
+
     def _build_shadow(self, form):
         """陰影: on, colour (see-through too), then 不透明度, X, Y and 模糊 (project.shadow_effect)."""
         row = QWidget()
@@ -2933,6 +2960,9 @@ class Inspector(QWidget):
                                          bool((c.get("mask") or {}).get("video")),
                                          tuple((p["id"], p["kind"], p["name"]) for p in
                                                components.params(components.of_clip(c))))
+        kinds = {project.shadow_kind(k) for k in clips if k.get("text")}
+        self.shadow_shown = kinds.pop() if len(kinds) == 1 else "both"
+        shape = shape and shape + (self.shadow_shown if c.get("text") else "",)
         # 效果穿透: compound clips with something inside that works on what is under it
         through = bool(clips) and all(k["type"] == "compound" for k in clips) and any(
             k.get("fx_through") or project.backdrop_inside(k.get("compound")) for k in clips)
@@ -3016,7 +3046,7 @@ class Inspector(QWidget):
                                   clips, ts)
             self._show_borders([k["text"].get("borders") for k in clips])
             self._show_text_paint(clips, ts)
-            for key in ("shadow_color", "bg_color"):
+            for key in [k for k in ("shadow_color", "bg_color") if k in w]:
                 self._show_text_color(key, [curves.value(k["text"].get(key, textlayout.DECOR[key]), t)
                                             for k, t in zip(clips, ts)], clips, ts)
             stroke_aligns = {curves.value(k["text"].get("stroke_align", "inside"), t) for k, t in zip(clips, ts)}
