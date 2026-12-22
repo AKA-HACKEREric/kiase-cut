@@ -8,7 +8,7 @@ import time
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QTimer, Qt
 from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QInputDialog,
                                QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from .. import theme
@@ -18,9 +18,29 @@ from . import mapdialog
 from . import icons, inertia, viewglide, wheel
 from .curvefield import CurveField
 from .mapdialog import spin
+from .menukeys import Menu
 from .tools import BezierField
-from .winmenu import Menu
 from .wrapdrag import WrapDrag
+
+
+my_presets = lambda: []                      # () -> [{name, lfo}]: the presets kept (toolsdata.load_lfos)
+keep_presets = lambda presets: None          # keeps this list of them (both set by the main window)
+copied = None                                # the LFO copied last: {"lfo", "span": how wide its number's range is or None, "at": (level, s) or None}
+
+
+def copy_lfo(s, span=None, at=None):
+    """複製 LFO, for 貼上 LFO on another number."""
+    global copied
+    copied = {"lfo": copy.deepcopy(s), "span": span, "at": at}
+
+
+def paste_lfo(centre, span=None, clip=True, at=None):
+    """The LFO copied last as it is on a number with this centre and range (span), whose clock starts at `at`; None: none was."""
+    if copied is None:
+        return None
+    a, b = copied["at"], at
+    return lfo.pasted(copied["lfo"], centre, span / copied["span"] if span and copied["span"] else 1.0, clip,
+                      b[1] - a[1] if a and b and a[0] == b[0] else None)
 
 
 class WavePreview(QWidget):
@@ -273,6 +293,13 @@ class MixSpin(QDoubleSpinBox):
         self.mixed = True
         self.lineEdit().setText("--")
 
+    def put(self, v):
+        """setValue(v), shown also when it was the hidden value of a mixed one."""
+        if self.mixed:
+            self.mixed = False
+            self.lineEdit().setText(self.textFromValue(v))
+        self.setValue(v)
+
     def textFromValue(self, v):
         if self.mixed:
             return "--"
@@ -296,7 +323,7 @@ class LfoDialog(QDialog):
         super().__init__(parent)
         specs = self.given = specs or [s]
         self.beats, self.beat0s = beats, [sp.get("beat0") for sp in specs]
-        self.live, self.now, self.transport = live, now, transport
+        self.live, self.now, self.transport, self.clip = live, now, transport, clip
         self.shown = None                               # (what live() was last given)
         self.touched = set()
         self.base = lfo.make(**specs[0])
@@ -314,6 +341,11 @@ class LfoDialog(QDialog):
             head.setWordWrap(True)
             lay.addWidget(head)
         self.form = QFormLayout()
+        self.preset = QPushButton(tr("選一個預設…"))
+        self.preset.setAutoDefault(False)
+        self.preset.setToolTip(tr("預設只帶波形、速度、相位、漸入這些，振幅和偏移留著這個數字自己的"))
+        self.preset.clicked.connect(lambda: self.preset_menu().exec(self.preset.mapToGlobal(self.preset.rect().bottomLeft())))
+        self.form.addRow(tr("預設", "preset"), self.preset)
         self.wave = QComboBox()
         for k, name in lfo.WAVES:
             self.wave.addItem(tr(name), k)
@@ -339,8 +371,8 @@ class LfoDialog(QDialog):
         self.lengths.setAutoDefault(False)
         self.lengths_menu = Menu(self.lengths)
         for v, name in BEATS:
-            self.lengths_menu.addAction(tr(name), lambda v=v: (self.touch("rate"), self.rate.setValue(v)))
-        self.lengths.setMenu(self.lengths_menu)
+            self.lengths_menu.addAction(tr(name), lambda v=v: self.load({"rate": v}))
+        self.lengths.clicked.connect(lambda: self.lengths_menu.exec(self.lengths.mapToGlobal(self.lengths.rect().bottomLeft())))
         hl.addWidget(self.lengths)
         self.form.addRow(tr("速度", "lfo"), row)
         self.bpm = self.mix("bpm", given_bpm, 3)
@@ -396,7 +428,7 @@ class LfoDialog(QDialog):
         self.predelay = self.mix("predelay", s["predelay"], 2)
         self.hold = self.mix("hold", s["hold"], 2)
         pair(tr("開頭停頓"), self.predelay, tr("結尾停頓"), self.hold, tr("一開始先停住這麼久，才開始擺動（漸入、時間漸入都從那之後算）"),
-             tr("片段結尾前這麼久，LFO 就停住不動（時間淡出在那之前就結束）"))
+             tr("片段結尾前這麼久，LFO 就停住不動（淡出和時間淡出在那之前就結束）"))
         self.ramp_from = self.mix("ramp_from", s["ramp_from"] * 100, 0)
         self.ramp_from.setRange(0, 100)
         self.ramp_from.setSingleStep(5)
@@ -536,6 +568,56 @@ class LfoDialog(QDialog):
                 sp[k] = copy.deepcopy(new[k])
             out.append(sp)
         return out
+
+    # -- presets ---------------------------------------------------------------------------------------
+    def preset_menu(self):
+        menu = Menu(self)
+        for name, shape in lfo.PRESETS:
+            menu.addAction(tr(name, "lfo"), lambda shape=shape: self.load(lfo.shape_of(shape)))
+        mine = my_presets()
+        if mine:
+            menu.addSeparator()
+            for p in mine:
+                menu.addAction(p["name"], lambda p=p: self.load(p["lfo"]))
+        menu.addSeparator()
+        menu.addAction(tr("存成我的預設…"), self._keep_preset)
+        if mine:
+            gone = menu.addMenu(tr("刪除我的預設"))
+            for i, p in enumerate(mine):
+                gone.addAction(p["name"], lambda i=i: keep_presets([q for j, q in enumerate(my_presets()) if j != i]))
+        return menu
+
+    def _keep_preset(self):
+        name, ok = QInputDialog.getText(self, tr("存成我的預設"), tr("預設的名字（同名的會換掉）："))
+        name = name.strip()
+        if ok and name:
+            keep_presets([p for p in my_presets() if p["name"] != name] + [{"name": name, "lfo": lfo.shape_of(self.spec())}])
+
+    def load(self, fields):
+        """Put these fields of a spec into the dialog, as if they had been set by hand."""
+        spins = {"rate": self.rate, "bpm": self.bpm, "phase": self.phase, "fade": self.fade, "fade_out": self.fade_out, "ramp": self.ramp,
+                 "ramp_out": self.ramp_out, "hold": self.hold, "predelay": self.predelay, "width": self.pulse, "seed": self.seed}
+        if not self.clip:
+            fields = {k: v for k, v in fields.items() if k not in ("fade_out", "ramp_out", "hold")}      # (it has no end)
+        for k, v in fields.items():
+            self.touch(k)
+            if k in ("wave", "loop", "unit"):
+                box = getattr(self, k)
+                box.setCurrentIndex(box.findData(v))
+            elif k == "bipolar":
+                self.bipolar.setTristate(False)
+                self.bipolar.setChecked(bool(v))
+            elif k == "bezier":
+                self._dragged(v)
+            elif k == "curve":
+                self.cfield.set_value(v)
+            elif k == "ramp_from":
+                self.ramp_from.put(v * 100)
+            elif k in spins:
+                spins[k].put(v) if isinstance(spins[k], MixSpin) else spins[k].setValue(v)
+        if "unit" in fields:
+            self._unit_picked(0)
+        self._changed()
 
     # -- keeping time with a sound ---------------------------------------------------------------------
     def _unit_picked(self, _i):

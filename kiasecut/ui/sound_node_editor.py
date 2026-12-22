@@ -1570,7 +1570,13 @@ class SoundNodeEditor(QWidget):
         if one is not None and self.graph()["nodes"][one]["type"] == "params":
             menu.addAction(tr("新增參數…"), self.add_param)
         if one is not None and self.graph()["nodes"][one]["type"] == "lfo":
+            from . import lfodialog
+            spec = self.graph()["nodes"][one].get("lfo") or lfo.make()
             menu.addAction(tr("編輯 LFO…"), lambda: self.edit_lfo(one))
+            menu.addAction(tr("複製 LFO"), lambda: lfodialog.copy_lfo(spec))
+            if lfodialog.copied is not None:
+                menu.addAction(tr("貼上 LFO"), lambda: self.edit("貼上 LFO", soundedit.set_node, one,
+                                                              {"lfo": lfodialog.paste_lfo(spec["offset"], None, False)}))
         menu.addSeparator()
         shortcuts.hint(menu.addAction(tr("刪除但保留連線"), lambda: self.delete_selected(True)), "Ctrl+X")
         shortcuts.hint(menu.addAction(tr("刪除"), self.delete_selected), "X")

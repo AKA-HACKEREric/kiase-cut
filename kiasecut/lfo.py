@@ -30,7 +30,7 @@ import copy
 import math
 
 from . import curves, expr
-from .i18n import tr
+from .i18n import N_, tr
 
 WAVES = (("sine", "正弦"), ("triangle", "三角"), ("saw", "鋸齒"), ("square", "方波"), ("bezier", "cubic-bezier 曲線"),
          ("curve", "自訂曲線（多個點）"), ("random", "隨機（每週期換一個）"), ("noise", "平滑雜訊"))
@@ -176,6 +176,58 @@ def safe(s, t, cur=0.0, dur=None):
 def points(s, seconds, n=160, start=0.0, dur=None):
     """[(t, number)] over `seconds` from `start` (what the dialog's preview draws; dur: where the clip ends, for the fade-outs)."""
     return [(start + seconds * i / n, safe(s, start + seconds * i / n, 0.0, dur)) for i in range(n + 1)]
+
+
+# -- presets, copy and paste -------------------------------------------------------------------------
+SHAPE = ("wave", "unit", "rate", "phase", "fade", "fade_out", "ramp", "ramp_out", "hold", "predelay", "ramp_from", "loop", "width",
+         "bezier", "curve", "bipolar", "seed")        # what a preset sets: how it swings - how far and about what are the number's own
+
+PRESETS = (
+    (N_("呼吸"), {"wave": "sine", "unit": "sec", "rate": 4.0, "phase": -90.0}),
+    (N_("搖擺"), {"wave": "sine", "unit": "sec", "rate": 2.0}),
+    (N_("飄動"), {"wave": "noise", "unit": "hz", "rate": 0.4}),
+    (N_("抖動"), {"wave": "noise", "unit": "hz", "rate": 10.0}),
+    (N_("閃爍（不規則）"), {"wave": "random", "unit": "hz", "rate": 12.0, "bipolar": False}),
+    (N_("閃燈（一亮一暗）"), {"wave": "square", "unit": "hz", "rate": 3.0, "bipolar": False}),
+    (N_("心跳"), {"wave": "curve", "unit": "sec", "rate": 1.0, "bipolar": False, "curve": [
+        [0.0, 0.0, 0.0, 0.0, 0.03, 0.0], [0.1, 1.0, -0.04, 0.0, 0.04, 0.0], [0.22, 0.05, -0.04, 0.0, 0.03, 0.0],
+        [0.32, 0.65, -0.04, 0.0, 0.05, 0.0], [0.5, 0.0, -0.08, 0.0, 0.1, 0.0], [1.0, 0.0, -0.1, 0.0, 0.0, 0.0]]}),
+    (N_("彈跳"), {"wave": "bezier", "unit": "sec", "rate": 0.8, "loop": "mirror", "bezier": [0.33, 0.67, 0.67, 1.0], "bipolar": False}),
+    (N_("一直往上再回到底"), {"wave": "saw", "unit": "sec", "rate": 2.0, "bipolar": False}),
+)
+
+
+def shape_of(s):
+    """What a preset keeps of a spec."""
+    s = make(**s)
+    return {k: copy.deepcopy(s[k]) for k in SHAPE}
+
+
+def clean_shape(x):
+    """A preset's stored fields, those that are known and make an LFO (the ones it has not are the plain LFO's); None when they
+    do not."""
+    if not isinstance(x, dict) or "wave" not in x:
+        return None
+    try:
+        s = make(**{k: v for k, v in x.items() if k in SHAPE})
+        return shape_of(s) if check(s) is None else None
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def pasted(s, centre, scale=1.0, clip=True, later=None):
+    """LFO s for another number: it swings about that number's own centre, `scale` times as far (numbers of different kinds have
+    different ranges). clip: a clip's number (only one of those can be added to). later: how many seconds after the clock it was
+    on the other number's starts, for one on the beat (None: not known - it begins with its clip then)."""
+    s = make(**s)
+    s["amp"] *= scale
+    if s["rel"] and clip:
+        s["offset"] *= scale
+    else:
+        s["rel"], s["offset"] = False, float(centre)
+    if s["beat0"] is not None:
+        s["beat0"] = None if later is None else s["beat0"] - later
+    return s
 
 
 def label(s):

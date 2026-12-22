@@ -731,6 +731,8 @@ class MainWindow(QMainWindow):
         mapdialog.saved_curves = cv.saved_curves                              # (the 映射 window offers them too)
         mapdialog.save_curve = lambda name, value: toolsdata.save_curves(
             self.app_root(), toolsdata.load_curves(self.app_root()) + [{"name": name, "value": value}])
+        lfodialog.my_presets = lambda: toolsdata.load_lfos(self.app_root())
+        lfodialog.keep_presets = lambda presets: toolsdata.save_lfos(self.app_root(), presets)
         colorpick.cards = lambda: toolsdata.load_cards(self.app_root())       # (工具 > 調色盤)
         cv.keysChanged.connect(self.on_curve_keys)
         cv.seekRequested.connect(self.seek_clip_time)
@@ -5395,6 +5397,10 @@ class MainWindow(QMainWindow):
             menu.addAction(tr("映射…（{v}）").format(v=mapping.label(have)), lambda: self.bind_rack(ids, prop, have["src"]))
         menu.addAction(tr("自訂表達式…"), lambda: self.ask_prop_expr(ids, prop))
         menu.addAction(tr("LFO…（{v}）").format(v=lfo.label(have)) if lfo.is_lfo(have) else "LFO…", lambda: self.ask_prop_lfo(ids, prop))
+        if lfo.is_lfo(have):
+            menu.addAction(tr("複製 LFO"), lambda: self.copy_prop_lfo(ids[0], prop))
+        if lfodialog.copied is not None:
+            menu.addAction(tr("貼上 LFO"), lambda: self.paste_prop_lfo(ids, prop))
         if have:
             menu.addAction(tr("解除綁定／清除表達式"), lambda: self.apply_each("清除表達式", edit.set_prop_expr, ids, prop, ""))
         comp = self.open_component()
@@ -5565,6 +5571,24 @@ class MainWindow(QMainWindow):
             by = dict(zip(ids, out))
             self.apply("LFO", lambda level: [edit.set_prop_expr(level, cid, prop, by[cid]) for cid in ids])
 
+    def copy_prop_lfo(self, cid, prop):
+        c = edit.find(self.container(), cid)[1]
+        lo, hi = self.field_range(c, prop)
+        lfodialog.copy_lfo(c["expr"][prop], hi - lo, (self.level_key(), edit.abs_start(self.container(), cid) / US))
+        self.statusBar().showMessage(tr("已複製 LFO：在別的數字上按右鍵 ▸ 貼上 LFO"), 4000)
+
+    def paste_prop_lfo(self, ids, prop):
+        """The LFO copied, on this number of clips ids: about where each one's number is, as far of its range as it went of its own."""
+        def paste(level):
+            for cid in ids:
+                c = edit.find(level, cid)[1]
+                have = (c.get("expr") or {}).get(prop)
+                centre = have["offset"] if lfo.is_lfo(have) and not have.get("rel") else components.number_at(c, prop, 0)
+                lo, hi = self.field_range(c, prop)
+                edit.set_prop_expr(level, cid, prop, lfodialog.paste_lfo(centre, hi - lo, True, (self.level_key(), edit.abs_start(level, cid) / US)))
+
+        self.apply("貼上 LFO", paste)
+
     def lfo_beats(self, ids):
         """edit.beats_for the clips ids of the open level: where the beats of its sounds are on each one's own clock."""
         return edit.beats_for(self.container(), [edit.abs_start(self.container(), cid) for cid in ids])
@@ -5674,6 +5698,15 @@ class MainWindow(QMainWindow):
                 transport=self.dialog_transport(), beats=lambda: edit.beats_for(self.proj, [0])))
             if out is not None:
                 self.apply_root("全局參數 LFO", edit.set_rack_lfo, rid, out)
+        elif action == "lfo_copy":
+            if lfo.is_lfo(p.get("lfo")):
+                lfodialog.copy_lfo(p["lfo"], None, (self.proj["active_timeline"], 0.0))
+                self.statusBar().showMessage(tr("已複製 LFO：在別的數字上按右鍵 ▸ 貼上 LFO"), 4000)
+        elif action == "lfo_paste":
+            centre = p["lfo"]["offset"] if lfo.is_lfo(p.get("lfo")) else float(curves.value(p.get("value", 0.0), t))
+            got = lfodialog.paste_lfo(centre, None, False, (self.proj["active_timeline"], 0.0))
+            if got is not None:
+                self.apply_root("貼上 LFO", edit.set_rack_lfo, rid, got)
         elif action == "lfo_off":
             self.apply_root("取消全局參數 LFO", edit.set_rack_lfo, rid, None)
         elif action == "sound":

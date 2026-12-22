@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QHBoxLayout, QLabel, QPla
 from .. import theme
 from .. import curves, edit, lfo, rack, soundmeter
 from ..i18n import tr
-from . import icons, look
+from . import icons, lfodialog, look
 from .colorpick import hex_of, pick_color, qcolor, rgba
 from .inspector import KEY_ANIMATED, KEY_ON, ComboBox, SpinBox, key_button
 from .menukeys import Menu
@@ -236,7 +236,7 @@ class RackRow(QWidget):
 
 
 class RackPanel(QWidget):
-    action = Signal(str, str, object)        # parameter id, "value" (a value of its kind) / "key" / "rename" / "expr" / "lfo" / "lfo_off" / "sound" / "sound_off" /
+    action = Signal(str, str, object)        # parameter id, "value" (a value of its kind) / "key" / "rename" / "expr" / "lfo" / "lfo_copy" / "lfo_paste" / "lfo_off" / "sound" / "sound_off" /
                                              # "items" / "up" / "down" / "delete" / "easing" (a name)
     addRequested = Signal(str)               # kind (rack.KINDS)
     importRequested = Signal()
@@ -313,6 +313,10 @@ class RackPanel(QWidget):
         if kind == "menu":
             menu.addAction(tr("編輯選項…"), lambda: self.action.emit(rid, "items", None))
         if kind in rack.DRIVEN:
+            if lfo.is_lfo((rack.find(self.root, rid) or {}).get("lfo")):
+                menu.addAction(tr("複製 LFO"), lambda: self.action.emit(rid, "lfo_copy", None))
+            if lfodialog.copied is not None:
+                menu.addAction(tr("貼上 LFO"), lambda: self.action.emit(rid, "lfo_paste", None))
             menu.addAction(tr("取消 LFO"), lambda: self.action.emit(rid, "lfo_off", None))
         if kind == "number":
             menu.addAction(tr("取消聲音來源"), lambda: self.action.emit(rid, "sound_off", None))

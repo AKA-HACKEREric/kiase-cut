@@ -126,6 +126,21 @@ class LfoWindowTests(unittest.TestCase):
         self.assertFalse(lfo.is_lfo(rack.by_name(w.proj, "a").get("lfo")))
         self.assertAlmostEqual(rack.values(w.snapshot(shared=True), 0)["a"], 5.0)
 
+    def test_copy_and_paste(self):
+        w, rid = self.win, rack.by_name(self.win.proj, "a")["id"]
+        w.apply("LFO", edit.set_prop_expr, self.cid, "transform.x", lfo.make("saw", rate=3, amp=20, offset=7))
+        w.copy_prop_lfo(self.cid, "transform.x")
+        w.paste_prop_lfo([self.cid], "transform.rotation")
+        got, c = self.clip()["expr"]["transform.rotation"], self.clip()
+        self.assertEqual((got["wave"], got["rate"], got["offset"]), ("saw", 3.0, 0.0))        # (about the rotation it has)
+        spans = [w.field_range(c, "transform." + k) for k in ("rotation", "x")]
+        self.assertAlmostEqual(got["amp"], 20 * (spans[0][1] - spans[0][0]) / (spans[1][1] - spans[1][0]))
+        w.on_rack_action(rid, "lfo_paste", None)
+        self.assertEqual((rack.by_name(w.proj, "a")["lfo"]["amp"], rack.by_name(w.proj, "a")["lfo"]["offset"]), (20.0, 5.0))
+        for _ in range(3):
+            w.do_undo()
+        self.assertNotIn("expr", self.clip())
+
 
 if __name__ == "__main__":
     unittest.main()

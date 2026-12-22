@@ -161,6 +161,54 @@ class BeatTests(unittest.TestCase):
         self.assertEqual(one.specs(), [lfo.make(rate=1.5)])
 
 
+class PresetAndPasteTests(unittest.TestCase):
+    def test_the_presets_are_lfos(self):
+        for name, shape in lfo.PRESETS:
+            s = lfo.make(**shape)
+            self.assertIsNone(lfo.check(s), name)
+            seen = [lfo.value(s, i / 50) for i in range(400)]
+            self.assertGreater(max(seen) - min(seen), 0.7, name)
+            self.assertLessEqual(max(map(abs, seen)), 1.0001, name)
+
+    def test_a_preset_leaves_how_far_and_about_what(self):
+        from kiasecut.ui.lfodialog import LfoDialog
+        a, b = lfo.make(amp=5, offset=10, rate=2, phase=3), lfo.make(amp=6, offset=20, rate=3, phase=3)
+        d = LfoDialog(None, "x", a, "", True, [a, b])
+        d.load(lfo.shape_of(lfo.make("noise", rate=2.0, fade=1.0)))
+        self.assertEqual(d.rate.text(), "2")                                    # (it was the first one's own: no "--" is left)
+        got = d.specs()
+        self.assertEqual([(s["amp"], s["offset"]) for s in got], [(5, 10), (6, 20)])
+        self.assertEqual([(s["wave"], s["rate"], s["fade"], s["phase"]) for s in got], [("noise", 2.0, 1.0, 0.0)] * 2)
+        for name, shape in lfo.PRESETS:
+            d.load(lfo.shape_of(shape))
+            self.assertEqual(lfo.shape_of(d.specs()[1]), lfo.shape_of(shape), name)
+
+    def test_my_presets_are_kept_and_bad_ones_left_out(self):
+        import json
+        import shutil
+        import tempfile
+        from kiasecut import toolsdata
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.assertEqual(toolsdata.load_lfos(root), [])
+        mine = {"name": "我的", "lfo": lfo.shape_of(lfo.make("saw", rate=3))}
+        toolsdata.save_lfos(root, [mine])
+        self.assertEqual(toolsdata.load_lfos(root), [mine])
+        with open(toolsdata.lfo_file(root), "w", encoding="utf-8") as fh:
+            json.dump([mine, {"name": "x", "lfo": {"wave": "?"}}, 3, {"name": "y", "lfo": {"wave": "sine", "rate": "a"}},
+                       {"name": "newer", "lfo": {"wave": "sine", "later": 1}}], fh)
+        self.assertEqual([p["name"] for p in toolsdata.load_lfos(root)], ["我的", "newer"])
+
+    def test_paste(self):
+        s = lfo.make("saw", amp=10, offset=300, unit="beat", beat0=2.0)
+        got = lfo.pasted(s, 50.0, 0.1, True, 0.5)
+        self.assertEqual((got["wave"], got["amp"], got["offset"], got["beat0"]), ("saw", 1.0, 50.0, 1.5))
+        self.assertIsNone(lfo.pasted(s, 50.0)["beat0"])
+        added = lfo.make(amp=10, offset=4, rel=True)
+        self.assertEqual((lfo.pasted(added, 50.0, 2.0)["offset"], lfo.pasted(added, 50.0, 2.0)["rel"]), (8.0, True))
+        self.assertEqual((lfo.pasted(added, 50.0, clip=False)["offset"], lfo.pasted(added, 50.0, clip=False)["rel"]), (50.0, False))
+
+
 class UseTests(unittest.TestCase):
     def setUp(self):
         p = proj()

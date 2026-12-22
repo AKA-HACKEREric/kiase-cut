@@ -1,6 +1,7 @@
 """What the extra tools (工具 menu: ui/tools.py) keep, in the KiaseCut root folder (設定 > 根資料夾):
 
     tools/cubic-bezier-tools/curves.json   my curves: [{name, value: [x1, y1, x2, y2]}]
+    tools/lfo/presets.json                 my LFO presets: [{name, lfo: the fields of lfo.SHAPE}]
     tools/palette/<name>.json              colour cards: {name, info, colors: ["#rrggbb", …]}
 
 A colour card is exported as the plain list of its colours (a JSON string[]), and a file like
@@ -9,7 +10,7 @@ import json
 import os
 import re
 
-from . import workspace
+from . import lfo, workspace
 from .i18n import tr
 
 HEX = re.compile(r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
@@ -53,6 +54,35 @@ def save_curves(root, curves):
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump([{"name": c["name"], "value": [round(float(x), 4) for x in c["value"]]} for c in curves], fh,
                   ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+# -- LFO presets ----------------------------------------------------------------------------------
+def lfo_file(root):
+    return os.path.join(tools_dir(root), "lfo", "presets.json")
+
+
+def load_lfos(root):
+    """[{name, lfo}] of the LFO presets kept (bad entries left out)."""
+    try:
+        with open(lfo_file(root), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    out = []
+    for d in data if isinstance(data, list) else []:
+        shape = lfo.clean_shape(d.get("lfo")) if isinstance(d, dict) else None
+        if shape is not None and isinstance(d.get("name"), str):
+            out.append({"name": d["name"], "lfo": shape})
+    return out
+
+
+def save_lfos(root, presets):
+    path = lfo_file(root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump([{"name": p["name"], "lfo": p["lfo"]} for p in presets], fh, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
 
 
