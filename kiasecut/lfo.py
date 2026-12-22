@@ -11,11 +11,11 @@ spec {wave, unit, rate, amp, offset, phase, fade, fade_out, loop, width, bezier,
   offset   the centre it swings about (the value of the wave's 0)
   phase    degrees into the cycle at time 0
   fade     seconds the swing takes to grow from nothing to `amp` (0: at once)
-  fade_out seconds the swing takes to shrink to nothing, counted back from the end of the clip (a clip's number only; 0: no fade)
+  fade_out seconds the swing takes to shrink to nothing, counted back from where the motion ends: the end of the clip, less `hold` (a clip's number only; 0: no fade)
   ramp     seconds the speed takes to grow from `ramp_from` (a share of `rate`, slow) to `rate` (0: at full speed at once)
   ramp_out seconds the speed takes to slow back down to `ramp_from` × `rate`, counted back from the end of the clip (0: no slowing)
   predelay seconds the swing stands still at the start (everything else - fade-in, ramp, phase - begins after it)
-  hold     seconds the swing stands still at the very end of the clip (it stops that long before the end; the speed's slowing is over by then)
+  hold     seconds the swing stands still at the very end of the clip (it stops that long before the end; the speed's slowing and the fade-out are over by then)
   loop     repeat: each cycle runs the wave from its start; mirror: forward, then back (saw, square, bezier, curve)
   width    the share of a square wave's cycle that is high
   bipolar  the wave runs -1 - 1 (else 0 - 1); the curves are drawn 0 - 1 either way
@@ -145,6 +145,9 @@ def value(s, t, cur=0.0, dur=None):
     if pre > 0:                                          # (the whole thing starts `pre` seconds late)
         t, dur = max(0.0, t - pre), None if dur is None else dur - pre
     x = cycles(s, t, dur) + s["phase"] / 360.0
+    if dur is not None and s.get("hold", 0.0) > 0:       # (nothing of it moves in the hold: the fades are over too)
+        dur = max(0.0, dur - s["hold"])
+        t = min(t, dur)
     grow = 1.0 if s["fade"] <= 0 else min(1.0, max(0.0, t / s["fade"]))
     out = s.get("fade_out", 0.0)
     if dur is not None and out > 0:

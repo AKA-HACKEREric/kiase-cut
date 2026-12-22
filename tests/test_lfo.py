@@ -70,6 +70,15 @@ class WaveTests(unittest.TestCase):
         both = lfo.make("sine", rate=1, ramp_out=2, ramp_from=0.0, hold=1)
         self.assertAlmostEqual(lfo.cycles(both, 10, 5), 4 - 1.0, places=6)    # (4 s: 2 at full speed, 1 s of slowing from 1 to 0)
 
+    def test_the_fade_out_is_over_before_the_hold(self):
+        s = lfo.make("square", rate=1, width=1.0, amp=10, hold=2, fade_out=2)
+        self.assertAlmostEqual(lfo.value(s, 6, dur=10), 10.0)
+        self.assertAlmostEqual(lfo.value(s, 7, dur=10), 5.0)
+        for t in (8, 9, 10):                                                   # (still: it went on shrinking here)
+            self.assertAlmostEqual(lfo.value(s, t, dur=10), 0.0)
+        grow = lfo.make("square", rate=1, width=1.0, amp=10, hold=2, fade=10)
+        self.assertAlmostEqual(lfo.value(grow, 8, dur=10), lfo.value(grow, 10, dur=10))
+
     def test_predelay(self):
         s = lfo.make("saw", rate=1, bipolar=False, predelay=2, fade=2)
         self.assertAlmostEqual(lfo.value(s, 1), 0.0)                          # (still at the start)
