@@ -1592,7 +1592,8 @@ class SoundNodeEditor(QWidget):
             return
         spec = ask_lfo(self, tr("LFO：{name}").format(name=node.get("name") or "LFO"), node.get("lfo"),
                        tr("沒有接「時間」時用場景時間（片段上是片段的時間，軌道、bus、Master 上是時間線的時間）；"
-                          "接了就用接進來的數字當秒數。每 0.01 秒左右算一次，比 20 Hz 快的會變成階梯"))
+                          "接了就用接進來的數字當秒數。每 0.01 秒左右算一次，比 20 Hz 快的會變成階梯"),
+                       transport=self.page.win.dialog_transport())
         if spec is not None:
             self.edit("編輯 LFO", soundedit.set_node, nid, {"lfo": spec})
 

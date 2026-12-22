@@ -4,8 +4,8 @@ Everything that shows the project while one is on - the renderer's view, the can
 the project with these put over it (Holds), so no source writes an older value back over another's. ui/livesync.py
 says when they start and end, and records them while playing.
 
-A value's name is (clip id, group, key), the groups as edit.set_param's; a global parameter's is (RACK, its id,
-"value")."""
+A value's name is (clip id, group, key), the groups as edit.set_param's - and "expr", whose key is a number's prop and whose
+value is what it follows (propexpr.py); a global parameter's is (RACK, its id, "value"), its LFO's (RACK, its id, "lfo")."""
 import copy
 
 from . import curves, edit, project
@@ -39,6 +39,9 @@ def with_value(p, t, value):
 
 
 def _holder(c, group):
+    if group == "expr":                                # (a dict of its own: the copy may share the clip's)
+        c["expr"] = dict(c.get("expr") or {})
+        return c["expr"]
     try:
         return edit.holder(c, group)
     except (edit.EditError, KeyError, TypeError):     # (the effect, mask or parameter is gone)
@@ -99,10 +102,28 @@ class Holds:
                     holder = _holder(c, group)
                     if holder is not None:
                         holder[key] = value
-        rack_ = {g: h for (cid, g, _k), h in self.values.items() if cid == RACK}
-        if rack_:
-            view["rack"] = [dict(p, value=copy.deepcopy(rack_[p["id"]].value)) if p["id"] in rack_ else p
-                            for p in view.get("rack") or []]
+        view_ = self._rack(view, lambda p, value: copy.deepcopy(value))
+        if view_ is not None:
+            view["rack"] = view_
+
+    def _rack(self, root, value_of):
+        """root's global parameters with what is held of them; None when nothing is. value_of(p, value held): what p's
+        value is stored as. (One that hears a sound swings with the LFO being made for it instead, as the edit will have it.)"""
+        held = {}
+        for (cid, rid, key), h in self.values.items():
+            if cid == RACK:
+                held.setdefault(rid, {})[key] = h.value
+        if not held:
+            return None
+        out = []
+        for p in root.get("rack") or []:
+            mine = held.get(p["id"]) or {}
+            if "value" in mine:
+                p = dict(p, value=value_of(p, mine["value"]))
+            if "lfo" in mine:
+                p = dict({k: v for k, v in p.items() if k != "sound"}, lfo=copy.deepcopy(mine["lfo"]))
+            out.append(p)
+        return out
 
     # -- what the panels and the canvas see ------------------------------------------------------
     def clip(self, c, t):
@@ -155,9 +176,5 @@ class Holds:
 
     def rack_root(self, root, t_us):
         """The project (or a view of it) with the global parameters' held values, at timeline time t_us."""
-        rack_ = {g: h for (cid, g, _k), h in self.values.items() if cid == RACK}
-        if not rack_:
-            return root
-        ps = [dict(p, value=with_value(p.get("value", 0.0), t_us, rack_[p["id"]].value)) if p["id"] in rack_ else p
-              for p in root.get("rack") or []]
-        return dict(root, rack=ps)
+        ps = self._rack(root, lambda p, value: with_value(p.get("value", 0.0), t_us, value))
+        return root if ps is None else dict(root, rack=ps)

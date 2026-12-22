@@ -808,6 +808,7 @@ class MainWindow(QMainWindow):
         nd.soundChosen.connect(self.on_node_sound)
         nd.meterEdited.connect(self.on_node_meter)
         nd.lfoEdited.connect(self.on_node_lfo)
+        nd.transport = self.dialog_transport()
         nd.groupSocketEdited.connect(lambda eid, gid, kind, name, f: self.on_node_group_socket(N_("修改群組插槽"), edit.edit_group_socket, eid, gid, kind, name, f))
         nd.groupSocketMoved.connect(lambda eid, gid, kind, name, d: self.on_node_group_socket(N_("移動群組插槽"), edit.move_group_socket, eid, gid, kind, name, d))
         nd.groupSocketRemoved.connect(lambda eid, gid, kind, name: self.on_node_group_socket(N_("刪除群組插槽"), edit.remove_group_socket, eid, gid, kind, name))
@@ -5548,11 +5549,38 @@ class MainWindow(QMainWindow):
             lo, hi = self.field_range(c, prop)
             specs.append(have if lfo.is_lfo(have) else lfo.make(offset=components.number_at(c, prop, 0), amp=(hi - lo) / 10))
         c = edit.find(self.container(), ids[0])[1]
-        out = lfodialog.ask_lfo_each(self, tr("LFO：{v}").format(v=components.prop_label(c, prop)), specs,
-                                     tr("這個數字會跟著低頻振盪器擺動（時間是片段內的秒數）：數字 = 偏移 ± 振幅 × 波形。"), clip=True)
+        seconds = project.expr_time(c, prop, 0, c["duration_us"])[1] / US
+
+        def now():
+            t = self.clip_time(ids[0])
+            return project.expr_time(c, prop, t, c["duration_us"])[0] / US if 0 <= t <= c["duration_us"] else None
+
+        out = self.while_live("lfo", lambda live: lfodialog.ask_lfo_each(
+            self, tr("LFO：{v}").format(v=components.prop_label(c, prop)), specs,
+            tr("這個數字會跟著低頻振盪器擺動（時間是片段內的秒數）：數字 = 偏移 ± 振幅 × 波形。"), clip=True,
+            live=lambda got: live([(cid, "expr", prop, sp) for cid, sp in zip(ids, got)]), seconds=seconds, now=now,
+            transport=self.dialog_transport()))
         if out is not None:
             by = dict(zip(ids, out))
             self.apply("LFO", lambda level: [edit.set_prop_expr(level, cid, prop, by[cid]) for cid in ids])
+
+    def dialog_transport(self):
+        """The preview's playback, for a dialog that lets it go on."""
+        return _Transport(self)
+
+    def while_live(self, source, ask):
+        """ask(live)'s answer, a dialog's: live([(clip id, group, key, whole value)]) shows what is set in it so far. What was
+        shown is let go before the answer is given - the edit (or nothing, given up) comes after it."""
+        def live(items):
+            self.sync.hold_whole(items, source)
+            self.push_view()
+            self.show_held()
+
+        try:
+            return ask(live)
+        finally:
+            if self.proj and any(h.source == source for h in self.sync.holds.values.values()):
+                self.cancel_live(source)
 
     # -- the parameter rack (全局參數架) ---------------------------------------------------------
     def open_rack(self):
@@ -5633,9 +5661,12 @@ class MainWindow(QMainWindow):
             if text is not None:
                 self.apply_root("全局參數表達式", edit.set_rack_expr, rid, "" if text == "input" else text)
         elif action == "lfo":
-            out = lfodialog.ask_lfo(self, tr("LFO：{name}").format(name=p['name']), p.get("lfo") or lfo.make(offset=float(curves.value(p.get("value", 0.0), t))),
-                                    tr("這個全局參數會是低頻振盪器的輸出（時間是時間線的秒數）：值 = 偏移 ± 振幅 × 波形；"
-                                    "原本的值不再用，表達式的 input 會是 LFO 的輸出。"))
+            out = self.while_live("lfo", lambda live: lfodialog.ask_lfo(
+                self, tr("LFO：{name}").format(name=p['name']), p.get("lfo") or lfo.make(offset=float(curves.value(p.get("value", 0.0), t))),
+                tr("這個全局參數會是低頻振盪器的輸出（時間是時間線的秒數）：值 = 偏移 ± 振幅 × 波形；"
+                   "原本的值不再用，表達式的 input 會是 LFO 的輸出。"),
+                live=lambda got: live([(liveedit.RACK, rid, "lfo", got[0])]), now=lambda: self.playhead_us() / US,
+                transport=self.dialog_transport()))
             if out is not None:
                 self.apply_root("全局參數 LFO", edit.set_rack_lfo, rid, out)
         elif action == "lfo_off":
@@ -5644,7 +5675,7 @@ class MainWindow(QMainWindow):
             steps = walk_path(self.proj, self.path_ids)
             level = steps[-1][2] if steps else self.proj["active_timeline"]
             out = sounddialog.ask_sound(self, tr("聲音來源：{name}").format(name=p['name']), self.proj, p.get("sound"), level,
-                                        self.cache_dir(), t, _Transport(self))
+                                        self.cache_dir(), t, self.dialog_transport())
             if out is not None:
                 self.apply_root("全局參數聲音來源", edit.set_rack_sound, rid, out)
         elif action == "sound_off":

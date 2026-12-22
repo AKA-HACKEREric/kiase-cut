@@ -118,6 +118,7 @@ class NodeEditor(QWidget):
     paramEdited = Signal(str, str, object)                  # effect id, "<node>.<parameter>", value
     paramLive = Signal(str, str, str, object)               # effect id, group ("fx:<id>" / "fxsrc:<id>:<node>"), key, value: still being changed
     liveCancelled = Signal()                                # a colour being picked was given up
+    transport = None                                        # the preview's playback, for the LFO dialog (set by the window)
     placeEdited = Signal(str, str, str, object)             # effect id, node id, where it sits (cx / cy / w / h / rotation), value
     soundChosen = Signal(str, str, str, str)                # effect id, 聲音來源 node, level (timeline / compound) id, channel id
     rackChosen = Signal(str, str, str, str)                 # effect id, 全局參數 node, the parameter's name, its kind
@@ -1707,10 +1708,15 @@ class NodeEditor(QWidget):
         node = self.graph["nodes"].get(nid) or {}
         if node.get("type") != ng.LFO or self.eid is None:
             return
+        eid = self.eid
+        linked = any(l.get("to") == nid and l.get("socket") == ng.LFO_TIME for l in self.graph.get("links") or ())
         spec = ask_lfo(self, tr("LFO：{name}").format(name=node.get("label") or "LFO"), node.get("lfo"),
-                       tr("沒有接「時間」時用片段的時間（秒）；接了就用接進來的數字當秒數"))
+                       tr("沒有接「時間」時用片段的時間（秒）；接了就用接進來的數字當秒數"),
+                       live=lambda got: self.paramLive.emit(eid, f"fxnode:{eid}:{nid}", "lfo", got[0]),
+                       now=None if linked else lambda: self.t / ng.US, transport=self.transport)
+        self.liveCancelled.emit()                                # (what was shown while it was set)
         if spec is not None:
-            self.lfoEdited.emit(self.eid, nid, spec)
+            self.lfoEdited.emit(eid, nid, spec)
 
     def lfo_number(self, nid):
         """What LFO node nid gives at the playhead (its 時間 unlinked: the clip's time)."""

@@ -162,6 +162,81 @@ class UseTests(unittest.TestCase):
             ins.show_clips([c], 0, 60)                                         # (the tip joined "表達式：" and a dict: TypeError)
             self.assertIn(said, ins.widgets[("transform", "rotation")].toolTip())
 
+
+class LiveTests(unittest.TestCase):
+    """What the dialog sets shows before it is an edit, with the moment the playhead is at."""
+
+    def test_the_dialog_tells_what_is_set_once_it_can_be_worked_out(self):
+        from kiasecut.ui.lfodialog import LfoDialog
+        got = []
+        a, b = lfo.make(rate=1, amp=5), lfo.make(rate=2, amp=7)
+        d = LfoDialog(None, "x", a, "", True, [a, b], live=got.append, seconds=8.0)
+        d._show_live()
+        self.assertEqual(got, [[a, b]])
+        d.amp.setValue(9)
+        self.assertTrue(d.live_timer.isActive())
+        d._show_live()
+        self.assertEqual([(s["rate"], s["amp"]) for s in got[-1]], [(1, 9), (2, 9)])       # (the speeds stay each clip's own)
+        d._show_live()
+        self.assertEqual(len(got), 2)                                          # (nothing new: nothing to draw)
+        d.unit.setCurrentIndex(d.unit.findData("sec"))
+        d.touch("unit")                                                        # (as a pick from the list does)
+        d.rate.setValue(0)                                                     # (0 s a cycle: no LFO)
+        d._show_live()
+        self.assertEqual(len(got), 2)
+        d.done(0)
+
+    def test_the_picture_ends_where_the_clip_does(self):
+        from kiasecut.ui.lfodialog import LfoDialog
+        d = LfoDialog(None, "x", lfo.make("square", width=1.0, amp=10, fade_out=2), "", True, seconds=8.0, now=lambda: 7.0)
+        w = d.preview
+        self.assertEqual(w.window(), (0.0, 8.0))                               # (it fades out: all of it is shown)
+        w.pan(5)
+        self.assertEqual(w.clip_end(), 8.0)                                    # (the end does not go along with the view)
+        self.assertEqual(w.now, 7.0)
+        w.resize(400, 200)
+        w.grab()
+        d.done(0)
+        plain = LfoDialog(None, "x", lfo.make(rate=1), "", True, seconds=60.0)
+        self.assertEqual(plain.preview.window(), (0.0, 3.0))                   # (the first cycles)
+
+    def test_the_play_button_follows_the_preview(self):
+        from kiasecut.ui.lfodialog import LfoDialog
+
+        class Transport:
+            on = False
+
+            def playing(self):
+                return self.on
+
+            def toggle(self):
+                self.on = not self.on
+        t = Transport()
+        d = LfoDialog(None, "x", lfo.make(), transport=t)
+        d.play.click()
+        d.follow()
+        self.assertTrue(t.on and d.play.property("playing"))
+        d.done(0)
+
+    def test_holds_put_an_lfo_on_a_clip_and_on_a_global_parameter(self):
+        from kiasecut import liveedit
+        c = {"id": "c1", "type": "image", "start_us": 0, "duration_us": S, "expr": {"transform.y": "value"}}
+        root = {"tracks": [{"id": "t", "kind": "video", "clips": [c]}],
+                "rack": [{"id": "r1", "name": "a", "kind": "number", "value": 5.0, "sound": {"level": "x"}}]}
+        holds, spec = liveedit.Holds(), lfo.make(amp=3)
+        holds.set(("c1", "expr", "transform.x"), spec, "lfo", whole=True)
+        holds.set((liveedit.RACK, "r1", "lfo"), spec, "lfo", whole=True)
+        self.assertEqual(holds.clip(c, 0)["expr"], {"transform.y": "value", "transform.x": spec})
+        self.assertEqual(c["expr"], {"transform.y": "value"})
+        view = {"tracks": [{"id": "t", "kind": "video", "clips": [dict(c)]}], "rack": root["rack"]}
+        holds.apply(view)
+        self.assertEqual(view["tracks"][0]["clips"][0]["expr"]["transform.x"], spec)
+        self.assertEqual(c["expr"], {"transform.y": "value"})                  # (the clip's own dict was not written into)
+        for r in (view, holds.rack_root(root, 0)):
+            self.assertAlmostEqual(rack.values(r, S // 4)["a"], 3.0)
+        self.assertNotIn("lfo", root["rack"][0])
+
+
 class RampTests(unittest.TestCase):
     def test_time_ramp_grows_the_speed_from_slow_to_full(self):
         s = lfo.make("sine", rate=4, ramp=2, ramp_from=0.25)

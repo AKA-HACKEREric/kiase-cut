@@ -1,19 +1,21 @@
 """LFO (lfo.py): the wave, how fast it goes (Hz or seconds a cycle), how far it swings and about what, where in the
 cycle it starts, how long it takes to swing fully, how long the speed takes to grow from slow, repeating or mirrored - with a picture of the number over the first
-few cycles. The wave can be a cubic-bezier or a curve of any number of points, drawn over one cycle."""
+few cycles. The wave can be a cubic-bezier or a curve of any number of points, drawn over one cycle.
+What is being set shows at once in the main preview (`live`), which can play meanwhile (`transport`: the button, or Space), the
+moment it is at marked on the picture (`now`)."""
 import copy
 import time
 
-from PySide6.QtCore import QPointF, QRectF, QTimer, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QEvent, QPointF, QRectF, QTimer, Qt
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
-                               QLabel, QSpinBox, QVBoxLayout, QWidget)
+                               QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 from .. import theme
 from .. import lfo, mapping
 from ..i18n import tr
 from . import mapdialog
-from . import inertia, viewglide, wheel
+from . import icons, inertia, viewglide, wheel
 from .curvefield import CurveField
 from .mapdialog import spin
 from .tools import BezierField
@@ -23,13 +25,17 @@ from .wrapdrag import WrapDrag
 class WavePreview(QWidget):
     """The number over time: seconds across, the number up; the dashed line is the offset. The time moves and zooms as the
     timeline's does (the same inertia settings): the wheel scrolls it, Ctrl + wheel, a pinch or Ctrl + the middle button zooms it
-    about the pointer, the middle (or left) button drags it with a little glide after; a double click goes back to the first few cycles."""
+    about the pointer, the middle (or left) button drags it with a little glide after; a double click goes back to the first few cycles.
+    end: the seconds the clip lasts (None: it has none, or it is not known): what comes after it is shaded, and an LFO that does
+    something at its end - a fade-out, a hold - is shown whole at first. now: the seconds the playhead is at (None: not on it)."""
     MIN_SPAN, MAX_SPAN = 0.01, 36000.0
     WHEEL_CHANNEL = {"dx": "timeline_scroll", "zoom": "timeline_zoom"}      # (inertia.py: the timeline's settings)
 
     def __init__(self):
         super().__init__()
         self.s = lfo.make()
+        self.end = self.now = None
+        self.clip = False                   # (a clip's number: it has an end, known or not)
         self.view = None                    # (first second, last second) once zoomed or moved, else the first few cycles
         self.drag = None
         self._wheel_queue = {}
@@ -46,6 +52,15 @@ class WavePreview(QWidget):
         self.s = s
         self.update()
 
+    def set_now(self, seconds):
+        if seconds != self.now:
+            self.now = seconds
+            self.update()
+
+    def clip_end(self):
+        """The seconds the fade-outs count back from: the clip's, or - it is not known - where the first view ends."""
+        return None if not self.clip else self.end if self.end is not None else self.auto_seconds()
+
     def auto_seconds(self):
         s = self.s
         h = lfo.hz(s) if lfo.check(s) is None else 0.0
@@ -53,7 +68,10 @@ class WavePreview(QWidget):
         ramp = s.get("ramp", 0.0)
         if ramp > 0 and h > 0:                      # (a ramp from slow: its 3 cycles at full speed come after it)
             span = ramp + span
-        span += s.get("ramp_out", 0.0) + s.get("hold", 0.0) + s.get("predelay", 0.0)           # (the preview ends where the clip does)
+        tail = s.get("ramp_out", 0.0) + s.get("hold", 0.0)
+        span += tail + s.get("predelay", 0.0)
+        if self.end:
+            return self.end if tail or s.get("fade_out", 0.0) else max(0.05, min(self.end, max(span, s.get("fade", 0.0) * 1.5)))
         return max(span, s.get("fade", 0.0) * 1.5, (s.get("fade_out", 0.0) + s.get("hold", 0.0)) * 1.5, 0.05)
 
     def window(self):
@@ -186,7 +204,7 @@ class WavePreview(QWidget):
             p.drawText(area, Qt.AlignCenter, tr("（這個 LFO 算不出來）"))
             return
         t0, span = self.window()
-        pts = lfo.points(s, span, max(240, min(4000, int(area.width() * 2))), t0, t0 + span)
+        pts = lfo.points(s, span, max(240, min(4000, int(area.width() * 2))), t0, self.clip_end())
         ys = [y for _x, y in pts] + [s["offset"]]
         y0, y1 = min(ys), max(ys)
         if y1 - y0 < 1e-9:
@@ -206,6 +224,19 @@ class WavePreview(QWidget):
             path.lineTo(at(x, y))
         p.setPen(QPen(theme.q("info"), 2.5))
         p.drawPath(path)
+        if self.end is not None and self.end < t0 + span:                  # (past the end of the clip)
+            x = max(area.left(), at(self.end, y0).x())
+            p.fillRect(QRectF(x, area.top(), area.right() - x, area.height()), QColor(24, 24, 27, 200))
+            p.setPen(QPen(theme.q("text_faint"), 1))
+            p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
+        if self.now is not None and t0 <= self.now <= t0 + span:
+            q = at(self.now, lfo.safe(s, self.now, 0.0, self.clip_end()))
+            p.setPen(QPen(QColor("#ffb347"), 1))
+            p.drawLine(QPointF(q.x(), area.top()), QPointF(q.x(), area.bottom()))
+            p.setPen(QPen(QColor("#ffffff"), 1.5))
+            p.setBrush(QColor("#ffb347"))
+            p.drawEllipse(q, 4, 4)
+            p.setBrush(Qt.NoBrush)
         p.setPen(theme.q("text_muted"))
         p.setFont(QFont(p.font().family(), 8))
         p.drawText(QRectF(0, area.top() - 6, 44, 14), Qt.AlignRight | Qt.AlignVCenter, f"{y1:.4g}")
@@ -247,11 +278,15 @@ class MixSpin(QDoubleSpinBox):
 
 class LfoDialog(QDialog):
     """Edit one LFO. `clip`: it is for a clip's number (a 疊加在原本的值上 box is offered). specs: the LFOs of
-    several clips - a field they do not agree on shows "--" and is only written to them once it is changed."""
+    several clips - a field they do not agree on shows "--" and is only written to them once it is changed.
+    live(specs): what is set so far, to be shown (each change that can be worked out). seconds: how long the clip lasts.
+    now(): the seconds the playhead is at on the LFO's own clock, or None. transport: the preview's playback - playing(), toggle()."""
 
-    def __init__(self, parent, title, s, note="", clip=False, specs=None):
+    def __init__(self, parent, title, s, note="", clip=False, specs=None, live=None, seconds=None, now=None, transport=None):
         super().__init__(parent)
-        specs = specs or [s]
+        specs = self.given = specs or [s]
+        self.live, self.now, self.transport = live, now, transport
+        self.shown = None                               # (what live() was last given)
         self.touched = set()
         self.base = lfo.make(**specs[0])
         self.mixed = {k for k in KEYS if any(sp.get(k) != specs[0].get(k) for sp in specs[1:])}
@@ -364,6 +399,7 @@ class LfoDialog(QDialog):
         self.rows = {"loop": self.loop, "width": self.pulse, "seed": self.seed, "presets": self.presets, "bezier": box}
         lay.addLayout(self.form)
         self.preview = WavePreview()
+        self.preview.clip, self.preview.end = clip, seconds
         self.field = BezierField()
         self.field.setMinimumSize(220, 300)
         self.field.set_value(s["bezier"])
@@ -384,7 +420,26 @@ class LfoDialog(QDialog):
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        lay.addWidget(self.buttons)
+        self.play = None
+        below = QHBoxLayout()
+        if transport is not None:
+            self.play = QPushButton()
+            self.play.setToolTip(tr("播放 / 暫停（空白鍵）"))
+            self.play.setFocusPolicy(Qt.NoFocus)
+            self.play.setAutoDefault(False)
+            self.play.clicked.connect(lambda _c=False: transport.toggle())
+            below.addWidget(self.play)
+            key = QShortcut(QKeySequence(Qt.Key_Space), self)   # (the window's own Space is off under a modal dialog)
+            key.activated.connect(transport.toggle)
+            for w in self.findChildren(QWidget):
+                if isinstance(w, (QDoubleSpinBox, QSpinBox)):
+                    w.installEventFilter(self)
+        below.addStretch(1)
+        below.addWidget(self.buttons)
+        lay.addLayout(below)
+        self.live_timer = QTimer(self, interval=15, singleShot=True)       # (a drag's ticks come faster than pictures)
+        self.live_timer.timeout.connect(self._show_live)
+        self.finished.connect(lambda _r: self.live_timer.stop())
         for w in (self.rate, self.amp, self.offset, self.phase, self.fade, self.fade_out, self.ramp, self.ramp_out, self.hold, self.predelay, self.ramp_from, self.pulse, self.seed, *self.bz):
             w.valueChanged.connect(self._changed)
         for w in (self.wave, self.loop, self.unit):
@@ -405,6 +460,47 @@ class LfoDialog(QDialog):
                 w.setTristate(True)
                 w.setCheckState(Qt.PartiallyChecked)
         self._changed()
+        if now is not None or transport is not None:
+            self.follow()
+            self.follow_timer = QTimer(self, interval=33)
+            self.follow_timer.timeout.connect(self.follow)
+            self.follow_timer.start()
+            self.finished.connect(lambda _r: self.follow_timer.stop())
+
+    # -- the main preview ------------------------------------------------------------------------------
+    def follow(self):
+        """The mark on the picture goes where playback is."""
+        if self.now is not None:
+            self.preview.set_now(self.now())
+        if self.play is not None:
+            playing = bool(self.transport.playing())
+            if self.play.property("playing") != playing:
+                self.play.setProperty("playing", playing)
+                self.play.setIcon(icons.icon("pause" if playing else "play"))
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.ShortcutOverride and e.key() == Qt.Key_Space and not e.modifiers():
+            e.ignore()                      # (a number box would keep Space to itself: it is no digit)
+            return True
+        return super().eventFilter(obj, e)
+
+    def _show_live(self):
+        specs = self.specs()
+        if specs != self.shown and all(lfo.check(sp) is None for sp in specs):
+            self.shown = specs
+            self.live(specs)
+
+    def specs(self):
+        """One spec for each given: its own values but for the fields changed here."""
+        if len(self.given) == 1:
+            return [self.spec()]
+        new, out = self.spec(), []
+        for sp in self.given:
+            sp = lfo.make(**sp)
+            for k in self.touched:
+                sp[k] = copy.deepcopy(new[k])
+            out.append(sp)
+        return out
 
     def mix(self, key, value, decimals=3):
         sp = MixSpin(value, decimals, key, self)
@@ -464,29 +560,21 @@ class LfoDialog(QDialog):
         self.preview.set_spec(s)
         self.status.setText("✗ " + why if why else "")
         self.buttons.button(QDialogButtonBox.Ok).setEnabled(why is None)
+        if self.live is not None and why is None:
+            self.live_timer.start()
         self.layout().activate()
         self.resize(self.size().expandedTo(self.sizeHint()))
 
 
-def ask_lfo_each(parent, title, specs, note="", clip=False):
+def ask_lfo_each(parent, title, specs, note="", clip=False, **around):
     """One LFO spec per given spec (the LFOs of several clips), or None when cancelled: each keeps its own values
-    except the fields the user changed in the dialog."""
-    d = LfoDialog(parent, title, specs[0], note, clip, specs)
+    except the fields the user changed in the dialog. around: LfoDialog's live, seconds, now, transport."""
+    d = LfoDialog(parent, title, specs[0], note, clip, specs, **around)
     d.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-    if d.exec() != QDialog.Accepted:
-        return None
-    new = d.spec()
-    out = []
-    for sp in specs:
-        sp = lfo.make(**sp)
-        for k in d.touched:
-            sp[k] = copy.deepcopy(new[k])
-        out.append(sp)
-    return out
+    return d.specs() if d.exec() == QDialog.Accepted else None
 
 
-def ask_lfo(parent, title, s=None, note="", clip=False):
+def ask_lfo(parent, title, s=None, note="", clip=False, **around):
     """The LFO spec chosen, or None when cancelled."""
-    d = LfoDialog(parent, title, s or lfo.make(), note, clip)
-    d.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-    return d.spec() if d.exec() == QDialog.Accepted else None
+    out = ask_lfo_each(parent, title, [s or lfo.make()], note, clip, **around)
+    return out[0] if out else None
