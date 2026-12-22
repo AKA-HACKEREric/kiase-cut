@@ -854,6 +854,10 @@ class SheetCanvas(QAbstractScrollArea):
         elif shortcuts.matches("keysheet.scale", e.key(), e.modifiers()):
             self.start_scale()
             e.accept()
+        elif self._command(e) is not None:
+            if self.drag is None:                            # (not under a key that is being dragged)
+                getattr(self, self._command(e))()
+            e.accept()
         elif e.key() in (Qt.Key_Delete, Qt.Key_Backspace, Qt.Key_X) and not e.modifiers() & ~Qt.ShiftModifier:
             self.delete_selected()
             e.accept()
@@ -866,10 +870,19 @@ class SheetCanvas(QAbstractScrollArea):
         else:
             super().keyPressEvent(e)
 
+    # what the menu of a key does, each a command that can be given a key (shortcuts.py): (command, method)
+    ACTIONS = (("keysheet.align_playhead", "align_playhead"), ("keysheet.align_first", "align_first"),
+               ("keysheet.distribute", "distribute"), ("keysheet.reverse", "reverse"),
+               ("keysheet.simplify", "simplify"), ("keysheet.smooth", "smooth"))
+
+    def _command(self, e):
+        """The method of the ACTIONS the key event is a key of, or None."""
+        return next((fn for cid, fn in self.ACTIONS if shortcuts.matches(cid, e.key(), e.modifiers())), None)
+
     def event(self, e):
         if e.type() == e.Type.ShortcutOverride and self.hasFocus():       # (these keys are the window's otherwise)
             k = e.key()
-            if shortcuts.matches("keysheet.scale", k, e.modifiers()) or self.drag is not None and self.drag["kind"] == "scale":
+            if shortcuts.matches("keysheet.scale", k, e.modifiers()) or self._command(e) is not None or self.drag is not None and self.drag["kind"] == "scale":
                 e.accept()
                 return True
             if k in (Qt.Key_Delete, Qt.Key_Backspace, Qt.Key_X) and not e.modifiers() & ~Qt.ShiftModifier or \
@@ -915,10 +928,9 @@ class SheetCanvas(QAbstractScrollArea):
         if ref not in self.sel:
             self._set_sel({ref})
         menu = QMenu(self)
-        for cid, fn in (("keysheet.align_playhead", self.align_playhead), ("keysheet.align_first", self.align_first),
-                        ("keysheet.distribute", self.distribute), ("keysheet.reverse", self.reverse),
-                        ("keysheet.simplify", self.simplify), ("keysheet.smooth", self.smooth)):
-            menu.addAction(tr(shortcuts.BY_ID[cid].label)).triggered.connect(lambda _=False, f=fn: f())
+        for cid, fn in self.ACTIONS:
+            act = shortcuts.hint(menu.addAction(tr(shortcuts.BY_ID[cid].label)), cid)
+            act.triggered.connect(lambda _=False, f=getattr(self, fn): f())
         menu.exec(e.globalPos())
 
     def _plan(self, times):

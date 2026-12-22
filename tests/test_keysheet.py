@@ -237,6 +237,42 @@ class SheetTests(unittest.TestCase):
         self.sh.reverse()
         self.assertEqual([k[1] for k in self.got[-1][1][0][2]], [40.0, 10.0, 0.0])
 
+    def test_a_key_given_to_a_menu_command_does_it(self):
+        """The commands of a keyframe's menu have no key of their own; one set in the settings works, before the panel's own
+        keys (Ctrl+A), and is written in the menu."""
+        from unittest import mock
+        from PySide6.QtGui import QContextMenuEvent, QKeyEvent
+        from kiasecut import shortcuts
+        self.addCleanup(shortcuts.set_changes, shortcuts.changes())
+        acts = self.sh.ACTIONS
+        self.assertEqual({c.id for c in shortcuts.COMMANDS if c.scope == "keysheet"}, {cid for cid, _ in acts} | {"keysheet.scale"})
+        ri = self.row_pos("x")[0]
+        for cid, fn in acts:
+            shortcuts.set_changes({})
+            with mock.patch.object(self.sh, fn) as did:
+                QTest.keyClick(self.sh, Qt.Key_A, Qt.ControlModifier)
+                did.assert_not_called()                          # (Ctrl+A selects all)
+                shortcuts.set_changes({cid: ("Ctrl+A",)})
+                ev = QKeyEvent(QKeyEvent.ShortcutOverride, Qt.Key_A, Qt.ControlModifier)
+                ev.ignore()
+                with mock.patch.object(self.sh, "hasFocus", return_value=True):
+                    self.assertTrue(self.sh.event(ev) and ev.isAccepted(), cid)
+                QTest.keyClick(self.sh, Qt.Key_A, Qt.ControlModifier)
+                did.assert_called_once_with()
+                self.sh.drag = {"kind": "keys"}                  # (a key is being dragged: not now)
+                QTest.keyClick(self.sh, Qt.Key_A, Qt.ControlModifier)
+                self.sh.drag = None
+                did.assert_called_once_with()
+        shortcuts.set_changes({"keysheet.reverse": ("Alt+R",)})
+        self.sh.sel = {(ri, 0), (ri, 1), (ri, 2)}
+        QTest.keyClick(self.sh, Qt.Key_R, Qt.AltModifier)        # (for real)
+        self.assertEqual([k[1] for k in self.got[-1][1][0][2]], [40.0, 10.0, 0.0])
+        shown = []
+        pos = self.row_pos("x", 1)[2]
+        with mock.patch.object(keysheet.QMenu, "exec", lambda m, *a: shown.extend((x.text(), [k.toString() for k in x.shortcuts()]) for x in m.actions())):
+            self.sh.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, QPointF(pos).toPoint(), QPoint(0, 0)))
+        self.assertEqual([t for t in shown if t[1]], [("選取的關鍵幀時間反轉", ["Alt+R"])])
+
     def test_a_move_that_would_collide_is_refused(self):
         ri, n, _ = self.row_pos("x")
         self.ks.set_clip(clip(), 3 * S, 30.0)
