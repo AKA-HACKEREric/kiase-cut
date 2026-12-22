@@ -1,8 +1,10 @@
 """What the parts of the main window (window_*.py) share."""
 import functools
 
-from .. import components
+from .. import components, edit
 from ..i18n import tr
+from . import followmenu
+from .timeline import US
 
 
 def same_group(c, other, group):
@@ -57,3 +59,74 @@ def unplaced(c):
     return dict(c, effects=[dict(e, graph=dict(e["graph"], nodes={
         nid: {k: v for k, v in n.items() if k not in ("x", "y")} for nid, n in e["graph"]["nodes"].items()}))
         if isinstance(e.get("graph"), dict) and isinstance(e["graph"].get("nodes"), dict) else e for e in es])
+
+
+class _Transport:
+    """The preview's playback, for a dialog that lets it go on (sounddialog.py)."""
+
+    def __init__(self, win):
+        self.win = win
+
+    def playing(self):
+        return self.win.player.worker.playing
+
+    def time_us(self):
+        return self.win.playhead_us()
+
+    def toggle(self):
+        w = self.win.player.worker
+        if w.playing:                   # (where it is, whatever 播放模式 says: it is being looked at)
+            w.set_playing(False)
+        else:
+            self.win.toggle_play()
+
+    def seek(self, us):
+        w = self.win.player.worker
+        w.request_seek(round(us / US * self.win.fps))      # (not MainWindow.seek, which stops playing)
+
+    def alone(self, samples):
+        self.win.player.worker.set_alone(samples)
+
+
+class _ClipNumber(followmenu.Follower):
+    """Number prop of clips ids of the open level, for the menu of what it can follow."""
+
+    def __init__(self, win, ids, prop, have):
+        self.win, self.ids, self.prop, self.have = win, ids, prop, have
+
+    def put(self, what, label="綁定全局參數"):
+        self.win.set_prop_exprs(label, self.ids, self.prop, what)
+
+    def bind(self, name):
+        self.win.bind_rack(self.ids, self.prop, name)
+
+    def bind_new(self):
+        self.win.new_rack_and_bind(self.ids, self.prop)
+
+    def ask_expression(self):
+        self.win.ask_prop_expr(self.ids, self.prop)
+
+    def ask_lfo(self):
+        self.win.ask_prop_lfo(self.ids, self.prop)
+
+    def copy_lfo(self):
+        self.win.copy_prop_lfo(self.ids[0], self.prop)
+
+    def paste_lfo(self):
+        self.win.paste_prop_lfo(self.ids, self.prop)
+
+
+def group_holder(c, group, create=False):
+    """The dict of clip c that holds the parameters of `group` ("transform", "mask", "clip", ...,
+    or "fx:<effect id>" / "fxmask:<effect id>" / "fxmix:<effect id>" for a filter's own,
+    "place:<param id>" for where a component's picture sits)."""
+    if group.startswith("place:") and not create:
+        return (c.get("places") or {}).get(group[6:]) or {}
+    if group.startswith(("fx:", "fxon:", "fxmask:", "fxmix:", "fxsrc:", "fxnode:", "place:", "tvar:", "sfx:", "sfxon:")):
+        try:
+            return edit.holder(c, group)
+        except edit.EditError:
+            return {}
+    if group == "clip":
+        return c
+    return c.setdefault(group, {}) if create else (c.get(group) or {})
