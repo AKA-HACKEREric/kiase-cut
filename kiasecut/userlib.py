@@ -8,6 +8,7 @@
             .media/                    files they use that were not in the Library (hidden)
         shapes/                        saved pen paths and lines (.kcpath): the 基礎物件 of the Library
         presets/                       效果預設: chains of effects made up already (.kcfx), a few to start
+        soundpresets/                  聲音效果預設: chains of sound effects (.kcsfx)
 
 Inside a category the user can make folders as they like. A file inside the Library is not
 copied into a project's Media folder: clips use it where it is (the project file stores it
@@ -24,13 +25,13 @@ from .i18n import N_, tr
 
 APP_FOLDER = "KiaseCut"
 CATEGORIES = (("videos", "影片"), ("images", "圖片"), ("sounds", "音效"), ("filters", "效果"),
-              ("textstyles", "文字樣式"), ("compounds", "複合片段"), ("presets", "效果預設"),
+              ("textstyles", "文字樣式"), ("compounds", "複合片段"), ("presets", "效果預設"), ("soundpresets", "聲音效果預設"),
               ("shapes", "向量圖形"))
 VIDEO_EXT = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".flv", ".wmv", ".ts", ".mts"}
 SOUND_EXT = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma"}
 EXTS = {"videos": VIDEO_EXT, "images": library.IMAGE_EXT, "sounds": SOUND_EXT,
         "filters": {".glsl"}, "textstyles": {".json"}, "compounds": {".kccomp"}, "presets": {".kcfx"},
-        "shapes": {".kcpath"}}
+        "shapes": {".kcpath"}, "soundpresets": {".kcsfx"}}
 COMPOUND_EXT = ".kccomp"
 PRESET_EXT = ".kcfx"
 SHAPE_EXT = ".kcpath"
@@ -59,7 +60,10 @@ EXAMPLE = "Example.glsl.txt"     # not .glsl, so the example is not listed (and 
 def ensure_layout(root):
     """Create the category folders, and put the filter format notes and an example filter
     where people look for them."""
+    brought = bring_sound_presets(root)
     for key, _ in CATEGORIES:
+        if key == "soundpresets" and not brought:        # (no empty folder made: it would pass for a Library that has been brought over)
+            continue
         new = not os.path.isdir(category_dir(root, key))
         os.makedirs(category_dir(root, key), exist_ok=True)
         if new and key == "presets":                     # (once: the user may delete them)
@@ -124,6 +128,8 @@ class Prober:
             info = {"kind": "compound"}
         elif ext == PRESET_EXT:
             info = {"kind": "preset"}
+        elif ext == SOUND_EXT_PRESET:
+            info = {"kind": "soundpreset"}
         elif ext == SHAPE_EXT:
             info = {"kind": "shape"}
         else:
@@ -255,13 +261,29 @@ def load_shape(path):
     return a
 
 
-# -- sound presets (聲音效果預設): whole chains, in presets/.sound -----------------------------------
-SOUND_PRESETS = ".sound"                    # (a hidden folder: the Library lists video effects only)
+# -- sound presets (聲音效果預設): whole chains ------------------------------------------------------
 SOUND_EXT_PRESET = ".kcsfx"
 
 
+def bring_sound_presets(root):
+    """The sound presets were in a hidden folder (presets/.sound) before 2026-12-23: what is there is copied into the category of their
+    own when the Library has none yet, and left where it was. False: that failed (a full disk; tried again next time)."""
+    new, old = category_dir(root, "soundpresets"), os.path.join(category_dir(root, "presets"), ".sound")
+    if os.path.exists(new) or not os.path.isdir(old):
+        return True
+    part = os.path.join(library.norm(root), ".soundpresets.part")              # (whole or not at all)
+    try:
+        shutil.rmtree(part, ignore_errors=True)
+        shutil.copytree(old, part)
+        os.replace(part, new)
+    except OSError:
+        return False
+    return True
+
+
 def sound_preset_dir(root):
-    return os.path.join(category_dir(root, "presets"), SOUND_PRESETS)
+    bring_sound_presets(root)
+    return category_dir(root, "soundpresets")
 
 
 def sound_preset_path(root, name):
@@ -272,13 +294,14 @@ def sound_preset_path(root, name):
 
 
 def sound_presets(root):
-    """[(name, path)] of the saved chains, by name."""
-    try:
-        names = os.listdir(sound_preset_dir(root))
-    except OSError:
-        return []
-    return sorted((n[:-len(SOUND_EXT_PRESET)], os.path.join(sound_preset_dir(root), n))
-                  for n in names if n.endswith(SOUND_EXT_PRESET))
+    """[(name, path)] of the saved chains, by name; one in a folder is called "folder/name"."""
+    top, out = sound_preset_dir(root), []
+    for folder, dirs, names in os.walk(top):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        rel = library.slash(os.path.relpath(folder, top))
+        out += [(("" if rel == "." else rel + "/") + n[:-len(SOUND_EXT_PRESET)], os.path.join(folder, n))
+                for n in names if n.endswith(SOUND_EXT_PRESET) and not n.startswith(".")]
+    return sorted(out)
 
 
 def save_sound_preset(root, name, chain):
@@ -471,7 +494,7 @@ def category_for(path, prefer=None):
     ext = os.path.splitext(path)[1].lower()
     if prefer and ext in EXTS[prefer]:
         return prefer
-    for key in ("videos", "images", "sounds", "filters", "compounds", "presets"):
+    for key in ("videos", "images", "sounds", "filters", "compounds", "presets", "soundpresets"):
         if ext in EXTS[key]:
             return key
     return None

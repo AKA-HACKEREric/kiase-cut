@@ -256,7 +256,8 @@ an offset and ends (round or flat); a dot is as large as the outline is wide. A 
     "guide:library": ("My Library and font replacement", """<h1>My Library and font replacement</h1>
 <p>What every project may use is kept in the Library; fonts missing on another computer or system are made up for with font replacement.</p>
 <h3>My Library</h3>
-<p>The Library is a folder for things <b>every project can use</b>: videos, pictures, sound effects, text styles, your own filters, effect presets and compounds. They are shown in the matching panels; press "My Library" on a panel (Media, Basic objects, VFX, Compound) to see them. Above are the Library's location and "Settings…".</p>
+<p>The Library is a folder for things <b>every project can use</b>: videos, pictures, sound effects, text styles, your own filters, effect presets, sound effect presets and compounds. They are shown in the matching panels; press "My Library" on a panel (Media, Basic objects, VFX, Compound; sound effect presets are in Media) to see them. Above are the Library's location and "Settings…".</p>
+<p>Sound effect presets are the soundpresets folder of the Library: sort them into folders, rename them, put .kcsfx files in it or give them to others. The ones that used to be hidden inside presets are copied there the first time the Library is opened, and left where they were.</p>
 <h3>Font replacement</h3>
 <p>Text uses font files. When a project moves between Windows and Linux, the other system may not have a font, so opening the project shows a window where you choose a replacement for each missing one (the program suggests one first). You can open it again later from Edit ▸ Font replacement….</p>
 <h3>Color palette</h3>

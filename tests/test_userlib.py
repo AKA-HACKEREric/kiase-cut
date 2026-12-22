@@ -51,6 +51,43 @@ class UserLibraryTest(unittest.TestCase):
         userlib.ensure_layout(self.root)
         self.assertTrue(os.path.exists(old))
 
+    def hidden_presets(self, *names):
+        """A Library as it was before the sound presets had a category."""
+        shutil.rmtree(self.root + "/soundpresets", ignore_errors=True)
+        folder = self.root + "/presets/.sound"
+        os.makedirs(folder, exist_ok=True)
+        for name in names:
+            with open(f"{folder}/{name}.kcsfx", "w", encoding="utf-8") as fh:
+                json.dump({"format": "kiasecut-sound-preset", "effects": [{"effect": "gain", "params": {"gain": -3.0}}]}, fh)
+
+    def test_sound_presets_come_out_of_the_hidden_folder(self):
+        self.hidden_presets("旁白", "電話")
+        userlib.ensure_layout(self.root)
+        self.assertEqual([n for n, _ in userlib.sound_presets(self.root)], ["旁白", "電話"])
+        self.assertTrue(os.path.exists(self.root + "/presets/.sound/旁白.kcsfx"))                 # (the old ones stay)
+        ul = userlib.UserLibrary(self.root)
+        ul.apply("soundpresets", ul.scan("soundpresets"))
+        self.assertEqual({(i["name"], i["kind"]) for i in ul.lib("soundpresets")["items"]},
+                         {("旁白.kcsfx", "soundpreset"), ("電話.kcsfx", "soundpreset")})
+        os.remove(self.root + "/soundpresets/電話.kcsfx")
+        userlib.ensure_layout(self.root)
+        self.assertEqual([n for n, _ in userlib.sound_presets(self.root)], ["旁白"])              # (what was deleted stays deleted)
+
+    def test_sound_presets_in_folders(self):
+        os.makedirs(self.root + "/soundpresets/人聲")
+        os.rename(userlib.save_sound_preset(self.root, "a", [{"effect": "gain", "params": {}}]),
+                  self.root + "/soundpresets/人聲/a.kcsfx")
+        (name, path), = userlib.sound_presets(self.root)
+        self.assertEqual(name, "人聲/a")
+        self.assertEqual(userlib.load_sound_preset(path)[0]["effect"], "gain")
+
+    def test_a_copy_that_failed_is_tried_again(self):
+        from unittest import mock
+        self.hidden_presets("旁白")
+        with mock.patch("shutil.copytree", side_effect=OSError("disk full")):
+            userlib.ensure_layout(self.root)
+        self.assertEqual([n for n, _ in userlib.sound_presets(self.root)], ["旁白"])
+
     def test_scan_finds_hand_dropped_files(self):
         png(self.root + "/images/Logos/a.png")
         ul = userlib.UserLibrary(self.root)

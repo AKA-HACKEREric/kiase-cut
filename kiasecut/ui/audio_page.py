@@ -1928,7 +1928,7 @@ class AudioPage(QWidget):
         except (OSError, ValueError) as exc:
             self.win.statusBar().showMessage(tr("存不了預設：{why}").format(why=exc), 6000)
             return
-        self.library.refresh()
+        self.win.refresh_sound_presets(changed=True)
 
     def delete_preset(self, name, path):
         if QMessageBox.question(self.win, tr("刪除預設"), tr("刪除「{name}」？").format(name=name)) == QMessageBox.Yes:
@@ -1936,7 +1936,7 @@ class AudioPage(QWidget):
                 os.remove(path)
             except OSError as exc:
                 self.win.statusBar().showMessage(tr("刪不掉：{why}").format(why=exc), 6000)
-            self.library.refresh()
+            self.win.refresh_sound_presets(changed=True)
 
     def add_bus(self):
         self.win.apply("新增 bus", soundedit.add_bus)

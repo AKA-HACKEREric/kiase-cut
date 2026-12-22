@@ -21,7 +21,7 @@ MIME = "application/x-kiasecut-media"
 ROLE_ID = Qt.UserRole
 ROLE_PATH = Qt.UserRole + 1          # an image row whose thumbnail is not made yet: its file
 KIND_NAMES = {"image": N_("圖片"), "video": N_("影片"), "audio": N_("音訊"), "filter": N_("效果"), "textstyle": N_("文字樣式"),
-              "compound": N_("複合片段"), "shape": N_("向量圖形")}
+              "compound": N_("複合片段"), "shape": N_("向量圖形"), "preset": N_("效果預設"), "soundpreset": N_("聲音效果預設")}
 
 
 THUMB = (80, 48)
@@ -369,7 +369,7 @@ class LibraryPanel(QWidget):
             return self.icons.setdefault("#preset", glyph_icon("fx-preset"))
         if it["kind"] == "image":                    # (its thumbnail when it is made already; else made once its row shows: _ask_shown)
             return self.thumbs.cache.get(it["path"]) or self.style().standardIcon(QStyle.SP_FileIcon)
-        return self.style().standardIcon(QStyle.SP_MediaVolume if it["kind"] == "audio" else QStyle.SP_MediaPlay)
+        return self.style().standardIcon(QStyle.SP_MediaVolume if it["kind"] in ("audio", "soundpreset") else QStyle.SP_MediaPlay)
 
     def _thumb_ready(self, path):
         icon = self.thumbs.get(path)

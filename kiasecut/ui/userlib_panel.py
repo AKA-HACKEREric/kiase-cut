@@ -9,7 +9,7 @@ from .browsers import ElidedLabel
 from .library import LibraryPanel
 
 IMPORT_LABELS = {"videos": N_("加入影片"), "images": N_("加入圖片"), "sounds": N_("加入音效"), "filters": N_("加入檔案"),
-                 "textstyles": N_("加入檔案"), "compounds": N_("加入檔案"), "presets": N_("加入檔案"), "shapes": N_("加入檔案")}
+                 "textstyles": N_("加入檔案"), "compounds": N_("加入檔案"), "presets": N_("加入檔案"), "soundpresets": N_("加入檔案"), "shapes": N_("加入檔案")}
 
 
 class UserLibraryPanel(QWidget):
@@ -21,6 +21,7 @@ class UserLibraryPanel(QWidget):
     saveShapeRequested = Signal(object)         # folder id or None: the selected path clip
     docRequested = Signal()
     checkRequested = Signal()
+    saveSoundRequested = Signal()               # the selected clip's sound effects as a 聲音效果預設
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -80,6 +81,10 @@ class UserLibraryPanel(QWidget):
                      "之後拖到片段上、按兩下或按右鍵就能一次套用"))
         b.clicked.connect(lambda: self.savePresetRequested.emit(f.current_folder()))
         f.bar2.addWidget(b)
+        b = QPushButton(tr("存選取片段的聲音效果"))
+        b.setToolTip(tr("把選取的聲音片段的效果鏈存成一個預設；之後拖到有聲音的片段上、按兩下或按右鍵套用"))
+        b.clicked.connect(self.saveSoundRequested)
+        self.panels["soundpresets"].bar2.addWidget(b)
         lay.addWidget(self.tabs, 1)
         self.setMinimumWidth(260)
 

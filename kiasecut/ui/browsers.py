@@ -145,5 +145,5 @@ class MinePage(QWidget):
 
 
 # where each of the Library's categories is shown: (browser key, its order there)
-CATEGORY_BROWSER = {"videos": "library", "images": "library", "sounds": "library", "textstyles": "assets",
+CATEGORY_BROWSER = {"videos": "library", "images": "library", "sounds": "library", "soundpresets": "library", "textstyles": "assets",
                     "filters": "vfx", "presets": "vfx", "compounds": "compounds", "shapes": "assets"}
