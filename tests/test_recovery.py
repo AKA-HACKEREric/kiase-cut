@@ -86,7 +86,7 @@ class RecoveryTests(unittest.TestCase):
 class OfferTests(unittest.TestCase):
     def test_recover_opens_it_unsaved(self):
         from PySide6.QtWidgets import QApplication
-        from kiasecut.ui import main_window
+        from kiasecut.ui import main_window, window_project
         QApplication.instance() or QApplication([])
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -121,8 +121,8 @@ class OfferTests(unittest.TestCase):
 
             def clickedButton(self):
                 return self.buttons[0]
-        with mock.patch.object(main_window, "QMessageBox", Box), \
-                mock.patch.object(main_window.recovery, "alive", lambda pid: pid == os.getpid()):
+        with mock.patch.object(window_project, "QMessageBox", Box), \
+                mock.patch.object(window_project.recovery, "alive", lambda pid: pid == os.getpid()):
             self.assertTrue(main_window.MainWindow.offer_recovery(win))
         self.assertEqual(opened, [(1234, path)])
         self.assertTrue(win.dirty)

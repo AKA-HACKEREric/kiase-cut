@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -482,9 +483,9 @@ class InTheWindow(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="pathgroups-")
         for name, fn in (("app_root", lambda w: self.tmp), ("default_library_root", lambda w: os.path.join(self.tmp, "Library")),
                          ("show_project_manager", lambda w, *a, **k: None)):
-            orig = MainWindow.__dict__[name]
-            setattr(MainWindow, name, fn)
-            self.addCleanup(setattr, MainWindow, name, orig)
+            patch = mock.patch.object(MainWindow, name, fn)
+            patch.start()
+            self.addCleanup(patch.stop)
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.win = win = MainWindow()
         self.addCleanup(win.close)

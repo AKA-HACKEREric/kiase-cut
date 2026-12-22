@@ -60,7 +60,7 @@ class FirstSave(unittest.TestCase):
         dlg = mock.Mock()
         dlg.exec.return_value = QDialog.Accepted
         dlg.values.return_value = (self.tmp + "/Projects", "First")
-        with mock.patch("kiasecut.ui.main_window.NewProjectDialog", return_value=dlg):
+        with mock.patch("kiasecut.ui.window_project.NewProjectDialog", return_value=dlg):
             self.assertTrue(w.save_project())
         copy = workspace.media_dir(w.root) + "/photo.png"
         self.assertTrue(wait(lambda: os.path.isfile(copy) and not w.dirty and not w.tasks), "the project stayed changed after its first save")

@@ -219,7 +219,7 @@ class PageTests(unittest.TestCase):
         first = QDialog()
         self.addCleanup(first.deleteLater)
         win._manager = first                                # (a manager is open: the editor window closed by hand asks for another)
-        with mock.patch("kiasecut.ui.main_window.ProjectManager", side_effect=AssertionError("a second manager")):
+        with mock.patch("kiasecut.ui.window_project.ProjectManager", side_effect=AssertionError("a second manager")):
             win.show_project_manager()
         self.assertTrue(first.isVisible())
 

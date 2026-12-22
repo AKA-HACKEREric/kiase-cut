@@ -133,7 +133,7 @@ class Closing(unittest.TestCase):
         dlg.choice = ("open", self.file)
         dlg.new_location = None
         dlg.moved = dlg.removed = []
-        with mock.patch("kiasecut.ui.main_window.ProjectManager", return_value=dlg), \
+        with mock.patch("kiasecut.ui.window_project.ProjectManager", return_value=dlg), \
              mock.patch("kiasecut.ui.main_window.splash.finish"):
             callbacks[0]()
         self.assertIsNotNone(w.proj)
@@ -147,7 +147,7 @@ class Closing(unittest.TestCase):
         dlg.exec.return_value = QDialog.Rejected
         dlg.choice = dlg.new_location = None
         dlg.moved = dlg.removed = []
-        with mock.patch("kiasecut.ui.main_window.ProjectManager", return_value=dlg), \
+        with mock.patch("kiasecut.ui.window_project.ProjectManager", return_value=dlg), \
              mock.patch("kiasecut.ui.main_window.splash.finish"), \
              mock.patch.object(MainWindow, "close", return_value=True) as close, \
              mock.patch.object(QApplication, "quit") as quit_app:
@@ -214,7 +214,7 @@ class Closing(unittest.TestCase):
         second.new_location = None
         second.moved = second.removed = []
 
-        with mock.patch("kiasecut.ui.main_window.ProjectManager", side_effect=[first, second]) as pm, \
+        with mock.patch("kiasecut.ui.window_project.ProjectManager", side_effect=[first, second]) as pm, \
              mock.patch("kiasecut.ui.main_window.splash.finish"), \
              mock.patch.object(RelinkDialog, "exec", return_value=DONT_OPEN):
             w.show_project_manager()

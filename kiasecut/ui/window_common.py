@@ -1,7 +1,9 @@
 """What the parts of the main window (window_*.py) share."""
 import functools
 
-from .. import components, edit
+from PySide6.QtWidgets import QMessageBox
+
+from .. import components, edit, project
 from ..i18n import tr
 from . import followmenu
 from .timeline import US
@@ -130,3 +132,43 @@ def group_holder(c, group, create=False):
     if group == "clip":
         return c
     return c.setdefault(group, {}) if create else (c.get(group) or {})
+
+
+def too_new_box(parent, path, exc):
+    """A project file this KiaseCut cannot read (project.TooNew): it needs a newer one."""
+    who = tr("儲存它的是 {who}。").format(who=exc.written_by) if exc.written_by else ""
+    QMessageBox.warning(parent, tr("需要更新 KiaseCut"),
+                        tr("這個專案需要較新版本的 KiaseCut 才能開啟，請先更新 KiaseCut。{who}\n\n{path}\n（專案格式 {v}，至少要能讀格式 {need}；這個 KiaseCut 能讀到格式 {mine}）")
+                        .format(who=who, path=path, v=exc.version, need=exc.min_reader, mine=project.VERSION))
+
+
+def newer_note(parent, proj):
+    """Once, as a project saved by a newer KiaseCut opens: it is edited here, what this one does not know is kept."""
+    if not project.newer(proj):
+        return
+    who = proj.get("written_by")
+    QMessageBox.information(parent, tr("較新版本的專案"),
+                            (tr("這個專案是用較新版本的 KiaseCut（{who}）儲存的。").format(who=who) if who else
+                             tr("這個專案是用較新版本的 KiaseCut 儲存的。"))
+                            + tr("\n\n可以照常開啟和編輯，但新版加入的部分內容在這裡可能不會顯示。儲存時這些內容會原樣保留。"))
+
+
+def repaired_note(parent, path):
+    """Once, as a project opens whose canvas size or frame rate could not be used (project.repair_canvas): what was put in
+    their place (saved so when the project is saved)."""
+    if not project.repaired:
+        return
+    lines = "\n".join(tr("{field}：{was} → {now}").format(field=field, was=was, now=now) for field, was, now in project.repaired)
+    QMessageBox.warning(parent, tr("專案檔已修正"),
+                        tr("這個專案檔的畫布大小或影格速率不能用（檔案可能被手動改過或已損壞），已經換成可以用的值：\n\n{lines}\n\n{path}\n\n儲存專案時會存成新的值。")
+                        .format(lines=lines, path=path))
+
+
+EXPORT_PICTURE_S = 0.25        # an export drawn here shows its picture at most this often (a scaled copy: ~1.5 ms each)
+BLANK_PREFIX = "new:"           # blank tab id ("new:1", ...) for picking a timeline or compound to open
+
+
+RETOUCH = "design"              # the built-in layout the 製圖 page shows (layouts.BUILTIN)
+
+
+OVERFLOW = 0.5                 # 顯示畫布外: how much round the canvas is drawn too, as a fraction of the canvas on each side
