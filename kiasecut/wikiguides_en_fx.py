@@ -94,13 +94,19 @@ GUIDES_FX = {
 
     "guide:driven": ("LFOs and global parameters", """<h1>LFOs and global parameters</h1>
 <h3>LFO</h3>
-<p>Right-click a number field ▸ LFO… to make it swing back and forth following a waveform. You can set several clips at once:</p>
+<p>Right-click a number field ▸ LFO… to make it swing back and forth following a waveform. While the window is open, the preview follows everything you change; press ▶ or Space to play as you adjust. The line on the waveform picture is the playhead. "Cancel" puts everything back.</p>
+<p>The quickest way is to press "Choose a preset…" at the top (Breathing, Sway, Shake, Flicker, Heartbeat…) and then change "Amplitude" to decide how far it swings. A preset does not touch the amplitude or the offset. Keep one of your own with "Save as my preset…".</p>
+<p>You can set several clips at once:</p>
 <ul>
 <li>"--" in the window means the selected clips differ in that item.</li>
 <li>Items you have not touched keep each clip's own value.</li>
-<li>"Fade in" makes the size of the swing grow gradually to full; "Time fade in" speeds the swing up gradually from the "Starting speed" to full speed.</li>
+<li>"Fade in" makes the size of the swing grow gradually to full; "Time fade in" speeds the swing up gradually from the "Starting speed" to full speed. "Fade out" and "Time fade out" do the reverse at the end of the clip; with a "Hold at the end" they finish before it begins, and nothing moves during the hold.</li>
+<li>"Smoothing" turns the edges of a square wave into slopes and lets "Random" glide to its new value instead of jumping.</li>
 <li>The preview at the bottom of the window works like the timeline: the wheel moves sideways, Ctrl+wheel (or Ctrl+middle-drag) zooms time, middle-drag moves (it glides a little after you let go, following the [[set:general/inertia_mode|glide settings in Settings]]), and double-click returns to the default.</li>
 </ul>
+<p><b>On the beat</b>: choose "Beats (beats per cycle)" as the unit of "Speed", then fill in the BPM and how many beats a swing takes ("Common lengths" has 1/4 beat to 16 beats). When the timeline has a sound with BPM alignment on (see [[guide:beats|Beat alignment]]), press "From a sound clip…" and choose it: the BPM is filled in, and the swing starts on its beats. What it copies is the BPM and the position at that moment, so press it again after moving the clip or the sound.</p>
+<p><b>Copy and paste</b>: right-click a number that has an LFO ▸ Copy LFO, then right-click another number, or one of another clip ▸ Paste LFO. It then swings about that number's own value, with the amplitude converted by the ranges of the two fields. The right-click menus of global parameters and LFO nodes have it too.</p>
+<p><b>Controlled by global parameters</b>: when there are global parameters, the window can multiply the amplitude or the speed by one of them. For example, set "Amplitude ×" of several clips to <code>power</code>, and changing <code>power</code> alone makes them all swing more or less; keyframe it, and the swing builds up or dies down gradually. "Speed ×" only takes parameters with a value or keyframes of their own.</p>
 <h3>Global parameters</h3>
 <p>In the Global parameters panel (Tools menu ▸ Global parameters), press "+ Add parameter", choose a type and give it a name. Every type can be keyframed on the timeline with ◆; switches, menus, text and fonts change at the next keyframe, and the others change gradually. Numbers and integers can also use expressions and LFOs.</p>
 <table border="1" cellspacing="0" cellpadding="4">
@@ -182,11 +188,13 @@ GUIDES_FX = {
 <tr><td>noise(x)</td><td>Smooth randomness, between −1 and 1</td></tr>
 <tr><td>random(seed)</td><td>The same seed always gives the same value from 0 to 1</td></tr>
 <tr><td>wiggle(times/second, amount, seed)</td><td>Shaking: roughly how often it changes each second and how far it strays at most. Needs time</td></tr>
+<tr><td>lfo(times/second, amount, "wave", phase)</td><td>Swings back and forth along a wave. The wave is sine, triangle, saw, square, random or noise (sine when left out); the phase is in degrees. Needs time</td></tr>
 <tr><td>curve(x)</td><td>(In mappings) reads the curve lower in the mapping window; x is 0–1</td></tr>
 </table>
 <h3>Some examples</h3>
 <ul>
 <li><code>value + wiggle(2, 30)</code>: the original value shakes up and down.</li>
+<li><code>value + lfo(2, 30, "square")</code>: jumps up and down twice a second, 30 either way.</li>
 <li><code>100 * Math.abs(Math.sin(time * 3))</code>: opacity pulses between 0 and 100.</li>
 <li><code>clamp(value * 2, 0, 100)</code>: twice the original value, but no more than 100.</li>
 <li><code>progress &lt; 0.5 ? 0 : 100</code>: appears halfway through the clip.</li>
