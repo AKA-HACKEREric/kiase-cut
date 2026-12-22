@@ -35,7 +35,7 @@ frame). It reaches the layer as layer["place"] (the renderers draw the picture t
 """
 import os
 
-from . import assets, autolayout, curves, expr, fx, lfo, mapping, project, svgimage, textvars
+from . import assets, autolayout, curves, expr, fx, lfo, mapping, numberinfo, project, svgimage, textvars
 from .i18n import tr
 
 ICON = "❖"
@@ -55,47 +55,8 @@ PROPS = {                         # prop: (kind, label)
 }
 FALLBACK = {"text": "", "number": 0.0, "color": [1.0, 1.0, 1.0, 1.0], "image": "", "visible": True}
 # a layer's numbers a parameter can set: "group.key": (label, default, shown units per stored unit,
-# lowest stored value, highest) - group transform / text / mask / clip (volume) / asset (assets.FIELD_INFO)
-NUMBERS = {
-    "transform.x": ("位置 X", 0.0, 1, None, None),
-    "transform.y": ("位置 Y", 0.0, 1, None, None),
-    "transform.scale": ("縮放 X", 1.0, 1, 0.0, None),
-    "transform.scale_y": ("縮放 Y", 1.0, 1, 0.0, None),
-    "transform.rotation": ("旋轉 °", 0.0, 1, None, None),
-    "transform.opacity": ("不透明度 %", 1.0, 100, 0.0, 1.0),
-    "transform.anchor_x": ("錨點 X", 0.0, 1, None, None),
-    "transform.anchor_y": ("錨點 Y", 0.0, 1, None, None),
-    "transform.radius_tl": ("圓角 左上", 0.0, 1, 0.0, None),
-    "transform.radius_tr": ("圓角 右上", 0.0, 1, 0.0, None),
-    "transform.radius_bl": ("圓角 左下", 0.0, 1, 0.0, None),
-    "transform.radius_br": ("圓角 右下", 0.0, 1, 0.0, None),
-    "text.size": ("文字大小", 48.0, 1, 0.0, None),
-    "text.stroke": ("邊框粗細 px", 2.0, 1, 0.0, None),
-    "text.stroke_dash_len": ("虛線長度 px", 12.0, 1, 0.0, None),
-    "text.stroke_dash_gap": ("虛線間隔 px", 8.0, 1, 0.0, None),
-    "text.stroke_dash_offset": ("虛線偏移 px", 0.0, 1, None, None),
-    "text.letter_spacing": ("字距", 0.0, 1, None, None),
-    "text.line_spacing": ("行距", 0.0, 1, None, None),
-    "text.italic_deg": ("斜體角度", 0.0, 1, -89.0, 89.0),
-    "text.box_w": ("文字框寬", 0.0, 1, 0.0, None),
-    "text.box_h": ("文字框高", 0.0, 1, 0.0, None),
-    "text.shadow_x": ("陰影 X px", 4.0, 1, None, None),
-    "text.shadow_y": ("陰影 Y px", 4.0, 1, None, None),
-    "text.shadow_blur": ("陰影模糊 px", 6.0, 1, 0.0, None),
-    "text.bg_pad": ("背景內間隔 px（四邊）", 12.0, 1, None, None),
-    "text.bg_pad_l": ("背景內間隔 左 px", 12.0, 1, None, None),
-    "text.bg_pad_r": ("背景內間隔 右 px", 12.0, 1, None, None),
-    "text.bg_pad_t": ("背景內間隔 上 px", 12.0, 1, None, None),
-    "text.bg_pad_b": ("背景內間隔 下 px", 12.0, 1, None, None),
-    "text.bg_radius": ("背景圓角 px", 0.0, 1, 0.0, None),
-    "mask.cx": ("遮罩 中心 X", 0.0, 1, None, None),
-    "mask.cy": ("遮罩 中心 Y", 0.0, 1, None, None),
-    "mask.w": ("遮罩 寬", 1.0, 1, 0.0, None),
-    "mask.h": ("遮罩 高", 1.0, 1, 0.0, None),
-    "mask.rotation": ("遮罩 旋轉 °", 0.0, 1, None, None),
-    "mask.feather": ("遮罩 羽化", 0.0, 1, 0.0, None),
-    "clip.volume": ("音量 %", 1.0, 100, 0.0, None),
-}
+# lowest stored value, highest) - group transform / text / mask / clip (volume) (numberinfo.py) / asset (assets.FIELD_INFO)
+NUMBERS = numberinfo.driven()
 NO_NUMBERS = ("audio", "filter")          # (layer types that have no transform)
 PLACE = {"cx": 0.0, "cy": 0.0, "w": 1.0, "h": 1.0}     # an image parameter's placement (the whole frame)
 

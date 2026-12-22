@@ -46,6 +46,7 @@ from .. import soundfx
 from .. import assets, camera, lights, mesh, mesh3d, parenting, textures, build, components, curves, edit, lfo, mapping, menugroups, normalize, project, textanim, textlayout, textvars, viz
 from .. import fonts as fontlib
 from ..i18n import N_, tr
+from ..numberinfo import ANIM_ROWS, HARD, PARAMS, PLACE_ROWS
 from . import habits, icons, linkmark, look, motion, softkeyboard, typecaret
 from .colorpick import pick_color, qcolor, rgba
 from .library import PictureDrop
@@ -69,103 +70,6 @@ PATH_NAMES = {
     "path_side": (("base", N_("字在線上方")), ("middle", N_("線穿過字中間")), ("below", N_("字在線下方"))),
 }
 
-# group, key, label, min, max, step, decimals, display factor, default
-PARAMS = {
-    "text": (("size", "字號", 0.0, 200.0, 0.1, 2, 1, 5.0),
-             ("letter_spacing", "字距", -0.5, 5.0, 0.01, 2, 1, 0.0),
-             ("line_spacing", "行距", -0.5, 5.0, 0.01, 2, 1, 0.0),
-             ("word_spacing", "詞距", -0.5, 5.0, 0.01, 2, 1, 0.0),
-             ("italic_deg", "斜體角度", 0.0, 45.0, 1.0, 0, 1, 0.0),
-             ("baseline", "基線位移 px", -500.0, 500.0, 0.5, 1, 1, 0.0),
-             ("scale_h", "字寬 %", 1.0, 1000.0, 1.0, 0, 100, 1.0),
-             ("scale_v", "字高 %", 0.0, 1000.0, 1.0, 0, 100, 1.0),
-             ("indent", "首行縮排 px", -500.0, 2000.0, 1.0, 0, 1, 0.0),
-             ("space_before", "段前間距 px", 0.0, 1000.0, 1.0, 0, 1, 0.0),
-             ("space_after", "段後間距 px", 0.0, 1000.0, 1.0, 0, 1, 0.0),
-             ("reveal", "逐字顯示 %", 0.0, 100.0, 1.0, 0, 100, 1.0),
-             ("max_chars", "最多字數（0＝不限）", 0.0, 10000.0, 1.0, 0, 1, 0.0),
-             ("max_lines", "最多行數（0＝不限）", 0.0, 1000.0, 1.0, 0, 1, 0.0),
-             ("stroke", "邊框粗細 px", 0.0, 100.0, 0.1, 1, 1, 2.0),
-             ("stroke_feather", "外框柔邊 px", 0.0, 50.0, 0.1, 1, 1, 0.0),
-             ("stroke_dash_len", "虛線長度 px", 0.0, 200.0, 0.5, 1, 1, 12.0),
-             ("stroke_dash_gap", "虛線間隔 px", 0.0, 200.0, 0.5, 1, 1, 8.0),
-             ("stroke_dash_offset", "虛線偏移 px", -500.0, 500.0, 1.0, 1, 1, 0.0),
-             ("box_w", "寬", 0.0, 4000.0, 1.0, 1, 1, 0.0),             # 文字框 (0: 自動)
-             ("box_h", "高", 0.0, 4000.0, 1.0, 1, 1, 0.0),
-             ("path_offset", "文字起點 %", -300.0, 400.0, 0.5, 1, 100, 0.0),          # 路徑文字 (textlayout path_pts): stored 0 - 1 of the line
-             ("path_angle", "字的角度 °", -360.0, 360.0, 1.0, 1, 1, 0.0),
-             ("path_shift", "離路徑距離 px", -2000.0, 2000.0, 1.0, 1, 1, 0.0),
-             ("path_margin_a", "起點留白 %", 0.0, 100.0, 0.5, 1, 100, 0.0),
-             ("path_margin_b", "終點留白 %", 0.0, 100.0, 0.5, 1, 100, 0.0),
-             ("shadow_x", "陰影 X px", -500.0, 500.0, 0.5, 1, 1, 4.0),     # 陰影 / 背景 (textlayout.DECOR)
-             ("shadow_y", "陰影 Y px", -500.0, 500.0, 0.5, 1, 1, 4.0),
-             ("shadow_blur", "陰影模糊 px", 0.0, 200.0, 0.5, 1, 1, 6.0),
-             ("bg_pad_t", "背景間隔 上", -500.0, 500.0, 0.5, 1, 1, 12.0),
-             ("bg_pad_b", "背景間隔 下", -500.0, 500.0, 0.5, 1, 1, 12.0),
-             ("bg_pad_l", "背景間隔 左", -500.0, 500.0, 0.5, 1, 1, 12.0),
-             ("bg_pad_r", "背景間隔 右", -500.0, 500.0, 0.5, 1, 1, 12.0),
-             ("bg_radius", "背景圓角 px", 0.0, 500.0, 0.5, 1, 1, 0.0),
-             ("fill_angle", "漸變角度 °", -360.0, 360.0, 1.0, 1, 1, 0.0),          # 漸變 (textlayout.DECOR fill_* / stroke_*)
-             ("stroke_angle", "漸變角度 °", -360.0, 360.0, 1.0, 1, 1, 0.0)),
-    "transform": (("x", "位置 X", -10.0, 10.0, 0.01, 3, 1, 0.0),
-                  ("y", "位置 Y", -10.0, 10.0, 0.01, 3, 1, 0.0),
-                  ("z", "位置 Z", -20.0, 20.0, 0.01, 3, 1, 0.0),            # 攝影機 (camera.py): only in a scene
-                  ("scale", "縮放 X", 0.0, 50.0, 0.01, 3, 1, 1.0),
-                  ("scale_y", "縮放 Y", 0.0, 50.0, 0.01, 3, 1, 1.0),
-                  ("rot_x", "旋轉 X °", -3600.0, 3600.0, 0.5, 1, 1, 0.0),    # (in a scene the three turns are together: 旋轉 X, Y, Z)
-                  ("rot_y", "旋轉 Y °", -3600.0, 3600.0, 0.5, 1, 1, 0.0),
-                  ("rotation", "旋轉 °", -3600.0, 3600.0, 0.5, 1, 1, 0.0),
-                  ("anchor_x", "錨點 X", -1.0, 1.0, 0.01, 3, 1, 0.0),       # 錨點: the point 位置 places (object widths / heights too)
-                  ("anchor_y", "錨點 Y", -1.0, 1.0, 0.01, 3, 1, 0.0),
-                  ("pivot_x", "中心點 X", -1.0, 1.0, 0.01, 3, 1, 0.0),       # 中心點: turns / scales about it (shown in
-                  ("pivot_y", "中心點 Y", -1.0, 1.0, 0.01, 3, 1, 0.0),       # object widths / heights, see pivot_units)
-                  ("opacity", "不透明度 %", 0.0, 100.0, 1.0, 0, 100, 1.0),
-                  ("path_progress", "路徑進度 %", -300.0, 400.0, 0.5, 1, 100, 0.0),     # 路徑跟隨 (pathfollow.py): stored 0 - 1
-                  ("path_shift", "離路徑距離 px", -2000.0, 2000.0, 1.0, 1, 1, 0.0),
-                  ("radius_tl", "圓角 左上", 0.0, 4000.0, 1.0, 1, 1, 0.0),       # 圓角 (project.CORNERS): px of a
-                  ("radius_tr", "圓角 右上", 0.0, 4000.0, 1.0, 1, 1, 0.0),       # 1080-high canvas, the clip at scale 1
-                  ("radius_bl", "圓角 左下", 0.0, 4000.0, 1.0, 1, 1, 0.0),
-                  ("radius_br", "圓角 右下", 0.0, 4000.0, 1.0, 1, 1, 0.0),
-                  ("shadow_opacity", "陰影不透明度 %", 0.0, 100.0, 1.0, 0, 100, 0.5),       # 陰影 (project.shadow_effect): px of a 1080-high canvas
-                  ("shadow_x", "陰影 X px", -500.0, 500.0, 0.5, 1, 1, 6.0),
-                  ("shadow_y", "陰影 Y px", -500.0, 500.0, 0.5, 1, 1, 6.0),
-                  ("shadow_blur", "陰影模糊 px", 0.0, 200.0, 0.5, 1, 1, 8.0),
-                  ("shadow_spread", "陰影擴張 px", 0.0, 64.0, 0.5, 1, 1, 0.0)),
-    "mask": (("cx", "中心 X", -5.0, 5.0, 0.01, 3, 1, 0.0),
-             ("cy", "中心 Y", -5.0, 5.0, 0.01, 3, 1, 0.0),
-             ("w", "寬", 0.0, 10.0, 0.01, 3, 1, 1.0),
-             ("h", "高", 0.0, 10.0, 0.01, 3, 1, 1.0),
-             ("rotation", "旋轉 °", -3600.0, 3600.0, 0.5, 1, 1, 0.0),
-             ("feather", "羽化", 0.0, 1.0, 0.01, 2, 1, 0.0)),
-    "clip": (("volume", "音量 %", 0.0, 1000.0, 1.0, 0, 100, 1.0),),
-    "light": (("power", "強度 %", 0.0, 1000.0, 5.0, 0, 1, 100.0),                 # 燈光 objects (lights.py)
-              ("darkness", "陰影濃度 %", 0.0, 100.0, 1.0, 0, 1, 70.0),
-              ("softness", "陰影柔和 px", 0.0, 200.0, 0.5, 1, 1, 6.0)),
-    "solid": (("depth", "厚度 px", 0.0, 1000.0, 1.0, 1, 1, 40.0),                # 立體 (mesh3d.DEFAULTS)
-              ("bevel", "倒角 px", 0.0, 200.0, 0.5, 1, 1, 3.0),
-              ("metallic", "金屬度 %", 0.0, 100.0, 1.0, 0, 100, 0.0),
-              ("roughness", "粗糙度 %", 0.0, 100.0, 1.0, 0, 100, 0.4)),
-    "camera": (("fov", "視角 °", 5.0, 150.0, 0.5, 1, 1, 40.0),                  # 攝影機 of a group / compound (camera.py)
-               ("x", "位置 X", -20.0, 20.0, 0.01, 3, 1, 0.0),
-               ("y", "位置 Y", -20.0, 20.0, 0.01, 3, 1, 0.0),
-               ("z", "位置 Z", -50.0, 50.0, 0.01, 3, 1, -2.747),                 # (-1 / tan(fov / 2) for 40°: the z = 0 plane fills the picture)
-               ("tx", "目標 X", -20.0, 20.0, 0.01, 3, 1, 0.0),
-               ("ty", "目標 Y", -20.0, 20.0, 0.01, 3, 1, 0.0),
-               ("tz", "目標 Z", -20.0, 20.0, 0.01, 3, 1, 0.0),
-               ("aperture", "光圈（景深，0 關）", 0.0, 20.0, 0.1, 1, 1, 0.0),       # 景深 (camera.blur)
-               ("focus", "對焦距離", 0.01, 50.0, 0.01, 3, 1, 2.747)),
-}
-PLACE_ROWS = (("cx", "中心 X", -5.0, 5.0, 0.01, 3, 1, 0.0), ("cy", "中心 Y", -5.0, 5.0, 0.01, 3, 1, 0.0),
-              ("w", "寬", 0.01, 10.0, 0.01, 3, 1, 1.0), ("h", "高", 0.01, 10.0, 0.01, 3, 1, 1.0))   # (components.PLACE)
-# 文字動畫器 (textanim.py): the number rows of every animator, key an<slot>_<name> (shown in a section each, so no number in the label)
-ANIM_ROWS = (("start", "起點 %", -100.0, 200.0, 1.0, 0, 100, 0.0), ("end", "終點 %", -100.0, 200.0, 1.0, 0, 100, 1.0),
-             ("offset", "偏移 %", -200.0, 200.0, 1.0, 0, 100, 0.0), ("smooth", "平滑度 %", 0.0, 1000.0, 5.0, 0, 100, 1.0),
-             ("seed", "隨機種子", 0.0, 9999.0, 1.0, 0, 1, 0.0), ("amount", "數量 %", 0.0, 200.0, 1.0, 0, 100, 1.0),
-             ("pos_x", "字的位置 X px", -2000.0, 2000.0, 1.0, 1, 1, 0.0), ("pos_y", "字的位置 Y px", -2000.0, 2000.0, 1.0, 1, 1, 0.0),
-             ("scale", "字的縮放 %", 0.0, 1000.0, 1.0, 0, 100, 1.0), ("rotation", "字的旋轉 °", -3600.0, 3600.0, 1.0, 1, 1, 0.0),
-             ("opacity", "字的不透明度 %", 0.0, 100.0, 1.0, 0, 100, 1.0), ("tracking", "字的字距", -2.0, 5.0, 0.01, 2, 1, 0.0),
-             ("blur", "字的模糊 px", 0.0, 200.0, 0.5, 1, 1, 0.0))
-PARAMS["text"] += tuple((textanim.key(s, r[0]),) + r[1:] for s in range(1, textanim.SLOTS + 1) for r in ANIM_ROWS)
 BASED_NAMES = (("字元", "char"), ("字元（不含空白）", "nospace"), ("詞", "word"), ("行", "line"))      # (textanim.BASED / SHAPES)
 SHAPE_NAMES = (("方形", "square"), ("上斜坡", "ramp_up"), ("下斜坡", "ramp_down"), ("三角形", "triangle"), ("圓形", "round"),
                ("平滑", "smooth"))
@@ -174,21 +78,6 @@ ADV_KEYS = ("word_spacing", "baseline", "scale_h", "scale_v", "indent", "space_b
 ANIM_RE = re.compile(r"^an\d+_")
 TEXT_PAINTS = (("純色", "solid"), ("漸變", "gradient"))     # (a text's fill / outline: textlayout draws these two)
 GRAD_KEYS = ("fill_angle", "stroke_angle")                 # (in the 顏色 / 外框 rows' gradient part: _text_paint)
-# hard limits (Blender's), in stored units: typing, or dragging with Alt, reaches them; plain
-# dragging stays in PARAMS' min / max (the soft limits). None: no limit that way; not listed:
-# none at all.
-HARD = {("text", "size"): (0.0, None), ("text", "italic_deg"): (-89.0, 89.0),
-        ("text", "stroke"): (0.0, None), ("text", "stroke_feather"): (0.0, None),
-        ("text", "stroke_dash_len"): (0.0, None), ("text", "stroke_dash_gap"): (0.0, None),
-        ("text", "stroke_dash_offset"): (None, None),
-        ("text", "scale_h"): (0.01, None), ("text", "scale_v"): (0.0, None), ("text", "space_before"): (0.0, None), ("text", "space_after"): (0.0, None),
-        ("text", "box_w"): (0.0, None), ("text", "box_h"): (0.0, None),
-        ("transform", "scale"): (0.0, None), ("transform", "scale_y"): (0.0, None),
-        ("transform", "opacity"): (0.0, 1.0), ("transform", "shadow_opacity"): (0.0, 1.0), ("transform", "shadow_blur"): (0.0, None), ("transform", "shadow_spread"): (0.0, 64.0),
-        ("mask", "w"): (0.0, None), ("mask", "h"): (0.0, None), ("mask", "feather"): (0.0, None),
-        ("clip", "volume"): (0.0, None), ("fxmix", "mix"): (0.0, 1.0)}
-
-
 def hard_limits(group, key):
     """(lo, hi) a value of group / key can be typed to (None: unlimited)."""
     if group == "asset":
