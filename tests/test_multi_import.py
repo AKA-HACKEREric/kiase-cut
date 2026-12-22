@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import edit, library  # noqa: E402
-from kiasecut.ui import main_window  # noqa: E402
+from kiasecut.ui import main_window, window_nodes  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 from test_edit import proj  # noqa: E402
 
@@ -45,7 +45,7 @@ class FilterFilesTests(unittest.TestCase):
 
     def browse(self, picked):
         fake, calls = dialog(picked)
-        with mock.patch.object(main_window, "QFileDialog", fake):
+        with mock.patch.object(window_nodes, "QFileDialog", fake):
             MainWindow.browse_effect(self.win, ["c1"])
         return calls
 
