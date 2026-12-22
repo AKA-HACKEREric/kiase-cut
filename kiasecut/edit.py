@@ -3181,7 +3181,31 @@ def ungroup_many(root, level, group_ids):
 def _plain_track(t):
     """Whether a track adds nothing of its own to the clips on it (not hidden, muted, louder, through an effect...)."""
     return not any(t.get(k) for k in ("muted", "solo", "hidden", "locked", "reference")) and not soundfx.routed(t) \
-        and abs(float(t.get("gain", 1.0)) - 1.0) < 1e-9
+        and t.get("gain", 1.0) == 1.0
+
+
+def _retime_channel(h, from_us, rate, to_us):
+    """The keyframes of a track's sound (推桿, 聲像, 靜音, its effects) of a level whose time from_us is to_us now, running
+    rate times as fast."""
+    held = [h.get(k) for k in ("gain", "pan", "muted")] + [e.get("enabled") for e in h.get("sound_effects") or ()]
+    for params in soundfx.param_dicts(h.get("sound_effects")):
+        held += list(params.values())
+    for p in held:
+        for k in p["keys"] if curves.is_animated(p) else ():
+            k[0] = int(round(to_us + (k[0] - from_us) / rate))
+            k[2], k[4] = k[2] / rate, k[4] / rate
+
+
+def _gains_product(a, b):
+    """Two gains as one, either with keyframes (both: straight lines between the points of the two)."""
+    if not curves.is_animated(a):
+        a, b = b, a
+    if not curves.is_animated(a):
+        return float(a) * float(b)
+    if not curves.is_animated(b):
+        return {"keys": [[k[0], k[1] * b, k[2], k[3] * b, k[4], k[5] * b] for k in a["keys"]]}
+    return {"keys": [[t, curves.value(a, t) * curves.value(b, t), 0.0, 0.0, 0.0, 0.0]
+                     for t in sorted({k[0] for p in (a, b) for k in p["keys"]})]}
 
 
 def _named(obj, kid):
@@ -3341,7 +3365,8 @@ def _left_behind(level, t, c, comp):
         out.append(tr("圓角"))
     if camera.on(c.get("camera")) or camera.on(comp.get("camera")):
         out.append(tr("攝影機"))
-    if soundfx.own_chain(c) or soundfx.channels_of(c) != "normal" or comp.get("buses") or (comp.get("master") or {}).get("sound_effects"):
+    if soundfx.own_chain(c) or soundfx.channels_of(c) != "normal" or comp.get("buses") or (comp.get("master") or {}).get("sound_effects") \
+            or curves.is_animated((comp.get("master") or {}).get("gain")):
         out.append(tr("聲音效果和混音"))
     after = next((k for k in t["clips"] if k["start_us"] == end(c)), {})
     if c.get(transitions.KEY) or after.get(transitions.KEY):
@@ -3466,8 +3491,9 @@ def expand_compound(root, level, clip_id):
         extra = {k: copy.deepcopy(ct[k]) for k in ("muted", "hidden", "locked", "reference", "sound_effects", "pan") if ct.get(k)}
         if solo and not ct.get("solo"):
             extra["muted"] = True
-        if abs(float(ct.get("gain", 1.0)) - 1) > 1e-9:
-            extra["gain"] = float(ct["gain"])
+        if ct.get("gain", 1.0) != 1.0:
+            extra["gain"] = copy.deepcopy(ct["gain"])
+        _retime_channel(extra, ss, sp, c["start_us"])        # (its keyframes: from the compound's time to the level's)
         fits = lambda x: all(free_range(x, k["start_us"], end(k)) is not None for k in ct["clips"])
         dst = None
         if ct["kind"] == "audio":
@@ -3485,8 +3511,8 @@ def expand_compound(root, level, clip_id):
                     extra[k] = copy.deepcopy(t[k])
             if t.get("sound_effects"):
                 extra["sound_effects"] = extra.get("sound_effects", []) + copy.deepcopy(t["sound_effects"])
-            if abs(float(t.get("gain", 1.0)) - 1) > 1e-9:
-                extra["gain"] = extra.get("gain", 1.0) * float(t["gain"])
+            if t.get("gain", 1.0) != 1.0:
+                extra["gain"] = _gains_product(extra.get("gain", 1.0), t["gain"])
             n = sum(1 for x in holder if x["kind"] == ct["kind"]) + 1
             dst = {"id": "g" + uuid.uuid4().hex[:8] if outer is not None else new_track_id(level), "kind": ct["kind"],
                    "name": f"{ct['kind']} {n}", "clips": [], **extra}
@@ -5713,11 +5739,20 @@ TRACK_FLAGS = ("muted", "solo", "hidden", "locked", "reference")      # locked: 
                                                                      # picked; reference: 參考 (not output)
 
 
-def set_track_flag(proj, track_id, flag, on):
+def set_track_flag(proj, track_id, flag, on, t_us=None):
+    """t_us: the playhead, where a 靜音 with keyframes changes."""
     if flag not in TRACK_FLAGS:
         raise EditError(f"unknown track flag {flag}")
     t = track_by_id(proj, track_id)
-    if on:
+    if flag == "muted" and curves.is_animated(t.get(flag)):
+        if t_us is None:
+            raise EditError(tr("這個參數有關鍵幀：要給時間"))
+        i = key_at(t[flag], t_us)
+        if i is None:
+            t[flag]["keys"] = sorted(t[flag]["keys"] + [[int(t_us), bool(on), 0.0, 0.0, 0.0, 0.0]], key=lambda k: k[0])
+        else:
+            t[flag]["keys"][i][1] = bool(on)
+    elif on:
         t[flag] = True
     else:
         t.pop(flag, None)
@@ -5782,6 +5817,7 @@ def layer_parent(level, clip_id):
 
 
 def set_track_gain(proj, track_id, gain):
+    """(One with keyframes loses them: the window asks for the number at the playhead of those, soundedit.set_gain.)"""
     t = track_by_id(proj, track_id)
     g = min(4.0, max(0.0, float(gain)))
     if abs(g - 1.0) < 1e-6:

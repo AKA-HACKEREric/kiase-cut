@@ -72,6 +72,9 @@ not saved): the clip shows its speed curve in place of its volume line, in the s
 double-click the line to add one, right-click a point to take it away; the edit is made on release
 (speedCurveEdited), the clip's length then follows.
 
+自動化線 (autolanes.py): lanes under a track (and under the last one, for the buses and Master) with the keyframes of its sound,
+opened from the header's menu or, on the 聲音 page, its 自動化 button. The mouse in them is that module's.
+
 Groups (群組) show as a clip with a ▸ / ▾ at its left: click it (or double-click the group) to
 open or fold it. An open group's tracks lie under its track's row as lanes, its clips on them
 at their times; the track grows by the most lanes any open group on it needs (nested groups
@@ -129,6 +132,7 @@ from ..i18n import tr
 from . import escapekey
 from .. import theme
 from . import appevents, habits, inertia, mousebind, touch, touchsize, viewglide, wheel
+from .autolanes import AutoLanes
 from .params import param_menu
 from .menukeys import Menu
 from .speedcurve import s_of, y_of
@@ -219,7 +223,7 @@ LABEL_CHAR_W = 24                                        # (no letter of a clip'
 RULER_LABEL_W = 96                                       # (a label on the ruler is no wider: one that starts this far left of what is repainted is drawn again)
 # drags along time: the pointer wraps (both ways for the view's own), the view follows the others
 WRAP_MODES = {"seek", "region", "body", "start", "end", "group", "key", "matte", "vol", "volkey",
-              "lane_body", "lane_start", "lane_end", "pan", "zoom", "marker"}
+              "lane_body", "lane_start", "lane_end", "pan", "zoom", "marker", "auto_points"}
 MARKER_PX = 6                                        # half a marker flag's width (and its grab distance)
 HEADER_MIN, HEADER_MAX = 110, 520                          # how narrow / wide dragging makes them
 BTN = 18                                             # header button size
@@ -480,6 +484,8 @@ class Timeline(_Surface):
     _primary = property(lambda self: self.selection.primary, lambda self, cid: setattr(self.selection, "primary", cid))
     selected_ids = property(lambda self: self.selection.ids, lambda self, ids: setattr(self.selection, "ids", ids))
 
+    RULER = RULER_H
+
     def __init__(self, parent=None, selection=None):
         super().__init__(parent)
         self.selection = Selection() if selection is None else selection
@@ -547,6 +553,7 @@ class Timeline(_Surface):
         self.into_lane = None                      # the open group's lane a drag or drop would go into
         self.drop_many = None                      # (count, across) while several media items hover
         self.tops = []                             # y of each row (on screen)
+        self.auto = AutoLanes(self)                # 自動化線
         self.vzoom = 1.0                           # track height factor
         self.follow_play = False                   # 跟隨: the view goes with the playhead while playing
         self.heights = {}                          # track id -> height set by dragging its edge
@@ -608,6 +615,7 @@ class Timeline(_Surface):
             self.picked_transition = None
             self.selected_tracks.clear()
             self._unarm(set())
+            self.auto.refresh()
             self._layout()
             self.update()
             return
@@ -615,6 +623,7 @@ class Timeline(_Surface):
         visual = [t for t in proj["tracks"] if t["kind"] != "audio"]
         audio = [t for t in proj["tracks"] if t["kind"] == "audio"]
         self.rows = list(reversed(visual)) + audio
+        self.auto.refresh()
         self.selected_tracks &= {t["id"] for t in self.rows}
         self._unarm({t["id"] for t in audio} if keep_view else set())   # (another project or level: nothing stays readied)
         if self.picked_transition and self.picked_join() is None:      # (its transition went with an edit)
@@ -773,7 +782,7 @@ class Timeline(_Surface):
         """Where the view is (scroll, zoom, track heights, header width), to save with the project."""
         return {"scroll_s": round(self.scroll_s, 4), "px_per_s": round(self.px_per_s, 4),
                 "scroll_y": self.scroll_y, "heights": dict(self.heights), "header_w": self.header_w,
-                "open_groups": sorted(self.open_groups)}
+                "open_groups": sorted(self.open_groups), "auto": self.auto.view_state()}
 
     def max_zoom(self):
         """Px per second at the closest zoom: 40 px per frame, at least 2000."""
@@ -799,6 +808,7 @@ class Timeline(_Surface):
             self.open_groups = {str(g) for g in v["open_groups"]}
         if isinstance(v.get("header_w"), (int, float)):
             self.header_w = int(min(HEADER_MAX, max(HEADER_MIN, v["header_w"])))
+        self.auto.set_view_state(v.get("auto"))
         self._layout()
         self.update()
 
@@ -835,6 +845,7 @@ class Timeline(_Surface):
             self.scroll_s = max(0.0, frame / self.fps - (self.width() - self.header_w) * 0.2 / self.px_per_s)
             self.update()
             return
+        self.auto.playhead_moved(playing)
         if self._head is not None:          # (GPU: the line is a widget of its own, the timeline is not painted)
             self._place_head()
             return
@@ -879,7 +890,8 @@ class Timeline(_Surface):
         return h or round((AUDIO_H if t["kind"] == "audio" else TRACK_H) * self.vzoom)
 
     def row_h(self, i):
-        return self.base_h(i) + self.extra_lanes(self.rows[i]) * self.lane_h()
+        t = self.rows[i]
+        return self.base_h(i) + self.extra_lanes(t) * self.lane_h() + self.auto.extra_h(t["id"])
 
     # -- groups: open ones show their tracks as lanes under their track ------------------------
     def lane_h(self):
@@ -1042,7 +1054,7 @@ class Timeline(_Surface):
     def _layout(self):
         """Row positions for the current heights and vertical scroll; updates the scroll bar."""
         view = max(1, self.height() - RULER_H - self._hbar_h())
-        content = sum(self.row_h(i) for i in range(len(self.rows))) + AUDIO_H   # room to drop below
+        content = sum(self.row_h(i) for i in range(len(self.rows))) + self.auto.bottom_h() + AUDIO_H   # room to drop below
         top = max(0, content - view)
         self.scroll_y = min(max(0, self.scroll_y), top)
         self.vbar.blockSignals(True)
@@ -1058,6 +1070,7 @@ class Timeline(_Surface):
             self.tops.append(y)
             y += self.row_h(i)
         self.rows_end = y
+        self.auto.layout()
 
     HBAR_H = 12
 
@@ -1123,6 +1136,7 @@ class Timeline(_Surface):
         k = z / self.vzoom
         self.heights = {tid: min(MAX_H, max(MIN_H, round(h * k))) for tid, h in self.heights.items()}
         self.vzoom = z
+        self.auto.refresh()
         self._layout()
         self.vzoomChanged.emit(z)
         self.update()
@@ -1216,6 +1230,8 @@ class Timeline(_Surface):
 
     def flag_on(self, track, flag):
         """Whether a header button is lit: R is the view's (self.armed), the others the track's."""
+        if flag == "muted":                              # (it can have keyframes: as it is at the playhead)
+            return bool(curves.value(track.get(flag, False), self.pos / self.fps * US))
         return track["id"] in self.armed if flag == "armed" else bool(track.get(flag))
 
     def _set_flags(self, flag, ids, on, key, n):
@@ -1811,7 +1827,11 @@ class Timeline(_Surface):
                 p.setPen(theme.q("text"))
                 name = p.fontMetrics().elidedText(track.get("name") or track["kind"], Qt.ElideRight, int(name_w))
                 gain = track.get("gain", 1.0)
-                if abs(gain - 1.0) > 1e-6:
+                if curves.is_animated(gain):                     # (what it is changes: 音量 with a ◆, its line has the rest)
+                    p.drawText(QRectF(34, y + 5, name_w, 16), Qt.AlignVCenter, name)
+                    p.setPen(QColor("#8a8a90"))
+                    p.drawText(QRectF(34, y + 21, name_w, 16), Qt.AlignVCenter, "◆ dB")
+                elif abs(gain - 1.0) > 1e-6:
                     p.drawText(QRectF(34, y + 5, name_w, 16), Qt.AlignVCenter, name)
                     p.setPen(QColor("#8a8a90"))
                     db = "-∞" if gain <= 0 else f"{20 * math.log10(gain):+.1f}"
@@ -1850,6 +1870,7 @@ class Timeline(_Surface):
                 for c in shown:                                # (what is on them: names, waveforms ...)
                     self._draw_clip(p, c, y, c["start_us"], c["duration_us"], track=track, h=base_h, dim=dim, row=i, body=not drawn)
                 self._paint_row_rest(p, i, track, dim)
+        self.auto.paint_bottom(p)
         self._paint_into(p)
         self._paint_track_drag(p)
         if self.recording:
@@ -1913,7 +1934,7 @@ class Timeline(_Surface):
                 x1 = self._x((c["start_us"] + c["duration_us"]) / US)
                 p.setPen(QPen(theme.q("warning"), 2))
                 p.setBrush(QColor(255, 176, 32, 40))
-                box = QRectF(x0, self.tops[row] + 2, max(2.0, x1 - x0), self.row_h(row) - 6)
+                box = QRectF(x0, self.tops[row] + 2, max(2.0, x1 - x0), self.base_h(row) - 6)
                 p.drawRect(box)
                 if self.drop_replace and c is self.drop_clip:   # (written on the part of the clip in view)
                     shown = box.intersected(QRectF(self.header_w, box.top(), w - self.header_w, box.height()))
@@ -1954,8 +1975,9 @@ class Timeline(_Surface):
 
     def _paint_row_rest(self, p, i, track, dim):
         """What is drawn over a row's clips: the lanes of its open groups, its transitions, the marks of a 參考 or locked track."""
-        w, y, h = self.width(), self.tops[i], self.row_h(i)
+        w, y, h = self.width(), self.tops[i], self.row_h(i) - self.auto.extra_h(track["id"])
         self._draw_lanes(p, i, dim)
+        self.auto.paint_row(p, i)
         if transitions.FLAG in track:                      # 轉場: the blocks on its junctions
             self._draw_transitions(p, i)
         if track.get("reference"):                         # 參考: dashed lines along its row
@@ -2491,7 +2513,7 @@ class Timeline(_Surface):
                     k = project.speed(c)
                     x0 = self._x((c["start_us"] - off / k) / US)
                     x1 = self._x((c["start_us"] + (mr["duration"] - off) / k) / US)
-                    y, h = self.tops[i], self.row_h(i)
+                    y, h = self.tops[i], self.base_h(i)
                     return QRectF(x0, y + 2, max(4.0, x1 - x0), h - 5), c
         return None, None
 
@@ -2517,7 +2539,7 @@ class Timeline(_Surface):
         """(top, bottom) of the area the volume line moves in, or None (no line on this clip)."""
         if "volume" not in c or c["type"] not in ("audio", "video"):
             return None
-        h = self.row_h(row)
+        h = self.base_h(row)
         top, bottom = self.tops[row] + 5, self.tops[row] + h - 7       # the clip's whole height
         if c["type"] == "video" and h < 44 or bottom - top < 10:
             return None
@@ -2616,7 +2638,7 @@ class Timeline(_Surface):
 
     def _speed_band(self, c, row):
         """(top, bottom) of the area the speed line moves in, or None."""
-        top, bottom = self.tops[row] + 5, self.tops[row] + self.row_h(row) - 7
+        top, bottom = self.tops[row] + 5, self.tops[row] + self.base_h(row) - 7
         return (top, bottom) if bottom - top >= 10 else None
 
     def _speed_points(self, c):
@@ -2696,7 +2718,7 @@ class Timeline(_Surface):
         row = self._row_of(c)
         if row is None:
             return None, None
-        ky = self.tops[row] + 3 + (self.row_h(row) - 8) - 5
+        ky = self.tops[row] + 3 + (self.base_h(row) - 8) - 5
         if abs(pos.y() - ky) > 7 or pos.y() < RULER_H:
             return None, None
         best = None
@@ -2727,6 +2749,8 @@ class Timeline(_Surface):
     def _grab_target(self):
         """(the selected clip, its row) when G, with the mouse over the timeline, would grab, else None."""
         c = self.selected
+        if self.proj and self.auto.covers(QPointF(self.mapFromGlobal(QCursor.pos()))):
+            return None
         if not (self.proj and c and self.isVisible() and self.underMouse() and self.drag is None):
             return None
         if escapekey.typing() is not None:               # (a node's words too: the focus is then the node editor's view)
@@ -2812,6 +2836,9 @@ class Timeline(_Surface):
         self.glide.stop()
         if not self.proj or e.button() != Qt.LeftButton:
             return
+        if not self._on_playhead(e.position()) or self.auto.hit(e.position()) and self.auto.hit(e.position())[0] == "point":
+            if self.auto.press(e.position(), e.modifiers()):      # 自動化線
+                return
         mk = self._marker_at(e.position())
         if mk is not None and not e.modifiers():              # a marker: click to go there, drag to move it
             self.drag = {"clip": None, "mode": "marker", "marker": mk, "t": mk["t_us"], "x0": e.position().x(),
@@ -2987,6 +3014,9 @@ class Timeline(_Surface):
     def _mouse_move(self, e, pos, live=None):
         """A mouse move at pos (live: the same on the view as it is now, when they differ)."""
         d = self.drag
+        if d is not None and d["mode"].startswith("auto_"):          # 自動化線
+            self.auto.move(pos, e.modifiers())
+            return
         if d is not None and d["mode"] in ("body", "group") and d["moved"] and not d.get("dup"):
             ids = d["ids"] if d["mode"] == "group" else [d["clip"]["id"]]
             self.into_lane = self._into_lane(pos if live is None else live, ids)
@@ -2998,8 +3028,12 @@ class Timeline(_Surface):
             if on != self.hover_playhead:
                 self.hover_playhead = on
                 self.update()
-            if on:
+            shape = self.auto.cursor(pos, e.modifiers()) if self.proj else None
+            if on and shape != Qt.SizeAllCursor:
                 self.setCursor(Qt.SizeHorCursor)
+                return
+            if shape is not None:
+                self.setCursor(shape)
                 return
             if self.proj and self._on_header_edge(pos):
                 self.setCursor(Qt.SplitHCursor)
@@ -3338,6 +3372,10 @@ class Timeline(_Surface):
             return
         d, self.drag = self.drag, None
         self.wrap.stop(d and d.get("live"))            # (the pointer where the drag ended up)
+        if d and d["mode"].startswith("auto_"):            # 自動化線
+            if self.auto.release(d) and habits.state["empty_click"] != "deselect":
+                self._seek_to(e.position().x())
+            return
         into, self.into_lane = self.into_lane, None
         if d and d["mode"] in ("body", "group") and d["moved"] and not d.get("dup") and into is not None:
             if d["mode"] == "group":                    # (onto a group's lane: into it, at the same shift)
@@ -3663,6 +3701,8 @@ class Timeline(_Surface):
         if pos.y() < RULER_H and pos.x() >= self.header_w:      # the ruler: markers
             self._marker_menu(self._marker_at(QPointF(pos)), global_pos, self._sec(pos.x()) * US)
             return
+        if self.auto.menu(QPointF(pos), global_pos):
+            return
         tx = self._tx_hit(QPointF(pos))
         if tx is not None:                               # 轉場: its block's own menu
             self._tx_menu(tx[1], global_pos)
@@ -3704,6 +3744,8 @@ class Timeline(_Surface):
                 items += [(tr("設定所有片段的顏色…"), "clips:pick"), (tr("所有片段改回預設顏色"), "clips:none"), None]
             if track["kind"] == "audio" or any(c["type"] in ("video", "compound") for c in track["clips"]):
                 items += [(tr("軌道音量…"), "gain")]
+            if track["kind"] == "audio" or any(c["type"] in ("video", "compound", "group") for c in track["clips"]):
+                self.auto.fill_menu(menu.addMenu(tr("自動化線")), ("track", tid))
             if track["kind"] == "audio":
                 self._input_menu(menu, track)
             items += [(tr("取消參考軌道") if track.get("reference") else tr("設為參考軌道（只在剪輯時看到 / 聽到）"),
@@ -3918,6 +3960,8 @@ class Timeline(_Surface):
             self.drag = None
             self.markerAction.emit("rename", mk["id"])
             return
+        if self.auto.double(e.position()):
+            return
         if self._tx_hit(e.position()) is not None:     # (a transition's block: nothing under it is entered)
             return
         sh = self._speed_hit(e.position())
@@ -4033,6 +4077,10 @@ class Timeline(_Surface):
     def event(self, e):
         if e.type() == QEvent.ToolTip:                   # a marker's name, where the mouse is on it
             mk = self._marker_at(QPointF(e.pos()))
+            tip = self.auto.tip(QPointF(e.pos())) if mk is None and self.proj else None
+            if tip:
+                QToolTip.showText(e.globalPos(), tip, self)
+                return True
             if mk is None:
                 QToolTip.hideText()
                 e.ignore()

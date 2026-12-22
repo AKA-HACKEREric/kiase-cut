@@ -11,6 +11,7 @@ from PySide6.QtGui import QGuiApplication, QImage
 from .. import library
 
 CLIPS_MIME = "application/x-kiasecut-clips"
+POINTS_MIME = "application/x-kiasecut-automation-points"      # points of a 自動化線 were copied last (autolanes.py keeps them)
 IMAGE_NAME = "%Y-%m-%d_%H-%M-%S_past-image.png"
 
 
@@ -51,6 +52,17 @@ def mark_clips(layers=None):
         md.setData(CLIPS_MIME, b"1")
     else:
         md = _Clips(layers)
+    _put(md)
+
+
+def mark_points():
+    """Points of a 自動化線 were just copied."""
+    md = QMimeData()
+    md.setData(POINTS_MIME, b"1")
+    _put(md)
+
+
+def _put(md):
     QGuiApplication.clipboard().setMimeData(md)
     atexit.unregister(_release)
     atexit.register(_release)
@@ -60,14 +72,14 @@ def _release():
     """PySide crashes on exit while the clipboard still holds a QMimeData made here: the mark is taken back first."""
     if QGuiApplication.instance() is not None:
         md = QGuiApplication.clipboard().mimeData()
-        if md is not None and md.hasFormat(CLIPS_MIME):
+        if md is not None and (md.hasFormat(CLIPS_MIME) or md.hasFormat(POINTS_MIME)):
             QGuiApplication.clipboard().clear()
 
 
 def read(md):
     """("files", paths) / ("image", QImage) / ("text", words) of clipboard data md, or (None, None): copied clips, or
     nothing to make a clip of."""
-    if md is None or md.hasFormat(CLIPS_MIME):
+    if md is None or md.hasFormat(CLIPS_MIME) or md.hasFormat(POINTS_MIME):
         return None, None
     paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
     paths = [p for p in paths if os.path.exists(p)]
@@ -113,7 +125,7 @@ def svg_in(data):
 
 def svg_of(md):
     """The SVG on clipboard data md (an image/svg+xml payload, else words that are a document), or None."""
-    if md is None or md.hasFormat(CLIPS_MIME):
+    if md is None or md.hasFormat(CLIPS_MIME) or md.hasFormat(POINTS_MIME):
         return None
     if md.hasFormat(SVG_MIME):
         got = svg_in(bytes(md.data(SVG_MIME)))

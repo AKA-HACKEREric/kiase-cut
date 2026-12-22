@@ -118,15 +118,15 @@ class Flattener:
             if t["kind"] == "audio":
                 into = []
                 for c in t["clips"]:
-                    self._put(c, place, into, None, muted=t.get("muted"))
+                    self._put(c, place, into, None, muted=project.muted(t))
                 if into:
-                    audio_lanes.append((t.get("name") or "", not t.get("muted"), into))
+                    audio_lanes.append((t.get("name") or "", not project.muted(t), into))
                 continue
             if t.get("hidden"):
                 continue
             here = [[]]
             for c in t["clips"]:
-                self._put(c, place, here[0], here, muted=t.get("muted"))
+                self._put(c, place, here[0], here, muted=project.muted(t))
             for i, clips in enumerate(here):
                 while len(lanes) <= lane + i:
                     lanes.append([])
@@ -233,15 +233,15 @@ class Flattener:
             if t["kind"] == "audio":
                 clips = []
                 for c in t["clips"]:
-                    self._put(c, whole, clips, None, muted=t.get("muted"))
-                audios.append({"kind": "audio", "name": t.get("name") or "", "enabled": not t.get("muted"), "clips": clips})
+                    self._put(c, whole, clips, None, muted=project.muted(t))
+                audios.append({"kind": "audio", "name": t.get("name") or "", "enabled": not project.muted(t), "clips": clips})
                 for name, on, more in self.audio_extra:
                     audios.append({"kind": "audio", "name": name, "enabled": on, "clips": more})
                 continue
             lanes = [[]]
             if not t.get("hidden"):
                 for c in t["clips"]:
-                    self._put(c, whole, lanes[0], lanes, muted=t.get("muted"))
+                    self._put(c, whole, lanes[0], lanes, muted=project.muted(t))
             for i, clips in enumerate(lanes):
                 name = t.get("name") or ""
                 videos.append({"kind": "video", "name": name if i == 0 else f"{name} {i + 1}", "enabled": not t.get("hidden"),

@@ -11,9 +11,10 @@ side-chain, for effects that take one)}. A chain is a list of them, applied in o
 
 A level (timeline or compound) also holds its buses and master, in the compound that is the
 level (project.mix_of): "buses": [{id, name, gain, pan, muted, solo, output, sends,
-sound_effects}], "master": {"sound_effects"}. A track has the same pan, output, sends next
+sound_effects}], "master": {"sound_effects", "gain": keyframes of its volume (master_gain)}. A track has the same pan, output, sends next
 to its gain, muted and solo. output: a bus id, absent: the master. sends: [{"bus": id,
 "gain": dB (number or curve), "pre": before the fader}]. pan: -1 (left) ... 1 (right).
+gain, pan and muted can have keyframes, at the level's time.
 The signal's way is soundgraph.py's.
 """
 import numpy as np
@@ -482,6 +483,19 @@ def pan_of(holder):
     return holder.get("pan", 0.0)
 
 
+def moving(holder):
+    """Whether a channel's 推桿 or 靜音 has keyframes (its 聲像 always needs the engine: routed)."""
+    return curves.is_animated(holder.get("gain")) or curves.is_animated(holder.get("muted"))
+
+
+def master_gain(view):
+    """The output's volume (主音量) of the level a view, or the project, shows: the project's one number - or, once it has
+    keyframes, the level's own, kept in its master ("gain") and played by soundgraph (a timeline fades out at its own end,
+    and does so as a compound clip too)."""
+    own = (project.mix_of(view).get(MASTER) or {}).get("gain")
+    return own if curves.is_animated(own) else view.get("master_gain", 1.0)
+
+
 def to_master():
     return [{"to": MASTER}]
 
@@ -515,14 +529,15 @@ def live_routes(holder, ids, own):
 def routed(holder):
     """Whether a track or bus is set to anything but straight into the master, unchanged."""
     return bool(active(holder.get("sound_effects")) or routes_of(holder) != to_master()
-                or holder.get("pan", 0.0) != 0.0)
+                or holder.get("pan", 0.0) != 0.0 or moving(holder))
 
 
 def level_used(tracks, mix, seen=None):
     """Whether a level's sound needs the processing engine: an effect, a bus, a send or a pan
     on it or in anything its clips show. Without any, audiomix mixes it as it always did."""
     mix = mix or {}
-    if mix.get("buses") or active((mix.get(MASTER) or {}).get("sound_effects")):
+    master = mix.get(MASTER) or {}
+    if mix.get("buses") or active(master.get("sound_effects")) or moving(master):
         return True
     seen = set() if seen is None else seen
     for t in tracks:

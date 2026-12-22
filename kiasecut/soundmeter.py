@@ -313,11 +313,18 @@ def _copy_clip(root, c, entries, depth):
         inner["tracks"].append(one)
     inner["buses"] = [_copy_channel(b, entries) for b in comp.get("buses") or ()]
     master = comp.get(soundfx.MASTER) or {}
-    inner["master"] = {"sound_effects": copy.deepcopy(master.get("sound_effects") or [])}
+    inner["master"] = _copy_master(master)
     entries += _entries(inner["master"]["sound_effects"])
     out["compound"] = inner
     if project.is_group(c):
         out["tracks"] = inner["tracks"]
+    return out
+
+
+def _copy_master(h):
+    out = {"sound_effects": copy.deepcopy(h.get("sound_effects") or [])}
+    if curves.is_animated(h.get("gain")):
+        out["gain"] = copy.deepcopy(h["gain"])
     return out
 
 
@@ -407,7 +414,7 @@ def snapshot(root, level, channel):
     buses = [one(b, False) for b in comp.get("buses") or ()]
     master = {}
     if soundfx.MASTER in wanted:
-        master["sound_effects"] = copy.deepcopy((comp.get(soundfx.MASTER) or {}).get("sound_effects") or [])
+        master = _copy_master(comp.get(soundfx.MASTER) or {})
         entries += _entries(master["sound_effects"])
     view = {"fps": root.get("fps", 30.0), "tracks": tracks, "buses": buses, "master": master, "compounds": {},
             "rack": copy.deepcopy(root.get("rack") or []), "meter_channels": True,

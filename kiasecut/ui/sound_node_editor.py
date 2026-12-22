@@ -1324,9 +1324,13 @@ class SoundNodeEditor(QWidget):
         return result
 
     def live_params(self, nid, values):
-        self.page.live_target(self.target, soundedit.set_params, f"{self.eid}/{nid}", values, self.time())
+        if not self.page.feed_params(f"{self.eid}/{nid}", values):
+            self.page.live_target(self.target, soundedit.set_params, f"{self.eid}/{nid}", values, self.time())
 
     def write_params(self, nid, values):
+        if self.page.win.sound_auto.done():                 # (邊播邊錄 has it)
+            self.refresh()
+            return
         self.page.win.apply("調整聲音節點", soundedit.set_params, self.target, f"{self.eid}/{nid}", values, self.time(),
                             merge=("snode", self.eid, nid, tuple(sorted(values))))
         self.refresh()
@@ -1411,6 +1415,9 @@ class SoundNodeEditor(QWidget):
             menu.addAction(tr("移除這裡的關鍵幀") if has else tr("在播放頭加關鍵幀"), lambda: (self.page.win.apply(
                 "聲音參數關鍵幀", soundedit.toggle_key, self.target, address, row.name, self.time()), self.refresh()))
             menu.addAction(tr("輸入數值…"), lambda: self.type_value(nid, row))
+            lane = self.page.lane(address, row.name)
+            if lane is not None:
+                menu.addAction(tr("在時間線顯示自動化線"), lambda: self.page.win.timeline.auto.show([lane]))
             sound_follow.add_items(menu, self.page, self.target, address, row.spec, self.time(), self.refresh)
         menu.addAction(tr("重設為預設值"), lambda: (self.page.win.apply(
             "重設參數", soundedit.reset_param, self.target, address, row.name), self.refresh()))

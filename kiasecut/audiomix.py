@@ -491,7 +491,8 @@ class Mixer:
 
     def set_view(self, view, only=None):
         """only: one of the view's tracks, to mix that track alone."""
-        self.master = float(view.get("master_gain", 1.0))
+        gain = soundfx.master_gain(view)
+        self.master = 1.0 if curves.is_animated(gain) else float(gain)     # (keyframes: the engine plays them, as the level's master's)
         engine = None
         with self.lock:
             if soundfx.used(view) or view.get("meter_channels"):     # (the 聲音 page's meters need the engine)

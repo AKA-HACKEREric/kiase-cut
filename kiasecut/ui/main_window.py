@@ -90,6 +90,8 @@ from .vfxnodes import dropped_vfx
 from .vfxnodes import VfxNodePanel
 from . import androidbar, androidfiles, appevents, autosub_dialog, matting_dialog, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep, sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheel, wheelkeys
 from .livesync import LiveSync
+from .soundrec import SoundAuto
+from ..soundauto import MASTER_LANE
 from .rack_panel import RackPanel
 from .steadylabel import SteadyLabel
 from .meter import MeterPanel
@@ -1068,6 +1070,7 @@ class MainWindow(QMainWindow):
         tl.trackPaint.connect(self.set_track_flags)
         tl.clipAction.connect(self.on_clip_action)
         tl.paramBind.connect(self.layer_param_bind)
+        self.sound_auto = SoundAuto(self)                    # 自動化線's edits, 邊播邊錄
         tl.paramUnbind.connect(self.unbind_params)
         tl.mediaDropped.connect(self.place_media)
         tl.mediaManyDropped.connect(self.place_media_many)
@@ -2709,6 +2712,7 @@ class MainWindow(QMainWindow):
         if not self.maybe_save():
             return False
         self.sync.clear()
+        self.sound_auto.clear()
         self.sync_timer.stop()
         for panel in (self.inspector, self.mask_panel, self.effects):
             panel.timer.stop()
@@ -3327,6 +3331,7 @@ class MainWindow(QMainWindow):
         if not library.lib(proj)["items"]:
             library.add_from_project(proj)         # media already used, e.g. after a draft import
         self.sync.clear()
+        self.sound_auto.clear()
         for panel in (self.inspector, self.mask_panel, self.effects):
             panel.timer.stop()
             panel.pending.clear()
@@ -3334,7 +3339,6 @@ class MainWindow(QMainWindow):
         fonts.use_map(self.font_map_here())          # before anything draws its texts
         self.history = edit.History(proj, habits.state["undo_limit"])
         self.sound_meter.forget()
-        self.meter.set_gain(proj.get("master_gain", 1.0))
         self.dirty = False
         self._session(autosave=None)
         self.path_ids = []
@@ -3345,6 +3349,7 @@ class MainWindow(QMainWindow):
         self.level_zoom, self._level_key = {}, (self.proj["active_timeline"], ())
         self._thumb_renderer = None                    # (layer thumbnails: the last project's pictures go)
         self.fps = edit_rate(proj)
+        self.show_master()
         self.timeline.edit_fps = self.fps if self.fps != proj["fps"] else None
         self.timeline.clip_fps = proj["fps"]
         view = proj.get("view") if isinstance(proj.get("view"), dict) else {}
@@ -3810,6 +3815,7 @@ class MainWindow(QMainWindow):
 
     def _do(self, label, fn, args, merge, select):
         self.sync.finish()                               # (a recording is a step of its own, before this one)
+        self.sound_auto.finish()
         if not self.history:
             return None
         # (nothing has touched the project since rebuild() last looked through it: the history need not read every clip again)
@@ -3856,8 +3862,8 @@ class MainWindow(QMainWindow):
         self._centre_dropped()
         self.after_added()
         self._place_into_group()
-        self.meter.set_gain(self.proj.get("master_gain", 1.0))
         self.session.keep_level()                        # (an undo, or a delete, may have removed an open compound)
+        self.show_master()
         sel, ids = self.timeline.selected_id, set(self.timeline.selected_ids)
         self.timeline.set_project(self.view(), keep_view=True)
         there = {c["id"] for c in self.timeline.level_clips()}          # (those inside groups too)
@@ -4039,6 +4045,8 @@ class MainWindow(QMainWindow):
             a.setText(tr(text))
 
     def _delete(self, ripple):
+        if self.timeline.auto.delete_selected():             # 自動化線: the points picked
+            return
         if self.timeline.picked_transition:                  # 轉場: its block is picked - it goes, the clips stay
             self.apply("移除轉場", edit.remove_transition, self.timeline.picked_transition)
             return
@@ -4085,6 +4093,10 @@ class MainWindow(QMainWindow):
         if fw is not None:
             (fw.cut if cut else fw.copy)()
             return
+        if self.timeline.auto.copy():                        # 自動化線: the points picked
+            if cut:
+                self.timeline.auto.delete_selected()
+            return
         ids = [c["id"] for c in self.timeline.selected_clips()]
         if not self.proj or not ids:
             self.statusBar().showMessage(tr("先在時間軸上選取片段"), 3000)
@@ -4125,6 +4137,10 @@ class MainWindow(QMainWindow):
             fw.paste()
             return
         md = QGuiApplication.clipboard().mimeData()
+        if self.proj is not None and md is not None and md.hasFormat(systempaste.POINTS_MIME):
+            if not self.timeline.auto.paste():
+                self.statusBar().showMessage(tr("先點要貼上的自動化線"), 3000)
+            return
         if features.has_design() and md is not None and md.hasFormat(systempaste.LAYERS_MIME) and not md.hasFormat(systempaste.CLIPS_MIME):
             from kiasedesign import sysclip              # (copied in KiaseDesign: layers or artboards)
             payload = sysclip.get(md)
@@ -6730,8 +6746,12 @@ class MainWindow(QMainWindow):
         """Set or clear a switch of several tracks as one step. A drag over the header buttons
         gives its undo key and how many tracks it has set so far."""
         n = count or len(tids)
-        self.apply(tr(MainWindow.TRACK_FLAG_UNDO[flag, bool(on)]) + (tr("（{n} 條）").format(n=n) if n > 1 else ""),
-                   lambda lvl: [edit.set_track_flag(lvl, i, flag, on) for i in tids], merge=merge)
+        label = tr(MainWindow.TRACK_FLAG_UNDO[flag, bool(on)]) + (tr("（{n} 條）").format(n=n) if n > 1 else "")
+        targets = [("track", i) for i in tids]
+        if flag == "muted" and self.sound_auto.marks_mutes(targets):
+            self.sound_auto.set_muted(targets, on, label, merge)
+            return
+        self.apply(label, lambda lvl: [edit.set_track_flag(lvl, i, flag, on) for i in tids], merge=merge)
 
     def on_track_action(self, action, tid):
         if not tid:                                     # (the timeline's empty space: no track of its own)
@@ -6767,7 +6787,7 @@ class MainWindow(QMainWindow):
                 self.apply((tr("設為參考軌道") if on else tr("取消參考軌道")) + (tr("（{n} 條）").format(n=len(tids)) if len(tids) > 1 else ""),
                            lambda lvl: [edit.set_track_flag(lvl, i, flag, on) for i in tids])
                 return
-            self.set_track_flags(flag, [tid], not t.get(flag))
+            self.set_track_flags(flag, [tid], not self.timeline.flag_on(t, flag))
         elif action.startswith("flag:"):                # the header menu's switches
             _, scope, flag, on = action.split(":")
             sel = self.timeline.selected_tracks
@@ -6781,11 +6801,12 @@ class MainWindow(QMainWindow):
                        if ident else edit.track_by_id(lvl, tid).pop("rec_input", None))
             self.record.arm()
         elif action == "gain":
-            g = t.get("gain", 1.0)
+            lane = ("track", tid, "gain")
+            g = self.sound_auto.value(lane)
             db, ok = QInputDialog.getDouble(self, tr("軌道音量"), tr("音量（dB，-60 以下為靜音）"),
                                             20 * math.log10(g) if g > 0 else -60.0, -60.0, 12.0, 1)
             if ok:
-                self.apply("軌道音量", edit.set_track_gain, tid, 0.0 if db <= -60 else 10 ** (db / 20))
+                self.sound_auto.set_values("軌道音量", {lane: 0.0 if db <= -60 else 10 ** (db / 20)})
         elif action in ("up", "down"):
             self.apply("移動軌道", edit.move_track, tid, action == "up")
         elif action.startswith("add:"):
@@ -8390,6 +8411,7 @@ class MainWindow(QMainWindow):
         """Whatever is being changed becomes an edit now (before an undo, a save, a jump)."""
         self.flush_live_panels()
         self.sync.cut()
+        self.sound_auto.cut()
         self.sync.done = {}                      # (nothing is on its way any more)
 
     def write_recording(self, path, got):
@@ -8612,6 +8634,9 @@ class MainWindow(QMainWindow):
     def after_frame(self, img, pos):
         self.pos = pos
         self.sync.frame(pos)                         # (a recording takes the values of this frame)
+        if self.sound_auto.tracks:
+            self.sound_auto.sample()
+        self.show_master(moved=True)
         if self.compile_dialog is not None and self.compile_seen:
             self.close_compile_progress()
         self.show_rack()
@@ -8663,6 +8688,7 @@ class MainWindow(QMainWindow):
             self.nodes.hear_at(None)
         if not playing:
             self.sync.cut()                          # (a recording ends where playing did)
+            self.sound_auto.cut()
         if not playing and self.props_timer.isActive():
             self.props_timer.stop()
             self._playing_props()                     # (where playing stopped)
@@ -8944,11 +8970,25 @@ class MainWindow(QMainWindow):
         self.apply("調整音量", set_vol)
 
     def on_master(self, gain, final):
-        """The meter's fader: heard at once, one undo step per drag."""
-        if self.player.worker.mixer is not None:
+        """The meter's fader (and the 混音台's Master): heard at once, one undo step per drag; keyframes: the one at the playhead."""
+        if self.proj is None:
+            return
+        lane, auto = MASTER_LANE, self.sound_auto
+        if auto.done() if final else auto.feed({lane: gain}):
+            return
+        keyed = auto.keyed(lane)
+        if final:
+            if abs(gain - auto.value(lane)) > 1e-6:
+                auto.set_values("主音量", {lane: gain}, merge=("master",))
+        elif keyed:
+            auto.hear_values({lane: gain})
+        if not keyed and self.player.worker.mixer is not None:
             self.player.worker.mixer.master = gain
-        if final and self.proj is not None and abs(gain - self.proj.get("master_gain", 1.0)) > 1e-6:
-            self.apply_root("主音量", edit.set_master_gain, gain, merge=("master",))
+
+    def show_master(self, moved=False):
+        """The meter's fader where the output's volume is (moved: only the playhead did)."""
+        if self.proj is not None and not self.meter.fader.isSliderDown() and (not moved or self.sound_auto.keyed(MASTER_LANE)):
+            self.meter.set_gain(self.sound_auto.shown(MASTER_LANE))
 
     def on_beat_edited(self, cid, fields):
         if "on" in fields:
@@ -9046,7 +9086,9 @@ class MainWindow(QMainWindow):
     def do_deselect(self):
         """Ctrl+D: the clips (and tracks) picked on the timeline let go; with nothing picked, the in / out range (入出點) goes."""
         tl = self.timeline
-        if tl.selected_ids or tl.selected_id or tl.selected_tracks:
+        if tl.auto.sel:
+            tl.auto.clear_sel()
+        elif tl.selected_ids or tl.selected_id or tl.selected_tracks:
             tl.select(None)
             tl.selected_tracks = set()
             tl.update()

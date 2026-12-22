@@ -11,7 +11,7 @@ from . import audio_page as ap
 from .sound_library import SoundLibrary
 
 _BORROWED = ("level", "level_time", "time", "target_name", "acting_on", "visible_params", "pick_band", "fold", "edit_target",
-             "edit_many", "live_many", "edit", "live_target", "live", "add_effect", "ask_merge", "chain_to_nodes", "preset_menu",
+             "edit_many", "lane", "feed_params", "live_many", "edit", "live_target", "live", "add_effect", "ask_merge", "chain_to_nodes", "preset_menu",
              "library_root", "apply_preset", "apply_entries", "save_preset_here", "save_preset", "delete_preset")
 
 

@@ -603,7 +603,8 @@ class Builder:
     def document(self):
         total = self.fr(self.p["duration_us"])
         main = self.tractor(self.p["tracks"], 0, (0, total))
-        master = float(self.p.get("master_gain", 1.0))
+        from . import soundfx
+        master = float(curves.value(soundfx.master_gain(self.p), 0))      # (one with keyframes is never mixed here: soundfx.used)
         if abs(master - 1.0) > 1e-6:                  # the master volume, on the whole mix
             self.xml[-1] = self.xml[-1].replace("</tractor>", self.filt("volume", {"gain": f"{master:.5f}"})
                                                 + "</tractor>")

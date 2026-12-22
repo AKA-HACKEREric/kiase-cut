@@ -4,7 +4,7 @@
           (they ring on after the clip ends)
     track: its clips added -> its effects -> pan, fader -> its output, and its sends
     bus: what is sent to it added -> its effects -> pan, fader -> its output, and its sends
-    master: what comes to it added -> its effects
+    master: what comes to it added -> its effects (-> its volume, when that has keyframes: soundfx.master_gain)
 A compound or group clip is a level of its own, mixed this way and then taken as one clip.
 
 The engine works in blocks of BLOCK samples on a grid fixed to the mixed timeline, whatever
@@ -134,11 +134,21 @@ class Channel:
     def __init__(self, cid, kind, holder, name):
         self.id, self.kind, self.holder, self.name = cid, kind, holder, name
         self.clips, self.chain = [], []
-        self.fader = 1.0                    # 推桿, 0 when off
-        self.off = False                    # muted, another one soloed, or a 參考 track out of level
+        self.off = False                    # muted all along, another one soloed, or a 參考 track out of level
         self.routes = []                    # [(channel id, send entry or None: the output)]
         self.in_latency = self.latency = 0
         self.tail = 0.0
+
+    def silent(self, t_us):
+        """Whether it is off at time t_us of its level."""
+        return self.off or bool(curves.value(self.holder.get("muted"), t_us))
+
+    def fader(self, t_us):
+        """推桿 at time t_us, 0 when off. The master's: only one with keyframes is its own (soundfx.master_gain)."""
+        gain = self.holder.get("gain", 1.0)
+        if self.kind == "master" and not curves.is_animated(gain):
+            return 1.0
+        return 0.0 if self.silent(t_us) else max(0.0, float(curves.value(gain, t_us)))
 
 
 class Level:
@@ -282,9 +292,8 @@ class Compiler:
         for i, ch in chans.items():
             if ch.kind == "master":
                 continue
-            ch.off = bool(ch.holder.get("muted") or (heard is not None and i not in heard) or
+            ch.off = bool(project.muted(ch.holder) or (heard is not None and i not in heard) or
                           (ch.kind == "track" and not project.present(ch.holder, level_ids)))
-            ch.fader = 0.0 if ch.off else float(ch.holder.get("gain", 1.0))
 
     def clips(self, key, track, level_ids, offset_us, win, rate):
         out = []
@@ -598,10 +607,10 @@ class Engine:
             t_of = lv.time
             x, lat = self._chain(ch.chain, x, pos, ch.in_latency, t_of, posts, post_latency, top)
             before = x
-            if ch.kind != "master":
-                now = t_of((pos - lat) * US / RATE)
-                pan = max(-1.0, min(1.0, float(curves.value(soundfx.pan_of(ch.holder), now))))
-                x = self._ramp(lv.key + ("fader", cid), x, ch.fader * min(1.0, 1.0 - pan), ch.fader * min(1.0, 1.0 + pan))
+            now = t_of((pos - lat) * US / RATE)
+            fader = ch.fader(now)
+            pan = 0.0 if ch.kind == "master" else max(-1.0, min(1.0, float(curves.value(soundfx.pan_of(ch.holder), now))))
+            x = self._ramp(lv.key + ("fader", cid), x, fader * min(1.0, 1.0 - pan), fader * min(1.0, 1.0 + pan))
             posts[cid], post_latency[cid] = x, lat
             if top and self.capture is not None and self.capture[0] == cid:
                 self.capture[1](pos - lat, x)
@@ -609,11 +618,11 @@ class Engine:
                 peak = np.abs(x).max(axis=0)
                 self._remember(self.tap, cid, pos - lat, (float(peak[0]), float(peak[1])))
             for dst, route in ch.routes:
-                db = float(curves.value(route.get("gain", 0.0), t_of((pos - lat) * US / RATE)))
+                db = float(curves.value(route.get("gain", 0.0), now))
                 g = 0.0 if db <= soundfx.SEND_OFF_DB else 10 ** (db / 20)
                 part = x
                 if route.get("pre"):                     # before the fader; a muted channel sends nothing
-                    g *= 0.0 if ch.off else 1.0
+                    g *= 0.0 if ch.silent(now) else 1.0
                     part = before
                 part = self._ramp(lv.key + ("send", cid, dst), part, g, g)
                 sums.setdefault(dst, []).append((cid, part, lat, dst))

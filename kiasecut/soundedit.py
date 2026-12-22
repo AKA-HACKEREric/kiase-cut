@@ -697,32 +697,49 @@ def nudge_route_level(level, targets, dest, delta, t=None):
             set_route_level(level, target, dest, now + delta, None, t)
 
 
-def set_gain(level, target, gain):
-    """推桿 of a track or bus, linear (1: as it is)."""
-    if target[0] == "master":
-        raise edit.EditError(tr("總輸出的音量是主音量"))
+def set_route_param(level, target, dest, param):
+    """The gain of the line to dest as it is to be kept: dB, or its keyframes (soundauto.put)."""
+    found, r = _route(level, target, dest)
+    if param == 0.0:
+        r.pop("gain", None)
+    else:
+        r["gain"] = param
+    _keep_routes(holder(level, target), found)
+
+
+def set_gain(level, target, gain, t=None):
+    """推桿 of a track or bus, linear (1: as it is). With keyframes (the master's too): the one at t, the level's time."""
     h = holder(level, target)
     gain = round(max(0.0, min(4.0, float(gain))), 5)
-    if abs(gain - 1.0) < 1e-4:
+    if curves.is_animated(h.get("gain")):
+        _set_number(h, "gain", gain, t)
+    elif target[0] == "master":
+        raise edit.EditError(tr("總輸出的音量是主音量"))
+    elif abs(gain - 1.0) < 1e-4:
         h.pop("gain", None)
     else:
         h["gain"] = gain
 
 
-def set_pan(level, target, pan):
+def set_pan(level, target, pan, t=None):
     h = holder(level, target)
     pan = round(max(PAN_RANGE[0], min(PAN_RANGE[1], float(pan))), 3)
-    if pan:
+    if curves.is_animated(h.get("pan")):
+        _set_number(h, "pan", pan, t)
+    elif pan:
         h["pan"] = pan
     else:
         h.pop("pan", None)
 
 
-def set_flag(level, target, flag, on):
+def set_flag(level, target, flag, on, t=None):
+    """靜音 or 獨奏; a 靜音 with keyframes: from t on, till its next one."""
     if flag not in ("muted", "solo"):
         raise edit.EditError("unknown flag")
     h = holder(level, target)
-    if on:
+    if curves.is_animated(h.get(flag)):
+        _set_number(h, flag, bool(on), t)
+    elif on:
         h[flag] = True
     else:
         h.pop(flag, None)
@@ -740,23 +757,24 @@ def db_gain(db):
     return 0.0 if db <= GAIN_DB[0] else 10 ** (min(GAIN_DB[1], db) / 20)
 
 
-def nudge_gain(level, targets, delta):
-    """Move the faders of these channels by delta dB, each from where it is."""
-    for t in targets:
-        if t[0] != "master":
-            set_gain(level, t, db_gain(gain_db(holder(level, t).get("gain", 1.0)) + delta))
+def nudge_gain(level, targets, delta, t=None):
+    """Move the faders of these channels by delta dB, each from where it is (at t, for those with keyframes)."""
+    for one in targets:
+        if one[0] != "master":
+            now = curves.value(holder(level, one).get("gain", 1.0), t or 0)
+            set_gain(level, one, db_gain(gain_db(now) + delta), t)
 
 
-def nudge_pan(level, targets, delta):
-    for t in targets:
-        if t[0] != "master":
-            set_pan(level, t, holder(level, t).get("pan", 0.0) + delta)
+def nudge_pan(level, targets, delta, t=None):
+    for one in targets:
+        if one[0] != "master":
+            set_pan(level, one, curves.value(holder(level, one).get("pan", 0.0), t or 0) + delta, t)
 
 
-def set_flags(level, targets, flag, on):
-    for t in targets:
-        if t[0] != "master":
-            set_flag(level, t, flag, on)
+def set_flags(level, targets, flag, on, t=None):
+    for one in targets:
+        if one[0] != "master":
+            set_flag(level, one, flag, on, t)
 
 
 def add_effects(level, targets, kind):

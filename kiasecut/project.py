@@ -848,6 +848,12 @@ def present(track, level=()):
     return not track.get("reference") or id(track) in level
 
 
+def muted(holder):
+    """Whether a track or bus is muted all along (one muted by keyframes is heard in between: soundgraph asks at each time)."""
+    m = holder.get("muted")
+    return all(k[1] for k in m["keys"]) if curves.is_animated(m) else bool(m)
+
+
 def any_solo(tracks, level=()):
     """Whether a track of tracks is solo (and part of the sound: present)."""
     return any(t.get("solo") and present(t, level) for t in tracks)
@@ -856,12 +862,13 @@ def any_solo(tracks, level=()):
 def sounds(track, tracks, level=(), solo=None):
     """Gain of a track's sound (0 when muted, when another track of its level is solo, or a
     參考 track out of level). solo: any_solo(tracks, level), when the caller asks about every track of tracks (looked
-    for again for each track, a level of 500 tracks was 250 000 looks each time its sound was listed)."""
-    if track.get("muted") or not present(track, level):
+    for again for each track, a level of 500 tracks was 250 000 looks each time its sound was listed). A 推桿 with
+    keyframes: the most it gets to."""
+    if muted(track) or not present(track, level):
         return 0.0
     if (any_solo(tracks, level) if solo is None else solo) and not track.get("solo"):
         return 0.0
-    return float(track.get("gain", 1.0))
+    return float(curves.max_abs(track.get("gain", 1.0)))
 
 
 def expr_time(c, prop, t_us, dur_us):

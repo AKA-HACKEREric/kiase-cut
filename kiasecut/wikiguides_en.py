@@ -480,9 +480,22 @@ Compounds and groups are mixed inside first, then come outside as one clip. What
 </ul>
 <h3>Making values move</h3>
 <ul>
-<li>The ◇ beside a parameter adds a keyframe at the playhead. For a clip's effects, the curve can also be seen and edited in "Keyframe curves" on the Edit page. Keyframes on tracks, buses and the Master use the timeline's time.</li>
+<li>The ◇ beside a parameter adds a keyframe at the playhead. Faders and pans have one too (the Master's is the master volume); for mute, right-click M. For a clip's effects, the curve can also be seen and edited in "Keyframe curves" on the Edit page. Keyframes on tracks, buses and the Master use the timeline's time.</li>
+<li>A fader, pan or M with keyframes follows the playhead; dragging it while paused changes the point at the playhead (or adds one).</li>
 <li>Right-click a parameter (on a node too) to <b>bind it to a global parameter</b> (through a mapping) or write a custom [[guide:expr|expression]]; bound fields have a frame around them.</li>
-</ul>"""),
+</ul>
+<h3>Automation lanes: editing on the timeline</h3>
+<p>Press "Auto" in a track's header and its automation lanes open under the track, lined up with the waveform: one lane per parameter. Those of the buses and the Master are at the bottom of the timeline.</p>
+<ul>
+<li><b>Choosing parameters</b>: right-click the "Auto" button, a bus's or the Master's row, or a lane's name, and tick volume, pan, mute, send levels or any effect's parameters (◆ marks those that have keyframes). The same is in the right-click menus of track headers, mixer strip names and effect parameters. Open lanes also show on the Edit page.</li>
+<li><b>Adding and deleting points</b>: double-click to add a point, double-click a point to delete it. Drag a box over empty space to select many points (across several lanes too), Ctrl+click to add to the selection, Delete to remove them, Ctrl+C and Ctrl+V to copy them to the playhead.</li>
+<li><b>Moving</b>: points snap to frames, clip edges and the playhead; hold Ctrl for no snapping, Shift to move in one direction only. Drag the line between two points to move both up or down. On a lane with no points, dragging the line changes its value.</li>
+<li><b>Curves</b>: hold Alt and drag the line between two points to bend it; selected bent points show handles for fine adjustment. The right-click menu has linear, ease in, ease out, ease in and out and hold, and lets you type a value.</li>
+<li>Drag a lane's lower edge to change its height; ✕ only hides it, the keyframes stay.</li>
+</ul>
+<h3>Recording while playing</h3>
+<p>Drag a fader, a pan or an effect slider during playback and the movement is recorded as keyframes, tidied to a few points on release; one undo removes it all. Controls that already have keyframes are always recorded, and return to their old curve afterwards. For those without any, press "● Record automation" beside the play button first; they stay at the value where you let go. Recording also ends when playback stops, jumps or loops back to the start.</p>
+<p>Keyframes of the master volume belong to the timeline (or compound) they were made in. Edits that push everything earlier or later (such as ripple delete) do not move the keyframes of tracks, buses and the Master.</p>"""),
 
     "guide:sound_routing": ("Routing, side-chains and sound nodes", """<h1>Routing, side-chains and sound nodes</h1>
 <p>Sound on the mixer can be sent anywhere, the loudness of one sound can drive an effect on another, and sound effects can be wired from nodes. Read [[guide:sound|The Sound page and the mixer]] first.</p>

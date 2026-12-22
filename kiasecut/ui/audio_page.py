@@ -16,14 +16,14 @@ import os
 
 import numpy as np
 import shiboken6
-from PySide6.QtCore import QEvent, QMimeData, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QDrag, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
                                QApplication, QColorDialog, QInputDialog, QMessageBox, QScrollArea, QSizePolicy, QSlider, QSplitter,
                                QDialog, QDialogButtonBox, QToolButton, QVBoxLayout, QWidget)
 
 from .. import layouts, theme
-from .. import curves, dsp, edit, project, rack, shortcuts, soundedit, soundfx, soundnodes, soundnumbers, userlib
+from .. import curves, dsp, edit, project, rack, shortcuts, soundauto, soundedit, soundfx, soundnodes, soundnumbers, userlib
 from ..i18n import N_, tr
 from . import icons, inplace, linkmark, look, sound_follow
 from .mixer_routing import BAND, Cables, Knob
@@ -160,6 +160,64 @@ def ask_sound_file(parent, was=""):
     return path
 
 
+class PanBar(QWidget):
+    """聲像 to drag, under its number: from the middle to where it is. A double click puts it back in the middle."""
+    live = Signal(float)                    # -100 ... 100, while dragging
+    done = Signal(float)
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(12)
+        self.setCursor(Qt.SizeHorCursor)
+        self.setToolTip(tr("左右拖曳調整聲像；按兩下回到中間"))
+        self.value, self.held, self.was = 0.0, False, 0.0
+
+    def show_value(self, v):
+        if v != self.value and not self.held:
+            self.value = v
+            self.update()
+
+    def _at(self, x):
+        v = round(min(100.0, max(-100.0, (x - 4) / max(1, self.width() - 8) * 200 - 100)))
+        return 0.0 if abs(v) <= 3 else float(v)          # (the middle holds on to it)
+
+    def _go(self, v):
+        if v != self.value:
+            self.value = v
+            self.update()
+            self.live.emit(v)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.held, self.was = True, self.value
+            self._go(self._at(e.position().x()))
+        e.accept()
+
+    def mouseMoveEvent(self, e):
+        if self.held:
+            self._go(self._at(e.position().x()))
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.held:
+            self.held = False
+            self.done.emit(self.value)
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.held, self.value = False, 0.0
+            self.update()
+            self.done.emit(0.0)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        w, mid = self.width() - 8, self.height() / 2
+        p.fillRect(QRectF(4, mid - 1.5, w, 3), theme.q("raised"))
+        x = 4 + (self.value + 100) / 200 * w
+        centre = 4 + w / 2
+        p.fillRect(QRectF(min(x, centre), mid - 1.5, abs(x - centre), 3), QColor("#7db4ff"))
+        p.fillRect(QRectF(x - 2, mid - 5, 4, 10), theme.q("text"))
+
+
 def key_mark(held, t):
     """What a ◆ button of a sound parameter reads at time t: a key there, keys elsewhere, none."""
     return "◇" if not curves.is_animated(held) else "◆" if edit.key_at(held, t) is not None else "◈"
@@ -198,8 +256,7 @@ class EffectBox(QFrame):
                                                      soundedit.set_enabled, self.eid, on, page.time()))
         head.addWidget(self.on, 1)
         self.on_key = small_button("◇", tr("在播放頭加上 / 移除關鍵幀"))
-        self.on_key.clicked.connect(lambda: page.time() is not None and page.edit(
-            "聲音效果開關關鍵幀", soundedit.toggle_enabled_key, self.eid, page.time()))
+        self.on_key.clicked.connect(self.toggle_switch)
         head.addWidget(self.on_key)
         for text, tip, to, ok in (("↑", N_("往前（先套用）"), index - 1, index > 0), ("↓", N_("往後"), index + 1, index < count - 1)):
             b = QPushButton(text)
@@ -233,16 +290,14 @@ class EffectBox(QFrame):
         if visual in ("eq", "response"):
             self.visual = Response(self.kind, 210 if visual == "eq" else 130)
             self.visual.band = page.bands.get(self.eid, 1)
-            self.visual.live.connect(lambda values: page.live(soundedit.set_params, self.eid, values, page.time()))
-            self.visual.done.connect(lambda values: page.edit("調整聲音效果", soundedit.set_params, self.eid, values,
-                                                              page.time()))
+            self.visual.live.connect(self.drawn_live)
+            self.visual.done.connect(self.drawn_done)
             self.visual.bandPicked.connect(lambda i: page.pick_band(self.eid, i))
             lay.addWidget(self.visual)
         elif visual == "dynamics":
             self.visual = Dynamics(self.kind)
-            self.visual.live.connect(lambda values: page.live(soundedit.set_params, self.eid, values, page.time()))
-            self.visual.done.connect(lambda values: page.edit("調整聲音效果", soundedit.set_params, self.eid, values,
-                                                              page.time()))
+            self.visual.live.connect(self.drawn_live)
+            self.visual.done.connect(self.drawn_done)
             lay.addWidget(self.visual)
         elif visual == "spectrum":
             self.visual = Spectrum(150)
@@ -290,7 +345,7 @@ class EffectBox(QFrame):
             slider = ParamSlider(lambda name=name: page.edit("重設參數", soundedit.reset_param, self.pid, name))
             slider.setRange(0, SLIDER_STEPS)
             slider.sliderMoved.connect(lambda v, p=p: self.dragged(p, slider_value(p, v)))
-            slider.sliderReleased.connect(lambda p=p, s=slider: self.write(p, slider_value(p, s.value())))
+            slider.sliderReleased.connect(lambda p=p, s=slider: page.win.sound_auto.done() or self.write(p, slider_value(p, s.value())))
             grid.addWidget(slider, r, 1)
             spin = SpinBox()
             spin.setDecimals(decimals(p))
@@ -321,6 +376,17 @@ class EffectBox(QFrame):
             row.addWidget(pick, 1)
             lay.addLayout(row)
 
+    def toggle_switch(self):
+        """The ◆ of 啟用."""
+        page = self.page
+        if page.time() is None:
+            return
+        lane, auto = (*page.target, "on:" + self.eid), page.win.sound_auto
+        first = not auto.keyed(lane)
+        page.edit("聲音效果開關關鍵幀", soundedit.toggle_enabled_key, self.eid, page.time())
+        if first:
+            auto.opened(lane)
+
     def choose_file(self, was):
         path = ask_sound_file(self, was)
         if path:
@@ -332,6 +398,9 @@ class EffectBox(QFrame):
         menu.addAction(tr("重設為預設值"), lambda: page.edit("重設參數", soundedit.reset_param, self.pid, p["name"]))
         if page.time() is not None:
             menu.addAction(tr("加上 / 移除關鍵幀"), lambda: self.toggle_key(p["name"]))
+        lane = page.lane(self.pid, p["name"])
+        if lane is not None:
+            menu.addAction(tr("在時間線顯示自動化線"), lambda: page.win.timeline.auto.show([lane]))
         sound_follow.add_items(menu, page, page.target, self.pid, p, page.time())
         menu.exec(at)
 
@@ -345,11 +414,28 @@ class EffectBox(QFrame):
         t = self.page.time()
         if t is None:
             return
+        lane, auto = self.page.lane(self.pid, name), self.page.win.sound_auto
+        first = lane is not None and not auto.keyed(lane)
         self.page.edit("聲音參數關鍵幀", soundedit.toggle_key, self.pid, name, t)
+        if first:
+            auto.opened(lane)
+
+    def drawn_live(self, values):
+        """What is drawn over the parameters is dragged: {parameter: value}."""
+        page = self.page
+        if not page.feed_params(self.eid, values):
+            page.live(soundedit.set_params, self.eid, values, page.time())
+
+    def drawn_done(self, values):
+        page = self.page
+        if not page.win.sound_auto.done():
+            page.edit("調整聲音效果", soundedit.set_params, self.eid, values, page.time())
 
     def dragged(self, p, v):
         spin = self.rows[p["name"]][0]
         spin.show_value(v)
+        if self.page.feed_params(self.pid, {p["name"]: v}):
+            return
         self.page.live(soundedit.set_param, self.pid, p["name"], v, self.page.time())
 
     def write(self, p, v):
@@ -719,7 +805,16 @@ class Strip(QFrame):
             self.pan.setPrefix(tr("聲像 "))
             self.pan.lineEdit().setTextMargins(4, 0, 0, 0)
             self.pan.edited.connect(self.pan_set)
-            lay.addWidget(self.pan)
+            row = QHBoxLayout()
+            row.setSpacing(2)
+            row.addWidget(self.pan, 1)
+            self.pan_key = self.key_button("pan")
+            row.addWidget(self.pan_key)
+            lay.addLayout(row)
+            self.pan_bar = PanBar()
+            self.pan_bar.live.connect(self.pan_moved)
+            self.pan_bar.done.connect(lambda v: page.win.sound_auto.done() or self.pan_set(v))
+            lay.addWidget(self.pan_bar)
         row = QHBoxLayout()
         row.setSpacing(3)
         self.bars = Bars()
@@ -736,7 +831,12 @@ class Strip(QFrame):
         self.db = QLabel("")
         self.db.setAlignment(Qt.AlignCenter)
         self.db.setStyleSheet("font-family: Consolas, monospace;")
-        lay.addWidget(self.db)
+        row = QHBoxLayout()
+        row.setSpacing(2)
+        row.addWidget(self.db, 1)
+        self.gain_key = self.key_button("gain")
+        row.addWidget(self.gain_key)
+        lay.addLayout(row)
         self.mute = self.solo = None
         if self.kind != "master":
             row = QHBoxLayout()
@@ -747,9 +847,10 @@ class Strip(QFrame):
                                                 (self.solo, "solo", N_("獨奏"), N_("取消獨奏"), "#c9a63a")):
                 b.setStyleSheet(theme.sheet("QPushButton { background: @raised; color: @text_muted; border: none; padding: 3px; }"
                                             f"QPushButton:checked {{ background: {colour}; color: #000000; }}"))
-                b.clicked.connect(lambda on, flag=flag, label=label, off=off: page.edit_many(
-                    self.group(), label if on else off, soundedit.set_flags, flag, on))
+                b.clicked.connect(lambda on, flag=flag, label=label, off=off: self.flag_set(flag, on, label if on else off))
                 row.addWidget(b)
+            self.mute.setContextMenuPolicy(Qt.CustomContextMenu)
+            self.mute.customContextMenuRequested.connect(self.mute_menu)
             lay.addLayout(row)
         # -- the line from what is selected to this one
         foot = QWidget()
@@ -785,8 +886,34 @@ class Strip(QFrame):
             self.page.pick(self.target, e.modifiers())
 
     # -- the fader and pan: of all that are selected, each from where it is -----------------------------
+    def key_button(self, what):
+        """The ◇ of the strip's gain or pan."""
+        b = small_button("◇", tr("在播放頭加上 / 移除關鍵幀"), width=20)
+        b.clicked.connect(lambda: self.page.win.sound_auto.toggle((*self.target, what)))
+        b.setContextMenuPolicy(Qt.CustomContextMenu)
+        b.customContextMenuRequested.connect(lambda at: self.lane_menu(b, at, what))
+        return b
+
+    def lane_menu(self, widget, at, what):
+        menu = Menu(self)
+        lane = (*self.target, what)
+        menu.addAction(tr("加上 / 移除關鍵幀"), lambda: self.page.win.sound_auto.toggle(lane))
+        menu.addAction(tr("在時間線顯示自動化線"), lambda: self.page.win.timeline.auto.show([lane]))
+        menu.exec(widget.mapToGlobal(at))
+
+    def mute_menu(self, at):
+        self.lane_menu(self.mute, at, "muted")
+
+    def flag_set(self, flag, on, label):
+        page, targets = self.page, self.group()
+        if flag == "muted" and page.win.sound_auto.marks_mutes(targets):
+            page.win.sound_auto.set_muted(targets, on)
+            page.refresh()
+        else:
+            page.edit_many(targets, label, soundedit.set_flags, flag, on, page.level_time())
+
     def stored_db(self, target):
-        return soundedit.gain_db(soundedit.holder(self.page.level(), target).get("gain", 1.0))
+        return soundedit.gain_db(curves.value(soundedit.holder(self.page.level(), target).get("gain", 1.0), self.page.level_time()))
 
     def fader_moved(self, v):
         db = v / 10
@@ -800,7 +927,8 @@ class Strip(QFrame):
                 other = self.page.strips.get(t)
                 if other is not None and other is not self:
                     other.show_gain(soundedit.db_gain(self.stored_db(t) + delta))
-            self.page.live_many(targets, soundedit.nudge_gain, delta)
+            if not self.page.win.sound_auto.feed({(*t, "gain"): soundedit.db_gain(self.stored_db(t) + delta) for t in targets}):
+                self.page.live_many(targets, soundedit.nudge_gain, delta, self.page.level_time())
         else:
             self.fader_done()
 
@@ -809,15 +937,29 @@ class Strip(QFrame):
         if self.kind == "master":
             self.page.win.on_master(db_lin(db), True)
             return
+        if self.page.win.sound_auto.done():
+            return
         delta = db - self.stored_db(self.target)
         if abs(delta) > 1e-3:
             targets = self.group()
-            self.page.edit_many(targets, "音量", soundedit.nudge_gain, delta, merge=("fader", tuple(targets)))
+            self.page.edit_many(targets, "音量", soundedit.nudge_gain, delta, self.page.level_time(), merge=("fader", tuple(targets)))
+
+    def stored_pan(self, target):
+        return float(curves.value(soundedit.holder(self.page.level(), target).get("pan", 0.0), self.page.level_time()))
+
+    def pan_moved(self, v):
+        """The bar under the number is dragged."""
+        self.pan.show_value(v)
+        delta, targets = v / 100 - self.stored_pan(self.target), self.group()
+        targets = [t for t in targets if t[0] != "master"]
+        if not self.page.win.sound_auto.feed({(*t, "pan"): min(1.0, max(-1.0, self.stored_pan(t) + delta)) for t in targets}):
+            self.page.live_many(targets, soundedit.nudge_pan, delta, self.page.level_time())
 
     def pan_set(self, v):
-        delta = v / 100 - soundedit.holder(self.page.level(), self.target).get("pan", 0.0)
+        delta = v / 100 - self.stored_pan(self.target)
         targets = self.group()
-        self.page.edit_many(targets, "聲像", soundedit.nudge_pan, delta, merge=("pan", tuple(targets)))
+        if abs(delta) > 1e-6:
+            self.page.edit_many(targets, "聲像", soundedit.nudge_pan, delta, self.page.level_time(), merge=("pan", tuple(targets)))
 
     def show_gain(self, gain):
         db = lin_db(gain)
@@ -845,6 +987,7 @@ class Strip(QFrame):
         colours.addSeparator()
         colours.addAction(tr("自訂…"), lambda: page.ask_color(group))
         colours.addAction(tr("預設顏色"), lambda: page.color_strips(group, None))
+        page.win.timeline.auto.fill_menu(menu.addMenu(tr("自動化線")), self.target)
         if channels:
             menu.addAction(tr("改送到新的 bus"), lambda: page.to_new_bus(channels))
         if buses:
@@ -956,15 +1099,35 @@ class Strip(QFrame):
         if shape != self.shape:
             self.shape = shape
             self.build_slots(chain)
+        self.show_moving(holder)
         if self.kind != "master":
-            pan = round(curves.value(holder.get("pan", 0.0), 0) * 100)
+            self.solo.setChecked(bool(holder.get("solo")))
+
+    def moves(self):
+        """Whether the fader, the pan or 靜音 follow the playhead."""
+        holder = soundedit.holder(self.page.level(), self.target)
+        return any(curves.is_animated(holder.get(k)) for k in ("gain", "pan", "muted"))
+
+    def show_moving(self, holder):
+        """What can have keyframes, as it is at the playhead."""
+        auto, t = self.page.win.sound_auto, self.page.level_time()
+        lane = lambda what: (*self.target, what)
+        if self.kind != "master":
+            pan = round(auto.shown(lane("pan")) * 100)
             said = self.pan.prefix() + self.pan.textFromValue(pan) + self.pan.suffix()
             if not self.pan.editing and (self.pan.value() != pan or self.pan.text() != said):
                 self.pan.show_value(pan)        # (only when another: written again it is painted again, its strip too)
-            self.mute.setChecked(bool(holder.get("muted")))
-            self.solo.setChecked(bool(holder.get("solo")))
+            self.pan_bar.show_value(float(pan))
+            self.mark_key(self.pan_key, holder.get("pan"), t)
+            self.mute.setChecked(bool(auto.shown(lane("muted"))))
         if not self.fader.isSliderDown():
-            self.show_gain(self.page.win.proj.get("master_gain", 1.0) if self.kind == "master" else holder.get("gain", 1.0))
+            self.show_gain(auto.shown(lane("gain")))
+        self.mark_key(self.gain_key, auto.param(lane("gain")), t)
+
+    def mark_key(self, button, held, t):
+        mark = key_mark(held, t)
+        if button.text() != mark:
+            button.setText(mark)
 
     def colour(self):
         return soundedit.holder(self.page.level(), self.target).get("mix_color") or KIND_COLOR[self.kind]
@@ -1147,6 +1310,12 @@ class AudioPage(QWidget):
             row.addWidget(b)
             if name == "play":
                 self.play_btn = b
+        self.arm = small_button(tr("● 錄自動化"), tr("開著時，播放中拖曳任何推桿、聲像或效果的滑桿，動作都錄成關鍵幀，放開時整理成少量的點。\n"
+                                                "關著時只有已經有關鍵幀的會錄"), True, 0)
+        self.arm.setStyleSheet(theme.sheet("QPushButton { padding: 3px 8px; background: @raised; color: @text_muted; border: none; }"
+                                           "QPushButton:checked { background: #b3363b; color: #ffffff; }"))
+        self.arm.toggled.connect(lambda on: setattr(win.sound_auto, "armed", on))
+        row.addWidget(self.arm)
         row.addStretch()
 
         slot = QWidget()
@@ -1368,11 +1537,14 @@ class AudioPage(QWidget):
             return
         delta = db - float(curves.value(soundedit.route_to(level, wired[0], dest).get("gain", 0.0), t))
         if final:
+            if self.win.sound_auto.done():
+                return
             if len(wired) == 1:
                 self.edit_target(wired[0], "送出量", soundedit.set_route_level, dest, db, None, t)
             else:
                 self.edit_many(wired, "送出量", soundedit.nudge_route_level, dest, delta, t)
-        else:
+        elif not self.win.sound_auto.feed({(*s, "send:" + dest): float(curves.value(
+                soundedit.route_to(level, s, dest).get("gain", 0.0), t)) + delta for s in wired}):
             self.live_many(wired, soundedit.nudge_route_level, dest, delta, t)
 
     def wire_each(self, sources, label, dest, gain=None, pre=None):
@@ -1616,6 +1788,16 @@ class AudioPage(QWidget):
             return
         self.win.player.worker.set_view(view, self.win.cache_dir())
 
+    def lane(self, address, name):
+        """The 自動化線 of a parameter of the selected target, or None (a choice has none)."""
+        lane = (*self.target, f"fx:{address}:{name}") if self.target else None
+        return lane if lane is not None and soundauto.spec(self.level(), lane) is not None else None
+
+    def feed_params(self, address, values):
+        """{parameter: value} of effect (or node) address is being dragged: True when it is recorded (邊播邊錄)."""
+        lanes = {self.lane(address, name): v for name, v in values.items()} if self.win.playing else {}
+        return bool(lanes) and None not in lanes and self.win.sound_auto.feed(lanes)
+
     def live(self, fn, *args):
         if self.target:
             self.live_target(self.target, fn, *args)
@@ -1826,6 +2008,11 @@ class AudioPage(QWidget):
             self.picture.show_image(img)
         if self.graph_shown and self._graph_moves():
             self.nodes.refresh()
+        if self.isVisible() and self.win.proj:
+            level = self.level()
+            for target, strip in self.strips.items():       # (a fader, a pan or a 靜音 with keyframes follow the playhead)
+                if self._valid(target) and strip.moves():
+                    strip.show_moving(soundedit.holder(level, target))
         if self.target:
             level = self.level()
             if self._valid(self.target) and any(_moves(e) for e in soundedit.chain(level, self.target)):
@@ -1851,6 +2038,8 @@ class AudioPage(QWidget):
         mixer = player.worker.mixer if player else None
         engine = mixer.engine if mixer is not None else None
         playing = bool(getattr(self.win, "playing", False))
+        if self.win.sound_auto.tracks:
+            self.win.sound_auto.sample()                    # (a control being held goes on being recorded)
         sample = int(self.heard_us() * RATE / US) if self.win.proj else 0
         self.tick.set_live(playing)
         for (kind, ident), strip in self.strips.items():
