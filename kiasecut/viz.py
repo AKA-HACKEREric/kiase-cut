@@ -43,7 +43,7 @@ from . import mapping
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
-from . import audiomix, normalize, project, stretch
+from . import audiomix, normalize
 
 US = 1_000_000
 RATE = audiomix.RATE
@@ -211,8 +211,7 @@ class Probe:
                     pcm, offset = audiomix.decode(self.cache_dir, s.key())
                     normalize.remember(s.key(), pcm, s.clip)
                     if s.pitched:
-                        sp = project.speed(s.clip)
-                        pcm, offset = stretch.stretch_all(pcm, sp), round(offset / sp)
+                        pcm, offset = audiomix.at_own_pitch(s.clip, pcm, offset)
                 except Exception:
                     pcm, offset = np.zeros((0, audiomix.CHANNELS), np.int16), 0
                 self.decoded[dk] = (pcm, offset)

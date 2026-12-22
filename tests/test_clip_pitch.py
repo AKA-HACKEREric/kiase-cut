@@ -111,7 +111,89 @@ class SpeedCurveSoundTests(ClipTests):
         edit.set_speed_curve(p, "s", [[0, 2], [1, 2]])                                       # flat 2x: a tape at 880
         self.assertAlmostEqual(pitch(self.mixed(p)), 880, delta=10)
 
+    def test_keep_pitch_along_a_curve(self):
+        """1x to 4x and back: with 保持音高 the note stays 440 Hz all the way, without it it rises with the speed."""
+        p = self.proj()
+        edit.set_keep_pitch(p, "s", True)
+        c = edit.set_speed_curve(p, "s", [[0, 1], [0.5, 4], [1, 1]])
+        self.assertTrue(c["keep_pitch"])                                                     # (a curve does not take it away)
+        frames = int(c["duration_us"] / S * 30)
+        for keep in (True, False):
+            edit.set_keep_pitch(p, "s", keep)
+            mix = audiomix.Mixer(self.dir)
+            mix.set_view(p)
+            mix.thread.join()
+            out = np.frombuffer(b"".join(mix.mix(f, 30) for f in range(frames)), np.int16).reshape(-1, 2)
+            mid = len(out) // 2
+            got = [pitch(out[i - 3000:i + 3000]) for i in (4000, mid, len(out) - 5000)]
+            if keep:
+                for f in got:
+                    self.assertAlmostEqual(f, 440, delta=12)
+                self.assertGreater(np.abs(out[:480]).max(), 1000)                            # (it does not fade in)
+            else:
+                self.assertGreater(got[1], 1500)
+
     test_keep_pitch = test_target_length = None
+
+
+class CurveStretchTests(unittest.TestCase):
+    R = audiomix.RATE
+
+    def clip(self, pts, reverse=False, dur=4 * S):
+        c = {"id": "s", "type": "audio", "name": "x", "start_us": 0, "duration_us": dur, "source_start_us": 0,
+             "media": {"path": "x.wav", "duration_us": dur}, "volume": 1.0, "keep_pitch": True}
+        p = project.link(dict(project.new(), tracks=[{"id": "a", "kind": "audio", "name": "a", "clips": [c]}]))
+        return p, edit.set_speed_curve(p, "s", pts, reverse=reverse)
+
+    def middle(self, x, where):
+        """The second round `where` that the sound of x there has its middle at."""
+        i, w = int(where * self.R), int(0.1 * self.R)
+        lo = max(0, i - w)
+        a = np.abs(x[lo:i + w, 0].astype(float))
+        return (lo + (a * np.arange(len(a))).sum() / a.sum()) / self.R
+
+    def test_the_sound_stays_with_the_picture(self):
+        """Beeps every half second of the source are heard where the curve shows those moments."""
+        t = np.arange(4 * self.R) / self.R
+        x = np.where((t % 0.5 > 0.2) & (t % 0.5 < 0.24), np.sin(2 * np.pi * 900 * t) * 12000, 0)
+        pcm = np.stack([x, x], 1).astype(np.int16)
+        _p, c = self.clip([[0, 1], [0.3, 2.5], [0.7, 0.5], [1, 1.5]])
+        out, offset = audiomix.at_own_pitch(c, pcm, 0)
+        self.assertEqual(offset, 0)
+        ts = np.linspace(0, c["duration_us"], 20001)
+        src = project.curve_source_offsets(c, ts) / S
+        for beep in np.arange(0.22, 4.0, 0.5):
+            at = ts[np.searchsorted(src, beep)] / S
+            self.assertAlmostEqual(self.middle(out, at), at, delta=0.012, msg=beep)
+
+    def test_silence_before_the_sound(self):
+        """A file whose sound starts late (offset) is silent till then."""
+        t = np.arange(3 * self.R) / self.R
+        x = (np.sin(2 * np.pi * 440 * t) * 12000).astype(np.int16)
+        _p, c = self.clip([[0, 1], [1, 1]])
+        out, _o = audiomix.at_own_pitch(c, np.stack([x, x], 1), self.R)
+        self.assertLess(np.abs(out[:int(0.96 * self.R)]).max(), 50)
+        self.assertGreater(np.abs(out[int(1.05 * self.R):int(1.2 * self.R)]).max(), 9000)
+
+    def test_backwards_is_played_as_a_tape(self):
+        t = np.arange(4 * self.R) / self.R
+        x = (np.sin(2 * np.pi * 440 * t) * 12000).astype(np.int16)
+        _p, c = self.clip([[0, -2], [1, -2]], reverse=True)
+        out, _o = audiomix.at_own_pitch(c, np.stack([x, x], 1), 0)
+        self.assertAlmostEqual(pitch(out[4000:-4000]), 880, delta=10)
+        _p, c = self.clip([[0, 1], [0.4, 1], [0.6, -1], [1, -1]], reverse=True)
+        out, _o = audiomix.at_own_pitch(c, np.stack([x, x], 1), 0)
+        step = np.abs(np.diff(out[:, 0].astype(float)))
+        self.assertLess(step.max(), 1500)                                    # (no click where it turns: 440 Hz itself steps 690)
+
+    def test_cut_clip_has_no_hole(self):
+        t = np.arange(4 * self.R) / self.R
+        x = (np.sin(2 * np.pi * 440 * t) * 12000).astype(np.int16)
+        p, c = self.clip([[0, 1], [0.5, 4], [1, 1]])
+        right = edit.split(p, "s", c["duration_us"] // 3)
+        a = right["source_start_us"] * self.R // S
+        out, _o = audiomix.at_own_pitch(right, np.stack([x, x], 1)[a:], 0)
+        self.assertGreater(np.abs(out[:240]).max(), 9000)
 
 
 if __name__ == "__main__":

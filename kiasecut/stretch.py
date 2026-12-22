@@ -8,7 +8,7 @@ move up to TOL samples from there to where it best matches how the last one went
 cross-correlation's peak), so the waves join without the warble of a plain overlap-add.
 
 stretch_all does the same to a whole piece at once (a clip's 保持音高, audiomix.py): no delay
-at the start, the first half frame fading in.
+at the start, the first half frame fading in. stretch_curve does it along a 曲線變速.
 
 Stretch.feed takes the sound as it comes and gives back exactly as much as it should last
 (len / rate, the leftover fractions carried as speed_pcm does); the first frame needs a
@@ -102,4 +102,46 @@ def stretch_all(a, rate):
             c = lo + best_lag(a[lo:hi + N].mean(axis=1), a[nat:nat + N].mean(axis=1)) if hi > lo else nom
         out[k * HS:k * HS + N] += a[c:c + N] * WIN
         last = c
+    return np.clip(np.round(out[:out_n]), -32768, 32767).astype(np.int16)
+
+
+PLAIN_UNDER = 0.05           # slower than this (standing still) or backwards: played as a tape, not at its own pitch
+
+
+def stretch_curve(a, out_n, place, speed):
+    """out_n samples of int16 [n, ch] sound played along a curve at its own pitch (a 曲線變速's 保持音高). place(k): where in a
+    (samples, a float array; outside it: silence) output samples k are; speed(k): how fast it plays at sample k. Each
+    frame is put with its middle where the curve is then. Where the sound stands still or runs backwards it is played as
+    it is (its pitch follows); the frames' overlap fades from the one to the other."""
+    a = a.astype(np.float32)
+    n, ch = a.shape
+    if n < N or out_n <= 0:
+        return np.zeros((max(0, out_n), ch), np.int16)
+    out = np.zeros((out_n + N, ch), np.float32)
+    frames = out_n // HS + 1
+    middles = np.clip(np.round(place(np.arange(frames) * HS + N / 2)), -N, n + N).astype(int) - N // 2
+    last = None
+    for k in range(frames):
+        at = k * HS
+        if speed(min(at + N / 2, out_n)) <= PLAIN_UNDER:
+            pos = place(np.arange(at, at + N))
+            i = np.clip(np.floor(pos).astype(np.int64), 0, n - 2)
+            f = (pos - i)[:, None]
+            out[at:at + N] += np.where((pos >= 0) & (pos <= n - 1), 1.0, 0.0)[:, None] * (a[i] * (1 - f) + a[i + 1] * f) * WIN
+            last = None
+            continue
+        if middles[k] < -N // 2:                           # (before the file's sound begins)
+            last = None
+            continue
+        nom = min(max(0, middles[k]), n - N)
+        if last is None:
+            c = nom
+        else:
+            nat = min(last + HS, n - N)                    # how the last frame went on
+            lo, hi = max(0, nom - TOL), min(nom + TOL, n - N)
+            c = lo + best_lag(a[lo:hi + N].mean(axis=1), a[nat:nat + N].mean(axis=1)) if hi > lo else nom
+        out[at:at + N] += a[c:c + N] * WIN
+        last = c
+    head = min(HS, out_n)                                  # (only one frame there: as loud as the rest, or a cut clip dips)
+    out[:head] /= np.maximum(WIN[:head], 0.02)
     return np.clip(np.round(out[:out_n]), -32768, 32767).astype(np.int16)

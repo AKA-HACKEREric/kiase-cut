@@ -47,15 +47,36 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
+      # (the packages downloaded are kept between runs: 220 MB, which the package server at times gives out at 200 kB/s)
+      - uses: actions/cache@v4
+        with:
+          path: ~/debs
+          key: debs-noble-${{ hashFiles('.github/workflows/tests.yml') }}
+          restore-keys: debs-noble-
+
       - name: System libraries (Qt, Mesa software OpenGL/EGL, MLT, ffmpeg)
         run: |
           # (the runner image also lists Microsoft's package server, which now and then answers 403 and fails the whole
           #  update; nothing here comes from it)
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/azure-cli.list
-          sudo apt-get update || (sleep 20 && sudo apt-get update)
-          sudo apt-get install -y libegl1 libgl1 libgl1-mesa-dri libgles2 libopengl0 libxkbcommon0 libxkbcommon-x11-0 \
-            libdbus-1-3 libfontconfig1 libglib2.0-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
-            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 fonts-noto-cjk melt ffmpeg
+          packages="libegl1 libgl1 libgl1-mesa-dri libgles2 libopengl0 libxkbcommon0 libxkbcommon-x11-0
+            libdbus-1-3 libfontconfig1 libglib2.0-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1
+            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 fonts-noto-cjk melt ffmpeg"
+          mkdir -p ~/debs/partial
+          opts="-o Dir::Cache::Archives=$HOME/debs -o Acquire::Retries=2 -o Acquire::http::Timeout=20"
+          # a server that stops answering or crawls is left after two minutes, and Ubuntu's own one asked instead (what came
+          # down already is kept)
+          got=""
+          for try in 1 2 3 4; do
+            if sudo timeout -k 10 $((60 + try * 60)) apt-get $opts update \
+               && sudo timeout -k 10 $((60 + try * 60)) apt-get $opts install -y --download-only $packages; then got=1; break; fi
+            echo "::warning::packages not downloaded in time (try $try), another server is asked"
+            sudo sed -i 's#azure.archive.ubuntu.com#archive.ubuntu.com#g' /etc/apt/apt-mirrors.txt || true
+            sleep 5
+          done
+          [ -n "$got" ]
+          sudo apt-get $opts install -y $packages
+          sudo rm -rf ~/debs/partial ~/debs/lock && sudo chown -R "$USER" ~/debs
 
       - name: Python packages
         run: |

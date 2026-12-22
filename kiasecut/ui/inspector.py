@@ -1240,12 +1240,13 @@ class Inspector(QWidget):
         lay.addWidget(length, 1)
         form.addRow(tr("速度", "inspector"), row)
         pitch = QCheckBox(tr("保持音高"))
-        pitch.setToolTip(tr("變速時聲音保持原本的音高（不像錄音帶那樣變高變低）；預覽和匯出都是"))
+        pitch.setToolTip(tr("變速時聲音保持原本的音高（不像錄音帶那樣變高變低）；預覽和匯出都是。\n"
+                         "曲線變速也可以；倒著播和停住的地方，音高還是跟著速度"))
         pitch.clicked.connect(lambda v: self._emit_now(self.keepPitchChosen, bool(v)))
         self.widgets["keep_pitch"] = pitch
         curve = QCheckBox(tr("曲線變速"))
         curve.setToolTip(tr("速度沿著片段變化（像剪映的曲線變速）：在下面的曲線上拉點，這裡快、那裡慢；\n"
-                         "播放的還是同一段素材，片段的長度跟著變；聲音的音高跟著速度"))
+                         "播放的還是同一段素材，片段的長度跟著變；聲音的音高跟著速度，勾「保持音高」就不變"))
         curve.clicked.connect(lambda v: self._emit_now(self.speedCurveChosen, None if v else False))
         self.widgets["speed_curve_on"] = curve
         row = QWidget()
@@ -1306,8 +1307,7 @@ class Inspector(QWidget):
         w["speed_curve_on"].setCheckState(Qt.PartiallyChecked if len(curved) > 1 else
                                           Qt.Checked if curved == {True} else Qt.Unchecked)
         w["speed_curve_on"].blockSignals(False)
-        for k in ("speed", "keep_pitch"):                       # (a curve has no one speed, its sound follows it)
-            w[k].setEnabled(curved != {True})
+        w["speed"].setEnabled(curved != {True})                 # (a curve has no one speed)
         if "speed_curve" in w:
             w["speed_curve"].show_clip(clips[0], ts[0])
         if "frame_interp" in w:
