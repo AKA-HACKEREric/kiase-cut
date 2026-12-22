@@ -51,7 +51,7 @@ float trig(int i) {
     vec2 d = (c - 0.5) * vec2(asp, 1.0);
     float f;
     if (mode == 0) {
-        vec2 o = (origin - 0.5) * vec2(asp, 1.0);
+        vec2 o = (frame_uv(origin) - 0.5) * vec2(asp, 1.0);      // (on a clip: a point of its own frame)
         float farthest = max(max(length(vec2(-0.5 * asp, -0.5) - o), length(vec2(0.5 * asp, -0.5) - o)),
                         max(length(vec2(-0.5 * asp, 0.5) - o), length(vec2(0.5 * asp, 0.5) - o)));
         f = length(d - o) / max(farthest, 1e-4);
@@ -86,7 +86,7 @@ bool particle(int i, out Particle p) {
     if (mode == 1) {
         away = vec2(cos(radians(angle)), sin(radians(angle)));
     } else {
-        vec2 d = home - origin * resolution;
+        vec2 d = home - frame_uv(origin) * resolution;
         away = length(d) > 0.5 ? normalize(d) : vec2(0.0, -1.0);
     }
     vec2 rnd = vec2(R(i, 2.0) * 2.0 - 1.0, R(i, 3.0) * 2.0 - 1.0);

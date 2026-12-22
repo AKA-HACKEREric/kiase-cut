@@ -33,13 +33,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 vec4 effect(vec2 uv) {
-    vec2 q = (uv - 0.5) * resolution / resolution.x;       // (from the middle, fractions of the width)
+    vec2 R = obj_px();                                 // (the video's own frame: where the clip puts it)
+    vec2 q = (obj_uv(uv) - 0.5) * R / R.x;             // (from the middle, fractions of the width)
     vec2 x = q / max(zm, 1e-4) - vec2(sx, sy);
     float a = radians(-ang);
     vec2 p = vec2(cos(a) * x.x - sin(a) * x.y, sin(a) * x.x + cos(a) * x.y) / max(sk, 1e-4);
-    p += vec2(vx, vy) * (p.y * resolution.x / resolution.y);   // (a row's place when it was read, put back to the frame's middle row's time)
-    vec2 at = p * resolution.x / resolution + 0.5;
+    p += vec2(vx, vy) * (p.y * R.x / R.y);   // (a row's place when it was read, put back to the frame's middle row's time)
+    vec2 at = p * R.x / R + 0.5;
     if (any(lessThan(at, vec2(0.0))) || any(greaterThan(at, vec2(1.0))))
         return vec4(0.0);
-    return src(at);
+    return src(frame_uv(at));
 }

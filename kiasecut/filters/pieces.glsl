@@ -135,7 +135,7 @@ float place(int i) {
     if (order == 0) {
         f = n > 1 ? float(i) / float(n - 1) : 0.0;
     } else if (order == 1) {
-        vec2 o = (origin - 0.5) * vec2(asp, 1.0);
+        vec2 o = (frame_uv(origin) - 0.5) * vec2(asp, 1.0);      // (on a clip: a point of its own frame)
         float far_ = max(max(length(vec2(-0.5 * asp, -0.5) - o), length(vec2(0.5 * asp, -0.5) - o)),
                          max(length(vec2(-0.5 * asp, 0.5) - o), length(vec2(0.5 * asp, 0.5) - o)));
         f = clamp(length(d - o) / max(far_, 1e-4), 0.0, 1.0);
@@ -174,7 +174,7 @@ bool particle(int i, out Particle p) {
     vec2 home, h; float a;
     piece(i, home, h, a);
     float k = random;
-    vec2 out_ = home - origin * resolution;
+    vec2 out_ = home - frame_uv(origin) * resolution;
     out_ = length(out_) > 0.5 ? normalize(out_) : vec2(0.0, -1.0);
     vec2 jit = (vec2(R(i, 2.0), R(i, 3.0)) * 2.0 - 1.0) * k;
     vec2 off = (move * (1.0 + jit) + out_ * push * (1.0 + k * (R(i, 4.0) * 2.0 - 1.0))) * u;

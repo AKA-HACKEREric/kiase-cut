@@ -6,7 +6,7 @@
 
 vec4 effect(vec2 uv) {
     vec2 pivot = vec2(0.5) + anchor;                 // (anchor: from the centre, in widths / heights of the picture)
-    vec2 p = pivot + (uv - pivot) / max(factor, vec2(0.01));
+    vec2 p = frame_uv(pivot + (obj_uv(uv) - pivot) / max(factor, vec2(0.01)));     // (on a clip: the anchor is on its own picture)
     if (!in_picture(p)) return vec4(0.0);
     return src(p);
 }

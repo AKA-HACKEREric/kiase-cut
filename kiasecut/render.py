@@ -2820,6 +2820,15 @@ class Renderer:
         if eng is None:
             return img
         arr = image_to_array(img)
+        place = eng.place
+        eng.place = fx.place_of(source_map({}, t, disp, wt, arr.shape[1], arr.shape[0]), disp,
+                                (arr.shape[1] / unit, arr.shape[0] / unit) if unit > 1e-9 else None)    # (the clip's own frame: its centre, its box)
+        try:
+            return self._run_effects(todo, eng, arr, t, duration, fps, wt, disp, unit, start)
+        finally:
+            eng.place = place
+
+    def _run_effects(self, todo, eng, arr, t, duration, fps, wt, disp, unit, start):
         for e in todo:
             amount = fx.mix_at(e, t)
             if amount <= 0:

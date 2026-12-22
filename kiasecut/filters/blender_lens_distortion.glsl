@@ -85,6 +85,10 @@ vec3 compute_chromatic_distortion_scale(float distance_squared) {
 }
 vec2 lens_center_px;                        // the centre of the distortion, in pixels
 vec2 lens_radius_px;                        // what counts as 1 from the centre: half the picture times 範圍
+// on a clip the lens is its own picture's: the pixels are measured on the clip's frame (lens_px of them over its box) and taken back
+vec2 lens_px;
+vec2 to_lens(vec2 px) { return obj_on_ ? obj_uv(px / tex_size) * lens_px : px; }
+vec2 from_lens(vec2 px) { return obj_on_ ? frame_uv(px / lens_px) * tex_size : px; }
 vec2 compute_distorted_uv(vec2 uv, float uv_scale) { return (uv * uv_scale * 2.0 * lens_radius_px) + lens_center_px; }
 
 int compute_number_of_integration_steps_heuristic(float distortion) {
@@ -114,7 +118,7 @@ vec4 integrate_distortion(int start, int end, float distance_squared, vec2 uv, i
         float distortion = chromatic_distortion[start] + increment * distortion_amount;
         float distortion_scale = compute_distortion_scale(distortion, distance_squared);
         vec2 distorted_uv = compute_distorted_uv(uv, distortion_scale);
-        vec4 color = lin(distorted_uv / tex_size);
+        vec4 color = lin(from_lens(distorted_uv) / tex_size);
         accumulated_color[start] += (1.0 - increment) * color[start];
         accumulated_color[end] += increment * color[end];
         accumulated_color.w += color.w;
@@ -139,9 +143,10 @@ vec4 lens_(vec2 uv_in) {
     scale_ = (fit && maximum_distortion > 0.0) ? 1.0 / (1.0 + 2.0 * maximum_distortion) : 1.0 / (1.0 + maximum_distortion);
 
     texel_px = ivec2(floor(uv_in.x * tex_size.x), tex_size.y - 1.0 - floor(uv_in.y * tex_size.y));
-    lens_center_px = center * tex_size;
-    lens_radius_px = tex_size / 2.0 * max(range, 0.01);
-    vec2 uv = scale_ * (floor(uv_in * tex_size) + vec2(0.5) - lens_center_px) / lens_radius_px;
+    lens_px = obj_on_ ? obj_px() * tex_size / resolution : tex_size;
+    lens_center_px = center * lens_px;
+    lens_radius_px = lens_px / 2.0 * max(range, 0.01);
+    vec2 uv = scale_ * (to_lens(floor(uv_in * tex_size) + vec2(0.5)) - lens_center_px) / lens_radius_px;
     float distance_squared = dot(uv, uv);
 
     // if any of the colour channels gets distorted outside of the screen beyond what is possible: nothing

@@ -14,5 +14,5 @@ vec4 effect(vec2 uv) {
     float z = max(mix(zoom_from, zoom_to, t), 0.01);
     // the centre may only go as far as the zoomed picture still covers the frame
     vec2 c = clamp(mix(from, to, t), vec2(0.5 / z), vec2(1.0 - 0.5 / z));
-    return src(c + (uv - 0.5) / z);
+    return src(frame_uv(c + (obj_uv(uv) - 0.5) / z));       // (on a clip: its own picture is pushed into)
 }

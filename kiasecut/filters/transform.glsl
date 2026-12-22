@@ -14,9 +14,9 @@ vec4 sample_image(vec2 p) {
 
 vec4 effect(vec2 uv) {
     vec2 pivot = vec2(0.5) + anchor;                 // (anchor: from the centre, in widths / heights of the picture)
-    vec2 p = (uv - pivot) * resolution - position;
+    vec2 p = (obj_uv(uv) - pivot) * obj_px() - position;      // (on a clip: the anchor is on its own picture, and it turns as the clip does)
     float a = radians(rotation);
     p = mat2(cos(a), -sin(a), sin(a), cos(a)) * p;
     p /= max(factor, vec2(0.01));
-    return sample_image(pivot + p / resolution);
+    return sample_image(frame_uv(pivot + p / obj_px()));
 }

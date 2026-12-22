@@ -22,8 +22,9 @@ vec3 lin_to_srgb(vec3 c) { c = limit8(c); return mix(c * 12.92, 1.055 * pow(max(
 
 vec4 effect(vec2 uv) {
     // Blender's image coordinates: the long side -1..1; the box is the picture's own shape times size
-    vec2 asp = resolution / max(resolution.x, resolution.y);
-    vec2 p = (uv - 0.5) * 2.0 * asp - vec2(offset.x, -offset.y);
+    // (on a clip: its own picture's)
+    vec2 asp = obj_px() / max(obj_px().x, obj_px().y);
+    vec2 p = (obj_uv(uv) - 0.5) * 2.0 * asp - vec2(offset.x, -offset.y);
     float a = -radians(angle);
     p = abs(mat2(cos(a), sin(a), -sin(a), cos(a)) * p);     // (the way Blender's Vector Rotate turns the coordinates)
     vec2 box = asp * max(size, vec2(0.0));

@@ -14,7 +14,7 @@
 // how blurred (canvas px) the picture is at uv: 0 in the band, radius past its fade
 float blur_at(vec2 uv) {
     float a = radians(angle);
-    vec2 p = (uv - vec2(0.5, focus)) * vec2(resolution.x / resolution.y, 1.0);
+    vec2 p = (obj_uv(uv) - vec2(0.5, focus)) * vec2(obj_px().x / obj_px().y, 1.0);     // (on a clip: the band across its own picture)
     float dist = abs(-sin(a) * p.x + cos(a) * p.y);
     return radius * smoothstep(width * 0.5, width * 0.5 + falloff, dist);
 }

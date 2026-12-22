@@ -73,7 +73,7 @@ bool particle(int i, out Particle p) {
     } else {
         float a = radians(angle + (R(i, k, 2.0) - 0.5) * spread);
         v0 = vec2(sin(a), -cos(a)) * speed * (1.0 - speed_var * R(i, k, 3.0));
-        at = origin * resolution;
+        at = frame_uv(origin) * resolution;            // (on a clip: a point of its own frame)
     }
     vec2 acc = vec2(wind, gravity);
     vec2 pos;

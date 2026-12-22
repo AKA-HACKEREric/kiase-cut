@@ -15,7 +15,7 @@ vec4 effect(vec2 uv) {
     float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));
     vec3 rgb = mix(c.rgb, vec3(l) * vec3(1.07, 0.93, 0.72) + vec3(0.04, 0.02, 0.0), amount);
     rgb *= 1.0 + (rand(vec2(fr, 7.1)) - 0.5) * flicker * 0.35;
-    vec2 d = (uv - 0.5) * asp;
+    vec2 d = (obj_uv(uv) - 0.5) * vec2(obj_px().x / obj_px().y, 1.0);     // (on a clip: round its own picture)
     rgb *= 1.0 - 0.6 * smoothstep(0.35, 1.0, length(d));
 
     // scratches: up to three thin vertical lines, each staying a few frames

@@ -209,6 +209,8 @@ vec4 effect(vec2 uv) {
 | `input_名稱(vec2 uv)` → `vec4` | 讀 `@input` 宣告的圖（預乘透明度）；沒接圖就是全透明 |
 | `has_src()`、`has_input_名稱()` → `bool` | 那張圖有沒有接上 |
 | `unpremultiply(vec4)` / `premultiply(vec4)` | 在預乘和一般 RGBA 之間轉換 |
+| `obj_uv(vec2 uv)` / `frame_uv(vec2 p)` → `vec2` | 效果套在片段上時，片段**自己的畫面**：`obj_uv` 把 `uv` 換成在片段框裡的位置（0~1，左上 (0,0)，跟預覽上的控制點一樣），`frame_uv` 換回來。中心、範圍這類以畫面為準的東西用它們算，片段移動、縮放、旋轉時效果才會跟著片段走。不在片段上（效果片段、節點預覽）時原樣傳回 |
+| `obj_px()` → `vec2`、`obj_center()` → `vec2` | 片段框的大小（畫布像素，片段縮放之前）、片段中心在 `uv` 裡的位置；不在片段上時是 `resolution` 和 (0.5, 0.5) |
 | `rand(vec2 p)` → `float` | 0~1 的偽隨機數，同樣的 `p` 永遠得到同樣的結果 |
 | `curve_ease(float c[128], float x)` → `float` | `curve` 參數在 x（0~1）的值 |
 | `gradient_eval(…)` → `vec4` | `gradient` 參數在 x（0~1）的顏色（見第 4 節） |

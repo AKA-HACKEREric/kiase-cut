@@ -5,7 +5,7 @@
 // @param softness float 0.5 0.01 1 "柔和度"
 vec4 effect(vec2 uv) {
     vec4 c = src(uv);
-    vec2 d = (uv - 0.5) * vec2(resolution.x / resolution.y, 1.0);
+    vec2 d = (obj_uv(uv) - 0.5) * vec2(obj_px().x / obj_px().y, 1.0);      // (on a clip: round its own picture)
     float v = smoothstep(0.9 - softness * 0.9, 0.9 + softness * 0.4, length(d) * 1.4142);
     return vec4(c.rgb * (1.0 - strength * v), c.a);
 }
