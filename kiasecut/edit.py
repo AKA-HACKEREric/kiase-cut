@@ -3398,13 +3398,29 @@ def rescale_tracks(tracks, comps, old, new, s, effects=True):
             tf = c.get("transform")
             if tf is not None:
                 rp = r.get(c.get("parent"), 1.0)           # 父子綁定: its place and size are in its parent's space
+                was = project.placed_tf(c, 0, W0, H0)
+                piv, anc, held = _pivot(was), _anchor(was), c.get("parent") in r
+                rel = c["type"] == "text" and tf.get("pivot_rel")         # (a text's can be in its box's widths / heights)
+                unit = project.pivot_size(c, 0, W0, H0) if rel else (1.0, 1.0)
                 for k, a in (("x", ax / rp), ("y", ay / rp), ("scale", r[c["id"]] / rp), ("scale_y", r[c["id"]] / rp)):
                     if k in tf or (k == "scale" and abs(a - 1) > 1e-12):
                         tf[k] = _times(tf.get(k, 1.0), a)
-                if c.get("type") != "text" or not tf.get("pivot_rel"):    # (a text's can be in its box's widths / heights)
-                    for k in project.PIVOT_KEYS:
-                        if k in tf:
-                            tf[k] = _times(tf[k], ax if k.endswith("x") else ay)
+                for i, (k, a) in enumerate((("x", ax), ("y", ay))):
+                    # 中心點: the same spot of the clip's picture (whose size before the clip's own scale changes by 1 / r); 錨點: a
+                    # place on the canvas. What turning and scaling about the spot moves the clip by is made up for in x / y - or in the
+                    # 錨點 of a clip bound to another, whose x / y are in that one's space (its 中心點 and 錨點 are not: parenting._at)
+                    own = a / r[c["id"]]
+                    d = a * piv[i] - own * piv[i]
+                    if not rel:
+                        for name, b in (("pivot_" + k, own), ("anchor_" + k, a)):
+                            if name in tf:
+                                tf[name] = _times(tf[name], b)
+                    else:
+                        d -= (a - own) * anc[i]            # (kept in the box's widths / heights it has changed by own)
+                    if abs(d) > 1e-9 and held:
+                        tf["anchor_" + k] = _map_value(tf.get("anchor_" + k, 0.0), lambda v: round(v - d / (unit[i] * own if rel else 1.0), 6))
+                    elif abs(d) > 1e-9:
+                        tf[k] = _map_value(tf.get(k, 0.0), lambda v: round(v + d, 6))
                 if c["type"] in ("image", "video", "compound") and not c.get("asset"):
                     gone = r[c["id"]] * H1 / H0 / s        # 圓角: px of a 1080-high canvas on the clip's picture before its scale
                     for k in project.CORNERS:
