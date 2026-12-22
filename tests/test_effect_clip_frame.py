@@ -52,6 +52,14 @@ class ClipFrameTests(unittest.TestCase):
         p.end()
         cls.dot = os.path.join(cls.dir, "dot.png")
         im.save(cls.dot)
+        im.fill(QColor("#000000"))                     # black, a bright dot in its middle
+        p = QPainter(im)
+        p.setBrush(QColor("#ffffff"))
+        p.setPen(QColor("#ffffff"))
+        p.drawEllipse(150, 80, 20, 20)
+        p.end()
+        cls.middle = os.path.join(cls.dir, "middle.png")
+        im.save(cls.middle)
         try:
             fx.Engine()
             cls.fx = True
@@ -113,6 +121,25 @@ class ClipFrameTests(unittest.TestCase):
     def test_sun_beams_follow_the_clip(self):
         self.moved_like_the_clip([{"id": "e", "filter": "builtin:blender_glare", "params": {"type": "Sun Beams", "threshold": 0.3, "strength": 4.0,
                                                                                             "size": 1.0, "sun_position": [0.9, 0.5], "quality": "高"}}])
+
+    def light(self, r, params, rotation):
+        """What a Glare adds round the middle of a clip with a dot in its own middle, turned by rotation degrees."""
+        def shot(effects):
+            v = self.view(self.middle, effects, scale=0.5)
+            v["tracks"][0]["clips"][0]["transform"]["rotation"] = rotation
+            return pixels(r.render(v, 0, W, H))[..., :3].sum(axis=2)
+        return shot([{"id": "e", "filter": "builtin:blender_glare", "params": dict(params, threshold=0.5, strength=4.0, quality="高")}]) - shot([])
+
+    def test_streaks_turn_with_the_clip(self):
+        for r in self.renderers():
+            with self.subTest(renderer=type(r).__name__):
+                g = self.light(r, {"type": "Streaks", "streaks": 2, "streak_angle": 0.0}, 90.0)
+                across, down = g[88:93, 100:145].sum() + g[88:93, 175:220].sum(), g[20:75, 158:163].sum() + g[105:160, 158:163].sum()
+                self.assertGreater(down, 5 * across)                    # (0 deg runs along the clip: up and down once it is turned)
+                g = self.light(r, {"type": "Simple Star", "diagonal": False}, 45.0)
+                axes = g[88:93, 115:145].sum() + g[60:75, 158:163].sum()
+                slant = sum(g[90 + k * j - 2:90 + k * j + 3, 160 + k * i - 2:160 + k * i + 3].sum() for k in range(12, 22, 3) for i, j in ((1, 1), (-1, -1)))
+                self.assertGreater(slant, axes)
 
     def test_other_effects_round_a_point_follow_the_clip(self):
         for ref, params in (("builtin:bulge", {"center": [0.4, 0.5]}), ("builtin:swirl", {}), ("builtin:mirror", {}),

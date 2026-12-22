@@ -280,7 +280,7 @@ vec3 streak_lines(vec2 uv, vec2 R, float q) {
     vec3 acc = vec3(0.0);
     for (int si = 0; si < ns; si++) {
         float an = radians(streak_angle) + float(si) / float(ns) * 6.2831853;
-        vec2 d = vec2(cos(an), -sin(an)) * q / R;            // (counter-clockwise on the picture, as in Blender)
+        vec2 d = obj_turn(vec2(cos(an), -sin(an))) * q / R;  // (counter-clockwise on the picture, as in Blender; on a clip, turned with it)
         for (int t = 0; t < nt; t++) {
             int n = t << (2 * m);
             vec3 w = wlow * pow(fd, float(n));
@@ -313,7 +313,7 @@ vec4 streak_pass(vec2 uv) {
     if (k >= N) return streak_in(uv, k);                       // (iterations past the setting: left as it is)
     float q = quality == 0 ? 1.0 : quality == 1 ? 2.0 : 4.0;
     float an = radians(streak_angle) + float(s) / float(ns) * 6.2831853;
-    vec2 d = vec2(cos(an), -sin(an)) * q / resolution * exp2(2.0 * float(k));    // (counter-clockwise on the picture, as in Blender)
+    vec2 d = obj_turn(vec2(cos(an), -sin(an))) * q / resolution * exp2(2.0 * float(k));    // (counter-clockwise on the picture, as in Blender; on a clip, turned with it)
     float b = exp2(2.0 * float(k)), fd = clamp(fade, 0.75, 1.0);
     float c = 1.0 - pow(clamp(color_modulation, 0.0, 1.0), float(k + 1));
     vec3 g = streak_in(uv, k).rgb
@@ -395,8 +395,8 @@ vec3 fog_glow(vec2 uv, vec2 R, float q) {
 }
 
 vec3 simple_star(vec2 uv, vec2 R, float q) {
-    vec2 d1 = (diagonal ? vec2(1.0, 1.0) : vec2(1.0, 0.0)) * q / R;
-    vec2 d2 = (diagonal ? vec2(-1.0, 1.0) : vec2(0.0, 1.0)) * q / R;
+    vec2 d1 = obj_turn(diagonal ? vec2(1.0, 1.0) : vec2(1.0, 0.0)) * q / R;     // (on a clip, turned with it)
+    vec2 d2 = obj_turn(diagonal ? vec2(-1.0, 1.0) : vec2(0.0, 1.0)) * q / R;
     float wk[25] = float[25](0.135551, 0.106207, 0.097758, 0.066360, 0.052346, 0.033622, 0.025248, 0.015891, 0.011704,
                              0.007305, 0.005336, 0.003319, 0.002415, 0.001500, 0.001090, 0.000676, 0.000491, 0.000305,
                              0.000221, 0.000137, 0.000099, 0.000062, 0.000045, 0.000028, 0.000020);

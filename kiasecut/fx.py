@@ -1081,6 +1081,12 @@ vec2 obj_uv(vec2 uv) { if (!obj_on_) return uv; vec3 q = obj_m_ * vec3(uv, 1.0);
 vec2 frame_uv(vec2 p) { if (!obj_on_) return p; vec3 q = obj_inv_ * vec3(p, 1.0); return q.xy / q.z; }
 vec2 obj_px() { return obj_on_ ? obj_px_ : resolution; }
 vec2 obj_center() { return frame_uv(vec2(0.5)); }
+// a direction v (canvas px, y down) on the clip's own frame, as it lies on the picture: turned (and flipped) as the clip is, as long
+vec2 obj_turn(vec2 v) {
+    if (!obj_on_ || dot(v, v) == 0.0) return v;
+    vec2 w = (frame_uv(vec2(0.5) + v / obj_px()) - obj_center()) * resolution;
+    return dot(w, w) > 0.0 ? normalize(w) * length(v) : v;
+}
 // whether a uv has a picture under it: the frame, and with 延伸範圍 the margin round it (what a transform may bring into the frame)
 bool in_picture(vec2 uv) {
     vec2 lo = -ov_off / ov_scale, hi = (1.0 - ov_off) / ov_scale;
