@@ -2294,8 +2294,12 @@ class Timeline(_Surface):
         waveform is drawn from while that edge is dragged."""
         if not lead:
             return c
-        out = dict(c, duration_us=dur,
-                   source_start_us=max(0, round(c.get("source_start_us", 0) + lead * project.speed(c))))
+        if c.get("speed_curve"):
+            out = dict(c)
+            project.recut_curve(out, lead, lead + dur)
+        else:
+            out = dict(c, duration_us=dur,
+                       source_start_us=max(0, round(c.get("source_start_us", 0) + lead * project.speed(c))))
         if curves.is_animated(c.get("volume")):                  # (its keys stay where they are in time)
             out["volume"] = dict(c["volume"], keys=[[k[0] - lead, *k[1:]] for k in c["volume"]["keys"]])
         return out
@@ -2305,7 +2309,7 @@ class Timeline(_Surface):
         """How far (us of the timeline) c's left edge can go out before its source begins; endless for what has none."""
         if c["type"] not in ("video", "audio", "compound", "group") or project.is_static(c):
             return float("inf")
-        return c.get("source_start_us", 0) / project.speed(c)
+        return c["start_us"] - edit._earliest(c, -math.inf if not c.get("speed_curve") else c["start_us"] - 86_400 * US)
 
     def _draw_fold(self, p, r, opened, dim, clip):
         """A group's open / fold button: a box with a triangle (pointing down when open)."""
@@ -2645,7 +2649,7 @@ class Timeline(_Surface):
         d = self.drag
         if d and d["mode"] == "speedkey" and d["clip"] is c:
             return d["pts"]
-        return c["speed_curve"]["points"]
+        return project.curve_shown(c)
 
     def _speed_px(self, c, band, u, s):
         x = self._x((c["start_us"] + u * c["duration_us"]) / US)
@@ -2665,13 +2669,13 @@ class Timeline(_Surface):
             x0, x1 = self._x(c["start_us"] / US), self._x((c["start_us"] + c["duration_us"]) / US)
             if band is None or not x0 - 5 <= pos.x() <= x1 + 5:
                 continue
-            pts = c["speed_curve"]["points"]
+            pts = project.curve_shown(c)
             for i, (u, sp) in enumerate(pts):
                 q = self._speed_px(c, band, u, sp)
                 if abs(q.x() - pos.x()) <= 5 and abs(q.y() - pos.y()) <= 5:
                     return c, row, i
             u = (pos.x() - x0) / max(1.0, x1 - x0)
-            if 0 < u < 1 and abs(self._speed_px(c, band, u, project.curve_speed_at(pts, u)).y() - pos.y()) <= 5:
+            if 0 < u < 1 and abs(self._speed_px(c, band, u, project.curve_speed(c, u * c["duration_us"])).y() - pos.y()) <= 5:
                 return c, row, None
         return None
 
@@ -2689,10 +2693,12 @@ class Timeline(_Surface):
         p.setPen(QPen(theme.q("border"), 1, Qt.DotLine))
         p.drawLine(QPointF(x0, mid), QPointF(x1, mid))
         line = []
+        held = self.drag is not None and self.drag["mode"] == "speedkey" and self.drag["clip"] is c
         x = x0
         while True:
             u = (x - cx0) / max(1.0, cx1 - cx0)
-            line.append(QPointF(x, self._speed_px(c, band, u, project.curve_speed_at(pts, u)).y()))
+            sp = project.curve_speed_at(pts, u) if held else project.curve_speed(c, u * c["duration_us"])
+            line.append(QPointF(x, self._speed_px(c, band, u, sp).y()))
             if x >= x1:
                 break
             x = min(x + 3, x1)
@@ -2904,7 +2910,7 @@ class Timeline(_Surface):
             c, row, i = sh
             self.select(c)
             self.drag = {"clip": c, "mode": "speedkey", "row": row, "i": i, "y0": pos.y(), "x0": pos.x(), "x": pos.x(),
-                         "pts": [list(q) for q in c["speed_curve"]["points"]], "moved": False}
+                         "pts": [list(q) for q in project.curve_shown(c)], "moved": False}
             return
         vh = self._vol_hit(pos, alt=mods == Qt.AltModifier) if mods in (Qt.NoModifier, Qt.AltModifier) else None
         if vh is not None and not self._speed_line(vh[1]):
@@ -3709,7 +3715,7 @@ class Timeline(_Surface):
             return
         sh = self._speed_hit(QPointF(pos))
         if sh is not None and sh[2] is not None:            # 曲線變速 line: a point (not the first nor the last) goes
-            pts = sh[0]["speed_curve"]["points"]
+            pts = project.curve_shown(sh[0])
             if 0 < sh[2] < len(pts) - 1:
                 self.speedCurveEdited.emit(sh[0]["id"], [q for j, q in enumerate(pts) if j != sh[2]])
                 return
@@ -3968,11 +3974,11 @@ class Timeline(_Surface):
         if sh is not None:                             # 曲線變速 line: a new point there
             sc, _row, i = sh
             if i is None:
-                pts = sc["speed_curve"]["points"]
+                pts = project.curve_shown(sc)
                 x0, x1 = self._x(sc["start_us"] / US), self._x((sc["start_us"] + sc["duration_us"]) / US)
                 u = (e.position().x() - x0) / max(1.0, x1 - x0)
                 self.drag = None
-                self.speedCurveEdited.emit(sc["id"], sorted(pts + [[round(u, 4), round(project.curve_speed_at(pts, u), 4)]]))
+                self.speedCurveEdited.emit(sc["id"], sorted(pts + [[round(u, 4), round(project.curve_speed(sc, u * sc["duration_us"]), 4)]]))
             return
         row, c, _ = self._hit(e.position())
         if row is None:

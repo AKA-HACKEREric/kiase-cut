@@ -675,7 +675,11 @@ def outgoing(a, t_us, fps, live=False):
     if _frame(t_us, fps) < last_f:
         return a
     if live:
-        return dict(a, duration_us=a["duration_us"] + max(0, t_us - end(a)) + int(US / fps) + 1)
+        long = a["duration_us"] + max(0, int(t_us - end(a))) + int(US / fps) + 1
+        a = dict(a, duration_us=a["duration_us"] if a.get("speed_curve") else long)
+        if a.get("speed_curve"):                          # (its curve goes on past its end, not stretched over the longer clip)
+            project.recut_curve(a, 0, long)
+        return a
     last = max(0.0, (last_f - 1) * US / fps - a["start_us"])          # clip time of its last frame
     n = _source_len(a)
     if n is None or project.frozen(a) is not None:
@@ -711,8 +715,11 @@ def earlier(c, d):
     d = int(d)
     k = copy.deepcopy(c)
     k["start_us"] = c["start_us"] - d
-    k["duration_us"] = c["duration_us"] + d
-    if _source_len(c) is not None and project.frozen(c) is None:
+    if c.get("speed_curve"):
+        project.recut_curve(k, -d, c["duration_us"])
+    else:
+        k["duration_us"] = c["duration_us"] + d
+    if not c.get("speed_curve") and _source_len(c) is not None and project.frozen(c) is None:
         k["source_start_us"] = max(0, round(c.get("source_start_us", 0) - d * project.speed(c)))
     edit.shift_keys(k, -d)
     return k

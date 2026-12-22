@@ -51,6 +51,7 @@ class CurveField(QWidget):
     def __init__(self):
         super().__init__()
         self.points = [[0.0, 1.0], [1.0, 1.0]]
+        self.shape = None                        # u -> speed: the clip's own curve, while its points are as they are in it
         self.drag = None
         self.playhead = None                     # 0 - 1 along the clip, or None
         self.signed = False                      # 可倒放: the side goes down to -10x
@@ -69,9 +70,13 @@ class CurveField(QWidget):
         u = min(1.0, max(0.0, (p.x() - r.left()) / r.width()))
         return u, s_of((r.bottom() - p.y()) / r.height(), self.signed)
 
-    def set_points(self, points):
+    def speed_at(self, u):
+        return self.shape(u) if self.shape is not None else project.curve_speed_at(self.points, u)
+
+    def set_points(self, points, shape=None):
         if self.drag is None:
             self.points = [list(p) for p in points]
+            self.shape = shape
             self.update()
 
     def paintEvent(self, _e):
@@ -90,7 +95,7 @@ class CurveField(QWidget):
         path = QPainterPath()
         for k in range(201):
             u = k / 200
-            q = self.to_px(u, project.curve_speed_at(self.points, u))
+            q = self.to_px(u, self.speed_at(u))
             path.moveTo(q) if k == 0 else path.lineTo(q)
         p.setPen(QPen(theme.q("info"), 2.5))
         p.drawPath(path)
@@ -113,6 +118,7 @@ class CurveField(QWidget):
         if e.button() == Qt.RightButton:
             if i is not None and 0 < i < len(self.points) - 1:
                 del self.points[i]
+                self.shape = None
                 self.update()
                 self.committed.emit([list(p) for p in self.points])
             return
@@ -125,8 +131,9 @@ class CurveField(QWidget):
             return
         u, _s = self.from_px(e.position())
         if 0.0 < u < 1.0:
-            self.points.append([round(u, 4), round(project.curve_speed_at(self.points, u), 4)])
+            self.points.append([round(u, 4), round(self.speed_at(u), 4)])
             self.points.sort()
+            self.shape = None
             self.update()
             self.committed.emit([list(p) for p in self.points])
 
@@ -143,6 +150,7 @@ class CurveField(QWidget):
         else:
             u = min(self.points[i + 1][0] - 0.01, max(self.points[i - 1][0] + 0.01, u))
         self.points[i] = [round(u, 4), round(s, 4)]
+        self.shape = None
         self.update()
         self.moved.emit([list(p) for p in self.points])
 
@@ -161,6 +169,7 @@ class SpeedCurveEditor(QWidget):
         super().__init__()
         self.field = CurveField()
         self.span_us = 0.0                               # the part of the source the clip plays
+        self.mean = 1.0
         self.length = QLabel()
         self.length.setStyleSheet(theme.sheet("color: @text_muted;"))
         self.reverse = QCheckBox(tr("可倒放"))
@@ -183,16 +192,19 @@ class SpeedCurveEditor(QWidget):
 
     def show_clip(self, c, t_us):
         sc = c.get("speed_curve") or {}
-        self.field.set_points(sc.get("points") or [[0.0, 1.0], [1.0, 1.0]])
+        # (of a clip that was cut: the part of the curve it plays)
+        self.field.set_points(project.curve_shown(c) if sc.get("points") else [[0.0, 1.0], [1.0, 1.0]],
+                              (lambda u, c=c: project.curve_speed(c, u * c["duration_us"])) if sc.get("window") else None)
         self.field.signed = bool(sc.get("reverse"))
         self.reverse.setChecked(self.field.signed)
-        self.span_us = c["duration_us"] * project.speed(c)
+        self.mean = project.speed(c)
+        self.span_us = c["duration_us"] * self.mean
         self.field.playhead = min(1.0, max(0.0, t_us / max(c["duration_us"], 1)))
         self.field.update()
         self._show_length(self.field.points)
 
     def _show_length(self, points):
-        mean = project.curve_mean(points)
+        mean = project.curve_mean(points) if self.field.shape is None else self.mean
         if self.field.signed:
             self.length.setText(tr("長度 {v:.2f} 秒").format(v=self.span_us / mean / 1_000_000))
         else:
