@@ -148,9 +148,9 @@ class Rasterizer:
         dx, dy = self.gx - px, self.gy - py
         lx = (dx * math.cos(a) - dy * math.sin(a)) / sx
         ly = (dx * math.sin(a) + dy * math.cos(a)) / sy
-        if transform.get("flip_h"):
+        if curves.on(transform.get("flip_h"), t):
             lx = -lx
-        if transform.get("flip_v"):
+        if curves.on(transform.get("flip_v"), t):
             ly = -ly
         v = lambda k, d: curves.value(mask.get(k, d), t)
         mx = lx - v("cx", 0.0) * disp_w / 2

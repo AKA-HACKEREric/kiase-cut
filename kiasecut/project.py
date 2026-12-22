@@ -38,6 +38,11 @@ clip     {id, type: image | video | audio | text | compound, name,
                      with perspective; the project (and a compound's open level) can have one too
           asset: {key, family, w, h, color, ...}            built-in assets (assets.py): an
                      image clip drawn from these parameters, at its own size (picture_size)
+          (switches: mask enabled / hair_on / matte, transform flip_h / flip_v / path_rotate / path_loop / path_reverse,
+                     backdrop on / hide, fx_through, camera, solid and shade ones, a light's shadow: true / false or, like the
+                     numbers, {"keys": [...]} that hold until the next (edit.SWITCHES). An effect's is `disabled` without keyframes
+                     and `on` with them (effect_on); a group's 遮罩 is the compound's `matte`, and over it the keyframes the
+                     clip has of its own, `matte_keys` (group_matte))
           mask: {kind, invert, cx, cy, w, h, rotation, feather, enabled} or None;
                 a mask with enabled: false keeps its settings but cuts nothing. kind
                 "compound" (no keyframes) cuts with a compound's picture, stretched over the
@@ -135,7 +140,7 @@ from kiasecut.i18n import tr
 
 FORMAT = "kiasecut"
 OLD_FORMATS = ("tesetoa",)        # the program's earlier name: those projects still open
-VERSION = 15                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數
+VERSION = 16                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）
 # The rule for the two numbers every saved project carries ("version", "min_reader"):
 #   adding optional data (a new key an older program can leave alone) bumps only VERSION;
 #   changing the meaning of existing data (an older program would misread it) also bumps MIN_READER to the new VERSION.
@@ -776,8 +781,8 @@ def pivot_shift(tf, t, W, H, scale=None, scale_y=None, rotation=None):
         if scale_y is None else scale_y
     deg = curves.value(tf.get("rotation", 0.0), t) if rotation is None else rotation
     lx, ly = px * W / 2, -py * H / 2                    # the pivot in the clip's frame (y down)
-    qx = lx * sx * (-1 if tf.get("flip_h") else 1)
-    qy = ly * sy * (-1 if tf.get("flip_v") else 1)
+    qx = lx * sx * (-1 if curves.on(tf.get("flip_h"), t) else 1)
+    qy = ly * sy * (-1 if curves.on(tf.get("flip_v"), t) else 1)
     b = math.radians(deg)                               # (clockwise on a y-down canvas)
     return gx + lx - (qx * math.cos(b) - qy * math.sin(b)), gy + ly - (qx * math.sin(b) + qy * math.cos(b))
 
@@ -1071,15 +1076,64 @@ GHOST_FILTERS = ("builtin:echo", "builtin:trail")   # 殘影, 軌跡: the clip d
 PLACE_FILTERS = TIME_FILTERS + (MOTION_BLUR_FILTER, PATH_FILTER, TEMPORAL_DENOISE_FILTER) + GHOST_FILTERS   # effects the program does itself, not on the picture
 
 
+def effect_on(e, t=None):
+    """Whether effect e is on at clip time t: its keyframed switch e["on"] when it has one, else unless it is "disabled".
+    Without a time a keyframed one counts as on: it may be."""
+    return curves.on(e["on"], t) if "on" in e else not e.get("disabled")
+
+
+MATTE_SWITCHES = ("on", "show", "invert", "body")
+
+
+def group_matte(g, t=None):
+    """A group's 遮罩 settings at clip time t: its compound's (shared by every clip showing it), and over them the switches this clip
+    has keyframes for (g["matte_keys"], in the clip's own time). Without a time those count as on: they may be."""
+    m, keys = g.get("matte") or {}, g.get("matte_keys")
+    return dict(m, **{k: curves.on(v, t) for k, v in keys.items()}) if keys else m
+
+
+def switched(c):
+    """Whether clip c has keyframes on a switch that is asked about without a time (at_switches)."""
+    if c.get("matte_keys") or isinstance(c.get("fx_through"), dict) or isinstance((c.get("mask") or {}).get("enabled"), dict):
+        return True
+    b = c.get("backdrop")
+    if b and (isinstance(b.get("on"), dict) or isinstance(b.get("hide"), dict)):
+        return True
+    return any("on" in e for e in c.get("effects") or ())
+
+
+def at_switches(c, t):
+    """Clip c with its keyframed switches (switched) as they are at clip time t: its effects' and its mask's 啟用, 套用至背景, 隱藏本體,
+    效果穿透, a group's 遮罩. The clip itself when it has none. What draws a clip draws this one (propexpr.at), so that nothing further
+    on needs to know the time. 降低幀數 and 凍結 are switched by the clip's own time, the others in the steps those make."""
+    if not switched(c):
+        return c
+    out = dict(c)
+    settle = lambda e, at: e if "on" not in e or effect_on(e, at) else dict({k: v for k, v in e.items() if k != "on"}, disabled=True)
+    if out.get("effects"):
+        out["effects"] = [settle(e, t) if e.get("filter") in TIME_FILTERS else e for e in out["effects"]]
+        t = stepped(out, t)
+        out["effects"] = [settle(e, t) for e in out["effects"]]
+    m = out.get("mask")
+    if m and isinstance(m.get("enabled"), dict) and not curves.on(m["enabled"], t):
+        out["mask"] = dict(m, enabled=False)
+    if isinstance(out.get("fx_through"), dict):
+        out["fx_through"] = curves.on(out["fx_through"], t)
+    if out.get("backdrop"):
+        out["backdrop"] = {k: curves.on(v, t) for k, v in out["backdrop"].items()}
+    if out.pop("matte_keys", None):
+        out["matte"] = group_matte(c, t)
+    return out
+
+
 def stepped(c, t):
     """Clip time t held to the frame grid of the clip's 降低幀數 effect (the first one that is
     on), or at 0 by 凍結, else t: the content, keyframes and effects all move in its steps.
     On a filter clip it is the time the tracks under it are drawn at (render.draw_filter_clip)."""
     for e in c.get("effects") or ():
-        if e.get("filter") == FREEZE_FILTER and not e.get("disabled"):
+        if e.get("filter") == FREEZE_FILTER and effect_on(e, t):
             return 0
-        if e.get("filter") == TIME_FILTER and not e.get("disabled"):
-            from . import curves
+        if e.get("filter") == TIME_FILTER and effect_on(e, t):
             rate = curves.value((e.get("params") or {}).get("fps", 12.0), t)
             if rate > 0:
                 step = 1_000_000 / rate
@@ -1139,13 +1193,13 @@ def has_particles(c):
     """True when clip c draws a particle system: a particle object, or a clip with the 粒子系統 effect on."""
     if (c.get("asset") or {}).get("family") == "particles":
         return True
-    return any(e.get("filter", "").endswith("particle_system") and not e.get("disabled") for e in c.get("effects") or ())
+    return any(e.get("filter", "").endswith("particle_system") and effect_on(e) for e in c.get("effects") or ())
 
 
 def visual_effects(c, shadow=False):
     """The effects that change a clip's picture: on, and not a time effect (stepped()) or 動態模糊. shadow: the clip's 陰影 too,
     last (as it is drawn: the clip's own drawing, not what a filter clip or 套用至背景 works on)."""
-    out = [e for e in c.get("effects") or () if not e.get("disabled") and e.get("filter") not in PLACE_FILTERS]
+    out = [e for e in c.get("effects") or () if effect_on(e) and e.get("filter") not in PLACE_FILTERS]
     if (c.get("asset") or {}).get("family") == "particles":       # a particle object: the particle system, from its own settings, first
         from . import assets
         out.insert(0, assets.particle_effect(c["asset"]))
@@ -1154,7 +1208,7 @@ def visual_effects(c, shadow=False):
 
 
 def active_mask(c):
-    """The clip's mask if it is switched on, else None."""
+    """The clip's mask if it is switched on (one whose switch has keyframes counts: at_switches says when), else None."""
     m = c.get("mask")
     return m if m and m.get("enabled", True) else None
 
@@ -1595,7 +1649,7 @@ def shutter_times(c, t_us, fps):
     drawn each time, so everything that moves in it smears: its place, its keyframes and
     expressions, a text's or a shape's animation, the clips in a compound, a video's frames."""
     mb = next((e.get("params") or {} for e in c.get("effects") or ()
-               if e.get("filter") == MOTION_BLUR_FILTER and not e.get("disabled")), None)
+               if e.get("filter") == MOTION_BLUR_FILTER and effect_on(e)), None)
     if mb is None or c.get("type") in ("filter", "audio") or backdrop_of(c)[0] or passes_through(c):
         return None
     t = t_us - c["start_us"]
@@ -1612,7 +1666,7 @@ def denoise_times(c, t_us, fps):
     after, kept inside the clip) that it is merged with, a pixel at a time, as far as each is like it (render.temporal_merge) -
     or None when it has none, has 動態模糊 (that is drawn instead), or works on what is under it."""
     td = next((e.get("params") or {} for e in c.get("effects") or ()
-               if e.get("filter") == TEMPORAL_DENOISE_FILTER and not e.get("disabled")), None)
+               if e.get("filter") == TEMPORAL_DENOISE_FILTER and effect_on(e)), None)
     if td is None or c.get("type") in ("filter", "audio") or backdrop_of(c)[0] or passes_through(c):
         return None
     t = t_us - c["start_us"]

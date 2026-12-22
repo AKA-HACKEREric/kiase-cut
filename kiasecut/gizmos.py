@@ -15,7 +15,7 @@ y down - the preview maps it to the canvas with the clip's box. A spec says whic
 "when": (parameter, value) - the handle is there only while that parameter has that value."""
 import math
 
-from . import curves, fx
+from . import curves, fx, project
 from .i18n import tr
 
 
@@ -227,7 +227,7 @@ def _vector_input(e, t, bw, bh):
         for before in clip.get("effects") or []:
             if before["id"] == eff["id"]:
                 break
-            if before.get("filter") == fx.PATHFX and not before.get("disabled"):
+            if before.get("filter") == fx.PATHFX and project.effect_on(before, t):
                 outline = r.run_pathfx(before, outline, t, disp, 30)
         r.path_in = outline
     with r.clip_lasting((e.get("clip") or {}).get("duration_us")):

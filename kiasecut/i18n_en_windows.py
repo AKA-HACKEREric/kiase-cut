@@ -513,6 +513,7 @@ TEXTS = {
     "重設參數": "Reset parameters",
     "調整聲音效果": "Adjust sound effect",
     "聲音參數關鍵幀": "Sound parameter keyframe",
+    "聲音效果開關關鍵幀": "Sound effect on/off keyframe",
     "聲像 ": "Pan ",
     "音量；按兩下回到 0 dB": "Volume; double-click to go back to 0 dB",
     "靜音": "Mute",

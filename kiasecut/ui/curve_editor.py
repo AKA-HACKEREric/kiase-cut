@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (QCheckBox, QFormLayout, QGridLayout, QHBoxLayout,
                                QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
 from .. import shortcuts, theme
-from .. import assets, components, curves, edit, fx, soundfx, textanim, textvars
+from .. import assets, components, curves, edit, fx, project, soundfx, textanim, textvars
 from ..i18n import N_, tr
 from . import mousebind, touch, viewglide, wheel
 from .inspector import PARAMS, PLACE_ROWS, SpinBox
@@ -76,6 +76,29 @@ TEXT_CHOICE_LABELS = {          # the choices, switches and colours of a text th
 ANIMATOR_CHOICE_LABELS = {"on": N_("啟用"), "based": N_("範圍單位"), "shape": N_("範圍形狀"), "random": N_("隨機順序")}
 OTHER_CHOICE_LABELS = {("mask", "kind"): N_("遮罩種類"), ("mask", "invert"): N_("遮罩反轉"), ("mask", "paths"): N_("遮罩路徑"),
                        ("clip", "blend"): N_("混合模式")}
+SWITCH_LABELS = {("transform", "flip_h"): N_("水平翻轉"), ("transform", "flip_v"): N_("垂直翻轉"),
+                 ("transform", "path_rotate"): N_("路徑跟隨 跟隨旋轉"), ("transform", "path_loop"): N_("路徑跟隨 循環繞回"),
+                 ("transform", "path_reverse"): N_("路徑跟隨 反向"),
+                 ("mask", "enabled"): N_("遮罩啟用"), ("mask", "hair_on"): N_("遮罩髮絲"), ("mask", "matte"): N_("遮罩類型"),
+                 ("backdrop", "on"): N_("套用至背景"), ("backdrop", "hide"): N_("隱藏本體"), ("clip", "fx_through"): N_("效果穿透"),
+                 ("matte_keys", "on"): N_("最下面的物件當遮罩"), ("matte_keys", "show"): N_("顯示遮罩物件"),
+                 ("matte_keys", "body"): N_("顯示主體"), ("matte_keys", "invert"): N_("反轉遮罩"),
+                 ("camera", "on"): N_("攝影機啟用"), ("light", "shadow"): N_("燈光投射陰影"),
+                 ("solid", "on"): N_("立體啟用"), ("solid", "advanced"): N_("進階光照"),
+                 ("shade", "cast"): N_("投射 3D 陰影"), ("shade", "receive"): N_("接收 3D 陰影")}
+
+
+def _switch_rows(c):
+    """The rows of the clip's keyframeable switches (edit.SWITCHES) that something in it makes use of, or that have keys."""
+    uses = {"transform": True, "matte_keys": True, "backdrop": bool(c.get("effects") or c.get("backdrop")),
+            "light": (c.get("light") or {}).get("kind") != "ambient",
+            "clip": bool(c.get("fx_through") or project.backdrop_inside(c.get("compound")))}
+    out = []
+    for (g, k), label in SWITCH_LABELS.items():
+        if not edit.has_param(c, g, k) or not uses.get(g, bool(c.get(g))):
+            continue
+        out.append((g, k, tr(label), 1, edit.switch_of(c, g, k)))
+    return out
 
 
 def _number(v):
@@ -100,6 +123,9 @@ def choice_rows(c):
     for (g, k), label in OTHER_CHOICE_LABELS.items():
         if edit.has_param(c, g, k) and (g != "clip" or c["type"] in edit.VISUAL) and (g == "clip" or c.get(g)):
             out.append((g, k, tr(label), 1, edit.DISCRETE_DEFAULTS.get(k, [])))
+    out += _switch_rows(c)
+    if c.get("light"):
+        out.append(("light", "color", tr("燈光顏色"), 1, [1.0, 1.0, 1.0]))
     if c.get("asset"):
         out += [("asset", f, tr("素材{name}").format(name=tr(assets.FIELD_INFO[f][0], "node")), 1, assets.clean(f, None))
                 for f in assets.fields_of(c["asset"].get("family")) if assets.FIELD_INFO[f][1] not in ("number", "stops", "geo")]
@@ -107,12 +133,13 @@ def choice_rows(c):
         d = fx.def_of(e)
         name = fx.words(d, d.name)
         name = name if len(c["effects"]) == 1 else f"{name} #{c['effects'].index(e) + 1}"
+        out.append(("fxon:" + e["id"], "on", f"{name}·{tr('啟用')}", 1, edit.switch_of(c, "fxon:" + e["id"], "on")))
         out += [("fx:" + e["id"], p.name, f"{name}·{fx.words(d, p.label)}", 1, p.default)
                 for p in d.params if p.type in ("bool", "menu", "string", "font", "color", "vec2", "vec3")]
     for p in components.params(components.of_clip(c)):
         if p["kind"] not in ("number", "image"):
             out.append(("params", p["id"], p["name"], 1, components.default(c["compound"], p)))
-    return out
+    return out + soundfx.clip_rows(c.get("sound_effects"), switches=True)
 
 
 def stray_rows(c, rows):
@@ -195,7 +222,7 @@ def _number_rows(c):
 def holder(c, group):
     if group.startswith("place:"):
         return (c.get("places") or {}).get(group[6:]) or {}
-    if group.startswith(("fx:", "fxmask:", "fxmix:", "fxsrc:", "tvar:", "sfx:")):
+    if group.startswith(("fx:", "fxon:", "fxmask:", "fxmix:", "fxsrc:", "tvar:", "sfx:", "sfxon:")):
         try:
             return edit.holder(c, group)
         except edit.EditError:

@@ -4,7 +4,7 @@ What other editors have no use for is left out and named in the warnings: effect
 assets, shapes and the like. Compound clips and groups are taken apart (攤平): the clips inside go onto tracks of their
 own next to the track they were on, at the times they show, with the compound's speed and opacity worked in.
 """
-from .. import project
+from .. import curves, project
 from ..i18n import N_
 from . import timeline as T
 
@@ -51,7 +51,7 @@ class Flattener:
             self.warn(N_("混合模式"))
         if any(k in tf and tf[k] not in (0, 0.0) for k in ("pivot_x", "pivot_y", "anchor_x", "anchor_y")):
             self.warn(N_("中心點、錨點"))
-        if tf.get("flip_h") or tf.get("flip_v"):
+        if curves.on(tf.get("flip_h")) or curves.on(tf.get("flip_v")):
             self.warn(N_("翻轉"))
         if project.has_corners(c):
             self.warn(N_("圓角"))

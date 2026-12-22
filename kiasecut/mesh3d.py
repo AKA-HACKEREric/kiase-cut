@@ -272,9 +272,9 @@ def can(clip):
     return clip["asset"].get("family") in mesh.SHAPES or primitive(clip) is not None
 
 
-def on(clip):
-    """Whether clip is drawn as a solid in a scene."""
-    return bool((clip.get("solid") or {}).get("on")) and can(clip)
+def on(clip, t=None):
+    """Whether clip is drawn as a solid in a scene at clip time t (without a time: whether it ever may be)."""
+    return curves.on((clip.get("solid") or {}).get("on"), t) and can(clip)
 
 
 def setting(clip, key, t):
@@ -424,7 +424,7 @@ class Part:
         self.place = np.array([v("x", 0.0) * W / 2.0, -v("y", 0.0) * s, v("z", 0.0) * s])
         sx = v("scale", 1.0)
         sy = float(curves.value(tf.get("scale_y", tf.get("scale", 1.0)), t))
-        scale = np.array([sx * (-1 if tf.get("flip_h") else 1), sy * (-1 if tf.get("flip_v") else 1), sx]) * size
+        scale = np.array([sx * (-1 if curves.on(tf.get("flip_h"), t) else 1), sy * (-1 if curves.on(tf.get("flip_v"), t) else 1), sx]) * size
         scale = np.where(np.abs(scale) < 1e-6, 1e-6, scale)
         r = camera._rot(v("rot_x", 0.0), v("rot_y", 0.0), v("rotation", 0.0))
         self.axes, self.normals = r * scale, r / scale

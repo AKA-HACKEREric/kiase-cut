@@ -274,19 +274,10 @@ def source_length(c):
 
 
 def _params(c):
-    """Every animatable parameter dict in a clip, for shifting keyframes."""
-    out = []
-    for group in (c.get("transform"), c.get("mask"), c.get("text"), c.get("asset"), c.get("params"),
-                  *(c.get("places") or {}).values()):
-        if group:
-            out += [v for v in group.values() if curves.is_animated(v)]
-    for key in ("volume", "blend"):
-        if curves.is_animated(c.get(key)):
-            out.append(c[key])
-    for e in c.get("effects") or []:
-        out += [v for v in list(e["params"].values()) + list((e.get("mask") or {}).values()) + [e.get("mix")]
-                + [x for src in (e.get("sources") or {}).values() for x in src.values()]
-                if curves.is_animated(v)]
+    """Every keyframed parameter of a clip whose keys are in the clip's own time, for shifting them. (The camera a group or
+    compound clip has of its own is read in the time of what is inside: its keys stay where they are.)"""
+    inside = c["type"] in ("group", "compound")
+    out = [v for g, _k, v in animated_slots(c) if not g.startswith("sfx:") and not (g == "camera" and inside)]
     for params in soundfx.param_dicts(c.get("sound_effects")):
         out += [v for v in params.values() if curves.is_animated(v)]
     return out
@@ -1043,7 +1034,7 @@ def keep_aligned_edge(level, clip_id, old_text, t):
         w = textlayout.box_size(spec, H)[0]
         view = dict(c, text=text)
         cx, cy = project.centre_px(project.placed_tf(view, t, W, H), t, W, H)
-        qx = side * w / 2 * sx * (-1 if tf.get("flip_h") else 1)
+        qx = side * w / 2 * sx * (-1 if curves.on(tf.get("flip_h"), t) else 1)
         return cx + qx * math.cos(b), cy + qx * math.sin(b)
 
     (ax, ay), (bx, by) = edge(old_text), edge(tx)
@@ -1354,9 +1345,108 @@ GROUP_FIELDS = {
     "mask": ("cx", "cy", "w", "h", "rotation", "feather", "kind", "invert", "paths"),     # (paths: a 路徑 mask's)
     "clip": ("volume", "blend"),
     "camera": ("fov", "x", "y", "z", "tx", "ty", "tz", "aperture", "focus"),                   # 攝影機 of a group or compound (camera.py)
-    "light": ("power", "darkness", "softness"),                                                # 燈光 objects (lights.py)
+    "light": ("power", "color", "darkness", "softness"),                                       # 燈光 objects (lights.py)
     "solid": ("depth", "bevel", "metallic", "roughness"),                                      # 立體: a text, shape or basic solid of a scene (mesh3d.py)
 }
+# The switches (and the one choice, a picture mask's 不透明度 / 亮度) that keyframe, and what each is when nothing is said; their keys
+# hold until the next. An effect's and a sound effect's 啟用 are groups of their own, "fxon:<effect id>" (key "on") and
+# "sfxon:<effect id>" (key "enabled"); a group's 遮罩 is "matte_keys" (project.group_matte: keys of this clip, over what its
+# compound says). Where one lives while it has no keyframes: _settle.
+SWITCHES = {
+    "transform": {"flip_h": False, "flip_v": False, "path_rotate": False, "path_loop": False, "path_reverse": False},
+    "mask": {"enabled": True, "hair_on": True, "matte": "alpha"},
+    "clip": {"fx_through": False},
+    "backdrop": {"on": False, "hide": False},
+    "matte_keys": dict(project.GROUP_MATTE_DEFAULT),
+    "camera": {"on": False}, "light": {"shadow": False}, "solid": {"on": False, "advanced": False},
+    "shade": {"cast": True, "receive": True},
+}
+
+
+def switch_of(c, group, key):
+    """What switch group / key of clip c is while it has no keyframes, or None when it is no such switch (SWITCHES)."""
+    kind, _, eid = group.partition(":")
+    if kind == "fxon":
+        return not _effect(c, eid).get("disabled") if key == "on" else None
+    if kind == "sfxon":
+        return True if key == "enabled" else None
+    if group == "matte_keys" and key in SWITCHES[group]:
+        return bool((c.get("matte") or {}).get(key, SWITCHES[group][key]))
+    return SWITCHES.get(group, {}).get(key)
+
+
+def switch_param(c, group, key):
+    """Switch group / key of clip c as it is stored for the panels: its keyframes, or what it is without any."""
+    kind = group.partition(":")[0]
+    if kind in ("fxon", "sfxon"):
+        held = _holder(c, group).get(key)
+    else:
+        held = c.get(key) if group == "clip" else (c.get(group) or {}).get(key)
+    return switch_of(c, group, key) if held is None else held
+
+
+def _has_switch(c, group, key):
+    """Whether clip c is of a kind that has switch group / key."""
+    kind, _, eid = group.partition(":")
+    if kind == "fxon":
+        return key == "on" and any(e["id"] == eid for e in c.get("effects") or ())
+    if kind == "sfxon":
+        return key == "enabled" and any(e["id"] == eid for e in c.get("sound_effects") or ())
+    if key not in SWITCHES.get(group, ()):
+        return False
+    if group == "mask":
+        m = c.get("mask")
+        return bool(m) and (key == "enabled" or key == "hair_on" and bool(m.get("hair")) or key == "matte" and m.get("kind") in PICTURE_MASKS)
+    if group == "clip":
+        return c["type"] == "compound"
+    if group == "backdrop":
+        return c["type"] in VISUAL and c["type"] != "filter"
+    if group == "matte_keys":
+        return project.is_group(c)
+    if group == "camera":
+        return c["type"] in ("group", "compound")
+    if group == "light":
+        return bool(c.get("light"))
+    if group == "solid":
+        from . import mesh3d
+        return mesh3d.can(c)
+    if group == "shade":
+        return c["type"] in VISUAL and c["type"] != "filter" and not c.get("camera") and not c.get("light")
+    return c.get("transform") is not None
+
+
+def _settle(c, group):
+    """After an edit of `group`: a switch that has no keyframes (any more) is kept where it is without them - what a clip without
+    keyframed switches has looks as it always did."""
+    kind, _, eid = group.partition(":")
+    if kind == "fxon":
+        e = _effect(c, eid)
+        if "on" in e and not curves.is_animated(e["on"]):
+            if e.pop("on"):
+                e.pop("disabled", None)
+            else:
+                e["disabled"] = True
+        elif "on" in e:
+            e.pop("disabled", None)
+    elif kind == "sfxon":
+        e = _sound_entry(c, eid)
+        if e.get("enabled") is True:
+            e.pop("enabled")
+    elif group == "matte_keys":
+        held = c.get("matte_keys") or {}
+        for k in [k for k, v in held.items() if not curves.is_animated(v)]:
+            c.setdefault("matte", dict(GROUP_MATTE_DEFAULT))[k] = held.pop(k)      # (shared by every clip showing the compound)
+        if not held:
+            c.pop("matte_keys", None)
+    elif group == "backdrop":
+        if not any((c.get("backdrop") or {}).values()):
+            c.pop("backdrop", None)
+    elif group == "mask" and c.get("mask"):
+        for k in ("enabled", "hair_on"):
+            if c["mask"].get(k) is True:
+                c["mask"].pop(k)
+    elif group == "clip" and c.get("fx_through") is False:
+        c.pop("fx_through")
 # how a picture mixes with what is under it (render.BLEND_OPS draws them); a group's can also be
 # pass_through (穿透, as in Photoshop: its clips mix with what is under the group themselves)
 BLEND_MODES = ("normal", "multiply", "screen", "overlay", "darken", "lighten", "color_dodge", "color_burn",
@@ -1407,6 +1497,8 @@ def _valid_key(c, group, key):
     """Whether `key` is a parameter of `group` (groups "fx:<effect id>",
     "fxmask:<effect id>" and "fxmix:<effect id>" are an effect's own parameters, its mask and
     its 混合程度)."""
+    if _has_switch(c, group, key):
+        return True
     if group.startswith("sfx:"):                 # (the clip's 聲音效果: "sfx:<effect id>[/<node id>]")
         p = soundfx.spec(_sound(c, group), key)
         return p is not None and not p.get("choices")
@@ -1444,6 +1536,8 @@ def _group_value_of(e, key):
 def has_param(c, group, key):
     """Whether clip c has the parameter group / key to keyframe: a transform, text or mask
     of its own, a sound for the volume, a picture for the blend mode, that filter."""
+    if _has_switch(c, group, key):
+        return True
     if group in ("transform", "text", "mask", "camera", "solid", "light") and not c.get(group):
         return False
     if group == "clip" and (key == "volume" and key not in c or key == "blend" and c["type"] not in VISUAL):
@@ -1466,7 +1560,27 @@ def _sound(c, group):
     return found
 
 
+def _sound_entry(c, effect_id):
+    """A 聲音效果 of clip c itself (one of nodes too, whose numbers _sound finds by node)."""
+    found = next((e for e in c.get("sound_effects") or () if e["id"] == effect_id), None)
+    if found is None:
+        raise EditError(tr("找不到這個聲音效果"))
+    return found
+
+
 def _holder(c, group):
+    if group.startswith("fxon:"):               # (the effect itself: its "on")
+        return _effect(c, group[5:])
+    if group.startswith("sfxon:"):              # (and a sound effect's "enabled")
+        return _sound_entry(c, group[6:])
+    if group == "backdrop":
+        if c["type"] not in VISUAL or c["type"] == "filter":
+            raise EditError(tr("只有畫面片段可以把效果套用到背景"))
+        return c.setdefault("backdrop", {})
+    if group == "matte_keys":
+        if not project.is_group(c):
+            raise EditError(tr("這不是群組"))
+        return c.setdefault("matte_keys", {})
     if group.startswith("sfx:"):
         return _sound(c, group).setdefault("params", {})
     if group.startswith("fx:"):
@@ -1581,6 +1695,8 @@ def _finite(value):
 def _check_choice(c, group, key, value):
     if key == "kind" and not group.startswith("fx:") and value not in MASK_KINDS:     # (模糊 and 油畫 have a 類型 "kind" too)
         raise EditError(f"unknown mask {value}")
+    if key == "matte" and group == "mask" and value not in MATTES:
+        raise EditError(f"unknown matte {value}")
     if key == "align" and group == "text" and value not in TEXT_ALIGNS:
         raise EditError(f"unknown text alignment {value}")
     if key == "valign" and group == "text" and value not in TEXT_VALIGNS:
@@ -1699,26 +1815,22 @@ def set_param(proj, clip_id, group, key, value, t=None):
         for k, v in with_linked_mask_size(h, {key: value}, t).items():
             _set_one(c, h, group, k, v, t)
         return c
-    if group == "shade" and key in ("cast", "receive") or group == "light" and key == "shadow":
-        h[key] = bool(value)
-        return c
-    if group == "light" and key == "color":
-        h[key] = [min(1.0, max(0.0, float(v))) for v in value[:3]]
-        return c
-    if group == "solid" and key == "surface":                    # 表面圖片: an image or video file, or None
-        _set_surface(h, value)
-        return c
-    if group == "solid" and key in ("on", "advanced"):
-        h[key] = bool(value)
-        return c
-    if group == "camera" and key == "on":
-        h[key] = bool(value)
-        if value:                                # (where it stands is kept, not worked out: a later change of the angle of view does not move it)
+    if switch_of(c, group, key) is not None:
+        if not _has_switch(c, group, key):
+            raise EditError(f"unknown {group} field {key}")
+        value = value if key == "matte" and group == "mask" else bool(value)
+        _set_one(c, h, group, key, value, t)
+        _settle(c, group)
+        if group == "camera" and value:          # (where it stands is kept, not worked out: a later change of the angle of view does not move it)
             h.setdefault("fov", 40.0)
             h.setdefault("z", -1.0 / math.tan(math.radians(curves.value(h["fov"], 0)) / 2))
         return c
-    if group == "transform" and key in ("scale_link", "flip_h", "flip_v", "radius_link", "shadow_on", "path_rotate", "path_loop",
-                                       "path_reverse") and not curves.is_animated(h.get(key)):
+    if group == "light" and key == "color":
+        value = [min(1.0, max(0.0, float(v))) for v in value[:3]]
+    if group == "solid" and key == "surface":                    # 表面圖片: an image or video file, or None
+        _set_surface(h, value)
+        return c
+    if group == "transform" and key in ("scale_link", "radius_link", "shadow_on") and not curves.is_animated(h.get(key)):
         h[key] = bool(value)
         return c
     if group == "transform" and key in project.CORNERS and radius_linked(h):
@@ -1823,6 +1935,7 @@ def write_held(proj, clip_id, group, key, value, t):
     value = _held_value(c, h, group, key, value)
     t = int(min(max(t, 0), c["duration_us"]))
     _set_one(c, h, group, key, value, t)
+    _settle(c, group)
     return c
 
 
@@ -1841,6 +1954,7 @@ def record_param(proj, clip_id, group, key, samples, step_us):
     p = h.get(key)
     if not curves.is_animated(p):
         h[key] = samples[-1][1]
+        _settle(c, group)
         return c
     p["keys"] = curves.record(p["keys"], samples, int(step_us), RECORD_BACK_US, c["duration_us"], KEY_TOL_US)
     return c
@@ -1866,7 +1980,10 @@ def toggle_key(proj, clip_id, group, key, t):
 
 
 def _toggle_one(c, h, group, key, t):
-    if group == "params":                        # (a component's own value until then)
+    switch = switch_of(c, group, key)
+    if switch is not None:
+        default = switch
+    elif group == "params":                        # (a component's own value until then)
         default = components.default(c["compound"], components.param(c["compound"], key))
     elif group.startswith("tvar:"):
         default = textvars.default_value(h.get("kind", "text"))
@@ -1887,6 +2004,7 @@ def _toggle_one(c, h, group, key, t):
         k = p["keys"].pop(i)
         if not p["keys"]:
             h[key] = k[1]
+            _settle(c, group)
         return c
     v = curves.value(p, t)
     if curves.is_animated(p):
@@ -1894,6 +2012,7 @@ def _toggle_one(c, h, group, key, t):
         p["keys"].sort(key=lambda k: k[0])
     else:
         h[key] = {"keys": [[int(t), v, 0.0, 0.0, 0.0, 0.0]]}
+        _settle(c, group)
     return c
 
 
@@ -1940,10 +2059,10 @@ def animated_slots(c):
         for k, v in (h or {}).items():
             if curves.is_animated(v):
                 out.append((group, k, v))
-    for g in ("transform", "mask", "text", "asset", "params", "camera", "light", "solid", "shade", "viz"):
+    for g in ("transform", "mask", "text", "asset", "params", "camera", "light", "solid", "shade", "viz", "backdrop", "matte_keys"):
         if isinstance(c.get(g), dict):
             walk(g, c[g])
-    for k in ("volume", "blend"):
+    for k in ("volume", "blend", "fx_through"):
         if curves.is_animated(c.get(k)):
             out.append(("clip", k, c[k]))
     for pid, h in (c.get("places") or {}).items():
@@ -1956,10 +2075,15 @@ def animated_slots(c):
         walk("fxmask:" + e["id"], e.get("mask"))
         if curves.is_animated(e.get("mix")):
             out.append(("fxmix:" + e["id"], "mix", e["mix"]))
+        if curves.is_animated(e.get("on")):
+            out.append(("fxon:" + e["id"], "on", e["on"]))
         for n, src in (e.get("sources") or {}).items():
             walk(f"fxsrc:{e['id']}:{n}", src)
     for path, e in soundfx.entries(c.get("sound_effects")):
         walk("sfx:" + path, e.get("params"))
+    for e in c.get("sound_effects") or ():
+        if curves.is_animated(e.get("enabled")):
+            out.append(("sfxon:" + e["id"], "enabled", e["enabled"]))
     return out
 
 
@@ -2061,8 +2185,8 @@ def set_mask(proj, clip_id, kind, t=None):
     if curves.is_animated(old.get("kind")) and kind not in PICTURE_MASKS and kind != masks.PATH:
         return set_param(proj, clip_id, "mask", "kind", kind, t)
     c["mask"] = _new_mask(dict(old, kind=None) if curves.is_animated(old.get("kind")) else old, kind, _aspect(c))
-    if old.get("enabled") is False:
-        c["mask"]["enabled"] = False
+    if "enabled" in old:                         # (off, or on and off by keyframes)
+        c["mask"]["enabled"] = old["enabled"]
     return c
 
 
@@ -2080,8 +2204,8 @@ def set_mask_path(proj, clip_id, paths):
     c["mask"] = _new_mask(dict(old, paths=None, kind=None) if curves.is_animated(old.get("kind")) else dict(old, paths=None),
                           masks.PATH, _aspect(c))
     c["mask"]["paths"] = paths
-    if old.get("enabled") is False:
-        c["mask"]["enabled"] = False
+    if "enabled" in old:                         # (off, or on and off by keyframes)
+        c["mask"]["enabled"] = old["enabled"]
     return c
 
 
@@ -2105,17 +2229,13 @@ def set_mask_cut(proj, clip_id, paths, t=None, feather=None, hair=None):
     return c
 
 
-def set_mask_hair(proj, clip_id, on):
-    """Show a 路徑 mask's 髮絲 (the soft fringe AI 去背 made) or not."""
+def set_mask_hair(proj, clip_id, on, t=None):
+    """Show a 路徑 mask's 髮絲 (the soft fringe AI 去背 made) or not; with keyframes, at clip time t."""
     _, c = find(proj, clip_id)
     m = c.get("mask")
     if not m or not m.get("hair"):
         return c
-    if on:
-        m.pop("hair_on", None)
-    else:
-        m["hair_on"] = False
-    return c
+    return set_param(proj, clip_id, "mask", "hair_on", bool(on), t)
 
 
 def set_mask_cut_keys(proj, clip_id, frames, feather=None):
@@ -2144,9 +2264,10 @@ def mask_compound_fields(c, compound_id, comp):
     return {"compound_id": compound_id, "w": w, "h": h}
 
 
-def set_mask_compound(proj, clip_id, compound_id=None, comp=None, matte=None):
+def set_mask_compound(proj, clip_id, compound_id=None, comp=None, matte=None, t=None):
     """A compound mask's compound (compound_id, its entry comp: the mask takes the compound's
-    proportions, fitted into the clip) and / or what of its picture cuts: "alpha" or "luma"."""
+    proportions, fitted into the clip) and / or what of its picture cuts: "alpha" or "luma" (with keyframes, at
+    clip time t)."""
     _, c = find(proj, clip_id)
     m = c.get("mask")
     if not m or m.get("kind") not in PICTURE_MASKS or (compound_id is not None and m.get("kind") != "compound"):
@@ -2154,9 +2275,7 @@ def set_mask_compound(proj, clip_id, compound_id=None, comp=None, matte=None):
     if compound_id is not None:
         m.update(mask_compound_fields(c, compound_id, comp))
     if matte is not None:
-        if matte not in MATTES:
-            raise EditError(f"unknown matte {matte}")
-        m["matte"] = matte
+        set_param(proj, clip_id, "mask", "matte", matte, t)
     return c
 
 
@@ -2297,19 +2416,15 @@ def set_matte_only(proj, clip_id, on):
     return c
 
 
-def set_mask_enabled(proj, clip_id, on):
-    """Switch a clip's mask on or off, keeping its settings; switching on a clip without
+def set_mask_enabled(proj, clip_id, on, t=None):
+    """Switch a clip's mask on or off, keeping its settings (with keyframes, at clip time t); switching on a clip without
     a mask gives it a rectangle."""
     _, c = find(proj, clip_id)
     if not c.get("mask"):
         if not on:
             return c
         set_mask(proj, clip_id, "rectangle")
-    if on:
-        c["mask"].pop("enabled", None)
-    else:
-        c["mask"]["enabled"] = False
-    return c
+    return set_param(proj, clip_id, "mask", "enabled", bool(on), t)
 
 
 BEAT_DEFAULT = {"on": False, "bpm": 120.0, "offset_us": 0, "div": 1, "meter": 4}
@@ -3622,6 +3737,7 @@ def set_canvas(root, kid, own, size=None):
             c["type"] = "compound"
             c.pop("tracks", None)
             c.pop("matte", None)
+            c.pop("matte_keys", None)
     else:
         comp["canvas"] = "parent"
         comp.setdefault("matte", dict(GROUP_MATTE_DEFAULT))
@@ -3845,23 +3961,18 @@ def resize_compound(root, kid, size, effects=True, scale=None):
     return comp
 
 
-def set_group_matte(proj, clip_id, on=None, show=None, invert=None, body=None):
+def set_group_matte(proj, clip_id, on=None, show=None, invert=None, body=None, t=None):
     """A group's 遮罩: its bottom track's clips cut the clips above them (on), and are drawn
     too (show) - else only their shape counts; invert (反轉遮罩): the clips above are kept
     where the bottom ones are not (a hole in their shape); body (顯示主體, on unless set
-    off): the clips above are drawn at all."""
+    off): the clips above are drawn at all. One this clip has keyframes for is set at clip time t, for this clip alone;
+    without them it is the compound's, shared by every clip that shows it."""
     _, g = find(proj, clip_id)
     if not project.is_group(g):
         raise EditError(tr("這不是群組"))
-    m = g.setdefault("matte", dict(GROUP_MATTE_DEFAULT))
-    if on is not None:
-        m["on"] = bool(on)
-    if show is not None:
-        m["show"] = bool(show)
-    if invert is not None:
-        m["invert"] = bool(invert)
-    if body is not None:
-        m["body"] = bool(body)
+    for key, value in (("on", on), ("show", show), ("invert", invert), ("body", body)):
+        if value is not None:
+            set_param(proj, clip_id, "matte_keys", key, bool(value), t)
     return g
 
 
@@ -3903,31 +4014,25 @@ def set_group_anchor(proj, clip_id, on):
     return g
 
 
-def set_backdrop(proj, clip_id, on=None, hide=None):
-    """套用至背景 (on) and 隱藏本體 (hide) of a clip's effects (project.backdrop_of)."""
+def set_backdrop(proj, clip_id, on=None, hide=None, t=None):
+    """套用至背景 (on) and 隱藏本體 (hide) of a clip's effects (project.backdrop_of); one with keyframes, at clip time t."""
     _, c = find(proj, clip_id)
     if c["type"] not in VISUAL or c["type"] == "filter":
         raise EditError(tr("只有畫面片段可以把效果套用到背景"))
-    b = c.setdefault("backdrop", {"on": False, "hide": False})
-    if on is not None:
-        b["on"] = bool(on)
-    if hide is not None:
-        b["hide"] = bool(hide)
-    if not b["on"] and not b["hide"]:
-        c.pop("backdrop")
+    for key, value in (("on", on), ("hide", hide)):
+        if value is not None:
+            set_param(proj, clip_id, "backdrop", key, bool(value), t)
+    if c.get("backdrop"):
+        c["backdrop"] = dict({"on": False, "hide": False}, **c["backdrop"])
     return c
 
 
-def set_fx_through(proj, clip_id, on):
-    """效果穿透 of a compound clip (project.passes_through)."""
+def set_fx_through(proj, clip_id, on, t=None):
+    """效果穿透 of a compound clip (project.passes_through); with keyframes, at clip time t."""
     _, c = find(proj, clip_id)
     if c["type"] != "compound":
         raise EditError(tr("只有複合片段可以讓效果穿透"))
-    if on:
-        c["fx_through"] = True
-    else:
-        c.pop("fx_through", None)
-    return c
+    return set_param(proj, clip_id, "clip", "fx_through", bool(on), t)
 
 
 def set_mask_invert(proj, clip_id, invert, t=None):
@@ -5077,13 +5182,9 @@ def remove_effect(proj, clip_id, effect_id, drop_empty=False):
             delete(proj, clip_id)
 
 
-def set_effect_enabled(proj, clip_id, effect_id, on):
-    _, c = find(proj, clip_id)
-    e = _effect(c, effect_id)
-    if on:
-        e.pop("disabled", None)
-    else:
-        e["disabled"] = True
+def set_effect_enabled(proj, clip_id, effect_id, on, t=None):
+    """Switch an effect on or off; one switched by keyframes, at clip time t."""
+    set_param(proj, clip_id, "fxon:" + effect_id, "on", bool(on), t)
 
 
 def move_effect(proj, clip_id, effect_id, delta):
@@ -5577,6 +5678,7 @@ def set_keys(proj, clip_id, group, key, keys):
         k[4] = max(0.0, min(next_dt, k[4]))
     old = h.get(key)
     h[key] = {**{n: v for n, v in old.items() if n != "keys"}, "keys": clean} if isinstance(old, dict) else {"keys": clean}
+    _settle(c, group)
     return c
 
 
@@ -5602,6 +5704,7 @@ def clear_keys(proj, clip_id, group, key, value):
     if not _valid_key(c, group, key):
         raise EditError(f"unknown {group} field {key}")
     _holder(c, group)[key] = _coerce(value)
+    _settle(c, group)
     return c
 
 
@@ -7241,7 +7344,7 @@ def set_param_default(root, kid, pid, value):
         elif components.is_check_prop(prop):
             eid = prop.split(":", 1)[1].split(".")[0]
             if prop.startswith(components.FX_ON):
-                set_effect_enabled(comp, cid, eid, bool(value))
+                set_effect_enabled(comp, cid, eid, bool(value), at)
             else:
                 set_param(comp, cid, "fx:" + eid, prop.split(".", 1)[1], bool(value), at)
         elif "." in prop:

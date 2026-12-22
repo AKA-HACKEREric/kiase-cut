@@ -987,7 +987,7 @@ class GLRenderer(render.Renderer):
         outer, self.track_ctx = self.track_ctx, (tracks, W, H, t_us)     # (what a 軌道 source reads: render.py)
         try:
             cam = self.level_camera(cam, tracks, fps, t_us)
-            if camera.on(cam):
+            if camera.on(cam, t_us):
                 self.gl_scene(tgt, base, cam, tracks, W, H, fps, t_us, ppu)
             else:
                 self._gl_tracks(tgt, base, tracks, W, H, fps, t_us, ppu)
@@ -1002,19 +1002,20 @@ class GLRenderer(render.Renderer):
                 if (clips is not None or render.on_frame(c, t_us, fps)) and (not c.get("matte_only") or c["id"] in self._matte_ok):
                     try:
                         if c.get("effects"):                  # (殘影, 軌跡, 動態模糊 and 時間降噪 are effects of the clip)
-                            ghost = ghosts.plan(c, t_us, fps)
+                            now = project.at_switches(c, t_us - c["start_us"])     # (switched by keyframes: which are on)
+                            ghost = ghosts.plan(now, t_us, fps)
                             if ghost:
                                 self.gl_ghosts(tgt, base, c, ghost, W, H, fps, t_us, ppu)
                                 continue
-                            times = project.shutter_times(c, t_us, fps)
+                            times = project.shutter_times(now, t_us, fps)
                             if times:
                                 self.gl_blurred(tgt, base, c, times, W, H, fps, ppu)
                                 continue
-                            quiet = project.denoise_times(c, t_us, fps)
+                            quiet = project.denoise_times(now, t_us, fps)
                             if quiet:
                                 self.gl_denoised(tgt, base, c, *quiet, W, H, fps, ppu)
                                 continue
-                        if c.get("expr") or c.get("links"):
+                        if c.get("expr") or c.get("links") or project.switched(c):
                             c = propexpr.at(c, t_us - c["start_us"], self.names)
                         if c["type"] == "filter":
                             self.gl_filter_clip(tgt, base, c, W, H, fps, t_us, ppu, tracks[:i])
@@ -1040,7 +1041,7 @@ class GLRenderer(render.Renderer):
                     items.append((1e9 if c["type"] == "filter" else -camera.depth(cam, c.get("transform") or {}, t, W, H, t_us), len(items), c, i, t, None))
         solids = []                                          # [(depth, Part, its corners in the camera's axes, its own pass or None)]
         flat_solids = set()                                  # (item numbers of the solids with effects or a mask: drawn as one layer each, by depth)
-        for it in [it for it in items if mesh3d.on(it[2])]:
+        for it in [it for it in items if mesh3d.on(it[2], it[4])]:
             c, t = it[2], it[4]
             if project.visual_effects(c, True) or self.clip_mask(c, t):
                 flat_solids.add(it[1])                       # (stays in items: put in the picture with the planes, far to near)
@@ -1132,7 +1133,7 @@ class GLRenderer(render.Renderer):
                         if drawn is None:
                             self.gl_clip(lay, base, camera.deepfocus(cam, c, t, W, H, t_us), W, H, fps, t_us, ppu)
                         shown = lay
-                        if maps is not None and lights.shaded(c, "receive"):
+                        if maps is not None and lights.shaded(c, "receive", t):
                             shown = self.shadowed_plane(maps, lay, inv_base, c, t, W, H, _n + 1)
                         try:
                             gl.draw_plane(tgt, shown, inv_base * q * base, blend)
@@ -1160,7 +1161,7 @@ class GLRenderer(render.Renderer):
         inv_base, _ = base.inverted()
         casting = []
         for _d, n, c, _i, t, _zr in items:
-            if c["type"] == "filter" or project.has_particles(c) or not lights.shaded(c, "cast"):
+            if c["type"] == "filter" or project.has_particles(c) or not lights.shaded(c, "cast", t):
                 continue
             lay = gl.layer(tgt.w, tgt.h)
             try:
@@ -1254,10 +1255,10 @@ class GLRenderer(render.Renderer):
             skins = [mesh3d.Skin(0, len(data), texture, wrap, over=True, shape=shape)] if skins is None else \
                 [mesh3d.Skin(s.first, s.count, texture, mesh3d.WRAPS["cube"] if s.first in unmapped else wrap, over=True, shape=shape,
                              metallic=s.metallic, roughness=s.roughness) for s in skins]
-        part = mesh3d.Part(data, tf, t, W, H, grown, bool((c.get("solid") or {}).get("advanced")),
+        part = mesh3d.Part(data, tf, t, W, H, grown, curves.on((c.get("solid") or {}).get("advanced"), t),
                            min(1.0, max(0.0, mesh3d.setting(c, "metallic", t))), min(1.0, max(0.0, mesh3d.setting(c, "roughness", t))),
                            opacity, BLEND_INDEX.get(curves.value(c.get("blend", "normal"), t), 0), skins)
-        part.cast, part.receive = lights.shaded(c, "cast"), lights.shaded(c, "receive")
+        part.cast, part.receive = lights.shaded(c, "cast", t), lights.shaded(c, "receive", t)
         return part
 
     def still_texture(self, img):
@@ -1370,7 +1371,7 @@ class GLRenderer(render.Renderer):
         tf = c.get("transform") or {}
         sx = curves.value(tf.get("scale", 1.0), t)
         sy = curves.value(tf.get("scale_y", tf.get("scale", 1.0)), t)
-        m = QTransform().scale(sx * (-1 if tf.get("flip_h") else 1), sy * (-1 if tf.get("flip_v") else 1)) \
+        m = QTransform().scale(sx * (-1 if curves.on(tf.get("flip_h"), t) else 1), sy * (-1 if curves.on(tf.get("flip_v"), t) else 1)) \
             * QTransform().translate(W / 2.0, H / 2.0) * q
         o, ax, ay = m.map(QPointF(0, 0)), m.map(QPointF(1, 0)), m.map(QPointF(0, 1))
         world = QTransform(ax.x() - o.x(), ax.y() - o.y(), ay.x() - o.x(), ay.y() - o.y(), o.x(), o.y()) * base
@@ -1485,7 +1486,7 @@ class GLRenderer(render.Renderer):
         local = QTransform()
         local.translate(*project.centre_px(project.placed_tf(c, t, W, H), t, W, H))   # (中心點: about its pivot)
         local.rotate(v("rotation", 0.0))
-        local.scale(sx * (-1 if tf.get("flip_h") else 1), sy * (-1 if tf.get("flip_v") else 1))
+        local.scale(sx * (-1 if curves.on(tf.get("flip_h"), t) else 1), sy * (-1 if curves.on(tf.get("flip_v"), t) else 1))
         world = local * base
         inv, ok = world.inverted()
         if not ok:
@@ -1566,7 +1567,7 @@ class GLRenderer(render.Renderer):
         elif kind in ("compound", "group"):
             dur = self.clip_dur or c.get("duration_us")        # (the outermost clip: its LFOs fade out at its end)
             comp = components.content(c, t, dur, names=self.names) if kind == "compound" else render.group_content(c, W, H)
-            if kind == "compound" and camera.on(c.get("camera")):          # 攝影機 (camera.py): the clip's own
+            if kind == "compound" and camera.on(c.get("camera"), project.source_time(c, t)):          # 攝影機 (camera.py): the clip's own
                 comp = dict(comp, camera=c["camera"])
             cw, ch = comp["width"], comp["height"]
             fw0, fh0 = comp.get("fit_as") or (cw, ch)     # (a component an auto layout made bigger: at the scale of its own size)

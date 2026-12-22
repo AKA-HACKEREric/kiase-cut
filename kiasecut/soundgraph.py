@@ -528,8 +528,26 @@ class Engine:
         """x (whose samples are latency late) through a chain. t_of(mixed us) -> the time the
         parameters are read at."""
         for f in chain:
+            switch = f.entry.get("enabled")
+            if not curves.is_animated(switch):
+                x, latency = f.run(self, x, pos, latency, t_of, posts, post_latency, top)
+                continue
+            dry, was = x.copy(), latency
             x, latency = f.run(self, x, pos, latency, t_of, posts, post_latency, top)
+            x = self._switched(f.key, dry, x, latency - was, curves.on(switch, t_of((pos - latency) * US / RATE)))
         return x, latency
+
+    def _switched(self, key, dry, wet, late, on):
+        """An effect switched by keyframes: it runs all along (its echoes and followers are where they would be), and what is
+        heard goes over from the sound it was given (dry, held back the `late` samples the effect takes) to its own within the
+        block it is switched in - no click."""
+        dry = self._delayed(key + ("dry",), dry, late)
+        was = self.state.get(key + ("on",), on)
+        self.state[key + ("on",)] = on
+        if was == on:
+            return wet if on else dry
+        k = (np.arange(1, BLOCK + 1, dtype=np.float32) / BLOCK)[:, None]
+        return dry + (wet - dry) * (k if on else 1.0 - k)
 
     def _remember(self, store, key, sample, value):
         kept = store.get(key)

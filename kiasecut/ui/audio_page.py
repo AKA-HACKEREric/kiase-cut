@@ -160,6 +160,11 @@ def ask_sound_file(parent, was=""):
     return path
 
 
+def key_mark(held, t):
+    """What a ◆ button of a sound parameter reads at time t: a key there, keys elsewhere, none."""
+    return "◇" if not curves.is_animated(held) else "◆" if edit.key_at(held, t) is not None else "◈"
+
+
 class EffectBox(QFrame):
     def __init__(self, page, effect, index, count):
         super().__init__()
@@ -190,8 +195,12 @@ class EffectBox(QFrame):
         self.on.setFocusPolicy(Qt.NoFocus)
         self.on.setToolTip(tr("開／關這個效果"))
         self.on.clicked.connect(lambda on: page.edit("啟用聲音效果" if on else "停用聲音效果",
-                                                     soundedit.set_enabled, self.eid, on))
+                                                     soundedit.set_enabled, self.eid, on, page.time()))
         head.addWidget(self.on, 1)
+        self.on_key = small_button("◇", tr("在播放頭加上 / 移除關鍵幀"))
+        self.on_key.clicked.connect(lambda: page.time() is not None and page.edit(
+            "聲音效果開關關鍵幀", soundedit.toggle_enabled_key, self.eid, page.time()))
+        head.addWidget(self.on_key)
         for text, tip, to, ok in (("↑", N_("往前（先套用）"), index - 1, index > 0), ("↓", N_("往後"), index + 1, index < count - 1)):
             b = QPushButton(text)
             b.setFixedWidth(28)
@@ -348,7 +357,9 @@ class EffectBox(QFrame):
                        merge=("sfx", self.pid, p["name"]))
 
     def show_effect(self, effect):
-        self.on.setChecked(effect.get("enabled", True))
+        switch, now = effect.get("enabled", True), self.page.time() or 0
+        self.on.setChecked(curves.on(switch, now))
+        self.on_key.setText(key_mark(switch, now))
         if self.spec is None or any(slider.isSliderDown() for _, slider, _ in self.rows.values()):
             return
         graph = self.kind == soundfx.GRAPH
@@ -389,10 +400,9 @@ class EffectBox(QFrame):
             slider.blockSignals(True)
             slider.setValue(slider_pos(p, v))
             slider.blockSignals(False)
-            animated = curves.is_animated(held)
             bound = (effect.get("expr") or {}).get(name)
             linkmark.mark(spin, sound_follow.said(bound) if bound else "")
-            key.setText("◆" if animated and edit.key_at(held, t or 0) is not None else "◈" if animated else "◇")
+            key.setText(key_mark(held, t or 0))
 
 
 # -- the chain of what is selected ----------------------------------------------------------------
@@ -942,7 +952,7 @@ class Strip(QFrame):
         self.show_selected()
         chain = holder.get("sound_effects") or []
         shown = self.page.nodes.eid if self.page.target == self.target and self.page.graph_shown else None
-        shape = (shown, tuple((e["id"], e.get("effect"), e.get("enabled", True)) for e in chain))
+        shape = (shown, tuple((e["id"], e.get("effect"), curves.on(e.get("enabled", True), self.page.level_time())) for e in chain))
         if shape != self.shape:
             self.shape = shape
             self.build_slots(chain)
@@ -999,7 +1009,7 @@ class Strip(QFrame):
         clear_layout(self.slots)
         page = self.page
         for e in chain:
-            eid, on = e["id"], e.get("enabled", True)
+            eid, on = e["id"], curves.on(e.get("enabled", True), page.level_time())
             row = QWidget()
             row.setProperty("slot", True)
             rl = QHBoxLayout(row)
@@ -1010,7 +1020,7 @@ class Strip(QFrame):
             check.setChecked(on)
             check.setToolTip(tr("開／關這個效果"))
             check.clicked.connect(lambda v, eid=eid: page.edit_target(
-                self.target, "啟用聲音效果" if v else "停用聲音效果", soundedit.set_enabled, eid, v))
+                self.target, "啟用聲音效果" if v else "停用聲音效果", soundedit.set_enabled, eid, v, page.level_time()))
             rl.addWidget(check)
             mime = lambda eid=eid: self.slot_mime(eid)
             b = SlotButton(soundfx.short_title(e), mime)         # (a short English name: the slot is narrow)

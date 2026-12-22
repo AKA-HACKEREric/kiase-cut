@@ -220,6 +220,12 @@ DASH_NAMES = (("實線", "solid"), ("虛線", "dash"), ("點線", "dot"), ("點�
 CAP_NAMES = (("圓頭", "round"), ("平頭", "butt"))
 JOIN_NAMES = (("圓轉角", "round"), ("尖轉角", "miter"), ("斜轉角", "bevel"))       # (textlayout.JOINS)
 BOX_KEYS = ("box_w", "box_h")
+# The boxes of the clips' keyframeable switches (edit.SWITCHES): widget name -> (group, key)
+SWITCH_BOXES = {"camera_on": ("camera", "on"), "shade_cast": ("shade", "cast"), "shade_receive": ("shade", "receive"),
+                "light_shadow": ("light", "shadow"), "solid_on": ("solid", "on"), "solid_advanced": ("solid", "advanced"),
+                **{k: ("transform", k) for k in edit.SWITCHES["transform"]}, "fx_through": ("clip", "fx_through"),
+                "group_matte": ("matte_keys", "on"), "group_show": ("matte_keys", "show"), "group_body": ("matte_keys", "body"),
+                "group_invert": ("matte_keys", "invert"), "mask_on": ("mask", "enabled"), "mask_hair": ("mask", "hair_on")}
 DECOR_ROWS = {"shadow": ("shadow_x", "shadow_y", "shadow_blur"),
               "bg": ("bg_pad_t", "bg_pad_b", "bg_pad_l", "bg_pad_r", "bg_radius")}
 DECOR_KEYS = DECOR_ROWS["shadow"] + DECOR_ROWS["bg"]
@@ -1183,7 +1189,8 @@ class Inspector(QWidget):
         on.setToolTip(tr("群組最下面那條軌道的片段裁切它上面的所有片段（照它們的不透明度）"))
         on.clicked.connect(lambda v: self._emit_now(self.groupMatteChosen, {"on": bool(v)}))
         self.widgets["group_matte"] = on
-        form.addRow("", on)
+        form.addRow("", self._with_key(on, "matte_keys", "on"))
+        self._group_rows = []
         # (these show once the mask is on)
         for key, field, text, tip in (
                 ("group_show", "show", N_("顯示遮罩物件"), N_("遮罩物件本身也畫出來（關掉時只用它的形狀）")),
@@ -1193,7 +1200,8 @@ class Inspector(QWidget):
             box.setToolTip(tr(tip, "inspector"))
             box.clicked.connect(lambda v, f=field: self._emit_now(self.groupMatteChosen, {f: bool(v)}))
             self.widgets[key] = box
-            form.addRow("", box)
+            self._group_rows.append(self._with_key(box, "matte_keys", field))
+            form.addRow("", self._group_rows[-1])
         self._group_form = form
 
     def _build_through(self, form):
@@ -1203,7 +1211,7 @@ class Inspector(QWidget):
                       "（在片段的範圍內）；關掉時只作用在片段裡面的東西"))
         on.clicked.connect(lambda v: self._emit_now(self.throughChosen, bool(v)))
         self.widgets["fx_through"] = on
-        form.addRow("", on)
+        form.addRow("", self._with_key(on, "clip", "fx_through"))
 
     def _build_time(self, form, video=False):
         """速度 and 凍結幀 (videos, sounds, compound clips); 補格 for videos."""
@@ -1437,7 +1445,7 @@ class Inspector(QWidget):
         on.setToolTip(tr("關掉時保留遮罩的設定，只是不裁切"))
         on.toggled.connect(lambda v: self._emit_now(self.maskEnabledChosen, v))
         self.widgets["mask_on"] = on
-        form.addRow(on)
+        form.addRow(self._with_key(on, "mask", "enabled") if c.get("mask") else on)
         row = QHBoxLayout()
         kind = ComboBox()
         kind.setPlaceholderText(tr("選擇形狀…"))
@@ -1483,7 +1491,7 @@ class Inspector(QWidget):
                 hair.setToolTip(tr("AI 去背留下的、路徑旁邊半透明的細毛（一張很小的灰階圖）；關掉就只有路徑"))
                 hair.toggled.connect(lambda v: self._emit_now(self.maskHairChosen, v))
                 self.widgets["mask_hair"] = hair
-                form.addRow("", hair)
+                form.addRow("", self._with_key(hair, "mask", "hair_on"))
         if compound:
             pick = ComboBox()
             pick.setPlaceholderText(tr("選擇複合片段…"))
@@ -1551,7 +1559,7 @@ class Inspector(QWidget):
             matte.setToolTip(tr("Alpha：{what}不透明的地方留下；明度：越亮的地方越留下").format(what=what))
             matte.activated.connect(lambda i: self._emit_now(self.maskMatteChosen, matte.itemData(i)))
             self.widgets["mask_matte"] = matte
-            form.addRow(tr("類型"), matte)
+            form.addRow(tr("類型"), self._with_key(matte, "mask", "matte"))
             show = QCheckBox(tr("預覽{what}").format(what=what))
             show.setToolTip(tr("在預覽上把{what}疊在片段上顯示，方便對位置（關掉時不顯示）").format(what=what))
             show.setChecked(self.matte_preview)
@@ -1971,6 +1979,7 @@ class Inspector(QWidget):
                 b.clicked.connect(lambda on, key=key: self._emit_now(self.paramEdited, "transform", key, bool(on)))
                 self.widgets[key] = b
                 lay.addWidget(b)
+                lay.addWidget(self._key_button("transform", key))
                 if key != "path_loop":                  # (↻ 跟隨旋轉 on its own, the other two share a row)
                     lay.addStretch(1)
                     if key == "path_rotate":
@@ -1996,12 +2005,12 @@ class Inspector(QWidget):
                 box.addItem(tr(name, "inspector"), value)
             box.activated.connect(lambda i, key=key, box=box: self._emit_now(self.paramEdited, "text", key, box.itemData(i)))
             self.widgets[key] = box
-            form.addRow(tr(label), box)
+            form.addRow(tr(label), self._with_key(box, "text", key))
         back = QCheckBox(tr("反向"))
         back.setToolTip(tr("文字沿路徑倒著排：從路徑終點往起點走，字也換到線的另一邊"))
         back.clicked.connect(lambda on: self._emit_now(self.paramEdited, "text", "path_reverse", bool(on)))
         self.widgets["path_reverse_text"] = back
-        form.addRow("", back)
+        form.addRow("", self._with_key(back, "text", "path_reverse"))
 
     def _build_flip(self, form):
         """翻轉: the picture turned over across (水平) and / or down (垂直)."""
@@ -2015,6 +2024,7 @@ class Inspector(QWidget):
             b.clicked.connect(lambda on, key=key: self._emit_now(self.paramEdited, "transform", key, bool(on)))
             self.widgets[key] = b
             lay.addWidget(b)
+            lay.addWidget(self._key_button("transform", key))
         lay.addStretch(1)
         form.addRow(tr("翻轉"), row)
 
@@ -2043,14 +2053,14 @@ class Inspector(QWidget):
         colour = QPushButton()
         colour.clicked.connect(self._pick_light_color)
         self.widgets["light_color"] = colour
-        form.addRow(tr("顏色"), colour)
+        form.addRow(tr("顏色"), self._with_key(colour, "light", "color"))
         if kind != "ambient":                             # (light from all round casts none)
             shadow = QCheckBox(tr("投射陰影"))
             shadow.setToolTip(tr("這盞燈照到的東西會投下陰影：立體物件和圖片、影片、文字平面都能投射和接收（每個片段可以在自己的屬性關掉）。\n"
                               "最多四盞燈同時投射陰影"))
             shadow.clicked.connect(lambda v: self._emit_now(self.paramEdited, "light", "shadow", bool(v)))
             self.widgets["light_shadow"] = shadow
-            form.addRow("", shadow)
+            form.addRow("", self._with_key(shadow, "light", "shadow"))
             self._rows(form, "light", [r for r in PARAMS["light"] if r[0] != "power"], ())
 
     def _build_shade(self, form):
@@ -2066,6 +2076,7 @@ class Inspector(QWidget):
             box.clicked.connect(lambda v, key=key: self._emit_now(self.paramEdited, "shade", key, bool(v)))
             self.widgets["shade_" + key] = box
             lay.addWidget(box)
+            lay.addWidget(self._key_button("shade", key))
         lay.addStretch(1)
         form.addRow("", row)
 
@@ -2090,12 +2101,12 @@ class Inspector(QWidget):
                           "形狀的漸變和圖片填充只用第一個顏色）"))
             on.clicked.connect(lambda v: self._emit_now(self.paramEdited, "solid", "on", bool(v)))
             self.widgets["solid_on"] = on
-            form.addRow("", on)
+            form.addRow("", self._with_key(on, "solid", "on"))
         advanced = QCheckBox(tr("進階光照"))
         advanced.setToolTip(tr("燈光、金屬和反射（金屬度、粗糙度要開這個才有作用）。不開：正面是物件的顏色，側面較暗，比較省效能"))
         advanced.clicked.connect(lambda v: self._emit_now(self.paramEdited, "solid", "advanced", bool(v)))
         self.widgets["solid_advanced"] = advanced
-        form.addRow("", advanced)
+        form.addRow("", self._with_key(advanced, "solid", "advanced"))
         row = QWidget()                                   # 表面圖片: a picture or a video on the solid
         lay = QHBoxLayout(row)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -2157,7 +2168,7 @@ class Inspector(QWidget):
         on.setToolTip(tr("裡面的片段變成空間裡的平面：多出 Z 位置和 X／Y 旋轉，由近到遠疊起來，用透視看"))
         on.clicked.connect(lambda v: self._emit_now(self.paramEdited, "camera", "on", bool(v)))
         self.widgets["camera_on"] = on
-        form.addRow("", on)
+        form.addRow("", self._with_key(on, "camera", "on"))
         self._rows(form, "camera", list(PARAMS["camera"]), (("x", "y", N_("位置")), ("tx", "ty", N_("目標"))))
 
     def _build_corners(self, form):
@@ -3135,37 +3146,22 @@ class Inspector(QWidget):
                 self.pk = {"pivot_x": ux, "pivot_y": uy, "anchor_x": ux, "anchor_y": uy}
             except Exception:
                 self.pk = {}
-        if "camera_on" in w:
-            box = w["camera_on"]
-            box.blockSignals(True)
-            box.setChecked(all(camera.on(k.get("camera")) for k in clips))
-            box.blockSignals(False)
-        for key in ("cast", "receive"):
-            box = w.get("shade_" + key)
-            if box is not None:
-                box.blockSignals(True)
-                box.setChecked(all(lights.shaded(k, key) for k in clips))
-                box.blockSignals(False)
+        for name, (group, key) in SWITCH_BOXES.items():         # (each clip's at its own time)
+            if name in w and ("key", group, key) in w:
+                self._show_switch(w[name], group, key, clips, ts)
         if "parent" in w and not w["parent"].view().isVisible():
             self._fill_parents(w["parent"], clips)
         if "light_shadow" in w:
-            box = w["light_shadow"]
-            box.blockSignals(True)
-            box.setChecked(all((k.get("light") or {}).get("shadow", False) for k in clips))
-            box.blockSignals(False)
             for key in ("darkness", "softness"):
                 if ("light", key) in w:
-                    w[("light", key)].setEnabled(box.isChecked())
+                    w[("light", key)].setEnabled(any(curves.on((k.get("light") or {}).get("shadow")) for k in clips))
         if "light_color" in w:
-            held = {QColor.fromRgbF(*(list((k.get("light") or {}).get("color") or [1.0, 1.0, 1.0])[:3])).name() for k in clips}
+            stored = [(k.get("light") or {}).get("color") or [1.0, 1.0, 1.0] for k in clips]
+            held = {QColor.fromRgbF(*(min(1.0, max(0.0, x)) for x in curves.value(v, t)[:3])).name() for v, t in zip(stored, ts)}
+            self._key_state(w[("key", "light", "color")], stored, clips, ts)
             button = w["light_color"]
             button.setText(held.pop() if len(held) == 1 else "--")
             button.setStyleSheet(f"background: {button.text()}; color: #101010;" if button.text() != "--" else "")
-        if "solid_on" in w:
-            box = w["solid_on"]
-            box.blockSignals(True)
-            box.setChecked(all((k.get("solid") or {}).get("on", False) for k in clips))
-            box.blockSignals(False)
         if "solid_surface" in w:
             held = {(k.get("solid") or {}).get("surface") or "" for k in clips}
             button = w["solid_surface"]
@@ -3173,13 +3169,9 @@ class Inspector(QWidget):
             button.setText("--" if only is None else os.path.basename(only) if only else tr("選擇圖片或影片…"))
             w["solid_surface_clear"].setEnabled(only != "")
         if "solid_advanced" in w:
-            box = w["solid_advanced"]
-            box.blockSignals(True)
-            box.setChecked(all((k.get("solid") or {}).get("advanced", False) for k in clips))
-            box.blockSignals(False)
             for key in ("metallic", "roughness"):                   # (only the advanced lighting has a material)
                 if ("solid", key) in w:
-                    w[("solid", key)].setEnabled(box.isChecked())
+                    w[("solid", key)].setEnabled(any(curves.on((k.get("solid") or {}).get("advanced")) for k in clips))
         for group, rows in PARAMS.items():
             if group not in self.groups or (c if group == "clip" else c.get(group)) is None and group not in ("camera", "solid", "light"):
                 continue
@@ -3242,25 +3234,19 @@ class Inspector(QWidget):
             self._key_state(w[("key", "transform", "shadow_color")], [k["transform"].get("shadow_color") for k in clips], clips, ts)
         if "path_style" in w:                                    # 文字沿路徑
             for key in PATH_NAMES:
-                values = {k["text"].get(key) or textlayout.PATH[key] for k in clips}
+                stored = [k["text"].get(key) or textlayout.PATH[key] for k in clips]
+                values = {curves.value(v, t) for v, t in zip(stored, ts)}
                 self._set_combo(w[key], values.pop() if len(values) == 1 else "--")
-            back = w["path_reverse_text"]
-            back.blockSignals(True)
-            back.setChecked(all(bool(k["text"].get("path_reverse")) for k in clips))
-            back.blockSignals(False)
-            styles = {k["text"].get("path_style") or "rotate" for k in clips}
-            fits = {k["text"].get("path_fit") or "none" for k in clips}
+                self._key_state(w[("key", "text", key)], stored, clips, ts)
+            self._show_switch(w["path_reverse_text"], "text", "path_reverse", clips, ts)
+            styles = {curves.value(k["text"].get("path_style"), t) or "rotate" for k, t in zip(clips, ts)}
+            fits = {curves.value(k["text"].get("path_fit"), t) or "none" for k, t in zip(clips, ts)}
             if ("text", "path_angle") in w:
                 w[("text", "path_angle")].setEnabled(styles != {"bend"})
             for key in ("path_margin_a", "path_margin_b"):
                 if ("text", key) in w:
                     w[("text", key)].setEnabled(fits != {"none"})
             w["path_overflow"].setEnabled(fits != {"repeat"})
-        for key in ("flip_h", "flip_v", "path_rotate", "path_loop", "path_reverse"):
-            if key in w:
-                w[key].blockSignals(True)
-                w[key].setChecked(all(bool(k["transform"].get(key)) for k in clips))
-                w[key].blockSignals(False)
         if "look_at" in w:
             aims = {(k.get("camera") or {}).get("look_at") for k in clips}
             box = w["look_at"]
@@ -3310,36 +3296,13 @@ class Inspector(QWidget):
             w["group_anchor"].setTristate(len(vals) > 1)
             w["group_anchor"].setCheckState(Qt.PartiallyChecked if len(vals) > 1 else Qt.Checked if vals.pop() else Qt.Unchecked)
             w["group_anchor"].blockSignals(False)
-        if "fx_through" in w:
-            vals = {bool(k.get("fx_through")) for k in clips}
-            w["fx_through"].blockSignals(True)
-            w["fx_through"].setTristate(len(vals) > 1)
-            w["fx_through"].setCheckState(Qt.PartiallyChecked if len(vals) > 1 else Qt.Checked if vals.pop() else Qt.Unchecked)
-            w["fx_through"].blockSignals(False)
         if "group_matte" in w:
-            for key, field, default in (("group_matte", "on", False), ("group_show", "show", False),
-                                        ("group_body", "body", True), ("group_invert", "invert", False)):
-                vals = {bool((k.get("matte") or {}).get(field, default)) for k in clips}
-                w[key].blockSignals(True)
-                w[key].setTristate(len(vals) > 1)
-                w[key].setCheckState(Qt.PartiallyChecked if len(vals) > 1 else Qt.Checked if vals.pop() else Qt.Unchecked)
-                w[key].blockSignals(False)
-            on = any((k.get("matte") or {}).get("on") for k in clips)
-            for key in ("group_show", "group_body", "group_invert"):
-                self._group_form.setRowVisible(w[key], on)
-        if "mask_on" in w:
-            on = {bool(project.active_mask(k)) for k in clips}
-            w["mask_on"].blockSignals(True)
-            w["mask_on"].setTristate(len(on) > 1)
-            w["mask_on"].setCheckState(Qt.PartiallyChecked if len(on) > 1 else
-                                       (Qt.Checked if on.pop() else Qt.Unchecked))
-            w["mask_on"].blockSignals(False)
-        if "mask_hair" in w:
-            on = {k["mask"].get("hair_on", True) for k in clips if k.get("mask")}
-            w["mask_hair"].blockSignals(True)
-            w["mask_hair"].setTristate(len(on) > 1)
-            w["mask_hair"].setCheckState(Qt.PartiallyChecked if len(on) > 1 else (Qt.Checked if on.pop() else Qt.Unchecked))
-            w["mask_hair"].blockSignals(False)
+            on = any(project.group_matte(k).get("on") for k in clips)
+            for row in self._group_rows:
+                self._group_form.setRowVisible(row, on)
+        if "mask_on" in w and ("key", "mask", "enabled") not in w:       # (no mask yet, in one of them at least)
+            on = {bool(project.active_mask(k)) and curves.on(k["mask"].get("enabled", True), t) for k, t in zip(clips, ts)}
+            self._set_check(w["mask_on"], on)
         if "normalize_on" in w:
             targets = {k.get("normalize") for k in clips}
             w["normalize_on"].setTristate(len({t is None for t in targets}) > 1)
@@ -3378,11 +3341,15 @@ class Inspector(QWidget):
             if ("key", "mask", "kind") in w:
                 self._key_state(w[("key", "mask", "kind")], [k["mask"].get("kind") for k in clips], clips, ts)
         for key, field in (("mask_compound", "compound_id"), ("mask_image", "image"), ("mask_video", "video"),
-                           ("mask_track", "track_id"),
-                           ("mask_matte", "matte")):
+                           ("mask_track", "track_id")):
             if key in w:
-                vals = {(k.get("mask") or {}).get(field, "alpha" if field == "matte" else None) for k in clips}
+                vals = {(k.get("mask") or {}).get(field) for k in clips}
                 self._set_combo(w[key], vals.pop() if len(vals) == 1 else "--")
+        if "mask_matte" in w:
+            stored = [(k.get("mask") or {}).get("matte", "alpha") for k in clips]
+            vals = {curves.value(v, t) for v, t in zip(stored, ts)}
+            self._set_combo(w["mask_matte"], vals.pop() if len(vals) == 1 else "--")
+            self._key_state(w[("key", "mask", "matte")], stored, clips, ts)
         if "mask_invert" in w:
             inv = {bool(curves.value(k["mask"].get("invert", False), t)) for k, t in zip(clips, ts)}
             w["mask_invert"].blockSignals(True)
@@ -3407,6 +3374,23 @@ class Inspector(QWidget):
         btn.setIcon(icons.key_icon(state, color))
         btn.setProperty("key", state)
         btn.setEnabled(any(0 <= t <= k["duration_us"] for k, t in zip(clips, ts)))
+
+    @staticmethod
+    def _set_check(box, values):
+        """A check box (or a pressed button) showing the set of what the clips have: half ticked when they are not alike."""
+        box.blockSignals(True)
+        if isinstance(box, QCheckBox):
+            box.setTristate(len(values) > 1)
+            box.setCheckState(Qt.PartiallyChecked if len(values) > 1 else Qt.Checked if all(values) else Qt.Unchecked)
+        else:
+            box.setChecked(all(values))
+        box.blockSignals(False)
+
+    def _show_switch(self, box, group, key, clips, ts):
+        """Switch group / key of the clips (edit.SWITCHES, or a text's own) in its box, with its ◆."""
+        stored = [k["text"].get(key, False) if group == "text" else edit.switch_param(k, group, key) for k in clips]
+        self._set_check(box, {curves.on(v, t) for v, t in zip(stored, ts)})
+        self._key_state(self.widgets[("key", group, key)], stored, clips, ts)
 
     @staticmethod
     def _set_combo(combo, data):

@@ -2689,7 +2689,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         p.drawPolygon(QPolygonF(box.corners()))
         g = MaskGeo(box, self.mask_of(box.clip))
         path = g.outline()
-        on = g.m.get("enabled", True)
+        on = curves.on(g.m.get("enabled", True), box.t)
         edge = QColor("#fcfe67") if on else QColor(252, 254, 103, 110)
         if g.is_picture():                     # drawn as the clip's own box is (white, the same handles)
             edge = QColor("#ffffff") if on else QColor(255, 255, 255, 110)

@@ -16,7 +16,7 @@ props of a clip c, and the kinds of parameter each takes:
     fxp:<effect>.<name>         a filter's colour, menu, vector,     the same kind; text, menu for words
                                 words or font
 """
-from . import assets, components, fx, rack, textlayout
+from . import assets, components, fx, project, rack, textlayout
 from .i18n import tr
 
 FXP = "fxp:"
@@ -126,7 +126,7 @@ def current(c, prop, t_us):
         p = components.param(c["compound"], pid)
         v = components.value(c, p, t_us)
     elif prop.startswith(components.FX_ON):
-        v = not _effect(c, prop[len(components.FX_ON):]).get("disabled")
+        v = project.effect_on(_effect(c, prop[len(components.FX_ON):]), t_us)
     else:
         eid, _, name = prop.split(":", 1)[1].partition(".")
         e = _effect(c, eid)

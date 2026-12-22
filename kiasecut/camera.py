@@ -23,8 +23,9 @@ FOV = 40.0
 NEAR = 1e-3                                   # (half-heights) a plane nearer than this to the camera is not drawn
 
 
-def on(cam):
-    return bool(cam) and bool(cam.get("on"))
+def on(cam, t=None):
+    """Whether camera cam is switched on at time t of its level (without a time: whether it ever may be)."""
+    return bool(cam) and curves.on(cam.get("on"), t)
 
 
 def is_clip(c):

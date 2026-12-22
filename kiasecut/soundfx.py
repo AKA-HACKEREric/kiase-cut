@@ -1,7 +1,7 @@
 """The sound effects (聲音效果) there are, and where a project keeps them.
 
 An effect entry is {"id", "effect": a key of EFFECTS, "params": {name: number or curve},
-optional "enabled" (default true), "side": {"id": a track or bus of the same level} (the
+optional "enabled" (default true; it can have keyframes), "side": {"id": a track or bus of the same level} (the
 side-chain, for effects that take one)}. A chain is a list of them, applied in order:
 
     clip["sound_effects"]       the clip's own, after its 音量 and fades (keys in clip time)
@@ -355,7 +355,8 @@ def title(e):
 
 
 def active(chain):
-    """The entries of a chain that do something: on, and of a kind there is."""
+    """The entries of a chain that do something: on (or switched by keyframes: soundgraph runs it all along and lets it be heard
+    while it is on), and of a kind there is."""
     return [e for e in chain or () if e.get("enabled", True) and (e.get("effect") in EFFECTS or
                                                                   e.get("effect") == GRAPH and e.get("graph"))]
 
@@ -438,13 +439,16 @@ def every_chain(root):
                     yield c["sound_effects"]
 
 
-def clip_rows(chain):
+def clip_rows(chain, switches=False):
     """((group, name, label, factor, default) of every number of a clip's chain that can be
-    keyframed in the curve editor); group "sfx:<path>"."""
+    keyframed in the curve editor); group "sfx:<path>". switches: the effects' 啟用 instead ("sfxon:<effect id>")."""
     out = []
     entries_of = list(chain or ())
     for i, e in enumerate(entries_of):
         head = tr(title(e)) if len(entries_of) == 1 else f"{tr(title(e))} #{i + 1}"
+        if switches:
+            out.append(("sfxon:" + e["id"], "enabled", tr("聲音 {what}").format(what=f"{head}·{tr('啟用')}"), 1, True))
+            continue
         for path, one in entries([e]):
             if one is e:
                 label, specs = head, EFFECTS.get(e.get("effect"), {}).get("params", [])

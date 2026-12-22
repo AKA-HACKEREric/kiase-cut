@@ -117,7 +117,7 @@ class Box:
         self.w, self.h = self.bw * abs(self.s), self.bh * abs(self.sy)
         self.deg = v("rotation", 0.0)
         self.rot = math.radians(self.deg)
-        self.flip = (-1 if tf.get("flip_h") else 1, -1 if tf.get("flip_v") else 1)
+        self.flip = (-1 if curves.on(tf.get("flip_h"), t) else 1, -1 if curves.on(tf.get("flip_v"), t) else 1)
 
     def x_at(self, cx, pdx=None):
         """The x value that puts its centre at canvas px cx (pdx: its pivot's shift then,

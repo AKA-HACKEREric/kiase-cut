@@ -29,12 +29,14 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _blend_or_mask_keys(c):
-    """Whether a clip has a blend mode, or a mask whose shape or invert has keyframes (a
+    """Whether a clip has a blend mode, a mask whose shape, invert or switch has keyframes, or a flip that has (a
     keyframed font MLT can do: build.py renders such a text frame by frame)."""
     if curves.is_animated(c.get("blend")) or c.get("blend", "normal") != "normal":
         return True
     m = c.get("mask") or {}
-    return curves.is_animated(m.get("kind")) or curves.is_animated(m.get("invert")) or m.get("kind") in ("compound", "image", "video", "track", "path")
+    if any(curves.is_animated((c.get("transform") or {}).get(k)) for k in ("flip_h", "flip_v")):
+        return True
+    return any(curves.is_animated(m.get(k)) for k in ("kind", "invert", "enabled")) or m.get("kind") in ("compound", "image", "video", "track", "path")
 
 
 def needs_renderer(proj):

@@ -21,10 +21,12 @@ def exprs_of(c):
 
 
 def at(c, t_us, names=None):
-    """Clip c as it is drawn t_us into it: the very clip when it has no expressions, else a copy
-    with each expression's number put in, and what its links (racklinks.py) take from the rack."""
+    """Clip c as it is drawn t_us into it: the very clip when it has none of this, else a copy
+    with each expression's number put in, and what its links (racklinks.py) take from the rack - and with its keyframed
+    switches as they are then (project.at_switches)."""
     if c.get("links"):
         c = racklinks.apply(c, names)
+    c = project.at_switches(c, t_us)
     e = exprs_of(c)
     if not e:
         return c

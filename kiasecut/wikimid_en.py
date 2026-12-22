@@ -25,7 +25,7 @@ GUIDES_MID = {
 <li><b>Feather</b>: softens the edge; higher is softer.</li>
 <li><b>Invert</b>: swaps what stays and what goes (to cut a hole, for example).</li>
 <li>Unticking Enable mask only stops the cutting for now and keeps the settings; Remove deletes them.</li>
-<li>Every mask value has its ◆, so the mask can move and grow with keyframes.</li>
+<li>Every mask value has its ◆, so the mask can move and grow with keyframes; "Enable mask" has one too, so the mask can start or stop cutting at a certain time.</li>
 </ul>
 <h3>Other places masks are used</h3>
 <ul>

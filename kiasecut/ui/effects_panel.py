@@ -34,7 +34,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QFrame, QGr
                                QPlainTextEdit, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from .. import theme
-from .. import assets, components, curves, edit, fx, gizmos, menugroups, nodegraph, racklinks
+from .. import assets, components, curves, edit, fx, gizmos, menugroups, nodegraph, project, racklinks
 from ..i18n import N_, tr
 from .colorpick import pick_color, qcolor, rgba
 from .inspector import (MASK_NAMES, PARAMS, ComboBox, Inspector, SpinBox, hard_limits, key_button, kind_tag,
@@ -415,16 +415,21 @@ class EffectsPanel(QWidget):
         rl = QHBoxLayout(row)
         rl.setContentsMargins(0, 0, 0, 4)
         on = QCheckBox(tr("套用至背景"))
-        set_checks(on, [bool(b.get("on")) for b in bs])
+        set_checks(on, [curves.on(b.get("on")) for b in bs])
         on.setToolTip(tr("效果作用在片段下面的畫面上（只在片段的形狀範圍內），像毛玻璃；不一定要用模糊"))
         on.clicked.connect(lambda _=False: self._now(self.backdropChosen, on.checkState() == Qt.Checked, None))
         rl.addWidget(on)
+        rl.addWidget(self._key_button("backdrop", "on"))
         hide = QCheckBox(tr("隱藏本體"))
         set_checks(hide, [bool(b.get("hide")) or not k.get("asset") for b, k in zip(bs, clips)])
         hide.setEnabled(own and all(b.get("on") for b in bs))
         hide.setToolTip(tr("不畫出片段本身，只留下背景的效果") if own else tr("圖片、影片、文字和複合片段套用至背景時一定會隱藏本體"))
         hide.clicked.connect(lambda _=False: self._now(self.backdropChosen, None, hide.checkState() == Qt.Checked))
         rl.addWidget(hide)
+        hide_key = self._key_button("backdrop", "hide")
+        rl.addWidget(hide_key)
+        if not own:                                 # (always hidden: nothing to switch. Not setVisible(True): shown without a parent
+            hide_key.hide()                         # it would be a window of its own for a moment and take the keys)
         rl.addStretch(1)
         self.widgets["backdrop"] = (on, hide)
         return row
@@ -450,12 +455,13 @@ class EffectsPanel(QWidget):
         head.addWidget(fold)
         es = [k["effects"][index] for k in self.clips]           # this effect of each clip
         on = QCheckBox((tr(e["name"]) if e.get("name") and e["filter"] == fx.PATHFX else fx.words(d, d.name)) + (tr("：{name}").format(name=dict(self.vfx_nodes).get(e["vfx"], "")) if e.get("vfx") else ""))
-        set_checks(on, [not x.get("disabled") for x in es])
+        set_checks(on, [project.effect_on(x) for x in es])
         on.setToolTip(fx.words(d, d.description) or tr("開／關這個效果"))
         on.clicked.connect(lambda _=False, eid=e["id"]: self._now(self.enabledChosen, eid, on.checkState() == Qt.Checked))
         self._check_menu(on, components.FX_ON + e["id"])
         self.widgets[("on", e["id"])] = on
         head.addWidget(on, 1)
+        head.addWidget(self._key_button("fxon:" + e["id"], "on"))
         for text, tip, fn in (("↑", N_("往前（先套用）"), lambda _=False, eid=e["id"]: self._now(self.moveRequested, eid, -1)),
                               ("↓", N_("往後"), lambda _=False, eid=e["id"]: self._now(self.moveRequested, eid, 1)),
                               ("✕", N_("移除這個效果"), lambda _=False, eid=e["id"]: self._now(self.removeRequested, eid))):
@@ -464,7 +470,7 @@ class EffectsPanel(QWidget):
             b.setToolTip(tr(tip))
             b.clicked.connect(fn)
             head.addWidget(b)
-        b_up, b_down = head.itemAt(3).widget(), head.itemAt(4).widget()
+        b_up, b_down = head.itemAt(4).widget(), head.itemAt(5).widget()
         b_up.setEnabled(index > 0)
         b_down.setEnabled(index < count - 1)
         lay.addLayout(head)
@@ -1281,8 +1287,22 @@ class EffectsPanel(QWidget):
             return
         ts = [edit.time_in(t_us, k["start_us"], fps) for k in pics]
         w = self.widgets
+        if "backdrop" in w:                         # 套用至背景, 隱藏本體 (each clip's at its own time)
+            at = [(k, t) for k, t in zip(pics, ts) if k["type"] != "filter"]
+            for box, key in zip(w["backdrop"], ("on", "hide")):
+                stored = [edit.switch_param(k, "backdrop", key) for k, _t in at]
+                box.blockSignals(True)
+                set_checks(box, [curves.on(v, t) or key == "hide" and not k.get("asset") for v, (k, t) in zip(stored, at)])
+                box.blockSignals(False)
+                Inspector._key_state(w[("key", "backdrop", key)], stored, *([list(x) for x in zip(*at)] or ([], [])))
         for i, e in enumerate(c.get("effects") or []):
             es = [k["effects"][i] for k in pics]
+            if ("on", e["id"]) in w:
+                stored = [edit.switch_param(k, "fxon:" + x["id"], "on") for k, x in zip(pics, es)]
+                w[("on", e["id"])].blockSignals(True)
+                set_checks(w[("on", e["id"])], [curves.on(v, t) for v, t in zip(stored, ts)])
+                w[("on", e["id"])].blockSignals(False)
+                Inspector._key_state(w[("key", "fxon:" + e["id"], "on")], stored, pics, ts)
             d = fx.def_of(e)
             xgroup = "fxmix:" + e["id"]
             stored = [x.get("mix", 1.0) for x in es]

@@ -264,7 +264,7 @@ class GroupLayerTests(unittest.TestCase):
         from types import SimpleNamespace
         from kiasecut.ui.main_window import MainWindow
         h = edit.History(self.p)
-        win = SimpleNamespace(container=lambda *_: self.p,
+        win = SimpleNamespace(container=lambda *_: self.p, key_times=lambda ids: dict.fromkeys(ids, 0),
                               apply=lambda label, fn: h.do(label, fn))
         MainWindow.toggle_group_matte(win, [self.g["id"], "c1"])
         self.assertTrue(self.g["matte"]["on"])
@@ -448,7 +448,7 @@ class GroupInspectorTests(unittest.TestCase):
         got = []
         ins.groupMatteChosen.connect(lambda ids, fields: got.append(fields))
         ins.show_clips([g], 0, 30)
-        shown = lambda key: ins._group_form.isRowVisible(ins.widgets[key])
+        shown = lambda key: ins._group_form.isRowVisible(ins.widgets[key].parentWidget())        # (a row: the box and its ◆)
         self.assertTrue(shown("group_matte"))
         self.assertFalse(shown("group_invert"))                              # the mask is off: not offered
         self.assertFalse(shown("group_show"))

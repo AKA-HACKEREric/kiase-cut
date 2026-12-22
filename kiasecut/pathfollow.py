@@ -88,7 +88,7 @@ def _frame(path_clip, tp, W, H):
     sx = v("scale", 1.0)
     sy = curves.value(tf.get("scale_y", tf.get("scale", 1.0)), tp)
     return QTransform().translate(*project.centre_px(tf, tp, W, H)).rotate(v("rotation", 0.0)) \
-        .scale(sx * (-1 if tf.get("flip_h") else 1), sy * (-1 if tf.get("flip_v") else 1))
+        .scale(sx * (-1 if curves.on(tf.get("flip_h"), tp) else 1), sy * (-1 if curves.on(tf.get("flip_v"), tp) else 1))
 
 
 def along(progress, loop=False, reverse=False):
@@ -138,10 +138,12 @@ def progress_near(path_clip, pt, tp, W, H):
 
 def _moving(c):
     tf = c.get("transform") or {}
-    return any(curves.is_animated(tf.get(k)) for k in MOVING + ("path_progress", "path_shift")) or tf.get("scale_link") is False
+    return any(curves.is_animated(tf.get(k)) for k in MOVING + parenting.FLIPS + ("path_progress", "path_shift")) \
+        or tf.get("scale_link") is False
 
 
 TURNED = ("z", "rot_x", "rot_y")
+SWITCHES = ("path_rotate", "path_loop", "path_reverse")     # (each can have keyframes)
 
 
 def _in_space(p):
@@ -153,8 +155,8 @@ def _in_space(p):
 def _local(p, tp, u, qp):
     """(u, v) px from the middle of path clip p's flat picture of its outline's point `u` of the way along (scaled and flipped as drawn)."""
     tf = p.get("transform") or {}
-    sx = curves.value(tf.get("scale", 1.0), tp) * (-1 if tf.get("flip_h") else 1)
-    sy = curves.value(tf.get("scale_y", tf.get("scale", 1.0)), tp) * (-1 if tf.get("flip_v") else 1)
+    sx = curves.value(tf.get("scale", 1.0), tp) * (-1 if curves.on(tf.get("flip_h"), tp) else 1)
+    sy = curves.value(tf.get("scale_y", tf.get("scale", 1.0)), tp) * (-1 if curves.on(tf.get("flip_v"), tp) else 1)
     q = qp.pointAtPercent(min(1.0, max(0.0, u)))
     return q.x() * sx, q.y() * sy
 
@@ -180,12 +182,13 @@ def _apply_space(c, p, W, H, fps, qp):
     ↻ 跟隨旋轉 looks the way it goes (its target a step ahead along the path's direction)."""
     tf = c["transform"]
     base = {k: tf.get(k, 0.0) for k in ("x", "y", "z")}
-    loop, back = bool(tf.get("path_loop")), bool(tf.get("path_reverse"))
     look = bool(tf.get("path_rotate")) and camera.is_clip(c)
+    turned = any(curves.is_animated(tf.get(k)) for k in SWITCHES)
     s = H / 2.0
 
     def at(t):
-        u = along(curves.value(tf.get("path_progress", 0.0), t), loop, back)
+        back = curves.on(tf.get("path_reverse"), t)
+        u = along(curves.value(tf.get("path_progress", 0.0), t), curves.on(tf.get("path_loop"), t), back)
         tp = c["start_us"] + t - p["start_us"]
         shift = curves.value(tf.get("path_shift", 0.0), t) * H / 1080.0
         here, way = point_in_space(p, u, tp, W, H, qp, shift)
@@ -195,11 +198,16 @@ def _apply_space(c, p, W, H, fps, qp):
                "z": here[2] / s + curves.value(base["z"], t)}
         ahead = None
         if look:
+            if not curves.on(tf.get("path_rotate"), t):          # (switched off here by a keyframe: it looks where it does by itself)
+                own = c.get("camera") or {}
+                if any(k in own for k in ("tx", "ty", "tz")):
+                    return pos, {k: curves.value(own.get(k, 0.0), t) for k in ("tx", "ty", "tz")}
+                way = camera._rot(*(curves.value(tf.get(k, 0.0), t) for k in ("rot_x", "rot_y", "rotation")))[:, 2]
             w = np.array([pos["x"] * W / 2.0, -pos["y"] * s, pos["z"] * s]) + way * s
             ahead = camera._units(w, W, H, "t")
         return pos, ahead
     dur = max(int(c.get("duration_us") or 0), 1)
-    still = not _moving(p) and not any(curves.is_animated(tf.get(k)) for k in ("path_progress", "path_shift", "x", "y", "z")) \
+    still = not turned and not _moving(p) and not any(curves.is_animated(tf.get(k)) for k in ("path_progress", "path_shift", "x", "y", "z")) \
         and not any(curves.is_animated((p.get("transform") or {}).get(k)) for k in TURNED)
     times = [0] if still else None
     if times is None:
@@ -229,12 +237,12 @@ def _apply(c, p, W, H, fps):
         return
     turn = bool(tf.get("path_rotate"))
     rot = tf.get("rotation", 0.0)
-    loop, back = bool(tf.get("path_loop")), bool(tf.get("path_reverse"))
-    still = not curves.is_animated(tf.get("path_progress")) and not curves.is_animated(tf.get("path_shift")) and not _moving(p) and not curves.is_animated(bx) \
+    still = not any(curves.is_animated(tf.get(k)) for k in SWITCHES) and not curves.is_animated(tf.get("path_progress")) and not curves.is_animated(tf.get("path_shift")) and not _moving(p) and not curves.is_animated(bx) \
         and not curves.is_animated(by) and not (turn and curves.is_animated(rot))
 
     def at(t):
-        u = along(curves.value(tf.get("path_progress", 0.0), t), loop, back)
+        back, turn = curves.on(tf.get("path_reverse"), t), curves.on(tf.get("path_rotate"), t)
+        u = along(curves.value(tf.get("path_progress", 0.0), t), curves.on(tf.get("path_loop"), t), back)
         tp = c["start_us"] + t - p["start_us"]
         pt = point_at(p, u, tp, W, H, qp)
         shift = curves.value(tf.get("path_shift", 0.0), t) * H / 1080.0

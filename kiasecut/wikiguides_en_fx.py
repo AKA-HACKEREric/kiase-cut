@@ -77,12 +77,13 @@ GUIDES_FX = {
 <ul>
 <li>Numbers and colors change gradually between keyframes; colors are blended.</li>
 <li>Values that cannot change gradually, such as tick boxes, menus, text and pictures, stay until the next keyframe.</li>
+<li>Switches can be keyframed too: Enable mask, an effect's own on/off, Apply to backdrop, Hide the clip itself, Flip, a followed path's turn / loop / reverse, a group's "Bottom object is the mask" and the boxes under it, effects passing through a compound clip, a camera's and a solid's Enable, Advanced lighting, light and 3D shadows, and a sound effect's on/off. Press ◆ first to keep whether it is on now, then go to where it should change and click the box.</li>
 <li>Adjust the pace of the change (ease in and out, bounce and so on) in the "Keyframe curves" panel. The curve editor works like the timeline: the wheel scrolls up and down, Ctrl+wheel zooms, and middle-drag moves.</li>
 </ul>
 <h3>More</h3>
 <ul>
 <li>With several clips selected, changing a value or adding a keyframe applies to all of them.</li>
-<li>Effect parameters work the same way: number and color fields in the Effects panel have a ◆. Curve and gradient fields themselves cannot be keyframed.</li>
+<li>Effect parameters work the same way: number and color fields in the Effects panel have a ◆, and the ◆ beside an effect's name is for switching the whole effect on and off. Curve and gradient fields themselves cannot be keyframed.</li>
 <li>The Global parameters panel holds parameters you define yourself, which can be bound to the parameters of several clips and adjusted together.</li>
 </ul>
 <h3>Try it yourself</h3>

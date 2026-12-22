@@ -496,7 +496,7 @@ class LayerRow(QWidget):
                          else tr("群組的遮罩：裁切它上面的圖層"))
             m.setStyleSheet("color: #c9a0ff; border: 1px solid #6a5090; border-radius: 0; padding: 0 3px;")
             lay.addWidget(m)
-        elif opened is not None and (c.get("matte") or {}).get("on"):
+        elif opened is not None and project.group_matte(c).get("on"):
             m = QLabel("◐")
             m.setToolTip(tr("最下面的物件當遮罩"))
             m.setStyleSheet("color: #c9a0ff;")
@@ -735,14 +735,14 @@ class LayerPanel(QWidget):
         entries = []                                      # [(clip, track, depth, parent, locked, opened, shown, mask)] in list order
 
         def walk(holder, depth, parent, at_us, locked):
-            masked = parent and (holder.get("matte") or {}).get("on")
+            masked = parent and project.group_matte(holder).get("on")
             bottom = next(iter(project.matte_tracks(holder["tracks"])), None) if masked else None
             for c in edit.layers(holder):
                 t = tracks[c["id"]]
                 lock = locked or project.locked(t)
                 opened = c["id"] in self.opened if project.is_group(c) else None
                 entries.append((c, t, depth, parent, lock, opened, c["start_us"] <= at_us < c["start_us"] + c["duration_us"],
-                                holder["matte"] if t is bottom else None))
+                                project.group_matte(holder) if t is bottom else None))
                 if opened:                                  # (its clips' times are its own)
                     walk(c, depth + 1, c["id"], at_us - c["start_us"], lock)
         walk(level, 0, "", 0, False)
@@ -886,7 +886,7 @@ class LayerPanel(QWidget):
         it.setData(TRACK, (t["id"], {"hidden": bool(t.get("hidden")), "locked": bool(t.get("locked"))}))
         it.setData(PARENT, parent)
         it.setData(KIND, c["type"])
-        it.setData(MATTE, {k: bool((c.get("matte") or {}).get(k)) for k in ("on", "invert")}
+        it.setData(MATTE, {k: bool(project.group_matte(c).get(k)) for k in ("on", "invert")}
                    if project.is_group(c) else None)
         flags = it.flags()
         it.setFlags(flags & ~Qt.ItemIsSelectable if lock else flags | Qt.ItemIsSelectable)

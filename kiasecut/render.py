@@ -1305,7 +1305,7 @@ class Renderer:
     def pathfx_picture(self, c, make, bw, bh, tw, t, fps=30.0, size=None, after=None):
         """(picture, rect) of clip c with its 路徑效果s worked on its outlines (make() gives them, centred on the frame bw x bh), or None
         when it has none (or make() gives nothing). The outlines keep each of their own colours; rect is where the picture goes."""
-        fxs = [e for e in c.get("effects") or [] if e.get("filter") == project.PATH_FILTER and not e.get("disabled")]
+        fxs = [e for e in c.get("effects") or [] if e.get("filter") == project.PATH_FILTER and project.effect_on(e, t)]
         layers = make() if fxs else None
         if not layers:
             return None
@@ -1841,7 +1841,7 @@ class Renderer:
         if kind == masks.PATH:                           # 路徑: the path drawn as a picture over the mask's frame
             paths = curves.value(mask.get("paths"), t)
             w, h = mask.get("pth_w") or 1000, mask.get("pth_h") or 1000
-            hair = mask.get("hair") if mask.get("hair_on", True) else None          # (髮絲: the soft fringe AI 去背 made)
+            hair = mask.get("hair") if curves.on(mask.get("hair_on", True), t) else None          # (髮絲: the soft fringe AI 去背 made)
             return {"path": paths or [], "width": w, "height": h, "hair": hair,
                     "feather": max(0.0, curves.value(mask.get("feather", 0.0), t))} if paths else None
         if kind == "image":
@@ -2126,7 +2126,7 @@ class Renderer:
             for c in reversed(clips_at(track["clips"], t_us, fps)):
                 if camera.is_clip(c):
                     return camera.from_clip(c, project.stepped(c, t_us - c["start_us"]))
-        if camera.on(cam):
+        if camera.on(cam, t_us):
             return cam
         return {"on": True} if self._has_camera_clips(tracks) else cam
 
@@ -2236,7 +2236,7 @@ class Renderer:
         outer, self.track_ctx = self.track_ctx, (tracks, W, H, t_us)     # (what a 軌道 source reads)
         try:
             cam = self.level_camera(cam, tracks, fps, t_us)
-            if camera.on(cam) and isinstance(p.device(), QImage):
+            if camera.on(cam, t_us) and isinstance(p.device(), QImage):
                 self.draw_scene(p, cam, tracks, W, H, fps, t_us, px_per_unit)
             else:
                 self._draw_tracks(p, tracks, W, H, fps, t_us, px_per_unit)
@@ -2251,15 +2251,16 @@ class Renderer:
             for c in clips_at(track["clips"], t_us, fps) if transitions.FLAG not in track else transitions.shown(track, t_us, fps, W, H, self.compounds):
                 if on_frame(c, t_us, fps) and (not c.get("matte_only") or c["id"] in self._matte_ok):
                     try:
-                        ghost = ghosts.plan(c, t_us, fps) if isinstance(p.device(), QImage) and c.get("effects") else None
+                        now = project.at_switches(c, t_us - c["start_us"])     # (its effects switched by keyframes: which are on)
+                        ghost = ghosts.plan(now, t_us, fps) if isinstance(p.device(), QImage) and c.get("effects") else None
                         if ghost:
                             self.draw_ghosts(p, c, ghost, W, H, fps, t_us, px_per_unit)
                             continue
-                        times = project.shutter_times(c, t_us, fps) if isinstance(p.device(), QImage) else None
+                        times = project.shutter_times(now, t_us, fps) if isinstance(p.device(), QImage) else None
                         if times:
                             self.draw_blurred(p, c, times, W, H, fps, px_per_unit)
                             continue
-                        quiet = project.denoise_times(c, t_us, fps) if isinstance(p.device(), QImage) else None
+                        quiet = project.denoise_times(now, t_us, fps) if isinstance(p.device(), QImage) else None
                         if quiet:
                             self.draw_denoised(p, c, *quiet, W, H, fps, px_per_unit)
                             continue
@@ -2554,7 +2555,7 @@ class Renderer:
         elif kind in ("compound", "group"):
             dur = self.clip_dur or c.get("duration_us")        # (the outermost clip: its LFOs fade out at its end)
             comp = components.content(c, t, dur, names=self.names) if kind == "compound" else group_content(c, W, H)
-            if kind == "compound" and camera.on(c.get("camera")):          # 攝影機 (camera.py): the clip's own
+            if kind == "compound" and camera.on(c.get("camera"), project.source_time(c, t)):          # 攝影機 (camera.py): the clip's own
                 comp = dict(comp, camera=c["camera"])
             cw, ch = comp["width"], comp["height"]
             fw0, fh0 = comp.get("fit_as") or (cw, ch)     # (a component an auto layout made bigger: at the scale of its own size)
@@ -2657,7 +2658,7 @@ class Renderer:
         p.setCompositionMode(BLEND_OPS.get(curves.value(c.get("blend", "normal"), t), QPainter.CompositionMode_SourceOver))
         p.translate(*project.centre_px(project.placed_tf(c, t, W, H), t, W, H))       # (中心點: about its pivot)
         p.rotate(v("rotation", 0.0))                       # clockwise on a y-down canvas
-        p.scale(sx * (-1 if tf.get("flip_h") else 1), sy * (-1 if tf.get("flip_v") else 1))
+        p.scale(sx * (-1 if curves.on(tf.get("flip_h"), t) else 1), sy * (-1 if curves.on(tf.get("flip_v"), t) else 1))
         mask = self.clip_mask(c, t)
         feather = curves.value(mask.get("feather", 0.0), t) if mask else 0.0
         if mask and (feather > 1e-3 or self.matte_compound(mask, t)):
@@ -2858,7 +2859,7 @@ class Renderer:
         """Apply a chain of effects to img (QImage ARGB32 premultiplied, unit of its px per canvas
         px) at clip time t; each effect's own mask (clip-local, through world transform wt)
         limits where it shows, its 混合程度 how much."""
-        todo = [e for e in effects if not e.get("disabled") and e.get("filter") not in project.PLACE_FILTERS]
+        todo = [e for e in effects if project.effect_on(e, t) and e.get("filter") not in project.PLACE_FILTERS]
         eng = self.engine() if todo else None
         if eng is None:
             return img
@@ -3103,7 +3104,7 @@ def backdrop_reach(effects, unit, H, t):
     canvas's height); None: not known (an effect not known to work on a part of the picture)."""
     reach = 0.0
     for e in effects:
-        if e.get("disabled") or e.get("filter") in project.PLACE_FILTERS:
+        if not project.effect_on(e) or e.get("filter") in project.PLACE_FILTERS:
             continue
         k = BACKDROP_REACH.get(e.get("filter"))
         d = fx.get(e["filter"]) if k is not None else None
@@ -3338,8 +3339,8 @@ def clip_world(c, t, W, H):
     tf = c.get("transform") or {}
     v = lambda k, d: curves.value(tf.get(k, d), t)
     return QTransform().translate(*project.centre_px(project.placed_tf(c, t, W, H), t, W, H)).rotate(v("rotation", 0.0)) \
-        .scale(v("scale", 1.0) * (-1 if tf.get("flip_h") else 1),
-               curves.value(tf.get("scale_y", tf.get("scale", 1.0)), t) * (-1 if tf.get("flip_v") else 1))
+        .scale(v("scale", 1.0) * (-1 if curves.on(tf.get("flip_h"), t) else 1),
+               curves.value(tf.get("scale_y", tf.get("scale", 1.0)), t) * (-1 if curves.on(tf.get("flip_v"), t) else 1))
 
 
 class SvgDraw:

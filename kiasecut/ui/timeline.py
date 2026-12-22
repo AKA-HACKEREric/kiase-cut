@@ -3751,7 +3751,7 @@ class Timeline(_Surface):
                 items += [None, (tr("匯出靜態片段圖片（{n} 張）…").format(n=n) if n > 1 else tr("匯出靜態片段圖片…"),
                                  "export_stills")]
             if project.is_group(c):
-                m = c.get("matte") or {}
+                m = project.group_matte(c, edit.time_in(self.pos / self.fps * US, edit.abs_start(self.proj, c["id"]), self.fps))
                 head = [(tr("摺疊群組") if self.is_open(c) else tr("展開群組"), "fold"), (tr("解散群組"), "ungroup"),
                         (tr("設為獨立（不再共用）"), "unique"),
                         (tr("✓ 最下面的物件當遮罩") if m.get("on") else tr("最下面的物件當遮罩"), "group_matte"),

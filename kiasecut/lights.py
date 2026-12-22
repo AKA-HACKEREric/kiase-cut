@@ -39,9 +39,9 @@ def new_settings(kind):
     return out
 
 
-def shaded(c, key):
-    """Whether clip c of a scene casts ("cast") / receives ("receive") shadows: every clip does, unless it says not."""
-    return bool((c.get("shade") or {}).get(key, True))
+def shaded(c, key, t=0):
+    """At clip time t, whether clip c of a scene casts ("cast") / receives ("receive") shadows: every clip does, unless it says not."""
+    return curves.on((c.get("shade") or {}).get(key, True), t)
 
 
 def new_transform(kind):
@@ -60,12 +60,12 @@ def read(c, t, W, H):
     light, tf = c.get("light") or {}, c.get("transform") or {}
     v = lambda d, key, default: float(curves.value(d.get(key, default), t))
     power = max(0.0, v(light, "power", 100.0)) / 100.0
-    colour = np.clip(np.array((list(light.get("color") or [1.0, 1.0, 1.0]) + [1.0] * 3)[:3], float), 0.0, 1.0) ** 2.2
+    colour = np.clip(np.array((list(curves.value(light.get("color"), t) or [1.0, 1.0, 1.0]) + [1.0] * 3)[:3], float), 0.0, 1.0) ** 2.2
     s = H / 2.0
     place = (v(tf, "x", 0.0) * W / 2.0, -v(tf, "y", 0.0) * s, v(tf, "z", 0.0) * s)
     forward = camera._rot(v(tf, "rot_x", 0.0), v(tf, "rot_y", 0.0), v(tf, "rotation", 0.0))[:, 2]
     return {"kind": light.get("kind", "sun"), "color": tuple(colour * power), "place": place, "to": tuple(-forward),
-            "shadow": bool(light.get("shadow")) and power > 0,
+            "shadow": curves.on(light.get("shadow"), t) and power > 0,
             "darkness": min(1.0, max(0.0, v(light, "darkness", DARKNESS) / 100.0)),
             "softness": max(0.0, v(light, "softness", SOFTNESS)) * H / 1080.0}
 

@@ -70,6 +70,11 @@ def value(p, t):
     return bez(a[1], a[1] + a[5], b[1] + b[3], b[1])
 
 
+def on(p, t=None):
+    """Whether switch p (true / false, or keyframes of it) is on at t. Without a time a keyframed one counts as on: it may be."""
+    return bool(value(p, t)) if t is not None else bool(p)
+
+
 EXTRAPS = ("loop", "pingpong", "linear")
 
 

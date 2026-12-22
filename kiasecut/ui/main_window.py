@@ -264,7 +264,7 @@ def same_group(c, other, group):
     """The group of clip other that matches group of clip c: itself, or for a filter's
     parameters (fx:<effect id>, fxmask:, fxmix:) the same filter at the same place among other's
     filters of that kind; None when other has none."""
-    if not group.startswith(("fx:", "fxmask:", "fxmix:", "fxsrc:", "fxnode:")):
+    if not group.startswith(("fx:", "fxon:", "fxmask:", "fxmix:", "fxsrc:", "fxnode:")):
         return group
     kind, eid = group.split(":", 1)
     eid, colon, name = eid.partition(":")                 # (fxsrc:<effect id>:<colour param>, fxnode:<effect id>:<node id>)
@@ -288,7 +288,7 @@ def group_holder(c, group, create=False):
     "place:<param id>" for where a component's picture sits)."""
     if group.startswith("place:") and not create:
         return (c.get("places") or {}).get(group[6:]) or {}
-    if group.startswith(("fx:", "fxmask:", "fxmix:", "fxsrc:", "fxnode:", "place:", "tvar:", "sfx:")):
+    if group.startswith(("fx:", "fxon:", "fxmask:", "fxmix:", "fxsrc:", "fxnode:", "place:", "tvar:", "sfx:", "sfxon:")):
         try:
             return edit.holder(c, group)
         except edit.EditError:
@@ -671,12 +671,12 @@ class MainWindow(QMainWindow):
         mp.maskCutRequested.connect(self.do_ai_cut)
         mp.maskInvertChosen.connect(lambda ids, on: self.apply_each_timed("反轉遮罩", edit.set_mask_invert, ids, on))
         mp.maskEnabledChosen.connect(
-            lambda ids, on: self.apply_each("啟用遮罩" if on else "停用遮罩", edit.set_mask_enabled, ids, on))
-        mp.maskHairChosen.connect(lambda ids, on: self.apply_each("髮絲", edit.set_mask_hair, ids, on))
+            lambda ids, on: self.apply_each_timed("啟用遮罩" if on else "停用遮罩", edit.set_mask_enabled, ids, on))
+        mp.maskHairChosen.connect(lambda ids, on: self.apply_each_timed("髮絲", edit.set_mask_hair, ids, on))
         mp.maskCompoundChosen.connect(lambda ids, kid: (self._release_mask_media(ids), self.apply_each(
             "遮罩複合片段", lambda lvl, cid: edit.set_mask_compound(lvl, cid, kid, self.proj["compounds"].get(kid)), ids)))
-        mp.maskMatteChosen.connect(lambda ids, matte: self.apply_each(
-            "遮罩類型", lambda lvl, cid: edit.set_mask_compound(lvl, cid, matte=matte), ids))
+        mp.maskMatteChosen.connect(lambda ids, matte: self.apply_each_timed(
+            "遮罩類型", lambda lvl, cid, t: edit.set_mask_compound(lvl, cid, matte=matte, t=t), ids))
         mp.mattePreviewChosen.connect(lambda _on: self._matte_preview_changed(force=True))
         mp.ghostChosen.connect(self.set_mask_ghost)
         mp.maskImageChosen.connect(self.on_mask_image)
@@ -709,12 +709,11 @@ class MainWindow(QMainWindow):
         ins.channelsChosen.connect(lambda ids, m: self.apply_each("聲道", edit.set_channels, ids, m))
         ins.eqChosen.connect(lambda ids, d: self.apply_each("等化器", lambda lvl, cid: edit.set_eq(lvl, cid, **d), ids))
         ins.audioStreamChosen.connect(lambda ids, n: self.apply_each("音軌", edit.set_audio_stream, ids, n))
-        ins.groupMatteChosen.connect(lambda ids, fields: self.apply_each(
-            "群組遮罩", lambda lvl, cid: edit.set_group_matte(lvl, cid, **fields), ids))
+        ins.groupMatteChosen.connect(lambda ids, fields: self.apply_each_timed(
+            "群組遮罩", lambda lvl, cid, t: edit.set_group_matte(lvl, cid, **fields, t=t), ids))
         ins.groupAnchorChosen.connect(lambda ids, on: self.apply_each(
             "中心點跟隨最下層物件", lambda lvl, cid: edit.set_group_anchor(lvl, cid, on), ids))
-        ins.throughChosen.connect(lambda ids, on: self.apply_each(
-            "效果穿透", lambda lvl, cid: edit.set_fx_through(lvl, cid, on), ids))
+        ins.throughChosen.connect(lambda ids, on: self.apply_each_timed("效果穿透", edit.set_fx_through, ids, on))
         ins.anchorGridRequested.connect(self.preview.anchor_grid)
         ins.pathFollowChosen.connect(self.on_path_follow)
         ins.lookAtChosen.connect(self.on_look_at)
@@ -842,7 +841,7 @@ class MainWindow(QMainWindow):
         ef.removeRequested.connect(lambda ids, eid: self.fx_each(
             "移除效果", ids, eid, lambda lvl, cid, e: edit.remove_effect(lvl, cid, e, drop_empty=self.editing_static())))
         ef.enabledChosen.connect(lambda ids, eid, on: self.fx_each(
-            "啟用效果" if on else "停用效果", ids, eid, lambda lvl, cid, e: edit.set_effect_enabled(lvl, cid, e, on)))
+            "啟用效果" if on else "停用效果", ids, eid, lambda lvl, cid, e: edit.set_effect_enabled(lvl, cid, e, on, self.clip_time(cid))))
         ef.moveRequested.connect(lambda ids, eid, d: self.fx_each(
             "調整效果順序", ids, eid, lambda lvl, cid, e: edit.move_effect(lvl, cid, e, d)))
         ef.effectDropped.connect(self.effect_dropped)
@@ -6390,9 +6389,10 @@ class MainWindow(QMainWindow):
         groups = [c for c in (edit.find(self.container(), k)[1] for k in ids) if project.is_group(c)]
         if not groups:
             return
-        on = not all((g.get("matte") or {}).get(field) for g in groups)
+        times = self.key_times([g["id"] for g in groups])
+        on = not all(project.group_matte(g, times[g["id"]]).get(field) for g in groups)
         self.apply(MainWindow.MATTE_UNDO[field, bool(on)],
-                   lambda lvl: [edit.set_group_matte(lvl, g["id"], **{field: on}) for g in groups])
+                   lambda lvl: [edit.set_group_matte(lvl, g["id"], **{field: on}, t=times[g["id"]]) for g in groups])
 
     def toggle_group_anchor(self, ids):
         """中心點跟隨最下層物件 from a menu: on for the groups when any is off, else off."""
@@ -7620,9 +7620,9 @@ class MainWindow(QMainWindow):
             got = pathfollow.progress_near(path, QPointF(pt.x() - ox, pt.y() - oy), t, W, H)
             if got is None:
                 return None
-            if tf.get("path_reverse"):
+            if curves.on(tf.get("path_reverse"), ct):
                 got = 1.0 - got
-            if tf.get("path_loop"):                           # (it stays on the lap it is on, or goes into the next)
+            if curves.on(tf.get("path_loop"), ct):                           # (it stays on the lap it is on, or goes into the next)
                 now = curves.value(tf.get("path_progress", 0.0), ct)
                 got += round(now - got)
             return got
@@ -8284,7 +8284,7 @@ class MainWindow(QMainWindow):
             m = next((e.get("mask") for e in sel.get("effects") or () if e.get("id") == eid and e.get("enabled", True)), None)
         else:
             return None
-        if not m or m.get("enabled", True) is False:
+        if not m or not curves.on(m.get("enabled", True), self.clip_time(sel["id"])):
             return None
         return {"clip": sel["id"], "opacity": self.mask_panel.ghost_opacity, "effect": eid}
 
@@ -10982,8 +10982,9 @@ class MainWindow(QMainWindow):
         """套用至背景 / 隱藏本體 for clips ids (a filter clip has none)."""
         level = self.container()
         ids = [cid for cid in ids if edit.find(level, cid)[1]["type"] != "filter"]
+        times = self.key_times(ids)
         self.apply((tr("套用至背景") if on else tr("取消套用至背景") if on is not None else tr("隱藏本體")) + many(ids),
-                   lambda lvl: [edit.set_backdrop(lvl, cid, on, hide) for cid in ids])
+                   lambda lvl: [edit.set_backdrop(lvl, cid, on, hide, times[cid]) for cid in ids])
 
     def browse_effect(self, ids):
         start = self.ulib.mirror("filters") if self.ulib else ""

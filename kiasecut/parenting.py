@@ -25,7 +25,7 @@ TURN = ("rot_x", "rot_y", "rotation")
 SIZE = ("scale", "scale_y")
 KEYS = PLACE + TURN + SIZE
 FLIPS = ("flip_h", "flip_v")
-MOVES = KEYS + ("pivot_x", "pivot_y", "anchor_x", "anchor_y")
+MOVES = KEYS + FLIPS + ("pivot_x", "pivot_y", "anchor_x", "anchor_y")
 MAX_KEYS = 4000
 
 
@@ -104,7 +104,7 @@ def read(tf, t):
     out = {k: v(k, 0.0) for k in PLACE + TURN}
     out["scale"] = v("scale", 1.0)
     out["scale_y"] = float(curves.value(tf.get("scale_y", tf.get("scale", 1.0)), t))
-    out.update({k: bool(tf.get(k)) for k in FLIPS})
+    out.update({k: curves.on(tf.get(k), t) for k in FLIPS})
     return out
 
 
@@ -278,7 +278,11 @@ def _convert(tf, fn, W, H):
             made = {name: {"keys": [[t, round(r[name], 6), 0.0, 0.0, 0.0, 0.0] for t, r in zip(times, rows)]} for name in names}
             tf.update(made)
     for k in FLIPS:
-        if new[k] or k in tf:
+        if curves.is_animated(tf.get(k)):
+            if bool(new[k]) != bool(base[k]):          # (a mirrored parent: the other way round at every key)
+                for key in tf[k]["keys"]:
+                    key[1] = not key[1]
+        elif new[k] or k in tf:
             tf[k] = bool(new[k])
 
 
@@ -342,6 +346,12 @@ def _moving(c):
     return any(curves.is_animated(tf.get(k)) for k in MOVES) or any(p.startswith("transform.") for p in propexpr.exprs_of(c))
 
 
+def _held(samples):
+    """What samples [(time, true / false)] are written as: plain when nothing changes, else a key at each change (they hold)."""
+    keys = [[t, v, 0.0, 0.0, 0.0, 0.0] for i, (t, v) in enumerate(samples) if not i or v != samples[i - 1][1]]
+    return keys[0][1] if len(keys) == 1 else {"keys": keys}
+
+
 def bake(root, names_at=None):
     """Write each bound clip of a private copy as it is seen - plain numbers, or keyframes at every frame when it or what it is
     bound to moves - and take the binding away. names_at(T): the names expressions read at level time T. True when there were
@@ -380,9 +390,8 @@ def bake(root, names_at=None):
             values = [round(r[name], 6) for r in got]
             tf[name] = values[0] if max(values) - min(values) < 1e-9 else \
                 {"keys": [[t, v, 0.0, 0.0, 0.0, 0.0] for t, v in zip(times, values)]}
-        first = got if times is None else got[0]
         for k in FLIPS:
-            tf[k] = first[k]
+            tf[k] = got[k] if times is None else _held([(t, r[k]) for t, r in zip(times, got)])
         tf["scale_link"] = False
         if c.get("expr"):                               # (worked in already)
             c["expr"] = {p: e for p, e in c["expr"].items() if not (p.startswith("transform.") and p.split(".")[1] in KEYS)}

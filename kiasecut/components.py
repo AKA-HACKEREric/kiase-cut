@@ -329,7 +329,7 @@ def check_at(c, prop):
     eid = prop.split(":", 1)[1].split(".")[0]
     e = _effect_of(c, eid)
     if prop.startswith(FX_ON):
-        return not e.get("disabled")
+        return project.effect_on(e, 0)
     name = prop.split(".", 1)[1]
     q = next(q for q in fx.def_of(e).params if q.name == name)
     return bool(curves.value(e["params"].get(name, q.default), 0))
@@ -631,8 +631,8 @@ def _put(c, prop, v):
     if is_check_prop(prop):
         eid = prop.split(":", 1)[1].split(".")[0]
         if prop.startswith(FX_ON):
-            return dict(c, effects=[{k: x for k, x in e.items() if k != "disabled"} if e["id"] == eid and v else
-                                    dict(e, disabled=True) if e["id"] == eid else e for e in c["effects"]])
+            return dict(c, effects=[{k: x for k, x in e.items() if k not in ("disabled", "on")} if e["id"] == eid and v else
+                                    dict({k: x for k, x in e.items() if k != "on"}, disabled=True) if e["id"] == eid else e for e in c["effects"]])
         name = prop.split(".", 1)[1]
         return dict(c, effects=[dict(e, params=dict(e["params"], **{name: bool(v)})) if e["id"] == eid else e for e in c["effects"]])
     if "." in prop:

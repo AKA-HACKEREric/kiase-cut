@@ -132,7 +132,7 @@ def chain_to_graph(level, target, ids=None):
         node["params"] = copy.deepcopy(e.get("params") or {})
         if e.get("expr"):
             node["expr"] = copy.deepcopy(e["expr"])
-        if e.get("enabled") is False:
+        if not curves.on(e.get("enabled", True), 0):          # (a node has no keyframes for it: as at the start)
             node["mute"] = True
         nid = soundnodes.add(graph, node)
         soundnodes.connect(graph, prev, 0, nid, 0)
@@ -171,12 +171,20 @@ def move_effect(level, target, effect_id, to):
     es.insert(max(0, min(to, len(es))), e)
 
 
-def set_enabled(level, target, effect_id, on):
+def set_enabled(level, target, effect_id, on, t=None):
+    """Switch an effect on or off; one switched by keyframes, at time t (as set_param's)."""
     e = effect(level, target, effect_id)
-    if on:
-        e.pop("enabled", None)
-    else:
-        e["enabled"] = False
+    _set_number(e, "enabled", bool(on), t)
+    if e["enabled"] is True:
+        e.pop("enabled")
+
+
+def toggle_enabled_key(level, target, effect_id, t):
+    """A keyframe of an effect's switch at time t, or the one there taken away."""
+    e = effect(level, target, effect_id)
+    _toggle_number(e, "enabled", True, t)
+    if e["enabled"] is True:
+        e.pop("enabled")
 
 
 def set_side(level, target, effect_id, side_id):
@@ -311,6 +319,8 @@ def preset_entries(chain):
                 one["params"][name] = v["keys"][0][1]
     for e in out:
         e.pop("id", None)
+        if curves.is_animated(e.get("enabled")) and curves.on(e.pop("enabled")["keys"][0][1]) is False:
+            e["enabled"] = False
     return out
 
 

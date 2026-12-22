@@ -22,7 +22,7 @@ FAINT = 1 / 512                                            # a copy fainter than
 
 def effect_of(c):
     """Clip c's first 殘影 / 軌跡 effect that is on, or None."""
-    return next((e for e in c.get("effects") or () if e.get("filter") in FILTERS and not e.get("disabled")), None)
+    return next((e for e in c.get("effects") or () if e.get("filter") in FILTERS and project.effect_on(e)), None)
 
 
 def plan(c, t_us, fps):
