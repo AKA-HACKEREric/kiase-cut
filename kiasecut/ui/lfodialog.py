@@ -34,13 +34,13 @@ def copy_lfo(s, span=None, at=None):
     copied = {"lfo": copy.deepcopy(s), "span": span, "at": at}
 
 
-def paste_lfo(centre, span=None, clip=True, at=None):
+def paste_lfo(centre, span=None, clip=True, at=None, controls=True):
     """The LFO copied last as it is on a number with this centre and range (span), whose clock starts at `at`; None: none was."""
     if copied is None:
         return None
     a, b = copied["at"], at
     return lfo.pasted(copied["lfo"], centre, span / copied["span"] if span and copied["span"] else 1.0, clip,
-                      b[1] - a[1] if a and b and a[0] == b[0] else None)
+                      b[1] - a[1] if a and b and a[0] == b[0] else None, controls)
 
 
 class WavePreview(QWidget):
@@ -56,6 +56,8 @@ class WavePreview(QWidget):
         super().__init__()
         self.s = lfo.make()
         self.end = self.now = None
+        self.by = None                      # what the LFO reads of the global parameters (rack.Moments)
+        self.kept = (None, [])              # the points drawn last and what they are of (the playhead moves over the same ones)
         self.clip = False                   # (a clip's number: it has an end, known or not)
         self.view = None                    # (first second, last second) once zoomed or moved, else the first few cycles
         self.drag = None
@@ -225,7 +227,10 @@ class WavePreview(QWidget):
             p.drawText(area, Qt.AlignCenter, tr("（這個 LFO 算不出來）"))
             return
         t0, span = self.window()
-        pts = lfo.points(s, span, max(240, min(4000, int(area.width() * 2))), t0, self.clip_end())
+        want = (repr(s), t0, span, area.width(), self.clip_end())
+        if self.kept[0] != want:
+            self.kept = (want, lfo.points(s, span, max(240, min(4000, int(area.width() * 2))), t0, self.clip_end(), self.by))
+        pts = self.kept[1]
         ys = [y for _x, y in pts] + [s["offset"]]
         y0, y1 = min(ys), max(ys)
         if y1 - y0 < 1e-9:
@@ -251,7 +256,7 @@ class WavePreview(QWidget):
             p.setPen(QPen(theme.q("text_faint"), 1))
             p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()))
         if self.now is not None and t0 <= self.now <= t0 + span:
-            q = at(self.now, lfo.safe(s, self.now, 0.0, self.clip_end()))
+            q = at(self.now, lfo.safe(s, self.now, 0.0, self.clip_end(), self.by))
             p.setPen(QPen(QColor("#ffb347"), 1))
             p.drawLine(QPointF(q.x(), area.top()), QPointF(q.x(), area.bottom()))
             p.setPen(QPen(QColor("#ffffff"), 1.5))
@@ -267,7 +272,7 @@ class WavePreview(QWidget):
 
 
 KEYS = ("wave", "unit", "rate", "bpm", "amp", "offset", "phase", "fade", "fade_out", "ramp", "ramp_out", "hold", "predelay", "ramp_from", "loop", "width", "seed", "bipolar", "rel", "bezier",
-        "curve")
+        "curve", "smooth", "amp_by", "rate_by")
 
 
 BEATS = ((0.25, N_("1/4 拍")), (1 / 3, N_("1/3 拍（三連音）")), (0.5, N_("半拍")), (1.0, N_("1 拍")), (2.0, N_("2 拍")), (4.0, N_("4 拍")),
@@ -317,24 +322,22 @@ class LfoDialog(QDialog):
     several clips - a field they do not agree on shows "--" and is only written to them once it is changed.
     live(specs): what is set so far, to be shown (each change that can be worked out). seconds: how long the clip lasts.
     beats(): [(name, BPM, [where its beat 0 is on each LFO's clock])] of the sounds an LFO can keep time with.
+    controls: {"amp": [...], "rate": [...]}: the global parameters that can control the amplitude and the speed. by: what the first
+    LFO reads of them, for its picture (rack.Moments).
     now(): the seconds the playhead is at on the LFO's own clock, or None. transport: the preview's playback - playing(), toggle()."""
 
-    def __init__(self, parent, title, s, note="", clip=False, specs=None, live=None, seconds=None, now=None, transport=None, beats=None):
+    def __init__(self, parent, title, s, note="", clip=False, specs=None, live=None, seconds=None, now=None, transport=None, beats=None, controls=None, by=None):
         super().__init__(parent)
-        specs = self.given = specs or [s]
+        specs = self.given = [lfo.clean(sp) for sp in specs or [s]]
         self.beats, self.beat0s = beats, [sp.get("beat0") for sp in specs]
         self.live, self.now, self.transport, self.clip = live, now, transport, clip
         self.shown = None                               # (what live() was last given)
         self.touched = set()
-        self.base = lfo.make(**specs[0])
+        self.base = dict(specs[0])
         self.mixed = {k for k in KEYS if any(sp.get(k) != specs[0].get(k) for sp in specs[1:])}
         self.setWindowTitle(title)
         self.setMinimumWidth(480)
-        s = lfo.make(**{"wave": s["wave"], "unit": s["unit"], "rate": s["rate"], "amp": s["amp"], "offset": s["offset"],
-                        "phase": s["phase"], "fade": s["fade"], "fade_out": s.get("fade_out", 0.0), "ramp": s.get("ramp", 0.0), "ramp_out": s.get("ramp_out", 0.0), "hold": s.get("hold", 0.0), "predelay": s.get("predelay", 0.0), "ramp_from": s.get("ramp_from", 0.2), "loop": s["loop"], "width": s["width"],
-                        "bezier": s["bezier"], "curve": s.get("curve"), "bipolar": s["bipolar"], "rel": s["rel"],
-                        "seed": s.get("seed", 0)})
-        given_bpm = specs[0].get("bpm", lfo.BPM)
+        s = lfo.clean(s)
         lay = QVBoxLayout(self)
         if note:
             head = QLabel(note)
@@ -375,7 +378,7 @@ class LfoDialog(QDialog):
         self.lengths.clicked.connect(lambda: self.lengths_menu.exec(self.lengths.mapToGlobal(self.lengths.rect().bottomLeft())))
         hl.addWidget(self.lengths)
         self.form.addRow(tr("速度", "lfo"), row)
-        self.bpm = self.mix("bpm", given_bpm, 3)
+        self.bpm = self.mix("bpm", s["bpm"], 3)
         self.bpm.setSingleStep(1.0)
         self.take = QPushButton(tr("從聲音片段…"))
         self.take.setAutoDefault(False)
@@ -439,6 +442,12 @@ class LfoDialog(QDialog):
         self.pulse.setRange(0.0, 1.0)
         self.pulse.setSingleStep(0.05)
         self.form.addRow(tr("脈衝寬度（方波高的部分）"), self.pulse)
+        self.smooth = self.mix("smooth", s["smooth"] * 100, 0)
+        self.smooth.setRange(0, 100)
+        self.smooth.setSingleStep(5)
+        self.smooth.setSuffix(" %")
+        self.smooth.setToolTip(tr("方波：兩個邊緣變成多寬的斜坡；隨機：用一個週期的多少時間滑到新的值（0：馬上跳過去）"))
+        self.form.addRow(tr("平滑", "lfo"), self.smooth)
         self.seed = QSpinBox()
         self.seed.setRange(0, 99999)
         self.seed.setValue(s.get("seed", 0))
@@ -448,6 +457,23 @@ class LfoDialog(QDialog):
         self.rel.setChecked(s["rel"])
         if clip:
             self.form.addRow("", self.rel)
+        self.controls = {}
+        control = QWidget()
+        hl = QHBoxLayout(control)
+        hl.setContentsMargins(0, 0, 0, 0)
+        for key, label, tip in (("amp", tr("振幅 ×"), tr("振幅乘上這個全局參數現在的值：0 就不動，1 是原本的幅度")),
+                                ("rate", tr("速度 ×"), tr("速度乘上這個全局參數的值，打了關鍵幀就會漸漸加快或變慢。只能選自己有數值或關鍵幀的參數（不能是表達式、LFO、聲音、追蹤做出來的）"))):
+            box = self.controls[key + "_by"] = QComboBox()
+            box.addItem(tr("（不用）"), "")
+            have = s[key + "_by"]
+            for name in dict.fromkeys([*((controls or {}).get(key) or ()), *([have] if have else [])]):
+                box.addItem(name, name)
+            box.setCurrentIndex(max(0, box.findData(have)))
+            box.setToolTip(tip)
+            hl.addWidget(QLabel(label))
+            hl.addWidget(box, 1)
+        self.controlled = controls is not None and any(box.count() > 1 for box in self.controls.values())
+        self.form.addRow(tr("交給全局參數"), control)
         self.bz = [self.mix("bezier", v, 3) for v in s["bezier"]]
         box = QWidget()
         hl = QHBoxLayout(box)
@@ -462,10 +488,10 @@ class LfoDialog(QDialog):
             self.presets.addItem(tr("我的：") + c["name"], tuple(c["value"]))
         self.form.addRow(tr("曲線預設"), self.presets)
         self.form.addRow("cubic-bezier (x1, y1, x2, y2)", box)
-        self.rows = {"bpm": beat_row, "loop": self.loop, "width": self.pulse, "seed": self.seed, "presets": self.presets, "bezier": box}
+        self.rows = {"bpm": beat_row, "loop": self.loop, "width": self.pulse, "smooth": self.smooth, "control": control, "seed": self.seed, "presets": self.presets, "bezier": box}
         lay.addLayout(self.form)
         self.preview = WavePreview()
-        self.preview.clip, self.preview.end = clip, seconds
+        self.preview.clip, self.preview.end, self.preview.by = clip, seconds, by
         self.field = BezierField()
         self.field.setMinimumSize(220, 300)
         self.field.set_value(s["bezier"])
@@ -506,9 +532,9 @@ class LfoDialog(QDialog):
         self.live_timer = QTimer(self, interval=15, singleShot=True)       # (a drag's ticks come faster than pictures)
         self.live_timer.timeout.connect(self._show_live)
         self.finished.connect(lambda _r: self.live_timer.stop())
-        for w in (self.rate, self.bpm, self.amp, self.offset, self.phase, self.fade, self.fade_out, self.ramp, self.ramp_out, self.hold, self.predelay, self.ramp_from, self.pulse, self.seed, *self.bz):
+        for w in (self.rate, self.bpm, self.amp, self.offset, self.phase, self.fade, self.fade_out, self.ramp, self.ramp_out, self.hold, self.predelay, self.ramp_from, self.pulse, self.smooth, self.seed, *self.bz):
             w.valueChanged.connect(self._changed)
-        for w in (self.wave, self.loop, self.unit):
+        for w in (self.wave, self.loop, self.unit, *self.controls.values()):
             w.currentIndexChanged.connect(self._changed)
         for w in (self.bipolar, self.rel):
             w.toggled.connect(self._changed)
@@ -517,7 +543,7 @@ class LfoDialog(QDialog):
         self.field.changed.connect(self._dragged)
         self.cfield.changed.connect(lambda *_: self.touch("curve"))
         self.cfield.changed.connect(self._changed)
-        for key, w in (("wave", self.wave), ("loop", self.loop), ("unit", self.unit)):
+        for key, w in (("wave", self.wave), ("loop", self.loop), ("unit", self.unit), *self.controls.items()):
             w.activated.connect(lambda *_, k=key: self.touch(k))
             if key in self.mixed:
                 w.setCurrentIndex(-1)
@@ -563,7 +589,7 @@ class LfoDialog(QDialog):
             return [self.spec()]
         new, out = self.spec(), []
         for sp, beat0 in zip(self.given, self.beat0s):
-            sp = lfo.make(**dict(sp, beat0=beat0))                   # (each clip starts somewhere else in the music)
+            sp = dict(sp, beat0=beat0)                   # (each clip starts somewhere else in the music)
             for k in self.touched:
                 sp[k] = copy.deepcopy(new[k])
             out.append(sp)
@@ -611,8 +637,8 @@ class LfoDialog(QDialog):
                 self._dragged(v)
             elif k == "curve":
                 self.cfield.set_value(v)
-            elif k == "ramp_from":
-                self.ramp_from.put(v * 100)
+            elif k in ("ramp_from", "smooth"):
+                getattr(self, k).put(v * 100)
             elif k in spins:
                 spins[k].put(v) if isinstance(spins[k], MixSpin) else spins[k].setValue(v)
         if "unit" in fields:
@@ -688,7 +714,8 @@ class LfoDialog(QDialog):
                 "amp": self.amp.value(), "offset": self.offset.value(), "phase": self.phase.value(),
                 "fade": self.fade.value(), "fade_out": self.fade_out.value(), "ramp": self.ramp.value(), "ramp_out": self.ramp_out.value(), "hold": self.hold.value(), "predelay": self.predelay.value(), "ramp_from": self.ramp_from.value() / 100, "loop": self.loop.currentData(), "width": self.pulse.value(),
                 "bezier": [b.value() for b in self.bz], "curve": [list(k) for k in self.cfield.keys],
-                "bipolar": self.bipolar.isChecked(), "rel": self.rel.isChecked(), "seed": self.seed.value()}
+                "bipolar": self.bipolar.isChecked(), "rel": self.rel.isChecked(), "seed": self.seed.value(),
+                "smooth": self.smooth.value() / 100, **{k: w.currentData() or "" for k, w in self.controls.items()}}
 
     def _changed(self, *_a):
         s = self.spec()
@@ -696,7 +723,8 @@ class LfoDialog(QDialog):
         self.ramp_from.setEnabled(s["ramp"] > 0 or s["ramp_out"] > 0)
         self.lengths.setVisible(s["unit"] == "beat")
         self.on_beat.setText(tr("✓ 對齊拍子") if any(b is not None for b in self.beat0s) else "")
-        show = {"bpm": s["unit"] == "beat", "loop": w in lfo.MIRRORABLE, "width": w == "square", "seed": w in ("random", "noise"),
+        show = {"bpm": s["unit"] == "beat", "loop": w in lfo.MIRRORABLE, "width": w == "square", "seed": w in ("random", "noise"), "smooth": w in ("square", "random"),
+                "control": self.controlled,
                 "presets": w == "bezier", "bezier": w == "bezier"}
         for key, on in show.items():
             self.rows[key].setVisible(on)
@@ -718,7 +746,7 @@ class LfoDialog(QDialog):
 
 def ask_lfo_each(parent, title, specs, note="", clip=False, **around):
     """One LFO spec per given spec (the LFOs of several clips), or None when cancelled: each keeps its own values
-    except the fields the user changed in the dialog. around: LfoDialog's live, seconds, now, transport, beats."""
+    except the fields the user changed in the dialog. around: LfoDialog's live, seconds, now, transport, beats, controls, by."""
     d = LfoDialog(parent, title, specs[0], note, clip, specs, **around)
     d.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
     return d.specs() if d.exec() == QDialog.Accepted else None

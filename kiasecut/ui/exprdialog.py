@@ -13,7 +13,8 @@ from ..i18n import N_, tr
 HELP = (N_("名稱：{names}\n"
         "運算：+ - * / % **　比較：< <= > >= == !=　邏輯：&& || !　條件：a ? b : c\n"
         "函式：Math.sin cos tan abs min max floor ceil round sqrt pow … 、clamp(x, 低, 高)、lerp(a, b, t)、\n"
-        "smoothstep(低, 高, x)、remap(x, a, b, c, d)、cubicBezier(x1, y1, x2, y2, x)、noise(x)、random(種子)、wiggle(次數/秒, 幅度)"))
+        "smoothstep(低, 高, x)、remap(x, a, b, c, d)、cubicBezier(x1, y1, x2, y2, x)、noise(x)、random(種子)、wiggle(次數/秒, 幅度)、\n"
+        "lfo(次數/秒, 幅度, \"波形\", 相位)（波形：sine triangle saw square random noise）"))
 
 
 def sample_text(text, env):

@@ -209,6 +209,146 @@ class PresetAndPasteTests(unittest.TestCase):
         self.assertEqual((lfo.pasted(added, 50.0, clip=False)["offset"], lfo.pasted(added, 50.0, clip=False)["rel"]), (50.0, False))
 
 
+class SmoothTests(unittest.TestCase):
+    def test_soft_edges_of_a_square_wave(self):
+        for loop in ("repeat", "mirror"):
+            for width in (0.0, 0.2, 0.5, 1.0):
+                hard = lfo.make("square", width=width, bipolar=False, loop=loop)
+                soft = dict(hard, smooth=0.5)
+                xs = [i / 2000 for i in range(-2000, 4000)]
+                a, b = [lfo.wave(hard, x) for x in xs], [lfo.wave(soft, x) for x in xs]
+                self.assertAlmostEqual(sum(a) / len(a), sum(b) / len(b), places=2)      # (as much of it is high)
+                self.assertLess(max(abs(q - p) for p, q in zip(b, b[1:])), 0.02, (loop, width))      # (no jump anywhere)
+                old = {k: v for k, v in hard.items() if k != "smooth"}
+                self.assertEqual([lfo.wave(old, x) for x in xs[::50]], a[::50])
+
+    def test_random_glides_to_its_new_value(self):
+        s = lfo.make("random", rate=1, smooth=0.5)
+        hard = dict(s, smooth=0.0)
+        self.assertEqual(lfo.wave(s, 3.6), lfo.wave(hard, 3.6))
+        self.assertAlmostEqual(lfo.wave(s, 3.0), lfo.wave(hard, 2.5))
+        self.assertAlmostEqual(lfo.wave(s, 3.25), (lfo.wave(hard, 2.5) + lfo.wave(hard, 3.5)) / 2)
+
+    def test_lfo_in_an_expression(self):
+        from kiasecut import expr
+        self.assertAlmostEqual(expr.number("lfo(2, 30)", {"time": 0.125}), 30.0)
+        self.assertAlmostEqual(expr.number('100 + lfo(1, 10, "saw", 90)', {"time": 0.0}), 95.0)
+        for wave in lfo.PLAIN:
+            s = lfo.make(wave, rate=1.5, amp=4)
+            for t in (0.0, 0.3, 7.7):
+                self.assertAlmostEqual(expr.number(f'lfo(1.5, 4, "{wave}")', {"time": t}), lfo.value(s, t))
+        for bad in ('lfo(1, 2, "x")', "lfo(1)", "lfo"):
+            with self.assertRaises(expr.ExprError):
+                expr.number(bad, {"time": 1.0})
+        self.assertTrue(edit.READS_CLOCK.search("lfo(1, 2)"))
+
+
+class ControlTests(unittest.TestCase):
+    """Global parameters that an LFO's amplitude and speed are multiplied by."""
+
+    def root(self, **params):
+        root = {"tracks": [], "rack": []}
+        for name, v in params.items():
+            edit.add_rack_param(root, name)
+            rack.by_name(root, name)["value"] = v
+        return root
+
+    def swept(self, root, s, t, start=0, dur=None):
+        return lfo.cycles(s, t, dur, rack.clock(rack.values(root, start + t * S), start))
+
+    def test_the_amplitude_is_the_moment_s(self):
+        root = self.root(k={"keys": [[0, 0.0, 0, 0, 0, 0], [4 * S, 2.0, 0, 0, 0, 0]]})
+        s = lfo.make("square", width=1.0, amp=10, offset=1, amp_by="k")
+        for t, want in ((0, 1.0), (2, 11.0), (4, 21.0)):
+            self.assertAlmostEqual(lfo.value(s, t, by=rack.clock(rack.values(root, t * S), 0)), want)
+        self.assertAlmostEqual(lfo.value(s, 2), 11.0)                          # (not known: as it is)
+        self.assertAlmostEqual(lfo.value(dict(s, amp_by="gone"), 2, by=rack.clock(rack.values(root, 0), 0)), 11.0)
+
+    def test_a_still_speed_is_only_a_factor(self):
+        root, s = self.root(k=2.5), lfo.make(rate=3, rate_by="k", ramp=1.0)
+        self.assertAlmostEqual(self.swept(root, s, 7.3), 2.5 * lfo.cycles(s, 7.3), places=6)
+
+    def test_a_keyframed_speed_counts_all_of_its_past(self):
+        keys = [[1 * S, 1.0, 0, 0, 0.5 * S, 0], [3 * S, 4.0, -0.5 * S, 0, 0, 0], [5 * S, 0.0, 0, 0, 0, 0]]
+        for extrap in (None, "loop", "pingpong", "linear"):
+            value = {"keys": keys, **({"extrap": extrap} if extrap else {})}
+            root, start = self.root(k=value), int(0.7 * S)
+            s = lfo.make(rate=2, rate_by="k", ramp=1.5, ramp_out=2.0, hold=0.5)
+            total, n, seen = 0.0, 40000, {}
+            for i in range(n):                                                 # (added up in tiny steps)
+                x = (i + 0.5) * 12 / n
+                if x < 11.5:
+                    total += 12 / n * 2 * lfo._speed(s, x, 11.5) * rack.value_at(rack.by_name(root, "k"), start + x * S)
+                seen[i + 1] = total
+            for i in (4000, 13333, 20001, 40000):
+                self.assertAlmostEqual(self.swept(root, s, i * 12 / n, start, 12.0), seen[i], delta=0.01, msg=(extrap, i))
+
+    def test_a_clip_s_lfo_reads_the_timeline(self):
+        root = self.root(k={"keys": [[2 * S, 0.0, 0, 0, 0, 0], [6 * S, 4.0, 0, 0, 0, 0]]})
+        c = {"id": "c", "type": "image", "start_us": 2 * S, "duration_us": 8 * S,
+             "transform": {"x": 0.0}, "expr": {"transform.x": lfo.make("saw", bipolar=False, rate=1, rate_by="k")}}
+        x = lambda t, at: propexpr.at(c, t, rack.values(root, at))["transform"]["x"]
+        plain = x(int(1.5 * S), int(3.5 * S))
+        self.assertAlmostEqual(plain / components.number_info(c, "transform.x")[2], 1.5 ** 2 / 2 % 1.0, places=4)
+        self.assertAlmostEqual(x(int(1.5 * S), int(3.51 * S)), plain, places=6)         # (a blurred frame's moments: names of the frame)
+
+    def test_a_global_parameter_controls_another_s_lfo_but_not_in_a_circle(self):
+        root = self.root(a=5.0, b=3.0)
+        a, b = (rack.by_name(root, n) for n in "ab")
+        edit.set_rack_lfo(root, a["id"], lfo.make("square", width=1.0, amp_by="b"))
+        self.assertAlmostEqual(rack.values(root, 0)["a"], 3.0)
+        with self.assertRaises(edit.EditError):
+            edit.set_rack_lfo(root, b["id"], lfo.make(amp_by="a"))
+        self.assertNotIn("lfo", b)
+        with self.assertRaises(edit.EditError):
+            edit.set_rack_lfo(root, b["id"], lfo.make(rate_by="b"))
+        with self.assertRaises(edit.EditError):
+            edit.set_rack_expr(root, b["id"], "a * 2")
+        edit.rename_rack_param(root, b["id"], "c")
+        self.assertEqual(a["lfo"]["amp_by"], "c")
+        self.assertAlmostEqual(rack.values(root, 0)["a"], 3.0)
+
+    def test_a_clip_that_reads_one_counts_and_is_renamed(self):
+        root = self.root(k=2.0)
+        c = {"id": "c", "type": "image", "start_us": 0, "duration_us": S, "transform": {}, "expr": {"transform.x": lfo.make(amp_by="k", rate_by="k")}}
+        root["tracks"] = [{"id": "t", "kind": "video", "clips": [c]}]
+        self.assertEqual(rack.users(root, "k"), 1)
+        edit.rename_rack_param(root, rack.by_name(root, "k")["id"], "m")
+        self.assertEqual(lfo.names(c["expr"]["transform.x"]), {"m"})
+
+    def test_inside_a_static_compound_and_baked(self):
+        root = self.root(k=3.0)
+        spec = lfo.make("square", width=1.0, amp=10, amp_by="k")
+        layer = {"id": "in", "type": "image", "start_us": 0, "duration_us": S, "transform": {"rotation": 0.0}, "expr": {"transform.rotation": spec}}
+        comp = {"static": True, "duration_us": S, "width": 10, "height": 10, "tracks": [{"id": "t", "kind": "video", "clips": [layer]}]}
+        c = {"id": "c", "type": "compound", "start_us": 0, "duration_us": S, "compound": comp, "static_live": True}
+        turned = lambda got: components.number_at(got["tracks"][0]["clips"][0], "transform.rotation", 0)
+        self.assertAlmostEqual(turned(components.content(c, 0, names=rack.values(root, 0))), 30.0)
+        self.assertAlmostEqual(turned(components.content(c, 0)), 10.0)
+        level = {"tracks": [{"id": "t", "kind": "video", "clips": [dict(layer, expr=dict(layer["expr"]), transform=dict(layer["transform"]))]}]}
+        edit.bake_lfo(level["tracks"], 0, rack.values(root, 0))
+        self.assertAlmostEqual(turned(level), 30.0)
+        level = {"tracks": [{"id": "t", "kind": "video", "clips": [layer]}]}
+        edit.bake_prop_expr(level, "in", "transform.rotation", 30, lambda t: rack.values(root, t))
+        self.assertAlmostEqual(turned(level), 30.0)
+
+    def test_the_dialog(self):
+        from kiasecut.ui.lfodialog import LfoDialog
+        root = self.root(k={"keys": [[0, 0.0, 0, 0, 0, 0], [3 * S, 3.0, 0, 0, 0, 0]]})
+        d = LfoDialog(None, "x", lfo.make("square", smooth=0.25), "", True, controls={"amp": ["k"], "rate": ["k"]}, by=rack.Moments(root, 0))
+        self.assertEqual(d.specs(), [lfo.make("square", smooth=0.25)])
+        for key in ("amp_by", "rate_by"):
+            d.controls[key].setCurrentIndex(d.controls[key].findData("k"))
+        self.assertEqual((d.specs()[0]["amp_by"], d.specs()[0]["rate_by"]), ("k", "k"))
+        d.preview.resize(400, 200)
+        d.preview.grab()
+        ys = [y for _x, y in d.preview.kept[1]]
+        self.assertLess(max(map(abs, ys[:20])), 0.5)                           # (it grows with the parameter)
+        self.assertGreater(max(map(abs, ys)), 2.5)
+        gone = LfoDialog(None, "x", lfo.make(amp_by="old"), "", True, controls={"amp": [], "rate": []})
+        self.assertEqual(gone.specs()[0]["amp_by"], "old")                     # (one that is not there any more is kept as it was)
+
+
 class UseTests(unittest.TestCase):
     def setUp(self):
         p = proj()

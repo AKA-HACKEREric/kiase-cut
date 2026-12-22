@@ -1788,7 +1788,7 @@ class NodeEditor(QWidget):
             spec = nodes[one].get("lfo") or lfo.make()
             acts.append((tr("複製 LFO"), lambda: lfodialog.copy_lfo(spec)))
             if lfodialog.copied is not None:
-                acts.append((tr("貼上 LFO"), lambda: self.lfoEdited.emit(self.eid, one, lfodialog.paste_lfo(spec["offset"], None, False))))
+                acts.append((tr("貼上 LFO"), lambda: self.lfoEdited.emit(self.eid, one, lfodialog.paste_lfo(spec["offset"], None, False, None, False))))
         if one is not None and nodes[one].get("type") == ng.PARAMS:        # (Blender's hide unused sockets, for a Group Input)
             on = ng.used_only(nodes[one])
             acts.append((tr("列出所有參數") if on else tr("只列出用到的參數"), lambda: self.usedOnlyRequested.emit(self.eid, one, not on)))

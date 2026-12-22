@@ -6018,7 +6018,7 @@ def _source_on(c, d):
     c["source_start_us"] = src
 
 
-READS_CLOCK = re.compile(r"\b(time|progress|duration|wiggle)\b")
+READS_CLOCK = re.compile(r"\b(time|progress|duration|wiggle|lfo)\b")
 
 
 def _to_moment(c, d, base, frame):
@@ -6202,8 +6202,8 @@ def new_name(comps, static, component=False):
     return f"{tr(kind_name(static, component))} {n}"
 
 
-def bake_lfo(tracks, t_us):
-    """Every LFO on the layers of tracks (groups' too) becomes the number it gives at t_us (the layer's time: t_us minus where it
+def bake_lfo(tracks, t_us, names=None):
+    """names: the global parameters' values then (rack.values). Every LFO on the layers of tracks (groups' too) becomes the number it gives at t_us (the layer's time: t_us minus where it
     starts; a group's layers count from the group's start) and goes."""
     for track in tracks:
         for c in track["clips"]:
@@ -6216,14 +6216,14 @@ def bake_lfo(tracks, t_us):
                 except (KeyError, ValueError, TypeError):
                     continue
                 at, long = project.expr_time(c, prop, local, c.get("duration_us") or 0)
-                c.update(components._put(c, prop, lfo.safe(text, at / US, cur, long / US)))
+                c.update(components._put(c, prop, lfo.safe(text, at / US, cur, long / US, components._rack_clock(text, names, at))))
             left = {k: x for k, x in (c.get("expr") or {}).items() if not lfo.is_lfo(x)}
             if left:
                 c["expr"] = left
             else:
                 c.pop("expr", None)
             if project.is_group(c):
-                bake_lfo(c["tracks"], local + c.get("source_start_us", 0))
+                bake_lfo(c["tracks"], local + c.get("source_start_us", 0), names)
 
 
 def has_lfo(clips):
@@ -6270,7 +6270,7 @@ def make_compound(root, container, clip_ids, at_us=None, static=False, component
         t = span // 2 if at_us is None else int(at_us) - s0
         t = min(max(t, 0), max(0, span - frame))
         if lfo_mode == "bake":
-            bake_lfo(inner, t)
+            bake_lfo(inner, t, rack.values(root, s0 + t))
         still_frame(root, inner, t, (comp["width"], comp["height"]), s0, gone)
         if not any(not k.get("hidden") for k in inner if k["clips"]):
             raise EditError(tr("播放頭的位置沒有畫面：先把播放頭移到要變成圖片的那一刻"))
@@ -6322,7 +6322,7 @@ def to_static(root, kid, lfo_mode="keep"):
     if not steady(comp):
         raise EditError(tr("裡面的片段要全部從頭開始、長度一樣，而且沒有聲音"))
     if lfo_mode == "bake":
-        bake_lfo(comp["tracks"], 0)
+        bake_lfo(comp["tracks"], 0, rack.values(root, 0))
     _rebind(comp, still_frame(root, comp["tracks"], 0, (comp.get("width") or 1920, comp.get("height") or 1080)))
     comp["duration_us"] = max(1, round(US / float(root.get("fps") or 30.0)))
     comp["static"] = True
@@ -6801,10 +6801,11 @@ def set_prop_expr(proj, clip_id, prop, text):
 BAKE_SAMPLES = 4000                      # at most this many readings of an expression when it is baked
 
 
-def bake_prop_expr(proj, clip_id, prop, fps):
+def bake_prop_expr(proj, clip_id, prop, fps, names_at=None):
     """The expression, 映射 or LFO a number prop follows, written down as keyframes (read once a frame - coarser on a long clip -
-    and kept as the fewest straight pieces within half a percent, curves.simplify), and taken off the prop. The names the
-    rack gives an expression are not known here: it reads its own number where it asks for one."""
+    and kept as the fewest straight pieces within half a percent, curves.simplify), and taken off the prop. names_at(us): the
+    global parameters' values that far into the clip (rack.values); without it they are not known, and an expression that
+    asks for one gives the number as it is."""
     from . import propexpr
     _, c = find(proj, clip_id)
     text = (c.get("expr") or {}).get(prop)
@@ -6821,7 +6822,7 @@ def bake_prop_expr(proj, clip_id, prop, fps):
         times.append(dur)
     samples = []
     for t in times:
-        v = components.number_at(propexpr.at(c, t), prop, t) / factor
+        v = components.number_at(propexpr.at(c, t, names_at(t) if names_at else None), prop, t) / factor
         samples.append((t, v))
     keys = [[t, v, 0.0, 0.0, 0.0, 0.0] for t, v in curves.simplify(samples)]
     set_prop_expr(proj, clip_id, prop, "")
@@ -6924,6 +6925,8 @@ def rename_rack_param(root, rid, name):
     for q in rack.params(root):
         if q.get("expr"):
             q["expr"] = rack.rename_in(q["expr"], old, name)
+        if lfo.is_lfo(q.get("lfo")):
+            q["lfo"] = lfo.renamed(q["lfo"], old, name)
     for chain in soundfx.every_chain(root):
         for _path, e in soundfx.entries(chain):
             if e.get("expr"):
@@ -7001,8 +7004,25 @@ def set_rack_lfo(root, rid, spec):
     why = lfo.check(spec)
     if why:
         raise EditError(tr("LFO 有問題：{why}").format(why=why))
+    before = {k: p[k] for k in ("lfo", "sound") if k in p}
+    heard = soundmeter.loops(root)
     p["lfo"] = copy.deepcopy(spec)
     p.pop("sound", None)
+
+    def undo():
+        for k in ("lfo", "sound"):
+            p.pop(k, None)
+        p.update(before)
+
+    loop = rack.cycle(root)                              # (one that controls it follows it)
+    if loop:
+        undo()
+        raise EditError(tr("循環依賴：") + " → ".join(loop + [loop[0]]))
+    try:
+        soundmeter.refuse_new_loops(root, heard)
+    except soundmeter.MeterError as exc:
+        undo()
+        raise EditError(str(exc)) from None
     return p
 
 

@@ -135,7 +135,7 @@ from kiasecut.i18n import tr
 
 FORMAT = "kiasecut"
 OLD_FORMATS = ("tesetoa",)        # the program's earlier name: those projects still open
-VERSION = 14                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock)
+VERSION = 15                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數
 # The rule for the two numbers every saved project carries ("version", "min_reader"):
 #   adding optional data (a new key an older program can leave alone) bumps only VERSION;
 #   changing the meaning of existing data (an older program would misread it) also bumps MIN_READER to the new VERSION.

@@ -409,19 +409,20 @@ def bound(comp):
 
 
 # -- an instance's picture --------------------------------------------------------------------------
-def content(c, t, dur=None, swing=None):
+def content(c, t, dur=None, swing=None, names=None):
     """What compound clip c draws at clip time t: its compound, or for a component instance
     with values of its own a copy of the component with them put into its layers (only what
     they change is copied; the renderers key their stills on the content). A static compound's
     layers that have an LFO get its value at clip time t when the clip reads the time (讀取時間, static_live), else at 0 (the
     LFO stays at its start). Their fade-outs and holds count back from the end of the clip showing it (dur: microseconds).
-    A static clip inside is handed the outer one's time and dur, swing given: the outermost static clip decides for all of it."""
+    A static clip inside is handed the outer one's time and dur, swing given: the outermost static clip decides for all of it.
+    names: the global parameters' values at the moment (rack.values), for an LFO they control."""
     comp = _content(c, t)
     if comp is not None and comp.get("static") and project.static_live(c):
         comp = dict(comp, tracks=_stretch(comp["tracks"], int(max(t, project.source_time(c, t))) + curves.US))   # (its layers last as long as the clip plays: past the frame it is drawn at, which is rounded)
     if comp is not None and comp.get("static"):
         over = {}
-        _lfo_over(comp["tracks"], t if (project.static_live(c) if swing is None else swing) else 0, over, dur or c.get("duration_us"))
+        _lfo_over(comp["tracks"], t if (project.static_live(c) if swing is None else swing) else 0, over, dur or c.get("duration_us"), names)
         if over:
             comp = dict(comp, tracks=_subst(comp["tracks"], over))
     return comp
@@ -468,25 +469,33 @@ def swings(comp, _seen=()):
                if c.get("type") == "compound")
 
 
-def _lfo_over(tracks, t, over, dur=None):
+def _lfo_over(tracks, t, over, dur=None, names=None):
     """over: {layer id: [(prop, value)]} of the LFOs of tracks' layers at clip time t (a static compound's layers are at 0); a
     static clip among the layers that has LFOs inside is handed the time too (passed down: its picture is worked out at t)."""
     for tr in project.all_tracks(tracks):
         for c in tr["clips"]:
             if c.get("type") == "compound" and swings(c.get("compound")):
-                over.setdefault(c["id"], []).append((LFO_INSIDE, (t, dur)))
+                over.setdefault(c["id"], []).append((LFO_INSIDE, (t, dur, names)))
     for c, prop in lfo_layers(tracks):
         try:
             cur = number_at(c, prop, 0)
         except (KeyError, ValueError, TypeError):
             continue                                             # (a prop the layer has not got any more)
         at, long = project.expr_time(c, prop, t, dur or 0)
-        over.setdefault(c["id"], []).append((prop, lfo.safe(c["expr"][prop], at / curves.US, cur, long / curves.US if dur else None)))
+        over.setdefault(c["id"], []).append((prop, lfo.safe(c["expr"][prop], at / curves.US, cur, long / curves.US if dur else None, _rack_clock(c["expr"][prop], names, at))))
     for c, _prop in lfo_layers(tracks):
         if c["id"] in over and (LFO_DONE, None) not in over[c["id"]]:
             over[c["id"]].append((LFO_DONE, None))               # (its LFOs have been put in: the renderer must not swing it again)
     for ops in over.values():                                    # (its own numbers first: the static clip inside is drawn with them)
         ops.sort(key=lambda op: op[0] == LFO_INSIDE)
+
+
+def _rack_clock(spec, names, at_us):
+    """What LFO spec, at_us into its clock, reads of the global parameters (rack.Clock), or None."""
+    if names is None or not lfo.names(spec):
+        return None
+    from . import rack                                   # (which reads the compounds' clips)
+    return rack.clock(names, getattr(names, "t_us", 0) - at_us)
 
 
 LFO_DONE = "lfo!"
@@ -610,7 +619,7 @@ def _put(c, prop, v):
     if prop == "place":
         return dict(c, place=v) if c["type"] == "image" else c
     if prop == LFO_INSIDE:
-        return dict(c, compound=content(c, v[0], v[1], swing=True))         # (the time the outer one decided on)
+        return dict(c, compound=content(c, v[0], v[1], swing=True, names=v[2]))         # (the time the outer one decided on)
     if prop == LFO_DONE:
         left = {k: x for k, x in (c.get("expr") or {}).items() if not lfo.is_lfo(x)}
         return dict(c, expr=left)

@@ -4807,7 +4807,10 @@ class MainWindow(QMainWindow):
 
     def on_bake_expr(self, cid, g, k):
         """The key sheet's 烘焙成關鍵幀: a parameter's expression, 映射 or LFO written down as keyframes."""
-        self.apply(tr("烘焙成關鍵幀"), lambda level: edit.bake_prop_expr(level, cid, f"{g}.{k}", self.proj["fps"]))
+        view = self.view()
+        start = edit.abs_start(self.container(), cid)
+        names_at = (lambda t: rack.values(view, start + t)) if rack.params(view) else None
+        self.apply(tr("烘焙成關鍵幀"), lambda level: edit.bake_prop_expr(level, cid, f"{g}.{k}", self.proj["fps"], names_at))
 
     def on_extrap(self, cid, g, k, mode, src):
         """The key sheet's 保持 / 循環 / 乒乓 / 線性延伸 of a parameter - also of the alike parameters of the other selected
@@ -5566,7 +5569,8 @@ class MainWindow(QMainWindow):
             self, tr("LFO：{v}").format(v=components.prop_label(c, prop)), specs,
             tr("這個數字會跟著低頻振盪器擺動（時間是片段內的秒數）：數字 = 偏移 ± 振幅 × 波形。"), clip=True,
             live=lambda got: live([(cid, "expr", prop, sp) for cid, sp in zip(ids, got)]), seconds=seconds, now=now,
-            transport=self.dialog_transport(), beats=lambda: self.lfo_beats(ids)))
+            transport=self.dialog_transport(), beats=lambda: self.lfo_beats(ids), controls=self.lfo_controls(),
+            by=rack.Moments(self.view(), edit.abs_start(self.container(), ids[0]) - project.expr_time(c, prop, 0, 0)[0])))
         if out is not None:
             by = dict(zip(ids, out))
             self.apply("LFO", lambda level: [edit.set_prop_expr(level, cid, prop, by[cid]) for cid in ids])
@@ -5588,6 +5592,16 @@ class MainWindow(QMainWindow):
                 edit.set_prop_expr(level, cid, prop, lfodialog.paste_lfo(centre, hi - lo, True, (self.level_key(), edit.abs_start(level, cid) / US)))
 
         self.apply("貼上 LFO", paste)
+
+    def lfo_controls(self, but=None):
+        """The names of the global parameters that can control an LFO's amplitude and speed: for the one of parameter `but`, those
+        that do not follow it."""
+        def follows(p, seen=()):
+            return p is but or any(q["name"] in rack.refs(self.proj, p) and q["name"] not in seen and follows(q, (*seen, p["name"]))
+                                   for q in rack.params(self.proj))
+
+        ps = [p for p in rack.params(self.proj) if rack.kind_of(p) in rack.NUMERIC and not (but is not None and follows(p))]
+        return {"amp": [p["name"] for p in ps], "rate": [p["name"] for p in ps if rack.kind_of(p) in rack.DRIVEN and not rack.driven(p)]}
 
     def lfo_beats(self, ids):
         """edit.beats_for the clips ids of the open level: where the beats of its sounds are on each one's own clock."""
@@ -5695,7 +5709,8 @@ class MainWindow(QMainWindow):
                 tr("這個全局參數會是低頻振盪器的輸出（時間是時間線的秒數）：值 = 偏移 ± 振幅 × 波形；"
                    "原本的值不再用，表達式的 input 會是 LFO 的輸出。"),
                 live=lambda got: live([(liveedit.RACK, rid, "lfo", got[0])]), now=lambda: self.playhead_us() / US,
-                transport=self.dialog_transport(), beats=lambda: edit.beats_for(self.proj, [0])))
+                transport=self.dialog_transport(), beats=lambda: edit.beats_for(self.proj, [0]),
+                controls=self.lfo_controls(p), by=rack.Moments(self.proj, 0)))
             if out is not None:
                 self.apply_root("全局參數 LFO", edit.set_rack_lfo, rid, out)
         elif action == "lfo_copy":

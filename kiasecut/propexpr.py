@@ -11,7 +11,7 @@ opacity. A broken expression, or one that gives no number, leaves the number as 
 renderers draw the clip given by at() (a static compound's layer reads the moment it was made at: clip["expr_clock"],
 project.expr_time); the editor's boxes and handles keep to the clip's own numbers.
 """
-from . import components, curves, expr, lfo, mapping, project, racklinks
+from . import components, curves, expr, lfo, mapping, project, rack, racklinks
 
 
 def exprs_of(c):
@@ -37,15 +37,20 @@ def at(c, t_us, names=None):
             cur = components.number_at(c, prop, t_us)
         except (KeyError, ValueError, TypeError):
             continue                                         # (a prop the clip has not got any more)
-        out = components._put(out, prop, follow(text, cur, base, names, t / curves.US, dur / curves.US))
+        start = None
+        if lfo.is_lfo(text) and lfo.names(text) and names is not None:
+            start = getattr(names, "t_us", t_us) - t             # (where the timeline is when the LFO's clock starts; the clip's own
+            if abs(start - (c["start_us"] + t_us - t)) < curves.US / 10:   # start, near it: a blurred frame is drawn at moments beside
+                start = c["start_us"] + t_us - t                  # the one the names were read at)
+        out = components._put(out, prop, follow(text, cur, base, names, t / curves.US, dur / curves.US, start))
     return out
 
 
-def follow(text, cur, env, names, seconds, duration):
+def follow(text, cur, env, names, seconds, duration, start=None):
     """What a number that is cur becomes under text (an expression, a 映射 or an LFO); env: the
-    names it reads (the rack's among them: names), seconds into what it is on."""
+    names it reads (the rack's among them: names), seconds into what it is on, which starts at `start` of the timeline (us)."""
     if lfo.is_lfo(text):                              # an LFO of its own (lfo.py)
-        return lfo.safe(text, seconds, cur, duration)
+        return lfo.safe(text, seconds, cur, duration, rack.clock(names, start) if start is not None else None)
     if mapping.is_mapping(text):                      # bound to a parameter of the rack, through a 映射
         x = (names or {}).get(text.get("src", ""))
         if not isinstance(x, (int, float)):               # (a vector, a colour or words are no number to map)

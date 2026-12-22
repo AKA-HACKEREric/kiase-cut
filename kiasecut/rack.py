@@ -138,14 +138,14 @@ def name_problem(root, name, rid=None):
     return None
 
 
+def reads(p):
+    """The names parameter p's expression and its LFO read."""
+    return (_names(p["expr"]) if p.get("expr") else set()) | (lfo.names(p["lfo"]) if lfo.is_lfo(p.get("lfo")) else set())
+
+
 def refs(root, p):
-    """The names of other rack parameters p's expression reads."""
-    if not p.get("expr"):
-        return set()
-    try:
-        used = expr.names(p["expr"])
-    except expr.ExprError:
-        return set()
+    """The names of other rack parameters p's expression and its LFO read."""
+    used = reads(p)
     return {q["name"] for q in params(root) if q["name"] in used and q is not p}
 
 
@@ -153,7 +153,7 @@ def cycle(root):
     """The names of a circle of parameters that read each other (in order), or None."""
     graph = {p["name"]: refs(root, p) for p in params(root)}
     for p in params(root):                                   # (reading itself)
-        if p.get("expr") and p["name"] in _names(p["expr"]):
+        if p["name"] in reads(p):
             return [p["name"]]
     state, path = {}, []
 
@@ -180,9 +180,9 @@ def cycle(root):
 
 
 def _names(text):
-    """The names an expression (text) or a mapping (mapping.py) reads."""
+    """The names an expression (text), a mapping (mapping.py) or an LFO (lfo.py) reads."""
     if lfo.is_lfo(text):
-        return set()
+        return lfo.names(text)
     if mapping.is_mapping(text):
         return mapping.names(text)
     try:
@@ -192,24 +192,91 @@ def _names(text):
 
 
 def rename_expr(x, old, new):
-    """An expression text or a mapping with the name `old` read as `new`."""
+    """An expression text, a mapping or an LFO with the name `old` read as `new`."""
     if lfo.is_lfo(x):
-        return x
+        return lfo.renamed(x, old, new)
     return mapping.renamed(x, old, new) if mapping.is_mapping(x) else rename_in(x, old, new)
 
 
 class Values(dict):
     """{name: what an expression reads} of the rack's parameters at one moment. typed: {name: (kind, value)}
-    as the parameter holds it (a menu's choice by its name), for links (racklinks.py)."""
+    as the parameter holds it (a menu's choice by its name), for links (racklinks.py). root, t_us: what they were read from,
+    and when."""
 
-    def __init__(self):
+    def __init__(self, root=None, t_us=0):
         super().__init__()
         self.typed = {}
+        self.root, self.t_us = root, t_us
+
+
+class Clock:
+    """What an LFO reads of the global parameters (lfo.py's `by`): its second 0 is at start_us of the timeline. get(name): the
+    parameter's value at the moment that is drawn."""
+
+    def __init__(self, root, start_us, get):
+        self.start_us, self.get = start_us, get
+        self.by = {p["name"]: p for p in params(root) if kind_of(p) in NUMERIC}
+        self.memo = {}
+
+    def value(self, name, _seconds):
+        v = self.get(name) if name in self.by else None
+        return float(v) if isinstance(v, (int, float)) and math.isfinite(v) else None
+
+    def own(self, name, seconds):
+        p = self.by.get(name)
+        if p is None or kind_of(p) == "menu":
+            return None
+        v = p.get("value", 0.0)
+        return float(curves.value(v, self.start_us + seconds * curves.US) if curves.is_animated(v) else v)
+
+    def keys(self, name, seconds):
+        """The seconds of its keyframes between the LFO's 0 and `seconds` (those of a repeated stretch each time round)."""
+        v = self.by[name].get("value")
+        if not curves.is_animated(v):
+            return []
+        lo, hi = self.start_us, self.start_us + seconds * curves.US
+        times = [k[0] for k in v["keys"]]
+        span = times[-1] - times[0]
+        out = times
+        if v.get("extrap") in ("loop", "pingpong") and span > 0 and (hi - lo) / span * len(times) < 2000:
+            out = []
+            for i in range(math.floor((lo - times[0]) / span), math.floor((hi - times[0]) / span) + 1):
+                turned = v["extrap"] == "pingpong" and i % 2
+                out += [times[0] + i * span + (span - (k - times[0]) if turned else k - times[0]) for k in times]
+        return [(k - lo) / curves.US for k in out if lo < k < hi]
+
+
+def clock(names, start_us):
+    """The Clock of values(...) for an LFO that starts at start_us of the timeline (None: the values are of no project)."""
+    root = getattr(names, "root", None)
+    return Clock(root, start_us, names.get) if root is not None else None
+
+
+class Moments(Clock):
+    """A Clock that gives a parameter's value at each second, not at one moment: for a picture of the LFO over time."""
+
+    def __init__(self, root, start_us):
+        super().__init__(root, start_us, None)
+        self.root = root
+
+    def value(self, name, seconds):
+        p = self.by.get(name)
+        if p is None:
+            return None
+        if kind_of(p) == "number" and not driven(p):
+            return self.own(name, seconds)
+        v = values(self.root, self.start_us + seconds * curves.US).get(name)
+        return float(v) if isinstance(v, (int, float)) else None
+
+
+def driven(p):
+    """Whether something else than its own value and keyframes makes parameter p's number."""
+    return bool(p.get("expr") or p.get("track") or lfo.is_lfo(p.get("lfo")) or soundmeter.is_spec(p.get("sound")))
 
 
 def values(root, t_us):
     """Values of every parameter at timeline time t_us."""
-    out = Values()
+    out = Values(root, t_us)
     ps = params(root)
     if not ps:
         return out
@@ -233,8 +300,11 @@ def values(root, t_us):
                 pass
             elif kind == "number" and soundmeter.is_spec(p.get("sound")):
                 base = soundmeter.value(p, t_us)
-            elif lfo.is_lfo(p.get("lfo")):
-                base = lfo.safe(p["lfo"], t_us / curves.US, base)
+            elif lfo.is_lfo(p.get("lfo")) and n not in busy:
+                busy.add(n)
+                by_ = Clock(root, 0, lambda m: get(by[m]) if m not in busy else None) if lfo.names(p["lfo"]) else None
+                base = lfo.safe(p["lfo"], t_us / curves.US, base, None, by_)
+                busy.discard(n)
             if p.get("expr") and n not in busy:
                 busy.add(n)
                 env = {"input": base, "value": base, "time": t_us / curves.US}
