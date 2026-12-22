@@ -78,8 +78,9 @@ clip     {id, type: image | video | audio | text | compound, name,
           speed                                             videos, sounds and (not static)
                      compound clips, optional (1): how fast the source plays - clip time t
                      shows source time source_start_us + t * speed (source_time())
-          speed_curve: {points, reverse}                    the same clips, optional: 曲線變速 (see
-                     curve_table), "speed" then holds its extent
+          speed_curve: {points, reverse, window}            the same clips, optional: 曲線變速 (see
+                     curve_table), "speed" then holds its extent; window (optional): the part of the curve the
+                     clip plays, of one that was cut or trimmed (curve_window)
           frame_interp                                      videos, optional: 補格 between frames
                      ("nearest", "blend", "flow"; FRAME_INTERPS)
           freeze: {on, src_us}                              the same clips, optional: with on,
@@ -140,7 +141,7 @@ from kiasecut.i18n import tr
 
 FORMAT = "kiasecut"
 OLD_FORMATS = ("tesetoa",)        # the program's earlier name: those projects still open
-VERSION = 16                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）
+VERSION = 17                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window)
 # The rule for the two numbers every saved project carries ("version", "min_reader"):
 #   adding optional data (a new key an older program can leave alone) bumps only VERSION;
 #   changing the meaning of existing data (an older program would misread it) also bumps MIN_READER to the new VERSION.
@@ -150,6 +151,7 @@ VERSION = 16                     # 2: shared compounds; 3: several timelines; 4:
 MIN_READER = 11                  # 11: 靜態片段的 LFO 的意思改了 (an older program would swing them)
 TRANSITION_READER = 12           # ... but a project that uses a transition needs 12: an older program would show a plain cut and,
                                  # saving, keep transitions its edits had parted from their clips (stamp_version)
+WINDOW_READER = 17               # ... and one with a cut or trimmed 曲線變速 needs 17: an older program would play the whole curve in it
 APP_NAME = "KiaseCut"
 
 
@@ -405,6 +407,14 @@ def original_copy(path, version):
     return dest
 
 
+def _cut_curves(p):
+    """Whether any clip of project p (in memory or as stored) plays only a part of its 曲線變速 (curve_window)."""
+    def inside(tracks):
+        return any("window" in (c.get("speed_curve") or ()) or ("tracks" in c and "compound_id" not in c and inside(c["tracks"]))
+                   for t in tracks for c in t.get("clips") or ())
+    return any(inside(comp.get("tracks") or ()) for comp in (p.get("compounds") or {}).values())
+
+
 def stamp_version(data, who=True, rule=None):
     """The version numbers and program a stored project (dumps' form) is written with: this program's, unless it came
     from a newer one - then its own (never downgraded: what this one does not know is still in it)."""
@@ -418,6 +428,8 @@ def stamp_version(data, who=True, rule=None):
         from . import transitions
         if transitions.used(data):
             data["min_reader"] = max(data["min_reader"], TRANSITION_READER)
+        if _cut_curves(data):
+            data["min_reader"] = max(data["min_reader"], WINDOW_READER)
     if who:
         data["written_by"] = written_by() if rule is None else rule.written_by
     return data
@@ -928,7 +940,8 @@ def source_time(c, t):
     sc = c.get("speed_curve")
     if sc:
         dur = max(c["duration_us"], 1)
-        return c.get("source_start_us", 0) + curve_progress(sc["points"], t / dur) * dur * curve_mean(sc["points"])
+        win = curve_window(c)
+        return c.get("source_start_us", 0) + curve_progress(sc["points"], t / dur, win) * dur * curve_mean(sc["points"], win)
     return c.get("source_start_us", 0) + t * speed(c)
 
 
@@ -940,7 +953,7 @@ def source_time(c, t):
 # integral; the clip plays the part of its source between the lowest and the highest position it
 # reaches - its length times the curve's "extent" (the mean speed when it never goes backwards) -
 # and "speed" holds that extent (what the rest of the program takes as its speed: trimming, the
-# sound's range); trimmed, the curve keeps its shape.
+# sound's range). Cut or trimmed, a clip plays its part of the curve (curve_window), so that what is seen stays where it was.
 CURVE_SAMPLES = 512
 CURVE_MIN, CURVE_MAX = 0.1, 10.0
 
@@ -968,17 +981,90 @@ def curve_reverses(c):
 _cum = {}
 
 
-def curve_table(points):
+def curve_window(c):
+    """(from, to): the part of its 曲線變速 clip c plays, in the curve's u - (0, 1), all of it, unless the clip was cut or
+    trimmed. Under 0 and past 1 (a clip made longer than its curve) the speed is the curve's first and last."""
+    a, b = (c.get("speed_curve") or {}).get("window") or (0.0, 1.0)
+    return float(a), float(b)
+
+
+def curve_speed(c, t):
+    """The speed clip c's 曲線變速 has at clip time t."""
+    a, b = curve_window(c)
+    return curve_speed_at(c["speed_curve"]["points"], a + (b - a) * t / max(c["duration_us"], 1))
+
+
+def curve_shown(c):
+    """The points of clip c's 曲線變速 as its editors show them: of the part it plays, u counted along the clip (0 - 1)."""
+    pts = c["speed_curve"]["points"]
+    a, b = curve_window(c)
+    if (a, b) == (0.0, 1.0):
+        return pts
+    inner = [[round((u - a) / (b - a), 4), s] for u, s in pts if a + (b - a) * 0.002 < u < b - (b - a) * 0.002]
+    return [[0.0, round(curve_speed_at(pts, a), 4)], *inner, [1.0, round(curve_speed_at(pts, b), 4)]]
+
+
+def curve_cut(c, t0, t1):
+    """What clip c with a 曲線變速 is when it covers its own time from t0 to t1 (past its ends too) with everything it shows
+    left where it is: (the lowest source time it shows, the curve's extent there, its window)."""
+    pts, dur = c["speed_curve"]["points"], max(c["duration_us"], 1)
+    a, b = curve_window(c)
+    per = (b - a) / dur                                   # the curve's u in a us of the clip
+    win = (a + per * t0, a + per * t1)
+    _us, share, extent = curve_table(pts, (a, b))
+    at = c.get("source_start_us", 0) + float(share[0]) * dur * extent             # the source where the clip starts now ...
+    if t0:
+        _us, share, extent = curve_table(pts, tuple(sorted((a, win[0]))))
+        at += float(share[-1] - share[0]) * extent * t0                           # ... and where it will
+    _us, share, extent = curve_table(pts, win)
+    return at - float(share[0]) * (t1 - t0) * extent, extent, win
+
+
+def curve_room(c, spare, start):
+    """How far (us of the timeline) clip c with a 曲線變速 that never runs backwards can go out at its start (else its end)
+    on `spare` us more of its source: over the rest of its curve, then at the speed the curve has at that end."""
+    import numpy as np
+    pts, dur = c["speed_curve"]["points"], max(c["duration_us"], 1)
+    a, b = curve_window(c)
+    per = (b - a) / dur
+    spare = max(0.0, spare)
+    far = max(0.0, a if start else 1.0 - b)               # what is left of the curve on that side, in its u
+    if far > 0:
+        us, share, extent = curve_table(pts, (0.0, a) if start else (b, 1.0))
+        takes = extent * far / per                        # the source under it
+        if spare < takes:
+            u = float(np.interp(1.0 - spare / takes, share, us)) if start else float(np.interp(spare / takes, share, us))
+            return (1.0 - u if start else u) * far / per
+        spare -= takes
+    return far / per + spare / max(pts[0][1] if start else pts[-1][1], 1e-6)
+
+
+def recut_curve(c, t0, t1):
+    """Make clip c with a 曲線變速 cover its own time from t0 to t1 (curve_cut): its length, the part of its source and of its
+    curve. Its place on the track and its keyframes are the caller's."""
+    low, extent, (a, b) = curve_cut(c, t0, t1)
+    c["duration_us"] = int(t1 - t0)
+    c["source_start_us"] = max(0, round(low))
+    c["speed"] = max(round(extent, 6), 1e-6)
+    curve = {k: v for k, v in c["speed_curve"].items() if k != "window"}
+    if abs(a) > 1e-9 or abs(b - 1.0) > 1e-9:              # (back to its whole length: as it was before it was cut)
+        curve["window"] = [round(a, 12), round(b, 12)]
+    c["speed_curve"] = curve
+
+
+def curve_table(points, window=(0.0, 1.0)):
     """(u samples, where in the part of the source played each is: 0 - 1, the curve's extent: the
     share of its length the source moves between its lowest and highest place - its mean speed
     when it never goes backwards) of a 曲線變速."""
-    key = tuple(map(tuple, points))
+    key = (tuple(map(tuple, points)), window)              # (window: the part of the curve, curve_window; u counts along it)
     hit = _cum.get(key)
     if hit is None:
         import numpy as np
-        u = np.linspace(0.0, 1.0, CURVE_SAMPLES + 1)
-        s = np.array([curve_speed_at(points, x) for x in u])
-        cum = np.concatenate([[0.0], np.cumsum((s[1:] + s[:-1]) / 2) / CURVE_SAMPLES])
+        a, b = window
+        n = CURVE_SAMPLES * min(16, max(1, math.ceil(b - a)))         # (a clip far longer than its curve: the curve itself as finely)
+        u = np.linspace(0.0, 1.0, n + 1)
+        s = np.array([curve_speed_at(points, a + (b - a) * x) for x in u])
+        cum = np.concatenate([[0.0], np.cumsum((s[1:] + s[:-1]) / 2) / n])
         lo = float(cum.min())
         extent = max(float(cum.max()) - lo, 1e-6)
         hit = (u, (cum - lo) / extent, extent)
@@ -988,16 +1074,16 @@ def curve_table(points):
     return hit
 
 
-def curve_progress(points, u):
+def curve_progress(points, u, window=(0.0, 1.0)):
     """Where a 曲線變速 clip is at u (0 - 1) of its length in the part of its source it plays (0 - 1)."""
     import numpy as np
-    us, share, _extent = curve_table(points)
+    us, share, _extent = curve_table(points, window)
     return float(np.interp(u, us, share))
 
 
-def curve_mean(points):
+def curve_mean(points, window=(0.0, 1.0)):
     """The curve's extent (curve_table): its mean speed when it never goes backwards."""
-    return curve_table(points)[2]
+    return curve_table(points, window)[2]
 
 
 def curve_source_offsets(c, ts):
@@ -1005,7 +1091,7 @@ def curve_source_offsets(c, ts):
     (a numpy array) - its sound's samples, all at once."""
     import numpy as np
     pts = c["speed_curve"]["points"]
-    us, share, mean = curve_table(pts)
+    us, share, mean = curve_table(pts, curve_window(c))
     dur = max(c["duration_us"], 1)
     return np.interp(np.asarray(ts, float) / dur, us, share) * dur * mean
 
@@ -1031,14 +1117,15 @@ def reverse_ranges(c):
     pts = sc["points"]
     dur = max(c["duration_us"], 1)
     src = c.get("source_start_us", 0)
-    key = (tuple(map(tuple, pts)), dur, src)
+    win = curve_window(c)
+    key = (tuple(map(tuple, pts)), win, dur, src)
     hit = _back.get(key)
     if hit is None:
-        us, share, extent = curve_table(pts)
+        us, share, extent = curve_table(pts, win)
         pos = [src + x * dur * extent for x in share]
         hit, run = [], None
         for i in range(len(us) - 1):
-            if curve_speed_at(pts, (us[i] + us[i + 1]) / 2) < 0:
+            if curve_speed_at(pts, win[0] + (win[1] - win[0]) * (us[i] + us[i + 1]) / 2) < 0:
                 lo, hi = min(pos[i], pos[i + 1]), max(pos[i], pos[i + 1])
                 run = (lo, hi) if run is None else (min(run[0], lo), max(run[1], hi))
             elif run is not None:
@@ -1057,7 +1144,7 @@ def plays_backwards(c, t):
     sc = c.get("speed_curve")
     if not sc or not sc.get("reverse") or frozen(c) is not None:
         return False
-    return curve_speed_at(sc["points"], t / max(c["duration_us"], 1)) < 0
+    return curve_speed(c, t) < 0
 
 
 # 補格 (frame_interp): what a clip shows between two frames of its video when it plays slower than the

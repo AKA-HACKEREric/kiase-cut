@@ -363,6 +363,44 @@ def _overwrite(proj, t, c, lo, hi):
             shift_keys(k, d)
 
 
+def _earliest(c, want):
+    """The start nearest to `want` that clip c, which has a source, can have: its source begins there. (One with a 曲線變速 goes
+    on past the curve's ends at the speed it has there, and may run backwards: also not past the source's end.)"""
+    if not c.get("speed_curve"):
+        return c["start_us"] - c.get("source_start_us", 0) / project.speed(c)
+    return c["start_us"] + _curve_reach(c, min(0, want - c["start_us"]), c["duration_us"], start=True)
+
+
+def _latest(c, want):
+    """The end nearest to `want` that clip c with a source of a known length can have (see _earliest)."""
+    if not c.get("speed_curve"):
+        return c["start_us"] + (source_length(c) - c.get("source_start_us", 0)) / project.speed(c)
+    return c["start_us"] + _curve_reach(c, 0, max(c["duration_us"], want - c["start_us"]), start=False)
+
+
+def _curve_reach(c, t0, t1, start):
+    """How far a clip with a 曲線變速 can go out: t0 (start) or t1 as asked for, or as near to it as its source lasts."""
+    length = source_length(c)
+    if not project.curve_reverses(c) and (start or length is not None):
+        spare = c.get("source_start_us", 0) if start else length - project.source_window(c)[1]
+        room = project.curve_room(c, spare, start)
+        return max(t0, -room) if start else min(t1, c["duration_us"] + room)
+    top = math.inf if length is None else length
+
+    def fits(x):
+        a, b = (x, t1) if start else (t0, x)
+        low, extent, _win = project.curve_cut(c, a, b)
+        return low >= -2 and low + extent * (b - a) <= top + 2      # (2 us: what rounding to whole ones makes)
+    want, here = (t0, 0) if start else (t1, c["duration_us"])
+    if fits(want):
+        return want
+    good, bad = here, want
+    while abs(bad - good) > 1:
+        mid = (good + bad) / 2
+        good, bad = (mid, bad) if fits(mid) else (good, mid)
+    return math.trunc(good)
+
+
 def trim_start(proj, clip_id, new_start_us):
     """Move the clip's left edge, keeping its right edge and its content in place."""
     t, c = find(proj, clip_id)
@@ -370,13 +408,13 @@ def trim_start(proj, clip_id, new_start_us):
     if g is not None and new_start_us < g.get("source_start_us", 0) and free_range(t, c["start_us"], end(c), ignore=c)[0] == 0:
         # before what its group shows: the group grows to the left (as far as its own track lets it)
         if c["type"] in ("video", "audio", "compound", "group") and not project.is_static(c):
-            new_start_us = max(new_start_us, c["start_us"] - c.get("source_start_us", 0) / project.speed(c))
+            new_start_us = max(new_start_us, _earliest(c, new_start_us))
         new_start_us += _grow_group_left(proj, g, new_start_us)
     e = end(c)
     rng = _room(t, c)
     lo = rng[0]
     if c["type"] in ("video", "audio", "compound", "group") and not project.is_static(c):
-        lo = max(lo, c["start_us"] - c.get("source_start_us", 0) / project.speed(c))    # not before the source
+        lo = max(lo, _earliest(c, new_start_us))                 # not before the source
     if g is not None:
         lo = max(lo, g.get("source_start_us", 0))                # not before what its group shows
     hi = e - MIN_US
@@ -384,8 +422,11 @@ def trim_start(proj, clip_id, new_start_us):
     d = new_start_us - c["start_us"]
     _overwrite(proj, t, c, new_start_us, c["start_us"])
     c["start_us"] = new_start_us
-    c["duration_us"] = e - new_start_us
-    c["source_start_us"] = max(0, round(c.get("source_start_us", 0) + d * project.speed(c)))
+    if c.get("speed_curve"):
+        project.recut_curve(c, d, c["duration_us"])
+    else:
+        c["duration_us"] = e - new_start_us
+        c["source_start_us"] = max(0, round(c.get("source_start_us", 0) + d * project.speed(c)))
     shift_keys(c, d)
     return c
 
@@ -397,7 +438,7 @@ def trim_end(proj, clip_id, new_end_us):
     hi = rng[1]
     src_len = source_length(c)
     if src_len is not None and project.frozen(c) is None:      # (a frozen clip can be any length)
-        hi = min(hi, c["start_us"] + (src_len - c.get("source_start_us", 0)) / project.speed(c))
+        hi = min(hi, _latest(c, new_end_us))
     g = group_of(proj, t)
     if g is not None:                                            # past what its group shows: the group grows
         _grow_group(proj, g, min(new_end_us, hi))
@@ -405,7 +446,10 @@ def trim_end(proj, clip_id, new_end_us):
     lo = c["start_us"] + MIN_US
     new_end_us = int(max(min(new_end_us, hi), lo))
     _overwrite(proj, t, c, end(c), new_end_us)
-    c["duration_us"] = new_end_us - c["start_us"]
+    if c.get("speed_curve"):
+        project.recut_curve(c, 0, new_end_us - c["start_us"])
+    else:
+        c["duration_us"] = new_end_us - c["start_us"]
     return c
 
 
@@ -482,10 +526,14 @@ def split(proj, clip_id, at_us):
     right["id"] = new_clip_id(proj)
     right.pop(transitions.KEY, None)          # (轉場: the one coming in stays on the left half)
     right["start_us"] = at_us
-    right["duration_us"] = end(c) - at_us
-    right["source_start_us"] = round(c.get("source_start_us", 0) + d * project.speed(c))
+    if c.get("speed_curve"):                  # (each half plays its part of the curve)
+        project.recut_curve(right, d, c["duration_us"])
+        project.recut_curve(c, 0, d)
+    else:
+        right["duration_us"] = end(c) - at_us
+        right["source_start_us"] = round(c.get("source_start_us", 0) + d * project.speed(c))
+        c["duration_us"] = d
     shift_keys(right, d)
-    c["duration_us"] = d
     if right.get("fade_in_us"):               # fades belong to the outer ends
         right["fade_in_us"] = 0
     if c.get("fade_out_us"):
@@ -2880,7 +2928,8 @@ def set_speed_curve(proj, clip_id, points, reverse=None):
     """曲線變速 on (points: [[u, speed]], None: the curve it has, or a flat one), or off (False:
     it keeps its mean speed as a plain one); reverse (None: as it was) turns 可倒放 on or off - off,
     the speeds under 0.1 come up to 0.1. The clip goes on playing the same part of its source,
-    so its length follows the curve (its extent, project.curve_table: as far as the room after it
+    so its length follows the curve (points of a cut clip: along the part it plays, project.curve_shown - that part is then its
+    whole curve; its extent, project.curve_table: as far as the room after it
     allows - then it plays less of it); keyframes and fades stretch with it."""
     if isinstance(points, dict):                        # ({points, reverse}: the editor's)
         points, reverse = points.get("points"), points.get("reverse", reverse)
@@ -2893,7 +2942,7 @@ def set_speed_curve(proj, clip_id, points, reverse=None):
     if reverse is None:
         reverse = bool((old or {}).get("reverse"))
     span = c["duration_us"] * project.speed(c)          # (the part of the source it plays)
-    pts = _clean_curve(points if points is not None else (old or {}).get("points") or CURVE_DEFAULT, reverse)
+    pts = _clean_curve(points if points is not None else project.curve_shown(c) if (old or {}).get("points") else CURVE_DEFAULT, reverse)
     mean = project.curve_mean(pts)
     new_dur = int(max(MIN_US, min(span / mean, _room_after(proj, t, c, span / mean))))
     scale_keys(c, new_dur / c["duration_us"] if c["duration_us"] else 1.0)
@@ -3438,15 +3487,19 @@ def expand_compound(root, level, clip_id):
             if k["id"] not in inside:
                 continue
             a, b = max(k["start_us"], ss), min(end(k), ss + shown)
-            d = a - k["start_us"]
-            if d > 0:
+            d, over = a - k["start_us"], end(k) - b
+            if k.get("speed_curve") and (d > 0 or over > 0):
+                project.recut_curve(k, d, b - k["start_us"])
+                k["start_us"] = a
+            elif d > 0:
                 k["source_start_us"] = round(k.get("source_start_us", 0) + d * project.speed(k))
+            if d > 0:
                 shift_keys(k, d)
                 k.pop(transitions.KEY, None)
                 if k.get("fade_in_us"):
                     k["fade_in_us"] = max(0, int(k["fade_in_us"] - d))
-            if end(k) > b and k.get("fade_out_us"):
-                k["fade_out_us"] = max(0, int(k["fade_out_us"] - (end(k) - b)))
+            if over > 0 and k.get("fade_out_us"):
+                k["fade_out_us"] = max(0, int(k["fade_out_us"] - over))
             if abs(sp - 1) > 1e-9:
                 _quicken(k, sp)
             k["start_us"] = c["start_us"] + round((a - ss) / sp)
@@ -6144,11 +6197,11 @@ def _source_on(c, d):
     if project.frozen(c) is not None:
         c["freeze"] = dict(c["freeze"], src_us=int(project.frozen(c)))
     src = max(0, round(project.source_time(c, d)))
-    curve = c.pop("speed_curve", None)
+    v = project.curve_speed(c, d) if c.get("speed_curve") else None
+    c.pop("speed_curve", None)
     if project.frozen(c) is not None:
         return
-    if curve:
-        v = project.curve_speed_at(curve["points"], d / max(1, c["duration_us"]))
+    if v is not None:
         if v > 0:
             c["speed"] = min(max(v, SPEED_MIN), SPEED_MAX)
         else:
@@ -7711,8 +7764,11 @@ def overlap_move(level, clip_id, start_us, track_id=None, ref=transitions.BUILTI
         if c["duration_us"] - d < MIN_US:
             raise EditError(tr("只能疊在一個片段的頭或尾上"))
         c["start_us"] = s
-        c["duration_us"] -= d
-        if source_length(c) is not None and project.frozen(c) is None:
+        if c.get("speed_curve"):
+            project.recut_curve(c, d, c["duration_us"])
+        else:
+            c["duration_us"] -= d
+        if not c.get("speed_curve") and source_length(c) is not None and project.frozen(c) is None:
             c["source_start_us"] = max(0, round(c.get("source_start_us", 0) + d * project.speed(c)))
         shift_keys(c, d)
         at, b, align = end(k), c, "end"
@@ -7720,7 +7776,10 @@ def overlap_move(level, clip_id, start_us, track_id=None, ref=transitions.BUILTI
         d = e - k["start_us"]
         if c["duration_us"] - d < MIN_US:
             raise EditError(tr("只能疊在一個片段的頭或尾上"))
-        c["duration_us"] -= d
+        if c.get("speed_curve"):
+            project.recut_curve(c, 0, c["duration_us"] - d)
+        else:
+            c["duration_us"] -= d
         at, b, align = s, k, "start"
     else:
         raise EditError(tr("只能疊在一個片段的頭或尾上"))

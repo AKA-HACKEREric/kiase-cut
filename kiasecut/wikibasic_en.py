@@ -89,6 +89,7 @@ GUIDES_BASIC = {
 <li>Low in the middle and high at the sides, for example: fast at both ends, slow motion in between.</li>
 <li>While you drag, the new length of the clip is shown below; it only changes when you let go.</li>
 <li>Right-click the clip on the timeline and choose Show speed curve on the timeline: its volume line is replaced by the speed line, with the same dragging, double-click to add and right-click to remove.</li>
+<li>Splitting or trimming the clip leaves every picture where it was in time: each piece plays its own part of the curve, and pulling the edge back out brings the rest of the curve back. Changing the curve of a cut clip changes the part it plays.</li>
 </ul>
 <h3>In-between frames: slow motion between two frames</h3>
 <p>When a video plays slower than it was recorded, something has to fill the time between two real frames. <b>In-between frames</b> in the properties picks how:</p>
