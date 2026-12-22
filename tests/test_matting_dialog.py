@@ -21,7 +21,7 @@ QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, tempfile.mkdtemp())
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import build, curves, edit, matting  # noqa: E402
-from kiasecut.ui import matting_dialog  # noqa: E402
+from kiasecut.ui import matting_dialog, touch  # noqa: E402
 from test_edit import S, clip, proj  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -328,6 +328,50 @@ class CutViewZoom(unittest.TestCase):
         QTest.mouseRelease(v, Qt.MiddleButton, Qt.NoModifier, P(330, 300).toPoint())
         self.assertEqual(len(strokes), 2)
         self.assertAlmostEqual(v.pan.x() - pan.x(), 30)
+
+    def finger(self, v):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        v.show()
+        self.addCleanup(v.close)
+        self.dev = QTest.createTouchDevice()
+        self.addCleanup(setattr, touch, "_finger", False)
+        return QTest.touchEvent(v, self.dev), QPoint, QTest
+
+    def test_a_finger_taps_to_keep_and_holds_to_take_away(self):
+        v, _P = self.view()
+        s, at, QTest = self.finger(v)
+        s.press(0, at(400, 250), v).commit()
+        s.release(0, at(400, 250), v).commit()
+        QTest.qWait(30)
+        self.assertEqual([k for _x, _y, k in self.got], [True])
+        s.press(0, at(300, 200), v).commit()
+        QTest.qWait(touch.HOLD_MS + 80)
+        s.release(0, at(300, 200), v).commit()
+        QTest.qWait(30)
+        self.assertEqual([k for _x, _y, k in self.got], [True, False])          # (once, and no "keep" before it)
+        v.take = True                                                            # (the button: what is tapped goes)
+        s.press(0, at(400, 250), v).commit()
+        s.release(0, at(400, 250), v).commit()
+        QTest.qWait(30)
+        self.assertEqual([k for _x, _y, k in self.got], [True, False, False])
+
+    def test_two_fingers_zoom_and_move_and_paint_nothing(self):
+        v, _P = self.view()
+        v.set_tool("brush", 10.0)
+        strokes = []
+        v.stroked.connect(lambda *a: strokes.append(a))
+        s, at, QTest = self.finger(v)
+        s.press(0, at(300, 250), v).commit()
+        QTest.qWait(touch.PRESS_MS + 40)                                         # (the first finger's stroke has begun)
+        s.press(1, at(400, 250), v).commit()
+        s.move(0, at(200, 250), v).move(1, at(500, 250), v).commit()
+        self.assertAlmostEqual(v.zoom, 3.0, 1)
+        was = v.pan.y()
+        s.move(0, at(200, 280), v).move(1, at(500, 280), v).commit()
+        self.assertAlmostEqual(v.pan.y() - was, 30)
+        s.release(0, at(200, 280), v).release(1, at(500, 280), v).commit()
+        self.assertEqual((strokes, self.got), ([], []))
 
     def test_it_draws_with_hair(self):
         v, _P = self.view()

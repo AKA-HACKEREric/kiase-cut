@@ -291,7 +291,9 @@ GUIDES_START = {
 <tr><td>兩指一起移動</td><td>移動檢視（電腦上的中鍵拖曳）</td></tr>
 <tr><td>兩指同時點一下</td><td>復原（{{key:edit.undo|Ctrl+Z}}）</td></tr>
 <tr><td>三指同時點一下</td><td>重做（{{key:edit.redo|Ctrl+Y}}）</td></tr>
+<tr><td>預覽裡按住選取的片段，變白後放上第二根手指</td><td>直接用兩指縮放、旋轉、移動這個片段（轉超過 8 度才會開始轉）</td></tr>
 </table>
+<p><b>Shift、Ctrl、Alt</b>：最上面那條列的左邊有這三顆按鈕，點一下等於一直按著，再點一次放開。開著 Shift 或 Ctrl 點片段、節點、清單裡的東西是加選；Ctrl 拖動時不吸附；Alt 拖動是複製一份。在節點編輯器裡，開著 Ctrl 按住再拖一條線可以切斷連線，開著 Shift 則是加繞線。</p>
 <p>按住拖動時會輕輕震一下，表示已經抓住了。</p>
 <h3>沒有鍵盤</h3>
 <p>說明裡寫的快速鍵（{{key:edit.split|Ctrl+B}}、{{key:edit.trim_left_ripple|Q}}、{{key:edit.trim_right_ripple|W}}…），在選單列裡都找得到同一個指令：例如分割在「編輯」選單。接上藍牙鍵盤和滑鼠的話，用法就和電腦一樣。</p>

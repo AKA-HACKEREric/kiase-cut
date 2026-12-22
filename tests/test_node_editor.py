@@ -1109,6 +1109,26 @@ class NodeEditorTests(unittest.TestCase):
         self.drag(ed, a, a + QPointF(-250, 120))                          # (the empty)
         self.assertEqual(asked, [("math1", "b")])
 
+    def test_a_finger_takes_the_nearest_socket_not_the_row_above(self):
+        from kiasecut.ui import touch
+        def build(e):
+            ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/math"}, 0, 150)
+            e["params"].update(ng.default_params(e["graph"]))
+        v = self.make(build).view
+        self.addCleanup(setattr, touch, "_finger", False)
+        touch._finger = True                                                # (its reach is wider than the rows are apart)
+        it = v.items_by_id["math1"]
+        spots = [(("in", "math1", s), at) for s, at in it.sockets()] + [(("out", "math1", s), at) for s, at in it.outputs()]
+        self.assertGreater(len(spots), 2)
+        for want, at in spots:
+            self.assertEqual(v.socket_at(at), want)
+        a = it.input_pos("b")
+        self.assertIsNone(v.socket_at(a - QPointF(40, 0)))
+        v.scale(0.5 / v.transform().m11(), 0.5 / v.transform().m11())       # (seen small: beside the node it reaches as far on the screen)
+        self.assertEqual(v.socket_at(a - QPointF(40, 0)), ("in", "math1", "b"))
+        touch._finger = False
+        self.assertIsNone(v.socket_at(a - QPointF(40, 0)))
+
     def test_ctrl_wheel_over_a_field_changes_its_value(self):
         from PySide6.QtCore import QPoint
         from PySide6.QtGui import QWheelEvent

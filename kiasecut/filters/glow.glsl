@@ -1,7 +1,11 @@
 // @filter 發光
 // @category 模糊
 // @description 亮的地方向外暈開（高斯光暈，像 AE 的 Glow）
-// @passes 5
+// @passes 7
+// @levels 0 0 0
+// @shrink radius >= 28 ? floor(log2(radius / 14)) : 0
+// @skip 0-2 shrink_ == 0
+// @skip 3-5 shrink_ != 0
 // @param threshold float 0.6 0 1 "亮度門檻"
 // @param softness float 0.2 0 1 "門檻柔邊"
 // @param radius float 30 1 300 "半徑"
@@ -20,41 +24,51 @@ vec4 bright(vec4 s) {
     return s * smoothstep(threshold - k, threshold + k, v);
 }
 
-// One direction of a Gaussian blur; with stride > 1 every stride-th pixel is read, which is
-// only smooth on a picture already blurred by about that much.
-vec4 gauss(vec2 uv, vec2 dir, float sigma, float stride, bool extract) {
-    if (sigma < 0.3) return extract ? bright(src(uv)) : src(uv);
-    float reach = 3.0 * sigma;
-    vec4 c = src(uv);
-    vec4 sum = extract ? bright(c) : c;
-    float total = 1.0;
-    // both sides at once, out to the reach; the weights exp(-0.5 d^2 / sigma^2), d = i * stride, each from the last
-    // (exp(-a i^2) = exp(-a (i-1)^2) exp(-a (2i - 1))): no exp a tap
-    float r = exp(-0.5 * stride * stride / (sigma * sigma)), q = r * r, w = 1.0;
-    vec2 step = dir / resolution;
-    for (int i = 1; i <= 64; i++) {
-        float d = float(i) * stride;
-        if (d > reach) break;
+// The light under one pixel of the small picture (@shrink), averaged: every pixel's own part that glows, not the glow of an average.
+vec4 shrunk(vec2 uv) {
+    vec2 r = src_px / pass_px;                                 // pixels read per pixel drawn
+    ivec2 n = ivec2(clamp(ceil(r - 0.001), vec2(1.0), vec2(64.0)));
+    vec4 sum = vec4(0.0);
+    for (int j = 0; j < n.y; j++)
+        for (int i = 0; i < n.x; i++) sum += bright(src(uv + ((vec2(float(i), float(j)) + 0.5) / vec2(n) - 0.5) / pass_px));
+    return sum / float(n.x * n.y);
+}
+
+// One direction of a Gaussian blur, over the pixels of the picture read. Two neighbouring pixels are one bilinear read between
+// them, at the place that gives each its weight.
+vec4 gauss(vec2 uv, vec2 dir) {
+    float s = radius * 0.5 * dot(dir, src_px / resolution);    // sigma in those pixels
+    if (shrink_ > 0) s = sqrt(max(s * s - 0.25, 0.0));         // (the average before and the smooth read after blur that much themselves)
+    if (s < 0.3) return src(uv);
+    float reach = 3.0 * s, k = max(1.0, reach / 256.0);        // (a sigma past 85 px: a wider step)
+    vec2 d = dir / src_px * k;
+    s /= k;
+    reach /= k;
+    // the weights exp(-0.5 i^2 / s^2), each from the last (exp(-a i^2) = exp(-a (i-1)^2) exp(-a (2i - 1))): no exp a tap
+    float r = exp(-0.5 / (s * s)), q = r * r, w = 1.0, total = 1.0;
+    vec4 sum = src(uv);
+    for (int i = 1; i <= 255; i += 2) {
+        if (float(i) > reach) break;
         w *= r;
         r *= q;
-        vec4 a = src(uv + step * d), b = src(uv - step * d);
-        sum += (extract ? bright(a) + bright(b) : a + b) * w;
-        total += 2.0 * w;
+        float a = w;
+        w *= r;
+        r *= q;
+        float b = float(i + 1) > reach ? 0.0 : w, both = a + b;
+        vec2 o = d * (float(i) + b / both);
+        sum += (src(uv + o) + src(uv - o)) * both;
+        total += 2.0 * both;
     }
     return sum / total;
 }
 
 vec4 effect(vec2 uv) {
-    // each direction is blurred twice: finely (every pixel), then coarsely for the rest of
-    // the radius; the two add up to one Gaussian of the whole radius
-    float sigma = radius / 2.0;
-    float s1 = min(sigma, 8.0);
-    float s2 = sqrt(max(sigma * sigma - s1 * s1, 0.0));
-    float stride2 = max(1.0, 3.0 * s2 / 64.0);
-    if (pass_index == 0) return gauss(uv, vec2(1.0, 0.0), s1, 1.0, true);
-    if (pass_index == 1) return gauss(uv, vec2(1.0, 0.0), s2, stride2, false);
-    if (pass_index == 2) return gauss(uv, vec2(0.0, 1.0), s1, 1.0, false);
-    if (pass_index == 3) return gauss(uv, vec2(0.0, 1.0), s2, stride2, false);
+    // a big radius is blurred on a smaller picture (passes 0 - 2: halved until sigma is 7 to 14 of its pixels, which reads back
+    // within a few thousandths), a small one at full size (passes 3 - 5)
+    if (pass_index == 0) return shrunk(uv);
+    if (pass_index == 3) return bright(src(uv));
+    if (pass_index == 1 || pass_index == 4) return gauss(uv, vec2(1.0, 0.0));
+    if (pass_index == 2 || pass_index == 5) return gauss(uv, vec2(0.0, 1.0));
 
     vec4 c = original(uv);
     vec4 g = src(uv);

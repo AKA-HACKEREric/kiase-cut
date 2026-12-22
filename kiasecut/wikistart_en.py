@@ -290,7 +290,9 @@ GUIDES_START = {
 <tr><td>Move two fingers together</td><td>Moving the view (a middle-button drag on a computer)</td></tr>
 <tr><td>Tap with two fingers at once</td><td>Undo ({{key:edit.undo|Ctrl+Z}})</td></tr>
 <tr><td>Tap with three fingers at once</td><td>Redo ({{key:edit.redo|Ctrl+Y}})</td></tr>
+<tr><td>In the preview, hold the selected clip till it turns white, then put down a second finger</td><td>Scale, turn and move that clip with both fingers (it starts to turn after 8 degrees)</td></tr>
 </table>
+<p><b>Shift, Ctrl, Alt</b>: these three buttons are at the left of the bar along the top. Tap one and it is held; tap it again to let go. With Shift or Ctrl on, a tap on a clip, a node or a thing in a list adds it to the selection; with Ctrl a drag does not snap; with Alt a drag makes a copy. In the node editor, hold and then drag a line: with Ctrl on it cuts the links it crosses, with Shift on it puts a bend in them.</p>
 <p>A short buzz while you hold means it has been picked up.</p>
 <h3>No keyboard</h3>
 <p>Every shortcut in this help ({{key:edit.split|Ctrl+B}}, {{key:edit.trim_left_ripple|Q}}, {{key:edit.trim_right_ripple|W}}…) has its command in the menu bar too: Split is in the "Edit" menu, for example. With a Bluetooth keyboard and mouse it works as on a computer.</p>

@@ -2,16 +2,48 @@
 import os
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QFileDialog  # noqa: E402
 
-from kiasecut.ui import androidfiles  # noqa: E402
+from kiasecut.ui import androidfiles, main_window  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
+
+
+class ProjectsFolderTest(unittest.TestCase):
+    """The projects folder remembered at the first start, before the user allowed "all files access": the app's own
+    storage, which Android deletes along with the app."""
+    def where(self, chosen=False, allowed=True, put=None):
+        with tempfile.TemporaryDirectory() as d:
+            own, shared = os.path.join(d, "own"), os.path.join(d, "shared")
+            private = os.path.join(own, "KiaseCut", "Projects")
+            os.makedirs(private)
+            os.makedirs(os.path.join(shared, "KiaseCut", "Projects", "+group", "mine"))
+            if put:
+                os.makedirs(os.path.join(private, put))
+            values = {"project_dir": private, "project_dir_chosen": chosen}
+            h = types.SimpleNamespace(settings=lambda: types.SimpleNamespace(value=values.get, setValue=values.__setitem__))
+            for n in ("app_only", "projects_root", "documents_dir", "app_root", "default_location"):
+                setattr(h, n, getattr(main_window.MainWindow, n).__get__(h))
+            with mock.patch.object(sys, "platform", "android"), \
+                    mock.patch.object(main_window.androidfs, "documents", lambda: shared if allowed else None), \
+                    mock.patch.object(main_window.QStandardPaths, "writableLocation", lambda _l: own):
+                got = h.default_location()
+            return os.path.relpath(got, d).replace(os.sep, "/")
+
+    def test_shared_folder_takes_the_place_of_the_empty_private_one(self):
+        self.assertEqual(self.where(), "shared/KiaseCut/Projects")
+
+    def test_private_folder_stays_when_not_allowed_chosen_or_used(self):
+        self.assertEqual(self.where(allowed=False), "own/KiaseCut/Projects")
+        self.assertEqual(self.where(chosen=True), "own/KiaseCut/Projects")
+        self.assertEqual(self.where(put="group/deep"), "own/KiaseCut/Projects")
 
 
 class StartTest(unittest.TestCase):

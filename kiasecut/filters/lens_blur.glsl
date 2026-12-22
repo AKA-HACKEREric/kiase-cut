@@ -12,12 +12,13 @@ vec4 effect(vec2 uv) {
     float turn = rand(uv * resolution) * 6.2831853;
     vec4 sum = vec4(0.0);
     float total = 0.0;
+    vec2 way = vec2(cos(turn), sin(turn)), per = radius / resolution;
+    const mat2 golden = mat2(-0.737368878, 0.675490294, -0.675490294, -0.737368878);      // (a turn of 2.39996323: no cos and sin a sample)
     for (int i = 0; i < 96; i++) {
-        float r = sqrt((float(i) + 0.5) / 96.0) * radius;
-        float a = float(i) * 2.39996323 + turn;
-        vec4 s = src(uv + vec2(cos(a), sin(a)) * r / resolution);
+        vec4 s = src(uv + way * per * sqrt((float(i) + 0.5) / 96.0));
+        way = golden * way;
         float v = s.a > 0.0 ? max(s.r, max(s.g, s.b)) / s.a : 0.0;
-        float w = 1.0 + highlights * 24.0 * pow(v, 6.0);
+        float w = 1.0 + highlights * 24.0 * v * v * v * v * v * v;
         sum += s * w;
         total += w;
     }

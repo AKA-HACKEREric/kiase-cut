@@ -25,7 +25,7 @@ import urllib.request
 import numpy as np
 from PIL import Image
 
-from . import masks, project
+from . import masks, ortc, project
 from .autosub import Cancelled
 from .build import find_ffmpeg
 from .i18n import tr
@@ -132,13 +132,25 @@ def download_model(key, progress=None, cancelled=None):
 
 # ----- the networks
 
-def available():
-    """Whether onnxruntime is there (it is not on Android)."""
+def runtime():
+    """onnxruntime, or its C library by ourselves where there is no Python package of it (Android: ortc.py); None without either.
+
+    Microsoft's builds report how they are used unless they are told not to (its Privacy.md), and AI 去背 promises that nothing
+    leaves the computer. There are two ways, each with its own switch: the Linux, macOS and Android builds send events over the
+    network, stopped by the variable, which has to be set before the library is loaded; the Windows package has no sender but
+    writes events for Windows itself to collect (ETW), does not know the variable and is stopped by the call."""
+    os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     try:
-        import onnxruntime  # noqa: F401
+        import onnxruntime
     except ImportError:
-        return False
-    return True
+        return ortc if ortc.available() else None               # (ortc makes the call itself)
+    onnxruntime.disable_telemetry_events()
+    return onnxruntime
+
+
+def available():
+    """Whether there is an onnxruntime."""
+    return runtime() is not None
 
 
 def threads():
@@ -175,7 +187,7 @@ class Engine:
                     raise MattingError(tr("需要 onnxruntime（這個系統沒有）"))
                 if not has_model(key):
                     raise MattingError(tr("模型還沒下載"))
-                import onnxruntime as ort
+                ort = runtime()
                 if tuple(int(x) for x in re.findall(r"\d+", ort.__version__)[:2]) < ORT_LEAST:
                     raise MattingError(tr("onnxruntime 太舊（{v}），AI 去背要 {need} 以上").format(
                         v=ort.__version__, need=".".join(map(str, ORT_LEAST))))

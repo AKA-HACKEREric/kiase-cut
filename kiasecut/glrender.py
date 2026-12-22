@@ -309,7 +309,7 @@ class GL:
         self.mixer = ctx.program(vertex_shader=VERTEX, fragment_shader=MIX)
         self.coverer = ctx.program(vertex_shader=VERTEX, fragment_shader=MIX_COVER)
         self.edger = ctx.program(vertex_shader=VERTEX, fragment_shader=EDGE_BOX)
-        self.yuv = None if fx.use_gles() else ctx.program(vertex_shader=VERTEX, fragment_shader=YUV_RGB)    # (None: YuvImages are turned into QImages)
+        self.yuv = ctx.program(vertex_shader=VERTEX, fragment_shader=YUV_RGB)
         self.vbo = ctx.buffer(reserve=4 * 2 * 4, dynamic=True)
         self.vao = {id(p): ctx.vertex_array(p, [(self.vbo, "2f", "pos")])
                     for p in (self.composite, self.mixer, self.coverer, self.edger, self.yuv) if p is not None}

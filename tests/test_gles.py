@@ -51,9 +51,103 @@ class ConvertTest(unittest.TestCase):
         self.assertIn("noise_1d(ARGS)", out)
         self.assertIn("noise_2d(ARGS)", out)
 
+    def test_a_function_taking_an_array_reads_the_uniform_itself(self):
+        src = ("#version 330\nuniform float a[128]; uniform float k;\nfloat through(float c[128], float x) {\n    return c[1] * x + vec2(x).c;\n}\n"
+               "uniform float b[128];\nconst float[4] t = float[4](0.0, 1.0,\n 2.0, 3.0);\nfloat along(float c[128], float v) { return through(c, v); }\n"
+               "float four(float c[4]) {\n    return c[3];\n}\nfloat f() { return along(a, k) + along(b, 0.5) + through(a, 1.0) + four(t); }\n")
+        out = gles.converted(src)
+        for text in ("float through_a_(float x) {\n    return a[1] * x + vec2(x).c;\n}", "return b[1] * x", "float along_b_(float v) { return through_b_(v); }",
+                     "return along_a_(k) + along_b_(0.5) + through_a_(1.0) + four_t_();", "float four_t_() {\n    return t[3];"):
+            self.assertIn(text, out)
+        self.assertNotIn("(float c[", out)
+        self.assertGreater(out.index("float through_b_("), out.index("uniform float b[128]"))
+        self.assertGreater(out.index("float four_t_("), out.index("3.0);"))
+
+    def test_an_array_a_name_hides_is_left_alone(self):
+        src = ("#version 330\nuniform float a[8];\nfloat g(float c[8], float a) {\n    return c[1] * a;\n}\nfloat f() { return g(a, 1.0); }\n")
+        self.assertIn("return g(a, 1.0);", gles.converted(src))
+
     def test_not_a_330_shader_is_refused(self):
         with self.assertRaises(gles.GLError):
             gles.converted("#version 450\nvoid main() {}\n")
+
+
+FLAT = "#version 330\nin vec2 uv_;\nout vec4 fragColor;\nuniform vec4 c;\nvoid main() { fragColor = c; }\n"
+READS = "#version 330\nin vec2 uv_;\nout vec4 fragColor;\nuniform sampler2D t;\nvoid main() { fragColor = texture(t, uv_); }\n"
+
+
+@unittest.skipUnless(HAVE_GLES, "no OpenGL ES 3 here")
+class StateTest(unittest.TestCase):
+    """What is bound is remembered and not bound again: never past the life of the object."""
+
+    def setUp(self):
+        self.ctx = gles.create_standalone_context()
+        quad = self.ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], "f4").tobytes())
+        self.flat = self.ctx.program(vertex_shader=VERTEX, fragment_shader=FLAT)
+        self.reads = self.ctx.program(vertex_shader=VERTEX, fragment_shader=READS)
+        self.vf, self.vr = (self.ctx.vertex_array(p, [(quad, "2f", "pos")]) for p in (self.flat, self.reads))
+        self.tex = self.ctx.texture((4, 4), 4)
+        self.fbo = self.ctx.framebuffer([self.tex])
+
+    def tearDown(self):
+        self.ctx.release()
+
+    def paint(self, colour):
+        self.fbo.use()
+        self.flat["c"].value = colour
+        self.vf.render(gles.TRIANGLE_STRIP)
+        return np.frombuffer(self.fbo.read(), np.uint8).reshape(4, 4, 4)
+
+    def test_scissor(self):
+        self.fbo.clear(0, 0, 0, 0)
+        self.fbo.use()
+        self.fbo.scissor = (1, 2, 2, 1)
+        got = self.paint((1.0, 0.0, 0.0, 1.0))[..., 0] > 0
+        self.assertEqual([tuple(p) for p in np.argwhere(got)], [(2, 1), (2, 2)])
+        self.fbo.clear(0, 1.0, 0, 1.0)                       # (a clear is of the whole)
+        self.assertTrue((np.frombuffer(self.fbo.read(), np.uint8).reshape(4, 4, 4)[..., 1] == 255).all())
+        self.fbo.scissor = None
+        self.assertTrue((self.paint((1.0, 0.0, 0.0, 1.0))[..., 0] == 255).all())
+
+    def test_a_new_object_with_a_deleted_ones_number_is_bound(self):
+        self.reads["t"].value = 0
+        for i in range(6):
+            pic = self.ctx.texture((1, 1), 4, bytes([40 * i, 0, 0, 255]))      # (the card gives it the number of the one just let go of)
+            pic.use(0)
+            self.fbo.use()
+            self.vr.render(gles.TRIANGLE_STRIP)
+            self.assertEqual(np.frombuffer(self.fbo.read(), np.uint8)[0], 40 * i)
+            pic.release() if i % 2 else None
+            del pic
+
+    def test_planes_of_bytes(self):
+        """A video picture's planes: one and two bytes a pixel, rows of any width."""
+        self.reads["t"].value = 0
+        for n, data in ((1, bytes(range(9))), (2, bytes(range(18)))):
+            tex = self.ctx.texture((3, 3), n)
+            tex.filter = (gles.NEAREST, gles.NEAREST)
+            tex.write(data)
+            fbo = self.ctx.framebuffer([self.ctx.texture((3, 3), 4)])
+            fbo.use()
+            tex.use(0)
+            self.vr.render(gles.TRIANGLE_STRIP)
+            got = np.frombuffer(fbo.read(), np.uint8).reshape(-1, 4)
+            self.assertEqual(got[:, :n].tobytes(), data)
+
+    def test_the_framebuffer_in_use(self):
+        self.fbo.use()
+        self.assertIs(self.ctx.fbo, self.fbo)
+        other = self.ctx.framebuffer([self.ctx.texture((2, 2), 4)])       # (made, not used: moderngl says the same)
+        self.assertIs(self.ctx.fbo, self.fbo)
+        other.use()
+        self.assertIs(self.ctx.fbo, other)
+        other.release()
+        self.assertIsNone(self.ctx.fbo)
+
+    def test_discard_then_draw(self):
+        self.paint((1.0, 1.0, 1.0, 1.0))
+        self.fbo.discard()
+        self.assertTrue((self.paint((0.0, 0.0, 1.0, 1.0)) == [0, 0, 255, 255]).all())
 
 
 @unittest.skipUnless(HAVE_GLES, "no OpenGL ES 3 here")

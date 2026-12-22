@@ -21,6 +21,7 @@ from .node_items import FrameItem, Link, NodeItem, RerouteItem
 from .node_style import FAR, CANVAS, DRAG_W, GHOST, GHOST_ITEM, GLIDE_SCALE, GRID, HEAD, HIT_R, NODE_KEYS, PORT_IN, PORT_OUT, SELECT, SNAP_R, SOCKET_COLORS, SOCKET_R, ZOOM_MAX, ZOOM_MIN
 
 theme.bind(__name__, CANVAS="ne_canvas", SELECT="text")
+FINGER_PX, FINGER_MOST = 22.0, 60.0                        # how far from a socket a finger beside the nodes still takes it: screen px, at most so far in the graph
 
 
 def guarded(handler):
@@ -216,7 +217,9 @@ class GraphView(QGraphicsView):
         self.picker_drag = False                 # the carried node is one dragged out of the 節點選擇器 (the drop puts it down)
         self.wrap = WrapDrag(self.viewport(), lambda: self.viewport().rect())    # (G and dragged nodes: endless, the pointer wraps at the view's edges as in a middle-button drag)
         self.plain_pos = None                    # where a dragged node's pointer is, wraps counted
-        touch.enable(self.viewport(), glide_scale=GLIDE_SCALE)
+        # (Shift / Ctrl on the tablet's bar: held first, a finger's drag is the right button's, which cuts links or bends them)
+        touch.enable(self.viewport(), glide_scale=GLIDE_SCALE,
+                     hold_right=lambda _p: "late" if touch.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier) else None)
         self.viewport().setMouseTracking(True)         # (carried nodes follow the pointer with no button down)
         self.setAcceptDrops(True)
 
@@ -310,15 +313,19 @@ class GraphView(QGraphicsView):
 
     # -- finding sockets -----------------------------------------------------------------------------
     def socket_at(self, pos):
-        """("out", node id, output name) / ("in", node id, socket) near scene point pos, else None."""
+        """("out", node id, output name) / ("in", node id, socket) near scene point pos - the nearest: a finger's reach is wider than the
+        rows are apart - else None. Outside the nodes a finger reaches as far on the screen however far the view is zoomed out."""
+        reach = HIT_R * 1.5 * touch.scale()
+        if touch.scale() > 1 and not any(it.sceneBoundingRect().contains(pos) for it in self.items_by_id.values() if isinstance(it, NodeItem)):
+            reach = max(reach, min(FINGER_PX / (self.transform().m11() or 1.0), FINGER_MOST))
+        best = None
         for nid, it in self.items_by_id.items():
-            for out, at in it.outputs():
-                if (at - pos).manhattanLength() <= HIT_R * 1.5 * touch.scale():
-                    return "out", nid, out
-            for sock, at in it.sockets():
-                if (at - pos).manhattanLength() <= HIT_R * 1.5 * touch.scale():
-                    return "in", nid, sock
-        return None
+            for kind, spots in (("out", it.outputs()), ("in", it.sockets())):
+                for sock, at in spots:
+                    d = (at - pos).manhattanLength()
+                    if d <= reach and (best is None or d < best[0]):
+                        best = (d, kind, nid, sock)
+        return best[1:] if best else None
 
     # -- mouse ---------------------------------------------------------------------------------------
     def carry(self, ids, remove, grab=False):

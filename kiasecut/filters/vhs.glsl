@@ -66,9 +66,10 @@ vec4 effect(vec2 uv) {
     float shift = fine(vec3(row * 0.45, 3.1, z)) * 1.6 * amount;
     float band = fract(time * 0.13 + 0.3);
     float in_band = exp(-pow((uv.y - band) / 0.03, 2.0)) * tracking;
-    shift += (gnoise3(vec3(row * 0.8, 7.3, z)) * 1.4 + 0.3) * 24.0 * in_band;
+    bool band_here = in_band > 1e-4;                     // (elsewhere the band's noises add nothing: not worked out)
+    if (band_here) shift += (gnoise3(vec3(row * 0.8, 7.3, z)) * 1.4 + 0.3) * 24.0 * in_band;
     float bottom = smoothstep(0.96, 1.0, uv.y) * amount;
-    shift += bottom * (18.0 + 22.0 * gnoise3(vec3(row * 0.6, 1.9, z)));
+    if (bottom > 0.0) shift += bottom * (18.0 + 22.0 * gnoise3(vec3(row * 0.6, 1.9, z)));
     vec2 at = uv + vec2(shift / resolution.x, 0.0);
 
     // brightness a little soft, colour smeared to the right
@@ -89,9 +90,11 @@ vec4 effect(vec2 uv) {
     g += 0.35 * vec3(gnoise3(vec3(px.x / 14.0, row * 0.9, z + 40.0)), gnoise3(vec3(px.x / 14.0, row * 0.9, z + 60.0)),
                      gnoise3(vec3(px.x / 14.0, row * 0.9, z + 80.0)));
     tape += g * noise * 0.32;
-    tape += smoothstep(0.55, 0.9, gnoise3(vec3(px.x / 3.0, row * 2.3, z + 100.0)) * 0.5 + 0.5) * in_band * 0.7;   // specks in the band
-    float head = fine(vec3(px.x / 24.0, row * 2.0, z + 120.0)) * 0.5 + 0.5;       // the head switch: long bright smears
-    tape = mix(tape, vec3(head * 1.2), bottom * 0.5);
+    if (band_here) tape += smoothstep(0.55, 0.9, gnoise3(vec3(px.x / 3.0, row * 2.3, z + 100.0)) * 0.5 + 0.5) * in_band * 0.7;   // specks in the band
+    if (bottom > 0.0) {
+        float head = fine(vec3(px.x / 24.0, row * 2.0, z + 120.0)) * 0.5 + 0.5;       // the head switch: long bright smears
+        tape = mix(tape, vec3(head * 1.2), bottom * 0.5);
+    }
     vec3 rgb = mix(a.rgb, limit8(tape) * a.a, amount);
     return vec4(rgb, a.a);
 }
