@@ -173,6 +173,8 @@ def section(prop):
     """The part of a long list of numbers prop is in (its name), or "" for the ones that stand on their own."""
     if prop in FIRST or "." not in prop:
         return ""
+    if prop.startswith(("fxmix:", "fxmask:", "fxsrc:")):
+        return tr("效果的混合、遮罩和來源")
     group, key = prop.split(".", 1)
     n = animator(prop)
     if n:
@@ -185,6 +187,17 @@ def section(prop):
     if group == "text":
         return tr("路徑文字") if key.startswith("path_") else tr("文字進階")
     return ""
+
+
+def effect_prop(prop):
+    """(group, effect id, the source's parameter or node, key) of a number of an effect that is not one of its filter's own - 混合程度
+    ("fxmix:<effect>.mix"), its mask ("fxmask:<effect>.cx") or where a source of it sits ("fxsrc:<effect>:<parameter>.cx") - or None."""
+    head, _, rest = prop.partition(":")
+    if head not in ("fxmix", "fxmask", "fxsrc"):
+        return None
+    where, _, key = rest.rpartition(".")
+    eid, _, name = where.partition(":")
+    return head, eid, name, key
 
 
 def animator(prop):
@@ -202,6 +215,14 @@ def driven():
         lo, hi = HELD.get(prop) or HARD.get((group, key), (None, None))
         out[prop] = (LABELS.get(prop, r[1]), r[7], r[6], lo, hi)
     return out
+
+
+def placed(key):
+    """driven()'s kind of entry for a number of a mask, or of where an effect's source sits (which has an anchor as well)."""
+    if key in ("anchor_x", "anchor_y"):
+        return tr("錨點 " + key[-1].upper(), "inspector"), 0.0, 1, None, None
+    r = row("mask", key)
+    return (tr(r[1], "mask"), r[7], r[6], *HARD.get(("mask", key), (None, None)))
 
 
 _ROWS = {(g, r[0]): r for g, rows in PARAMS.items() for r in rows}

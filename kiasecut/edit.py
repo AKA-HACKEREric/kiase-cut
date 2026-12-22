@@ -5096,6 +5096,42 @@ def mute_graph_node(proj, clip_id, effect_id, nid, on):
         node.pop("mute", None)
 
 
+def _binds_of(c, effect_id):
+    """[("expr" or "links", prop, what it follows)] of what effect effect_id of clip c has bound: its numbers' expressions, 映射 and
+    LFOs, and its other values' global parameters."""
+    return [(held, prop, x) for held in ("expr", "links") for prop, x in (c.get(held) or {}).items() if _bound_effect(prop) == effect_id]
+
+
+def _bound_effect(prop):
+    if prop.startswith(racklinks.FXP):
+        return prop[len(racklinks.FXP):].partition(".")[0]
+    return components.effect_id_of(prop)
+
+
+def _let_go(c, effect_id, keep=lambda prop: False):
+    """Clip c's bindings of an effect it has not got any more go (but the props keep() says)."""
+    for held, prop, _x in _binds_of(c, effect_id):
+        if not keep(prop):
+            c[held].pop(prop)
+            (c.get("expr_clock") or {}).pop(prop, None)
+    for held in ("expr", "links", "expr_clock"):
+        if held in c and not c[held]:
+            del c[held]
+
+
+def effect_to_copy(c, e):
+    """Effect e of clip c with what is bound on it, as put_effect takes it: "binds" [[expr / links, prop, what it follows]]."""
+    binds = _binds_of(c, e["id"])
+    return dict(copy.deepcopy(e), **({"binds": [list(b) for b in copy.deepcopy(binds)]} if binds else {}))
+
+
+def _bind_again(c, e, binds, old):
+    """The bindings a copied effect came with (effect_to_copy), on its copy e on clip c."""
+    for held, prop, x in binds or ():
+        if held in ("expr", "links") and old:
+            c.setdefault(held, {})[prop.replace(old, e["id"], 1)] = x
+
+
 def put_effect(proj, clip_id, what, index=None):
     """Put an effect on a clip: what is a filter ref (a new effect at its defaults) or an effect
     (a copy of it, its settings, keyframes and mask included: one dragged from a clip), at index
@@ -5106,6 +5142,8 @@ def put_effect(proj, clip_id, what, index=None):
     e = fx.new_effect(what, new_effect_id()) if isinstance(what, str) else dict(copy.deepcopy(what), id=new_effect_id())
     es = c.setdefault("effects", [])
     es.insert(len(es) if index is None else max(0, min(index, len(es))), e)
+    if not isinstance(what, str):
+        _bind_again(c, e, e.pop("binds", None), what.get("id"))
     vfxtree.adopt_effect(_root(proj), e)                        # (group nodes in it meet this project's VFX Nodes)
     return e
 
@@ -5156,6 +5194,8 @@ def merge_effects(proj, clip_id, effect_ids):
     ids = {e["id"] for e in chosen}
     c["effects"] = [e for e in effects if e["id"] not in ids]
     c["effects"].insert(at, merged)
+    for i in ids:
+        _let_go(c, i)
     return merged
 
 
@@ -5168,7 +5208,8 @@ def replace_effects(proj, clip_id, whats):
     """A clip's effects all replaced by whats (filter refs or effects, as put_effect): 新增效果 on
     selected clips whose effects are not alike."""
     _, c = find(proj, clip_id)
-    c.pop("effects", None)
+    for e in c.pop("effects", None) or ():
+        _let_go(c, e["id"])
     return [put_effect(proj, clip_id, w) for w in whats]
 
 
@@ -5246,6 +5287,9 @@ def swap_filter(proj, clip_id, effect_id, what):
     e["sources"] = {k: v for k, v in (e.get("sources") or {}).items() if k in colours}
     if not e["sources"]:
         e.pop("sources", None)
+    # (what was bound on the old filter's parameters goes with them; its switch's, mix's and mask's stay)
+    _let_go(c, effect_id, lambda prop: kept and prop.partition(".")[2] in params
+            if prop.startswith(("fx:", components.FX_BOOL, racklinks.FXP)) else components.prop_alive(c, prop))
     return kept
 
 
@@ -5254,6 +5298,7 @@ def remove_effect(proj, clip_id, effect_id, drop_empty=False):
     timeline; drop_empty (a static compound's layers) deletes it with its last effect."""
     _, c = find(proj, clip_id)
     c["effects"].remove(_effect(c, effect_id))
+    _let_go(c, effect_id)
     if not c["effects"]:
         del c["effects"]
         if c["type"] == "filter" and drop_empty:
@@ -5292,6 +5337,7 @@ def set_effect_mask(proj, clip_id, effect_id, kind, t=None):
     e = _effect(c, effect_id)
     if kind is None:
         e.pop("mask", None)
+        _let_go(c, effect_id, lambda prop: components.prop_alive(c, prop))
         return e
     if kind not in MASK_KINDS:
         raise EditError(f"unknown mask {kind}")
@@ -5586,6 +5632,8 @@ def add_filter_clip(proj, ref, at_us, duration_us=FILTER_DEFAULT_US, track_id=No
             "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0},
             "effects": [fx.new_effect(ref, new_effect_id()) if effect is None
                         else dict(copy.deepcopy(effect), id=new_effect_id())]}
+    if effect is not None:
+        _bind_again(clip, clip["effects"][0], clip["effects"][0].pop("binds", None), effect.get("id"))
     cands = []
     if track_id:
         t = track_by_id(proj, track_id)
@@ -7003,6 +7051,8 @@ def bake_prop_expr(proj, clip_id, prop, fps, names_at=None):
     if text is None:
         raise EditError(tr("這個數字沒有表達式"))
     group, key = prop.split(".", 1)
+    if group.startswith(("fxsrc:", "place:")):
+        group, _, key = prop.rpartition(".")
     if group == "params":
         raise EditError(tr("元件的參數還不能烘焙"))
     factor = components.number_info(c, prop)[2] or 1

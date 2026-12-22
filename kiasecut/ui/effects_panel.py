@@ -37,7 +37,7 @@ from .. import theme
 from .. import assets, components, curves, edit, fx, gizmos, menugroups, nodegraph, project, racklinks
 from ..i18n import N_, tr
 from .colorpick import pick_color, qcolor, rgba
-from .inspector import (MASK_NAMES, PARAMS, ComboBox, Inspector, SpinBox, hard_limits, key_button, kind_tag,
+from .inspector import (MASK_NAMES, PARAMS, ComboBox, Inspector, SpinBox, hard_limits, key_button, kind_tag, mark_bound,
                         section)
 from .mediapick import pick_button
 from .segtabs import SegTabs
@@ -692,7 +692,7 @@ class EffectsPanel(QWidget):
         s.setDecimals(dec)
         s.setKeyboardTracking(False)
         s.edited.connect(lambda v, g=group, k=key, f=factor: self._queue(g, k, v / f))
-        if group.startswith("fx:"):                  # (a filter's number: 表達式 / 全局參數 / 元件參數)
+        if group.startswith(("fx:", "fxmix:", "fxmask:")):       # (a filter's number: 表達式 / 全局參數 / 元件參數)
             s.lineEdit().setContextMenuPolicy(Qt.CustomContextMenu)
             s.lineEdit().customContextMenuRequested.connect(lambda pos, s=s, g=group, k=key: self._number_menu(s, f"{g}.{k}", pos))
         self.widgets[(group, key)] = s
@@ -736,8 +736,15 @@ class EffectsPanel(QWidget):
             self._check_menu(field, f"{racklinks.FXP}{group[3:]}.{name}")
 
     def _mark_links(self, c, count):
-        """The fields of c's filters bound to a global parameter are outlined (one clip selected)."""
+        """The fields of c's filters bound to a global parameter are outlined, and the numbers that follow an expression or an
+        LFO (one clip selected)."""
         links = (c.get("links") or {}) if count == 1 else {}
+        exprs = (c.get("expr") or {}) if count == 1 else {}
+        for key, w in self.widgets.items():
+            if len(key) == 2 and isinstance(w, SpinBox) and str(key[0]).startswith(("fx:", "fxmix:", "fxmask:")):
+                text = exprs.get(self._real_prop(f"{key[0]}.{key[1]}"))
+                if text or getattr(w, "bound_names", None) not in (None, (None, None)):
+                    mark_bound(w, None, text)
         for e in c.get("effects") or []:
             group = "fx:" + e["id"]
             switch = self.widgets.get(("on", e["id"]))
@@ -1147,7 +1154,7 @@ class EffectsPanel(QWidget):
         eid = self._real(eid)
         self._flush()
         e = next((e for e in (self.clip or {}).get("effects") or [] if e["id"] == eid), None)
-        return effect_mime(e, self.clip_id) if e is not None else None
+        return effect_mime(edit.effect_to_copy(self.clip, e), self.clip_id) if e is not None else None
 
     # -- dropping effects in the list -------------------------------------------------------------
     def _takes(self, e):

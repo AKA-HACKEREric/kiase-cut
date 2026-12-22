@@ -957,6 +957,7 @@ TEXTS = {
     "遮罩{name}": "Mask: {name}",
     "音量 %": "Volume %",
     "{name}·混合程度 %": "{name} · Mix %",
+    "效果的混合、遮罩和來源": "Effects: mix, masks and sources",
     "{name}·遮罩{what}": "{name} · Mask {what}",
     "{name}·{label}來源{what}": "{name} · {label} source {what}",
     "{name}·{label}來源錨點 {axis}": "{name} · {label} source anchor {axis}",
