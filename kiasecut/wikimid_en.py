@@ -109,7 +109,7 @@ GUIDES_MID = {
 <li>◀ ◆ ▶ at the left of each row: the previous keyframe, add or remove one at the playhead, the next one; ↺ removes every keyframe, back to the default value.</li>
 <li>Clicking, box-selecting and dragging work as in the curves panel; double-click on a row adds a keyframe; Animated only hides parameters without animation.</li>
 <li><b>{{key:keysheet.scale|S}}</b>: the selected keyframes spread out from or close in on the playhead (pointer to the right: further apart); a click sets them, Esc cancels. Handy to make a whole animation faster or slower.</li>
-<li>Right-click a keyframe: align to the playhead, align to the earliest one, space evenly, reverse in time, simplify (removes keyframes that add nothing), smooth automatically.</li>
+<li>Right-click a keyframe: align to the playhead, align to the earliest one, space evenly, reverse in time, simplify (removes keyframes that add nothing), smooth automatically. Give the ones you use often a key under Keyframes panel in [[set:shortcuts|Settings ▸ Shortcuts]], then select keyframes and press it.</li>
 <li>Right-click a parameter's name: what happens after its last keyframe: Hold, Loop, Ping-pong (back and forth), Linear. Make one turn and Loop it for something that spins for ever.</li>
 <li>Curve switches to the curve editor.</li>
 </ul>"""),
