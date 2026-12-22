@@ -1548,7 +1548,7 @@ class Inspector(QWidget):
         s.edited.connect(lambda v: self._queue(key[0], key[1], v / (factor * self._sent_unit(key))))
         s.lineEdit().setContextMenuPolicy(Qt.CustomContextMenu)
         s.lineEdit().customContextMenuRequested.connect(lambda pos, s=s, key=key: self._spin_menu(s, key, pos))
-        if self.part == "main" and key[0] in ("transform", "text", "mask", "clip", "asset"):          # (drag a 參數 here)
+        if self.part == "main" and key[0] in ("transform", "text", "mask", "clip", "asset", "camera", "light", "solid"):          # (drag a 參數 here)
             s.on_param_drop = lambda pid, key=key: self._bind_number(pid, key)
         self.widgets[key] = s
         return s
@@ -1557,7 +1557,7 @@ class Inspector(QWidget):
         """The number prop of clip layers (components.py) that the (group, key) field is, or None."""
         g, k = key
         prop = f"{g}.{k}"
-        if g in ("transform", "text", "mask", "clip"):
+        if g in ("transform", "text", "mask", "clip", "camera", "light", "solid"):
             return prop if prop in components.NUMBERS else None
         if g == "asset":
             return prop if k in assets.FIELD_INFO and assets.FIELD_INFO[k][1] == "number" and k not in ("w", "h") else None

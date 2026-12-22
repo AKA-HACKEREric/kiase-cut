@@ -21,7 +21,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QCursor, QPen, QPolygonF
 
-from .. import assets, camera, curves, fx, gizmos, lights, project
+from .. import assets, camera, curves, fx, gizmos, lights, project, propexpr, rack
 from ..i18n import N_, tr
 from . import mousebind
 
@@ -110,7 +110,8 @@ class View3D:
                 continue
             for c in tr["clips"]:
                 if lights.is_clip(c) and c["start_us"] <= t_us < c["start_us"] + c["duration_us"]:
-                    moved = dict(c, transform=dict(c.get("transform") or {}, **self.live.get(c["id"], {})))
+                    moved = self._now(c, t_us)
+                    moved = dict(moved, transform=dict(moved.get("transform") or {}, **self.live.get(c["id"], {})))
                     got = lights.read(moved, project.stepped(c, t_us - c["start_us"]), self.p.W, self.p.H)
                     out.append((c, np.array(got["place"]), -np.array(got["to"])))
         return out
@@ -154,6 +155,12 @@ class View3D:
                     p.drawEllipse(QPointF(*seg[1]), 3 * k, 3 * k)
                     p.setBrush(Qt.NoBrush)
 
+    def _now(self, c, t_us):
+        """Camera or light object c as it is drawn at t_us of the level: with what its expressions and LFOs make of its numbers."""
+        if not c.get("expr"):
+            return c
+        return propexpr.at(c, t_us - c["start_us"], rack.values(self.p.view, t_us))
+
     def active_object(self):
         """The 相機 object (camera.is_clip) the scene is seen with now - the topmost one that is playing - or None."""
         view = self.p.view or {}
@@ -177,7 +184,8 @@ class View3D:
             return None
         obj = self.active_object()
         if obj is not None:
-            c = dict(obj, transform=dict(obj.get("transform") or {}, **self.live.get(obj["id"], {})))
+            c = self._now(obj, self.time())
+            c = dict(c, transform=dict(c.get("transform") or {}, **self.live.get(obj["id"], {})))
             cam = camera.from_clip(c, project.stepped(obj, self.time() - obj["start_us"]))
         for name in ("camera", "target"):
             live = self.live.get("~" + name)

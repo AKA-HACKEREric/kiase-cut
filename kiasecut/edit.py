@@ -7016,8 +7016,14 @@ def bake_prop_expr(proj, clip_id, prop, fps, names_at=None):
         v = components.number_at(propexpr.at(c, t, names_at(t) if names_at else None), prop, t) / factor
         samples.append((t, v))
     keys = [[t, v, 0.0, 0.0, 0.0, 0.0] for t, v in curves.simplify(samples)]
+    if group == "camera" and c["type"] in ("group", "compound"):     # (kept in the time of what is inside, _params)
+        inside = {int(round(project.source_time(c, k[0]))): k for k in keys}
+        keys = [[t, *inside[t][1:]] for t in sorted(inside)]
     set_prop_expr(proj, clip_id, prop, "")
-    set_keys(proj, clip_id, group, key, keys)
+    if group == "camera" and c["type"] in ("group", "compound"):
+        c["camera"][key] = {"keys": keys}               # (set_keys would hold them to the clip's length)
+    else:
+        set_keys(proj, clip_id, group, key, keys)
     return c
 
 
