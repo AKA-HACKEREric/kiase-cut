@@ -35,7 +35,7 @@ frame). It reaches the layer as layer["place"] (the renderers draw the picture t
 """
 import os
 
-from . import assets, autolayout, curves, expr, fx, lfo, mapping, numberinfo, project, svgimage, textanim, textvars
+from . import assets, autolayout, camera, curves, expr, fx, lfo, lights, mapping, numberinfo, project, svgimage, textanim, textvars
 from .i18n import tr
 
 ICON = "❖"
@@ -188,6 +188,8 @@ def number_info(c, prop):
         return p["name"], 0.0, 1, None, None
     label = tr(NUMBERS[prop][0], "inspector")
     n = numberinfo.animator(prop)
+    if group in numberinfo.OBJECTS:
+        label = tr(numberinfo.OBJECTS[group]) + "·" + label
     return (tr("動畫器 {n}：{name}").format(n=n[0], name=label) if n else label, *NUMBERS[prop][1:])
 
 
@@ -219,6 +221,14 @@ def number_props_of(c):
         out += [k for k in NUMBERS if k.startswith("text.") and (numberinfo.animator(k) or (0,))[0] <= made]
     if c.get("mask"):
         out += [k for k in NUMBERS if k.startswith("mask.")]
+    if c.get("camera") and (t in ("group", "compound") or camera.is_clip(c)):
+        # (a 相機 object stands where its transform says; it has a target only when it was given one)
+        out += [k for k in NUMBERS if k.startswith("camera.") and (t != "image" or k.split(".")[1] in ("fov", "aperture", "focus")
+                                                                   or k.split(".")[1][0] == "t" and k.split(".")[1] in c["camera"])]
+    if lights.is_clip(c):
+        out += [k for k in NUMBERS if k.startswith("light.")]
+    if c.get("solid"):
+        out += [k for k in NUMBERS if k.startswith("solid.")]
     if "volume" in c or t in ("video", "audio"):
         out.append("clip.volume")
     a = c.get("asset")
@@ -310,6 +320,8 @@ def number_at(c, prop, t):
         own = (c.get("params") or {}).get(key)
         return float(default(c["compound"], param(c["compound"], key)) if own is None else curves.value(own, t))
     h = _holder_of(c, group)
+    if group == "camera" and c["type"] in ("group", "compound"):
+        t = project.source_time(c, t)                    # (its keyframes are in the time of what is inside: edit._params)
     return float(curves.value(h.get(key, dflt), t)) * factor
 
 
@@ -605,7 +617,7 @@ def _put(c, prop, v):
     if "." in prop:
         group, key = prop.split(".", 1)
         _label, _d, factor, lo, hi = number_info(c, prop)
-        if group == "asset" and not c.get("asset") or group in ("text", "mask") and not c.get(group):
+        if group == "asset" and not c.get("asset") or group in ("text", "mask", "camera", "light", "solid") and not c.get(group):
             return c
         v = float(v) / factor
         v = min(max(v, -1e12 if lo is None else lo), 1e12 if hi is None else hi)

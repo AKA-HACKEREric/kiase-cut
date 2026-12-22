@@ -1203,8 +1203,8 @@ class GLRenderer(render.Renderer):
         for track in reversed(tracks):
             if track["kind"] == "audio" or not project.visible(track, self.level):
                 continue
-            found += [lights.read(c, project.stepped(c, t_us - c["start_us"]), W, H) for c in render.clips_at(track["clips"], t_us, fps)
-                      if lights.is_clip(c)]
+            now = [propexpr.at(c, t_us - c["start_us"], self.names) for c in render.clips_at(track["clips"], t_us, fps) if lights.is_clip(c)]
+            found += [lights.read(c, project.stepped(c, t_us - c["start_us"]), W, H) for c in now]
         return lights.rig(found, H)
 
     def solid_part(self, c, t, W, H, fps):

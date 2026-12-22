@@ -150,17 +150,23 @@ FIRST = ("transform.x", "transform.y", "transform.scale", "transform.scale_y", "
           "text.shadow_x", "text.shadow_y", "text.shadow_blur", "text.bg_pad", "text.bg_pad_l", "text.bg_pad_r",
           "text.bg_pad_t", "text.bg_pad_b", "text.bg_radius", "mask.cx", "mask.cy", "mask.w", "mask.h", "mask.rotation",
           "mask.feather", "clip.volume")
-DRIVEN = FIRST + tuple(p for g in ("transform", "text") for p in (f"{g}.{r[0]}" for r in PARAMS[g]) if p not in FIRST)
+DRIVEN = FIRST + tuple(p for g in ("transform", "text", "camera", "light", "solid") for p in (f"{g}.{r[0]}" for r in PARAMS[g]) if p not in FIRST)
 FOLLOWING = ("transform.path_progress", "transform.path_shift")      # (worked out before a component's own values are: pathfollow.py)
 # lowest and highest value one of them is held to where HARD has none for its field (a field may hold what is drawn as 0)
 HELD = {"transform.radius_tl": (0.0, None), "transform.radius_tr": (0.0, None), "transform.radius_bl": (0.0, None),
-        "transform.radius_br": (0.0, None), "text.shadow_blur": (0.0, None), "text.bg_radius": (0.0, None)}
+        "transform.radius_br": (0.0, None), "text.shadow_blur": (0.0, None), "text.bg_radius": (0.0, None),
+        "camera.fov": (1.0, 170.0), "camera.aperture": (0.0, None), "camera.focus": (0.01, None), "light.power": (0.0, None),
+        "light.darkness": (0.0, 100.0), "light.softness": (0.0, None), "solid.depth": (0.0, None), "solid.bevel": (0.0, None),
+        "solid.metallic": (0.0, 1.0), "solid.roughness": (0.0, 1.0)}
 ALL_SIDES = "text.bg_pad"                # (four stored numbers set as one: it has no row of its own in PARAMS)
 
 
 def row(group, key):
     """The PARAMS row of a number, or None."""
     return _ROWS.get((group, key))
+
+
+OBJECTS = {"camera": "攝影機", "light": "燈光", "solid": "立體"}      # (said before the names of their numbers)
 
 
 def section(prop):
@@ -174,6 +180,8 @@ def section(prop):
     if group == "transform":
         return tr("片段陰影") if key.startswith("shadow_") else tr("路徑跟隨") if key.startswith("path_") else "3D" if key in ("z", "rot_x", "rot_y") \
             else tr("中心點") if key.startswith("pivot_") else ""
+    if group in OBJECTS:
+        return tr(OBJECTS[group])
     if group == "text":
         return tr("路徑文字") if key.startswith("path_") else tr("文字進階")
     return ""

@@ -194,5 +194,129 @@ class FollowTests(unittest.TestCase):
         self.assertLess(np.abs(got[0] - a[0]).max(), 1e-3)
 
 
+class SceneTests(unittest.TestCase):
+    """The numbers of a scene's camera, its 相機 and 燈光 objects and its solids: drawn as the same motion in keyframes is."""
+
+    def setUp(self):
+        self.p = project.new(1920, 1080, 30)
+        self.p["tracks"][:] = []
+        self.g = edit.new_scene(self.p, self.p, 0)
+        self.comp = self.g["compound"]
+        self.g["duration_us"] = 4 * S
+        self.comp["tracks"][:] = []
+        self.a = shape(self.comp, "a", w=500, h=500)
+        self.b = shape(self.comp, "b", w=300, h=300)
+        self.a["transform"].update(x=-0.3, z=0.5)
+        self.b["transform"].update(x=0.4, z=-0.4, rot_y=30.0)
+        self.comp["duration_us"] = 4 * S
+        project.refresh_duration(self.p)
+        self.gl = gl_renderer()
+
+    def frames(self, at_=(0, 20, 40)):
+        out = []
+        for ren in (render.Renderer(), self.gl):
+            if ren is None:
+                continue
+            ren.errors = []
+            got = [pixels(ren.render(copy.deepcopy(self.p), f, W, H)) for f in at_]
+            self.assertEqual(list(ren.errors), [])
+            out.append(got)
+        return out
+
+    def same_as_keys(self, clip_id, prop, slope=None, only_gl=False):
+        """prop driven by `time * slope` (shown units a second) against the straight keyframes that do the same."""
+        level = self.comp if clip_id != self.g["id"] else self.p
+        c = edit.find(level, clip_id)[1]
+        group, key = prop.split(".", 1)
+        factor = components.number_info(c, prop)[2]
+        base = components.number_at(c, prop, 0)
+        c[group][key] = {"keys": [[0, base / factor, 0, 0, 0, 0], [4 * S, (base + 4 * slope) / factor, 0, 0, 0, 0]]}
+        want = self.frames()
+        c[group][key] = base / factor
+        still = self.frames()
+        edit.set_prop_expr(level, clip_id, prop, f"value + time * {slope}")
+        got = self.frames()
+        for i, (w, g, s) in enumerate(zip(want, got, still)):
+            if only_gl and i == 0 and len(want) > 1:
+                continue
+            self.assertLess(max(np.abs(x - y).max() for x, y in zip(w, g)), 3, prop)
+            self.assertGreater(np.abs(g[-1] - s[-1]).mean(), 0.2, f"{prop} does something")
+            self.assertLess(np.abs(g[0] - s[0]).max(), 3)
+
+    def test_the_cameras_of_the_scene(self):
+        self.same_as_keys(self.g["id"], "camera.x", 0.4)
+        self.g.pop("expr")
+        self.same_as_keys(self.g["id"], "camera.fov", 10.0)
+
+    def test_a_camera_whose_clip_is_faster_reads_its_own_time(self):
+        """A compound's camera has its keyframes in the time of what is inside; an expression reads the clip's seconds."""
+        edit.set_speed(self.p, self.g["id"], 2.0)
+        self.g["camera"]["x"] = {"keys": [[0, 0.0, 0, 0, 0, 0], [4 * S, 1.0, 0, 0, 0, 0]]}
+        self.assertAlmostEqual(components.number_at(self.g, "camera.x", S), 0.5, places=6)
+        edit.set_prop_expr(self.p, self.g["id"], "camera.x", "value * 1")
+        out = propexpr.at(self.g, S)
+        self.assertAlmostEqual(out["camera"]["x"], 0.5, places=6)
+        edit.bake_prop_expr(self.p, self.g["id"], "camera.x", 30)
+        self.assertAlmostEqual(curves.value(self.g["camera"]["x"], 2 * S), 0.5, places=2)
+
+    def camera_object(self):
+        a = assets.make(assets.get("empty.small") or assets.get("shape.rect"), "#ffffff", "#000000", 1920, 1080)
+        c = shape(self.comp, "cam", w=100, h=100)
+        c["transform"]["z"] = -2.747
+        c["camera"] = {"fov": 40.0, "aperture": 0.0}
+        return a and c
+
+    def test_a_camera_object(self):
+        self.camera_object()
+        self.same_as_keys("cam", "camera.fov", 12.0)
+        edit.find(self.comp, "cam")[1].pop("expr")
+        edit.find(self.comp, "cam")[1]["camera"]["fov"] = 40.0
+        self.same_as_keys("cam", "transform.x", 0.3)
+        self.assertNotIn("camera.x", components.number_props_of(edit.find(self.comp, "cam")[1]))
+
+    def solid(self):
+        self.a["solid"] = {"on": True, "advanced": True, "depth": 60.0, "bevel": 3.0}
+        self.a["transform"].update(rot_y=-35.0, rot_x=20.0)
+
+    @unittest.skipIf(gl_renderer() is None, "no OpenGL 3.3 here")
+    def test_a_solid_and_a_light(self):
+        self.solid()
+        self.same_as_keys("a", "solid.depth", 60.0, only_gl=True)
+        self.a.pop("expr")
+        light = shape(self.comp, "sun", w=100, h=100)
+        from kiasecut import lights
+        light["light"] = dict(lights.new_settings("sun"), power=30.0)
+        light["transform"].update(lights.new_transform("sun"))
+        self.same_as_keys("sun", "light.power", 60.0, only_gl=True)
+        light.pop("expr")
+        self.same_as_keys("sun", "transform.rot_y", 60.0, only_gl=True)
+
+    def test_what_is_gone_is_left_alone(self):
+        edit.set_prop_expr(self.p, self.g["id"], "camera.fov", "50")
+        self.g.pop("camera")
+        self.assertNotIn("camera", propexpr.at(self.g, 0))
+
+    def test_the_menus_and_fields_know_them(self):
+        from kiasecut.ui.inspector import Inspector
+        ins = Inspector()
+        ins.show_clips([self.g], 0, 30)
+        asked = [k for k in ins.widgets if isinstance(k, tuple) and k[0] == "camera" and numberinfo.row(*k)]
+        self.assertGreater(len(asked), 5)
+        for k in asked:
+            self.assertEqual(ins._number_prop(k), ".".join(k))
+        self.assertIn("·", components.prop_label(self.g, "camera.fov"))
+
+    def test_the_3d_view_shows_where_the_camera_is(self):
+        from kiasecut.ui.preview import Preview
+        self.camera_object()
+        view = dict(self.p, tracks=self.comp["tracks"], duration_us=4 * S)
+        pv = Preview()
+        pv.set_scene(view, S, None, set())
+        before = pv.view3d.scene_camera()
+        edit.set_prop_expr(self.comp, "cam", "camera.fov", "40 + time * 10")
+        pv.set_scene(view, S, None, set())
+        self.assertAlmostEqual(pv.view3d.scene_camera()["fov"] - before["fov"], 10.0, places=5)
+
+
 if __name__ == "__main__":
     unittest.main()

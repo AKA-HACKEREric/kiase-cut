@@ -2125,6 +2125,7 @@ class Renderer:
                 continue
             for c in reversed(clips_at(track["clips"], t_us, fps)):
                 if camera.is_clip(c):
+                    c = propexpr.at(c, t_us - c["start_us"], self.names)
                     return camera.from_clip(c, project.stepped(c, t_us - c["start_us"]))
         if camera.on(cam, t_us):
             return cam
