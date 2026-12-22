@@ -2959,22 +2959,30 @@ def set_channels(proj, clip_id, mode):
     return c
 
 
-def set_eq(proj, clip_id, values=None, enabled=None, reset=False):
-    """The clip's 內建 EQ: values {parameter of the 參數等化器: number} written into it (kept within each one's limits),
-    enabled turns it on / off, reset takes it back to nothing."""
+def set_eq(proj, clip_id, values=None, enabled=None, reset=False, t=None):
+    """The clip's EQ, the first effect of its chain (soundfx.clip_eq): values {parameter of the 參數等化器: number} written into it (kept
+    within each one's limits; ones with keyframes at clip time t), enabled turns it on / off, reset takes it off the chain. There is
+    none yet: a new one is put first."""
     c = _sound_clip(proj, clip_id)
+    soundfx.take_in_eq(c)
+    e = soundfx.clip_eq(c)
     if reset:
-        c.pop("eq", None)
+        if e is not None:
+            c["sound_effects"].pop(0)
+            if not c["sound_effects"]:
+                del c["sound_effects"]
         return c
-    one = c.setdefault("eq", {})
-    specs = {p["name"]: p for p in soundfx.EFFECTS["eq"]["params"]}
+    if any(name not in {p["name"] for p in soundfx.EFFECTS["eq"]["params"]} for name in values or ()):
+        raise EditError(tr("沒有這個參數"))
+    from . import soundedit
+    target = ("clip", clip_id)
+    if e is None:
+        soundedit.add_effect(proj, target, "eq", 0)
+        e = c["sound_effects"][0]
     for name, v in (values or {}).items():
-        if name not in specs:
-            raise EditError(tr("沒有這個參數"))
-        p = specs[name]
-        one.setdefault("params", {})[name] = min(p["max"], max(p["min"], float(v)))
+        soundedit.set_param(proj, target, e["id"], name, v, t)
     if enabled is not None:
-        one["enabled"] = bool(enabled)
+        soundedit.set_enabled(proj, target, e["id"], enabled, t)
     return c
 
 

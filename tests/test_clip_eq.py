@@ -70,9 +70,10 @@ class Edits(unittest.TestCase):
         edit.set_channels(p, "s", "normal")
         self.assertEqual(p, before)
         edit.set_eq(p, "s", {"g3": 99, "f3": 500})
-        self.assertEqual(c["eq"]["params"], {"g3": 24.0, "f3": 500.0})
+        self.assertNotIn("eq", c)
+        self.assertEqual({k: c["sound_effects"][0]["params"][k] for k in ("g3", "f3")}, {"g3": 24.0, "f3": 500.0})
         edit.set_eq(p, "s", enabled=False)
-        self.assertIsNone(soundfx.eq_of(c))
+        self.assertEqual(soundfx.active(soundfx.own_chain(c)), [])
         edit.set_eq(p, "s", reset=True)
         self.assertEqual(p, before)
         with self.assertRaises(edit.EditError):
@@ -85,6 +86,67 @@ class Edits(unittest.TestCase):
         edit.set_channels(p, "s", "mono")
         edit.set_eq(p, "s", {"g3": 3})
         self.assertEqual(json.loads(json.dumps(p)), p)
+
+
+class FirstOfTheChain(Base):
+    """The EQ of the properties is the 參數等化器 that is first in the clip's chain."""
+
+    PARAMS = {"o3": 1, "t3": 0, "f3": 440.0, "g3": -9.0, "q3": 1.0}
+
+    def one(self, **kw):
+        t = np.arange(SR) / SR
+        path = os.path.join(self.tmp.name, "tone.wav")
+        write_wav(path, np.stack([0.4 * np.sin(2 * np.pi * 440 * t)] * 2, axis=1))
+        return self.view([{"clips": [self.clip("a", path, **kw)]}])
+
+    def loaded(self, view):
+        from kiasecut import project
+        p = project.new(64, 36, 30)
+        p["tracks"][:] = copy.deepcopy(view["tracks"])
+        return project.normalize(json.loads(project.dumps(p)))
+
+    def test_an_older_projects_sounds_the_same(self):
+        after = {"id": "g", "effect": "gain", "params": {k["name"]: k["default"] for k in soundfx.EFFECTS["gain"]["params"]}}
+        comp = {"id": "z", "effect": "saturator", "params": {k["name"]: k["default"] for k in soundfx.EFFECTS["saturator"]["params"]}}
+        for kw in ({"eq": {"params": self.PARAMS}}, {"eq": {"enabled": False, "params": self.PARAMS}},
+                   {"eq": {"params": self.PARAMS}, "sound_effects": [after, comp]}, {"eq": {}, "sound_effects": [comp]}):
+            old = self.one(**kw)
+            p = self.loaded(old)
+            c = p["tracks"][0]["clips"][0]
+            self.assertNotIn("eq", c)
+            now = self.view([{"clips": [c]}])
+            self.assertEqual(float(np.abs(self.sound(old) - self.sound(now)).max()), 0.0)          # (sample for sample)
+        self.assertEqual([e["effect"] for e in c["sound_effects"]], ["saturator"])                  # (an empty one: nothing to take in)
+        c = self.loaded(self.one(eq={"params": self.PARAMS}, sound_effects=[after]))["tracks"][0]["clips"][0]
+        self.assertEqual([e["effect"] for e in c["sound_effects"]], ["eq", "gain"])
+        self.assertEqual(len({e["id"] for e in c["sound_effects"]}), 2)
+
+    def test_both_places_edit_the_same_one(self):
+        from kiasecut import soundedit
+        p = self.loaded(self.one())
+        eid = soundedit.add_effect(p, ("clip", "a"), "gain")
+        c = p["tracks"][0]["clips"][0]
+        self.assertIsNone(soundfx.clip_eq(c))
+        edit.set_eq(p, "a", enabled=True)
+        self.assertEqual([e["effect"] for e in c["sound_effects"]], ["eq", "gain"])                 # (put first)
+        first = soundfx.clip_eq(c)
+        soundedit.set_param(p, ("clip", "a"), first["id"], "g3", -4.0)
+        edit.set_eq(p, "a", {"f3": 900.0})
+        self.assertIs(soundfx.clip_eq(c), first)
+        self.assertEqual((first["params"]["g3"], first["params"]["f3"]), (-4.0, 900.0))
+        edit.set_eq(p, "a", reset=True)
+        self.assertEqual([e["id"] for e in c["sound_effects"]], [eid])
+
+    def test_keyframes(self):
+        from kiasecut import curves, soundedit
+        p = self.loaded(self.one())
+        edit.set_eq(p, "a", {"g3": -6.0})
+        c = p["tracks"][0]["clips"][0]
+        e = soundfx.clip_eq(c)
+        soundedit.toggle_key(p, ("clip", "a"), e["id"], "g3", 0)
+        edit.set_eq(p, "a", {"g3": 6.0}, t=500_000)
+        self.assertEqual([k[:2] for k in e["params"]["g3"]["keys"]], [[0, -6.0], [500_000, 6.0]])
+        self.assertAlmostEqual(curves.value(e["params"]["g3"], 250_000), 0.0)
 
 
 class Panel(unittest.TestCase):
@@ -112,7 +174,8 @@ class Panel(unittest.TestCase):
         from test_edit import proj
         from kiasecut.ui.inspector import Inspector
         c = edit.find(proj(), "c3")[1]
-        c.update(channels="swap", eq={"params": {"g3": 5.0}})
+        c.update(channels="swap", sound_effects=[dict(soundfx.new_effect("eq", "s1"), enabled=True)])
+        c["sound_effects"][0]["params"]["g3"] = {"keys": [[0, 5.0, 0, 0, 0, 0], [1_000_000, 9.0, 0, 0, 0, 0]]}
         ins = Inspector()
         got = []
         ins.channelsChosen.connect(lambda ids, m: got.append(m))
@@ -120,8 +183,12 @@ class Panel(unittest.TestCase):
         ins.show_clips([c], 0, 30)
         self.assertEqual(ins.widgets["channels"].currentData(), "swap")
         self.assertTrue(ins.widgets["clip_eq"].on.isChecked())
+        self.assertEqual(ins.widgets["clip_eq"].values["g3"], 5.0)
         ins.widgets["clip_eq"].reset.emit()
         self.assertEqual(got, [{"reset": True}])
+        c.pop("sound_effects")
+        ins.show_clips([c], 0, 30)
+        self.assertFalse(ins.widgets["clip_eq"].on.isChecked())
 
 
 if __name__ == "__main__":

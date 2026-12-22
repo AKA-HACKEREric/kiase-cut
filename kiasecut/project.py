@@ -1648,6 +1648,9 @@ def normalize(p):
             c.setdefault("effects", []).insert(0, {
                 "id": new_effect_id(), "filter": MOTION_BLUR_FILTER, "enabled": True,
                 "params": {"shutter": float(mb.get("shutter", 180.0)), "samples": int(mb.get("samples", 8))}})
+        if "eq" in c:                                      # (the 內建 EQ of a clip: the first effect of its chain)
+            from . import soundfx
+            soundfx.take_in_eq(c)
     if p.get("version", VERSION) < 5:                      # Glare's 光源位置 counted y down: now up, as Blender's
         for c in all_clips(p):
             for e in c.get("effects") or []:

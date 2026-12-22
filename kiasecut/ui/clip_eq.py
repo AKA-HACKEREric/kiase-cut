@@ -1,5 +1,5 @@
-"""The 內建 EQ of a sound clip (clip["eq"]) in the properties: the response curve (dots to drag, as in the sound
-page), and the picked band's type, frequency, gain and Q below it."""
+"""The EQ of a sound clip in the properties - the 參數等化器 that is first in its chain of 聲音效果 (soundfx.clip_eq), the very one the effect
+panel shows: the response curve (dots to drag, as in the sound page), and the picked band's type, frequency, gain and Q below it."""
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
