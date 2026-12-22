@@ -417,7 +417,14 @@ TEXTS = {
     "自動縮字": "Auto-fit text",
     "逐行斜": "Slant each line",
     "填色與外框": "Fill and outline",
-    "文字陰影": "Text shadow",
+    "只有字": "Words only",
+    "整個片段（含背景）": "Whole clip (with its background)",
+    "兩種都有": "Both",
+    "只有字：陰影在文字背景上面，跟著片段一起轉和縮放；整個片段：連文字背景一起投影，方向固定，多了「擴張」。\n換的時候顏色、位移、模糊和關鍵幀會一起帶過去":
+        "Words only: the shadow lies on the text's background, and turns and scales with the clip. Whole clip: the background casts it too, its "
+        "direction stays, and it has Spread.\nColor, offset, blur and keyframes are carried over when you change it",
+    "陰影有表達式、LFO 或綁定的全局參數：先解除再換範圍": "The shadow follows an expression, an LFO or a global parameter: clear that before changing its area",
+    "undo|陰影範圍": "Shadow area",
     "文字背景": "Text background",
     "位置與變形": "Position and transform",
     "父子關係": "Parent",

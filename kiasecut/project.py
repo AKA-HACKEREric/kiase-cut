@@ -1284,6 +1284,20 @@ def shadow_effect(c):
         "x": tf.get("shadow_x", 6.0), "y": tf.get("shadow_y", 6.0), "blur": tf.get("shadow_blur", 8.0), "spread": tf.get("shadow_spread", 0.0)}}
 
 
+def shadow_kind(c):
+    """Which 陰影 text clip c has: "text" - the words' own (its text's shadow_*: over the background, turned and scaled with the clip), "clip" -
+    the whole clip's, its background included (its transform's: shadow_effect) - or "both". With neither switched on: the one that was
+    set last, else the words'."""
+    tx, tf = c.get("text") or {}, c.get("transform") or {}
+    words, whole = (bool(h.get("shadow_on")) or curves.is_animated(h.get("shadow_on")) for h in (tx, tf))
+    if words and whole:
+        return "both"
+    if words or whole:
+        return "text" if words else "clip"
+    set_ = [any(k.startswith("shadow_") for k in h) for h in (tx, tf)]
+    return "clip" if set_ == [False, True] else "text"
+
+
 def has_particles(c):
     """True when clip c draws a particle system: a particle object, or a clip with the 粒子系統 effect on."""
     if (c.get("asset") or {}).get("family") == "particles":

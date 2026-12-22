@@ -1036,8 +1036,73 @@ TRANSFORM_FIELDS = ("x", "y", "scale", "scale_y", "rotation", "opacity", "pivot_
 
 
 SHADOW_FIELDS = ("shadow_on", "shadow_color", "shadow_opacity", "shadow_x", "shadow_y", "shadow_blur", "shadow_spread")   # a clip's 陰影 (project.shadow_effect)
+SHADOW_BLUR = 3.0                        # a clip's 陰影 is as soft as its words' with this times the 模糊 (the one's reach, the other's sigma)
 SHADOW_DEFAULTS = {"shadow_on": False, "shadow_color": [0.0, 0.0, 0.0, 1.0], "shadow_opacity": 0.5, "shadow_x": 6.0,
                    "shadow_y": 6.0, "shadow_blur": 8.0, "shadow_spread": 0.0}
+
+
+def _over_time(parts, fn):
+    """fn(values of parts) as a parameter: a number, or - when some of parts (numbers or keyframed ones) have keys - keyframes at all
+    their times. One that alone has keys and is only multiplied keeps its easing (fn is then linear in it)."""
+    keyed = [p for p in parts if curves.is_animated(p)]
+    if not keyed:
+        return fn(*parts)
+    at = lambda t: fn(*(curves.value(p, t) for p in parts))
+    one = keyed[0] if len(keyed) == 1 else None
+    if one is not None and all(isinstance(k[1], (int, float)) for k in one["keys"]) and isinstance(at(0), (int, float)):
+        i = next(i for i, p in enumerate(parts) if p is one)
+        with_ = lambda v: fn(*(v if j == i else p for j, p in enumerate(parts)))
+        zero, k = with_(0.0), with_(1.0) - with_(0.0)
+        if abs(k) < 1e-9:                                 # (it has no part in this one)
+            return zero
+        return dict(one, keys=[[q[0], zero + k * q[1], q[2], k * q[3], q[4], k * q[5]] for q in one["keys"]])
+    times = sorted({k[0] for p in keyed for k in p["keys"]})
+    return {"keys": [[t, at(t), 0.0, 0.0, 0.0, 0.0] for t in times]}
+
+
+def set_shadow_kind(proj, clip_id, kind, t=0):
+    """陰影 of a text clip: "text" (只有字) or "clip" (整個片段, its background too: project.shadow_kind). The one it has becomes the other, its
+    colour, place, softness and keyframes carried over so that it looks the same (as the clip is turned and scaled at t); of a clip
+    that has both, the other is switched off."""
+    _, c = find(proj, clip_id)
+    if not c.get("text"):
+        raise EditError("not a text clip")
+    if kind not in ("text", "clip"):
+        raise EditError(f"unknown shadow {kind}")
+    tx, tf = c["text"], c.setdefault("transform", {})
+    have = project.shadow_kind(c)
+    if have == kind:
+        return c
+    if have == "both":
+        (tf if kind == "text" else tx).pop("shadow_on")
+        return c
+    if any(p.startswith(("text.shadow_", "transform.shadow_")) for p in c.get("expr") or {}) or "tc:shadow_color" in (c.get("links") or {}):
+        raise EditError(tr("陰影有表達式、LFO 或綁定的全局參數：先解除再換範圍"))
+    a = math.radians(curves.value(tf.get("rotation", 0.0), t))
+    k = float(curves.value(tf.get("scale", 1.0), t)) or 1.0
+    src, dst = (tx, tf) if kind == "clip" else (tf, tx)
+    given = {n: src.pop(n) for n in SHADOW_FIELDS if n in src}
+    base = textlayout.DECOR if kind == "clip" else SHADOW_DEFAULTS
+    v = lambda n: given.get(n, base.get(n))
+    sign, k = (1.0, k) if kind == "clip" else (-1.0, 1.0 / k)               # (the words' shadow turns with them, the clip's does not)
+    cos, sin = math.cos(a) * k, math.sin(a) * k * sign
+    x, y = v("shadow_x"), v("shadow_y")
+    dst["shadow_x"] = _over_time((x, y), lambda p, q: round(p * cos - q * sin, 4))
+    dst["shadow_y"] = _over_time((x, y), lambda p, q: round(p * sin + q * cos, 4))
+    soft = SHADOW_BLUR * abs(k) if kind == "clip" else abs(k) / SHADOW_BLUR
+    dst["shadow_blur"] = _over_time((v("shadow_blur"),), lambda b: round(b * soft, 4))
+    col = v("shadow_color")
+    alpha = lambda q: float(q[3]) if len(q) > 3 else 1.0
+    if kind == "clip":
+        dst["shadow_color"] = _over_time((col,), lambda q: [float(z) for z in q[:3]] + [1.0])
+        dst["shadow_opacity"] = _over_time((col,), alpha)
+        if curves.is_animated(dst["shadow_opacity"]) and len({q[1] for q in dst["shadow_opacity"]["keys"]}) == 1:
+            dst["shadow_opacity"] = dst["shadow_opacity"]["keys"][0][1]
+    else:
+        dst["shadow_color"] = _over_time((col, v("shadow_opacity")), lambda q, o: [float(z) for z in q[:3]] + [min(1.0, max(0.0, float(o) * alpha(q)))])
+    if v("shadow_on"):
+        dst["shadow_on"] = v("shadow_on")
+    return c
 
 
 def set_text(proj, clip_id, **fields):

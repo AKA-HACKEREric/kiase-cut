@@ -737,6 +737,8 @@ class MainWindow(QMainWindow):
                                                                    edit.set_normalize, ids,
                                                                    *(v if isinstance(v, tuple) else (v,))))
         ins.channelsChosen.connect(lambda ids, m: self.apply_each("聲道", edit.set_channels, ids, m))
+        ins.shadowKindChosen.connect(lambda ids, kind: self.apply_each_timed(
+            "陰影範圍", lambda lvl, cid, t: edit.set_shadow_kind(lvl, cid, kind, t), ids))
         ins.eqChosen.connect(lambda ids, d: self.apply_each_timed("等化器", lambda lvl, cid, t: edit.set_eq(lvl, cid, t=t, **d), ids))
         ins.audioStreamChosen.connect(lambda ids, n: self.apply_each("音軌", edit.set_audio_stream, ids, n))
         ins.groupMatteChosen.connect(lambda ids, fields: self.apply_each_timed(
