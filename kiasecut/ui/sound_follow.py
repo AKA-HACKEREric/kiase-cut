@@ -87,7 +87,7 @@ class _Number(followmenu.Follower):
         level, start = self.win.container(), self.start_us()
         out = lfodialog.ask_lfo(self.win, tr("LFO：{v}").format(v=self.label), have,
                                 tr("這個參數會跟著低頻振盪器擺動：數字 = 偏移 ± 振幅 × 波形。"),
-                                beats=lambda: edit.beats_for(level, [start]), controls=self.win.lfo_controls(),
+                                beats=lambda: edit.beats_for(level, [start], ids=True), controls=self.win.lfo_controls(),
                                 by=rack.Moments(self.win.view(), start))
         if out is not None:
             self.put(out, "LFO")

@@ -218,6 +218,7 @@ def checked(text):
         if why:
             raise edit.EditError(tr("LFO 有問題：{why}").format(why=why))
         text = copy.deepcopy(text)
+        edit.note_beats(text)
     elif mapping.is_mapping(text):
         why = mapping.check(text)
         text = copy.deepcopy(text)
