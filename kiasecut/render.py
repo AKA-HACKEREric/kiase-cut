@@ -38,6 +38,7 @@ import json
 import math
 import os
 import pickle
+import re
 import sys
 import threading
 
@@ -1613,12 +1614,54 @@ class Renderer:
 
     STILL_MAX_PX = 4096
 
+    def still_key(self, comp, k):
+        """What a static compound's kept picture is found by: all that shows in it. Its layers (with what they show), and what
+        they only name: the compounds that cut them or that their effects read, the global parameters (rack.py) they follow as
+        they are now, which of their files are not there, the 字體對應."""
+        text = json.dumps(comp["tracks"], sort_keys=True, default=str)
+        named, reads = [], []
+        if '"compound_id"' in text or self.names:
+            self._still_reads(comp["tracks"], named, reads, set())
+        named = [json.dumps(x, sort_keys=True, default=str) for x in named]
+        return (text, comp["width"], comp["height"], round(k, 4), tuple(named), self._rack_read(reads),
+                tuple(m for m in sorted(self.missing) if any(json.dumps(m)[1:-1] in x for x in (text, *named))), fonts.map_key())
+
+    def _still_reads(self, tracks, named, reads, seen):
+        """Into named: the compounds the clips of tracks (and of what they show) use as masks and effect sources, those of them
+        too. Into reads: what of the clips may name a global parameter."""
+        for tr_ in project.all_tracks(tracks):
+            for c in tr_["clips"]:
+                reads += [x for x in (c.get("expr"), c.get("links")) if x]
+                reads += [e for e in c.get("effects") or () if e.get("graph")]
+                for h in project.compound_holders(c):
+                    kid = h["compound_id"]
+                    comp = c.get("compound") if h is c else self.compounds.get(kid)
+                    if comp is None or h is c and project.is_group(c):         # (a group's tracks are among all_tracks)
+                        continue
+                    if h is c:                                                  # (its content is in the layers' own text)
+                        if ("in", id(comp)) not in seen:
+                            seen.add(("in", id(comp)))
+                            self._still_reads(comp["tracks"], named, reads, seen)
+                    elif kid not in seen:
+                        seen.add(kid)
+                        named.append(comp)
+                        self._still_reads(comp["tracks"], named, reads, seen)
+
+    def _rack_read(self, reads):
+        """The global parameters named in reads (_still_reads), with what they are now."""
+        if not reads or not self.names:
+            return ()
+        text = json.dumps(reads, sort_keys=True, default=str)
+        typed = getattr(self.names, "typed", {})
+        return tuple((n, json.dumps((v, typed.get(n)), default=str)) for n, v in sorted(self.names.items())
+                     if n in text and re.search(rf"(?<![A-Za-z0-9_]){re.escape(n)}(?![A-Za-z0-9_])", text))
+
     def still(self, comp, k, fps):
         """A static compound's picture at k px per compound unit (rounded up to a few steps,
         at most STILL_MAX_PX on its long side): drawn once, then reused while it is unchanged."""
         cw, ch = comp["width"], comp["height"]
         k = min(quantize(k), self.STILL_MAX_PX / max(cw, ch))
-        key = (json.dumps(comp["tracks"], sort_keys=True, default=str), cw, ch, round(k, 4))
+        key = self.still_key(comp, k)
         im = self.stills.get(key)
         if im is None:
             im = QImage(max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)), QImage.Format_ARGB32_Premultiplied)

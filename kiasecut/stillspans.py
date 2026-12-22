@@ -9,15 +9,16 @@ it can read the time. It moves when it is (or holds) any of these:
     "mode"); an expression of its own (clip["expr"]); an effect whose filter reads time / progress / frame (or cannot be
     read); a node effect with such a node, or with a picture source other than a picture, shape, text or vector; a mask
     of a video or of a compound that is not a still one; a compound or group whose content moves in the part it shows
-    (a static compound is one still picture unless an LFO swings it).
+    (a static compound is one still picture unless an LFO swings it or something in it follows the rack).
 A stretch is still where every clip that shows there is still there; where nothing shows it is still too. Anything not
 known to be still counts as moving: a frame wrongly kept would show the wrong picture, a frame drawn again only costs time.
 """
 import bisect
+import json
 import math
 import re
 
-from . import components, curves, fx, project, transitions
+from . import components, curves, fx, project, rack, transitions
 
 US = 1_000_000
 INF = float("inf")
@@ -166,10 +167,22 @@ def _mask_still(m):
     return True                                      # (a shape, a path, a picture; 軌道: its clips are on the level and count there)
 
 
-def _linked(tracks):
-    """Whether a clip of tracks (groups' and compounds' too) is linked to a global parameter, which keyframes can change."""
-    return any(c.get("links") or _linked((c.get("compound") or {}).get("tracks") or c.get("tracks") or ())
-               for t in tracks for c in t["clips"])
+OWN_NAMES = {"time", "progress", "duration", "value", "input"}       # (what an expression reads that stands still in a still picture)
+
+
+def _linked(tracks, _seen=()):
+    """Whether a clip of tracks (groups' and compounds' too, and those of the compounds they are cut by or read) follows a
+    global parameter, which keyframes can change: by a link, an expression or a 映射 that names one, a node that gives one."""
+    for t in tracks:
+        for c in t["clips"]:
+            if c.get("links") or any(rack._names(x) - OWN_NAMES for x in (c.get("expr") or {}).values()):
+                return True
+            if any(e.get("graph") and "nodes/rack_value" in json.dumps(e["graph"], default=str) for e in c.get("effects") or ()):
+                return True
+            inside = [c.get("compound") or c] + [_ctx["compounds"].get(h["compound_id"]) for h in project.compound_holders(c) if h is not c]
+            if any(k and id(k) not in _seen and _linked(k.get("tracks") or (), _seen + (id(k),)) for k in inside):
+                return True
+    return False
 
 
 def _compound_still(comp):

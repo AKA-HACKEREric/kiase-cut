@@ -1852,7 +1852,7 @@ class GLRenderer(render.Renderer):
         # (the long side up to what the card's textures take - a strip 15360 px wide was drawn at 4096 and blown up again - but no more
         # pixels than a 4096 x 4096 picture and a half: a long strip of a normal height, not a huge one)
         k = min(quantize(k), side / max(cw, ch), math.sqrt(1.5 * self.STILL_MAX_PX ** 2 / (cw * ch)))
-        key = (json.dumps(comp["tracks"], sort_keys=True, default=str), cw, ch, round(k, 4))
+        key = self.still_key(comp, k)
         lay = self.gl_stills.pop(key, None)
         if lay is None:
             lay = Layer(self.gl, max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)))
