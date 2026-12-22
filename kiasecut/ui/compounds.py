@@ -24,7 +24,7 @@ from PySide6.QtCore import QEvent, QMimeData, Qt, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLabel, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from .. import components, edit, features, project
+from .. import components, edit, features, project, shortcuts
 from ..i18n import tr
 from .library import MIME
 from . import inplace
@@ -403,7 +403,8 @@ class CompoundPanel(QWidget):
 
     def _item_actions(self, menu, d, it=None):
         if d[0] == "folder":
-            menu.addAction(tr("重新命名…"), lambda: (inplace.item_hint(self.tree, it), self.renameRequested.emit(d[1])))
+            a = menu.addAction(tr("重新命名…"), lambda: (inplace.item_hint(self.tree, it), self.renameRequested.emit(d[1])))
+            shortcuts.hint(a, "edit.rename")
             self._move_menu(menu, d[1])
             menu.addAction(tr("刪除資料夾（裡面的項目移到上一層）"), lambda: self.deleteRequested.emit(d[1]))
         elif d[0] == "use":
@@ -424,7 +425,8 @@ class CompoundPanel(QWidget):
                 menu.addAction(tr("在新的分頁開啟"), lambda: self.tabRequested.emit(kid))
             else:
                 menu.addAction(tr("進入編輯"), lambda: self.entryRequested.emit(kid))
-            menu.addAction(tr("重新命名…"), lambda: (inplace.item_hint(self.tree, it), self.renameRequested.emit(kid)))
+            a = menu.addAction(tr("重新命名…"), lambda: (inplace.item_hint(self.tree, it), self.renameRequested.emit(kid)))
+            shortcuts.hint(a, "edit.rename")
             menu.addAction(tr("建立副本"), lambda: self.cloneRequested.emit(kid))
             self._move_menu(menu, kid)
             menu.addAction(tr("存到 Library…"), lambda: self.libraryRequested.emit(kid))

@@ -225,6 +225,11 @@ HEADER_MIN, HEADER_MAX = 110, 520                          # how narrow / wide d
 BTN = 18                                             # header button size
 TRACK_SWITCHES = (("locked", "鎖定軌道", "解除鎖定軌道"), ("muted", "靜音軌道", "取消靜音軌道"),   # the header menu's
                   ("hidden", "隱藏軌道", "顯示軌道"), ("solo", "獨奏軌道", "取消獨奏"))          # (flag, set, clear)
+SWITCH_KEYS = {"locked": "play.lock_track", "muted": "play.marker", "hidden": "play.hide_track"}     # (their 快速鍵; M mutes with tracks picked)
+CLIP_KEYS = {"copy": "edit.copy", "cut": "edit.cut", "paste": "edit.paste", "duplicate": "edit.duplicate", "rename": "edit.rename",
+             "split": "edit.split", "snap_beats": "edit.snap_beats", "shuffle": "edit.shuffle", "reverse_rows": "edit.reverse_rows",
+             "delete": "edit.delete", "group": "edit.group", "ungroup": "edit.ungroup", "make_compound": "edit.compound"}
+#            (the clip menu's items a key does too: shortcuts.hint)
 ALL_SWITCHES = {"locked": ("全部鎖定", "全部解除鎖定"), "muted": ("全部靜音", "全部取消靜音"),   # 全部軌道's
                 "hidden": ("全部隱藏", "全部顯示"), "solo": (None, "全部取消獨奏")}       # (soloing all: nothing)
 PAINTS = itertools.count()                           # a number for each drag over header buttons
@@ -1464,7 +1469,7 @@ class Timeline(_Surface):
                 a.setCheckable(True)
                 a.setChecked(tr_.get("id") == k)
         menu.addAction(tr("編輯這個轉場"), lambda: self.transitionAction.emit("edit", cid, tr_.get("id")))
-        menu.addAction(tr("移除轉場"), lambda: self.transitionAction.emit("remove", cid, None))
+        shortcuts.hint(menu.addAction(tr("移除轉場"), lambda: self.transitionAction.emit("remove", cid, None)), "edit.delete")
         menu.exec(global_pos)
 
     def markers(self):
@@ -3705,11 +3710,15 @@ class Timeline(_Surface):
             items += [(tr("上移", "timeline"), "up"), (tr("下移", "timeline"), "down"), None,
                       (tr("新增畫面軌道"), "add:video"), (tr("新增音訊軌道"), "add:audio"),
                       None, (tr("刪除 {n} 條軌道").format(n=n) if n > 1 else tr("刪除軌道"), "delete"), (tr("清除空軌道"), "clear_empty")]
+            keys = {"delete": "edit.delete", "clear_empty": "edit.clear_empty_tracks", "rename": "edit.rename" if n == 1 else None}
+            if bool(track.get("reference")) == all(t.get("reference") for t in self.rows if t["id"] in self.selected_tracks):
+                keys["toggle:reference"] = "play.reference"      # (some of several: the item goes by the one clicked, R by them all)
             for it in items:
                 if it is None:
                     menu.addSeparator()
                 else:
-                    menu.addAction(it[0], lambda a=it[1]: self.trackAction.emit(a, tid))     # (already translated)
+                    a = menu.addAction(it[0], lambda a=it[1]: self.trackAction.emit(a, tid))     # (already translated)
+                    shortcuts.hint(a, keys.get(it[1]))
         elif c is not None:
             if c["id"] not in self.selected_ids:
                 self.select(c)
@@ -3771,11 +3780,12 @@ class Timeline(_Surface):
                 if len(streams) > 1:
                     head.append((tr("分離所有音軌（{n} 條）").format(n=len(streams)), "detach_all_audio"))
                 items = head + [None] + items
+            keys = CLIP_KEYS if len(self.selected_ids) != 1 else {**CLIP_KEYS, "enter": "Tab", "fold": "Tab"}     # (Tab: MainWindow.tab_level)
             for it in items:
                 if it is None:
                     menu.addSeparator()
                 else:
-                    menu.addAction(it[0], lambda a=it[1]: self.clipAction.emit(a, c["id"]))
+                    shortcuts.hint(menu.addAction(it[0], lambda a=it[1]: self.clipAction.emit(a, c["id"])), keys.get(it[1]))
             if c.get("speed_curve"):
                 menu.addSeparator()
                 menu.addAction(tr("✓ 時間軸上顯示速度曲線") if c["id"] in self.speed_lines else tr("時間軸上顯示速度曲線"),
@@ -3800,7 +3810,7 @@ class Timeline(_Surface):
                 group_menu(menu, self.proj, skip, lambda g: self.clipAction.emit("into:" + g, c["id"]),
                            span, lambda us: time_text(us, self.fps, self.timebase))
         else:                                          # a free spot on a track
-            menu.addAction(tr("貼上到播放頭"), lambda: self.clipAction.emit("paste", ""))
+            shortcuts.hint(menu.addAction(tr("貼上到播放頭"), lambda: self.clipAction.emit("paste", "")), "edit.paste")
             if row is not None and self.rows[row]["kind"] != "audio":
                 tid = self.rows[row]["id"]
                 menu.addAction(tr("新增空白靜態片段（在播放頭）"), lambda: self.clipAction.emit("new_static", tid))
@@ -3841,8 +3851,9 @@ class Timeline(_Surface):
             on, tids = self.switch_to(flag, sel)
             if tids:
                 label = tr(set_label if on else clear_label)
-                menu.addAction(tr("{name}（{n} 條）").format(name=label, n=len(tids)) if len(sel) > 1 else label,
-                               lambda a=f"flag:sel:{flag}:{int(on)}": self.trackAction.emit(a, tid))
+                a = menu.addAction(tr("{name}（{n} 條）").format(name=label, n=len(tids)) if len(sel) > 1 else label,
+                                   lambda a=f"flag:sel:{flag}:{int(on)}": self.trackAction.emit(a, tid))
+                shortcuts.hint(a, SWITCH_KEYS.get(flag))
         every = menu.addMenu(tr("全部軌道"))
         for flag, (set_label, clear_label) in ALL_SWITCHES.items():
             on, tids = self.switch_to(flag) if set_label else (False, self.tracks_to_set(flag, False))
@@ -3889,7 +3900,8 @@ class Timeline(_Surface):
             menu.addAction(tr("刪除標記"), lambda: self.markerAction.emit("delete", mid))
             menu.addSeparator()
         t = round(self.pos / self.fps * US)
-        menu.addAction(tr("在播放頭新增標記（M）"), lambda: self.markerAdd.emit(t))
+        a = menu.addAction(tr("在播放頭新增標記"), lambda: self.markerAdd.emit(t))
+        shortcuts.hint(a, None if self.selected_tracks else "play.marker")       # (with tracks picked the key mutes them)
         if self.markers():
             menu.addAction(tr("刪除所有標記"), lambda: self.markerAction.emit("delete", ""))
         if t_us is not None:

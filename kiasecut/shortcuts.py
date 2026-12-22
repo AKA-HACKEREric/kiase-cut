@@ -334,6 +334,19 @@ def _overlap(a, b):
     return a == b
 
 
+def hint(action, cid):
+    """Write the keys of command cid beside the menu item action (the first of them is shown), as in the menu bar - shown
+    only: the command's own action or widget takes the key, this one never fires (a menu is no widget that can have the
+    focus for WidgetShortcut). cid may also be a key no command has ("Enter", "Tab"); None: nothing. Only for an item
+    that does what the key does. Returns the action."""
+    seqs = [] if cid is None else sequences(cid) if cid in BY_ID else [QKeySequence(cid, QKeySequence.PortableText)]
+    if seqs:
+        action.setShortcutContext(Qt.WidgetShortcut)
+        action.setShortcutVisibleInContextMenu(True)
+        action.setShortcuts(seqs)
+    return action
+
+
 def text(cid):
     """The command's keys as written for people ("Ctrl+B, Shift+D")."""
     return ", ".join(QKeySequence(k, QKeySequence.PortableText).toString(QKeySequence.NativeText) for k in keys(cid))

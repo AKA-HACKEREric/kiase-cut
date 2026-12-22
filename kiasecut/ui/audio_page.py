@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxL
                                QDialog, QDialogButtonBox, QToolButton, QVBoxLayout, QWidget)
 
 from .. import layouts, theme
-from .. import curves, dsp, edit, project, rack, soundedit, soundfx, soundnodes, soundnumbers, userlib
+from .. import curves, dsp, edit, project, rack, shortcuts, soundedit, soundfx, soundnodes, soundnumbers, userlib
 from ..i18n import N_, tr
 from . import icons, inplace, linkmark, look, sound_follow
 from .mixer_routing import BAND, Cables, Knob
@@ -826,7 +826,7 @@ class Strip(QFrame):
         channels = [t for t in group if t[0] != "master"]
         menu = Menu(self)
         if self.kind != "master" and len(group) == 1:
-            menu.addAction(tr("重新命名…"), self.rename)
+            shortcuts.hint(menu.addAction(tr("重新命名…"), self.rename), "edit.rename")
         colours = menu.addMenu(tr("顏色", "mixer"))
         for label, colour in STRIP_COLORS:
             pix = QPixmap(14, 14)

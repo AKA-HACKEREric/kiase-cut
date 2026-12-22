@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsPathItem, QGraphicsProxyW
                                QPushButton, QVBoxLayout, QWidget)
 
 from .. import theme
-from .. import curves, edit, fx, i18n, lfo, project, rack, soundedit, soundfx, soundnodes, soundnumbers
+from .. import curves, edit, fx, i18n, lfo, project, rack, shortcuts, soundedit, soundfx, soundnodes, soundnumbers
 from ..i18n import N_, tr
 from . import mousebind, sound_follow, touch, viewglide, wheel
 from .wheel import pinch as wheel_pinch
@@ -1553,17 +1553,16 @@ class SoundNodeEditor(QWidget):
         if SoundNodeEditor.clipboard:
             sep = menu.addSeparator()
             box.groups.append(sep)
-            box.groups.append(menu.addAction(tr("貼上"), lambda: self.paste(scene_pos)))
+            box.groups.append(shortcuts.hint(menu.addAction(tr("貼上"), lambda: self.paste(scene_pos)), "Ctrl+V"))
         box.reset(focus=True)
         menu.exec(global_pos)
         self.rebuild()                                      # (a wire let go for the menu is put away)
 
     def node_menu(self, at):
         menu = Menu(self)
-        menu.addAction(tr("複製一份（Shift+D）"), lambda: self.duplicate(None))
-        menu.addAction(tr("拷貝（Ctrl+C）"), self.copy)
-        menu.addAction(tr("停用 / 啟用（M）"), self.mute_selected)
-        menu.addAction(tr("加框架（Ctrl+J）"), self.frame_selected)
+        for text, fn, key in ((tr("複製一份"), lambda: self.duplicate(None), "Shift+D"), (tr("拷貝"), self.copy, "Ctrl+C"),
+                              (tr("停用 / 啟用"), self.mute_selected, "M"), (tr("加框架"), self.frame_selected, "Ctrl+J")):
+            shortcuts.hint(menu.addAction(text, fn), key)               # (the view's own keys: KEYS)
         one = next(iter(self.selected)) if len(self.selected) == 1 else None
         if one is not None and self.can_probe(one):
             heard = self.probed(one)
@@ -1573,8 +1572,8 @@ class SoundNodeEditor(QWidget):
         if one is not None and self.graph()["nodes"][one]["type"] == "lfo":
             menu.addAction(tr("編輯 LFO…"), lambda: self.edit_lfo(one))
         menu.addSeparator()
-        menu.addAction(tr("刪除但保留連線（Ctrl+X）"), lambda: self.delete_selected(True))
-        menu.addAction(tr("刪除（X）"), self.delete_selected)
+        shortcuts.hint(menu.addAction(tr("刪除但保留連線"), lambda: self.delete_selected(True)), "Ctrl+X")
+        shortcuts.hint(menu.addAction(tr("刪除"), self.delete_selected), "X")
         menu.exec(at)
 
     def choose_file(self, nid):

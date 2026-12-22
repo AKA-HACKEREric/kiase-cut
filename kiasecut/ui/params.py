@@ -10,7 +10,7 @@ from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget
 
-from .. import assets, components, mapping
+from .. import assets, components, mapping, shortcuts
 from ..i18n import tr
 from ..project import clip_name                 # noqa: F401  (a core function: the ui imports it from here)
 from .library import PictureDrop
@@ -204,7 +204,8 @@ class ParamList(QWidget):
             if text is None:
                 menu.addSeparator()
             else:
-                menu.addAction(text, lambda a=action: (inplace.item_hint(self.list, it), self.paramAction.emit(a, pid)))
+                a = menu.addAction(text, lambda a=action: (inplace.item_hint(self.list, it), self.paramAction.emit(a, pid)))
+                shortcuts.hint(a, "edit.rename" if action == "rename" else None)
         index = components.layer_index(self.comp)
         binds = [(cid, prop) for cid, prop in p.get("binds") or [] if cid in index]
         if binds and p["kind"] == "number":

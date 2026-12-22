@@ -16,7 +16,7 @@ from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QMenu, QWidget
 
-from .. import build, edit, project, theme, waveform
+from .. import build, edit, project, shortcuts, theme, waveform
 from ..i18n import tr
 from . import inertia, touch, viewglide, wheel
 from .timeline import BEAT_COLORS, BEAT_PX, US
@@ -166,7 +166,7 @@ class WaveView(QWidget):
             menu.addAction(tr("在此處新增變速點／變拍點"), lambda: self.pointAdd.emit(t))
         else:
             self.select_point(i)
-            menu.addAction(tr("刪除"), lambda: self.pointRemove.emit(i))
+            shortcuts.hint(menu.addAction(tr("刪除"), lambda: self.pointRemove.emit(i)), "Delete")
         menu.exec(e.globalPos())
 
     def mouseDoubleClickEvent(self, e):

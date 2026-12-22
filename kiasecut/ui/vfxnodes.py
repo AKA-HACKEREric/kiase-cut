@@ -8,7 +8,7 @@ import json
 from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from .. import edit
+from .. import edit, shortcuts
 from ..i18n import N_, tr
 from . import inplace
 from .dupkey import DuplicateKey
@@ -214,13 +214,15 @@ class VfxNodePanel(QWidget):
         menu = Menu(self)
         kind, ident = it.data(0, Qt.UserRole) if it is not None else (None, None)
         if kind == "folder":
-            menu.addAction(tr("重新命名…"), lambda: (inplace.item_hint(self.list, it), self.folderRenameRequested.emit(ident)))
+            a = menu.addAction(tr("重新命名…"), lambda: (inplace.item_hint(self.list, it), self.folderRenameRequested.emit(ident)))
+            shortcuts.hint(a, "edit.rename")
             self._move_menu(menu, ident)
             menu.addAction(tr("刪除資料夾（裡面的項目移到上一層）"), lambda: self.folderDeleteRequested.emit(ident))
         elif kind == "vfx":
             for text, sig in ((N_("套用到選取的片段"), self.applyRequested), (N_("選取第一個使用它的片段"), self.selectRequested),
                               (N_("重新命名"), self.renameRequested), (N_("建立副本"), self.copyRequested)):
-                menu.addAction(tr(text), lambda _=False, sig=sig: sig.emit(ident))
+                a = menu.addAction(tr(text), lambda _=False, sig=sig: sig.emit(ident))
+                shortcuts.hint(a, "edit.rename" if sig is self.renameRequested else None)
             self._move_menu(menu, ident)
             for text, sig in ((N_("存到 Library"), self.libraryRequested), (N_("刪除（使用它的片段保留成各自的副本）"), self.deleteRequested)):
                 menu.addAction(tr(text), lambda _=False, sig=sig: sig.emit(ident))

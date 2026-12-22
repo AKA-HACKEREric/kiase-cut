@@ -2220,19 +2220,20 @@ class MainWindow(QMainWindow):
             return
         tid = self.tl_tabs.tabData(i)
         menu = Menu(self)
+        close_key = "window.close_tab" if tid == self.current_tab() else None      # (the key closes the tab in front)
         if tid.startswith(BLANK_PREFIX):
-            a = menu.addAction(tr("關閉分頁"), lambda: self.close_timeline(tid))
+            a = shortcuts.hint(menu.addAction(tr("關閉分頁"), lambda: self.close_timeline(tid)), close_key)
             a.setEnabled(self.tl_tabs.count() > 1)
             menu.exec(self.tl_tabs.mapToGlobal(pos))
             return
         menu.addAction(tr("重新命名…"), lambda: self.timeline_action("rename", i))
         menu.addAction(tr("建立副本"), lambda: self.timeline_action("duplicate", i))
         if tid.startswith(OPEN_PREFIX):
-            a = menu.addAction(tr("關閉分頁"), lambda: self.close_timeline(tid))
+            a = shortcuts.hint(menu.addAction(tr("關閉分頁"), lambda: self.close_timeline(tid)), close_key)
             a.setEnabled(self.tl_tabs.count() > 1)
         else:
             tl_count = len(project.timelines(self.proj)) if self.proj else 1
-            a = menu.addAction(tr("關閉時間線"), lambda: self.close_timeline(tid))
+            a = shortcuts.hint(menu.addAction(tr("關閉時間線"), lambda: self.close_timeline(tid)), close_key)
             a.setEnabled(self.tl_tabs.count() > 1 and tl_count > 1)
             menu.addSeparator()
             a = menu.addAction(tr("刪除時間線"), lambda: self.timeline_action("delete", i))
@@ -6455,7 +6456,7 @@ class MainWindow(QMainWindow):
         m = Menu(self)
         if cid is not None:
             if pv.pen_can_edit():
-                m.addAction(tr("編輯路徑（Enter）")).triggered.connect(lambda: pv.pen_edit())
+                shortcuts.hint(m.addAction(tr("編輯路徑")), "Enter").triggered.connect(lambda: pv.pen_edit())
             if shapes:
                 m.addAction(tr("轉成路徑") + (tr("（{n} 個）").format(n=len(shapes)) if len(shapes) > 1 else "")).triggered.connect(
                     lambda: self.to_path(shapes))
@@ -6469,24 +6470,25 @@ class MainWindow(QMainWindow):
                 for name, op in pentool.OPS:
                     sub.addAction(tr(name)).triggered.connect(lambda _=False, op=op, name=name: self.path_boolean(op, name))
             if paths and len(boxes) >= 2:
-                m.addAction(tr("用路徑／形狀當遮罩")).triggered.connect(self.mask_by_shape)
+                shortcuts.hint(m.addAction(tr("用路徑／形狀當遮罩")), "edit.mask_by_shape").triggered.connect(self.mask_by_shape)
                 m.addAction(tr("用形狀切開")).triggered.connect(self.cut_by_shapes)
             hidden = [b.clip["id"] for b in boxes if b.clip.get("matte_only")]
             if hidden:
                 m.addAction(tr("顯示這個片段（不再只當遮罩）")).triggered.connect(
                     lambda: self.apply_each("顯示遮罩形狀", edit.set_matte_only, hidden, False))
             m.addSeparator()
-            for key, text in (("flip_h", tr("水平翻轉（Shift+H）")), ("flip_v", tr("垂直翻轉（Shift+V）"))):
-                m.addAction(text).triggered.connect(lambda _=False, key=key: pv.flip(key))
+            for key, text in (("flip_h", tr("水平翻轉", "preview")), ("flip_v", tr("垂直翻轉", "preview"))):
+                shortcuts.hint(m.addAction(text), "preview." + key).triggered.connect(lambda _=False, key=key: pv.flip(key))
             m.addSeparator()
-        m.addAction(tr("鋼筆工具（P）")).triggered.connect(lambda: self.pen_btn.setChecked(True) or self.toggle_pen())
-        for key, text in (("show_rulers", tr("標尺")), ("show_grid", tr("格線")), ("snap_grid", tr("吸附到格線"))):
-            a = m.addAction(text)
+        shortcuts.hint(m.addAction(tr("鋼筆工具")), "preview.pen").triggered.connect(lambda: self.pen_btn.setChecked(True) or self.toggle_pen())
+        for key, text, cid in (("show_rulers", tr("標尺"), "view.rulers"), ("show_grid", tr("格線"), "view.grid"),
+                               ("snap_grid", tr("吸附到格線"), "view.snap_grid")):
+            a = shortcuts.hint(m.addAction(text), cid)
             a.setCheckable(True)
             a.setChecked(self.view_actions[key].isChecked())
             a.triggered.connect(lambda on, key=key: self.view_actions[key].setChecked(bool(on)))
         if (self.container().get("guides") or {}).get("x") or (self.container().get("guides") or {}).get("y"):
-            m.addAction(tr("清除所有參考線")).triggered.connect(lambda: self.on_guides({"x": [], "y": []}))
+            shortcuts.hint(m.addAction(tr("清除所有參考線")), "view.clear_guides").triggered.connect(lambda: self.on_guides({"x": [], "y": []}))
         m.exec(pos)
 
     def selected_clips_of(self, keep):
