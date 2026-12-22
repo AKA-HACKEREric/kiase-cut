@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (QApplication, QBoxLayout, QHBoxLayout, QLabel, QP
                                QVBoxLayout, QWidget)
 
 from ..i18n import N_, tr
+from .. import shortcuts
 from . import appevents, dockmodel, escapekey, icons
 from .dockmodel import H, ROOT, V, Group, Layout, Split
 from .menukeys import Menu
@@ -1290,7 +1291,8 @@ class Panels(QObject):
         floating = g is not None and self.layout.float_of(g) is not None
         a = m.addAction(tr("放回主視窗") if floating else tr("浮動面板"), lambda: self.dock_back(g) if floating else self.float_dock(dock))
         a.setEnabled(not full and not self.locked and g is not None)
-        m.addAction(tr("還原面板大小") if full else tr("最大化面板"), lambda: self.toggle_maximized(dock)).setEnabled(full or dock.key not in self.spec.bars)
+        a = m.addAction(tr("還原面板大小") if full else tr("最大化面板"), lambda: self.toggle_maximized(dock))
+        shortcuts.hint(a, "window.panel_maximize").setEnabled(full or dock.key not in self.spec.bars)
         m.addSeparator()
         m.addAction(tr("關閉面板"), lambda: self.close(dock.key)).setEnabled(not full and not self.locked)
         mates = [k for k in (g.panels if g is not None else []) if k != dock.key]

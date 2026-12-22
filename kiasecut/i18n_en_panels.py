@@ -597,7 +597,7 @@ TEXTS = {
     "color|白": "White",
     "自訂顏色…": "Custom color…",
     "刪除標記": "Delete marker",
-    "在播放頭新增標記（M）": "Add marker at playhead (M)",
+    "在播放頭新增標記": "Add marker at playhead",
     "刪除所有標記": "Delete all markers",
 
     # -- the status bar ---------------------------------------------------------------------------------

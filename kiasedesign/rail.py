@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QComboBox, QGraphicsOpacityEffect, QHBoxLayout, Q
 
 from kiasecut import edit, project, theme
 from kiasecut.i18n import N_, tr
+from kiasecut.ui import pentool
 from kiasecut.ui.flowlayout import FlowLayout
 from kiasecut.ui.layers import NAME, PARENT, ROLE, LayerPanel
 
@@ -108,6 +109,10 @@ class LayersPage(QWidget):
         lp.to_component.hide()
         lp.to_component.setVisible = lambda _on: None       # (KiaseDesign makes components its own way: never shown again)
         lp.params_box.hide()
+        lp.menu_keys = {"rename": "design.rename", "up": "design.up", "down": "design.down", "group": "design.group",
+                        "copy": "design.duplicate", "delete": "design.delete", "hidden": "design.hide", "locked": "design.lock",
+                        "flatten": "design.flatten", **{"bool:" + op: "design.bool." + op for _name, op in pentool.OPS}}
+        lp.inner_flags = True
         lp.list.deselect = None                              # (KiaseCut's 取消選取 key is 再製 here: the window's)
 
     def set_pages(self, pages, current):

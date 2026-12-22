@@ -646,16 +646,23 @@ class LayerPanel(QWidget):
             inplace.hint(row.name)
         self.renameRequested.emit(it.data(ROLE))
 
+    # the menu's items a key does too (shortcuts.hint). 上移 / 下移 and 複製 have none: Ctrl+↑ / ↓ and 建立副本 do something else here
+    menu_keys = {"rename": "edit.rename", "group": "edit.group", "delete": "edit.delete", "hidden": "play.hide_track",
+                 "locked": "play.lock_track"}
+    inner_flags = False                          # the keys of hidden / locked work on a layer inside a group too (else: on the group's row)
+
     def _menu(self, where):
         """Right-click on the selected layers: what the buttons do, and rename / hide / lock."""
         items = self.list.selectedItems()
         menu = Menu(self)
+        keys = self.menu_keys
         if items:                                          # (several: all get the one name)
-            menu.addAction(tr("重新命名") if len(items) == 1 else tr("全部重新命名（{n} 個）").format(n=len(items)),
-                           lambda it=items[0]: self._rename(it))
+            a = menu.addAction(tr("重新命名") if len(items) == 1 else tr("全部重新命名（{n} 個）").format(n=len(items)),
+                               lambda it=items[0]: self._rename(it))
+            shortcuts.hint(a, keys.get("rename"))
         for text, action in ((tr("上移"), "up"), (tr("下移"), "down"), (tr("建立群組"), "group"), (tr("複製", "layers"), "copy"),
                              (tr("刪除"), "delete")):
-            menu.addAction(text, lambda a=action: self.actionRequested.emit(a))
+            shortcuts.hint(menu.addAction(text, lambda a=action: self.actionRequested.emit(a)), keys.get(action))
         level = self._shown[0] if self._shown else None
         picked = [edit.find(level, it.data(ROLE))[1] for it in items] if level is not None else []
         booleans = [c for c in picked if project.is_group(c) and (c.get("matte") or {}).get("boolean")]
@@ -663,11 +670,11 @@ class LayerPanel(QWidget):
             sub = menu.addMenu(tr("路徑運算"))
             now = {(c.get("matte") or {}).get("boolean") for c in booleans} if len(picked) == 1 else set()   # (more: a new one)
             for name, op in pentool.OPS:
-                act = sub.addAction(tr(name), lambda op=op: self.actionRequested.emit("bool:" + op))
+                act = shortcuts.hint(sub.addAction(tr(name), lambda op=op: self.actionRequested.emit("bool:" + op)), keys.get("bool:" + op))
                 act.setCheckable(True)
                 act.setChecked(now == {op})
         if booleans:
-            menu.addAction(tr("轉成路徑"), lambda: self.actionRequested.emit("flatten"))
+            shortcuts.hint(menu.addAction(tr("轉成路徑"), lambda: self.actionRequested.emit("flatten")), keys.get("flatten"))
         if level is not None:                               # 移入群組: one of the picture's groups
             ids = {it.data(ROLE) for it in items}
             skip = set(ids)
@@ -693,9 +700,11 @@ class LayerPanel(QWidget):
                 act.setChecked(all(m["invert"] for m in mattes))
         menu.addSeparator()
         tracks = [it.data(TRACK) for it in items]               # (track id, its switches)
+        here = self.inner_flags or not any(it.data(PARENT) for it in items)
         for text, flag in ((tr("隱藏 / 顯示"), "hidden"), (tr("鎖定 / 解鎖"), "locked")):
             on = not all(t[1].get(flag) for t in tracks)         # all on: off, else on
-            menu.addAction(text, lambda f=flag, on=on: self.flagsToggled.emit([t[0] for t in tracks], f, on))
+            a = menu.addAction(text, lambda f=flag, on=on: self.flagsToggled.emit([t[0] for t in tracks], f, on))
+            shortcuts.hint(a, keys.get(flag) if here else None)
         menu.exec(where)
 
     @staticmethod

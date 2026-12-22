@@ -23,7 +23,7 @@ from PySide6.QtCore import QEvent, QPointF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QHBoxLayout, QLabel, QDoubleSpinBox, QMenu, QPushButton, QSplitter, QTabBar, QVBoxLayout, QWidget
 
-from .. import assets, curves, dynamic, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, soundmeter, vfxtree
+from .. import assets, curves, dynamic, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, shortcuts, soundmeter, vfxtree
 from .. import theme
 from ..nodegraph.valuenodes import RACK_REF
 from ..project import PLACE_FILTERS
@@ -1763,16 +1763,16 @@ class NodeEditor(QWidget):
 
     # -- the menu of a node ---------------------------------------------------------------------------
     def node_menu_actions(self, ids):
-        """[(text, callback)] the menu of nodes ids offers (None: a line between). A later feature (設為獨立 ...)
-        adds its entry here."""
+        """[(text, callback)] or [(text, callback, the command of its key)] the menu of nodes ids offers (None: a line between).
+        A later feature (設為獨立 ...) adds its entry here."""
         nodes = self.graph["nodes"]
         kinds = {nodes[i]["type"] for i in ids}
         one = ids[0] if len(ids) == 1 else None
         acts = []
         if one is not None:
-            acts.append((tr("重新命名…") + "\tF2", lambda: self.rename_node(one)))
+            acts.append((tr("重新命名…"), lambda: self.rename_node(one), "node.rename"))
         if kinds == {ng.GROUP} and one is not None:
-            acts.append((tr("進入群組") + "\tTab", lambda: self.enter(one)))
+            acts.append((tr("進入群組"), lambda: self.enter(one), "node.tab"))
         if one is not None and nodes[one].get("type") == ng.LFO:
             acts.append((tr("編輯 LFO…"), lambda: self.edit_lfo(one)))
         if one is not None and nodes[one].get("type") == ng.PARAMS:        # (Blender's hide unused sockets, for a Group Input)
@@ -1785,28 +1785,28 @@ class NodeEditor(QWidget):
             acts.append((tr("設為獨立（不再共用）"), lambda: [self.singleUserRequested.emit(self.eid, i) for i in shared]))
         if one is not None and ng.is_vecop(nodes[one]) and not ng.is_number_node(nodes[one]):
             acts.append((tr("轉成路徑片段（固定在目前這格）"), lambda: self.bakeRequested.emit(self.eid, one)))
-        acts.append((tr("移動") + "\tG", self.grab_selected))
+        acts.append((tr("移動"), self.grab_selected, "node.grab"))
         if kinds - {ng.OUTPUT, ng.GROUP}:
-            acts.append((tr("建立副本") + "\tShift+D", self.duplicate_selected))
-            acts.append((tr("複製") + "\tCtrl+C", self.copy_selected))
+            acts.append((tr("建立副本"), self.duplicate_selected, "node.duplicate"))
+            acts.append((tr("複製"), self.copy_selected, "node.copy"))
         filters = [i for i in ids if nodes[i]["type"] == ng.FILTER]
         if filters:
             off = all(nodes[i].get("mute") for i in filters)
-            acts.append(((tr("取消停用") if off else tr("停用")) + "\tM", self.mute_selected))
+            acts.append((tr("取消停用") if off else tr("停用"), self.mute_selected, "node.mute"))
         folding = [i for i in ids if ng.collapsible(nodes[i])]
         if folding:
-            acts.append(((tr("展開") if all(nodes[i].get("collapsed") for i in folding) else tr("摺疊")) + "\tH", self.collapse_selected))
+            acts.append((tr("展開") if all(nodes[i].get("collapsed") for i in folding) else tr("摺疊"), self.collapse_selected, "node.collapse"))
         acts.append(None)
         if kinds - {ng.OUTPUT, ng.FRAME}:
-            acts.append((tr("建立群組") + "\tCtrl+G", self.group_selected))
+            acts.append((tr("建立群組"), self.group_selected, "node.group"))
         if ng.GROUP in kinds:
-            acts.append((tr("解散群組") + "\tCtrl+Alt+G", self.ungroup_selected))
+            acts.append((tr("解散群組"), self.ungroup_selected, "node.ungroup"))
         if kinds - {ng.FRAME}:
-            acts.append((tr("加入框架") + "\tCtrl+J", self.frame_selected))
+            acts.append((tr("加入框架"), self.frame_selected, "node.frame"))
         acts.append(None)
         if kinds - {ng.OUTPUT}:
-            acts.append((tr("刪除") + "\tX", self.remove_selected))
-            acts.append((tr("刪除並保留連線") + "\tCtrl+X", self.dissolve_selected))
+            acts.append((tr("刪除"), self.remove_selected, "node.delete"))
+            acts.append((tr("刪除並保留連線"), self.dissolve_selected, "node.dissolve"))
         return acts
 
     def node_menu(self, nid, global_pos):
@@ -1822,7 +1822,7 @@ class NodeEditor(QWidget):
                 if menu.actions() and not menu.actions()[-1].isSeparator():
                     menu.addSeparator()
             else:
-                menu.addAction(a[0], a[1])
+                shortcuts.hint(menu.addAction(a[0], a[1]), a[2] if len(a) > 2 else None)
         if menu.actions() and menu.actions()[-1].isSeparator():
             menu.removeAction(menu.actions()[-1])
         self.popup(menu, global_pos)
@@ -2096,7 +2096,7 @@ class NodeEditor(QWidget):
         def export_item():
             if canvas:
                 groups.append(menu.addSeparator())
-                groups.append(menu.addAction(tr("匯出節點圖…"), self.exportRequested.emit))
+                groups.append(shortcuts.hint(menu.addAction(tr("匯出節點圖…"), self.exportRequested.emit), "file.export_nodes"))
         if ng.is_path_graph(self.graph):                  # (a 路徑效果: only the nodes that work on outlines)
             fill(menu, nodemenu.PATH_ROOT, "", True)
             export_item()

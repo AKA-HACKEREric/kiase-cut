@@ -12,7 +12,7 @@ from PySide6.QtGui import QIcon, QImage, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QScrollArea, QVBoxLayout, QWidget)
 
-from .. import fx, fxthumbs, i18n
+from .. import fx, fxthumbs, i18n, shortcuts
 from ..i18n import N_, tr
 from . import searchbox
 from .menukeys import Menu
@@ -354,5 +354,5 @@ class VfxPanel(QWidget):
         menu.addAction(tr("在播放頭新增效果片段"), lambda: self.addClipRequested.emit(ref))
         menu.addAction(tr("套用到選取的片段"), lambda: self.applyRequested.emit(ref))
         menu.addSeparator()
-        menu.addAction(tr("效果寫法說明…"), self.docRequested)
+        shortcuts.hint(menu.addAction(tr("效果寫法說明…"), self.docRequested), "filter.doc")
         menu.exec(lst.viewport().mapToGlobal(pos))

@@ -339,14 +339,14 @@ class EditorTests(unittest.TestCase):
         self.assertTrue(any(r["kind"] == "ghost" for r in ed.view.items_by_id[second].rows))      # (and the empty socket, to make more)
         said = []
         ed.usedOnlyRequested.connect(lambda *x: said.append(x))
-        acts = dict(x for x in ed.node_menu_actions([second]) if x)
+        acts = {x[0]: x[1] for x in ed.node_menu_actions([second]) if x}
         acts["列出所有參數"]()
         self.assertEqual(said, [(e["id"], second, False)])
         edit.set_graph_node_used_only(p, "c1", e["id"], second, False)
         ed.show_clip(edit.find(p, "c1")[1])
         ed.rebuild()
         self.assertEqual(rows(second), [a, b])
-        self.assertIn("只列出用到的參數", dict(x for x in ed.node_menu_actions([second]) if x))
+        self.assertIn("只列出用到的參數", {x[0]: x[1] for x in ed.node_menu_actions([second]) if x})
         r = render.Renderer()
         e["params"][ng.expose_key(a)], e["params"][ng.expose_key(b)] = 2.0, 3.0
         self.assertEqual(r.number_of(e, g, m, 0, (1920, 1080), 30.0), 5.0)    # (both nodes give the effect's parameters)

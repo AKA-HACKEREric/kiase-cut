@@ -12,7 +12,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Si
 from PySide6.QtGui import QColor, QFontMetrics, QPainter
 from PySide6.QtWidgets import QMenu, QSizePolicy, QWidget
 
-from .. import fx, gpu, proxies, sysmem, workspace
+from .. import fx, gpu, proxies, shortcuts, sysmem, workspace
 from ..i18n import N_, tr
 from . import look
 
@@ -418,8 +418,8 @@ class StatusBar(QObject):
         return m
 
     @staticmethod
-    def _add(menu, text, fn=None, checked=None, enabled=True):
-        a = menu.addAction(text)
+    def _add(menu, text, fn=None, checked=None, enabled=True, key=None):
+        a = shortcuts.hint(menu.addAction(text), key)      # (key: the command that does the same)
         if checked is not None:
             a.setCheckable(True)
             a.setChecked(checked)
@@ -462,7 +462,7 @@ class StatusBar(QObject):
     def _menu_renderer(self, m):
         self._add(m, tr("GPU 加速"), self.set_gpu, checked=gpu.enabled)
         m.addSeparator()
-        self._add(m, tr("開啟設定…"), lambda _on: self.win.open_settings())
+        self._add(m, tr("開啟設定…"), lambda _on: self.win.open_settings(), key="file.settings")
 
     def set_gpu(self, on):
         """設定 > GPU 加速, from here: the picture is drawn again with it."""
@@ -472,15 +472,17 @@ class StatusBar(QObject):
             self.win.seek(self.win.pos)
 
     def _menu_memory(self, m):
-        self._add(m, tr("清除專案緩存…"), lambda _on: self.win.clear_project_cache(), enabled=self.win.proj is not None)
+        self._add(m, tr("清除專案緩存…"), lambda _on: self.win.clear_project_cache(), enabled=self.win.proj is not None,
+                  key="file.clear_cache")
         m.addSeparator()
-        self._add(m, tr("開啟設定…"), lambda _on: self.win.open_settings())
+        self._add(m, tr("開啟設定…"), lambda _on: self.win.open_settings(), key="file.settings")
 
     def _menu_folder(self, m):
-        self._add(m, tr("清除專案緩存…"), lambda _on: self.win.clear_project_cache(), enabled=self.win.proj is not None)
+        self._add(m, tr("清除專案緩存…"), lambda _on: self.win.clear_project_cache(), enabled=self.win.proj is not None,
+                  key="file.clear_cache")
         self._add(m, tr("開啟快取資料夾"), lambda _on: self.win.open_cache_folder(), enabled=self.win.proj is not None)
         m.addSeparator()
-        self._add(m, tr("開啟設定…"), lambda _on: self.win.open_settings())
+        self._add(m, tr("開啟設定…"), lambda _on: self.win.open_settings(), key="file.settings")
 
     def _menu_cache(self, m):
         v = self.win.ram_cache_settings()
