@@ -32,9 +32,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpin
                                QProgressDialog, QSpinBox, QMenu, QToolButton, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QStackedWidget,
                                QTabBar, QTextEdit, QToolBar, QVBoxLayout, QWidget)
 
-from .. import (androidfs, assets, build, soundmeter, tracking, camera, components, curves, edit, fonts, fx, gpu, i18n, keybatch, layouts, lfo, library, mesh,
-                parenting, prewarm, project, recovery, winjob, mapping, nodegraph, rack, racklinks, relink, render, renderexport, sysmem, textlayout,
-                thumbnail, toolsdata, userlib, viz, waveform, workspace)
+from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gpu, i18n, layouts, library, mesh, parenting, prewarm,
+                project, recovery, winjob, mapping, nodegraph, rack, relink, render, renderexport, sysmem, textlayout, thumbnail, toolsdata, userlib, viz,
+                waveform, workspace)
 from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transitions
 from ..client import EngineClient
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
@@ -46,13 +46,13 @@ from .clip_sound import ClipSound, EffectsHost
 from .assets_panel import AssetsPanel
 from . import colorpick, popover, winmenu
 from .toolbarscroll import ToolbarScroll
-from .colorpick import pick_color, qcolor, rgba
+from .colorpick import pick_color
 from .font_dialog import FontMapDialog
 from . import missing_folder
 from . import ask as questions
 from .compounds import CompoundPanel
 from .docks import Dock, Panels
-from .curve_editor import CurveEditor, param_rows as curve_param_rows
+from .curve_editor import CurveEditor
 from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
 from .. import scopes
@@ -63,7 +63,7 @@ from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
-from . import closedwindows, followmenu, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste
+from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste
 from .. import cachelimit, pathfollow
 from .. import vector, soundedit
 from .node_editor import NodeEditor
@@ -72,7 +72,7 @@ from .inspector import Inspector
 from .library import LibraryPanel
 from .layers import LayerPanel
 from .toolstrip import ToolStrip
-from .params import ParamList, clip_name
+from .params import ParamList
 from .player import PLAY_SCALES, RATES, Player
 from .project_dialogs import NewProjectDialog, ProjectInfoDialog, default_format
 from .project_manager import ProjectManager
@@ -91,9 +91,11 @@ from .window_layers import LayersWindow
 from .window_paths import PathsWindow
 from .window_media import MediaWindow
 from .window_library import LibraryWindow
-from . import (androidbar, androidfiles, appevents, autosub_dialog, matting_dialog, glcurrent, beat_dialog, dialogframe, exprdialog, escapekey, fontkeep,
-               sounddialog, habits, icons, inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock,
-               sashtouch, softdrag, softkeyboard, symbolfont, touch, typecaret, wheelkeys)
+from .window_numbers import NumbersWindow
+from .window_keys import KeysWindow
+from . import (androidbar, androidfiles, appevents, autosub_dialog, matting_dialog, glcurrent, beat_dialog, dialogframe, escapekey, fontkeep, habits, icons,
+               inertia, inplace, lfodialog, look, mapdialog, menuanim, menubartap, menudebug, middledrag, mousebind, previewlock, sashtouch, softdrag,
+               softkeyboard, symbolfont, touch, typecaret, wheelkeys)
 from .livesync import LiveSync
 from .soundrec import SoundAuto
 from ..soundauto import MASTER_LANE
@@ -267,50 +269,7 @@ def edit_rate(proj):
     return r if 1 <= r <= 1000 else proj["fps"]
 
 
-def group_holder(c, group, create=False):
-    """The dict of clip c that holds the parameters of `group` ("transform", "mask", "clip", ...,
-    or "fx:<effect id>" / "fxmask:<effect id>" / "fxmix:<effect id>" for a filter's own,
-    "place:<param id>" for where a component's picture sits)."""
-    if group.startswith("place:") and not create:
-        return (c.get("places") or {}).get(group[6:]) or {}
-    if group.startswith(("fx:", "fxon:", "fxmask:", "fxmix:", "fxsrc:", "fxnode:", "place:", "tvar:", "sfx:", "sfxon:")):
-        try:
-            return edit.holder(c, group)
-        except edit.EditError:
-            return {}
-    if group == "clip":
-        return c
-    return c.setdefault(group, {}) if create else (c.get(group) or {})
-
-
 LAYER_THUMB_WAIT_MS = 200
-
-
-class _Transport:
-    """The preview's playback, for a dialog that lets it go on (sounddialog.py)."""
-
-    def __init__(self, win):
-        self.win = win
-
-    def playing(self):
-        return self.win.player.worker.playing
-
-    def time_us(self):
-        return self.win.playhead_us()
-
-    def toggle(self):
-        w = self.win.player.worker
-        if w.playing:                   # (where it is, whatever 播放模式 says: it is being looked at)
-            w.set_playing(False)
-        else:
-            self.win.toggle_play()
-
-    def seek(self, us):
-        w = self.win.player.worker
-        w.request_seek(round(us / US * self.win.fps))      # (not MainWindow.seek, which stops playing)
-
-    def alone(self, samples):
-        self.win.player.worker.set_alone(samples)
 
 
 def too_new_box(parent, path, exc):
@@ -343,35 +302,7 @@ def repaired_note(parent, path):
                         .format(lines=lines, path=path))
 
 
-class _ClipNumber(followmenu.Follower):
-    """Number prop of clips ids of the open level, for the menu of what it can follow."""
-
-    def __init__(self, win, ids, prop, have):
-        self.win, self.ids, self.prop, self.have = win, ids, prop, have
-
-    def put(self, what, label="綁定全局參數"):
-        self.win.set_prop_exprs(label, self.ids, self.prop, what)
-
-    def bind(self, name):
-        self.win.bind_rack(self.ids, self.prop, name)
-
-    def bind_new(self):
-        self.win.new_rack_and_bind(self.ids, self.prop)
-
-    def ask_expression(self):
-        self.win.ask_prop_expr(self.ids, self.prop)
-
-    def ask_lfo(self):
-        self.win.ask_prop_lfo(self.ids, self.prop)
-
-    def copy_lfo(self):
-        self.win.copy_prop_lfo(self.ids[0], self.prop)
-
-    def paste_lfo(self):
-        self.win.paste_prop_lfo(self.ids, self.prop)
-
-
-class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaWindow, LibraryWindow, QMainWindow):
+class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaWindow, LibraryWindow, NumbersWindow, KeysWindow, QMainWindow):
     taskCall = Signal(object, object)          # (function, argument): run on the UI thread
     shaderCompile = Signal(str, bool)          # (filter name, finished): a node's shader is being compiled (by the player's thread)
     prewarm = None                             # the shaders compiled ahead (prewarm.py): only in the program itself (run), not in tests
@@ -4200,20 +4131,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.timeline.update()
         self.refresh_inspector()
 
-    def apply_each(self, label, fn, ids, *args, merge=None):
-        """fn(level, clip id, *args) for every clip of a selection, as one undo step."""
-        def each(level):
-            for cid in ids:
-                fn(level, cid, *args)
-
-        return self.apply(label, each, merge=merge)
-
-    def apply_each_timed(self, label, fn, ids, *args):
-        """fn(level, clip id, *args, playhead time in that clip) for every clip of a selection
-        (keyframed choices get their keyframe at the playhead)."""
-        times = self.key_times(ids)
-        return self.apply_each(label, lambda lvl, cid, *a: fn(lvl, cid, *a, times[cid]), ids, *args)
-
     def on_text_edited(self, ids, fields):
         times = self.clip_times(ids) if "content" in fields else {}
 
@@ -4224,268 +4141,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                 edit.keep_aligned_edge(lvl, cid, old, times[cid])
 
         self.apply_each("修改文字", each, ids, merge=("text", tuple(ids), tuple(sorted(fields))))
-
-    def clip_time(self, cid, starts=None):
-        """Playhead time relative to the start of clip cid (a group's clip: counted from where
-        it is on the timeline). starts: edit.abs_starts of the open level, when at hand."""
-        if starts is None and self.proj is not None:
-            starts = self.kept("starts", lambda: edit.abs_starts(self.container()))
-        s = starts.get(cid) if starts is not None else None
-        return edit.time_in(self.playhead_us(), s if s is not None else edit.abs_start(self.container(), cid), self.fps)
-
-    def clip_times(self, ids):
-        """{clip id: clip_time} for several clips (one pass over the level)."""
-        starts = self.kept("starts", lambda: edit.abs_starts(self.container()))
-        return {cid: self.clip_time(cid, starts) for cid in ids}
-
-    def placed(self, c, starts=None):
-        """Clip c as the panels see it: a group's clip with its start on the timeline (a
-        shallow copy; its parameters are its own)."""
-        if c is None:
-            return None
-        if starts is None:
-            starts = self.kept("starts", lambda: edit.abs_starts(self.container()))
-        s = starts.get(c["id"])
-        return c if s is None or s == c["start_us"] else dict(c, start_us=s)
-
-    def on_param_edited(self, ids, group, key, value):
-        """A value typed in the inspector: set on every selected clip (each at its own
-        playhead time, so keyframed ones get or edit the keyframe there)."""
-        if self.take_commit(self.live_items(ids, group, key, value), "panel"):
-            return
-        label = (tr("調整效果") if group.startswith("fx") else tr("調整素材") if group == "asset" else
-                 tr("調整元件參數") if group == "params" else
-                 tr("調整{name}").format(name=tr(self.PARAM_LABELS.get((group, key), N_("遮罩")), "undo")))
-        times = self.key_times(ids)
-        values = {i[0]: i[3] for i in self.live_items(ids, group, key, value) if i[2] == key} \
-            if key in project.PIVOT_KEYS else {}
-        self.apply_each(label, lambda lvl, cid: edit.set_param(
-            lvl, cid, group, key, edit.pivot_value(lvl, cid, group, key, values.get(cid, value), times[cid]), times[cid]),
-            ids, merge=("param", tuple(ids), group, key, round(times[ids[0]])))
-
-    def on_key_toggled(self, ids, group, key):
-        """◆ (批量): when every clip it reaches has a keyframe there, remove them; else add the
-        missing ones. One of a multi-selection reaches every selected clip with that
-        parameter (key_targets), each at its key_times time."""
-        targets = self.key_targets(ids, group, key)
-        times = self.key_times([cid for cid, _g in targets])
-        level = self.container()
-        targets = [(cid, g) for cid, g in targets
-                   if 0 <= times[cid] <= edit.find(level, cid)[1]["duration_us"]]
-        if not targets:
-            self.statusBar().showMessage(tr("播放頭不在選取的片段上"), 3000)
-            return
-
-        def has(cid, g):
-            c = edit.find(self.container(), cid)[1]
-            return edit.key_at(group_holder(c, g).get(key), times[cid]) is not None
-
-        todo = targets if all(has(*x) for x in targets) else [x for x in targets if not has(*x)]
-
-        def toggle_all(lvl):
-            for cid, g in todo:
-                edit.toggle_key(lvl, cid, g, key, times[cid])
-
-        self.apply(tr("關鍵幀") + (tr("（{n} 個片段）").format(n=len(todo)) if len(todo) > 1 else ""), toggle_all)
-        self.fill_key_panels("curves", force=True)
-        self.curves.select_param(group, key)
-
-    def add_key_at_playhead(self, cid, params):
-        """The curve editor's "add here": a keyframe holding the current value, for every
-        shown parameter that has none there - in every selected clip with that parameter
-        when cid is one of a multi-selection (批量, as ◆)."""
-        level = self.container()
-        todo = []
-        for g, k in params:
-            targets = self.key_targets([cid], g, k)
-            times = self.key_times([c_id for c_id, _g in targets])
-            for c_id, cg in targets:
-                c = edit.find(level, c_id)[1]
-                t = times[c_id]
-                if 0 <= t <= c["duration_us"] and edit.key_at(group_holder(c, cg).get(k), t) is None:
-                    todo.append((c_id, cg, k, t))
-        if not todo:
-            self.statusBar().showMessage(tr("播放頭上已經有關鍵幀"), 2000)
-            return
-
-        def add_all(level):
-            for c_id, g, k, t in todo:
-                edit.toggle_key(level, c_id, g, k, t)
-
-        n = len({x[0] for x in todo})
-        self.apply(tr("關鍵幀") + (tr("（{n} 個片段）").format(n=n) if n > 1 else ""), add_all)
-
-    def key_targets(self, ids, group, key):
-        """[(clip id, its group)] that a ◆ of group / key on clips ids reaches: those, and when
-        the first is one of a multi-selection every other selected clip too (批量) - each
-        that has the parameter (a filter's: the same filter at the same place, same_group)."""
-        level = self.container()
-        try:
-            first = edit.find(level, ids[0])[1]
-        except edit.EditError:
-            return []
-        sel = self.timeline.selected_ids
-        every = list(ids) + ([i for i in sorted(sel) if i not in ids] if ids[0] in sel else [])
-        out = []
-        for cid in every:
-            try:
-                c = edit.find(level, cid)[1]
-            except edit.EditError:
-                continue
-            g = same_group(first, c, group)
-            if g is not None and edit.has_param(c, g, key):
-                out.append((cid, g))
-        return out
-
-    def key_times(self, ids):
-        """{clip id: the clip time a keyframe edit of it uses}: where the playhead is, for a clip
-        it is over; for one it is not over (批量: copies spread along the timeline), as far
-        from its start as the playhead is from the start of the main selected clip (or, when
-        the playhead is not over that one, the first selected clip it is over), when that
-        falls inside it."""
-        if not ids:
-            return {}
-        level = self.container()
-        starts = self.kept("starts", lambda: edit.abs_starts(level))
-        durs = self.kept("durations", lambda: {c["id"]: c["duration_us"] for t in project.all_tracks(level["tracks"]) for c in t["clips"]})
-        ref = None
-        for c in self.timeline.selected_clips_primary_first():
-            own = self.clip_time(c["id"], starts)
-            if 0 <= own <= c["duration_us"]:
-                ref = own
-                break
-        out = {}
-        for cid in ids:
-            own = self.clip_time(cid, starts)
-            dur = durs.get(cid)
-            if dur is None:
-                out[cid] = own
-                continue
-            out[cid] = ref if not 0 <= own <= dur and ref is not None and 0 <= ref <= dur else own
-        return out
-
-    def seek_clip_time(self, t):
-        c = self.placed(self.timeline.selected)
-        if c is not None:
-            self.seek(round((c["start_us"] + t) / US * self.fps))
-
-    def on_curve_keys(self, cid, changes, final, src=None):
-        """Curve editor edits ([(group, key, keys, value if no keys are left)]): shown live
-        while dragging, one undo step when released. With 一起修改 (批量) the alike keyframes
-        of the other selected clips change with them."""
-        every = [(cid, *ch) for ch in changes] + self.curve_batch(cid, changes, src)
-        if final:
-            self.sync.release([(c_id, g, k) for c_id, g, k, _keys, _keep in every])
-            def set_all(level):
-                for c_id, g, k, keys, keep in every:
-                    if keys:
-                        edit.set_keys(level, c_id, g, k, keys)
-                    else:
-                        edit.clear_keys(level, c_id, g, k, keep)
-
-            n = len({e[0] for e in every}) - 1
-            label = tr("刪除關鍵幀") if all(not ch[2] for ch in changes) else tr("編輯曲線")
-            self.apply(label + (tr("（另 {n} 個片段）").format(n=n) if n else ""), set_all)
-            return
-        self.sync.hold_whole([(c_id, g, k, {"keys": keys} if keys else keep) for c_id, g, k, keys, keep in every], "curves")
-        self.push_view()
-        self.show_held()
-
-    def on_bake_expr(self, cid, g, k):
-        """The key sheet's 烘焙成關鍵幀: a parameter's expression, 映射 or LFO written down as keyframes."""
-        view = self.view()
-        start = edit.abs_start(self.container(), cid)
-        names_at = (lambda t: rack.values(view, start + t)) if rack.params(view) else None
-        self.apply(tr("烘焙成關鍵幀"), lambda level: edit.bake_prop_expr(level, cid, f"{g}.{k}", self.proj["fps"], names_at))
-
-    def on_extrap(self, cid, g, k, mode, src):
-        """The key sheet's 保持 / 循環 / 乒乓 / 線性延伸 of a parameter - also of the alike parameters of the other selected
-        clips with 一起修改 (批量)."""
-        c, others = self._batch_clips(cid)
-        todo = [(cid, g)]
-        if c is not None and src.batch_on():
-            todo += [(o["id"], og) for o, og, _p in self._alike(c, others, g, k)[1]]
-
-        def set_all(level):
-            for c_id, cg in todo:
-                edit.set_extrap(level, c_id, cg, k, mode)
-
-        self.apply(tr("關鍵幀外推"), set_all)
-
-    def _batch_clips(self, cid):
-        """(clip cid, [the other selected clips]) of the open level, for 批量."""
-        clips = {k["id"]: k for t in project.all_tracks(self.container()["tracks"]) for k in t["clips"]}
-        if cid not in clips:
-            return None, []
-        return clips[cid], [clips[oid] for oid in sorted(self.timeline.selected_ids - {cid}) if oid in clips]
-
-    def _alike(self, c, others, g, k):
-        """[(other clip, its group, its curve)] of others with keyframes on the parameter g / k
-        of clip c, and c's curve (None when c's is not animated)."""
-        mine = group_holder(c, g).get(k)
-        if not curves.is_animated(mine):
-            return None, []
-        out = []
-        for o in others:
-            og = same_group(c, o, g)
-            p = group_holder(o, og).get(k) if og else None
-            if curves.is_animated(p):
-                out.append((o, og, p))
-        return mine, out
-
-    def curve_batch(self, cid, changes, src=None):
-        """批量: the curve editor's edit of clip cid done to the alike keyframes of the other
-        selected clips (keybatch.carry; a typed value is set on them):
-        [(clip id, group, key, keys, value if none are left)]."""
-        src = src or self.curves
-        if not src.batch_on():
-            return []
-        c, others = self._batch_clips(cid)
-        out = []
-        for g, k, keys, _keep in (changes if c else ()):
-            mine, theirs = self._alike(c, others, g, k)
-            for o, og, p in theirs:
-                r = keybatch.carry(mine["keys"], keys, p["keys"], self.proj["fps"], o["duration_us"], edit.KEY_TOL_US,
-                                   src.typing)
-                if r is not None:
-                    out.append((o["id"], og, k, r[0], r[1] if r[1] is not None else curves.value(p, 0)))
-        return out
-
-    def curve_links(self, sel):
-        """批量, for the curve editor: (other clips selected, those with keyframes alike sel's,
-        {(group, key): {sel's key index: how many clips have an alike one}})."""
-        if sel is None or len(self.timeline.selected_ids) < 2:
-            return 0, 0, {}
-        c, others = self._batch_clips(sel["id"])
-        if c is None:
-            return 0, 0, {}
-        links, linked = {}, set()
-        for g, k, *_ in curve_param_rows(c, choices=True):
-            mine, theirs = self._alike(c, others, g, k)
-            for o, _og, p in theirs:
-                for i in keybatch.match(mine["keys"], p["keys"], self.proj["fps"]):
-                    links.setdefault((g, k), {}).setdefault(i, 0)
-                    links[(g, k)][i] += 1
-                    linked.add(o["id"])
-        return len(others), len(linked), links
-
-    def parent_choices(self, ids, primary):
-        """[(id, name)] of what every selected clip can be bound to (父子綁定)."""
-        ids = set(ids) | ({primary} if primary else set())
-        if not ids:
-            return []
-        tracks = self.container()["tracks"]
-        common = None
-        for cid in ids:
-            got = {k: c for k, c in parenting.candidates(tracks, cid) if k not in ids}
-            common = got if common is None else {k: c for k, c in common.items() if k in got}
-        return [(k, clip_name(c)) for k, c in (common or {}).items()]
-
-    def bind_clips(self, ids, parent_id):
-        times = self.clip_times(ids)
-        names = rack.values(self.view(), self.playhead_us())
-        self.apply_each("綁定父物件" if parent_id else "解除父物件",
-                        lambda lvl, cid: edit.set_parent(lvl, cid, parent_id, times[cid], names), ids)
 
     def show_selection_props(self):
         if self.proj:
@@ -4617,35 +4272,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                             names[k] = node_editor.tab_label(c, e, vfx_names)
         self.nodes.set_tab_names(names)
 
-    def on_easing(self, ids, easing, groups):
-        """Apply a curve preset to every parameter (of these groups) with a keyframe at the playhead."""
-        times = self.key_times(ids)
-
-        def ease_all(level):
-            done = 0
-            for cid in ids:
-                done += ease_clip(level, cid, times[cid])
-            if not done:
-                raise edit.EditError(tr("需要播放頭上有關鍵幀，而且後面還有下一個"))
-
-        def ease_clip(level, cid, t):
-            c = edit.find(level, cid)[1]
-            done = 0
-            for g in groups:
-                holder = c if g == "clip" else (c.get(g) or {})
-                for k, p in list(holder.items()):
-                    if g == "clip" and k != "volume":
-                        continue
-                    if curves.is_animated(p) and curves.discrete(p["keys"][0][1]):
-                        continue                         # choices hold: no curve to shape
-                    i = edit.key_at(p, t)
-                    if i is not None and i + 1 < len(p["keys"]):
-                        edit.set_easing(level, cid, g, k, t, easing)
-                        done += 1
-            return done
-
-        self.apply("曲線", ease_all)
-
     def jump_edit(self, d):
         """↑ / ↓ (as in Jianying): the playhead to the clip start or end before / after it, of
         any clip of the open level."""
@@ -4661,20 +4287,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.statusBar().showMessage(tr("沒有更多剪輯點"), 2000)
             return
         self.seek(min(cands) if d > 0 else max(cands))
-
-    def jump_key(self, direction):
-        c = self.timeline.selected
-        if c is None:
-            self.statusBar().showMessage(tr("先在時間軸上選取片段"), 2000)
-            return
-        t = self.clip_time(c["id"])
-        times = edit.key_times(c)
-        cands = [k for k in times if (k > t + edit.KEY_TOL_US if direction > 0 else k < t - edit.KEY_TOL_US)]
-        if not cands:
-            self.statusBar().showMessage(tr("沒有更多關鍵幀"), 2000)
-            return
-        k = min(cands) if direction > 0 else max(cands)
-        self.seek(round((self.placed(c)["start_us"] + k) / US * self.fps))
 
     def on_mask_kind(self, ids, kind):
         self.apply_each_timed("遮罩" if kind else "移除遮罩", edit.set_mask, ids, kind)
@@ -4821,268 +4433,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """The id of the open compound (None: a timeline is open)."""
         return open_kid_of(self.proj, self.path_ids)
 
-    def number_menu(self, menu, ids, prop):
-        """What a number's right-click menu adds (the inspector's, the mask panel's, a filter's): 表達式,
-        a global parameter of the rack (or a new one made from its value), and in a component its parameters."""
-        if not self.proj:
-            return
-        try:
-            c = edit.find(self.container(), ids[0])[1]
-        except edit.EditError:
-            return
-        if racklinks.kinds(c, prop):                   # (words, a colour, a font, a switch, a menu, a vector: linked)
-            self.link_menu(menu, ids, prop, c)
-        if components.is_check_prop(prop) or components.is_inst_prop(prop):       # (a filter's on / off or a check box of it, a nested component's text / colour...: only a component's parameter)
-            comp = self.open_component()
-            if comp is not None and prop in components.props_of(c):
-                sub = menu.addMenu(tr("設為元件參數"))
-                sub.addAction(tr("新參數"), lambda: self.layer_param_bind("", prop, ids))
-                checks = [p for p in components.params(comp) if p["kind"] == components.prop_kind(prop)]
-                if checks:
-                    sub.addSeparator()
-                for p in checks:
-                    sub.addAction(tr("交給「{name}」").format(name=p['name']), lambda pid=p["id"]: self.layer_param_bind(pid, prop, ids))
-                pairs = self.bind_pairs(ids, prop)
-                mine = [p for cid, pr0 in pairs for p, pr in components.bound(comp).get(cid, ()) if pr == pr0]
-                if mine:
-                    menu.addAction(tr("解除元件參數「{names}」").format(names=tr("、", "list").join(dict.fromkeys(p["name"] for p in mine))),
-                                   lambda: self.unbind_params(pairs))
-            return
-        if prop not in components.number_props_of(c) + components.instance_props(c):
-            return
-        menu.addSeparator()
-        followmenu.add_items(menu, self.proj, _ClipNumber(self, ids, prop, (c.get("expr") or {}).get(prop)))
-        comp = self.open_component()
-        if comp is not None:
-            sub = menu.addMenu(tr("設為元件參數"))
-            sub.addAction(tr("新參數"), lambda: self.layer_param_bind("", prop, ids))
-            nums = [p for p in components.params(comp) if p["kind"] == "number"]
-            if nums:
-                sub.addSeparator()
-            for p in nums:
-                sub.addAction(tr("交給「{name}」").format(name=p['name']), lambda pid=p["id"]: self.layer_param_bind(pid, prop, ids))
-            pairs = self.bind_pairs(ids, prop)
-            mine = [(cid, p) for cid, pr0 in pairs for p, pr in components.bound(comp).get(cid, ()) if pr == pr0]
-            if mine:
-                menu.addAction(tr("解除元件參數「{names}」").format(names=tr("、", "list").join(dict.fromkeys(p["name"] for _c, p in mine))),
-                               lambda: self.unbind_params(pairs))
-
-    def same_props(self, ids, prop):
-        """[(clip id, its prop)] of number prop of clip ids[0] on each of clips ids that has it (an effect's: the one at the same place in
-        each chain, whose id is another)."""
-        level = self.container()
-        c0 = edit.find(level, ids[0])[1]
-        out = []
-        for cid in ids:
-            c = edit.find(level, cid)[1]
-            mine = components.prop_in(c0, prop, c)
-            if mine is not None and mine in components.number_props_of(c) + components.instance_props(c):
-                out.append((cid, mine))
-        return out
-
-    def set_prop_exprs(self, label, ids, prop, text):
-        """text (an expression, a 映射, an LFO; "": none) is what number prop of clips ids follows."""
-        pairs = self.same_props(ids, prop)
-        self.apply(label, lambda level: [edit.set_prop_expr(level, cid, pr, text) for cid, pr in pairs])
-
-    def link_pairs(self, ids, prop):
-        """[(clip id, its prop)] of prop of clip ids[0] on each of clips ids (a filter's: the one at the same place in each chain)."""
-        level = self.container()
-        c0 = edit.find(level, ids[0])[1]
-        out = []
-        for cid in ids:
-            mine = racklinks.prop_in(c0, prop, edit.find(level, cid)[1])
-            if mine is not None:
-                out.append((cid, mine))
-        return out
-
-    def set_links(self, pairs, name):
-        self.apply("綁定全局參數" if name else "解除全局參數",
-                   lambda level: [edit.set_prop_link(level, cid, pr, name) for cid, pr in pairs])
-
-    def link_menu(self, menu, ids, prop, c):
-        """綁定全局參數 of a value that is no number (racklinks.py): the parameters of a fitting kind."""
-        menu.addSeparator()
-        have = (c.get("links") or {}).get(prop)
-        sub = menu.addMenu(tr("綁定全局參數（{have}）").format(have=have) if have else tr("綁定全局參數"))
-        sub.addAction(tr("新增全局參數並綁定…"), lambda: self.new_rack_and_link(ids, prop))
-        kinds = racklinks.kinds(c, prop)
-        fit = [p for p in rack.params(self.proj) if rack.kind_of(p) in kinds]
-        if fit:
-            sub.addSeparator()
-        for p in fit:
-            a = sub.addAction(tr("{name}（{v}）").format(name=p['name'], v=tr(rack.KINDS[rack.kind_of(p)], "rack")),
-                              lambda n=p["name"]: self.set_links(self.link_pairs(ids, prop), n))
-            a.setCheckable(True)
-            a.setChecked(p["name"] == have)
-        if have:
-            menu.addAction(tr("解除全局參數「{have}」").format(have=have), lambda: self.set_links(self.link_pairs(ids, prop), ""))
-
-    def new_rack_and_link(self, ids, prop):
-        """新增全局參數並綁定: a parameter of the field's kind with what it holds now, and the field follows it."""
-        c = edit.find(self.container(), ids[0])[1]
-        got = racklinks.current(c, prop, self.key_times(ids)[ids[0]])
-        if got is None:
-            return
-        kind, value, items = got
-        name = self.ask_rack_name(kind)
-        if not name:
-            return
-        pairs = self.link_pairs(ids, prop)
-
-        def fn(root):
-            edit.add_rack_param(root, name, value, kind, items or None)
-            level = self.container(root)
-            for cid, pr in pairs:
-                edit.set_prop_link(level, cid, pr, name)
-        self.apply_root("新增全局參數並綁定", fn)
-
-    def field_range(self, c, prop):
-        """(lo, hi) a number usually runs between: what its field drags across (a mapping's output at first)."""
-        from .inspector import PARAMS, PLACE_ROWS
-        g, k = prop.split(".", 1)
-        if g.startswith("fxmix:"):
-            return 0.0, 100.0
-        if g.startswith(("fxmask:", "fxsrc:", "place:")):
-            k = prop.rpartition(".")[2]
-            return next(((float(r[2]), float(r[3])) for r in (PLACE_ROWS if g.startswith("place:") else PARAMS["mask"]) if r[0] == k), (-1.0, 1.0))
-        for r in PARAMS.get(g, ()):
-            if r[0] == k:
-                return float(r[2]), float(r[3])
-        try:
-            if g == "asset":
-                info = assets.FIELD_INFO[k]
-                return float(info[2]), float(info[3])
-            if g.startswith("fx:"):
-                e = next(e for e in c.get("effects") or [] if e["id"] == g[3:])
-                q = next(q for q in fx.def_of(e).params if q.name == k)
-                return float(q.lo), float(q.hi)
-        except (KeyError, StopIteration, IndexError, TypeError):
-            pass
-        return 0.0, 100.0
-
-    def bind_rack(self, ids, prop, name):
-        """綁定全局參數: the number follows rack parameter `name`, through a 映射 asked for now."""
-        c = edit.find(self.container(), ids[0])[1]
-        have = (c.get("expr") or {}).get(prop)
-        m = have if mapping.is_mapping(have) and have.get("src") == name else mapping.make(src=name)
-        vals = rack.values(self.proj, self.playhead_us())
-        x = vals.get(name)
-        out = mapdialog.ask_mapping(self, tr("綁定：{v}").format(v=components.prop_label(c, prop)), m, tr("全局參數「{name}」").format(name=name),
-                                    None if x is None else float(x), vals, self.field_range(c, prop))
-        if out is not None:
-            self.set_prop_exprs("綁定全局參數", ids, prop, out)
-
-    def new_rack_and_bind(self, ids, prop):
-        """新增全局參數並綁定: a rack parameter with the number's value now, and the number follows it."""
-        c = edit.find(self.container(), ids[0])[1]
-        t = self.key_times(ids)[ids[0]]
-        cur = components.number_at(c, prop, t)
-        taken = {p["name"] for p in rack.params(self.proj)}
-        name, k = "param", 1
-        while f"{name}{k}" in taken:
-            k += 1
-        name, ok = QInputDialog.getText(self, tr("新增全局參數"), tr("名稱（在表達式裡直接寫它；英文字母、數字、_）："), text=f"{name}{k}")
-        name = name.strip()
-        if not ok or not name:
-            return
-        why = rack.name_problem(self.proj, name)
-        if why:
-            self.statusBar().showMessage(why, 5000)
-            return
-
-        out = mapdialog.ask_mapping(self, tr("綁定：{v}").format(v=components.prop_label(c, prop)), mapping.make(src=name),
-                                    tr("新的全局參數「{name}」").format(name=name), cur, {name: cur}, self.field_range(c, prop))
-        if out is None:
-            return
-        pairs = self.same_props(ids, prop)
-
-        def fn(root):
-            edit.add_rack_param(root, name, cur)
-            level = self.container(root)
-            for cid, pr in pairs:
-                edit.set_prop_expr(level, cid, pr, out)
-        self.apply_root("新增全局參數並綁定", fn)
-
-    def ask_prop_expr(self, ids, prop):
-        """表達式…: the expression a clip's number follows, asked for now (on every clip selected)."""
-        c = edit.find(self.container(), ids[0])[1]
-        label = components.prop_label(c, prop)
-        have = (c.get("expr") or {}).get(prop, "")
-        text = exprdialog.ask_expression(
-            self, tr("表達式：{label}").format(label=label), have if isinstance(have, str) else "",       # (an LFO or a 映射 there: no words to start from)
-            {"value": components.number_at(c, prop, 0), "time": 0.0, "progress": 0.0, "duration": 1.0,
-             **rack.values(self.proj, self.playhead_us())},
-            default="value",
-            note=tr("value 是這個數字原本的值（關鍵幀的結果）；time 是片段內的秒數、progress 是 0–1 的進度；"
-                 "全局參數直接寫名字。例：value + wiggle(2, 30)、100 * Math.abs(Math.sin(time))。"))
-        if text is not None:
-            self.set_prop_exprs("表達式", ids, prop, "" if text == "value" else text)
-
-    def ask_prop_lfo(self, ids, prop):
-        """LFO…: the number swings along a wave of its own (lfo.py), asked for now. Several clips: a field they do
-        not agree on shows "--", and only the fields changed are written (each keeps its own for the rest)."""
-        specs, pairs = [], self.same_props(ids, prop)
-        ids = [cid for cid, _pr in pairs]
-        for cid, pr in pairs:
-            c = edit.find(self.container(), cid)[1]
-            have = (c.get("expr") or {}).get(pr)
-            lo, hi = self.field_range(c, pr)
-            specs.append(have if lfo.is_lfo(have) else lfo.make(offset=components.number_at(c, pr, 0), amp=(hi - lo) / 10))
-        c = edit.find(self.container(), ids[0])[1]
-        seconds = project.expr_time(c, prop, 0, c["duration_us"])[1] / US
-
-        def now():
-            t = self.clip_time(ids[0])
-            return project.expr_time(c, prop, t, c["duration_us"])[0] / US if 0 <= t <= c["duration_us"] else None
-
-        out = self.while_live("lfo", lambda live: lfodialog.ask_lfo_each(
-            self, tr("LFO：{v}").format(v=components.prop_label(c, prop)), specs,
-            tr("這個數字會跟著低頻振盪器擺動（時間是片段內的秒數）：數字 = 偏移 ± 振幅 × 波形。"), clip=True,
-            live=lambda got: live([(cid, "expr", pr, sp) for (cid, pr), sp in zip(pairs, got)]), seconds=seconds, now=now,
-            transport=self.dialog_transport(), beats=lambda: self.lfo_beats(ids), controls=self.lfo_controls(),
-            by=rack.Moments(self.view(), edit.abs_start(self.container(), ids[0]) - project.expr_time(c, prop, 0, 0)[0])))
-        if out is not None:
-            self.apply("LFO", lambda level: [edit.set_prop_expr(level, cid, pr, sp) for (cid, pr), sp in zip(pairs, out)])
-
-    def copy_prop_lfo(self, cid, prop):
-        c = edit.find(self.container(), cid)[1]
-        lo, hi = self.field_range(c, prop)
-        lfodialog.copy_lfo(c["expr"][prop], hi - lo, (self.level_key(), edit.abs_start(self.container(), cid) / US))
-        self.statusBar().showMessage(tr("已複製 LFO：在別的數字上按右鍵 ▸ 貼上 LFO"), 4000)
-
-    def paste_prop_lfo(self, ids, prop):
-        """The LFO copied, on this number of clips ids: about where each one's number is, as far of its range as it went of its own."""
-        pairs = self.same_props(ids, prop)
-
-        def paste(level):
-            for cid, pr in pairs:
-                c = edit.find(level, cid)[1]
-                have = (c.get("expr") or {}).get(pr)
-                centre = have["offset"] if lfo.is_lfo(have) and not have.get("rel") else components.number_at(c, pr, 0)
-                lo, hi = self.field_range(c, pr)
-                edit.set_prop_expr(level, cid, pr, lfodialog.paste_lfo(centre, hi - lo, True, (self.level_key(), edit.abs_start(level, cid) / US)))
-
-        self.apply("貼上 LFO", paste)
-
-    def lfo_controls(self, but=None):
-        """The names of the global parameters that can control an LFO's amplitude and speed: for the one of parameter `but`, those
-        that do not follow it."""
-        def follows(p, seen=()):
-            return p is but or any(q["name"] in rack.refs(self.proj, p) and q["name"] not in seen and follows(q, (*seen, p["name"]))
-                                   for q in rack.params(self.proj))
-
-        ps = [p for p in rack.params(self.proj) if rack.kind_of(p) in rack.NUMERIC and not (but is not None and follows(p))]
-        return {"amp": [p["name"] for p in ps], "rate": [p["name"] for p in ps if rack.kind_of(p) in rack.DRIVEN and not rack.driven(p)]}
-
-    def lfo_beats(self, ids):
-        """edit.beats_for the clips ids of the open level: where the beats of its sounds are on each one's own clock."""
-        return edit.beats_for(self.container(), [edit.abs_start(self.container(), cid) for cid in ids], ids=True)
-
-    def dialog_transport(self):
-        """The preview's playback, for a dialog that lets it go on."""
-        return _Transport(self)
-
     def while_live(self, source, ask):
         """ask(live)'s answer, a dialog's: live([(clip id, group, key, whole value)]) shows what is set in it so far. What was
         shown is let go before the answer is given - the edit (or nothing, given up) comes after it."""
@@ -5098,269 +4448,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                 self.cancel_live(source)
 
     # -- the parameter rack (全局參數架) ---------------------------------------------------------
-    def open_rack(self):
-        """工具 > 全局參數架: the panel, brought to the front."""
-        self.panels.show("rack")
-        self.show_rack()
-
-    def show_rack(self):
-        """Keep the rack panel in step with the project and the playhead."""
-        if self.proj and self.panels["rack"].isVisible():
-            t = self.playhead_us()
-            self.rack_panel.fill(self.sync.holds.rack_root(self.proj, t), t)
-
-    def ask_rack_name(self, kind="number"):
-        """The name of a new global parameter of kind, asked for now ("" : given up, or not usable)."""
-        taken = {p["name"] for p in rack.params(self.proj)}
-        k = 1
-        while f"param{k}" in taken:
-            k += 1
-        name, ok = QInputDialog.getText(self, tr("新增全局參數（{v}）").format(v=tr(rack.KINDS[kind], "rack")),
-                                        tr("名稱（在表達式裡直接寫它；英文字母、數字、_）："), text=f"param{k}")
-        name = name.strip()
-        why = rack.name_problem(self.proj, name) if ok and name else None
-        if why:
-            self.statusBar().showMessage(why, 5000)
-        return name if ok and not why else ""
-
-    def ask_rack_items(self, title, items):
-        """A menu parameter's choices, one a line (None: given up, or none left)."""
-        text, ok = QInputDialog.getMultiLineText(self, title, tr("選項（一行一個）："), "\n".join(items))
-        got = rack.clean_items(text.split("\n")) if ok else []
-        if ok and not got:
-            self.statusBar().showMessage(tr("選單至少要有一個選項"), 5000)
-        return got or None
-
-    def add_rack_param(self, kind="number"):
-        name = self.ask_rack_name(kind)
-        if not name:
-            return
-        items = None
-        if kind == "menu":
-            items = self.ask_rack_items(tr("{name} 的選項").format(name=name), rack.DEFAULT_ITEMS)
-            if items is None:
-                return
-        self.apply_root("新增全局參數", edit.add_rack_param, name, None, kind, items)
-
-    def on_rack_action(self, rid, action, arg):
-        p = rack.find(self.proj, rid)
-        if p is None:
-            return
-        t = self.playhead_us()
-        if action == "value":
-            if self.take_commit([(liveedit.RACK, rid, "value", arg)], "rack"):
-                self.show_rack()
-                return
-            self.apply_root("調整全局參數", edit.set_rack_value, rid, arg, t, merge=("rack", rid, round(t)))
-        elif action == "key":
-            self.apply_root("全局參數關鍵幀", edit.toggle_rack_key, rid, t)
-        elif action == "easing":
-            self.apply_root("全局參數曲線", edit.set_rack_easing, rid, t, arg)
-        elif action in ("up", "down"):
-            self.apply_root("全局參數順序", edit.move_rack_param, rid, -1 if action == "up" else 1)
-        elif action == "items":
-            items = self.ask_rack_items(tr("{name} 的選項").format(name=p['name']), p.get("items") or [])
-            if items is not None:
-                self.apply_root("全局參數選項", edit.set_rack_items, rid, items)
-        elif action == "rename":
-            name, ok = QInputDialog.getText(self, tr("重新命名全局參數"), tr("名稱："), text=p["name"])
-            if ok and name.strip() != p["name"]:
-                self.apply_root("重新命名全局參數", edit.rename_rack_param, rid, name)
-        elif action == "expr":
-            others = {q["name"]: v for q, v in ((q, rack.values(self.proj, t).get(q["name"], 0.0))
-                                                 for q in rack.params(self.proj)) if q is not p}
-            text = exprdialog.ask_expression(
-                self, tr("表達式：{name}").format(name=p['name']), p.get("expr", ""), {"input": float(curves.value(p.get("value", 0.0), t)),
-                                                                 "time": t / US, **others},
-                note=tr("input 是這個參數自己的值；time 是時間線的秒數；其他全局參數直接寫名字（不能繞一圈讀回自己）。"))
-            if text is not None:
-                self.apply_root("全局參數表達式", edit.set_rack_expr, rid, "" if text == "input" else text)
-        elif action == "lfo":
-            out = self.while_live("lfo", lambda live: lfodialog.ask_lfo(
-                self, tr("LFO：{name}").format(name=p['name']), p.get("lfo") or lfo.make(offset=float(curves.value(p.get("value", 0.0), t))),
-                tr("這個全局參數會是低頻振盪器的輸出（時間是時間線的秒數）：值 = 偏移 ± 振幅 × 波形；"
-                   "原本的值不再用，表達式的 input 會是 LFO 的輸出。"),
-                live=lambda got: live([(liveedit.RACK, rid, "lfo", got[0])]), now=lambda: self.playhead_us() / US,
-                transport=self.dialog_transport(), beats=lambda: edit.beats_for(self.proj, [0], ids=True),
-                controls=self.lfo_controls(p), by=rack.Moments(self.proj, 0)))
-            if out is not None:
-                self.apply_root("全局參數 LFO", edit.set_rack_lfo, rid, out)
-        elif action == "lfo_copy":
-            if lfo.is_lfo(p.get("lfo")):
-                lfodialog.copy_lfo(p["lfo"], None, (self.proj["active_timeline"], 0.0))
-                self.statusBar().showMessage(tr("已複製 LFO：在別的數字上按右鍵 ▸ 貼上 LFO"), 4000)
-        elif action == "lfo_paste":
-            centre = p["lfo"]["offset"] if lfo.is_lfo(p.get("lfo")) else float(curves.value(p.get("value", 0.0), t))
-            got = lfodialog.paste_lfo(centre, None, False, (self.proj["active_timeline"], 0.0))
-            if got is not None:
-                self.apply_root("貼上 LFO", edit.set_rack_lfo, rid, got)
-        elif action == "lfo_off":
-            self.apply_root("取消全局參數 LFO", edit.set_rack_lfo, rid, None)
-        elif action == "sound":
-            steps = walk_path(self.proj, self.path_ids)
-            level = steps[-1][2] if steps else self.proj["active_timeline"]
-            out = sounddialog.ask_sound(self, tr("聲音來源：{name}").format(name=p['name']), self.proj, p.get("sound"), level,
-                                        self.cache_dir(), t, self.dialog_transport())
-            if out is not None:
-                self.apply_root("全局參數聲音來源", edit.set_rack_sound, rid, out)
-        elif action == "sound_off":
-            self.apply_root("取消全局參數聲音來源", edit.set_rack_sound, rid, None)
-        elif action == "track_ref":
-            found = tracking.find_clip(self.proj, (p.get("track") or {}).get("clip"))
-            if found is not None:
-                self.apply_root("追蹤的中心點", tracking.set_rack_ref, rid, round(t - found[2]))
-        elif action == "track_ref_first":
-            self.apply_root("追蹤的中心點", tracking.set_rack_ref, rid, None)
-        elif action == "track_off":
-            self.apply_root("取消追蹤來源", tracking.set_rack_track, rid, None)
-        elif action == "delete":
-            n = rack.users(self.proj, p["name"])
-            if n and not questions.question(self, "delete_rack", tr("刪除全局參數"), tr("有 {n} 個片段用到「{name}」，刪除後它們會讀不到這個名字（欄位維持原樣）。要繼續嗎？").format(n=n, name=p['name'])):
-                return
-            self.apply_root("刪除全局參數", edit.delete_rack_param, rid)
-
-    def import_rack(self):
-        path, _ = QFileDialog.getOpenFileName(self, tr("匯入全局參數"), self.app_root(), tr("全局參數架 (*.json)"))
-        if not path:
-            return
-        try:
-            with open(path, encoding="utf-8") as fh:
-                items = rack.parse_import(fh.read())
-        except (OSError, ValueError) as exc:
-            self.statusBar().showMessage(tr("匯入失敗：{exc}").format(exc=exc), 5000)
-            return
-        self.apply_root("匯入全局參數", edit.import_rack, items)
-
-    def export_rack(self):
-        if not rack.params(self.proj):
-            self.statusBar().showMessage(tr("還沒有全局參數可以匯出"), 3000)
-            return
-        path, _ = QFileDialog.getSaveFileName(self, tr("匯出全局參數"), os.path.join(self.app_root(), tr("參數架") + ".json"),
-                                              tr("全局參數架 (*.json)"))
-        if path:
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(rack.export_text(self.proj))
-            self.statusBar().showMessage(tr("已匯出 {path}").format(path=path), 4000)
-
-    def layer_param_expr(self, pid, cid, prop):
-        """The 映射 a number parameter sets a layer's prop through, asked for now."""
-        self.ask_bind_mapping(pid, [cid], prop)
-
-    def ask_bind_mapping(self, pid, ids, prop):
-        """映射: how component parameter pid's value becomes prop of layers ids (the first one's is shown)."""
-        kid = self.open_kid()
-        comp = self.open_component()
-        p = components.param(comp, pid) if comp else None
-        if p is None or p["kind"] != "number":
-            return
-        c = edit.find(comp, ids[0])[1]
-        have = components.expr_of(p, ids[0], prop)
-        if mapping.is_mapping(have):
-            m = have
-        elif have != "input":                              # (an expression written before: as it was)
-            m = mapping.make(mode="js", js=have)
-        else:
-            m = mapping.make()
-        cur = components.default(comp, p)
-        out = mapdialog.ask_mapping(self, tr("映射：{name} → {v}").format(name=p['name'], v=components.prop_label(c, prop)), m,
-                                    tr("元件參數「{name}」").format(name=p['name']), cur, {}, self.field_range(c, prop))
-        if out is not None:
-            self.apply_root("參數映射", lambda root: [edit.set_bind_expr(root, kid, pid, cid, pr, out) for cid, pr in self.bind_pairs(ids, prop)])
-
-    def bind_pairs(self, ids, prop):
-        """[(layer id, its prop)] of prop of layer ids[0] on each of layers ids (a filter's: the one at the same place in each chain)."""
-        comp = self.open_component()
-        if comp is None:
-            return []
-        c0 = edit.find(comp, ids[0])[1]
-        out = []
-        for cid in ids:
-            mine = components.prop_in(c0, prop, edit.find(comp, cid)[1])
-            if mine is not None:
-                out.append((cid, mine))
-        return out
-
-    def unbind_params(self, binds):
-        if self.open_kid():
-            self.apply_root("解除參數", edit.unbind_param, self.open_kid(), binds)
-
-    def layer_param_bind(self, pid, prop, ids):
-        """設為參數: prop of layers ids set by parameter pid, or ("") by a new one (named now)."""
-        kid = self.open_kid()
-        comp = self.proj["compounds"].get(kid) if kid else None
-        if not components.is_component(comp):
-            return
-        binds = self.bind_pairs(ids, prop)
-        if not binds:
-            return
-        if pid:
-            self.apply_root("設為參數", edit.bind_param, kid, pid, binds)
-        else:
-            c = edit.find(comp, ids[0])[1]
-            label = components.prop_label(c, prop)
-            name, ok = QInputDialog.getText(self, tr("新參數"), tr("參數名稱："),
-                                            text=label if len(ids) > 1 else f"{clip_name(c)} {label}")
-            if not ok:
-                return
-            made = self.apply_root("新增參數", edit.add_param, kid, components.prop_kind(prop), name, binds)
-            pid = made["id"] if made else None
-        if pid and components.prop_kind(prop) == "number":
-            self.ask_bind_mapping(pid, ids, prop)
-
-    def layer_param_add(self, kind):
-        """新增參數: a parameter of the open compound made by hand, of kind (the compound becomes a component if it is not one)."""
-        kid = self.open_kid()
-        comp = self.proj["compounds"].get(kid) if kid and self.proj else None
-        if comp is None:
-            return
-        name, ok = QInputDialog.getText(self, tr("新參數"), tr("參數名稱："), text=components.KINDS[kind])
-        if ok:
-            self.apply_root("新增參數", lambda root: edit.add_param(root, kid, kind, name, [], make=True))
-
-    def layer_param_action(self, action, pid):
-        """The 參數 list: set a parameter's default, rename, restack or delete it."""
-        kid = self.open_kid()
-        comp = self.proj["compounds"].get(kid) if kid else None
-        p = components.param(comp, pid)
-        if p is None:
-            return
-        if action.startswith("kind:"):
-            self.apply_root("改參數種類", edit.set_param_kind, kid, pid, action[5:])
-        elif action == "rename":
-            name, ok = inplace.ask_name(self, p["name"])
-            if ok:
-                self.apply_root("重新命名參數", edit.rename_param, kid, pid, name)
-        elif action in ("up", "down"):
-            self.apply_root("參數順序", edit.move_param, kid, pid, -1 if action == "up" else 1)
-        elif action == "delete":
-            n = sum(1 for _tl, _p, c in project.compound_uses(self.proj).get(kid) or []
-                    if pid in (c.get("params") or {}))
-            if n and not questions.question(self, "delete_param", tr("刪除參數"), tr("有 {n} 個片段自己設定了「{name}」，刪除後這些設定會消失。要繼續嗎？").format(n=n, name=p['name'])):
-                return
-            self.apply_root("刪除參數", edit.delete_param, kid, pid)
-        elif action == "default":
-            v = components.default(comp, p)
-            if p["kind"] == "text":
-                v, ok = QInputDialog.getMultiLineText(self, p["name"], tr("預設的文字："), v)
-            elif p["kind"] == "color":
-                col = pick_color(self, qcolor(assets.hex_of(v)), p["name"])
-                v, ok = (rgba(col), True) if col is not None else (None, False)
-            elif p["kind"] == "number":
-                v, ok = QInputDialog.getDouble(self, p["name"], tr("預設的值："), float(v), -1e9, 1e9, 4)
-            elif p["kind"] == "image":
-                v, _ = QFileDialog.getOpenFileName(self, p["name"], self.root or "",
-                                                   tr("圖片 (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff *.svg)"))
-                v, ok = v.replace("\\", "/"), bool(v)
-            else:
-                v, ok = not v, True
-            if ok:
-                self.apply_root("參數預設值", edit.set_param_default, kid, pid, v)
-
-    def param_default_dropped(self, pid, path):
-        """A picture dropped on a picture parameter in the 參數 list: its new default."""
-        kid = self.open_kid()
-        if kid and components.param(self.proj["compounds"].get(kid), pid) is not None:
-            self.apply_root("參數預設值", edit.set_param_default, kid, pid, path.replace("\\", "/"))
 
     def toggle_group_matte(self, ids, field="on"):
         """最下面的物件當遮罩 (field "on") or 反轉遮罩 ("invert") from a menu: on for the groups when
@@ -6051,23 +5138,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             panel.alignChosen.connect(lambda cid, align: self.on_transition_action("align", cid, align))
             panel.fadeChosen.connect(lambda cid, fade: self.on_transition_action("sound", cid, fade))
             panel.paramChosen.connect(lambda cid, pid, v: self.on_transition_action("param", cid, (pid, v)))
-
-    def fill_key_panels(self, only=None, force=False):
-        """The curve editor and the 關鍵幀 panel shown what refresh_inspector last chose - each only while it can be seen (or
-        the window is not on screen, as a test's is): a clip with a node effect of a thousand nodes has thousands of rows, and
-        a hidden panel filled after every edit took most of that edit's time. A panel coming into view is filled then."""
-        held = getattr(self, "_key_panels", None)
-        if held is None:
-            return
-        args, sel = held
-        for key, w in (("curves", self.curves), ("keysheet", self.keysheet)):
-            if key not in self._key_panels_stale or only not in (None, key):
-                continue
-            if self.isVisible() and not self.panels[key].isVisible() and not force:
-                continue
-            self._key_panels_stale.discard(key)
-            w.set_clip(*args)
-            w.set_links(*self.curve_links(sel))
 
     def refresh_subtitle_list(self):
         if self.subtitle_list.isVisible():
