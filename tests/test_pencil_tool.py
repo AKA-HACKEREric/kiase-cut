@@ -16,6 +16,12 @@ from test_group_canvas_edit import Scene  # noqa: E402
 from test_pen_tool import mouse  # noqa: E402
 from kiasecut import shortcuts  # noqa: E402
 from kiasecut.ui import pencil  # noqa: E402
+from kiasedesign.app import make_app  # noqa: E402
+
+# KiaseDesign's look (style, palette, style sheet) once, before any window exists, as the program and the other kdesign tests do.
+# Given in Design's setUp it changed the app's style under the windows of the tests before it (Cut's MainWindow: closed, not yet
+# deleted, its player thread still running), and now and then that crashed in look.apply (a segmentation fault, CI run #254).
+make_app()
 
 
 def segs_of(path):
@@ -221,10 +227,8 @@ class InGroup(Scene):
 
 class Design(unittest.TestCase):
     def setUp(self):
-        from kiasedesign.app import make_app
         from kiasedesign import document, shots
         from kiasedesign.window import DesignWindow
-        make_app()
         self.shots = shots
         self.w = DesignWindow(*document.demo())
         self.w.show()
