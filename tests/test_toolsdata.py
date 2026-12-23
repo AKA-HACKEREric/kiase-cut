@@ -65,7 +65,7 @@ class MovedTests(unittest.TestCase):
         return path
 
     def again(self):
-        toolsdata._moved.clear()                                    # (the program started again)
+        toolsdata._used.clear()                                    # (the program started again)
 
     def test_copied_once_and_left_there(self):
         self.assertEqual([c["name"] for c in toolsdata.load_curves(self.root)], ["舊曲線"])
@@ -92,8 +92,26 @@ class MovedTests(unittest.TestCase):
     def test_a_copy_that_failed_is_tried_again(self):
         from unittest import mock
         with mock.patch("shutil.copytree", side_effect=OSError("disk full")):
-            self.assertEqual(toolsdata.load_curves(self.root), [])
+            self.assertEqual([c["name"] for c in toolsdata.load_curves(self.root)], ["舊曲線"])       # (the old ones are used)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "preset", "curve")))
+        self.again()
         self.assertEqual([c["name"] for c in toolsdata.load_curves(self.root)], ["舊曲線"])
+        self.assertTrue(os.path.exists(os.path.join(self.root, "preset", "curve", "curves.json")))
+
+    def test_saved_after_a_copy_that_failed(self):
+        """(On Windows a virus scanner that holds the copy just made has its rename refused.)"""
+        from unittest import mock
+        with mock.patch("os.replace", side_effect=PermissionError(13, "held")):
+            cards = toolsdata.load_cards(self.root)
+            toolsdata.load_curves(self.root)
+        toolsdata.save_curves(self.root, toolsdata.load_curves(self.root) + [{"name": "新", "value": [0, 0, 1, 1]}])
+        toolsdata.save_card(self.root, dict(next(c for c in cards if c["name"] == "海"), info="改過"))
+        toolsdata.save_card(self.root, {"name": "天", "info": "", "colors": []})
+        self.again()
+        self.assertEqual([c["name"] for c in toolsdata.load_curves(self.root)], ["舊曲線", "新"])
+        cards = toolsdata.load_cards(self.root)
+        self.assertEqual({(c["name"], c["info"]) for c in cards}, {("海", "改過"), ("山", ""), ("天", "")})
+        self.assertTrue(all(os.path.join("preset", "palette") in c["file"] for c in cards))
 
     def test_nothing_there(self):
         root = tempfile.mkdtemp()

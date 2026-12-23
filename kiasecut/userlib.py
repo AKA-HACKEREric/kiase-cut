@@ -282,7 +282,10 @@ def bring_sound_presets(root):
 
 
 def sound_preset_dir(root):
-    bring_sound_presets(root)
+    """Where the sound presets are: still the hidden folder while they could not be brought over (a new folder made for a save would
+    pass for one that was, without the old ones)."""
+    if not bring_sound_presets(root):
+        return os.path.join(category_dir(root, "presets"), ".sound")
     return category_dir(root, "soundpresets")
 
 

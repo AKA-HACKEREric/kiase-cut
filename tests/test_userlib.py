@@ -86,7 +86,10 @@ class UserLibraryTest(unittest.TestCase):
         self.hidden_presets("旁白")
         with mock.patch("shutil.copytree", side_effect=OSError("disk full")):
             userlib.ensure_layout(self.root)
-        self.assertEqual([n for n, _ in userlib.sound_presets(self.root)], ["旁白"])
+            self.assertEqual([n for n, _ in userlib.sound_presets(self.root)], ["旁白"])          # (the old ones are used)
+            userlib.save_sound_preset(self.root, "新", [{"effect": "gain", "params": {}}])        # (nor does a save hide them)
+        self.assertEqual([n for n, _ in userlib.sound_presets(self.root)], ["新", "旁白"])
+        self.assertTrue(os.path.exists(self.root + "/soundpresets/新.kcsfx"))
 
     def test_scan_finds_hand_dropped_files(self):
         png(self.root + "/images/Logos/a.png")
