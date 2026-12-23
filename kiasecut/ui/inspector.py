@@ -394,6 +394,9 @@ def section(title):
     return SectionLabel(title)
 
 
+# a clip's fields that no form is built by (Inspector._form_key): which one it is, where it lies, what is only shown in the form
+FORM_FREE = {"id", "name", "start_us", "duration_us", "source_start_us", "effects", "expr", "links", "parent", "color", "markers", "opacity"}
+
 CATEGORIES = (("params", N_("參數")), ("transform", N_("形變")), ("look", N_("外觀")), ("textadv", N_("文字進階")), ("time", N_("時間")), ("sound", N_("聲音")))
 
 
@@ -450,6 +453,12 @@ class CatForm:
         for w in group["rows"]:
             group["lay"].setRowVisible(w, False if head.folded else self.wanted.get(w, True))
         head.update()
+
+    def refold(self):
+        """The headings folded as they are now (another form may have changed that while this one was put away)."""
+        for group in self.groups:
+            if group["head"].folded != (group["head"].text() in self.folded):
+                self.fold(group)
 
     def setRowVisible(self, widget, on):
         self.wanted[widget] = on
@@ -570,6 +579,9 @@ class Inspector(QWidget):
         self.fps = 60.0                   # the editor's frames per second (凍結幀 counts in them)
         self.playhead_t = 0               # the playhead in the primary clip's time
         self.shape = None                 # what the form was built for
+        self.kept_forms = {}              # form key -> FORM_STATE of a form built before, hidden (_put_form)
+        self.form_key = None              # the open form's key (None: it is not kept)
+        theme.on_change(self._rebuild)
         self.streams = []                 # the labels of the clips' file's sound streams (when several)
         self.curve_rows = False           # the form has 曲線變速's editor (every clip has a curve)
         self.widgets = {}
@@ -600,12 +612,74 @@ class Inspector(QWidget):
         self.body.setVisible(j is None)
         return self.transition
 
-    def _build(self, c):
-        old = self.body
-        self.body = QWidget()
+    # Building a form takes 60 - 150 ms, and a click on another kind of layer needs another form: those built last are kept,
+    # hidden, and put back for a clip they fit (show_clips fills in the values, as it does when the form stays for an alike clip).
+    KEEP_FORMS = 6
+    # what the builders leave on the panel for the code that fills the form in (tests/test_inspector_kept_forms.py looks after this list)
+    FORM_STATE = ("body", "widgets", "link_marked", "cats", "cat_tabs", "cat_form", "cat", "cat_row", "cat_key_now", "words_caret", "anim_text",
+                  "_text_paint_rows", "_dash_rows", "_dash_form", "_group_rows", "_group_form", "_viz_form", "_asset_form", "_asset_rows",
+                  "borders_list", "borders_now", "borders_shown", "_last_font")
+
+    def _form_key(self, shape, clips, c):
+        """What a form that is kept can be put back for, or None: this one is always built. Next to what tells the open form
+        from the one needed (shape), all a builder asks a clip about: which fields it has. Not for a clip whose form is made
+        of the clip's own content (a compound, a group, variables of a text, …)."""
+        if c is None or c["type"] in ("compound", "group") or any(c.get(k) for k in ("viz", "camera", "light")) \
+                or textvars.variables(c.get("text") or {}):
+            return None
+        return (shape, tuple(sorted(k for k, v in c.items() if v and k not in FORM_FREE)), bool((c.get("mask") or {}).get("hair")),
+                len(clips) == 1 and curves.is_animated((c.get("text") or {}).get("content")), self.use_categories)
+
+    def _switches(self):
+        """The switches of the panel that a form shows without being told by show_clips."""
+        return self.mask_edit, self.matte_region, self.matte_preview, self.matte_opacity, self.mask_ghost, self.ghost_opacity
+
+    def _drop_forms(self):
+        """The forms kept are not right any more (a list or a colour they were built with changed)."""
+        for state in self.kept_forms.values():
+            state["body"].deleteLater()
+        self.kept_forms.clear()
+
+    def _rebuild(self):
+        """The form is built again the next time clips are shown, and none is put back."""
+        self.shape = self.form_key = None
+        self._drop_forms()
+
+    def _put_form(self, key, c):
+        """The form for c: one kept, or built. The one that was there is kept if it can be."""
+        was = {k: self.__dict__[k] for k in self.FORM_STATE if k in self.__dict__} if self.form_key is not None else None
+        was_key = (self.form_key, self._switches())
+        state = self.kept_forms.pop((key, self._switches()), None) if key is not None else None
+        if state is None:
+            self._build(c, keep_old=was is not None)
+        else:
+            old = self.body
+            self.__dict__.update(state)
+            self._swap_body(old, was is not None)
+            self.body.setVisible(self.transition is None or not self.transition.clip_id)
+            if self.cat_form is not None:
+                self.cat_form.refold()
+                want = self.cat_memory.get(self.cat_key_now)
+                self.set_category(want if want in self.cats else self.cat, remember=False)
+        if was is not None:
+            if was_key in self.kept_forms:
+                self.kept_forms.pop(was_key)["body"].deleteLater()
+            self.kept_forms[was_key] = was
+            while len(self.kept_forms) > self.KEEP_FORMS:                # (the one not used for longest)
+                self.kept_forms.pop(next(iter(self.kept_forms)))["body"].deleteLater()
+        self.form_key = key
+
+    def _swap_body(self, old, keep_old):
+        """self.body in old's place in the panel."""
         self.layout().replaceWidget(old, self.body)
         old.hide()                       # deleteLater waits for the event loop; never show both
-        old.deleteLater()
+        if not keep_old:
+            old.deleteLater()
+
+    def _build(self, c, keep_old=False):
+        old = self.body
+        self.body = QWidget()
+        self._swap_body(old, keep_old)
         if self.transition is not None and self.transition.clip_id:     # (a transition's panel is showing in its place)
             self.body.hide()
         self.widgets = {}
@@ -1269,7 +1343,7 @@ class Inspector(QWidget):
         """The installed fonts arrived (or changed)."""
         self.fonts = list(fonts)
         self._fill_fonts()
-        self.shape = None                 # rebuild shows the current clip's font in the list
+        self._rebuild()                   # rebuild shows the current clip's font in the list
 
     def _fill_fonts(self):
         box = self.widgets.get("font")
@@ -1315,31 +1389,31 @@ class Inspector(QWidget):
         """The pictures an image mask can cut with here: [(path, name)] (the media library's)."""
         if list(items) != self.images:
             self.images = list(items)
-            self.shape = None
+            self._rebuild()
 
     def set_videos(self, items):
         """The videos a video mask can play: [(path, name)] (the media library's)."""
         if list(items) != self.videos:
             self.videos = list(items)
-            self.shape = None
+            self._rebuild()
 
     def set_tracks(self, items):
         """The tracks of the open level a 軌道 mask can show: [(id, name)]."""
         if list(items) != self.tracks:
             self.tracks = list(items)
-            self.shape = None
+            self._rebuild()
 
     def set_sound_tracks(self, items):
         """The tracks an Audio Visualizer can listen to here: [(id, name)]."""
         if list(items) != self.sound_tracks:
             self.sound_tracks = list(items)
-            self.shape = None
+            self._rebuild()
 
     def set_compounds(self, items):
         """The compounds a compound mask can cut with here: [(id, name)]."""
         if list(items) != self.compounds:
             self.compounds = list(items)
-            self.shape = None             # (the list is built with the form)
+            self._rebuild()               # (the list is built with the form)
 
     def _show_font(self, path):
         """Show the font of the clip(s): `path`, "--" when they differ."""
@@ -1848,15 +1922,24 @@ class Inspector(QWidget):
         self.widgets["parent"] = box
         form.addRow(tr("父物件"), box)
 
+    def _fill_paths(self, box):
+        """The paths to pick from after the first item (none), if they are not those there: all but the clips themselves (the form
+        stays for an alike clip, so they are not the ones it was built for)."""
+        choices = [(cid, name) for cid, name in getattr(self, "path_choices", []) if cid not in self.clip_ids]
+        if choices == [(box.itemData(i), box.itemText(i)) for i in range(1, box.count())]:
+            return
+        while box.count() > 1:
+            box.removeItem(box.count() - 1)
+        for cid, name in choices:
+            box.addItem(name, cid)
+
     def _build_path_follow(self, form, c):
         """路徑跟隨: pick a shape or pen path clip to move along, and how far along it is (keyframes like any number). A text
         clip is set along it instead (路徑文字), from the start point given."""
         text = c["type"] == "text"
         box = ComboBox()
         box.addItem(tr("（不排列）") if text else tr("（不跟隨）"), None)
-        for cid, name in getattr(self, "path_choices", []):
-            if cid not in self.clip_ids:
-                box.addItem(name, cid)
+        self._fill_paths(box)
         box.setToolTip((tr("讓文字沿著一個形狀或鋼筆路徑片段排列：文字起點 0% 在路徑起點，可以打關鍵幀讓文字滑動。\n"
                          "位置 X / Y 變成離路徑中心的偏移；路徑片段本身可以設成參考軌道（R）不顯示。")) if text else
                         (tr("讓片段沿著一個形狀或鋼筆路徑片段移動：路徑進度 0% 在路徑起點，100% 在終點，可以打關鍵幀。\n"
@@ -2916,7 +2999,7 @@ class Inspector(QWidget):
             path, _ = QFileDialog.getOpenFileName(self, tr("選一張圖片"), "",
                                                   tr("圖片 (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff *.svg)"))
             if not path:
-                self.shape = None                        # (the form shows what is set again)
+                self._rebuild()                          # (the form shows what is set again)
                 return
             path = path.replace("\\", "/")
         self._emit_now(self.paramEdited, "params", pid, path)
@@ -2978,7 +3061,7 @@ class Inspector(QWidget):
             self.streams = streams
             self.curve_rows = bool(clips) and all(k.get("speed_curve") for k in clips)
             self.through_row = through
-            self._build(c)
+            self._put_form(self._form_key(shape, clips, c), c)
         if self.mask_edit and (len(clips) != 1 or c["type"] not in edit.MASKABLE or ids != getattr(self, "_mask_edit_ids", ids)):
             self.set_mask_edit(False)                    # (another clip picked, or several)
         self._mask_edit_ids = ids
@@ -3189,6 +3272,8 @@ class Inspector(QWidget):
             ids = {(k["text"].get("on_path") if k["type"] == "text" else (k["transform"] or {}).get("path_id")) for k in clips}
             box = w["path_id"]
             box.blockSignals(True)
+            if not box.view().isVisible():
+                self._fill_paths(box)
             want = ids.pop() if len(ids) == 1 else None
             at = box.findData(want)
             if want and at < 0:                                  # (a path that is no longer there)
