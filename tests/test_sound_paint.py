@@ -419,6 +419,26 @@ class StillShownTests(unittest.TestCase):
         self.assertEqual((centre.red(), centre.green(), centre.blue()), (0, 192, 64))
 
 
+    def test_a_message_that_goes_leaves_nothing_in_the_status_bar(self):
+        """(Only where letters are smoothed in colour, as on the CI's machine, does one reach out of the message's room.)"""
+        win = MainWindow()
+        self.addCleanup(win.close)
+        self.addCleanup(setattr, win, "dirty", False)
+        win.resize(1400, 900)
+        win.show()
+        run_for(0.3)
+        win.status.timer.stop()
+        for text in ("拔掉接線", "檔案", "預覽", "Wave"):
+            win.statusBar().showMessage(text)
+            run_for(0.1)
+            win.statusBar().clearMessage()
+            run_for(0.1)
+            shown = pixels(win.screen().grabWindow(win.winId()).toImage())
+            right = pixels(win.grab().toImage())
+            wrong = np.abs(shown - right).max(axis=2) > 12
+            wrong[:win.statusBar().y()] = False
+            self.assertFalse(wrong.any(), text + ": " + where(win, shown, right, wrong))
+
 
 class CollectorTests(unittest.TestCase):
     """What the program puts on the widgets Qt makes itself (a tree's header, a combo box's list, their scroll bars) lives as long as
