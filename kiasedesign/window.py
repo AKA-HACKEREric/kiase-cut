@@ -80,8 +80,8 @@ def _file_name(name):
 
 
 def _alone(tracks, c):
-    """tracks with clip c alone shown - in the groups it is in, as it is placed - and every other track hidden (copies of what
-    changes); None when c is not there."""
+    """tracks with clip c alone shown - in the groups it is in, as it is placed - and every other clip only 只當遮罩: not drawn, but
+    there for c's mask when it is one of them (copies of what changes); None when c is not there."""
     for tr_ in tracks:
         for k in tr_.get("clips") or []:
             if k is c or k.get("id") == c.get("id"):
@@ -90,7 +90,8 @@ def _alone(tracks, c):
                 got = [dict(k, tracks=inner)]
             else:
                 continue
-            return [dict(t, clips=got) if t is tr_ else dict(t, hidden=True) for t in tracks]
+            return [dict(t, clips=[*got, *(dict(x, matte_only=True) for x in t["clips"] if x is not k)] if t is tr_ else
+                         [dict(x, matte_only=True) for x in t.get("clips") or []]) for t in tracks]
     return None
 
 

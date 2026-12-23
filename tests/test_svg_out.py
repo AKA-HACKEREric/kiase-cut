@@ -163,6 +163,15 @@ class SvgOutTests(unittest.TestCase):
         self.assertEqual(notes, [("矩形", "混合模式")])
         self.assertEqual((text.count("<image"), text.count("<path")), (1, 1))        # (the two as one, the circle over them)
 
+    def test_a_shadow_in_scaled_things_is_as_big_as_it_is(self):
+        for make in (lambda ids: edit.make_group(self.p, self.p, ids), lambda ids: edit.make_compound(self.p, self.p, ids, 0, True)):
+            for scale in (.5, 1.0):
+                self.p = project.new(W, H, 30)
+                a, b = shape(self.p), shape(self.p, "shape.star", x=.6, w=80, h=80)
+                a["transform"].update(shadow_on=True, shadow_x=30, shadow_y=30, shadow_blur=4, shadow_opacity=1.0)
+                make([a["id"], b["id"]])["transform"].update(scale=scale, x=.2)
+                self.assertEqual(self.out(mean=.2, far=.001)[1], [("矩形", "效果")])
+
     def test_blend_modes_svg_has(self):
         shape(self.p, w=W, h=H, color="#ccaa88")
         shape(self.p, x=.3)["blend"] = "multiply"

@@ -37,10 +37,14 @@ class Plan:
 
 def _why_not_vector(c):
     """Why clip c cannot stay a vector (a reason to tell), "" when it can, None when it is a picture anyway (a photo)."""
-    if any(e.get("enabled", True) for e in c.get("effects") or []):
+    if any(project.effect_on(e) for e in c.get("effects") or []):
         return tr("效果")
-    if (c.get("mask") or {}).get("on") or c.get("mask_track"):
+    if project.active_mask(c):
         return tr("遮罩")
+    if project.shadow_effect(c):
+        return tr("陰影")
+    if project.has_corners(c) and c["type"] == "compound":
+        return tr("圓角")
     if c.get("blend", "normal") != "normal":
         return tr("混合模式")
     if c.get("solid") or c.get("camera") or c.get("light"):
@@ -94,8 +98,8 @@ def plan(root, level, clips=None, t_us=0, fill=None, dpi=144, draw=True):
     tracks = level["tracks"]
     if clips is not None:
         ids = {c["id"] for c in clips}
-        tracks = [dict(tr_, clips=[c for c in tr_["clips"] if c["id"] in ids]) for tr_ in tracks]
-    _walk(root, out, tracks, level["width"], level["height"], t_us, QTransform(), 1.0, dpi if draw else 0, top=level)
+        tracks = [dict(tr_, clips=[c if c["id"] in ids else dict(c, matte_only=True) for c in tr_["clips"]]) for tr_ in tracks]
+    _walk(root, out, tracks, level["width"], level["height"], t_us, QTransform(), 1.0, dpi if draw else 0)
     return out
 
 
@@ -120,7 +124,9 @@ def _board_picture(root, level, t_us, dpi, draw):
     return out
 
 
-def _walk(root, out, tracks, W, H, t_us, xf, opacity, dpi, top=None):
+def _walk(root, out, tracks, W, H, t_us, xf, opacity, dpi, window=None):
+    """window: what the renderer has a picture of on this level (svgout.window_in; None: its canvas)."""
+    window = window or QRectF(0, 0, W, H)
     fps = root.get("fps", 30)
     for tr_ in tracks:
         if tr_.get("kind") == "audio" or tr_.get("hidden"):
@@ -135,22 +141,25 @@ def _walk(root, out, tracks, W, H, t_us, xf, opacity, dpi, top=None):
                 if why or (why == "" and not _inside_ok(c)):
                     out.rasters.append((c["id"], project.clip_name(c), why or tr("裡面有效果"),
                                         "group" if project.is_group(c) or c["type"] == "compound" else c["type"]))
-                _picture(root, out, c, tr_, W, H, t_us, xf, opacity, dpi, top)
+                _picture(root, out, c, tracks, W, H, t_us, xf, opacity, dpi, window)
                 continue
-            world = render.clip_world(c, t, W, H) * xf
+            here = render.clip_world(c, t, W, H)
+            world = here * xf
             if project.is_group(c) and (c.get("matte") or {}).get("boolean"):
                 got = render.boolean_path(render.group_content(c, W, H), project.source_time(c, t), W, H, fps)
                 if got:
                     out.items.append(("path", world.map(got[0].translated(-W / 2, -H / 2)), QColor(assets.hex_of(got[1])), op))
             elif project.is_group(c):
-                inner = QTransform().translate(-W / 2, -H / 2) * world
-                _walk(root, out, c["tracks"], W, H, project.source_time(c, t), inner, op, dpi)
+                inside = QTransform().translate(-W / 2, -H / 2)
+                _walk(root, out, c["tracks"], W, H, project.source_time(c, t), inside * world, op, dpi,
+                      svgout.window_in(window, c, inside * here, W, H))
             elif c["type"] == "compound":
                 comp = components.content(c, t)
                 w2, h2 = comp["width"], comp["height"]
                 k = min(W / w2, H / h2)                            # (fitted into its level at scale 1: canvasgeo.base_size)
-                inner = QTransform().translate(-w2 / 2, -h2 / 2) * QTransform().scale(k, k) * world
-                _walk(root, out, comp["tracks"], w2, h2, project.source_time(c, t), inner, op, dpi)
+                inside = QTransform().translate(-w2 / 2, -h2 / 2) * QTransform().scale(k, k)
+                _walk(root, out, comp["tracks"], w2, h2, project.source_time(c, t), inside * world, op, dpi,
+                      svgout.window_in(window, c, inside * here, w2, h2))
             elif c.get("asset"):
                 q = assets.at(c["asset"], t)
                 ov = assets.overflow(q)
@@ -200,33 +209,35 @@ def _layer_paths(layer):
     return out
 
 
-def _picture(root, out, c, track, W, H, t_us, xf, opacity, dpi, top):
-    """Clip c (on its level of W x H, put on the page by xf) drawn as it is drawn, at dpi, as one picture item (dpi 0:
-    nothing drawn)."""
+def _picture(root, out, c, tracks, W, H, t_us, xf, opacity, dpi, window=None):
+    """Clip c (one of tracks, its level of W x H, put on the page by xf) drawn as it is drawn, at dpi, as one picture item (dpi 0:
+    nothing drawn). window: what of the level is drawn there (None: its canvas) - an effect is as big as it is only in that; one
+    without any is drawn with room round it (PICTURE_MARGIN), so that nothing past the canvas is missing. The other clips are 只當遮罩 for it: not drawn, but there for a mask that is one of them (用形狀當遮罩)."""
     if not dpi:
         return
-    m = PICTURE_MARGIN
-    k = min(dpi / 96.0, (PICTURE_PX / (W * H * (1 + 2 * m) ** 2)) ** 0.5)
+    window = window or QRectF(0, 0, W, H)
+    if not _any_effect(c):
+        m = PICTURE_MARGIN
+        window = window.united(QRectF(-m * W, -m * H, W * (1 + 2 * m), H * (1 + 2 * m)))
     view = {"width": W, "height": H, "fps": root.get("fps", 30), "duration_us": max(1, c["start_us"] + c["duration_us"]),
             "compounds": root.get("compounds", {}), "rack": root.get("rack") or [],
-            "tracks": [dict({x: v for x, v in track.items() if x != "clips"}, clips=[c])]}
+            "tracks": [dict(t, clips=[k if k is c else dict(k, matte_only=True) for k in t["clips"]]) for t in tracks]}
     was = gpu.enabled
     gpu.enabled = False
     try:
-        frame = round(t_us * view["fps"] / 1_000_000)
-        img = render.Renderer().render(view, frame, max(1, round(W * k)), max(1, round(H * k)), alpha=True, margin=m)
+        got = svgout.draw_part(render.Renderer(), view, t_us, window, dpi / 96.0)
     finally:
         gpu.enabled = was
-    if img is None or img.isNull():
-        return
-    full = QRectF(-m * W, -m * H, W * (1 + 2 * m), H * (1 + 2 * m))
-    box = svgout.ink_box(img)
-    if box is None:
-        return
-    sx, sy = full.width() / img.width(), full.height() / img.height()
-    part = img.copy(*box)
-    rect = QRectF(full.x() + box[0] * sx, full.y() + box[1] * sy, box[2] * sx, box[3] * sy)
-    out.items.append(("image", part, rect, xf, opacity))
+    if got is not None:
+        out.items.append(("image", *got, xf, opacity))
+
+
+def _any_effect(c):
+    """Whether clip c, or anything in it, has an effect or a shadow."""
+    if project.visual_effects(c, True):
+        return True
+    tracks = c.get("tracks") if project.is_group(c) else (c.get("compound") or {}).get("tracks")
+    return any(_any_effect(k) for t in tracks or [] for k in t.get("clips") or [])
 
 
 # -- writing it --------------------------------------------------------------------------------------------------------

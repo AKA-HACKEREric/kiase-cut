@@ -659,6 +659,7 @@ class Writer:
                                 _set_flags(o.d, *flags)
                         out += got
                         continue
+                self.beside = tracks                     # (the tracks of the level c is on: picture())
                 got = self.clip(c, tr_, world, W, H, t, t_us, xf)
                 if got is not None:
                     _set_flags(got.d, *_flags(tr_))
@@ -730,7 +731,7 @@ class Writer:
         why = self.why(c)
         if why:
             self.lost(tr("{why}（變成圖片）").format(why=why), name)
-            return self.picture(c, track, W, H, t_us, xf)
+            return self.picture(c, W, H, t_us, xf)
         for what in _unwritten(c):
             self.lost(tr("{what}（不會存進 .free）").format(what=what), name)
         d = {"_t": "RECT", "id": self._id(c.get("free_id")), "name": name}
@@ -793,11 +794,11 @@ class Writer:
             return ""
         return tr("不是圖形")
 
-    def picture(self, c, track, W, H, t_us, xf):
+    def picture(self, c, W, H, t_us, xf):
         """An _Out of clip c drawn as it is drawn: a rectangle filled with its picture."""
         from . import vectorout
         plan = vectorout.Plan(W, H)
-        vectorout._picture(self.root, plan, c, track, W, H, t_us, xf, 1.0, PICTURE_DPI, None)
+        vectorout._picture(self.root, plan, c, self.beside, W, H, t_us, xf, 1.0, PICTURE_DPI)
         if not plan.items:
             return None
         _kind, img, rect, pxf, _op = plan.items[0]

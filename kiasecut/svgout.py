@@ -105,6 +105,38 @@ def ink_box(img):
     return int(xs[0]), int(ys[0]), int(xs[-1] - xs[0]) + 1, int(ys[-1] - ys[0]) + 1
 
 
+def window_in(window, c, place, W, H):
+    """What the renderer draws of the inside of group or compound clip c, in the px of its level (W x H), when it draws window (a
+    QRectF) of the level c is on - place: a QTransform from the inside to that level -, or None: nothing of it. An effect's lengths
+    go by the height of the picture it works on, so one drawn alone has to be drawn in the picture it is drawn in there."""
+    whole = QRectF(0, 0, W, H)
+    if project.is_static(c) and not project.static_live(c):
+        return whole                                    # (a still: all of it, once)
+    back, ok = place.inverted()
+    if not ok:
+        return None
+    seen = back.mapRect(window)
+    if c["type"] == "compound":
+        seen = seen.intersected(whole)
+    return seen if seen.width() > 0 and seen.height() > 0 else None
+
+
+def draw_part(renderer, view, t_us, window, px):
+    """(QImage, where it goes) of what view shows at t_us inside window (a QRectF in its px), drawn at px per px of it and cut to
+    what is not clear; None when nothing is."""
+    W, H = view["width"], view["height"]
+    px = min(px, math.sqrt(PICTURE_PX / max(window.width() * window.height(), 1e-9)))
+    x0, y0, x1, y1 = window.left() / W, window.top() / H, window.right() / W, window.bottom() / H
+    whole = max(abs(x0), abs(y0), abs(x1 - 1), abs(y1 - 1)) < 1e-9
+    img = renderer.render(view, round(t_us * view["fps"] / US), max(1, round(W * px)), max(1, round(H * px)), alpha=True,
+                          region=None if whole else (x0, y0, x1, y1))
+    box = ink_box(img)
+    if box is None:
+        return None
+    kx, ky = window.width() / img.width(), window.height() / img.height()
+    return img.copy(*box), QRectF(window.x() + box[0] * kx, window.y() + box[1] * ky, box[2] * kx, box[3] * ky)
+
+
 def write(path, text):
     """An SVG file of text, written whole or not at all."""
     import os
@@ -142,6 +174,7 @@ class _Writer:
         self.shown_on = renderer.level   # (which tracks a 參考 track shows on)
         self.names = rack.values(view, t_us)
         self.page = QRectF(0, 0, view["width"], view["height"])
+        self.window = self.page          # what the renderer has a picture of on the level gone through, in its px (window_in)
         self.n = 0                       # (every item's own number: its ids)
         self.ids = set()
         self.notes = []
@@ -207,31 +240,20 @@ class _Writer:
     def picture(self, tracks, W, H, t_us, xf, shown, ident=""):
         """The clips of the level that shown(clip, its track's number) picks, drawn by the renderer as they are there, as one picture
         element (none when nothing of it is on the page)."""
-        back, ok = xf.inverted()
-        if not ok:
-            return []
-        seen = back.mapRect(self.page)
-        x0, y0, x1, y1 = seen.left() / W, seen.top() / H, seen.right() / W, seen.bottom() / H
         px = self.scale * max(math.hypot(xf.m11(), xf.m12()), math.hypot(xf.m21(), xf.m22()))
-        area = (x1 - x0) * W * (y1 - y0) * H
-        px = min(px, math.sqrt(PICTURE_PX / max(area, 1e-9)))
         # (the others are left out by 只當遮罩: a mask that reads their track still finds them)
         level = [dict(t, clips=[k if shown(k, j) else dict(k, matte_only=True) for k in t["clips"]]) for j, t in enumerate(tracks)]
         if any(transitions.FLAG in t for t in level):
             level = [t if transitions.FLAG not in t or any(shown(k, j) for k in t["clips"]) else dict(t, hidden=True) for j, t in enumerate(level)]
         view = dict(self.view, width=W, height=H, tracks=level, camera=None, duration_us=max(self.view.get("duration_us") or 0, int(t_us) + US))
         view.pop("shared_copy", None)
-        w, h = max(1, round(W * px)), max(1, round(H * px))
-        whole = abs(x0) < 1e-9 and abs(y0) < 1e-9 and abs(x1 - 1) < 1e-9 and abs(y1 - 1) < 1e-9
-        img = self.renderer.render(view, round(t_us * self.fps / US), w, h, alpha=True, region=None if whole else (x0, y0, x1, y1))
-        box = ink_box(img)
-        if box is None:
+        got = draw_part(self.renderer, view, t_us, self.window, px)
+        if got is None:
             return []
-        kx, ky = (x1 - x0) * W / img.width(), (y1 - y0) * H / img.height()
-        rect = QRectF(x0 * W + box[0] * kx, y0 * H + box[1] * ky, box[2] * kx, box[3] * ky)
+        img, rect = got
         self.inked.append((rect, xf))
         return [f'<image{ident} x="{num(rect.x())}" y="{num(rect.y())}" width="{num(rect.width())}" height="{num(rect.height())}" '
-                f'preserveAspectRatio="none" xlink:href="{png_uri(img.copy(*box))}"/>']
+                f'preserveAspectRatio="none" xlink:href="{png_uri(img)}"/>']
 
     # -- a clip --------------------------------------------------------------------------------------------------------
     def clip(self, c, W, H, t_us, xf):
@@ -335,6 +357,15 @@ class _Writer:
         if curves.value(c.get("blend", "normal"), t) == "pass_through" and project.backdrop_inside(c):
             raise _Below(tr("裡面的效果作用到下面"))
         inner = QTransform().translate(-W / 2, -H / 2)
+        window, self.window = self.window, window_in(self.window, c, inner * render.clip_world(c, t, W, H), W, H)
+        try:
+            body = self.members(c, content, at, W, H, xf, inner) if self.window is not None else []
+        finally:
+            self.window = window
+        return ([f'<g transform="{matrix(inner)}">', *body, "</g>"] if body else []), (W, H)
+
+    def members(self, c, content, at, W, H, xf, inner):
+        """The elements of what is in group c."""
         anchor = project.anchor_of(content, at)
         cam = c.get("camera")
         if not anchor:
@@ -348,11 +379,12 @@ class _Writer:
             above = self.level(c["tracks"][i:], W, H, at, move * inner * xf, cam)
             if above:
                 body += [f'<g transform="{matrix(move)}">', *above, "</g>"]
-        return ([f'<g transform="{matrix(inner)}">', *body, "</g>"] if body else []), (W, H)
+        return body
 
     def _compound(self, c, t, W, H, xf):
         outer, self.dur = self.dur, self.dur or c.get("duration_us")
         inked = len(self.inked)
+        window = self.window
         try:
             comp = components.content(c, t, self.dur, names=self.names)
             cw, ch = comp["width"], comp["height"]
@@ -361,9 +393,10 @@ class _Writer:
             cam = c["camera"] if camera.on(c.get("camera"), project.source_time(c, t)) else comp.get("camera")
             at = 0 if comp.get("static") and not project.static_live(c) else project.source_time(c, t)
             inner = QTransform(fit, 0, 0, fit, -cw * fit / 2, -ch * fit / 2)
-            body = self.level(comp["tracks"], cw, ch, at, inner * xf, cam)
+            self.window = window_in(window, c, inner * render.clip_world(c, t, W, H), cw, ch)
+            body = self.level(comp["tracks"], cw, ch, at, inner * xf, cam) if self.window is not None else []
         finally:
-            self.dur = outer
+            self.dur, self.window = outer, window
         if not body:
             return [], (cw * fit, ch * fit)
         frame, use = "", ""
