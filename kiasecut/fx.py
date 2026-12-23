@@ -91,6 +91,7 @@ class FilterDef:
         self.src_label = "圖像"                  # @source: what the main picture socket is called
         self.out_label = "圖像"                  # what the main output is called (@socket out - ...)
         self.socket_types = {}                   # @socket: {("in" / "out", name): type} - what a socket carries, as Blender types its sockets (none: a picture)
+        self.time_when = []                      # @time: the conditions its code reads the time under (none: whenever it says so)
         self.outputs = []                        # @output: [(name, label)] pictures a node gives (output_index tells which is drawn); none: one
         self.pixelwise = False                   # @pixelwise: a px of the result comes from that px of the picture alone, and a see-through px stays see-through:
         #                                          on a layer with one small thing on it only that part is worked out (glrender.GLRenderer._gl_chain)
