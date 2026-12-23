@@ -4818,7 +4818,9 @@ def add_mask_ghost(view, cid, opacity, effect=None):
     look(view["tracks"])
 
 
-def run(argv):
+def run(argv, window=None):
+    """The program. window: another program's own window class made of this one (KiaseLive's editor), which opens what it is to show
+    itself, in start(argv): no start-up picture, project manager or recovery then."""
     i18n.set_language(ui_language())                # (before any widget gets its text)
     if sys.platform.startswith("linux"):
         # Qt 6.12's own PipeWire sound output crashed the program as playing started (in
@@ -4843,14 +4845,15 @@ def run(argv):
     if sys.platform == "win32":                      # the task bar groups KiaseCut's windows as its own, with its logo (before the first window), not as python.exe's
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KiaseCut.KiaseCut")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(window.APP_ID if window else "KiaseCut.KiaseCut")
         except Exception:
             pass
     app = QApplication(argv)
     name_application(app)                            # its data folder is "kiasecut" however the program was started
     glcurrent.install(app)                           # Qt's current GL context stays known after the program's own GL work (glcurrent.py)
     qtlang.install(app)                              # Qt's own texts (OK / Cancel / Yes…) in the interface's language
-    splash.show()                                    # 啟動畫面 (splash.py)
+    if window is None:
+        splash.show()                                # 啟動畫面 (splash.py)
     splash.step(0, "Starting")
     if direct:
         try:
@@ -4883,7 +4886,7 @@ def run(argv):
     if logo.path("kiase-cut"):
         app.setWindowIcon(QIcon(logo.path("kiase-cut")))
     startup_window = len(argv) > 1
-    win = MainWindow()
+    win = (window or MainWindow)()
     inputstate.install(win)                          # Ctrl+Alt+Shift+R: lets go of what holds the mouse (inputstate.py)
     closedwindows.install(win)                       # closed dialogs and context menus nothing holds any more are deleted (closedwindows.py)
     if sys.platform == "android":
@@ -4897,6 +4900,10 @@ def run(argv):
         splash.finish(win)                           # (the picture stays on top: it would hide the message)
         if not androidfs.request_all_files():        # (the settings page opens by itself; by hand only when it cannot)
             QMessageBox.information(win, tr("需要權限"), tr(androidfs.HOW_TO_ALLOW))
+
+    if window is not None:
+        win.start(argv)
+        return app.exec()
 
     def go():                                        # (with 多欣賞幾秒 the window waits for the start-up picture)
         if startup_window:

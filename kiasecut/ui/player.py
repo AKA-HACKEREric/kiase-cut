@@ -135,6 +135,9 @@ def alone_pcm(samples, frame, fps):
     return np.repeat(np.clip(out * 32768.0, -32768, 32767).astype(np.int16)[:, None], CHANNELS, axis=1).tobytes()
 
 
+LIVE_FPS = 60.0                       # the most pictures a second of a view that runs by itself (Worker._show_live)
+
+
 class Worker(QObject):
     frameReady = Signal(QImage, int)
     textureReady = Signal(object, int)       # a glrender.GpuFrame, position: the frame stays in the GPU (sharedgl.py)
@@ -214,6 +217,9 @@ class Worker(QObject):
         self.side_busy = False
         self.locked = False         # 預覽鎖定: no picture is computed
         self.exporting = False      # a video is being exported: no picture is computed, none kept
+        self.live_at = None         # when the clock of a view that runs by itself (view["live"]) began
+        self.live_due = 0.0         # when its next picture is due
+        self.live_on = True         # (set_live: off while nobody sees it)
         self.small = None           # only a small view shows the picture (set_small): its width in px, 0: nothing does
 
     # called from the UI thread -----------------------------------------------------------
@@ -360,6 +366,20 @@ class Worker(QObject):
                     self.want = self.pos
             self.cv.notify()
 
+    def set_live(self, on):
+        """Whether a view that runs by itself (view["live"]: KiaseLive's scenes, which have no end) is drawn on and on."""
+        with self.cv:
+            self.live_on = bool(on)
+            self.cv.notify()
+
+    def _live(self):
+        return bool(self.live_on and not self.playing and self.view is not None and self.view.get("live") and not self.frozen())
+
+    def _show_live(self):
+        """The picture of now of a view that runs by itself; the playhead stays where it is. Late, the next is due from now."""
+        self.live_due = max(self.live_due + 1.0 / min(LIVE_FPS, self._play_fps()), time.monotonic())
+        self._show(self.pos)
+
     def frozen(self):
         """Whether no picture is to be computed now."""
         return self.locked or self.exporting or self.small == 0
@@ -471,6 +491,11 @@ class Worker(QObject):
             with self.cv:
                 while not (self.quit or self.new_view or self.want is not None or self.playing
                            or was_playing or self.cache_cfg is not None or self.drop_request or self._side_due()):
+                    if self._live():
+                        left = self.live_due - time.monotonic()
+                        if left <= 0 or not self.cv.wait(left):
+                            break
+                        continue
                     later = self.prefetch or self.rough or self.approx or self.fill_pending or self.scrub
                     if later and not self.cv.wait(PREFETCH_REST_S):
                         break                           # resting there: stream ahead, the picture at its size, frames drawn ahead (below)
@@ -509,6 +534,13 @@ class Worker(QObject):
                     self.failed.emit(f"{type(exc).__name__}: {exc}")
             if jobs:
                 self._run_side(jobs)
+            if rest and self._live():
+                try:
+                    self._show_live()
+                except Exception as exc:
+                    self.live_due = time.monotonic() + 1.0
+                    self.failed.emit(f"{type(exc).__name__}: {exc}")
+                continue
             if rest:
                 if (self.rough or self.approx) and self.view is not None:   # (a drag's smaller picture, or key frames: now at its size, the frames themselves)
                     try:
@@ -811,6 +843,12 @@ class Worker(QObject):
             self.renderer = self._renderer()
         w, h, margin, region = self._geometry()
         key = self._cache_key(w, h, margin, region)
+        at = pos
+        if v.get("live") and not self.playing:           # (it runs by itself: the picture is of now, not of the playhead)
+            now = time.monotonic()
+            if self.live_at is None:
+                self.live_at = now
+            at, key = int((now - self.live_at) * v["fps"]), None
         kept = self.cache.get(pos, key) if key is not None else None
         self.asked = []
         shown = img = took = None
@@ -829,12 +867,12 @@ class Worker(QObject):
                 try:
                     if self._shared():
                         try:
-                            shown = self.renderer.render_gpu(v, pos, w, h, margin, region)
+                            shown = self.renderer.render_gpu(v, at, w, h, margin, region)
                         except Exception as exc:                 # (no way to show textures here: pictures from now on)
                             sharedgl.ENABLED = False
                             self.failed.emit(tr("預覽直接用 GPU 貼圖失敗，改用一般方式：{exc}").format(exc=exc))
                     if shown is None:
-                        img = self.renderer.render(v, pos, w, h, margin=margin, region=region) if margin or region else self.renderer.render(v, pos, w, h)
+                        img = self.renderer.render(v, at, w, h, margin=margin, region=region) if margin or region else self.renderer.render(v, at, w, h)
                         img.setText("margin", repr(margin))          # (the preview needs to know where the canvas is in it)
                 finally:
                     self.renderer.hurry = False
