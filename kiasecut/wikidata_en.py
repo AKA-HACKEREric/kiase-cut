@@ -335,6 +335,8 @@ USAGE = {
         ["Split String → ＊ → Text (Text): every piece cut out without the spaces left over"]),
     "nodes/str_reverse": ("The string backwards.",
         ["String → ＊ → Text (Text)"]),
+    "nodes/str_pad": ("Makes the string as long as you say, like JavaScript's padStart and padEnd: Pad with goes before or after it over and over, and what is too much is cut off; one already long enough stays as it is. A number can be linked straight in. Just for leading zeros, Number to String can do it too, and gets negative numbers right.",
+        ["Separate Time (hour, minute, second) → ＊ (length 2, pad with 0) → Join Strings (separator :) → Text (Text): 09:05:07"]),
     "nodes/str_repeat": ("The string a number of times, one after the other. The count can be a number linked in.",
         ["String \"★\" → ＊ (count from a Math) → Text (Text): that many stars"]),
     "nodes/str_typewriter": ("Typed out character by character as the progress says: 0 is nothing, 1 the whole string. Keyframe the progress, or link an LFO or the Scene Time (clip progress) into it.",

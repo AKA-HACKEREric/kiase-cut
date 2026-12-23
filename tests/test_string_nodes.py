@@ -195,6 +195,16 @@ class ScrambleAndDateTests(Graph):
         self.assertEqual(set(say(amount=0.0, chars="01")) - set(" \n"), {"0", "1"})
         self.assertEqual(say(amount=0.0, chars=""), "HELLO 世界\nOK")
 
+    def test_padding_as_javascript_does(self):
+        end = "後面（padEnd）"
+        for want, more in (("05", {"text": "5"}), ("50", {"text": "5", "where": end}), ("123", {"text": "123"}), ("abcabfoo", {"text": "foo", "count": 8, "filler": "abc"}),
+                           ("fooabcab", {"text": "foo", "count": 8, "filler": "abc", "where": end}), ("5", {"text": "5", "filler": ""}), ("  時間", {"text": "時間", "count": 4, "filler": " "}),
+                           ("00", {"text": ""}), ("5", {"text": "5", "count": -3})):
+            self.assertEqual(self.got("str_pad", **more), (K.STRING, want))
+        n, pad = self.node("integer", value=7), self.node("str_pad", count=3)
+        ng.connect(self.g, n, pad, "param:text")                                  # (a number linked in)
+        self.assertEqual(self.out(pad), (K.STRING, "007"))
+
     def test_date_runs_with_the_time_of_the_clip(self):
         n = self.node("str_date", start="2026-12-10 21:30:00")
         at = lambda us: values.Values(self.r, self.e, ng.flatten(self.g), us, (1920, 1080), 30.0).out(n)[1]

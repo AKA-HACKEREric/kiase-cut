@@ -16,6 +16,7 @@ from . import values
 
 CATEGORY = N_("字串")
 MATCH = (N_("包含"), N_("開頭是"), N_("等於"))
+PADS = (N_("前面（padStart）"), N_("後面（padEnd）"))
 CASES = (N_("全部大寫"), N_("全部小寫"), N_("每字首大寫"))
 _GLSL_WORDS = ("sign", "length", "mix", "min", "max", "mod", "step", "floor", "round", "input", "output", "float", "int", "bool", "sample", "filter", "common", "texture")
 MAX_ITEMS = 100000                           # (nor a list longer)
@@ -125,6 +126,15 @@ def _title(s):
         out.append(ch.upper() if new and ch.isalpha() else ch)
         new = not (ch.isalnum() or ch == "'")
     return "".join(out)
+
+
+def _padded(s, length, fill, where):
+    """s made `length` characters long by `fill`, over and over, before or after it (JavaScript's padStart, padEnd): no shorter than it is."""
+    n = min(int(length), MAX_TEXT) - len(s)
+    if n <= 0 or not fill:
+        return s
+    more = (fill * (n // len(fill) + 1))[:n]
+    return s + more if where == PADS[1] else more + s
 
 
 def _typed(s, progress):
@@ -314,6 +324,9 @@ define("str_repeat", N_("重複字串"), N_("節點用：把字串重複幾次�
        [text(), whole("count", N_("次數"), 2, 0, 10000)], [("", "string", N_("字串"))],
        lambda s, out: (s["text"] * max(0, int(s["count"])))[:MAX_TEXT] if len(s["text"]) * max(0, int(s["count"])) <= MAX_TEXT
        else (s["text"] * (MAX_TEXT // max(1, len(s["text"])) + 1))[:MAX_TEXT])
+define("str_pad", N_("補齊字串"), N_("節點用：把字串補到指定的長度，和 JavaScript 的 padStart、padEnd 一樣：「補上」重複接在前面或後面，多出來的切掉。已經夠長就不變。數字也能直接接進來，5 補成 05"),
+       [text(), fx.Param("where", "menu", PADS[0], label=N_("補在"), items=list(PADS)), whole("count", N_("長度"), 2, 0, 10000), text("filler", N_("補上"), "0")],
+       [("", "string", N_("字串"))], lambda s, out: _padded(s["text"], s["count"], s["filler"], s["where"]))
 # -- animating -----------------------------------------------------------------------------------------------------------------
 define("str_typewriter", N_("打字機"), N_("節點用：照進度一個字一個字打出來：進度 0 是空的，1 是整個字串。進度自己打關鍵幀或接 LFO、場景時間"),
        [text(), fx.Param("amount", "float", 1.0, 0.0, 1.0, N_("進度"))], [("", "string", N_("字串"))],
@@ -799,4 +812,4 @@ _define_rack()
 TIMED_REFS = tuple(fx.BUILTIN + "nodes/" + n for n in ("str_date", "timeline_time", "rack_value"))   # (what they give moves with the time: never still)
 
 REFS = tuple(fx.BUILTIN + "nodes/" + n for n in ("str_join", "str_length", "str_slice", "str_replace", "str_find", "str_match", "str_split", "str_line",
-                                                 "str_lines", "str_case", "str_trim", "str_reverse", "str_repeat", "str_typewriter", "str_number", "str_time", "str_scramble", "str_date", "str_format"))
+                                                 "str_lines", "str_case", "str_trim", "str_reverse", "str_repeat", "str_pad", "str_typewriter", "str_number", "str_time", "str_scramble", "str_date", "str_format"))

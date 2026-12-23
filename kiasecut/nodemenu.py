@@ -150,7 +150,7 @@ UTILITIES = [
 # 字串: the nodes that work on words (nodegraph/valuenodes.py) - worked out on the CPU, in a node effect and in a 路徑效果 alike
 STRINGS = ["nodes/str_join", "nodes/str_format", "nodes/str_slice", "nodes/str_replace", "nodes/str_length", "nodes/str_find", "nodes/str_match", SEP,
            "nodes/str_split", "nodes/str_line", "nodes/str_lines", SEP,
-           "nodes/str_case", "nodes/str_trim", "nodes/str_reverse", "nodes/str_repeat", SEP,
+           "nodes/str_case", "nodes/str_trim", "nodes/str_reverse", "nodes/str_repeat", "nodes/str_pad", SEP,
            "nodes/str_typewriter", "nodes/str_scramble", SEP,
            "nodes/str_number", "nodes/str_time", "nodes/str_date", SEP,
            "nodes/names", "nodes/timeline_time"]
@@ -310,6 +310,7 @@ ALIASES = {
     "nodes/date_unix": "unix timestamp epoch to date 時間戳 轉換 日期",
     "nodes/str_number": "value to string number to text 數字 轉 字串",
     "nodes/str_case": "lowercase uppercase lower upper title case capitalize 大寫 小寫",
+    "nodes/str_pad": "padstart padend pad left right zero fill leading zeros align 補零 補 0 補空白 對齊 填滿",
     "nodes/str_trim": "strip whitespace spaces 空白",
 }
 
