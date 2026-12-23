@@ -18,7 +18,7 @@ import json
 import math
 import re
 
-from . import components, curves, fx, project, rack, transitions
+from . import components, curves, fx, project, rack, textvars, transitions
 
 US = 1_000_000
 INF = float("inf")
@@ -54,7 +54,7 @@ def _moves(x):
 
 
 _filter_still = {}
-_ctx = {"compounds": {}, "fps": 30.0}               # (the view frame_spans works on: the compounds a source or a mask names)
+_ctx = {"compounds": {}, "fps": 30.0, "apart": ()}               # (the view frame_spans works on: the compounds a source or a mask names)
 BIG = 1 << 50
 
 
@@ -195,6 +195,8 @@ def _own_still(c):
     t = c.get("type")
     if t in ("video", "audio") or c.get("viz") or c.get("expr") or c.get("links") or (c.get("asset") or {}).get("family") == "particles":
         return False                                 # (a particle object moves by itself)
+    if textvars.runs(c.get("text")) and c.get("id") not in _ctx["apart"]:
+        return False
     if _moves({k: v for k, v in c.items() if k not in LINKED + ("effects", "mask", "sound_effects", "eq", "channels")}):
         return False
     if not all(_effect_still(e) for e in c.get("effects") or ()):
@@ -306,10 +308,11 @@ def _first_frame_at(us, fps):
     return f
 
 
-def frame_spans(view, length=None, least=2):
-    """[(first, end)] frames of the view's still stretches, each at least `least` frames long."""
+def frame_spans(view, length=None, least=2, apart=()):
+    """[(first, end)] frames of the view's still stretches, each at least `least` frames long. apart: the ids of the texts whose words
+    may run by themselves (textvars.runs) all the same: whoever asks looks after those."""
     fps = float(view.get("fps") or 30.0)
-    _ctx["compounds"], _ctx["fps"] = view.get("compounds") or {}, fps
+    _ctx["compounds"], _ctx["fps"], _ctx["apart"] = view.get("compounds") or {}, fps, apart
     out = []
     for lo, hi, still in pieces(view.get("tracks") or [], fps):
         if not still:

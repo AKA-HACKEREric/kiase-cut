@@ -21,7 +21,7 @@ class TextWindow:
             self.apply_each("刪除動畫器", edit.remove_animator, ids, arg)
 
     def on_text_var(self, ids, action, arg):
-        """文字變數: 新增 (arg: its kind), 刪除 (its name) or a change (name, {new_name, kind, decimals, fmt})."""
+        """文字變數: 新增 (arg: its kind), 刪除 (its name) or a change (name, {new_name, kind, decimals, fmt, source})."""
         if action == "add":
             self.apply_each("新增變數", edit.add_text_var, ids, arg)
         elif action == "remove":

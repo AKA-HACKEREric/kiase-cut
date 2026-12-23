@@ -1708,6 +1708,7 @@ class Inspector(QWidget):
             else:
                 form.addRow(tr(r[1], "inspector"), self._param_row(group, *r))
 
+    live = False                                          # (KiaseLive: what is made is shown as it happens, so 系統時間 is offered)
     VAR_TIP = N_("在內容裡寫 [名稱] 放進這個值；浮點數 [名稱:.2f] 指定小數位數、時間 [名稱:mm:ss.SS] 指定格式；"
                  "\\[ 是一個 [ 字元")                                  # (shown with braces: _var_tip)
 
@@ -1771,10 +1772,35 @@ class Inspector(QWidget):
                     ol.addWidget(QLabel(tr("小數位數")))
                     ol.addWidget(dec)
                 else:
-                    fmt = QLineEdit(v.get("format") or "mm:ss")
-                    fmt.setToolTip(tr("hh mm ss：時分秒（兩位數；h m s 不補零），ff：格，SSS / SS / S：毫秒、百分之一、十分之一秒"))
-                    fmt.editingFinished.connect(lambda fmt=fmt, n=name: self._emit_now(
-                        self.textVarAction, "set", (n, {"fmt": fmt.text().strip()})))
+                    now = v.get("source") or ""
+                    src = ComboBox()
+                    for k, label in textvars.SOURCES.items():
+                        if k != "clock" or self.live or now == k:
+                            src.addItem(tr(label), k)
+                    src.setCurrentIndex(src.findData(now))
+                    src.setToolTip(tr("時間從哪裡來。持續時間：片段出現後過了多久；系統時間：電腦的時鐘。上面的秒數會加上去"))
+                    src.activated.connect(lambda _i, cb=src, n=name, now=now: cb.currentData() != now and self._emit_now(
+                        self.textVarAction, "set", (n, {"source": cb.currentData()})))
+                    self.widgets[(group, "source")] = src
+                    ol.addWidget(src)
+                    fmt = ComboBox()                          # (typed, or one of the usual ones)
+                    fmt.setEditable(True)
+                    fmt.setInsertPolicy(ComboBox.NoInsert)
+                    fmt.addItems(list(textvars.FORMATS[now]))
+                    shape = v.get("format") or "mm:ss"
+                    fmt.setCurrentIndex(fmt.findText(shape, Qt.MatchExactly | Qt.MatchCaseSensitive))
+                    fmt.setEditText(shape)
+                    fmt.setToolTip(tr("yyyy MM dd：年月日，W：星期（一到日），ddd：星期（英文），HH mm ss：時分秒，h 加 tt 或 A：十二小時制（上午／下午或 AM / PM）")
+                                   if now == "clock" else tr("hh mm ss：時分秒（兩位數；h m s 不補零），ff：格，SSS / SS / S：毫秒、百分之一、十分之一秒"))
+
+                    def shaped(*_a, fmt=fmt, n=name, was=shape):
+                        text = fmt.currentText().strip()
+                        if text != was:
+                            self._emit_now(self.textVarAction, "set", (n, {"fmt": text}))
+                    fmt.activated.connect(shaped)
+                    fmt.lineEdit().editingFinished.connect(shaped)
+                    fmt.completer().setCaseSensitivity(Qt.CaseSensitive)
+                    self.widgets[(group, "format")] = fmt
                     ol.addWidget(QLabel(tr("格式")))
                     ol.addWidget(fmt, 1)
                 ol.addStretch(1)
@@ -2951,7 +2977,7 @@ class Inspector(QWidget):
                                          bool(c.get("timed", c["type"] in edit.TIMED and not project.is_static(c))),
                                          tuple(streams), kind_tag(c.get("mask")), "volume" in c,
                                          all(k.get("speed_curve") for k in clips),
-                                         tuple((v["name"], v["kind"], v.get("decimals"), v.get("format"))
+                                         tuple((v["name"], v["kind"], v.get("decimals"), v.get("format"), v.get("source"))
                                                for v in textvars.variables(c.get("text") or {})),
                                          (c.get("asset") or {}).get("family"), (c.get("viz") or {}).get("kind"), mesh3d.primitive(c),
                                          (c.get("light") or {}).get("kind"),

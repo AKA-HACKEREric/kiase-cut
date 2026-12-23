@@ -1330,9 +1330,19 @@ def remove_text_var(proj, clip_id, name):
     return c
 
 
-def set_text_var(proj, clip_id, name, new_name=None, kind=None, decimals=None, fmt=None):
+def add_time(proj, at_us, source):
+    """新增時間: a text clip that shows a time that runs by itself (textvars.SOURCES: "elapsed", "clock")."""
+    name = tr("時間")
+    title = tr(textvars.SOURCES[source])
+    c = add_text(proj, at_us, "{" + name + "}", style={"vars": [
+        {"name": name, "kind": "time", "value": 0.0, "source": source, "format": textvars.FORMATS[source][0]}]})
+    c["name"], c["named"] = title, True                      # (its words say only {時間})
+    return c
+
+
+def set_text_var(proj, clip_id, name, new_name=None, kind=None, decimals=None, fmt=None, source=None):
     """A text variable's name (its {name}s in the words follow), its kind (its value goes back to
-    that kind's start, keyframes and all), a float's decimal places or a time's format."""
+    that kind's start, keyframes and all), a float's decimal places, a time's format or source (textvars.SOURCES)."""
     _, c = find(proj, clip_id)
     v = textvars.find(c.get("text") or {}, name)
     if v is None:
@@ -1343,12 +1353,20 @@ def set_text_var(proj, clip_id, name, new_name=None, kind=None, decimals=None, f
         v["kind"], v["value"] = kind, textvars.default_value(kind)
         v.pop("decimals", None)
         v.pop("format", None)
+        v.pop("source", None)
         if kind == "float":
             v["decimals"] = 2
         if kind == "time":
             v["format"] = "mm:ss"
     if decimals is not None:
         v["decimals"] = max(0, min(10, int(decimals)))
+    if source is not None and v["kind"] == "time" and source != (v.get("source") or ""):
+        if source not in textvars.SOURCES:
+            raise EditError(f"unknown source {source}")
+        v.pop("source", None)
+        if source:
+            v["source"] = source
+        v["value"], v["format"] = 0.0, textvars.FORMATS[source][0]
     if fmt is not None:
         v["format"] = str(fmt) or "mm:ss"
     if new_name is not None and new_name != name:

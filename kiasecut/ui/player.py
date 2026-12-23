@@ -377,7 +377,7 @@ class Worker(QObject):
 
     def _show_live(self):
         """The picture of now of a view that runs by itself; the playhead stays where it is. Late, the next is due from now."""
-        self.live_due = max(self.live_due + 1.0 / min(LIVE_FPS, self._play_fps()), time.monotonic())
+        self.live_due = max(self.live_due + 1.0 / min(LIVE_FPS, self._play_fps(), self.view.get("live_fps") or LIVE_FPS), time.monotonic())
         self._show(self.pos)
 
     def frozen(self):
