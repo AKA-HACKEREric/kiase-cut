@@ -118,9 +118,9 @@ def _effect_still(e):
         for nid, node in (g.get("nodes") or {}).items():
             t = node.get("type")
             if t == ng.FILTER:
-                from .nodegraph import valuenodes
-                if node.get("ref") in valuenodes.TIMED_REFS:
-                    return False                     # (日期時間, 時間線時間, 全局參數: what they give moves with the time)
+                from .nodegraph import timenodes, valuenodes
+                if node.get("ref") in valuenodes.TIMED_REFS + timenodes.TIMED:
+                    return False                     # (日期時間, 系統時間, 時間線時間, 全局參數: what they give moves with the time)
                 try:
                     d = fx.for_node(node)
                     own = {q.name: ng.bound_value(e.get("params") or {}, bound, nid, q.name, q.default) for q in d.params}
@@ -168,17 +168,16 @@ def _mask_still(m):
 
 
 def _clock_node(e):
-    """Whether node effect e has a 分離時間 that reads the computer's clock."""
+    """Whether node effect e has a node that reads the computer's clock (系統時間, 分離時間)."""
     g = e.get("graph")
-    if not g or "nodes/time_split" not in json.dumps(g, default=str):
+    if not g or not re.search("nodes/time_(split|now)", json.dumps(g, default=str)):
         return False
     from . import nodegraph as ng
-    from .nodegraph import valuenodes
+    from .nodegraph import timenodes
     try:
         g = ng.flatten(g)
         bound = ng.binds(g)
-        return any(node.get("ref") == valuenodes.SPLIT_REF and ng.bound_value(e.get("params") or {}, bound, nid, "origin", valuenodes.TIME_SOURCES[0])
-                   not in valuenodes.TIME_SOURCES[1:] for nid, node in g["nodes"].items())
+        return any(timenodes.reads_clock(node.get("ref"), lambda n=nid: ng.bound_value(e.get("params") or {}, bound, n, "origin")) for nid, node in g["nodes"].items())
     except Exception:
         return True
 

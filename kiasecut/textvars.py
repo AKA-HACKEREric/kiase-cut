@@ -115,10 +115,17 @@ def now():
 def format_clock(seconds, fmt):
     """The local date and time at `seconds` (since 1970) by fmt: yyyy yy, MM M (MMM MMMM: the month's English name), dd d, W (一 … 日),
     ddd dddd (the day's English name), HH H (0 - 23), hh h (1 - 12 when there is an A - AM / PM - or tt - 上午 / 下午), mm m, ss s, SSS SS S."""
-    d = time.localtime(seconds)
+    return _format(time.localtime(seconds), seconds - int(seconds), fmt)
+
+
+def format_date(d, fmt):
+    """The same of a datetime."""
+    return _format(d.timetuple(), d.microsecond / 1e6, fmt)
+
+
+def _format(d, frac, fmt):
     half = "A" in fmt or "tt" in fmt
     hour = (d.tm_hour % 12 or 12) if half else d.tm_hour
-    frac = seconds - int(seconds)
     numbers = {"H": d.tm_hour, "h": hour, "m": d.tm_min, "s": d.tm_sec, "M": d.tm_mon, "d": d.tm_mday}
 
     def tok(m):

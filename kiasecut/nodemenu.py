@@ -155,6 +155,13 @@ STRINGS = ["nodes/str_join", "nodes/str_format", "nodes/str_slice", "nodes/str_r
            "nodes/str_number", "nodes/str_time", "nodes/str_date", SEP,
            "nodes/names", "nodes/timeline_time"]
 
+# 時間: timecodes, seconds, frames and dates (nodegraph/timenodes.py), after where a time comes from
+TIMES = ["nodes/time", "nodes/timeline_time", "nodes/time_now", SEP,
+         menu("時間碼", ["nodes/tc_write", "nodes/tc_read", "nodes/tc_split", "nodes/tc_join", "nodes/tc_math", "nodes/tc_rate"]),
+         menu("日期", ["nodes/time_split", "nodes/date_join", "nodes/date_add", "nodes/date_diff", "nodes/date_format", "nodes/date_info", "nodes/date_unix"]), SEP,
+         "nodes/time_convert", "nodes/time_range", SEP,
+         "nodes/str_time", "nodes/str_date"]
+
 # 列表: lists of numbers (valuenodes.py), worked out on the CPU
 LISTS = ["nodes/list_make", "nodes/list_value", "nodes/list_range", SEP, "nodes/list_item", "nodes/list_length", "nodes/list_stat", SEP,
          "nodes/list_sort", "nodes/list_join", "nodes/list_slice", "nodes/list_reverse"]
@@ -181,11 +188,11 @@ PATH_ROOT = [
     menu("輸出", OUTPUT), menu("路徑", VECTOR),
     menu("工具", UTILITIES[:2] + [SEP, "nodes/switch", "nodes/index_switch", "nodes/menu_switch", SEP,
                                   node("LFO", type=ng.LFO), "nodes/index", "nodes/random_value", SEP, menu("點與曲線", POINTS)]),
-    menu("字串", STRINGS), menu("列表", LISTS),
+    menu("字串", STRINGS), menu("時間", TIMES), menu("列表", LISTS),
     menu("聲音", [node("電平 → 數值", type=ng.SOUND_LEVEL)]),
     menu("佈局", [node("繞線點", type=ng.REROUTE), node("框架／註解", type=ng.FRAME)]),
 ]
-AFTER = [menu("字串", STRINGS), menu("列表", LISTS), menu("聲音", SOUND), menu("佈局", LAYOUT)]            # (after KiaseCut's own: Blender's Group and Layout come last)
+AFTER = [menu("字串", STRINGS), menu("時間", TIMES), menu("列表", LISTS), menu("聲音", SOUND), menu("佈局", LAYOUT)]            # (after KiaseCut's own: Blender's Group and Layout come last)
 
 
 # What the add menu's search finds a node by besides its name and its menu: the names Blender and other programs call it by, and what
@@ -286,6 +293,21 @@ ALIASES = {
     "translate": "move position offset 位移 移動 平移 位置",
     "nodes/loop_input": "repeat zone for each loop iteration 迴圈 重複 疊代",
     "nodes/time_split": "date clock time separate split year month day hour minute second am pm weekday 時鐘 日期 年 月 日 時 分 秒 星期 系統時間 拆開 分離",
+    "nodes/time_now": "now clock today date time zone utc timezone unix 現在 時鐘 今天 時區 日期",
+    "nodes/tc_read": "timecode to seconds smpte parse read 時間碼 讀取 轉換 解析",
+    "nodes/tc_write": "seconds to timecode smpte dropframe format 時間碼 丟格 轉換",
+    "nodes/tc_split": "separate split timecode smpte hours minutes seconds frames 拆開 時間碼 時 分 秒 格",
+    "nodes/tc_join": "combine join make timecode smpte 合併 時間碼 時 分 秒 格",
+    "nodes/tc_math": "add subtract timecode difference duration calculator 時間碼 加 減 計算 長度",
+    "nodes/tc_rate": "framerate conversion fps conform retime 23.976 24 25 29.97 30 影格率 轉換 時間碼",
+    "nodes/time_convert": "convert units milliseconds seconds minutes hours days frames beats bpm 單位 轉換 毫秒 秒 分 時 天 影格 拍 節拍",
+    "nodes/time_range": "between range inside progress in out schedule 區間 之間 進度 時段",
+    "nodes/date_join": "combine date make 合併 日期 年 月 日",
+    "nodes/date_add": "add subtract date days months offset 日期 加 減 天 月 年",
+    "nodes/date_diff": "difference between dates days until since countdown age 相差 天數 倒數 還有幾天",
+    "nodes/date_format": "format date strftime 格式 日期 星期",
+    "nodes/date_info": "day of year week number leap year days in month 第幾天 第幾週 閏年",
+    "nodes/date_unix": "unix timestamp epoch to date 時間戳 轉換 日期",
     "nodes/str_number": "value to string number to text 數字 轉 字串",
     "nodes/str_case": "lowercase uppercase lower upper title case capitalize 大寫 小寫",
     "nodes/str_trim": "strip whitespace spaces 空白",
