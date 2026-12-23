@@ -1150,9 +1150,9 @@ def _path_of(lines, rule=Qt.OddEvenFill):
     return path
 
 
-def appearance(layers, fill=None, stroke=None, width=None, join=None):
+def appearance(layers, fill=None, stroke=None, width=None, join=None, align=None, cap=None):
     """設定外觀: the layers with a new fill / stroke colour ((r, g, b, a), or False to take it off, None to leave it), stroke width
-    (None: leave) and join."""
+    (None: leave), join, side of the outline the stroke is on (align) and ends of its open lines (cap)."""
     out = []
     for lay in layers:
         f = lay.fill if fill is None else (fill or None)
@@ -1160,7 +1160,7 @@ def appearance(layers, fill=None, stroke=None, width=None, join=None):
         w = lay.width if width is None else width
         if s and w <= 0:
             w = 4.0
-        out.append(Layer(lay.path, f, s, w, join or lay.join, lay.align, lay.dash, lay.points, cap=lay.cap))
+        out.append(Layer(lay.path, f, s, w, join or lay.join, align or lay.align, lay.dash, lay.points, cap=cap or lay.cap))
     return out
 
 

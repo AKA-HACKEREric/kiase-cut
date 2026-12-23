@@ -12,7 +12,7 @@ from PySide6.QtCore import QPointF, QRectF  # noqa: E402
 from PySide6.QtGui import QPainterPath  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from kiasecut import edit, fx, nodegraph as ng, render, vector  # noqa: E402
+from kiasecut import dashes, edit, fx, nodegraph as ng, render, vector  # noqa: E402
 from test_edit import proj  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -845,6 +845,34 @@ class MoreNodeTests(unittest.TestCase):
         eff["params"][ng.param_key(node, "fill_on")] = True
         eff["params"][ng.param_key(node, "fill")] = [1.0, 0.0, 0.0, 1.0]
         self.assertEqual(self.layers(eff, node)[0].fill, (1.0, 0.0, 0.0, 1.0))
+
+    def test_appearance_node_outline(self):
+        """外框位置 and 線條端點: 照原本的 leaves what the outline has, the others put their own on it."""
+        eff, node = self.graph("appearance")
+        was = self.layers(eff, node)[0]
+        eff["params"].update({ng.param_key(node, "stroke_on"): True, ng.param_key(node, "width"): 10.0})
+        now = self.layers(eff, node)[0]
+        self.assertEqual((now.align, now.cap, now.width), (was.align, was.cap, 10.0))
+        for (side, align), (name, cap) in zip(ng.STROKE_ALIGNS, dashes.LINE_CAPS):
+            eff["params"].update({ng.param_key(node, "align"): side, ng.param_key(node, "cap"): name})
+            now = self.layers(eff, node)[0]
+            self.assertEqual((now.align, now.cap), (align, cap))
+
+    def test_line_ends_and_sides_are_drawn(self):
+        line = QPainterPath(QPointF(-50, 0))
+        line.lineTo(50, 0)
+        lay = vector.Layer(line, None, (1.0, 0.0, 0.0, 1.0), 20.0)
+
+        def width(layers):
+            im = vector.render(layers, 200, 200)
+            xs = [x for x in range(200) if any(im.pixelColor(x, y).alpha() > 128 for y in range(0, 200, 2))]
+            return xs[-1] - xs[0] + 1
+        self.assertEqual([width(vector.appearance([lay], cap=c)) for c in ("butt", "round", "square")], [100, 120, 120])
+        # (it stays with the line through the nodes after it)
+        half = vector.trimmed(vector.appearance([lay], cap="round"), 0.0, 50.0)
+        self.assertAlmostEqual(width(half), 70, delta=1)
+        box = vector.appearance([circle(50.0)], stroke=(0.0, 0.0, 1.0, 1.0), width=10.0)
+        self.assertEqual([width(vector.appearance(box, align=a)) for a in ("inside", "center", "outside")], [100, 110, 120])
 
 
 if __name__ == "__main__":

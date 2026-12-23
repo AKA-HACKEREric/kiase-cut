@@ -740,7 +740,9 @@ class Renderer:
             col = lambda on, name: (tuple(float(c) for c in val(name, [1, 1, 1, 1])) if val(on, False) else None)
             w = num("width", -1.0)
             return vector.appearance(layers, col("fill_on", "fill"), col("stroke_on", "stroke"), None if w < 0 else w,
-                                     join() if val("join", nodegraph.KEEP_JOIN) in nodegraph.JOINS else None)
+                                     join() if val("join", nodegraph.KEEP_JOIN) in nodegraph.JOINS else None,
+                                     dict(nodegraph.STROKE_ALIGNS).get(val("align", nodegraph.KEEP_JOIN)),
+                                     dict(dashes.LINE_CAPS).get(val("cap", nodegraph.KEEP_JOIN)))
         if op == "offset":
             return vector.offset_path(layers, num("distance", 10.0), join())
         if op == "outline":

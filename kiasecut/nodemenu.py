@@ -354,7 +354,7 @@ NODE_ALIASES = {
     "vector/point_count": "domain size count number of points 數量",
     "vector/instance": "instance on points copy to points clone 實例",
     "vector/connect": "connect points curve line polyline 連線",
-    "vector/appearance": "set material fill stroke color 填色 外框",
+    "vector/appearance": "set material fill stroke color style cap align 填色 外框 邊框 樣式 端點",
     "vector/gradline": "gradient stroke 漸層",
     "vector/inked": "variable width stroke 粗細",
     "vector/taper": "taper width tapered stroke 錐形",

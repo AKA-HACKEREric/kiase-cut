@@ -147,7 +147,7 @@ TEXTS = {
     "路徑：把形狀彎到另一條路徑上，形狀的左右變成沿著路徑。": "Path: bends a shape onto another path; its left-right runs along the path.",
     "路徑：把路徑自己的每個點推開（固定位移或雜訊），曲線的把手跟著點走。": "Path: pushes every point of the path (a fixed offset or noise); the handles of curves go with their point.",
     "路徑：取路徑自己的點（線和曲線的起點、終點），每個點畫成一個圓點。": "Path: takes the path's own points (where its lines and curves start and end), each drawn as a dot.",
-    "路徑：改一個矢量的填色、外框色、外框寬和轉角。": "Path: changes the fill, outline colour, outline width and corner of a vector.",
+    "路徑：改一個矢量的填色、外框色、外框寬、轉角、位置和線條端點。": "Path: changes the fill of a vector, and the colour, width, corner, position and line ends of its outline.",
     "路徑：把輪廓往外放大或往內縮小一個距離。": "Path: grows every outline outwards or shrinks it inwards by a distance.",
     "路徑：把輪廓的外框變成一個有填色的形狀。": "Path: turns the outline's stroke into a filled shape.",
     "路徑：把輪廓的轉角磨成圓角。": "Path: rounds off the corners of every outline.",

@@ -419,6 +419,7 @@ ROTATE_ABOUT = ("自己的中心", "畫面中心", "錨點")          # (錨點:
 MEASURE_WHATS = ("長度", "面積", "寬", "高", "中心 X", "中心 Y", "點數", "輪廓數", "起點 X", "起點 Y", "終點 X", "終點 Y")
 SPLITS = ("照原本的各個輪廓", "每個字／形狀", "每個詞", "每一行")      # (逐項動起來's choices: vector.SPLITS the same)
 KEEP_JOIN = "照原本的"
+STROKE_ALIGNS = assets.FIELD_INFO["stroke_align"][2]          # (內側, 居中, 外側: which side of the outline its stroke is on)
 JOINS = ("尖角", "圓角", "斜角")
 MIRROR_AXES = ("左右", "上下", "上下左右")
 BOOLEAN_OPS = (("聯集", "union"), ("差集", "subtract"), ("交集", "intersect"), ("排除", "xor"))
@@ -511,7 +512,9 @@ def vecop_def(node):
                   "appearance": [fx.Param("fill_on", "bool", False, label="改填色"), fx.Param("fill", "color", [1.0, 1.0, 1.0, 1.0], label="填色"),
                                  fx.Param("stroke_on", "bool", False, label="改外框"), fx.Param("stroke", "color", [1.0, 1.0, 1.0, 1.0], label="外框色"),
                                  fx.Param("width", "float", -1.0, -1.0, 1000.0, "外框寬 px（-1：照原本的）"),
-                                 fx.Param("join", "menu", KEEP_JOIN, label="轉角", items=[KEEP_JOIN] + list(JOINS))],
+                                 fx.Param("join", "menu", KEEP_JOIN, label="轉角", items=[KEEP_JOIN] + list(JOINS)),
+                                 fx.Param("align", "menu", KEEP_JOIN, label="外框位置", items=[KEEP_JOIN] + [n for n, _k in STROKE_ALIGNS]),
+                                 fx.Param("cap", "menu", KEEP_JOIN, label="線條端點", items=[KEEP_JOIN] + [n for n, _k in dashes.LINE_CAPS])],
                   "offset": [fx.Param("distance", "float", 10.0, -10000.0, 10000.0, "距離 px（負的：縮小）"),
                              fx.Param("join", "menu", JOINS[1], label="轉角", items=list(JOINS))],
                   "outline": [fx.Param("width", "float", 0.0, 0.0, 1000.0, "線寬 px（0：照原本的）"),
