@@ -253,11 +253,12 @@ class Show:
     def _take(self, c, back, out):
         W, H = self.size
         if isinstance(self.renderer, glrender.GLRenderer):
-            if c.whole:
-                back.read_into(out)
-                part = None
-            else:
-                part = np.frombuffer(back.read(), np.uint8).reshape(c.h, c.w, 4)
+            with self.renderer.gl.ctx:     # (left after start(): on Linux no context is current then, and there is no buffer to be read)
+                if c.whole:
+                    back.read_into(out)
+                    part = None
+                else:
+                    part = np.frombuffer(back.read(), np.uint8).reshape(c.h, c.w, 4)
             self.free[(c.w, c.h)].append(back)
             if part is None:
                 return
