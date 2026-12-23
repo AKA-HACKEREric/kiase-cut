@@ -1,0 +1,25 @@
+"""The English of the texts only KiaseLive has (KiaseCut's own are in kiasecut/i18n_en*.py)."""
+from kiasecut import i18n
+
+EN = {
+    "匯入場景…": "Import scene…",
+    "匯出場景…": "Export scene…",
+    "匯入場景": "Import scene",
+    "匯出場景": "Export scene",
+    "undo|匯入場景": "Import scene",
+    "KiaseLive 場景 (*.klive)": "KiaseLive scene (*.klive)",
+    "先打開要匯出的場景": "Open the scene to export first",
+    "已匯出場景「{name}」": "Exported the scene “{name}”",
+    "已匯入場景「{name}」": "Imported the scene “{name}”",
+    "這些檔案找不到，沒有放進去：\n": "These files could not be found and were left out:\n",
+    "不是 KiaseLive 場景檔": "Not a KiaseLive scene file",
+    "這個場景檔需要較新版本的 KiaseLive": "This scene file needs a newer KiaseLive",
+    "磁碟空間不夠：這個場景的檔案要 {size}": "Not enough disk space: this scene's files need {size}",
+    "場景檔壞了": "The scene file is damaged",
+}
+
+
+def add():
+    """They are looked up as KiaseCut's are (after the language was set)."""
+    if i18n.language() == "en":
+        i18n._catalog.update(EN)

@@ -339,6 +339,16 @@ def compound_deps(proj, kid):
     return out
 
 
+def own_compounds(proj, kid):
+    """{id: stored copy} of compound kid and those it shows, counting on nothing else of the project (its VFX Nodes)."""
+    stored = project.inline_vfx(json.loads(project.dumps(proj))["compounds"], proj)
+    comps = {k: stored[k] for k in compound_deps(proj, kid)}
+    for comp in comps.values():                          # (a fit one - what a timeline was - keeps the length it has now)
+        if comp.pop("fit", None):
+            comp["duration_us"] = project.end_us(comp["tracks"]) or comp.get("duration_us") or 0
+    return comps
+
+
 def scene_camera(proj, kid, clip=None):
     """The camera of a 3D 場景 that compound kid is: clip's (the clip it is saved from), else the first clip's that shows it with
     one on - a scene's camera is its clip's (c["camera"]), not its compound's. None: no camera."""
@@ -355,11 +365,7 @@ def save_compound(root, folder, name, proj, kid, clip=None):
     A 3D 場景 keeps its camera (scene_camera; clip: the clip it is saved from): the clip it is put back with gets it."""
     import hashlib
     root = library.norm(root)
-    stored = project.inline_vfx(json.loads(project.dumps(proj))["compounds"], proj)
-    comps = {k: stored[k] for k in compound_deps(proj, kid)}
-    for comp in comps.values():                          # (a fit one - what a timeline was - keeps the length it has now)
-        if comp.pop("fit", None):
-            comp["duration_us"] = project.end_us(comp["tracks"]) or comp.get("duration_us") or 0
+    comps = own_compounds(proj, kid)
     store = os.path.join(category_dir(root, "compounds"), COMPOUND_MEDIA)
     copied = {}
 

@@ -1,16 +1,20 @@
 """LiveWindow: KiaseCut's main window as KiaseLive's editor (editor.py)."""
 import json
 import os
+import zipfile
 
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
 from PySide6.QtNetwork import QLocalServer
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from kiasecut import components, project, workspace
 from kiasecut.i18n import N_, tr
+from kiasecut.session import OPEN_PREFIX
 from kiasecut.ui.main_window import MainWindow
+from kiasecut.ui.window_common import too_new_box
 
-from . import scenes, show
+from . import pack, scenes, show, texts
 from .editor import server_name
 
 WRITE_MS = 250                             # an edit is written this long after the last one
@@ -68,6 +72,7 @@ class LiveWindow(MainWindow):
 
     # -- what is not here ---------------------------------------------------------------------------------
     def _menus(self):
+        texts.add()
         super()._menus()
         hidden, kept = {tr(t) for t in HIDDEN}, {tr(t) for t in KEPT_OF_PLAY}
 
@@ -86,6 +91,12 @@ class LiveWindow(MainWindow):
                 elif a.menu() is not None:
                     hide(a.menu())
         hide(self.menuBar())
+        m = self.menuBar().actions()[0].menu()
+        first = next(a for a in m.actions() if a.text() == tr("匯入剪映草稿…"))
+        for text, fn in ((N_("匯入場景…"), self.import_scene), (N_("匯出場景…"), self.export_scene)):
+            a = QAction(tr(text), self)
+            a.triggered.connect(lambda *_a, fn=fn: fn())
+            m.insertAction(first, a)
         for a in self.page_bar.actions():                # (one page: 製圖)
             if self.page_bar.widgetForAction(a) is self.page_tabs:
                 a.setVisible(False)
@@ -173,6 +184,81 @@ class LiveWindow(MainWindow):
         elif not (self.proj["compounds"].get(ask["scene"]) or {}).get("static"):
             self.apply_root("新增靜態複合片段", scenes.ready, ask["scene"], ask["name"])
         self.open_in_tab(ask["scene"])
+
+    # -- a scene as a file (pack.py) ----------------------------------------------------------------------------
+    def tab_scene(self):
+        """The id of the scene whose tab is open (one of its layers may be open in it), or None."""
+        key = self.current_tab() if self.proj else None
+        kid = key[len(OPEN_PREFIX):] if isinstance(key, str) and key.startswith(OPEN_PREFIX) else None
+        return kid if (self.proj or {}).get("compounds", {}).get(kid, {}).get("static") else None
+
+    def _with_progress(self, label, work, done):
+        job = object()
+        self.status.task(job, label, 0.0)
+
+        def step(p):
+            if job in self.status.tasks:
+                self.status.task(job, label, p)
+
+        def end(result):
+            self.status.task_done(job)
+            done(result)
+
+        def failed(message):
+            self.status.task_done(job)
+            QMessageBox.critical(self, label, message)
+        self.run_task(work, end, failed, step)
+
+    def export_scene(self, path=None):
+        kid = self.tab_scene()
+        if kid is None:
+            self.statusBar().showMessage(tr("先打開要匯出的場景"), 5000)
+            return
+        self.settle()
+        name = self.proj["compounds"][kid].get("name") or "KiaseLive"
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(self, tr("匯出場景"), workspace.safe_name(name) + pack.EXT, tr("KiaseLive 場景 (*.klive)"))
+            if not path:
+                return
+            if not path.lower().endswith(pack.EXT):
+                path += pack.EXT
+        gathered, missing = pack.gather(self.proj, kid)
+
+        def done(_):
+            self.statusBar().showMessage(tr("已匯出場景「{name}」").format(name=name), 5000)
+            if missing:
+                QMessageBox.warning(self, tr("匯出場景"), tr("這些檔案找不到，沒有放進去：\n") + "\n".join(missing))
+        self._with_progress(tr("匯出場景"), lambda progress: pack.write(gathered, path, progress), done)
+
+    def import_scene(self, path=None):
+        if self.proj is None:
+            return
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, tr("匯入場景"), "", tr("KiaseLive 場景 (*.klive)"))
+            if not path:
+                return
+        root, into = self.root, self.tab_scene()
+
+        def work(progress):
+            try:
+                return pack.read(path, root, progress)
+            except project.TooNew as exc:
+                return exc
+            except (pack.PackError, OSError, zipfile.BadZipFile) as exc:
+                return str(exc)
+
+        def done(got):
+            if isinstance(got, project.TooNew):
+                too_new_box(self, path, got)
+            elif isinstance(got, str):
+                QMessageBox.critical(self, tr("匯入場景"), got)
+            elif self.root == root:
+                kid = self.apply_root("匯入場景", pack.merge, *got, into)
+                if kid:
+                    self.open_in_tab(kid)
+                    self.request_sync(300)       # (its files are in Media now)
+                    self.statusBar().showMessage(tr("已匯入場景「{name}」").format(name=self.proj["compounds"][kid]["name"]), 5000)
+        self._with_progress(tr("匯入場景"), work, done)
 
     def remember(self, path):
         """(Not among KiaseCut's recent projects: it is OBS's.)"""
