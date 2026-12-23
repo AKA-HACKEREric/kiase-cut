@@ -152,9 +152,9 @@ class ShownClipTests(unittest.TestCase):
         ed.collapse_selected()
         item = ed.view.items_by_id[nid]
         self.assertTrue(eff()["graph"]["nodes"][nid]["collapsed"])        # (kept in the node, saved with the project)
-        self.assertEqual([r["kind"] for r in item.rows], ["out"])
+        self.assertEqual([(r["kind"], r["socket"]) for r in item.rows], [("out", None), ("image", "src")])
         self.assertLess(item.h, h)
-        self.assertEqual([r["y"] for r in item.rows], [item.rows[0]["y"]])
+        self.assertEqual([r["y"] for r in item.rows], sorted({r["y"] for r in item.rows}))
         ed.select(nid)
         ed.collapse_selected()
         item = ed.view.items_by_id[nid]
@@ -175,6 +175,17 @@ class ShownClipTests(unittest.TestCase):
         nodes = edit.find(p, "pic")[1]["effects"][0]["graph"]["nodes"]
         self.assertTrue(nodes[long].get("collapsed"))
         self.assertNotIn("collapsed", nodes[short])
+
+    def test_a_long_effect_can_be_linked_as_it_is_added(self):
+        """(Lens Distortion came in folded, with no 圖像 to link a picture to.)"""
+        def build(e):
+            for ref in ("builtin:blender_lens_distortion", "builtin:nodes/map_range"):
+                ng.add_node(e["graph"], {"type": ng.FILTER, "ref": ref, "collapsed": True}, 0, 0, base=ref[-5:])
+        ed = NodeEditorTests.make(self, build)
+        for nid in [i for i, n in ed.graph["nodes"].items() if n.get("collapsed")]:
+            item = ed.view.items_by_id[nid]
+            self.assertEqual([r["socket"] for r in item.rows if r["kind"] != "out"], ["src"], nid)
+            self.assertTrue(0 < item.input_pos("src").y() - item.scenePos().y() < item.h)
 
     def test_a_collapsed_node_still_shows_a_linked_input(self):
         def build(e):

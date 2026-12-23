@@ -227,7 +227,8 @@ MAKE_LIST = "builtin:nodes/list_make"
 
 
 def collapsible(node):
-    """Whether node can be folded (H): a filter or drawn node shows only its outputs and the inputs a link feeds. A 組成列表's one long
+    """Whether node can be folded (H): a filter or drawn node shows only its outputs, its picture inputs and the
+    inputs a link feeds. A 組成列表's one long
     socket, the group ports, a reroute, a frame and the effect's own 輸入 / 輸出 are drawn as they are."""
     return (node.get("type") == FILTER or is_drawn(node)) and not is_list_maker(node)
 

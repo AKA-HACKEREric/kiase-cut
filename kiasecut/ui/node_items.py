@@ -288,7 +288,7 @@ class NodeItem(QGraphicsItem):
             for name, _label in self.shown_outputs():
                 add("thumb", "", p=name, h=THUMB_H)
         if self.collapsed():
-            rows[:] = [r for r in rows if r["kind"] == "out" or r["socket"] in self.linked]
+            rows[:] = [r for r in rows if r["kind"] == "out" or r["socket"] in self.linked or self.main_input(r)]
             y = HEAD + PAD
             for r in rows:
                 r["y"] = y
@@ -296,8 +296,15 @@ class NodeItem(QGraphicsItem):
         self.h = y + PAD
 
     def collapsed(self):
-        """Whether the node is folded (H): only its outputs and the inputs a link feeds are left under the head."""
+        """Whether the node is folded (H): only its outputs, its picture inputs and the inputs a link feeds are left under the head."""
         return bool(self.node.get("collapsed")) and ng.collapsible(self.node)
+
+    def main_input(self, r):
+        """Whether row r is an input the node is nothing without: its first one, and those only a link can feed. A folded node keeps
+        them (long ones are folded as they are added: with no 圖像 to link to, an effect could not be put to use)."""
+        if self.node["type"] != ng.FILTER and not ng.is_vecop(self.node):
+            return False                                      # (a shape's or a text's: what it may be painted with)
+        return r["socket"] == "src" or r["kind"] == "image" and r["socket"] != GHOST_ITEM
 
     def _inline_curves(self):
         """A curve or gradient parameter is edited in place: the keyframe editor's plot and its buttons, the ramp's bar and
