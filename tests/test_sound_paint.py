@@ -1,7 +1,9 @@
 """The 聲音 page and its pictures when painted again (a splitter or the wheel repaints them at every step): an
 effect's curves are worked out once and kept, a spectrum is drawn with two points a pixel at most, not one for every bin,
 and the editor under the page never shows through it."""
+import gc
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,11 +13,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
+import shiboken6  # noqa: E402
 from PySide6.QtCore import QEvent, QEventLoop, QObject, QSettings, QTimer  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
 QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, tempfile.mkdtemp())
 QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, tempfile.mkdtemp())
-from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QComboBox, QTreeWidget, QVBoxLayout, QWidget  # noqa: E402
 
 from kiasecut import dsp, soundedit, soundfx  # noqa: E402
 from kiasecut.ui.meter import Bars  # noqa: E402
@@ -364,9 +367,13 @@ class StillShownTests(unittest.TestCase):
         run_for(0.5)
         page = win.audio_page
         page.select(("track", "t0"))
+        # the status bar changes by the clock - an edit's name goes after 2 s, the memory and a frame's time are read four times a
+        # second - and what changed just as a wait here ends is painted a moment after the picture of the window was taken
+        win.status.timer.stop()
         run_for(0.8)
 
         def check(what):
+            win.statusBar().clearMessage()
             run_for(0.4)
             shown = pixels(win.screen().grabWindow(win.winId()).toImage())
             right = pixels(win.grab().toImage())
@@ -396,6 +403,75 @@ class StillShownTests(unittest.TestCase):
         changes("a picture", lambda: page.picture.show_image(green))
         centre = page.picture.grab().toImage().pixelColor(page.picture.width() // 2, page.picture.height() // 2)
         self.assertEqual((centre.red(), centre.green(), centre.blue()), (0, 192, 64))
+
+
+
+class CollectorTests(unittest.TestCase):
+    """What the program puts on the widgets Qt makes itself (a tree's header, a combo box's list, their scroll bars) lives as long as
+    the widget: Python's collector took it from a widget still there, and when it ran while the style was put on, a scroll bar was
+    "already deleted" in the middle of being given its thumb - and the program crashed there or at a later collection."""
+
+    def build(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        for _ in range(4):
+            combo, tree = QComboBox(), QTreeWidget()
+            combo.addItems(["a", "b"])
+            lay.addWidget(combo)
+            lay.addWidget(tree)
+        w.show()
+        settle()
+        self.addCleanup(w.close)
+        return w
+
+    def test_a_collection_leaves_the_helpers_of_a_live_widget(self):
+        look.apply(APP)
+        w = self.build()
+        gc.collect()
+        for tree in w.findChildren(QTreeWidget):
+            head = tree.header()
+            self.assertTrue(hasattr(head.property("kcGlide"), "area"))
+            for bar in (head.verticalScrollBar(), head.horizontalScrollBar()):
+                thumb = bar.property("kcThumb")
+                if thumb is not None:
+                    self.assertTrue(shiboken6.isValid(getattr(thumb, "bar", None)))
+
+    def test_a_collection_while_the_style_is_put_on(self):
+        """In a process of its own: without the fix it does not only fail, it crashes."""
+        code = """if 1:
+            import gc, sys
+            from PySide6.QtWidgets import QApplication, QComboBox, QTreeWidget, QVBoxLayout, QWidget
+            app = QApplication([])
+            from kiasecut.ui import look, motion
+            failed = []
+            sys.excepthook = lambda kind, value, tb: failed.append(str(value))
+            real = motion.Thumb.setAttribute
+            def set_attribute(self, *a):
+                gc.collect()                    # (at the worst moment: a thumb half made)
+                return real(self, *a)
+            motion.Thumb.setAttribute = set_attribute
+            gc.collect()
+            gc.freeze()                         # (the modules need not be looked through each time)
+            for _ in range(3):
+                app.setStyleSheet("")
+                app.setStyle("Fusion")          # (widgets made in another style, as a test's window is)
+                w = QWidget()
+                lay = QVBoxLayout(w)
+                for _i in range(4):
+                    lay.addWidget(QComboBox())
+                    lay.addWidget(QTreeWidget())
+                w.show()
+                app.processEvents()
+                try:
+                    look.apply(app)
+                except RuntimeError as exc:
+                    failed.append(str(exc))
+                w.close()
+            print("failed" if failed else "fine", failed[:1])
+        """
+        env = dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((out.returncode, out.stdout.strip()[-300:]), (0, "fine []"), out.stderr[-1500:])
 
 
 if __name__ == "__main__":
