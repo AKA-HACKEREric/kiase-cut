@@ -6281,6 +6281,7 @@ def add_library_compound(root, pack):
                 for h in project.compound_holders(c):    # (a compound clip, mask or effect source)
                     if h["compound_id"] in ids:
                         h["compound_id"] = ids[h["compound_id"]]
+        _repoint(comp["tracks"], renamed)
         for p in comp.get("params") or []:               # a component's parameters follow its layers
             p["binds"] = [[renamed.get(cid, cid), prop] for cid, prop in p.get("binds") or []]
             if p.get("exprs"):
@@ -6871,11 +6872,11 @@ def _copy_compound(root, src):
 
 
 def _repoint(obj, renamed):
-    """What names a clip or track of a copied content by its id (父子綁定, 路徑跟隨, text on a path, a track mask or source) names
-    its copy."""
+    """What names a clip or track of a copied content by its id (父子綁定, 路徑跟隨, text on a path, a track mask - of one shape on it
+    too - or source, the sound an LFO keeps time with) names its copy."""
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if k in ("parent", "path_id", "on_path", "track_id") and isinstance(v, str):
+            if k in ("parent", "path_id", "on_path", "track_id", "clip_id", "beat_of") and isinstance(v, str):
                 obj[k] = renamed.get(v, v)
             else:
                 _repoint(v, renamed)

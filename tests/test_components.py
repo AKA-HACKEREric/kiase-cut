@@ -1,5 +1,6 @@
 """Components (元件): compounds - live or static - whose clips' words, colours, pictures and
 visibility are parameters each clip showing one sets for itself, keyframes included."""
+import copy
 import json
 import os
 import shutil
@@ -56,6 +57,23 @@ class ComponentTests(unittest.TestCase):
         self.assertIn(cid, [c["id"] for c in project.walk_clips(comp["tracks"])])     # bound to its layer
         self.assertNotEqual(cid, "c1")
         self.assertEqual([(q["id"], k) for q, k in components.bound(comp)[cid]], [(pr["id"], "color")])
+
+    def test_from_the_library_what_names_a_layer_names_its_copy(self):
+        """A layer bound to another (父子綁定), and one masked by a shape, lost it: the ids they name were of the saved compound."""
+        tracks = self.p["compounds"][self.kid]["tracks"]
+        tracks.append({"id": "t9", "kind": "video", "name": "", "clips": [dict(copy.deepcopy(tracks[0]["clips"][0]), id="c9")]})
+        clips = {c["id"]: c for c in project.walk_clips(tracks)}
+        first, *more = clips
+        for k in more:
+            clips[k]["parent"] = first
+            clips[k]["mask"] = {"kind": "track", "clip_id": first}
+        self.assertTrue(more)
+        pack = {"compounds": {self.kid: json.loads(project.dumps(self.p))["compounds"][self.kid]}, "root": self.kid, "source": "x"}
+        p2 = proj()
+        kid = edit.add_library_compound(p2, pack)
+        top, *rest = project.walk_clips(p2["compounds"][kid]["tracks"])
+        self.assertNotEqual(top["id"], first)
+        self.assertEqual({(c["parent"], c["mask"]["clip_id"]) for c in rest}, {(top["id"], top["id"])})
 
     def test_a_parameter_made_by_hand_has_its_own_kind_and_default(self):
         p = edit.add_param(self.p, self.kid, "number", "速度", [])
