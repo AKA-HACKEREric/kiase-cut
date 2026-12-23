@@ -39,7 +39,7 @@ GUIDES_ADV = {
 <li>Changing the look: Letter case, Trim, Reverse String, Repeat String.</li>
 <li>Writing numbers and times: [[node:nodes/str_number|Number to String]] (decimal places, padding zeros, thousands separators, sign), [[node:nodes/str_time|Format Time]] (00:01:23, 1:23.45, timecode), [[node:nodes/str_format|Format String]] (each <code>{name}</code> in the template becomes a socket).</li>
 <li>Animation: [[node:nodes/str_typewriter|Typewriter]], Scramble Decode. They have just a 0 to 1 Progress: keyframe it, or link an LFO or Scene Time.</li>
-<li>Information: Date and Time (from a start date you set, running with the clip's time, like the clock on security footage), Name (of the project, the clip, the track), Timeline Time.</li>
+<li>Information: Date and Time (from a start date you set, running with the clip's time, like the clock on security footage), [[node:nodes/time_split|Separate Time]] (Input ▸ Scene: the year, month, day, hour, minute and second, a number each; it can be the computer's clock), Name (of the project, the clip, the track), Timeline Time.</li>
 </ul>
 <h3>Example: a timer on a clip</h3>
 <ol>

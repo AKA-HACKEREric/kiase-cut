@@ -311,6 +311,18 @@ class LiveUpdateTests(unittest.TestCase):
         self.assertEqual(s.content.said, ("12:00:01", "00:00:01"))
         self.assertTrue(np.array_equal(s.draw(0, noon), first))                # (begun again)
 
+    def test_a_clock_taken_apart_by_a_node(self):
+        from test_time_split import made
+        layer = next(project.all_tracks(made()[0]["tracks"]))["clips"][0]
+        _path, s = self.scene("split", [layer])
+        noon = time.mktime((2026, 12, 23, 12, 0, 0, 0, 0, -1))
+        first = s.draw(0, noon)
+        self.assertTrue(first[..., 3].any())
+        self.assertFalse(s.content.still)
+        self.assertTrue(np.array_equal(s.draw(30, noon + 0.5), first))
+        self.assertFalse(np.array_equal(s.draw(60, noon + 1), first))
+        self.assertTrue(np.array_equal(s.draw(0, noon), first))
+
     def test_the_clock_of_a_frame_is_when_it_is_seen(self):
         at = show.SeenAt(100.0)
         with mock.patch.object(show.time, "time", side_effect=[1000.0, 1000.013, 1000.02, 1005.0]):

@@ -32,7 +32,7 @@ INPUT = [
     node("文字", type=ng.SOURCE, kind="text"),
     "nodes/image_info", "nodes/source_resolution", "nodes/canvas_resolution", "nodes/coordinate", SHAPES, PARTICLES,
     SEP,
-    menu("場景", ["nodes/time", node("LFO", type=ng.LFO)]),
+    menu("場景", ["nodes/time", "nodes/time_split", node("LFO", type=ng.LFO)]),
     "nodes/rack_value",                     # (全局參數; the editor lists the project's parameters after it, each a node named already)
 ]
 
@@ -285,6 +285,7 @@ ALIASES = {
     "scale": "resize zoom bigger smaller 縮放 放大 縮小 尺寸",
     "translate": "move position offset 位移 移動 平移 位置",
     "nodes/loop_input": "repeat zone for each loop iteration 迴圈 重複 疊代",
+    "nodes/time_split": "date clock time separate split year month day hour minute second am pm weekday 時鐘 日期 年 月 日 時 分 秒 星期 系統時間 拆開 分離",
     "nodes/str_number": "value to string number to text 數字 轉 字串",
     "nodes/str_case": "lowercase uppercase lower upper title case capitalize 大寫 小寫",
     "nodes/str_trim": "strip whitespace spaces 空白",

@@ -167,6 +167,22 @@ def _mask_still(m):
     return True                                      # (a shape, a path, a picture; 軌道: its clips are on the level and count there)
 
 
+def _clock_node(e):
+    """Whether node effect e has a 分離時間 that reads the computer's clock."""
+    g = e.get("graph")
+    if not g or "nodes/time_split" not in json.dumps(g, default=str):
+        return False
+    from . import nodegraph as ng
+    from .nodegraph import valuenodes
+    try:
+        g = ng.flatten(g)
+        bound = ng.binds(g)
+        return any(node.get("ref") == valuenodes.SPLIT_REF and ng.bound_value(e.get("params") or {}, bound, nid, "origin", valuenodes.TIME_SOURCES[0])
+                   not in valuenodes.TIME_SOURCES[1:] for nid, node in g["nodes"].items())
+    except Exception:
+        return True
+
+
 def shows_clock(view):
     """Whether something in a view shows the computer's clock (系統時間): the same moment of it is another picture each time."""
     kept, seen = view.get("compounds") or {}, set()
@@ -174,7 +190,7 @@ def shows_clock(view):
     def look(tracks):
         for t in tracks or ():
             for c in t["clips"]:
-                if textvars.shows_clock(c.get("text")):
+                if textvars.shows_clock(c.get("text")) or any(_clock_node(e) for e in c.get("effects") or ()):
                     return True
                 for k in [c.get("compound") or c] + [kept.get(h["compound_id"]) for h in project.compound_holders(c)]:
                     if k and id(k) not in seen:

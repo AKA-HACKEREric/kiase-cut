@@ -347,6 +347,8 @@ USAGE = {
         ["String → ＊ (progress keyframed; scramble phase from the Scene Time's frame) → Text (Text): a decoding effect"]),
     "nodes/str_date": ("From the start date and time on, it runs with the time of the clip, like the time on a camcorder's or a CCTV picture. Type the start as \"2026-12-10 21:30:00\" and choose the style in the menu.",
         ["＊ (style VHS) → Text (Text): a running date in the corner of the picture"]),
+    "nodes/time_split": ("Takes a time apart into numbers, each of which can be linked into another node by itself. Time says where it comes from: System time is the computer's clock (the preview shows now, an exported video runs on from the moment the export began); Elapsed time is how long the clip has shown, with no year, month or weekday, and Day is how many days have gone by; From the start runs from a date and time you type, the same in every export. Monday is 1, Sunday 7.",
+        ["Draw the hand pointing at 12. ＊ (second) → Math (Multiply, -6) → Math (To Radians) → Rotate (Angle): a second hand that ticks; with Second (with fraction) it turns smoothly", "＊ (part of the day) → Math (Multiply, -720) → Math (To Radians) → Rotate (Angle): an hour hand", "＊ (hour, minute) → Number to String (padded to 2 digits) → Text (Text): a digital clock laid out your own way"]),
     "nodes/names": ("The names of the project, the clip and the track, a string output each. Put the same effect on many clips and each shows its own name.",
         ["＊ (clip) → Text (Text): the clip's name on the picture"]),
     "nodes/timeline_time": ("The time now on the timeline: seconds, the frame, the timecode. Unlike the Scene Time it is not counted from the start of the clip but from the start of the timeline.",

@@ -9,7 +9,7 @@ filter as one value, as an effect parameter does.
 """
 import math
 
-from .. import fx
+from .. import fx, textvars
 from ..i18n import N_
 from . import kinds as K
 from . import values
@@ -618,6 +618,52 @@ def _define_date():
 
 _define_date()
 
+# -- 分離時間: a time as the numbers it is made of --------------------------------------------------------------------------------------
+TIME_SOURCES = (N_("系統時間"), N_("持續時間"), N_("從「開始」起算"))
+TIME_PARTS = (("year", "int", N_("年")), ("month", "int", N_("月")), ("day", "int", N_("日")), ("weekday", "int", N_("星期（1–7）")),
+              ("hour", "int", N_("時（0–23）")), ("hour12", "int", N_("時（1–12）")), ("minute", "int", N_("分")), ("second", "int", N_("秒")),
+              ("exact", "float", N_("秒（含小數）")), ("half", "string", "AM / PM"), ("part", "float", N_("一天過了多少（0–1）")))
+
+
+def time_parts(source, clip_s, start, add):
+    """{output of 分離時間: its value} at clip_s seconds of the clip. 持續時間 has no date: its 日 are the whole days gone by."""
+    import datetime
+    try:
+        if source == TIME_SOURCES[1]:
+            s = max(0.0, round(clip_s + add, 6))                  # (a frame's time may be a hair short of its second)
+            days, rest = divmod(s, 86400.0)
+            at, date = datetime.datetime(2000, 1, 1) + datetime.timedelta(seconds=rest), (0, 0, int(days), 0)
+        else:
+            if source == TIME_SOURCES[2]:
+                at = (parse_date(start) or parse_date(DATE_START)) + datetime.timedelta(seconds=clip_s + add)
+            else:
+                at = datetime.datetime.fromtimestamp(textvars.now() + add)
+            date = (at.year, at.month, at.day, at.isoweekday())
+    except (OverflowError, ValueError, OSError):                   # (a date no calendar goes to)
+        at, date = datetime.datetime(2000, 1, 1), (0, 0, 0, 0)
+    exact = at.second + at.microsecond / 1e6
+    return dict(zip(("year", "month", "day", "weekday"), date), hour=at.hour, hour12=at.hour % 12 or 12, minute=at.minute, second=at.second,
+                exact=exact, half="AM" if at.hour < 12 else "PM", part=(at.hour * 3600 + at.minute * 60 + exact) / 86400.0)
+
+
+def _define_split():
+    start = text("start", N_("開始"), DATE_START)
+    start.show = [("origin", False, [TIME_SOURCES[2]])]
+    d = define("time_split", N_("分離時間"), N_("節點用：把時間拆成一個一個數值：年、月、日、星期（一是 1，日是 7）、時、分、秒、AM / PM，還有一天過了多少（0 是午夜，0.5 是中午）。時間可以是電腦的時鐘、片段出現後過了多久（這時沒有年月，「日」是過了幾天），或從自己打的日期時間起算。「加秒數」可以往前或往後推"),
+               [fx.Param("origin", "menu", TIME_SOURCES[0], label=N_("時間"), items=list(TIME_SOURCES)), start,
+                fx.Param("add", "float", 0.0, -1e10, 1e10, N_("加秒數"))], list(TIME_PARTS), lambda s, out: 0, category=fx.get(fx.BUILTIN + "nodes/time").category)
+    kinds = {name: kind for name, kind, _label in TIME_PARTS}
+
+    def run(v, nid, node, out):
+        s = v.filter_values(nid, d, strict=True)
+        out = out if out in kinds else "year"
+        return kinds[out], time_parts(s["origin"], v.t / 1_000_000, s["start"], float(s["add"]))[out]
+    values.FILTERS["time_split"] = run
+
+
+_define_split()
+SPLIT_REF = fx.BUILTIN + "nodes/time_split"
+
 LIST_REFS = tuple(fx.BUILTIN + "nodes/" + n for n in ("list_value", "list_range", "list_item", "list_length", "list_stat", "list_sort", "list_join",
                                                       "list_slice", "list_reverse", "list_make"))
 # -- what the project says: names, and the time on the timeline ------------------------------------------------------------------------
@@ -796,7 +842,7 @@ def _define_rack():
 
 
 _define_rack()
-TIMED_REFS = tuple(fx.BUILTIN + "nodes/" + n for n in ("str_date", "timeline_time", "rack_value"))   # (what they give moves with the time: never still)
+TIMED_REFS = tuple(fx.BUILTIN + "nodes/" + n for n in ("str_date", "time_split", "timeline_time", "rack_value"))   # (what they give moves with the time: never still)
 
 REFS = tuple(fx.BUILTIN + "nodes/" + n for n in ("str_join", "str_length", "str_slice", "str_replace", "str_find", "str_match", "str_split", "str_line",
                                                  "str_lines", "str_case", "str_trim", "str_reverse", "str_repeat", "str_typewriter", "str_number", "str_time", "str_scramble", "str_date", "str_format"))
