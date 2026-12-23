@@ -46,7 +46,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QThread, Signa
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
-from .. import framecache, fx, glrender, gpu, gpuinfo, project, proxies, render, sharedgl, stretch, sysmem, videoreader
+from .. import framecache, fx, glrender, gpu, gpuinfo, project, proxies, render, sharedgl, stillspans, stretch, sysmem, videoreader
 from ..i18n import tr
 from . import habits
 from ..audiomix import CHANNELS, RATE, Mixer
@@ -219,6 +219,7 @@ class Worker(QObject):
         self.exporting = False      # a video is being exported: no picture is computed, none kept
         self.live_at = None         # when the clock of a view that runs by itself (view["live"]) began
         self.live_due = 0.0         # when its next picture is due
+        self.clock_of = (None, False)                    # (the view last looked at, shows_clock of it: _clock)
         self.live_on = True         # (set_live: off while nobody sees it)
         self.small = None           # only a small view shows the picture (set_small): its width in px, 0: nothing does
 
@@ -816,12 +817,18 @@ class Worker(QObject):
         part, a smaller picture of a drag or of a tablet that cannot keep up, the node editor's thumbnails wanted
         (they come from drawing the frame)."""
         if not self.cache_on or self.exporting or region is not None or self.rough or (self.playing and self.play_scale != 1.0) \
-                or self.view.get("thumbs"):
+                or self.view.get("thumbs") or self._clock():
             return None
         if fx.generation != self.cache_gen:              # (a filter's file changed: the frames drawn with it are old)
             self.cache.clear()
             self.cache_gen = fx.generation
         return (w, h, margin, isinstance(self.renderer, glrender.GLRenderer))
+
+    def _clock(self):
+        """Whether the view shows the computer's clock: no picture of it is kept."""
+        if self.clock_of[0] is not self.view:
+            self.clock_of = (self.view, stillspans.shows_clock(self.view))
+        return self.clock_of[1]
 
     def _shared(self):
         return sharedgl.ENABLED and not self.small and getattr(getattr(self.renderer, "gl", None), "shared", False)

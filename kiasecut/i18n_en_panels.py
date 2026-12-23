@@ -278,8 +278,8 @@ TEXTS = {
     "自己設定": "Set by hand",
     "持續時間": "Elapsed time",
     "系統時間": "System time",
-    "時間從哪裡來。持續時間：片段出現後過了多久；系統時間：電腦的時鐘。上面的秒數會加上去":
-        "Where the time comes from. Elapsed time: how long the clip has shown; System time: the computer's clock. The seconds above are added",
+    "時間從哪裡來。持續時間：片段出現後過了多久；系統時間：電腦的時鐘（匯出時從開始匯出的那一刻起走）。上面的秒數會加上去":
+        "Where the time comes from. Elapsed time: how long the clip has shown; System time: the computer's clock (an export's runs on from the moment it began). The seconds above are added",
     "yyyy MM dd：年月日，W：星期（一到日），ddd：星期（英文），HH mm ss：時分秒，h 加 tt 或 A：十二小時制（上午／下午或 AM / PM）":
         "yyyy MM dd: year, month, day. ddd: the day of the week (W: in Chinese). HH mm ss: hours, minutes, seconds. h with A (AM / PM) or tt (上午 / 下午): the 12-hour clock",
     "＋ 新增變數": "＋ Add variable",

@@ -20,7 +20,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, curves, dsp, formats, glrender, gpu, project, render, soundfx, soundmeter, sysmem, thumbnail, transitions, videoreader, workspace
+from . import assets, audiomix, components, curves, dsp, formats, glrender, gpu, project, render, soundfx, soundmeter, stillspans, sysmem, textvars, thumbnail, transitions, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -47,7 +47,7 @@ def needs_renderer(proj):
     reaching out of its frame or 0 wide or high (MLT divides by its size), or a component's clip with values of its own (MLT would show
     the component's), or has rounded corners (圓角), or is 只當遮罩 (MLT would draw it). Also when
     files are missing (proj["missing"]): only this one draws the picture that stands for them."""
-    if proj.get("missing"):
+    if proj.get("missing") or stillspans.shows_clock(proj):      # (the clock runs on from when the export began: _pictures)
         return True
     if soundfx.used(proj):                      # processed sound: only audiomix makes it
         return True
@@ -448,6 +448,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
     writer = threading.Thread(target=write, name="export frames", daemon=True)
     writer.start()
     spent = waited = 0.0
+    clock = time.time()
     try:
         for i, f in enumerate(range(first, last + 1)):
             if cancelled():
@@ -456,7 +457,8 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
                 break                       # (ffmpeg's own message is below)
             t0 = time.time()
             readers.next_frame()
-            img = renderer.render(view, f, W, H, alpha=alpha)
+            with textvars.clock_at(clock + i / fps):          # (系統時間 goes on evenly, however fast it is drawn)
+                img = renderer.render(view, f, W, H, alpha=alpha)
             if on_picture:
                 on_picture(i, img)
             t1 = time.time()

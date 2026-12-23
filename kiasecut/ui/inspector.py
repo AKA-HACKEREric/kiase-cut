@@ -1708,7 +1708,6 @@ class Inspector(QWidget):
             else:
                 form.addRow(tr(r[1], "inspector"), self._param_row(group, *r))
 
-    live = False                                          # (KiaseLive: what is made is shown as it happens, so 系統時間 is offered)
     VAR_TIP = N_("在內容裡寫 [名稱] 放進這個值；浮點數 [名稱:.2f] 指定小數位數、時間 [名稱:mm:ss.SS] 指定格式；"
                  "\\[ 是一個 [ 字元")                                  # (shown with braces: _var_tip)
 
@@ -1775,10 +1774,9 @@ class Inspector(QWidget):
                     now = v.get("source") or ""
                     src = ComboBox()
                     for k, label in textvars.SOURCES.items():
-                        if k != "clock" or self.live or now == k:
-                            src.addItem(tr(label), k)
+                        src.addItem(tr(label), k)
                     src.setCurrentIndex(src.findData(now))
-                    src.setToolTip(tr("時間從哪裡來。持續時間：片段出現後過了多久；系統時間：電腦的時鐘。上面的秒數會加上去"))
+                    src.setToolTip(tr("時間從哪裡來。持續時間：片段出現後過了多久；系統時間：電腦的時鐘（匯出時從開始匯出的那一刻起走）。上面的秒數會加上去"))
                     src.activated.connect(lambda _i, cb=src, n=name, now=now: cb.currentData() != now and self._emit_now(
                         self.textVarAction, "set", (n, {"source": cb.currentData()})))
                     self.widgets[(group, "source")] = src

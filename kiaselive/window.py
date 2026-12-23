@@ -74,7 +74,6 @@ class LiveWindow(MainWindow):
     # -- what is not here ---------------------------------------------------------------------------------
     def _menus(self):
         texts.add()
-        self.inspector.live = True
         super()._menus()
         hidden, kept = {tr(t) for t in HIDDEN}, {tr(t) for t in KEPT_OF_PLAY}
 

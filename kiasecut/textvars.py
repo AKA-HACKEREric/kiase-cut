@@ -15,7 +15,8 @@ text      words (held to the next keyframe)     as typed
 
 A time with a "source" runs by itself, value seconds ahead of it (SOURCES):
 elapsed   how long the clip has shown (HH, H: as hh, h)
-clock     the computer's clock, by the tokens of format_clock - for what is shown live (KiaseLive): elsewhere it is the moment it is drawn
+clock     the computer's clock, by the tokens of format_clock - the moment it is drawn; an export's runs on from
+            when it began (clock_at)
 
 \\{ shows a { as it is (so does a {name} with no such variable)."""
 import re
@@ -186,6 +187,11 @@ RUNNING = ("elapsed", "clock")
 def runs(tx):
     """Whether its words change by themselves (a time with a source)."""
     return any(v.get("kind") == "time" and v.get("source") in RUNNING for v in variables(tx or {}))
+
+
+def shows_clock(tx):
+    """Whether its words are of the computer's clock: other ones each time the same moment is drawn."""
+    return any(v.get("kind") == "time" and v.get("source") == "clock" for v in variables(tx or {}))
 
 
 def animated(tx):

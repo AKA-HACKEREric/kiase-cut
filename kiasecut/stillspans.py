@@ -167,6 +167,24 @@ def _mask_still(m):
     return True                                      # (a shape, a path, a picture; 軌道: its clips are on the level and count there)
 
 
+def shows_clock(view):
+    """Whether something in a view shows the computer's clock (系統時間): the same moment of it is another picture each time."""
+    kept, seen = view.get("compounds") or {}, set()
+
+    def look(tracks):
+        for t in tracks or ():
+            for c in t["clips"]:
+                if textvars.shows_clock(c.get("text")):
+                    return True
+                for k in [c.get("compound") or c] + [kept.get(h["compound_id"]) for h in project.compound_holders(c)]:
+                    if k and id(k) not in seen:
+                        seen.add(id(k))
+                        if look(k.get("tracks")):
+                            return True
+        return False
+    return look(view.get("tracks"))
+
+
 OWN_NAMES = {"time", "progress", "duration", "value", "input"}       # (what an expression reads that stands still in a still picture)
 
 
