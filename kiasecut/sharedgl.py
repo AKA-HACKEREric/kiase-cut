@@ -51,7 +51,19 @@ def configure_application():
     fmt = QSurfaceFormat()
     fmt.setVersion(3, 3)
     fmt.setProfile(QSurfaceFormat.CoreProfile)
+    if _on_wayland():
+        # (the UI thread does not wait for the screen after each paint of the window: while playing it stood still 11 ms of every
+        # 16. Nothing tears on Wayland: the compositor shows whole frames only. Elsewhere the wait stays)
+        fmt.setSwapInterval(0)
     QSurfaceFormat.setDefaultFormat(fmt)
+
+
+def _on_wayland():
+    """Whether Qt is going to use Wayland (asked before the QApplication: its platform is not known yet)."""
+    if not sys.platform.startswith("linux"):
+        return False
+    asked = os.environ.get("QT_QPA_PLATFORM", "").split(";")[0].split(":")[0].strip().lower()
+    return asked.startswith("wayland") if asked else bool(os.environ.get("WAYLAND_DISPLAY"))
 
 
 def widget_format():
