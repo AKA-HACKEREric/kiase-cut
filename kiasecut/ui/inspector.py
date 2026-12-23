@@ -2711,6 +2711,8 @@ class Inspector(QWidget):
             for f in ("stroke_dash_len", "stroke_dash_gap", "stroke_dash_offset", "stroke_cap"):
                 if f in rows:
                     form.setRowVisible(rows[f], dashed)
+            if "stroke_line_cap" in rows:                         # (dashes have ends of their own: 虛線端點)
+                form.setRowVisible(rows["stroke_line_cap"], not dashed)
         if form is not None:                                      # (an end mark's size: only when there is one)
             for end in ("start", "end"):
                 if f"stroke_{end}_size" in rows:

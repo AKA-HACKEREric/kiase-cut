@@ -1254,7 +1254,7 @@ class Renderer:
         fill = vector.paint_of(q, "fill", sw, sh) if q.get("fill", True) else None
         stroke = vector.paint_of(q, "stroke", sw, sh) if assets.stroked(q) else None
         return vector.Layer(path, fill, stroke, float(q.get("stroke", 0.0)) if stroke else 0.0, q.get("join", "miter"),
-                            q.get("stroke_align", "inside"), dashes.of(q))
+                            q.get("stroke_align", "inside"), dashes.of(q), cap=q.get("stroke_line_cap", "butt"))
 
     PATHFX_MAX = 4.0                  # (the picture of a shape under a 路徑效果 holds its outline: at most this many times its longer side (or the canvas height) from the middle)
 

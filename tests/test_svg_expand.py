@@ -96,6 +96,13 @@ class ExpandSvg(Base):
                   '<line x1="20" y1="100" x2="90" y2="100" stroke="#000" stroke-width="12" stroke-linecap="round"/>'
                   '<g transform="scale(2 .7)"><circle cx="80" cy="120" r="20" fill="#fc0" stroke="#000" stroke-width="6"/></g>')
 
+    def test_round_and_square_ends_stay_lines(self):
+        g, *_ = self.same('<g fill="none" stroke="#d02060" stroke-width="12" stroke-linecap="round"><path d="M20 20L60 90L100 20"/>'
+                          '<path d="M120 30H180" stroke-linecap="square"/><path d="M150 80h.01"/></g><path d="M5 5h0" stroke="red"/>')
+        a = [k["asset"] for k in project.walk_clips(g["tracks"]) if k.get("asset")]
+        self.assertEqual([(q["stroke_on"], q["fill"], q["stroke_line_cap"]) for q in a],
+                         [(True, False, "round"), (True, False, "square"), (True, False, "round")])
+
     def test_a_curve_of_two_points_closes(self):
         self.same('<path d="M50 20C120 20 120 100 50 100C-10 100 -10 20 50 20Z" transform="translate(40 0)" fill="#fc0" stroke="#000" stroke-width="5"/>')
 

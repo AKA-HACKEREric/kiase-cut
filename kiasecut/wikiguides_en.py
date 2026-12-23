@@ -354,7 +354,9 @@ With two or more selected, "Space evenly" makes the gaps between neighboring cli
 <p>Right-click ▸ Convert to path: shapes and text become path clips (text becomes the outlines of its letters and can no longer be retyped). Timing, mask, effects, blend mode and opacity carry over.</p>
 <h3>Expand SVG</h3>
 <p>Right-click an SVG picture ▸ Expand SVG: it becomes a group in the same place, looking the same, with every shape a path clip whose points and colors can be edited. The SVG's own groups are kept. Timing, position, keyframes, mask and effects stay on the group.
-Parts that cannot be shapes, such as text, photos and filters, each stay an SVG picture in their place (the status bar says how many). Lines with round ends become filled outlines, so their width can no longer be changed as a number.</p>
+Parts that cannot be shapes, such as text, photos and filters, each stay an SVG picture in their place (the status bar says how many). Line ends (flat, round, square) are kept too; only lines that were stretched one way become filled outlines, so their width can no longer be changed as a number.</p>
+<h3>Line ends</h3>
+<p>The two ends of an open path can be <b>flat</b> (stopping exactly at the end point), <b>round</b> or <b>square</b> (reaching half the line's width further): choose "Line ends" with the outline settings in Properties. An end with an arrow mark shows the mark instead; for dashed lines, "Dash ends" is used.</p>
 <h3>Path masks</h3>
 <p>A clip's own mask can also be a pen path: press "Edit mask" in the Mask panel (or {{key:edit.mask_edit|Shift+M}}), move the mouse over the preview and press {{key:preview.pen|P}} to draw on the selected clip (click for a corner point, hold and drag for a smooth one, click the first point to close, Enter or Esc to finish). The result is that clip's mask, and no new clip is made.</p>
 <ul>

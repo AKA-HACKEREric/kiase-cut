@@ -4,9 +4,8 @@ pen can edit, the document's own groups groups in it.
 read(text, place) goes through the document and gives a tree of items, bottom first, in canvas px (place: the document's units to
 canvas px); expand() puts them in a clip's place. How each thing arrives:
 
-  path, rect, circle, ellipse, line, polyline, polygon   a 路徑: fill and stroke colours, linear and radial gradients, dashes, corners.
-                     A line with round or square ends, or stretched one way, is the outline of that line, filled (a 路徑 has flat
-                     ends only); a fill whose overlaps are not holes (nonzero), where that shows, is one outline
+  path, rect, circle, ellipse, line, polyline, polygon   a 路徑: fill and stroke colours, linear and radial gradients, dashes, corners,
+                     ends. A line stretched one way is the outline of that line, filled; a fill whose overlaps are not holes (nonzero), where that shows, is one outline
   g, a, use, symbol  a group, when there is more than one thing in it; its opacity and blend mode are the group's
   clip-path, and a mask that is one white shape   the group's mask (left out where it cuts nothing: many programs clip to the frame)
   <style>            its rules, as far as a selector is made of names, classes, ids, "a b" and "a > b"
@@ -52,12 +51,12 @@ class Keep(Exception):
 
 
 class Item:
-    """One thing of the document. kind "shape": path, fill, stroke (a colour (r, g, b, a), a Gradient or None), width, join, align,
+    """One thing of the document. kind "shape": path, fill, stroke (a colour (r, g, b, a), a Gradient or None), width, join, cap, align,
     dash (length, gap, offset, cap) or None; "group": items; "picture": text (an SVG document), rect. All: name, opacity, blend; a group's
     cut: the outline it is cut to (a QPainterPath) or None."""
 
     def __init__(self, kind, name="", **kw):
-        self.kind, self.name, self.opacity, self.blend, self.cut = kind, name, 1.0, None, None
+        self.kind, self.name, self.opacity, self.blend, self.cut, self.cap = kind, name, 1.0, None, None, "butt"
         self.__dict__.update(kw)
 
     def bounds(self):
@@ -340,7 +339,7 @@ class Reader:
             a, b = math.hypot(tf.m11(), tf.m12()), math.hypot(tf.m21(), tf.m22())
             even = abs(a - b) <= 0.01 * max(a, b) and abs(tf.m11() * tf.m21() + tf.m12() * tf.m22()) <= 0.01 * a * b
             cap = s["stroke-linecap"]
-            if (cap in ("round", "square") and not dash and _has_ends(own)) or not even:
+            if not even:
                 if dash:
                     raise Keep(tr("虛線"))
                 fine = 4 * k                                    # (worked out larger than it shows: Qt makes curves of lines for it, as fine as its units)
@@ -352,8 +351,9 @@ class Reader:
                 ring = pen.createStroke(QTransform.fromScale(fine, fine).map(own))
                 ring.setFillRule(Qt.WindingFill)
                 line = Item("shape", path=(QTransform.fromScale(1 / fine, 1 / fine) * tf).map(ring.simplified()), fill=stroke, stroke=None, width=0.0, join="miter", align="center", dash=None)
-            else:
+            elif subpaths(path):
                 line = Item("shape", path=path, fill=None, stroke=stroke, width=width * k, join=join, align="center", dash=dash)
+                line.cap = cap if cap in ("round", "square") and not dash else "butt"
         if fill:
             out.append(Item("shape", path=body, fill=fill, stroke=None, width=0.0, join=join, align="center", dash=None))
         if line is not None:
@@ -690,20 +690,6 @@ def _is_box(path):
         len({(abs(p.x - r.left()) < e, abs(p.y - r.top()) < e) for p in pts}) == 4
 
 
-def _has_ends(path):
-    """Whether any outline of path is open (or a dot): its ends show the line's caps."""
-    first = last = None
-    n = path.elementCount()
-    for i in range(n + 1):
-        e = path.elementAt(i) if i < n else None
-        if e is None or e.type == QPainterPath.MoveToElement:
-            if first is not None and math.hypot(first.x - last.x, first.y - last.y) > 1e-9 * max(1.0, abs(first.x), abs(first.y)):
-                return True
-            first = e
-        last = e
-    return False
-
-
 def _holes_shown(path):
     """path (canvas px) as an even-odd one that covers the same: itself when it does so already, else the outline of what its nonzero rule fills."""
     if path.fillRule() == Qt.OddEvenFill:
@@ -834,6 +820,7 @@ class Builder:
                           pre + "_stops": [[at, list(c)] for at, c in paint.stops], pre + "_ggeo": geo})
             elif paint:
                 p[key] = list(paint)
+        p["stroke_line_cap"] = i.cap
         if i.dash:
             length, gap, offset, cap = i.dash
             p.update(stroke_dash="dash", stroke_dash_len=length, stroke_dash_gap=gap, stroke_dash_offset=offset, stroke_cap=cap)
