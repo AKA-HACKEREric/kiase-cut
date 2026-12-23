@@ -352,6 +352,9 @@ With two or more selected, "Space evenly" makes the gaps between neighboring cli
 <p>Select two or more shapes or paths and use Edit ▸ Path operations (or right-click) to <b>union, subtract, intersect or exclude</b> them; you get a new path clip that replaces the originals (one undo step). The lowest one is the base: subtracting takes the ones above away from it. With curved shapes such as circles and stars, the result becomes many short straight segments.</p>
 <h3>Convert to path</h3>
 <p>Right-click ▸ Convert to path: shapes and text become path clips (text becomes the outlines of its letters and can no longer be retyped). Timing, mask, effects, blend mode and opacity carry over.</p>
+<h3>Expand SVG</h3>
+<p>Right-click an SVG picture ▸ Expand SVG: it becomes a group in the same place, looking the same, with every shape a path clip whose points and colors can be edited. The SVG's own groups are kept. Timing, position, keyframes, mask and effects stay on the group.
+Parts that cannot be shapes, such as text, photos and filters, each stay an SVG picture in their place (the status bar says how many). Lines with round ends become filled outlines, so their width can no longer be changed as a number.</p>
 <h3>Path masks</h3>
 <p>A clip's own mask can also be a pen path: press "Edit mask" in the Mask panel (or {{key:edit.mask_edit|Shift+M}}), move the mouse over the preview and press {{key:preview.pen|P}} to draw on the selected clip (click for a corner point, hold and drag for a smooth one, click the first point to close, Enter or Esc to finish). The result is that clip's mask, and no new clip is made.</p>
 <ul>
@@ -411,6 +414,7 @@ A group's effects, mask and blend mode act on the whole group.
 <li>To take one apart, right-click ▸ Expand onto timeline ({{key:edit.expand_compound|Alt+Shift+G}}): the clips inside go back onto the tracks around it, with its position, size, opacity, speed and trimmed ends worked into each of them, so it looks as it did. While something else uses the same compound, copies come out and the other place is not affected.
 The compound clip's own effects, mask and blend mode are left behind (the status bar says which); what the edge of its canvas cut off can now be seen; if it is rotated, flipped or has keyframes, remove those first.</li>
 <li>The Compound panel (This project) lists every timeline and compound in the project; drag one onto the timeline to use it again. Press "My Library" to see those saved in the Library.</li>
+<li>A still clip can be saved as a picture: right-click ▸ Export still clip picture (several can be selected). With the format <b>SVG (vector)</b>, shapes and text stay vectors and are sharp at any size. Layers SVG cannot draw, such as photos, videos and effects, are embedded as pictures, and a list of them is shown afterwards. With "Text to outlines" on it looks the same on every computer; off, the text can still be edited in other programs.</li>
 <li>Right-click ▸ Save to Library to use it in other projects (good for transitions, titles and lower thirds).</li>
 <li>Timelines are compounds too: the tabs above are the open ones, and "+" adds one. Any compound can be opened in a tab of its own (right-click ▸ Open in a new tab) or dragged into another. "Export" exports the tab you are looking at.</li>
 </ul>"""),

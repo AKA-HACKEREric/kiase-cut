@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from .. import assets, edit, fx, library, project, render, textvars, userlib, vector
 from ..i18n import tr
+from ..importers import svg as svgfile
 from . import pentool
 from .window_common import many
 
@@ -166,6 +167,27 @@ class PathsWindow:
             done += 1
         if not done:
             self.statusBar().showMessage(tr("轉成路徑：只能轉形狀和文字"), 4000)
+
+    def expand_svg(self, cid=None):
+        """展開 SVG: the selected clips that show an SVG file (cid: the clip right-clicked - all the selected ones when it is one of
+        them) each become a group of its shapes, in their place (importers/svg.py). What stays a picture is said in the status bar."""
+        ids = [c["id"] for c in self.selected_clips_of(svgfile.can_expand)]
+        if cid is not None and cid not in ids:
+            ids = [cid]
+        if not self.proj or not ids:
+            self.statusBar().showMessage(tr("先選取 SVG 圖片"), 3000)
+            return
+        done = self.apply_root("展開 SVG", lambda root: svgfile.expand_many(root, self.container(root), ids, self.asset_media_dir()))
+        if not done:
+            return
+        groups, kept, left = done
+        self._select_new(groups)
+        say = []
+        if kept:
+            say.append(tr("{n} 個部分不能變成形狀，留成圖片（{why}）").format(n=len(kept), why=tr("、").join(dict.fromkeys(why for _n, why in kept))))
+        if left:
+            say.append(tr("群組沒有這些，沒有帶過去：{what}").format(what=tr("、").join(left)))
+        self.statusBar().showMessage(tr("已展開。{notes}").format(notes=tr("；").join(say)), 9000 if say else 3000)
 
     def path_boolean(self, op, name):
         """路徑運算 (非破壞性): the selected shapes / texts / boolean groups (two or more) go into a new boolean group, drawn

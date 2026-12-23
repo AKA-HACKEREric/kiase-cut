@@ -50,7 +50,7 @@ from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transiti
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
 from ..i18n import N_, tr
 from .. import interchange
-from ..importers import kdesign
+from ..importers import kdesign, svg as svgfile
 from .clip_sound import ClipSound, EffectsHost
 from .assets_panel import AssetsPanel
 from . import colorpick, winmenu
@@ -1168,6 +1168,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lp.replaceDropped.connect(self.replace_source)
         lp.renameRequested.connect(lambda cid: self.on_clip_action("rename", cid))
         lp.actionRequested.connect(self.layer_action)
+        lp.expands_svg = True
         lp.paramBind.connect(self.layer_param_bind)
         lp.paramUnbind.connect(self.unbind_params)
         lp.paramAction.connect(self.layer_param_action)
@@ -3719,6 +3720,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             if booleans:
                 m.addAction(tr("轉成路徑") + (tr("（{n} 個）").format(n=len(booleans)) if len(booleans) > 1 else "")).triggered.connect(
                     lambda _=False, g=booleans: self.flatten_booleans(g))
+            if self.selected_clips_of(svgfile.can_expand):
+                m.addAction(tr("展開 SVG")).triggered.connect(lambda: self.expand_svg())
             if len(self.selected_clips_of(project.boolean_operand)) >= 2 or booleans:
                 sub = m.addMenu(tr("路徑運算"))
                 for name, op in pentool.OPS:
@@ -3979,6 +3982,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.ungroup(cid)
         elif action == "expand":
             self.expand_compound(cid)
+        elif action == "expand_svg":
+            self.expand_svg(cid)
         elif action == "group_matte":
             self.toggle_group_matte([cid])
         elif action == "group_anchor":

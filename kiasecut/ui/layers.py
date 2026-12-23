@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QLa
 from .. import theme
 from .. import assets, components, edit, fonts, project, shortcuts
 from ..i18n import tr
+from ..importers import svg as svgfile
 from .params import ParamList, bound_tip, clip_name, param_menu
 from .timeline import FX_MIME, MEDIA_MIME, group_menu
 from . import inplace
@@ -649,6 +650,7 @@ class LayerPanel(QWidget):
     # the menu's items a key does too (shortcuts.hint). 上移 / 下移 and 複製 have none: Ctrl+↑ / ↓ and 建立副本 do something else here
     menu_keys = {"rename": "edit.rename", "group": "edit.group", "delete": "edit.delete", "hidden": "play.hide_track",
                  "locked": "play.lock_track"}
+    expands_svg = False                          # 展開 SVG is in the menu (the window does it: "expand_svg")
     inner_flags = False                          # the keys of hidden / locked work on a layer inside a group too (else: on the group's row)
 
     def _menu(self, where):
@@ -675,6 +677,8 @@ class LayerPanel(QWidget):
                 act.setChecked(now == {op})
         if booleans:
             shortcuts.hint(menu.addAction(tr("轉成路徑"), lambda: self.actionRequested.emit("flatten")), keys.get("flatten"))
+        if self.expands_svg and any(svgfile.can_expand(c) for c in picked):
+            menu.addAction(tr("展開 SVG"), lambda: self.actionRequested.emit("expand_svg"))
         if level is not None:                               # 移入群組: one of the picture's groups
             ids = {it.data(ROLE) for it in items}
             skip = set(ids)
