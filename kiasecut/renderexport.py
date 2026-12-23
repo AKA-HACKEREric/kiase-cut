@@ -10,6 +10,7 @@ Every export format but MP4 / H.264 comes here too (formats.py): HEVC, ProRes, t
 MOVs, WebM, GIF, picture sequences, sound alone; and the stems: each track's sound in a
 file of its own, or as one more sound stream of the video.
 """
+import contextlib
 import json
 import os
 import queue
@@ -228,6 +229,36 @@ STILL_FORMATS = (("PNG", ".png", True), ("JPEG", ".jpg", False), ("WebP", ".webp
                  ("TIFF", ".tif", True), ("BMP", ".bmp", False))      # (name, extension, can be transparent)
 
 
+SVG = ".svg"               # (beside STILL_FORMATS: not a picture but a drawing - svg_still)
+
+
+def svg_still(view, t_us, out, scale=1.0, outlines=True, background=None, cache_dir=None):
+    """Save the moment t_us of a project-like view to out as an SVG (svgout.py): its shapes and texts stay vectors, what cannot is a
+    picture in it, scale times the size it has on the canvas. outlines: the texts as outlines, else words. Returns (the clips the
+    renderer could not draw, [(clip name, why)] of what became a picture)."""
+    from . import svgout
+    size = max(1, round(view["width"] * scale)), max(1, round(view["height"] * scale))
+    with _still_renderer(view, size, out, cache_dir) as renderer:
+        text, notes = svgout.svg_text(view, t_us, scale, renderer, outlines, background)
+        svgout.write(out, text)
+        return list(renderer.errors), notes
+
+
+@contextlib.contextmanager
+def _still_renderer(view, size, out, cache_dir):
+    """A renderer for one picture of view, size (w, h) big, with the video pictures it needs; closed at the end."""
+    video = _Video(view["fps"], *size)
+    if soundmeter.wanted(view):
+        soundmeter.require(view, cache_dir or os.path.dirname(os.path.abspath(out)))
+    renderer = glrender.make(video) if gpu.enabled else render.Renderer(video)
+    renderer.cache_dir = cache_dir
+    try:
+        yield renderer
+    finally:
+        video.close()
+        renderer.close()
+
+
 def still(view, t_us, size, out, alpha=True, background=None, quality=92, cache_dir=None):
     """Draw the moment t_us of a project-like view at size (w, h) and save it to out (its
     extension picks the format): on a transparent background with alpha (where the format
@@ -235,18 +266,8 @@ def still(view, t_us, size, out, alpha=True, background=None, quality=92, cache_
     not draw are returned."""
     from PySide6.QtGui import QColor, QPainter
     W, H = size
-    video = _Video(view["fps"], W, H)
-
-    if soundmeter.wanted(view):
-        soundmeter.require(view, cache_dir or os.path.dirname(os.path.abspath(out)))
-    renderer = glrender.make(video) if gpu.enabled else render.Renderer(video)
-    renderer.cache_dir = cache_dir
-    try:
-        frame = round(t_us * view["fps"] / US)
-        img = renderer.render(view, frame, W, H, alpha=True)
-    finally:
-        video.close()
-        renderer.close()
+    with _still_renderer(view, size, out, cache_dir) as renderer:
+        img = renderer.render(view, round(t_us * view["fps"] / US), W, H, alpha=True)
     ext = os.path.splitext(out)[1].lower()
     keeps = next((a for _n, e, a in STILL_FORMATS if e == ext or (ext == ".jpeg" and e == ".jpg")), False)
     if not (alpha and keeps):

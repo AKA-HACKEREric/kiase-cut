@@ -268,10 +268,7 @@ def _transform(text):
     """QTransform of an SVG transform list."""
     tf = QTransform()
     for name, args in re.findall(r"(\w+)\s*\(([^)]*)\)", text or ""):
-        try:
-            a = [float(x) for x in re.split(r"[\s,]+", args.strip()) if x]
-        except ValueError:
-            continue
+        a = [float(x) for x in _NUM.findall(args)]        # ("-1-1" is two numbers)
         if name == "matrix" and len(a) == 6:
             m = QTransform(a[0], a[1], a[2], a[3], a[4], a[5])
         elif name == "translate" and a:
@@ -486,24 +483,26 @@ def _family(path):
     return _fonts[path]
 
 
-def text_layers(spec, canvas_h=1080):
-    """The glyph outlines of a text spec (the text tool's fields) as one layer centred on the text box's middle: every glyph where
-    textlayout.py puts it (the same lines, wrapping, alignment and spacing), its outline from the font."""
+def text_runs(spec, canvas_h=1080):
+    """(runs, layout) of a text spec: [(QPainterPath, colour (0 - 255 RGBA))] - the glyph outlines of each colour its letters
+    have, centred on the text box's middle, not slanted yet (italic_deg) - and the textlayout._layout they were placed by."""
     from . import textlayout
     lay = textlayout._layout(spec, 1.0, canvas_h)
-    shear = math.tan(math.radians(spec.get("italic_deg", 0.0) or 0.0))
     fw, align = lay["fw"], spec.get("align") or "center"
-    out = QPainterPath()
-    out.setFillRule(Qt.WindingFill)
+    runs = {}
     fonts = {}
     for li, (glyphs, lw) in enumerate(lay["lines"]):
         ox = {"left": -fw / 2, "justify": -fw / 2, "right": fw / 2 - lw}.get(align, -lw / 2)
         spread = (fw - lw) / (len(glyphs) - 1) if align == "justify" and li < len(lay["lines"]) - 1 and len(glyphs) > 1 else 0.0
         ox += textlayout.line_slant(spec, lay, li)
         base = lay["ct"] + lay["ext_top"] + lay["lead"][li] + lay["asc"]
-        for gi, (gx, ch, f, _rgba, _adv) in enumerate(glyphs):
+        for gi, (gx, ch, f, rgba, _adv) in enumerate(glyphs):
             if not ch.strip():
                 continue
+            out = runs.get(rgba)
+            if out is None:
+                out = runs[rgba] = QPainterPath()
+                out.setFillRule(Qt.WindingFill)
             # the outlines come from the very file the glyph is drawn with: a family name picks whichever file of that name
             # Qt found first (another weight, an older copy, the system's), not this one
             raw = _face(textlayout.face_name(f)) if f.path else None
@@ -522,6 +521,18 @@ def text_layers(spec, canvas_h=1080):
                     font.setFamily(fam)
                 font.setPixelSize(max(1, round(f.size)))
             out.addText(ox + gx + gi * spread, base, font, ch)
+    return [(path, rgba) for rgba, path in runs.items()], lay
+
+
+def text_layers(spec, canvas_h=1080):
+    """The glyph outlines of a text spec (the text tool's fields) as one layer centred on the text box's middle: every glyph where
+    textlayout.py puts it (the same lines, wrapping, alignment and spacing), its outline from the font."""
+    from . import textlayout
+    shear = math.tan(math.radians(spec.get("italic_deg", 0.0) or 0.0))
+    out = QPainterPath()
+    out.setFillRule(Qt.WindingFill)
+    for path, _rgba in text_runs(spec, canvas_h)[0]:
+        out.addPath(path)
     if shear:
         out = QTransform(1, 0, -shear, 1, 0, 0).map(out)
     col = spec.get("color") or (1.0, 1.0, 1.0, 1.0)
