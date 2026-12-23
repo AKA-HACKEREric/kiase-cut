@@ -50,7 +50,7 @@ from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transiti
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
 from ..i18n import N_, tr
 from .. import interchange
-from ..importers import kdesign
+from ..importers import kdesign, svg as svgfile
 from .clip_sound import ClipSound, EffectsHost
 from .assets_panel import AssetsPanel
 from . import colorpick, winmenu
@@ -541,6 +541,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         ins.paramUnbindRequested.connect(self.unbind_params)
         ins.exprRequested.connect(self.ask_prop_expr)
         ins.menu_extender = self.number_menu
+        ins.obsPicked.connect(lambda ids, what: self.apply_each("換 OBS 來源", lambda lvl, cid: edit.set_obs(lvl, cid, what), ids))
         ins.vizEdited.connect(lambda ids, fields: self.apply_each("Audio Visualizer", lambda lvl, cid: edit.set_viz(lvl, cid, **fields), ids,
                                                                    merge=("viz", tuple(ids), tuple(sorted(fields)))))
         ins.exprChosen.connect(lambda ids, prop, text: self.set_prop_exprs("綁定全局參數", ids, prop, text))
@@ -1168,6 +1169,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lp.replaceDropped.connect(self.replace_source)
         lp.renameRequested.connect(lambda cid: self.on_clip_action("rename", cid))
         lp.actionRequested.connect(self.layer_action)
+        lp.expands_svg = True
         lp.paramBind.connect(self.layer_param_bind)
         lp.paramUnbind.connect(self.unbind_params)
         lp.paramAction.connect(self.layer_param_action)
@@ -3281,7 +3283,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """AI 去背…: the selected picture or video clip's subject cut out (matting.py) and put in as the clip's 路徑 mask (one frame: the
         playhead's; or the whole clip as path keyframes); the path is then open for the pen, to be adjusted by hand."""
         clip = next((c for c in self.timeline.selected_clips_primary_first()
-                     if c["type"] in ("image", "video") and c.get("media") and not c.get("asset") and not c.get("viz")), None)
+                     if c["type"] in ("image", "video") and c.get("media") and not c.get("asset") and not c.get("viz") and not c.get("obs")), None)
         if not self.proj or clip is None:
             self.statusBar().showMessage(tr("先在時間軸上選取一個圖片或影片片段"), 3000)
             return
@@ -3719,6 +3721,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             if booleans:
                 m.addAction(tr("轉成路徑") + (tr("（{n} 個）").format(n=len(booleans)) if len(booleans) > 1 else "")).triggered.connect(
                     lambda _=False, g=booleans: self.flatten_booleans(g))
+            if self.selected_clips_of(svgfile.can_expand):
+                m.addAction(tr("展開 SVG")).triggered.connect(lambda: self.expand_svg())
             if len(self.selected_clips_of(project.boolean_operand)) >= 2 or booleans:
                 sub = m.addMenu(tr("路徑運算"))
                 for name, op in pentool.OPS:
@@ -3979,6 +3983,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.ungroup(cid)
         elif action == "expand":
             self.expand_compound(cid)
+        elif action == "expand_svg":
+            self.expand_svg(cid)
         elif action == "group_matte":
             self.toggle_group_matte([cid])
         elif action == "group_anchor":
@@ -4818,7 +4824,9 @@ def add_mask_ghost(view, cid, opacity, effect=None):
     look(view["tracks"])
 
 
-def run(argv):
+def run(argv, window=None):
+    """The program. window: another program's own window class made of this one (KiaseLive's editor), which opens what it is to show
+    itself, in start(argv): no start-up picture, project manager or recovery then."""
     i18n.set_language(ui_language())                # (before any widget gets its text)
     if sys.platform.startswith("linux"):
         # Qt 6.12's own PipeWire sound output crashed the program as playing started (in
@@ -4843,14 +4851,15 @@ def run(argv):
     if sys.platform == "win32":                      # the task bar groups KiaseCut's windows as its own, with its logo (before the first window), not as python.exe's
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("KiaseCut.KiaseCut")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(window.APP_ID if window else "KiaseCut.KiaseCut")
         except Exception:
             pass
     app = QApplication(argv)
     name_application(app)                            # its data folder is "kiasecut" however the program was started
     glcurrent.install(app)                           # Qt's current GL context stays known after the program's own GL work (glcurrent.py)
     qtlang.install(app)                              # Qt's own texts (OK / Cancel / Yes…) in the interface's language
-    splash.show()                                    # 啟動畫面 (splash.py)
+    if window is None:
+        splash.show()                                # 啟動畫面 (splash.py)
     splash.step(0, "Starting")
     if direct:
         try:
@@ -4883,7 +4892,7 @@ def run(argv):
     if logo.path("kiase-cut"):
         app.setWindowIcon(QIcon(logo.path("kiase-cut")))
     startup_window = len(argv) > 1
-    win = MainWindow()
+    win = (window or MainWindow)()
     inputstate.install(win)                          # Ctrl+Alt+Shift+R: lets go of what holds the mouse (inputstate.py)
     closedwindows.install(win)                       # closed dialogs and context menus nothing holds any more are deleted (closedwindows.py)
     if sys.platform == "android":
@@ -4897,6 +4906,10 @@ def run(argv):
         splash.finish(win)                           # (the picture stays on top: it would hide the message)
         if not androidfs.request_all_files():        # (the settings page opens by itself; by hand only when it cannot)
             QMessageBox.information(win, tr("需要權限"), tr(androidfs.HOW_TO_ALLOW))
+
+    if window is not None:
+        win.start(argv)
+        return app.exec()
 
     def go():                                        # (with 多欣賞幾秒 the window waits for the start-up picture)
         if startup_window:

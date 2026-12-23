@@ -471,4 +471,8 @@ TEXTS = {
     "選到的文字，更多外框不一樣": "The selected texts have different extra outlines",
     "＋ 新增外框": "+ Add outline",
     "把轉場拖到兩個片段的接點上": "Drag the transition onto the junction of two clips",
+    "undo|換 OBS 來源": "Change OBS source",
+    "OBS 物件": "OBS object",
+    "沒有選來源": "No source chosen",
+    "這不是 OBS 物件": "This is not an OBS object",
 }

@@ -91,7 +91,7 @@ class Flattener:
             else:
                 self.warn(N_("形狀、路徑、模型和其他 KiaseCut 自己的片段"))
             return None
-        if c.get("asset") or c.get("viz"):
+        if c.get("asset") or c.get("viz") or c.get("obs"):
             self.warn(N_("內建素材"))
             return None
         m = c.get("media") or {}

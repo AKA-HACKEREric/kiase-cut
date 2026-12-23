@@ -91,6 +91,7 @@ class FilterDef:
         self.src_label = "圖像"                  # @source: what the main picture socket is called
         self.out_label = "圖像"                  # what the main output is called (@socket out - ...)
         self.socket_types = {}                   # @socket: {("in" / "out", name): type} - what a socket carries, as Blender types its sockets (none: a picture)
+        self.time_when = []                      # @time: the conditions its code reads the time under (none: whenever it says so)
         self.outputs = []                        # @output: [(name, label)] pictures a node gives (output_index tells which is drawn); none: one
         self.pixelwise = False                   # @pixelwise: a px of the result comes from that px of the picture alone, and a see-through px stays see-through:
         #                                          on a layer with one small thing on it only that part is worked out (glrender.GLRenderer._gl_chain)
@@ -1050,6 +1051,16 @@ def uniform_value(p, stored, t):
     return tuple(float(x) for x in v[:n])
 
 
+def by_place(d):
+    """Whether filter d reads pixels by their place on the card, so that it cannot work on a picture whose frame is only a part of
+    it (Engine.overscan) - unless it minds that itself (ov_margin_px)."""
+    code = d.code or ""
+    return "ov_margin_px" not in code and ("gl_FragCoord" in code or bool(_PICTURE_FETCH.search(code)))
+
+
+_PICTURE_FETCH = re.compile(r"texelFetch\s*\(\s*(?:source|original_|extra_|inp_\w+)\b")        # (not a filter's own table: @data)
+
+
 # -- the shader -------------------------------------------------------------------------------------
 PRELUDE = """#version 330
 uniform sampler2D source;
@@ -1066,7 +1077,7 @@ uniform sampler2D extra_;
 uniform vec2 pass_px;
 uniform vec2 src_px;
 uniform vec2 extra_px;
-uniform vec2 ov_scale;                              // (a node effect's 延伸範圍: the pictures are bigger than the frame; uv still runs 0 - 1 over the frame)
+uniform vec2 ov_scale;                              // (a node effect's 延伸範圍, the preview's 畫布外: the pictures are bigger than the frame; uv still runs 0 - 1 over the frame)
 uniform vec2 ov_off;
 uniform mat4 scene_m;                               // (a particle system in a 3D 場景: its own space to the scene camera's, and that camera's focal length in px - 0: not in one)
 uniform float scene_f;
@@ -1093,6 +1104,12 @@ bool in_picture(vec2 uv) {
     vec2 lo = -ov_off / ov_scale, hi = (1.0 - ov_off) / ov_scale;
     return all(greaterThanEqual(uv, lo)) && all(lessThanEqual(uv, hi));
 }
+// gl_FragCoord.xy, counted from the frame's corner (a random seed for each pixel that stays with the picture)
+uniform vec2 ov_dst_scale;
+uniform vec2 ov_dst_off;
+#ifndef VERTEX_STAGE
+vec2 frame_px_() { return gl_FragCoord.xy - floor(ov_dst_off / ov_dst_scale * pass_px + 0.5); }
+#endif
 // the margin in texels (src_px: the frame's)
 ivec2 ov_margin_px() { return ivec2(floor(ov_off / ov_scale * src_px + 0.5)); }
 %(params)s
@@ -1396,7 +1413,7 @@ def particle_sources(d, sampled=(), baked=()):
     pre = PRELUDE % {"params": _declarations(d, (), baked), "sampled": PARTICLE_COMMON + "\n" + sprite}
     code = d.code + (DEFAULT_SPRITE if not HAS_SPRITE.search(d.code) else "")
     vertex = pre.replace("#version 330\n", "#version 330\n#define VERTEX_STAGE 1\n", 1) \
-        .replace("in vec2 uv_;\nout vec4 fragColor;", "out vec2 uv_;\nin vec2 pos;\nuniform vec2 ov_dst_scale;\nuniform vec2 ov_dst_off;", 1)
+        .replace("in vec2 uv_;\nout vec4 fragColor;", "out vec2 uv_;\nin vec2 pos;", 1)
     return vertex + code + PARTICLE_VERTEX_MAIN, pre + code + PARTICLE_FRAGMENT_MAIN
 
 
@@ -1534,7 +1551,7 @@ class Engine:
     def __init__(self, mgl=None, ctx=None):
         self.window = None                    # (x0, y0, x1, y1) px of the full-size result: the last pass draws only there (glrender's static_live compounds)
         self.scene = None                     # (16 numbers of a mat4 by columns, focal px) while a particle system is drawn in a 3D 場景 (camera.scene_matrix)
-        self.overscan = None                  # (scale, offset) of the pictures read and of the one drawn, while a node effect with 延伸範圍 runs (nodegraph._evaluate)
+        self.overscan = None                  # (scale, offset) of the pictures read and of the one drawn, while a node effect with 延伸範圍 runs (nodegraph.evaluate) or the picture is more or less than the canvas (Renderer.framed)
         self.place = None                     # (9 numbers of a 3 x 3 matrix by columns: the picture's uv -> the clip's own frame's, its box's size in canvas px) while a clip's effects run (place_of)
         if ctx is None:
             mgl, ctx = make_context()

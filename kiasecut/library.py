@@ -220,7 +220,7 @@ def add_from_project(proj):
     seen = {it["path"] for it in lib(proj)["items"]}
     for c in project.all_clips(proj):
         m = c.get("media")
-        if not m or m["path"] in seen or in_user_library(m["path"]) or c.get("asset") or c.get("viz"):
+        if not m or m["path"] in seen or in_user_library(m["path"]) or c.get("asset") or c.get("viz") or c.get("obs"):
             continue
         seen.add(m["path"])
         kind = "audio" if c["type"] == "audio" else ("image" if c["type"] == "image" else "video")
@@ -593,7 +593,7 @@ def _outside(proj, root):
     each path once."""
     mroot = norm(mroot_of(root))
     todo = [(it["path"], folder_rel(proj, it["folder"]) if it.get("folder") else "") for it in lib(proj)["items"]]
-    todo += [(c["media"]["path"], assets.FOLDER if c.get("asset") or c.get("viz")              # (the program's own: back in 內建素材)
+    todo += [(c["media"]["path"], assets.FOLDER if c.get("asset") or c.get("viz") or c.get("obs")              # (the program's own: back in 內建素材)
               or os.path.basename(os.path.dirname(c["media"]["path"])) == assets.FOLDER else "")
              for c in project.all_clips(proj) if c.get("media")]
     sounds = []                                         # (sound effects' files: a convolver's impulse response)

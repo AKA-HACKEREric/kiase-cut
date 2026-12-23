@@ -99,7 +99,7 @@ SPECIAL = {
     (ng.SOURCE, "vector", "bend"): N_("路徑：把形狀彎到另一條路徑上，形狀的左右變成沿著路徑。"),
     (ng.SOURCE, "vector", "movepoints"): N_("路徑：把路徑自己的每個點推開（固定位移或雜訊），曲線的把手跟著點走。"),
     (ng.SOURCE, "vector", "vertices"): N_("路徑：取路徑自己的點（線和曲線的起點、終點），每個點畫成一個圓點。"),
-    (ng.SOURCE, "vector", "appearance"): N_("路徑：改一個矢量的填色、外框色、外框寬、轉角、外框位置和線型。"),
+    (ng.SOURCE, "vector", "appearance"): N_("路徑：改一個矢量的填色、外框色、外框寬、轉角、外框位置、線條端點和線型。"),
     (ng.SOURCE, "vector", "offset"): N_("路徑：把輪廓往外放大或往內縮小一個距離。"),
     (ng.SOURCE, "vector", "outline"): N_("路徑：把輪廓的外框變成一個有填色的形狀。"),
     (ng.SOURCE, "vector", "round"): N_("路徑：把輪廓的轉角磨成圓角。"),

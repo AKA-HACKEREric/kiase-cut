@@ -263,7 +263,7 @@ def separable(view, compounds=False):
                     return False
                 if not group and inner is None and c["type"] not in ("image", "text"):
                     return False
-                if c.get("blend", "normal") != "normal" or camera.is_clip(c) or lights.is_clip(c) or c.get("viz"):
+                if c.get("blend", "normal") != "normal" or camera.is_clip(c) or lights.is_clip(c) or c.get("viz") or c.get("obs"):
                     return False
                 if project.backdrop_of(c)[0]:
                     return False

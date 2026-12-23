@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw
 
 STYLES = (("實線", "solid"), ("虛線", "dash"), ("點線", "dot"), ("點劃線", "dashdot"))
 CAPS = (("圓頭", "round"), ("平頭", "butt"))
+LINE_CAPS = (("平頭", "butt"), ("圓頭", "round"), ("方頭", "square"))      # the ends of a solid line (線條端點)
 MARKERS = (("無", "none"), ("三角", "triangle"), ("箭頭", "arrow"), ("細箭頭", "thin"), ("燕尾", "swallow"), ("半箭頭", "harpoon"),
            ("圓點", "dot"), ("空心圓", "ring"), ("方塊", "square"), ("空心方塊", "box"), ("菱形", "diamond"), ("空心菱形", "hollow_diamond"),
            ("橫線", "bar"), ("斜槓", "slash"))           # the end marks of a line (箭頭端點: vector.ends_of draws them)

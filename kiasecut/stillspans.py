@@ -18,7 +18,7 @@ import json
 import math
 import re
 
-from . import components, curves, fx, project, rack, transitions
+from . import components, curves, fx, livepicture, project, rack, textvars, transitions
 
 US = 1_000_000
 INF = float("inf")
@@ -54,7 +54,7 @@ def _moves(x):
 
 
 _filter_still = {}
-_ctx = {"compounds": {}, "fps": 30.0}               # (the view frame_spans works on: the compounds a source or a mask names)
+_ctx = {"compounds": {}, "fps": 30.0, "apart": ()}               # (the view frame_spans works on: the compounds a source or a mask names)
 BIG = 1 << 50
 
 
@@ -118,9 +118,9 @@ def _effect_still(e):
         for nid, node in (g.get("nodes") or {}).items():
             t = node.get("type")
             if t == ng.FILTER:
-                from .nodegraph import valuenodes
-                if node.get("ref") in valuenodes.TIMED_REFS:
-                    return False                     # (日期時間, 時間線時間, 全局參數: what they give moves with the time)
+                from .nodegraph import timenodes, valuenodes
+                if node.get("ref") in valuenodes.TIMED_REFS + timenodes.TIMED:
+                    return False                     # (日期時間, 系統時間, 時間線時間, 全局參數: what they give moves with the time)
                 try:
                     d = fx.for_node(node)
                     own = {q.name: ng.bound_value(e.get("params") or {}, bound, nid, q.name, q.default) for q in d.params}
@@ -167,6 +167,40 @@ def _mask_still(m):
     return True                                      # (a shape, a path, a picture; 軌道: its clips are on the level and count there)
 
 
+def _clock_node(e):
+    """Whether node effect e has a node that reads the computer's clock (系統時間, 分離時間)."""
+    g = e.get("graph")
+    if not g or not re.search("nodes/time_(split|now)", json.dumps(g, default=str)):
+        return False
+    from . import nodegraph as ng
+    from .nodegraph import timenodes
+    try:
+        g = ng.flatten(g)
+        bound = ng.binds(g)
+        return any(timenodes.reads_clock(node.get("ref"), lambda n=nid: ng.bound_value(e.get("params") or {}, bound, n, "origin")) for nid, node in g["nodes"].items())
+    except Exception:
+        return True
+
+
+def shows_clock(view):
+    """Whether something in a view shows the computer's clock (系統時間) or a source of OBS (livepicture.py): the same moment of it
+    is another picture each time."""
+    kept, seen = view.get("compounds") or {}, set()
+
+    def look(tracks):
+        for t in tracks or ():
+            for c in t["clips"]:
+                if c.get("obs") or textvars.shows_clock(c.get("text")) or any(_clock_node(e) for e in c.get("effects") or ()):
+                    return True
+                for k in [c.get("compound") or c] + [kept.get(h["compound_id"]) for h in project.compound_holders(c)]:
+                    if k and id(k) not in seen:
+                        seen.add(id(k))
+                        if look(k.get("tracks")):
+                            return True
+        return False
+    return look(view.get("tracks"))
+
+
 OWN_NAMES = {"time", "progress", "duration", "value", "input"}       # (what an expression reads that stands still in a still picture)
 
 
@@ -187,14 +221,17 @@ def _linked(tracks, _seen=()):
 
 def _compound_still(comp):
     """A static compound is one picture: still unless an LFO swings it or a layer follows a global parameter."""
-    return bool(comp.get("static")) and not components.swings(comp) and not _linked(comp.get("tracks") or ())
+    return bool(comp.get("static")) and not components.swings(comp) and not _linked(comp.get("tracks") or ()) \
+        and not livepicture.asked(comp.get("tracks"))
 
 
 def _own_still(c):
     """Whether clip c itself (not what a compound shows) is the same at every moment."""
     t = c.get("type")
-    if t in ("video", "audio") or c.get("viz") or c.get("expr") or c.get("links") or (c.get("asset") or {}).get("family") == "particles":
+    if t in ("video", "audio") or c.get("viz") or c.get("obs") or c.get("expr") or c.get("links") or (c.get("asset") or {}).get("family") == "particles":
         return False                                 # (a particle object moves by itself)
+    if textvars.runs(c.get("text")) and c.get("id") not in _ctx["apart"]:
+        return False
     if _moves({k: v for k, v in c.items() if k not in LINKED + ("effects", "mask", "sound_effects", "eq", "channels")}):
         return False
     if not all(_effect_still(e) for e in c.get("effects") or ()):
@@ -306,10 +343,11 @@ def _first_frame_at(us, fps):
     return f
 
 
-def frame_spans(view, length=None, least=2):
-    """[(first, end)] frames of the view's still stretches, each at least `least` frames long."""
+def frame_spans(view, length=None, least=2, apart=()):
+    """[(first, end)] frames of the view's still stretches, each at least `least` frames long. apart: the ids of the texts whose words
+    may run by themselves (textvars.runs) all the same: whoever asks looks after those."""
     fps = float(view.get("fps") or 30.0)
-    _ctx["compounds"], _ctx["fps"] = view.get("compounds") or {}, fps
+    _ctx["compounds"], _ctx["fps"], _ctx["apart"] = view.get("compounds") or {}, fps, apart
     out = []
     for lo, hi, still in pieces(view.get("tracks") or [], fps):
         if not still:

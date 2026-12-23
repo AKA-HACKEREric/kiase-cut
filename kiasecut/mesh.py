@@ -272,7 +272,9 @@ def shape_contours(q):
         stroker, dash = QPainterPathStroker(), dashes.of(q)
         stroker.setWidth(float(q["stroke"]) * (1 if align == "center" or dash else 2))
         stroker.setJoinStyle({"round": Qt.RoundJoin, "bevel": Qt.BevelJoin}.get(q.get("join"), Qt.MiterJoin))
-        stroker.setCapStyle(Qt.FlatCap if dash and dash.cap == "butt" else Qt.RoundCap)
+        # (a solid line's ends have always been round in 3D: only 方頭 is another)
+        stroker.setCapStyle(Qt.FlatCap if dash and dash.cap == "butt" else
+                            Qt.SquareCap if not dash and q.get("stroke_line_cap") == "square" else Qt.RoundCap)
         line = dashes.painter_path(dashes.of_path(path, dash, float(q["stroke"]), align)) if dash else path
         ribbon = stroker.createStroke(line).simplified()
         if align != "center":

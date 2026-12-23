@@ -48,7 +48,7 @@ from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QImageReader, QPainter, QPainterPath, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
-from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, lfo, lights, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
+from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
 from .i18n import tr
 
 US = 1_000_000
@@ -398,6 +398,19 @@ def whole_or_near(vis, whole, step):
     return QRectF(x0, y0, x1 - x0, y1 - y0)
 
 
+def frame_in(frame, w, h, reach, vis, s):
+    """Renderer.frame of the layer a live group or compound is drawn in: where that layer would be if its level were drawn without
+    anything round the canvas. frame: the level's own (or None), w x h px its picture; reach(rect): the part of the group drawn
+    when rect of that picture shows; vis: the part that is; s: the layer's px per unit of them."""
+    if frame is None or frame[0] != (w, h):
+        return None
+    own = reach(frame[1])
+    if own.isEmpty():
+        return None
+    return (max(1, math.ceil(vis.width() * s)), max(1, math.ceil(vis.height() * s))), \
+        QRectF((own.left() - vis.left()) * s, (own.top() - vis.top()) * s, own.width() * s, own.height() * s)
+
+
 def pivot_choice(name):
     """A path node's 繞著 / 以此為中心 menu (nodegraph.ROTATE_ABOUT) as vector.pivot's about: True (the frame), "anchor" or False."""
     return {nodegraph.ROTATE_ABOUT[1]: True, nodegraph.ROTATE_ABOUT[2]: "anchor"}.get(name, False)
@@ -481,6 +494,8 @@ class Renderer:
         self.svg_log = None         # a list: every SvgDraw adds what it drew and how (layerpictures.Layered learns from it
         #                             which layers are one vector drawing, drawn again at another size without all this)
         self.square = False         # pictures shown larger than their own size: their pixels as squares (a design app's canvas)
+        self.frame = None           # ((w, h) of a picture being drawn on, QRectF where on it the frame is that effects go by: framed),
+        #                             when more or less than the canvas is drawn (margin, region); None: all of it
         self.outer = None           # (painter / layer, what is under it) of a 效果穿透 compound's layer
         self.clip_dur = None        # microseconds the outermost compound clip being drawn lasts (components.content)
         self.names = {}             # the names expressions read besides their own (the parameter rack)
@@ -732,7 +747,8 @@ class Renderer:
                                    num("dash_offset", 0.0), "round" if val("dash_round", True) else "butt")
             return vector.appearance(layers, col("fill_on", "fill"), col("stroke_on", "stroke"), None if w < 0 else w,
                                      join() if val("join", nodegraph.KEEP_JOIN) in nodegraph.JOINS else None,
-                                     dict(nodegraph.STROKE_SIDES).get(val("align", nodegraph.KEEP_JOIN)), dash)
+                                     dict(nodegraph.STROKE_SIDES).get(val("align", nodegraph.KEEP_JOIN)), dash,
+                                     dict(dashes.LINE_CAPS).get(val("cap", nodegraph.KEEP_JOIN)))
         if op == "offset":
             return vector.offset_path(layers, num("distance", 10.0), join())
         if op == "outline":
@@ -1270,7 +1286,7 @@ class Renderer:
         fill = vector.paint_of(q, "fill", sw, sh) if q.get("fill", True) else None
         stroke = vector.paint_of(q, "stroke", sw, sh) if assets.stroked(q) else None
         return vector.Layer(path, fill, stroke, float(q.get("stroke", 0.0)) if stroke else 0.0, q.get("join", "miter"),
-                            q.get("stroke_align", "inside"), dashes.of(q))
+                            q.get("stroke_align", "inside"), dashes.of(q), cap=q.get("stroke_line_cap", "butt"))
 
     PATHFX_MAX = 4.0                  # (the picture of a shape under a 路徑效果 holds its outline: at most this many times its longer side (or the canvas height) from the middle)
 
@@ -1537,7 +1553,7 @@ class Renderer:
                     if c.get("expr") or c.get("links") or not (c["start_us"] < sec * US + US + AHEAD_FAR_US
                                                               and c["start_us"] + c["duration_us"] > sec * US):
                         continue
-                    if c["type"] == "image" and not c.get("asset") and not c.get("viz"):
+                    if c["type"] == "image" and not c.get("asset") and not c.get("viz") and not c.get("obs"):
                         path = (c.get("media") or {}).get("path")
                         if path and path not in self.missing and not svgimage.is_svg(path):
                             found.append((c["start_us"], c["start_us"] + c["duration_us"], path, c))
@@ -1638,9 +1654,11 @@ class Renderer:
         named, reads = [], []
         if '"compound_id"' in text or self.names:
             self._still_reads(comp["tracks"], named, reads, set())
+        live = [livepicture.picture({"obs": x}, getattr(self, "gl", None)).cacheKey() for x in livepicture.asked([*comp["tracks"], *(t for x in named for t in x["tracks"])])] \
+            if '"obs"' in text or named else []
         named = [json.dumps(x, sort_keys=True, default=str) for x in named]
         return (text, comp["width"], comp["height"], round(k, 4), tuple(named), self._rack_read(reads),
-                tuple(m for m in sorted(self.missing) if any(json.dumps(m)[1:-1] in x for x in (text, *named))), fonts.map_key())
+                tuple(m for m in sorted(self.missing) if any(json.dumps(m)[1:-1] in x for x in (text, *named))), fonts.map_key(), *live)
 
     def _still_reads(self, tracks, named, reads, seen):
         """Into named: the compounds the clips of tracks (and of what they show) use as masks and effect sources, those of them
@@ -1683,11 +1701,13 @@ class Renderer:
             im = QImage(max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)), QImage.Format_ARGB32_Premultiplied)
             im.fill(Qt.transparent)
             lp = QPainter(im)
+            frame, self.frame = self.frame, None
             try:
                 lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
                 lp.scale(k, k)
                 self.draw_tracks(lp, comp["tracks"], cw, ch, fps, 0, k)
             finally:
+                self.frame = frame
                 lp.end()
             if len(self.stills) >= 24:
                 self.stills.pop(next(iter(self.stills)))
@@ -1902,6 +1922,13 @@ class Renderer:
         return max(curves.value(mask.get("w", 1.0), t) * disp[0], 1.0) * kd / comp["width"]
 
     def matte_image(self, mask, comp, t, k, fps):
+        frame, self.frame = self.frame, None               # (a picture of its own: all of it)
+        try:
+            return self._matte_image(mask, comp, t, k, fps)
+        finally:
+            self.frame = frame
+
+    def _matte_image(self, mask, comp, t, k, fps):
         """A mask's compound drawn at k px per compound unit: a static one's still, else its
         frame at clip time t + t_off (held at its first / last frame); an image mask's picture;
         a video mask's frame at clip time t + t_off (a white one while it cannot be had)."""
@@ -2012,6 +2039,7 @@ class Renderer:
             p.scale(width / view["width"], height / view["height"])
             self.begin(view)
             self.names = rack.values(view, frame / view["fps"] * US)
+            self.frame = self.frame_of(view, full_w, full_h, tx, ty, width, height)
             self.draw_tracks(p, view["tracks"], view["width"], view["height"], view["fps"],
                              frame / view["fps"] * US, width / view["width"], view.get("camera"))
             if clear and not alpha:
@@ -2021,6 +2049,33 @@ class Renderer:
         finally:
             p.end()
         return img
+
+    @staticmethod
+    def frame_of(view, full_w, full_h, tx, ty, width, height):
+        """self.frame of a picture full_w x full_h with the canvas (width x height) at tx, ty. view["own_frame"]: the part drawn
+        is a frame of its own (svgout.draw_part)."""
+        if view.get("own_frame") or (full_w, full_h) == (width, height):
+            return None
+        return (full_w, full_h), QRectF(tx, ty, width, height)
+
+    @contextlib.contextmanager
+    def framed(self, eng, can, w, h, t, disp, world, unit):
+        """A filter or a node graph is about to run on eng over a picture of w x h px (world: from the clip's space to it; unit of its
+        px to a canvas px): gives (world, w, h) of the frame its uv, 0 - 1, goes over. That is the picture - but when the preview
+        draws more than the canvas, or a part of it (self.frame), where the canvas is in it: a length, a pattern, a wave, a split
+        falls then as it does in the export. can: whether it can work so (not fx.by_place)."""
+        kept = eng.overscan, eng.place
+        space = world, w, h
+        if can and self.frame is not None and self.frame[0] == (w, h):
+            at = self.frame[1]
+            ov = (at.width() / w, at.height() / h, at.x() / w, at.y() / h)
+            eng.overscan = (ov, ov)
+            space = world * QTransform.fromTranslate(-at.x(), -at.y()), at.width(), at.height()
+        eng.place = fx.place_of(source_map({}, t, disp, *space), disp, (space[1] / unit, space[2] / unit) if unit > 1e-9 else None)    # (the clip's own frame: its centre, its box)
+        try:
+            yield space
+        finally:
+            eng.overscan, eng.place = kept
 
     def draw_content(self, p, comp, W, H, fps, t_us, px_per_unit, through=False):
         """A compound's or a group's tracks; a group with its matte on: its bottom track's clips
@@ -2551,6 +2606,11 @@ class Renderer:
                     cover = lambda qq=p: qq.drawImage(rect, shape)
             elif c.get("viz"):                       # drawn from the sound at t (viz.py)
                 pic = self.viz_picture(c, t, tw, th)
+            elif c.get("obs"):                       # what OBS shows now (livepicture.py)
+                pic = livepicture.picture(c)
+                rect = livepicture.fitted(rect, pic)
+                if pic.width() > 1.5 * tw:           # (the painter blends only the pixels next to each other)
+                    pic = pic.scaled(max(1, round(rect.width() / bw * tw)), max(1, round(rect.height() / bh * th)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             elif m["path"] in self.missing:      # (its file is not there)
                 pic = self.lost_picture(tw, th)
             elif kind == "image":
@@ -2605,15 +2665,19 @@ class Renderer:
                 inv, ok = q.worldTransform().inverted()
                 dev = q.device()
                 full = QRectF(-bw / 2, -bh / 2, bw, bh)
-                vis = inv.mapRect(QRectF(0, 0, dev.width(), dev.height())) if ok else full
                 pad = 2 * fit / k
-                vis = vis.adjusted(-pad, -pad, pad, pad)
-                if kind != "group":                    # a group only gathers its clips: what reaches past the
-                    vis = vis.intersected(full)        # canvas still shows where the group takes it
+
+                def reach(rect):
+                    vis = inv.mapRect(rect) if ok else full
+                    vis = vis.adjusted(-pad, -pad, pad, pad)
+                    if kind != "group":                # a group only gathers its clips: what reaches past the
+                        vis = vis.intersected(full)    # canvas still shows where the group takes it
+                    if not vis.isEmpty() and under is None and project.visual_effects(c, True):       # its own effects work on the whole object (its edge is the object's, not the canvas's)
+                        vis = whole_or_near(vis, full.united(vis), fit / k)
+                    return vis
+                vis = reach(QRectF(0, 0, dev.width(), dev.height()))
                 if vis.isEmpty():
                     return
-                if under is None and project.visual_effects(c, True):       # its own effects work on the whole object (its edge is the object's, not the canvas's)
-                    vis = whole_or_near(vis, full.united(vis), fit / k)
                 ux, uy = (vis.left() + bw / 2) / fit, (vis.top() + bh / 2) / fit      # compound units
                 layer = QImage(max(1, math.ceil(vis.width() / fit * k)), max(1, math.ceil(vis.height() / fit * k)),
                                QImage.Format_ARGB32_Premultiplied)
@@ -2633,11 +2697,12 @@ class Renderer:
                     up.drawImage(0, 0, under)
                     up.end()
                     self.outer = (lp, seen)
+                frame, self.frame = self.frame, frame_in(self.frame, dev.width(), dev.height(), reach, vis, k / fit)
                 try:
                     self.draw_content(lp, comp, cw, ch, fps, project.source_time(c, t) if kind == "group" else 0 if comp.get("static") and not live
                                       else project.source_time(c, t), k)
                 finally:
-                    self.outer, self.clip_dur = outer, outer_dur
+                    self.outer, self.clip_dur, self.frame = outer, outer_dur, frame
                     lp.end()                           # (also after an error: a painter left on `layer` crashes Qt as it goes)
                 q.drawImage(QRectF(vis.left(), vis.top(), layer.width() / k * fit, layer.height() / k * fit), layer)
             draw = draw or draw_live
@@ -2814,10 +2879,11 @@ class Renderer:
         got, self.baked = self.baked, None
         return [(lay, wt.map(lay.path)) for lay, wt in got or ()]
 
-    def graph_effect(self, eng, e, arr, t, duration, fps, disp, wt, unit, start=0):
+    def graph_effect(self, eng, e, arr, t, duration, fps, disp, wt, unit, start=0, space=None):
         """Node graph effect e over arr (H x W x 4, premultiplied) on the CPU renderer's engine: the
-        result as such an array, or None when it cannot run."""
+        result as such an array, or None when it cannot run. space: framed()'s."""
         h, w = arr.shape[:2]
+        space = space or (wt, w, h)
         if self.graph_broken(e):
             return None
         self.level_start = start
@@ -2838,21 +2904,21 @@ class Renderer:
                 src = sources.get(nid)
                 if self.draws_outlines(e, nid, src):
                     pic, placed = self.vector_source(e, nid, src, t, disp, unit, fps)
-                    return upload(image_to_array(pic)), source_map(placed, t, disp, wt, w, h), None
+                    return upload(image_to_array(pic)), source_map(placed, t, disp, *space), None
                 if src and src.get("kind") in nodegraph.SOUND_PICTURES:
                     pic, placed = self.sound_source(e, nid, src, t, disp, unit, start + t)
-                    return upload(image_to_array(pic)), source_map(placed, t, disp, wt, w, h), None
+                    return upload(image_to_array(pic)), source_map(placed, t, disp, *space), None
                 if src and src.get("kind") in ("shape", "text"):
                     got = self.shape_source(e, nid, src, t, disp, paint, linked, unit, fps)
                     if got is None and paint:
                         return None
                     pic, placed = got or (nodegraph.shape_image(src), self.centred_source(src, disp, t))
-                    return upload(image_to_array(pic)), source_map(placed, t, disp, wt, w, h), None
+                    return upload(image_to_array(pic)), source_map(placed, t, disp, *space), None
                 comp = self.matte_compound(src, t) if src else None
                 if comp is None:
                     return None
                 pic = self.matte_image(src, comp, t, self.matte_k(src, t, disp, comp, wt), fps)
-                return upload(image_to_array(pic)), source_map(self.centred_source(src, disp, t), t, disp, wt, w, h), None
+                return upload(image_to_array(pic)), source_map(self.centred_source(src, disp, t), t, disp, *space), None
             errors = []
             owner = None
             try:
@@ -2885,13 +2951,7 @@ class Renderer:
         if eng is None:
             return img
         arr = image_to_array(img)
-        place = eng.place
-        eng.place = fx.place_of(source_map({}, t, disp, wt, arr.shape[1], arr.shape[0]), disp,
-                                (arr.shape[1] / unit, arr.shape[0] / unit) if unit > 1e-9 else None)    # (the clip's own frame: its centre, its box)
-        try:
-            return self._run_effects(todo, eng, arr, t, duration, fps, wt, disp, unit, start)
-        finally:
-            eng.place = place
+        return self._run_effects(todo, eng, arr, t, duration, fps, wt, disp, unit, start)
 
     def _run_effects(self, todo, eng, arr, t, duration, fps, wt, disp, unit, start):
         for e in todo:
@@ -2900,8 +2960,8 @@ class Renderer:
                 continue
             d = fx.get(e["filter"])
             if e["filter"] == fx.GRAPH:                                  # a node graph (nodegraph.py)
-                with self.clip_lasting(duration):
-                    out = self.graph_effect(eng, e, arr, t, duration, fps, disp, wt, unit, start)
+                with self.clip_lasting(duration), self.framed(eng, nodegraph.takes_frame(e["graph"]), arr.shape[1], arr.shape[0], t, disp, wt, unit) as space:
+                    out = self.graph_effect(eng, e, arr, t, duration, fps, disp, wt, unit, start, space)
                 if out is None:
                     continue
                 mk = e.get("mask")
@@ -2926,17 +2986,18 @@ class Renderer:
                 continue
             vals = {p.name: fx.uniform_value(p, e["params"].get(p.name), t) for p in d.params}
             h, w = arr.shape[:2]
-            sources = {}
+            pics = []
             for name, src in (e.get("sources") or {}).items():           # colours read from a picture
                 comp = self.matte_compound(src, t)
                 if comp is not None:
-                    pic = self.matte_image(src, comp, t, self.matte_k(src, t, disp, comp, wt), fps)
-                    sources[name] = (image_to_array(pic), source_map(src, t, disp, wt, w, h))
+                    pics.append((name, src, image_to_array(self.matte_image(src, comp, t, self.matte_k(src, t, disp, comp, wt), fps))))
                     if any(q.name == name and q.type == "float" for q in d.params):
                         vals[name + fx.RANGE_MIN], vals[name + fx.RANGE_MAX] = fx.source_range(src, vals.get(name, 0.0), t)
             try:
-                out = eng.run(d, vals, arr, time=t / US, progress=min(1.0, max(0.0, t / max(1, duration))),
-                              frame=max(0, round(t * fps / US)), unit=unit, sources=sources)
+                with self.framed(eng, not fx.by_place(d), w, h, t, disp, wt, unit) as space:
+                    out = eng.run(d, vals, arr, time=t / US, progress=min(1.0, max(0.0, t / max(1, duration))),
+                                  frame=max(0, round(t * fps / US)), unit=unit,
+                                  sources={name: (pic, source_map(src, t, disp, *space)) for name, src, pic in pics})
             except fx.FilterError as exc:
                 self.errors.append(tr("效果「{name}」：{exc}").format(name=d.name, exc=exc))
                 continue

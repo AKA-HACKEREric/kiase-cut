@@ -227,20 +227,10 @@ MAKE_LIST = "builtin:nodes/list_make"
 
 
 def collapsible(node):
-    """Whether node can be folded (H): a filter or drawn node shows only its outputs and the inputs a link feeds. A 組成列表's one long
+    """Whether node can be folded (H): a filter or drawn node shows only its outputs, its main inputs
+    (ui/node_items.py: main_input) and those a link feeds. A 組成列表's one long
     socket, the group ports, a reroute, a frame and the effect's own 輸入 / 輸出 are drawn as they are."""
     return (node.get("type") == FILTER or is_drawn(node)) and not is_list_maker(node)
-
-
-LONG_NODE_ROWS = 9                                          # (a filter node with this many rows or more starts folded when it is added)
-
-
-def long_node(d):
-    """Whether a filter node of definition d is as long as LONG_NODE_ROWS rows: its picture input and the inputs, the parameters outside the
-    panels (a curve or a ramp is two rows tall). A node added by hand starts collapsed then (edit.add_graph_node)."""
-    paired = set(d.param_input)
-    top = [p for p in d.params if p.panel is None and p.name not in paired]
-    return len(top) + 1 + len(d.inputs) + 2 * sum(p.type in ("curve", "gradient") for p in top) >= LONG_NODE_ROWS
 
 
 def is_list_maker(node):
@@ -529,6 +519,7 @@ def vecop_def(node):
                                  fx.Param("width", "float", -1.0, -1.0, 1000.0, "外框寬 px（-1：照原本的）"),
                                  fx.Param("join", "menu", KEEP_JOIN, label="轉角", items=[KEEP_JOIN] + list(JOINS)),
                                  fx.Param("align", "menu", KEEP_JOIN, label="外框位置", items=[KEEP_JOIN] + [n for n, _k in STROKE_SIDES]),
+                                 fx.Param("cap", "menu", KEEP_JOIN, label="線條端點", items=[KEEP_JOIN] + [n for n, _k in dashes.LINE_CAPS]),
                                  fx.Param("line", "menu", KEEP_JOIN, label="線型", items=[KEEP_JOIN, SOLID] + list(DASH_STYLES))] + _dash_params(),
                   "offset": [fx.Param("distance", "float", 10.0, -10000.0, 10000.0, "距離 px（負的：縮小）"),
                              fx.Param("join", "menu", JOINS[1], label="轉角", items=list(JOINS))],
@@ -2305,6 +2296,17 @@ def disconnect(graph, dst, socket):
     graph["links"] = [l for l in graph["links"] if not (l["to"] == dst and l["socket"] in names)]
 
 
+def _same_choice(params, key, old, new):
+    """The choice `old` of menu parameter `key` by its name now, its keyframes' too."""
+    v = params.get(key)
+    if v == old:
+        params[key] = new
+    elif isinstance(v, dict):
+        for k in v.get("keys") or ():
+            if len(k) > 1 and k[1] == old:
+                k[1] = new
+
+
 RANDOM_OUTS = {"浮點": "", "整數": "int", "向量": "vector", "布林": "bool"}     # (隨機值: an output for each 資料型態, as Blender's)
 
 
@@ -2314,6 +2316,9 @@ def migrate(graph, params=None):
     隨機值's, the one of its 資料型態 (params: the effect's)."""
     nodes = graph.get("nodes") or {}
     from .zones import bracket_start
+    for nid, n in nodes.items():                         # (設定外觀's 外框位置 as KiaseLive's first scenes saved it)
+        if is_vecop(n) and n.get("op") == "appearance" and params:
+            _same_choice(params, param_key(nid, "align"), "居中", "置中")
     for nid, n in nodes.items():                         # (an old 迴圈終點 finds its 迴圈起點 and they become one zone)
         if is_vecop(n) and n.get("op") == "loop_out" and n.get("pair") is None:
             start = bracket_start(graph, nid)

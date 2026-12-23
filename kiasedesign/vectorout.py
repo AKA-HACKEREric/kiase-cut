@@ -11,16 +11,15 @@ picture; else the whole of it is one picture (a group with an effect: all of it)
 told (Plan.rasters: [(layer id, name, why, kind)]) so the export can say so first. Kept vectors: shapes (their fill, outline,
 dashes, gradients: their SVG), paths, texts (as outlines: they cannot be selected in the file), boolean groups, opacity.
 Not kept (pictures): effects, masks, blend modes, 邊緣淡出, 3D, a text with a shadow, anything else."""
-import base64
 import math
-import re
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QMarginsF, QRectF, QSizeF, Qt
-from PySide6.QtGui import QColor, QImage, QPageSize, QPainter, QPainterPath, QPdfWriter, QTransform
+from PySide6.QtCore import QByteArray, QMarginsF, QRectF, QSizeF, Qt
+from PySide6.QtGui import QColor, QPageSize, QPainter, QPdfWriter, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
-from kiasecut import assets, components, curves, gpu, project, render, textvars, vector
+from kiasecut import assets, components, curves, gpu, project, render, svgout, textvars, vector
 from kiasecut.i18n import tr
+from kiasecut.svgout import inner_svg, matrix, num, path_d
 
 PICTURE_MARGIN = 0.5            # a layer drawn as a picture: this much of the canvas round it too (an effect reaching out)
 PICTURE_PX = 64_000_000         # what such a picture may be at most (pixels, margin included): a high dpi on a big artboard is
@@ -38,10 +37,14 @@ class Plan:
 
 def _why_not_vector(c):
     """Why clip c cannot stay a vector (a reason to tell), "" when it can, None when it is a picture anyway (a photo)."""
-    if any(e.get("enabled", True) for e in c.get("effects") or []):
+    if any(project.effect_on(e) for e in c.get("effects") or []):
         return tr("效果")
-    if (c.get("mask") or {}).get("on") or c.get("mask_track"):
+    if project.active_mask(c):
         return tr("遮罩")
+    if project.shadow_effect(c):
+        return tr("陰影")
+    if project.has_corners(c) and c["type"] == "compound":
+        return tr("圓角")
     if c.get("blend", "normal") != "normal":
         return tr("混合模式")
     if c.get("solid") or c.get("camera") or c.get("light"):
@@ -95,8 +98,8 @@ def plan(root, level, clips=None, t_us=0, fill=None, dpi=144, draw=True):
     tracks = level["tracks"]
     if clips is not None:
         ids = {c["id"] for c in clips}
-        tracks = [dict(tr_, clips=[c for c in tr_["clips"] if c["id"] in ids]) for tr_ in tracks]
-    _walk(root, out, tracks, level["width"], level["height"], t_us, QTransform(), 1.0, dpi if draw else 0, top=level)
+        tracks = [dict(tr_, clips=[c if c["id"] in ids else dict(c, matte_only=True) for c in tr_["clips"]]) for tr_ in tracks]
+    _walk(root, out, tracks, level["width"], level["height"], t_us, QTransform(), 1.0, dpi if draw else 0)
     return out
 
 
@@ -121,7 +124,9 @@ def _board_picture(root, level, t_us, dpi, draw):
     return out
 
 
-def _walk(root, out, tracks, W, H, t_us, xf, opacity, dpi, top=None):
+def _walk(root, out, tracks, W, H, t_us, xf, opacity, dpi, window=None):
+    """window: what the renderer has a picture of on this level (svgout.window_in; None: its canvas)."""
+    window = window or QRectF(0, 0, W, H)
     fps = root.get("fps", 30)
     for tr_ in tracks:
         if tr_.get("kind") == "audio" or tr_.get("hidden"):
@@ -136,22 +141,25 @@ def _walk(root, out, tracks, W, H, t_us, xf, opacity, dpi, top=None):
                 if why or (why == "" and not _inside_ok(c)):
                     out.rasters.append((c["id"], project.clip_name(c), why or tr("裡面有效果"),
                                         "group" if project.is_group(c) or c["type"] == "compound" else c["type"]))
-                _picture(root, out, c, tr_, W, H, t_us, xf, opacity, dpi, top)
+                _picture(root, out, c, tracks, W, H, t_us, xf, opacity, dpi, window)
                 continue
-            world = render.clip_world(c, t, W, H) * xf
+            here = render.clip_world(c, t, W, H)
+            world = here * xf
             if project.is_group(c) and (c.get("matte") or {}).get("boolean"):
                 got = render.boolean_path(render.group_content(c, W, H), project.source_time(c, t), W, H, fps)
                 if got:
                     out.items.append(("path", world.map(got[0].translated(-W / 2, -H / 2)), QColor(assets.hex_of(got[1])), op))
             elif project.is_group(c):
-                inner = QTransform().translate(-W / 2, -H / 2) * world
-                _walk(root, out, c["tracks"], W, H, project.source_time(c, t), inner, op, dpi)
+                inside = QTransform().translate(-W / 2, -H / 2)
+                _walk(root, out, c["tracks"], W, H, project.source_time(c, t), inside * world, op, dpi,
+                      svgout.window_in(window, c, inside * here, W, H))
             elif c["type"] == "compound":
                 comp = components.content(c, t)
                 w2, h2 = comp["width"], comp["height"]
                 k = min(W / w2, H / h2)                            # (fitted into its level at scale 1: canvasgeo.base_size)
-                inner = QTransform().translate(-w2 / 2, -h2 / 2) * QTransform().scale(k, k) * world
-                _walk(root, out, comp["tracks"], w2, h2, project.source_time(c, t), inner, op, dpi)
+                inside = QTransform().translate(-w2 / 2, -h2 / 2) * QTransform().scale(k, k)
+                _walk(root, out, comp["tracks"], w2, h2, project.source_time(c, t), inside * world, op, dpi,
+                      svgout.window_in(window, c, inside * here, w2, h2))
             elif c.get("asset"):
                 q = assets.at(c["asset"], t)
                 ov = assets.overflow(q)
@@ -201,47 +209,35 @@ def _layer_paths(layer):
     return out
 
 
-def _picture(root, out, c, track, W, H, t_us, xf, opacity, dpi, top):
-    """Clip c (on its level of W x H, put on the page by xf) drawn as it is drawn, at dpi, as one picture item (dpi 0:
-    nothing drawn)."""
+def _picture(root, out, c, tracks, W, H, t_us, xf, opacity, dpi, window=None):
+    """Clip c (one of tracks, its level of W x H, put on the page by xf) drawn as it is drawn, at dpi, as one picture item (dpi 0:
+    nothing drawn). window: what of the level is drawn there (None: its canvas) - an effect is as big as it is only in that; one
+    without any is drawn with room round it (PICTURE_MARGIN), so that nothing past the canvas is missing. The other clips are 只當遮罩 for it: not drawn, but there for a mask that is one of them (用形狀當遮罩)."""
     if not dpi:
         return
-    m = PICTURE_MARGIN
-    k = min(dpi / 96.0, (PICTURE_PX / (W * H * (1 + 2 * m) ** 2)) ** 0.5)
+    window = window or QRectF(0, 0, W, H)
+    if not _any_effect(c):
+        m = PICTURE_MARGIN
+        window = window.united(QRectF(-m * W, -m * H, W * (1 + 2 * m), H * (1 + 2 * m)))
     view = {"width": W, "height": H, "fps": root.get("fps", 30), "duration_us": max(1, c["start_us"] + c["duration_us"]),
             "compounds": root.get("compounds", {}), "rack": root.get("rack") or [],
-            "tracks": [dict({x: v for x, v in track.items() if x != "clips"}, clips=[c])]}
+            "tracks": [dict(t, clips=[k if k is c else dict(k, matte_only=True) for k in t["clips"]]) for t in tracks]}
     was = gpu.enabled
     gpu.enabled = False
     try:
-        frame = round(t_us * view["fps"] / 1_000_000)
-        img = render.Renderer().render(view, frame, max(1, round(W * k)), max(1, round(H * k)), alpha=True, margin=m)
+        got = svgout.draw_part(render.Renderer(), view, t_us, window, dpi / 96.0)
     finally:
         gpu.enabled = was
-    if img is None or img.isNull():
-        return
-    full = QRectF(-m * W, -m * H, W * (1 + 2 * m), H * (1 + 2 * m))
-    box = _ink_box(img)
-    if box is None:
-        return
-    sx, sy = full.width() / img.width(), full.height() / img.height()
-    part = img.copy(*box)
-    rect = QRectF(full.x() + box[0] * sx, full.y() + box[1] * sy, box[2] * sx, box[3] * sy)
-    out.items.append(("image", part, rect, xf, opacity))
+    if got is not None:
+        out.items.append(("image", *got, xf, opacity))
 
 
-def _ink_box(img):
-    """(x, y, w, h) round what is not see-through in img, or None."""
-    import numpy as np
-    a = render.image_to_array(img)
-    alpha = a[..., 3] if a.ndim == 3 and a.shape[2] == 4 else None
-    if alpha is None:
-        return 0, 0, img.width(), img.height()
-    ys, xs = np.nonzero(alpha)
-    if not len(xs):
-        return None
-    x0, x1, y0, y1 = int(xs.min()), int(xs.max()) + 1, int(ys.min()), int(ys.max()) + 1
-    return x0, y0, x1 - x0, y1 - y0
+def _any_effect(c):
+    """Whether clip c, or anything in it, has an effect or a shadow."""
+    if project.visual_effects(c, True):
+        return True
+    tracks = c.get("tracks") if project.is_group(c) else (c.get("compound") or {}).get("tracks")
+    return any(_any_effect(k) for t in tracks or [] for k in t.get("clips") or [])
 
 
 # -- writing it --------------------------------------------------------------------------------------------------------
@@ -312,69 +308,9 @@ def write_pdf(path, plan, crop=None):
     return True
 
 
-def _num(v):
-    return f"{v:.3f}".rstrip("0").rstrip(".") if abs(v) > 1e-9 else "0"
-
-
-def _matrix(xf):
-    return "matrix({})".format(" ".join(_num(v) for v in (xf.m11(), xf.m12(), xf.m21(), xf.m22(), xf.dx(), xf.dy())))
-
-
-def path_d(path):
-    """A QPainterPath as SVG path data."""
-    out, i, n = [], 0, path.elementCount()
-    while i < n:
-        e = path.elementAt(i)
-        if e.type == QPainterPath.MoveToElement:
-            out.append(f"M{_num(e.x)} {_num(e.y)}")
-        elif e.type == QPainterPath.LineToElement:
-            out.append(f"L{_num(e.x)} {_num(e.y)}")
-        elif e.type == QPainterPath.CurveToElement and i + 2 < n:
-            a, b = path.elementAt(i + 1), path.elementAt(i + 2)
-            out.append(f"C{_num(e.x)} {_num(e.y)} {_num(a.x)} {_num(a.y)} {_num(b.x)} {_num(b.y)}")
-            i += 2
-        i += 1
-    return "".join(out)
-
-
-def _png(img):
-    buf = QBuffer()
-    buf.open(QIODevice.WriteOnly)
-    img.save(buf, "PNG")
-    return base64.b64encode(bytes(buf.data())).decode("ascii")
-
-
-def _inner_svg(text, rect, n):
-    """An asset's SVG document as a group placed in rect: its viewBox mapped there (nested <svg> elements are not SVG Tiny:
-    Qt skips them), its ids made its own (n: a number of the item, so two shapes' gradients never meet)."""
-    _head, _, rest = text.partition("<svg")
-    attrs, _, body = rest.partition(">")
-    body = body.rsplit("</svg>", 1)[0]
-    m = re.search(r'viewBox="([^"]*)"', attrs)
-    vx, vy, vw, vh = [float(x) for x in m.group(1).replace(",", " ").split()] if m else (0.0, 0.0, rect.width(), rect.height())
-    body = re.sub(r'id="([^"]+)"', lambda g: f'id="k{n}-{g.group(1)}"', body)
-    body = re.sub(r'url\(#([^)]+)\)', lambda g: f"url(#k{n}-{g.group(1)})", body)
-    body = re.sub(r'href="#([^"]+)"', lambda g: f'href="#k{n}-{g.group(1)}"', body)
-    tf = f"translate({_num(rect.x())} {_num(rect.y())}) scale({_num(rect.width() / (vw or 1))} {_num(rect.height() / (vh or 1))}) " \
-         f"translate({_num(-vx)} {_num(-vy)})"
-    return f'<g transform="{tf}">{body}</g>'
-
-
 def write_svg(path, plan, crop=None):
     """plan as an SVG file as big as its canvas (or crop of it) - written whole or not at all."""
-    import os
-    text = svg_text(plan, crop)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    svgout.write(path, svg_text(plan, crop))
     return True
 
 
@@ -382,8 +318,8 @@ def svg_text(plan, crop=None):
     """plan as an SVG document (its text), as big as its canvas (or crop of it)."""
     crop = crop or QRectF(0, 0, plan.width, plan.height)
     w, h = crop.width(), crop.height()
-    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{_num(w)}" '
-             f'height="{_num(h)}" viewBox="{_num(crop.x())} {_num(crop.y())} {_num(w)} {_num(h)}">']
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{num(w)}" '
+             f'height="{num(h)}" viewBox="{num(crop.x())} {num(crop.y())} {num(w)} {num(h)}">']
     board = plan.fill if isinstance(plan.fill, dict) else None
     tail = []
     if board is not None:
@@ -391,34 +327,34 @@ def svg_text(plan, crop=None):
         q = boardpaint.params(board)
         whole = QRectF(0, 0, plan.width, plan.height)
         if board.get("design_fill_on", True):
-            parts.append(_inner_svg(assets.svg(dict(q, stroke_on=False), part="fill"), whole, "fill"))
+            parts.append(inner_svg(assets.svg(dict(q, stroke_on=False), part="fill"), whole, "fill"))
         if boardpaint.radius(board) > 0 and board.get("design_clip", True):
             parts.append(f'<clipPath id="kboard"><path d="{path_d(boardpaint.clip_path(whole, board))}"/></clipPath>'
                          '<g clip-path="url(#kboard)">')
             tail.append("</g>")
         if board.get("design_paint", {}).get("stroke_on"):
             pad = assets.overflow(q)
-            tail.append(_inner_svg(assets.svg(q, part="stroke"), whole.adjusted(-pad, -pad, pad, pad), "stroke"))
+            tail.append(inner_svg(assets.svg(q, part="stroke"), whole.adjusted(-pad, -pad, pad, pad), "stroke"))
     elif plan.fill is not None:
-        parts.append(f'<rect width="{_num(plan.width)}" height="{_num(plan.height)}" fill="{plan.fill.name()}"/>')
+        parts.append(f'<rect width="{num(plan.width)}" height="{num(plan.height)}" fill="{plan.fill.name()}"/>')
     for n, item in enumerate(plan.items):
         kind = item[0]
         if kind == "svg":
             _, text, rect, xf, op = item
-            parts.append(f'<g transform="{_matrix(xf)}"' + (f' opacity="{_num(op)}"' if op < 1 else "") + ">"
-                         + _inner_svg(text, rect, n) + "</g>")
+            parts.append(f'<g transform="{matrix(xf)}"' + (f' opacity="{num(op)}"' if op < 1 else "") + ">"
+                         + inner_svg(text, rect, n) + "</g>")
         elif kind == "path":
             _, qpath, colour, op = item
             rule = "evenodd" if qpath.fillRule() == Qt.OddEvenFill else "nonzero"
             a = colour.alphaF() * op
             parts.append(f'<path d="{path_d(qpath)}" fill="{colour.name()}" fill-rule="{rule}"'
-                         + (f' fill-opacity="{_num(a)}"' if a < 1 else "") + "/>")
+                         + (f' fill-opacity="{num(a)}"' if a < 1 else "") + "/>")
         else:
             _, img, rect, xf, op = item
-            parts.append(f'<g transform="{_matrix(xf)}"' + (f' opacity="{_num(op)}"' if op < 1 else "") + ">"
-                         f'<image x="{_num(rect.x())}" y="{_num(rect.y())}" width="{_num(rect.width())}" '
-                         f'height="{_num(rect.height())}" preserveAspectRatio="none" '
-                         f'xlink:href="data:image/png;base64,{_png(img)}"/></g>')
+            parts.append(f'<g transform="{matrix(xf)}"' + (f' opacity="{num(op)}"' if op < 1 else "") + ">"
+                         f'<image x="{num(rect.x())}" y="{num(rect.y())}" width="{num(rect.width())}" '
+                         f'height="{num(rect.height())}" preserveAspectRatio="none" '
+                         f'xlink:href="{svgout.png_uri(img)}"/></g>')
     parts += tail
     parts.append("</svg>\n")
     return "\n".join(parts)

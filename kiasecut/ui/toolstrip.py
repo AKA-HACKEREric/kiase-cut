@@ -60,6 +60,8 @@ class ToolStrip(QWidget):
         add("pen", "pen", win.pen_btn.toolTip(), self.pen, True)
         add("pencil", "pencil", win.pencil_btn.toolTip(), self.pencil, True)
         add("text", "text", tr("文字：在最上面加一個文字圖層"), win.do_text)
+        for key, icon, tip, name in getattr(win, "MORE_TOOLS", ()):           # (another program's window: KiaseLive's)
+            add(key, icon, tr(tip), getattr(win, name))
         self.shape_key = str(win.settings().value("shape_tool", "rect"))
         if assets.get("shape." + self.shape_key) is None:
             self.shape_key = "rect"

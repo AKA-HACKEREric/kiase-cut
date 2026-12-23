@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QTabBar  # noqa: E402
 
 from kiasecut import assets, fx, nodegraph as ng  # noqa: E402
 from kiasecut.ui.node_editor import NodeEditor  # noqa: E402
+from kiasecut.ui.node_style import GHOST_ITEM  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
@@ -152,9 +153,9 @@ class ShownClipTests(unittest.TestCase):
         ed.collapse_selected()
         item = ed.view.items_by_id[nid]
         self.assertTrue(eff()["graph"]["nodes"][nid]["collapsed"])        # (kept in the node, saved with the project)
-        self.assertEqual([r["kind"] for r in item.rows], ["out"])
+        self.assertEqual([(r["kind"], r["socket"]) for r in item.rows], [("out", None), ("image", "src")])
         self.assertLess(item.h, h)
-        self.assertEqual([r["y"] for r in item.rows], [item.rows[0]["y"]])
+        self.assertEqual([r["y"] for r in item.rows], sorted({r["y"] for r in item.rows}))
         ed.select(nid)
         ed.collapse_selected()
         item = ed.view.items_by_id[nid]
@@ -162,7 +163,7 @@ class ShownClipTests(unittest.TestCase):
         self.assertEqual([(r["kind"], r["socket"]) for r in item.rows], full)
         self.assertEqual(item.h, h)
 
-    def test_a_long_node_starts_collapsed_when_it_is_added(self):
+    def test_a_node_starts_open_when_it_is_added(self):
         from kiasecut import edit, project
         p = project.new(320, 180, 30)
         p["tracks"].append({"id": "vid", "kind": "video", "name": "V", "clips": [
@@ -173,8 +174,62 @@ class ShownClipTests(unittest.TestCase):
         long = edit.add_graph_node(p, "pic", eid, {"type": ng.FILTER, "ref": "builtin:nodes/map_range"})
         short = edit.add_graph_node(p, "pic", eid, {"type": ng.FILTER, "ref": "builtin:nodes/exposure"})
         nodes = edit.find(p, "pic")[1]["effects"][0]["graph"]["nodes"]
-        self.assertTrue(nodes[long].get("collapsed"))
+        self.assertNotIn("collapsed", nodes[long])                # (long ones started folded for a while: they looked broken)
         self.assertNotIn("collapsed", nodes[short])
+
+    def test_a_folded_effect_can_be_linked(self):
+        def build(e):
+            for ref in ("builtin:blender_lens_distortion", "builtin:nodes/map_range"):
+                ng.add_node(e["graph"], {"type": ng.FILTER, "ref": ref, "collapsed": True}, 0, 0, base=ref[-5:])
+        ed = NodeEditorTests.make(self, build)
+        for nid in [i for i, n in ed.graph["nodes"].items() if n.get("collapsed")]:
+            item = ed.view.items_by_id[nid]
+            self.assertEqual([r["socket"] for r in item.rows if r["kind"] != "out"], ["src"], nid)
+            self.assertTrue(0 < item.input_pos("src").y() - item.scenePos().y() < item.h)
+
+    def test_no_folded_node_loses_a_main_input(self):
+        ids = {}
+
+        def build(e):
+            files = sorted(f[:-5] for f in os.listdir(os.path.join(fx.PKG, "nodes")) if f.endswith(".glsl") and not f.startswith("_"))
+            nodes = [{"type": ng.FILTER, "ref": r} for r in dict.fromkeys([*fx.builtin_refs(nodes=True), *("builtin:nodes/" + f for f in files)])]
+            nodes += [{"type": ng.SOURCE, "kind": k} for k in ("text", "waveform", "spectrum", "spectrumdata")]
+            nodes += [{"type": ng.SOURCE, "kind": "shape", "asset": {"key": "shape.rect", "family": "rectangle"}}]
+            for n in nodes:
+                ids[n.get("ref") or n["kind"]] = ng.add_node(e["graph"], n, 0, 0)
+            e["params"].update(ng.default_params(e["graph"]))
+        ed = NodeEditorTests.make(self, build)
+        rows = lambda name: ed.view.items_by_id[ids[name]].rows                                     # noqa: E731
+        pictures = {n: {r["socket"] for r in rows(n) if r["kind"] == "image" and r["socket"] not in (None, GHOST_ITEM)} for n in ids}
+        for n in ids.values():
+            ed.graph["nodes"][n]["collapsed"] = True
+        ed.rebuild()
+        for n in ids:
+            self.assertLessEqual(pictures[n], {r["socket"] for r in rows(n)}, n)
+        kept = lambda name: [r["shown"] for r in rows(name) if r["socket"]]                          # noqa: E731
+        self.assertEqual(kept("builtin:nodes/mix"), ["A", "B"])
+        self.assertEqual(kept("builtin:nodes/combine_xyz"), ["X", "Y", "Z"])
+        self.assertEqual((kept("waveform"), kept("text")), (["聲音"], ["文字"]))
+        self.assertEqual(kept("builtin:nodes/tex_noise"), ["向量"])                                   # (its settings are folded away)
+
+    def test_the_triangle_folds_and_unfolds(self):
+        ed = NodeEditorTests.make(self, lambda e: ng.add_node(e["graph"], {"type": ng.FILTER, "ref": "builtin:nodes/exposure"}, 0, 200, base="a"))
+        nid, v = next(i for i in ed.graph["nodes"] if i.startswith("a")), ed.view
+        v.fit()
+        folded = lambda: bool(ed.graph["nodes"][nid].get("collapsed"))                               # noqa: E731
+        at = lambda x, y: v.mapFromScene(v.items_by_id[nid].mapToScene(QPointF(x, y)))               # noqa: E731
+        click = lambda x, y, fn=QTest.mouseClick: (fn(v.viewport(), Qt.LeftButton, Qt.NoModifier, at(x, y)), QTest.qWait(30))            # noqa: E731
+        click(100, 12)                                                       # (the name: selected only)
+        self.assertFalse(folded())
+        click(12, 12)
+        self.assertTrue(folded())
+        QTest.qWait(QApplication.doubleClickInterval() + 50)
+        click(12, 12)
+        self.assertFalse(folded())
+        QTest.mousePress(v.viewport(), Qt.LeftButton, Qt.NoModifier, at(12, 12))           # quickly again (Qt says double click), then no name to type
+        QTest.mouseRelease(v.viewport(), Qt.LeftButton, Qt.NoModifier, at(12, 12))
+        click(12, 12, QTest.mouseDClick)
+        self.assertIsNone(ed.edit_proxy)
 
     def test_a_collapsed_node_still_shows_a_linked_input(self):
         def build(e):
@@ -1546,7 +1601,7 @@ class NodeEditorTests(unittest.TestCase):
             return {a.text(): (tree(a.menu()) if a.menu() else None) for a in menu.actions() if a.text()}
         top = tree(menus[0])
         self.assertEqual([k for k in top if k != "搜尋節點…"],
-                         ["輸入", "輸出", "路徑", "色彩", "創意", "效果", "去背", "遮罩", "紋理", "變換", "工具", "KiaseCut 效果", "字串", "列表", "聲音", "佈局"])   # (路徑, 字串, 列表, 聲音: KiaseCut's own)
+                         ["輸入", "輸出", "路徑", "色彩", "創意", "效果", "去背", "遮罩", "紋理", "變換", "工具", "KiaseCut 效果", "字串", "時間", "列表", "聲音", "佈局"])   # (路徑, 字串, 列表, 聲音: KiaseCut's own)
         self.assertEqual(list(top["路徑"]), ["形狀", "文字", "SVG 圖片", "線", "螺旋線", "組合", "變換", "取點與量測", "外觀與輪廓", "變形", "逐項（文字、多個形狀）", "重複"])
         self.assertEqual(list(top["輸入"])[:2], ["常數", "輸入（片段的畫面）"])
         self.assertEqual(list(top["輸入"]["常數"]), ["布林", "顏色", "字體", "整數", "整數向量", "選單", "字串", "數值", "向量", "曲線"])   # (Blender's, then KiaseCut's own)

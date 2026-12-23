@@ -209,6 +209,8 @@ class LayersWindow:
         elif action == "flatten":
             self.flatten_booleans([c for c in project.walk_clips(level["tracks"]) if c["id"] in ids and project.is_group(c)
                                    and (c.get("matte") or {}).get("boolean")])
+        elif action == "expand_svg":
+            self.expand_svg()
         elif action.startswith("bool:"):
             op = action[5:]
             self.path_boolean(op, next(n for n, o in pentool.OPS if o == op))

@@ -43,6 +43,11 @@ def size(path):
     return DEFAULT_PX, DEFAULT_PX
 
 
+def view_box(path):
+    """The part of an SVG's own coordinates that its picture shows (QRectF): its viewBox, else its size - without either, what it draws."""
+    return _renderer(path).viewBoxF()
+
+
 def raster_text(text, w, h):
     """SVG text drawn into a w x h transparent picture (ARGB32 premultiplied); built-in
     assets (assets.svg) are drawn this way, from their parameters at each moment."""

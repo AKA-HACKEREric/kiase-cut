@@ -26,15 +26,16 @@ class Layer:
     """One outline with its paint. fill / stroke: (r, g, b, a) in 0..1, a QBrush (a gradient or a picture, in the outline's own
     coordinates: it is turned and moved with it) or None; width px; join "miter" | "round" | "bevel";
     align "center" | "inside" | "outside" (which side of the outline the stroke is on); dash: dashes.Dash or None (solid);
-    anchor: the 錨點 of the object it came from (a QPointF, moved with the layer) or None."""
-    __slots__ = ("path", "fill", "stroke", "width", "join", "align", "dash", "points", "anchor")
+    cap "butt" | "round" | "square": the ends of its open outlines (線條端點; dashes have their own); anchor: the 錨點 of the object it came from (a QPointF, moved with the layer) or None."""
+    __slots__ = ("path", "fill", "stroke", "width", "join", "align", "dash", "points", "anchor", "cap")
 
     def __init__(self, path, fill=(1.0, 1.0, 1.0, 1.0), stroke=None, width=0.0, join="miter", align="center", dash=None, points=None,
-                 anchor=None):
+                 anchor=None, cap="butt"):
         self.path, self.fill, self.stroke, self.width, self.join, self.align = path, fill, stroke, width, join, align
         self.dash = dash
         self.points = points            # [(x, y, direction °, 0 - 1 along its outline)] a layer of 沿路徑取點 knows where its points are
         self.anchor = anchor
+        self.cap = cap
 
     def mapped(self, tf):
         """The layer moved / turned / scaled by QTransform tf (the stroke's width follows a scale)."""
@@ -42,10 +43,10 @@ class Layer:
         moved = lambda c: _brush_moved(c, tf)
         return Layer(tf.map(self.path), moved(self.fill), moved(self.stroke), self.width * k, self.join, self.align,
                      self.dash and self.dash.scaled(k), self.points and [_point_mapped(tf, *pt) for pt in self.points],
-                     None if self.anchor is None else tf.map(self.anchor))
+                     None if self.anchor is None else tf.map(self.anchor), self.cap)
 
     def styled(self, path):
-        return Layer(path, self.fill, self.stroke, self.width, self.join, self.align, self.dash, anchor=self.anchor)
+        return Layer(path, self.fill, self.stroke, self.width, self.join, self.align, self.dash, anchor=self.anchor, cap=self.cap)
 
     def reshaped(self, path):
         """styled(path) for a change that leaves the points of 沿路徑取點 where they are (their dots rounded, grown...)."""
@@ -274,10 +275,7 @@ def _transform(text):
     """QTransform of an SVG transform list."""
     tf = QTransform()
     for name, args in re.findall(r"(\w+)\s*\(([^)]*)\)", text or ""):
-        try:
-            a = [float(x) for x in re.split(r"[\s,]+", args.strip()) if x]
-        except ValueError:
-            continue
+        a = [float(x) for x in _NUM.findall(args)]        # ("-1-1" is two numbers)
         if name == "matrix" and len(a) == 6:
             m = QTransform(a[0], a[1], a[2], a[3], a[4], a[5])
         elif name == "translate" and a:
@@ -492,24 +490,26 @@ def _family(path):
     return _fonts[path]
 
 
-def text_layers(spec, canvas_h=1080):
-    """The glyph outlines of a text spec (the text tool's fields) as one layer centred on the text box's middle: every glyph where
-    textlayout.py puts it (the same lines, wrapping, alignment and spacing), its outline from the font."""
+def text_runs(spec, canvas_h=1080):
+    """(runs, layout) of a text spec: [(QPainterPath, colour (0 - 255 RGBA))] - the glyph outlines of each colour its letters
+    have, centred on the text box's middle, not slanted yet (italic_deg) - and the textlayout._layout they were placed by."""
     from . import textlayout
     lay = textlayout._layout(spec, 1.0, canvas_h)
-    shear = math.tan(math.radians(spec.get("italic_deg", 0.0) or 0.0))
     fw, align = lay["fw"], spec.get("align") or "center"
-    out = QPainterPath()
-    out.setFillRule(Qt.WindingFill)
+    runs = {}
     fonts = {}
     for li, (glyphs, lw) in enumerate(lay["lines"]):
         ox = {"left": -fw / 2, "justify": -fw / 2, "right": fw / 2 - lw}.get(align, -lw / 2)
         spread = (fw - lw) / (len(glyphs) - 1) if align == "justify" and li < len(lay["lines"]) - 1 and len(glyphs) > 1 else 0.0
         ox += textlayout.line_slant(spec, lay, li)
         base = lay["ct"] + lay["ext_top"] + lay["lead"][li] + lay["asc"]
-        for gi, (gx, ch, f, _rgba, _adv) in enumerate(glyphs):
+        for gi, (gx, ch, f, rgba, _adv) in enumerate(glyphs):
             if not ch.strip():
                 continue
+            out = runs.get(rgba)
+            if out is None:
+                out = runs[rgba] = QPainterPath()
+                out.setFillRule(Qt.WindingFill)
             # the outlines come from the very file the glyph is drawn with: a family name picks whichever file of that name
             # Qt found first (another weight, an older copy, the system's), not this one
             raw = _face(textlayout.face_name(f)) if f.path else None
@@ -528,6 +528,18 @@ def text_layers(spec, canvas_h=1080):
                     font.setFamily(fam)
                 font.setPixelSize(max(1, round(f.size)))
             out.addText(ox + gx + gi * spread, base, font, ch)
+    return [(path, rgba) for rgba, path in runs.items()], lay
+
+
+def text_layers(spec, canvas_h=1080):
+    """The glyph outlines of a text spec (the text tool's fields) as one layer centred on the text box's middle: every glyph where
+    textlayout.py puts it (the same lines, wrapping, alignment and spacing), its outline from the font."""
+    from . import textlayout
+    shear = math.tan(math.radians(spec.get("italic_deg", 0.0) or 0.0))
+    out = QPainterPath()
+    out.setFillRule(Qt.WindingFill)
+    for path, _rgba in text_runs(spec, canvas_h)[0]:
+        out.addPath(path)
     if shear:
         out = QTransform(1, 0, -shear, 1, 0, 0).map(out)
     col = spec.get("color") or (1.0, 1.0, 1.0, 1.0)
@@ -678,7 +690,7 @@ def trimmed(layers, start, end, offset=0.0, width=0.0):
         if path.isEmpty():
             continue
         w = width if width > 0 else (lay.width if lay.stroke and lay.width > 0 else 8.0)
-        out.append(Layer(path, None, _ink(lay), w, "round", "center", lay.dash, anchor=lay.anchor))
+        out.append(Layer(path, None, _ink(lay), w, "round", "center", lay.dash, anchor=lay.anchor, cap=lay.cap))
     return out
 
 
@@ -1145,9 +1157,10 @@ def _path_of(lines, rule=Qt.OddEvenFill):
     return path
 
 
-def appearance(layers, fill=None, stroke=None, width=None, join=None, align=None, dash=None):
+def appearance(layers, fill=None, stroke=None, width=None, join=None, align=None, dash=None, cap=None):
     """設定外觀: the layers with a new fill / stroke colour ((r, g, b, a), or False to take it off, None to leave it), stroke width
-    (None: leave), join, side of the outline the stroke is on (Layer.align) and dashes (a dashes.Dash, False: a solid line)."""
+    (None: leave), join, side of the outline the stroke is on (Layer.align), dashes (a dashes.Dash, False: a solid line) and ends of
+    its open lines (cap)."""
     out = []
     for lay in layers:
         f = lay.fill if fill is None else (fill or None)
@@ -1159,11 +1172,12 @@ def appearance(layers, fill=None, stroke=None, width=None, join=None, align=None
         if align in ("inside", "outside") and not any(closed for _pts, _hands, closed in _anchors(lay.path)):
             side = "center"                                 # (an open line has no inside)
         out.append(Layer(lay.path, f, s, w, join or lay.join, side, lay.dash if dash is None else dash or None, lay.points,
-                         lay.anchor))
+                         lay.anchor, cap or lay.cap))
     return out
 
 
 _JOINS = {"miter": Qt.MiterJoin, "round": Qt.RoundJoin, "bevel": Qt.BevelJoin}
+_CAPS = {"butt": Qt.FlatCap, "round": Qt.RoundCap, "square": Qt.SquareCap}
 
 
 def _grown(path, distance, join):
@@ -1197,7 +1211,7 @@ def stroke_area(lay, width=0.0, join=None):
     own = lay.stroke and lay.width > 0
     w = width if width > 0 else lay.width if own else 4.0
     align = lay.align if own else "center"
-    line, cap, wide = lay.path, Qt.FlatCap, w
+    line, cap, wide = lay.path, _CAPS.get(lay.cap, Qt.FlatCap), w
     if lay.dash and own:
         line = dashes.painter_path(dashes.of_path(lay.path, lay.dash, w, align))
         cap = Qt.RoundCap if lay.dash.cap == "round" else Qt.FlatCap
@@ -1215,7 +1229,7 @@ def stroke_area(lay, width=0.0, join=None):
 
 def outlined(layers, width, join="round", keep_fill=False):
     """轉成輪廓: the stroke of every outline (`width` px, 0: the layer's own stroke width) made into a filled shape, in the stroke's colour,
-    looking as the stroke did (its dashes, the side of the outline it was on). keep_fill: the fill stays under it, a layer of its own."""
+    looking as the stroke did (its dashes, its ends, the side of the outline it was on). keep_fill: the fill stays under it, a layer of its own."""
     out = []
     for lay in layers:
         area = stroke_area(lay, width, join if width > 0 or not lay.stroke else None)
@@ -1877,7 +1891,7 @@ def signature(layers):
     h = hashlib.sha1()
     for l in layers:
         p = l.path
-        h.update(repr((_paint_key(l.fill), _paint_key(l.stroke), round(l.width, 3), l.join, l.align, l.dash and l.dash.key(), p.fillRule() == Qt.WindingFill, p.elementCount())).encode())
+        h.update(repr((_paint_key(l.fill), _paint_key(l.stroke), round(l.width, 3), l.join, l.align, l.cap, l.dash and l.dash.key(), p.fillRule() == Qt.WindingFill, p.elementCount())).encode())
         h.update(_elements(p))
     return h.hexdigest()
 
@@ -1999,7 +2013,7 @@ def render(layers, w, h, k=1.0):
                 p.fillPath(l.path, _qcolour(l.fill))
             if l.stroke and l.width > 0:
                 joins = {"round": Qt.RoundJoin, "bevel": Qt.BevelJoin}.get(l.join, Qt.MiterJoin)
-                line, wide, cap = l.path, l.width, Qt.FlatCap
+                line, wide, cap = l.path, l.width, _CAPS.get(l.cap, Qt.FlatCap)
                 if l.dash:                               # the marks themselves, on the side of the edge they show on
                     line = dashes.painter_path(dashes.of_path(l.path, l.dash, l.width, l.align))
                     cap = Qt.RoundCap if l.dash.cap == "round" else Qt.FlatCap
@@ -2054,7 +2068,7 @@ def _point_piece(lay, i, split=None):
     else:
         path = QPainterPath()
         path.addEllipse(QPointF(pt[0], pt[1]), 3.0, 3.0)
-    return Layer(path, lay.fill, lay.stroke, lay.width, lay.join, lay.align, lay.dash, [tuple(pt)], lay.anchor)
+    return Layer(path, lay.fill, lay.stroke, lay.width, lay.join, lay.align, lay.dash, [tuple(pt)], lay.anchor, lay.cap)
 
 
 # -- Illustrator-like path nodes: 增加錨點, 平滑, 鋸齒, 彎曲變形, 自由扭曲, 混合 / 形狀補間, 塗鴉, 虛線, 箭頭, 螺旋線, 路徑管理員 ----------------------
@@ -2426,7 +2440,7 @@ def _blend_at(pairs, t):
         lines = [(pa + (pb - pa) * t, closed) for pa, pb, closed in subs]
         lay = la if t < 0.5 else lb
         out.append(Layer(_path_of(lines, lay.path.fillRule()), _mix_paint(la.fill, lb.fill, t), _mix_paint(la.stroke, lb.stroke, t),
-                         la.width + (lb.width - la.width) * t, lay.join, lay.align, lay.dash, anchor=_mid(la.anchor, lb.anchor, t)))
+                         la.width + (lb.width - la.width) * t, lay.join, lay.align, lay.dash, anchor=_mid(la.anchor, lb.anchor, t), cap=lay.cap))
     return out
 
 
@@ -2569,7 +2583,7 @@ def dashed(layers, length=24.0, gap=16.0, offset=0.0, style="dash", round_cap=Tr
         stroke = lay.stroke or lay.fill or (1.0, 1.0, 1.0, 1.0)
         w = width if width > 0 else (lay.width if lay.stroke and lay.width > 0 else 4.0)
         fill = lay.fill if (keep_fill or lay.stroke) else None
-        out.append(Layer(lay.path, fill, stroke, w, lay.join, lay.align, dash, lay.points, lay.anchor))
+        out.append(Layer(lay.path, fill, stroke, w, lay.join, lay.align, dash, lay.points, lay.anchor, lay.cap))
     return out
 
 
@@ -2815,6 +2829,32 @@ def ends_of(path, start="none", end="none", start_size=100.0, end_size=100.0, wi
     return (body if cut_any else path), heads
 
 
+def end_caps(path, cap, width, start=True, end=True):
+    """The round or square ends (線條端點 cap) of the open outlines of QPainterPath path, a line `width` px wide, as one filled
+    QPainterPath: on their starts, their ends, or both (each reaches a little into the line, so no gap shows between them)."""
+    out = QPainterPath()
+    out.setFillRule(Qt.WindingFill)
+    half, into = width / 2, min(0.5, width / 4)
+    piece = QPainterPath()
+    if cap == "round":
+        piece.moveTo(-into, -half)
+        piece.lineTo(0, -half)
+        piece.arcTo(QRectF(-half, -half, width, width), 90, -180)
+        piece.lineTo(-into, half)
+        piece.closeSubpath()
+    elif cap == "square":
+        piece.addRect(QRectF(-into, -half, half + into, width))
+    for pts, closed in _lines(path) if cap in ("round", "square") else ():
+        walk = _Walk(pts, closed)
+        if closed or walk.length <= 0:
+            continue
+        for on, d, turn in ((start, 0.0, 180.0), (end, walk.length, 0.0)):
+            if on:
+                at = walk.at(d)
+                out.addPath(QTransform().translate(float(at[0]), float(at[1])).rotate(walk.direction(d) + turn).map(piece))
+    return out
+
+
 def arrowed(layers, start="無", end="三角", size=100.0, pull=True, end_size=None):
     """箭頭端點 (as Illustrator's 筆畫 > 箭頭): end marks of the kinds of ARROWS (a name or a key) at the start and the end of every open
     outline, `size` percent (`end_size`: of the end's, when given) of 4 times its stroke width long (its fill's colour when it has no
@@ -2827,7 +2867,11 @@ def arrowed(layers, start="無", end="三角", size=100.0, pull=True, end_size=N
         if heads.isEmpty():
             out.append(lay)
             continue
-        out.append(lay if body is lay.path else lay.styled(body))
+        line = lay if body is lay.path and lay.cap == "butt" else lay.styled(body)
+        if lay.cap != "butt" and not lay.dash:           # (線條端點: only on the ends without a mark, as pieces of their own)
+            heads.addPath(end_caps(lay.path, lay.cap, w, marker_key(start) == "none", marker_key(end) == "none"))
+            line.cap = "butt"
+        out.append(line)
         out.append(Layer(heads, _ink(lay), None, 0.0, anchor=lay.anchor))
     return out
 

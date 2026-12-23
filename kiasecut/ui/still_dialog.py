@@ -1,6 +1,7 @@
 """截取並匯出當下幀: the frame at the playhead as a picture file - its format (PNG, JPEG, WebP,
 TIFF, BMP), its size (a multiple of the project's resolution, as the video export), and a
-transparent background where the format keeps one, or a background colour. Also 批量匯出靜態片段
+transparent background where the format keeps one, or a background colour - or as an SVG, a drawing whose shapes and texts stay
+vectors (svgout.py; 大小 is then only that of the pictures in it, and 文字轉外框 says what the texts become). Also 批量匯出靜態片段
 (batch): the same choices, with a folder the pictures go in instead of a file."""
 import os
 
@@ -9,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QHBoxLayout, QLabel, QLineEdit, QPushButton, QSlider, QVBoxLayout, QWidget)
 from PySide6.QtCore import Qt
 
-from ..renderexport import STILL_FORMATS
+from ..renderexport import STILL_FORMATS, SVG
 from ..i18n import tr
 from .colorpick import hex_of, pick_color, qcolor
 from .export_dialog import SCALE_CHOICES
@@ -24,7 +25,7 @@ class StillDialog(QDialog):
         self.batch = batch
         self.title = tr("匯出目前畫面") if batch is None else tr("匯出靜態片段圖片")
         self.setWindowTitle(self.title)
-        st = dict({"format": ".png", "scale": 1, "alpha": True, "background": "#000000", "quality": 92},
+        st = dict({"format": ".png", "scale": 1, "alpha": True, "background": "#000000", "quality": 92, "outlines": True},
                   **(settings or {}))
         self.W, self.H = width, height
         lay = QVBoxLayout(self)
@@ -41,6 +42,7 @@ class StillDialog(QDialog):
         self.fmt = QComboBox()
         for name, ext, _a in STILL_FORMATS:
             self.fmt.addItem(name, ext)
+        self.fmt.addItem(tr("SVG（向量）"), SVG)
         self.fmt.setCurrentIndex(max(0, self.fmt.findData(st["format"])))
         self.fmt.currentIndexChanged.connect(self._format_changed)
         form.addRow(tr("格式"), self.fmt)
@@ -54,6 +56,10 @@ class StillDialog(QDialog):
         self.alpha.setChecked(bool(st["alpha"]))
         self.alpha.toggled.connect(self._update)
         form.addRow("", self.alpha)
+        self.outlines = QCheckBox(tr("文字轉外框"))
+        self.outlines.setToolTip(tr("打開：文字變成字形的輪廓，在任何電腦看起來都一樣，但不能再改字。\n關閉：保留成文字，在別的程式裡還能改；那台電腦沒有這個字型時會變樣。"))
+        self.outlines.setChecked(bool(st["outlines"]))
+        form.addRow("", self.outlines)
         self.bg = qcolor(st["background"], "black")
         self.bg_btn = QPushButton()
         self.bg_btn.clicked.connect(self._pick_bg)
@@ -88,8 +94,11 @@ class StillDialog(QDialog):
         self.q_lbl.setText(str(self.quality.value()))
         self._update()
 
+    def is_svg(self):
+        return self.fmt.currentData() == SVG
+
     def _can_alpha(self):
-        return next(a for _n, e, a in STILL_FORMATS if e == self.fmt.currentData())
+        return self.is_svg() or next(a for _n, e, a in STILL_FORMATS if e == self.fmt.currentData())
 
     def _format_changed(self, _i):
         if self.batch is None:
@@ -106,7 +115,9 @@ class StillDialog(QDialog):
         self.bg_btn.setStyleSheet(f"background: {name[:7]}; color: {'#000' if self.bg.lightness() > 140 else '#fff'};")
         lossy = self.fmt.currentData() in (".jpg", ".webp")
         self.quality.setEnabled(lossy)
-        self.note.setText("" if can else tr("{v} 不能存透明，空白的地方會填上背景顏色。").format(v=self.fmt.currentText()))
+        self.outlines.setVisible(self.is_svg())
+        self.note.setText(tr("形狀和文字保持向量，放大不會糊。SVG 畫不出來的圖層（照片、影片、效果……）會變成圖片嵌在裡面，「大小」只影響這些圖片。")
+                          if self.is_svg() else "" if can else tr("{v} 不能存透明，空白的地方會填上背景顏色。").format(v=self.fmt.currentText()))
 
     def _pick_bg(self):
         col = pick_color(self, self.bg, tr("背景顏色", "still"), alpha=False, anchor=self.bg_btn)
@@ -133,5 +144,5 @@ class StillDialog(QDialog):
         size = (max(1, round(self.W * k)), max(1, round(self.H * k)))
         alpha = self._can_alpha() and self.alpha.isChecked()
         st = {"format": self.fmt.currentData(), "scale": k, "alpha": self.alpha.isChecked(),
-              "background": hex_of(self.bg), "quality": self.quality.value()}
+              "background": hex_of(self.bg), "quality": self.quality.value(), "outlines": self.outlines.isChecked()}
         return self.path.text().strip(), size, alpha, QColor(self.bg), self.quality.value(), st

@@ -127,6 +127,7 @@ from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QIcon, QImage, QLinea
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit, QScrollBar, QTextEdit, QToolTip, QWidget
 
 from .. import build, components, curves, edit, features, project, sharedgl, shortcuts, transitions, waveform
+from ..importers import svg as svgfile
 from ..session import Selection
 from ..i18n import tr
 from . import escapekey
@@ -3844,6 +3845,8 @@ class Timeline(_Surface):
                     ([(tr("預覽用原本的顏色"), "slot_preview_clear")] if not c.get("asset") else []) + [None] + items
             if c.get("effects") and c["type"] != "audio":
                 items += [None, (tr("匯出調色為 LUT…"), "export_lut")]
+            if svgfile.can_expand(c):
+                items = [(tr("展開 SVG"), "expand_svg"), None] + items
             if c["type"] == "image" and (c.get("media") or {}).get("raw"):
                 items = [(tr("RAW 沖洗…"), "develop_raw"), None] + items
             items += [None, (tr("建立群組"), "group")]                  # (sounds too: on sound tracks of the group)

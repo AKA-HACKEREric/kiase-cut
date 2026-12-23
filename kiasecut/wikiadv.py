@@ -38,11 +38,24 @@ GUIDES_ADV = {
 <p>加節點選單 ▸ 字串：</p>
 <ul>
 <li>組合和拆開：接合字串、擷取字串、取代字串、拆分字串、取第幾行、行數、字串長度、尋找字串、比對字串。</li>
-<li>改樣子：大小寫、去空白、反轉字串、重複字串。</li>
+<li>改樣子：大小寫、去空白、反轉字串、重複字串、[[node:nodes/str_pad|補齊字串]]（padStart、padEnd）。</li>
 <li>寫數字和時間：[[node:nodes/str_number|數字轉文字]]（小數位數、補 0、千分位、正負號）、[[node:nodes/str_time|時間格式]]（00:01:23、1:23.45、時間碼）、[[node:nodes/str_format|格式化字串]]（樣板裡的每個 <code>{名字}</code> 變成一個插槽）。</li>
 <li>動畫：[[node:nodes/str_typewriter|打字機]]、亂碼解碼。它們只有一個 0～1 的「進度」，自己打關鍵幀或接 LFO、場景時間。</li>
 <li>資訊：日期時間（自己設開始的日期，跟著片段的時間走，像監視器畫面上的時間）、名稱（專案、片段、軌道的名稱）、時間線時間。</li>
 </ul>
+<h3>時間</h3>
+<p>加節點選單 ▸ 時間。線上走的是兩種東西：<b>時間</b>（多久：秒數，或打成 <code>00:01:23:15</code>、<code>1:23.45</code> 的字，兩種都能接）和<b>日期時間</b>（<code>2026-12-10 21:30:00</code>）。</p>
+<table>
+<tr><th>想做什麼</th><th>用哪個</th></tr>
+<tr><td>拿到時間</td><td>場景時間、時間線時間、[[node:nodes/time_now|系統時間]]（可以換時區）</td></tr>
+<tr><td>秒 ↔ 時間碼</td><td>[[node:nodes/tc_write|秒轉時間碼]]、[[node:nodes/tc_read|時間碼轉秒]]（丟格的也可以）</td></tr>
+<tr><td>拆開、組合</td><td>[[node:nodes/tc_split|分離時間碼]]、[[node:nodes/tc_join|組合時間碼]]；日期用[[node:nodes/time_split|分離時間]]、[[node:nodes/date_join|組合日期]]</td></tr>
+<tr><td>加減、差多少</td><td>[[node:nodes/tc_math|時間碼運算]]；日期用[[node:nodes/date_add|日期加減]]、[[node:nodes/date_diff|日期相差]]</td></tr>
+<tr><td>換影格率、換單位</td><td>[[node:nodes/tc_rate|換影格率]]、[[node:nodes/time_convert|時間換算]]（毫秒、秒、分、時、天、影格、拍）</td></tr>
+<tr><td>寫成自己的格式</td><td>時間格式、[[node:nodes/date_format|日期格式]]</td></tr>
+<tr><td>時間到了沒</td><td>[[node:nodes/time_range|時間區間]]</td></tr>
+<tr><td>第幾週、閏年、Unix 時間</td><td>[[node:nodes/date_info|日期資訊]]、[[node:nodes/date_unix|秒轉日期]]</td></tr>
+</table>
 <h3>例子：片段上的計時器</h3>
 <ol>
 <li>在一個片段上加節點效果，打開節點編輯器。</li>

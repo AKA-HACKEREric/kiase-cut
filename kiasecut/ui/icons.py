@@ -133,6 +133,16 @@ def _draw(p, name):
         p.drawPolyline(QPolygonF([QPointF(7, 7), QPointF(8, 20), QPointF(16, 20), QPointF(17, 7)]))
         p.drawLine(QPointF(10.5, 10), QPointF(10.5, 17))
         p.drawLine(QPointF(13.5, 10), QPointF(13.5, 17))
+    elif name == "clock":
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(pen.color(), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawEllipse(QRectF(4, 4, 16, 16))
+        p.drawPolyline(QPolygonF([QPointF(12, 7.5), QPointF(12, 12), QPointF(15.2, 14)]))
+    elif name == "source":                                 # (a camera: a picture that comes from outside)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(pen.color(), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawRoundedRect(QRectF(3.5, 7, 11.5, 10), 2, 2)
+        p.drawPolyline(QPolygonF([QPointF(15, 11), QPointF(20.5, 8), QPointF(20.5, 16), QPointF(15, 13)]))
     elif name == "text":
         p.drawRect(QRectF(5, 5, 14, 3))
         p.drawRect(QRectF(10.5, 5, 3, 14))

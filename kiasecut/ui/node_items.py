@@ -2,9 +2,9 @@
 import shiboken6
 import math
 import os
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
-from PySide6.QtWidgets import QStyle, QStyleOptionButton, QGraphicsItem, QGraphicsProxyWidget, QGraphicsPathItem
+from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionButton, QGraphicsItem, QGraphicsProxyWidget, QGraphicsPathItem
 
 from .. import fx, nodegraph as ng, soundmeter
 from .. import theme
@@ -87,6 +87,7 @@ class NodeItem(QGraphicsItem):
             self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemSendsGeometryChanges)
         self.setPos(node.get("x", 0.0), node.get("y", 0.0))
         self.setZValue(1)
+        self.folding = False                                # (the triangle is pressed)
         self.title = ng.shown_title(node)
 
     def say(self, text):
@@ -288,7 +289,7 @@ class NodeItem(QGraphicsItem):
             for name, _label in self.shown_outputs():
                 add("thumb", "", p=name, h=THUMB_H)
         if self.collapsed():
-            rows[:] = [r for r in rows if r["kind"] == "out" or r["socket"] in self.linked]
+            rows[:] = [r for r in rows if r["kind"] == "out" or r["socket"] in self.linked or self.main_input(r, rows)]
             y = HEAD + PAD
             for r in rows:
                 r["y"] = y
@@ -296,8 +297,18 @@ class NodeItem(QGraphicsItem):
         self.h = y + PAD
 
     def collapsed(self):
-        """Whether the node is folded (H): only its outputs and the inputs a link feeds are left under the head."""
+        """Whether the node is folded (H): only its outputs, its main inputs (main_input) and the inputs a link feeds are left under the head."""
         return bool(self.node.get("collapsed")) and ng.collapsible(self.node)
+
+    def main_input(self, r, rows):
+        """Whether row r (of rows, all the node has) is an input the node is nothing without, which it keeps when it is folded: pictures
+        and sounds, its first input, a text's words, and of a node that works with values (數學, 混色, 組合色彩) all of them, A and B."""
+        sock = r["socket"]
+        if not sock or sock == GHOST_ITEM:
+            return False
+        if r["kind"] == "image" or sock in ("src", ng.TEXT_SOCKET):
+            return True
+        return r["kind"] == "param" and not sock.startswith(ng.PARAM) and any(x["socket"] == "src" and x["kind"] == "param" for x in rows)
 
     def _inline_curves(self):
         """A curve or gradient parameter is edited in place: the keyframe editor's plot and its buttons, the ramp's bar and
@@ -836,7 +847,7 @@ class NodeItem(QGraphicsItem):
         p.setFont(f)
         p.setPen(QColor("white") if not muted else QColor(255, 255, 255, 110))
         p.drawText(QRectF(8, 0, self.w - 16, HEAD), Qt.AlignVCenter | Qt.AlignLeft,
-                   ("▸ " if self.collapsed() else "") + self.title + (tr("（停用）") if muted else ""))
+                   ("" if not ng.collapsible(self.node) else "▸ " if self.collapsed() else "▾ ") + self.title + (tr("（停用）") if muted else ""))
         users = self.editor.vfx_users.get(self.node.get("vfx"), 0) if self.node["type"] == ng.GROUP else 0
         if users > 1:                                       # (how many nodes share the VFX Node: Blender's user count)
             f.setBold(False)
@@ -1154,8 +1165,13 @@ class NodeItem(QGraphicsItem):
     def has_edge(self):
         return bool(self.flags() & QGraphicsItem.ItemIsMovable)
 
+    def fold_at(self, pos):
+        """Whether pos is on the triangle at the start of the head, which folds and unfolds the node."""
+        return ng.collapsible(self.node) and 0 <= pos.y() < HEAD and 0 <= pos.x() < HEAD * touch.scale()
+
     def hoverMoveEvent(self, e):
-        self.setCursor(Qt.SizeHorCursor if self.edge_at(e.pos()) else Qt.SizeVerCursor if self.grip_row(e.pos()) else Qt.ArrowCursor)
+        self.setCursor(Qt.SizeHorCursor if self.edge_at(e.pos()) else Qt.SizeVerCursor if self.grip_row(e.pos())
+                       else Qt.PointingHandCursor if self.fold_at(e.pos()) else Qt.ArrowCursor)
         was, self._hover = self.hover_key(self._hover), e.pos()
         if self.hover_key(e.pos()) != was:                   # (repaint only when what the mouse lights changed)
             self.update()
@@ -1168,6 +1184,7 @@ class NodeItem(QGraphicsItem):
         super().hoverLeaveEvent(e)
 
     def mousePressEvent(self, e):
+        self.folding = e.button() == Qt.LeftButton and self.fold_at(e.pos())       # (let go on it without a drag: mouseReleaseEvent)
         row = self.grip_row(e.pos()) if e.button() == Qt.LeftButton else None
         if row is not None:                                # (the corner of a words box: drag it taller or shorter, a line at a time)
             if not self.isSelected():
@@ -1290,7 +1307,11 @@ class NodeItem(QGraphicsItem):
             return
         d, self.drag = self.drag, None
         if d is None:
+            folding, self.folding = self.folding, False
+            moved = e.screenPos() - e.buttonDownScreenPos(Qt.LeftButton)
             super().mouseReleaseEvent(e)
+            if folding and moved.manhattanLength() < QApplication.startDragDistance():
+                QTimer.singleShot(0, lambda ed=self.editor, nid=self.nid: ed.fold_node(nid))     # (this item is made anew: not in its own event)
             return
         if d["wrap"] is not None:
             d["wrap"].stop(d["at"])                        # (the pointer back on the field, as in Blender)
@@ -1303,6 +1324,10 @@ class NodeItem(QGraphicsItem):
         return QRectF(4, 0, self.w - 8, HEAD)
 
     def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton and self.fold_at(e.pos()):       # (two quick clicks on the triangle: folded and unfolded)
+            self.folding = True
+            e.accept()
+            return
         if e.button() == Qt.LeftButton and e.pos().y() < HEAD and self.node["type"] not in ("groupin", "groupout"):
             self.editor.rename_node(self.nid)                # the head: a new name (a group too); anywhere else: as before
             return

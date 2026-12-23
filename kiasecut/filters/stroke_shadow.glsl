@@ -39,7 +39,7 @@ vec4 effect(vec2 uv) {
     float r = abs(float(size));
     bool grow = size > 0;
     // canvas px between two pixels of the picture worked on (more than 1 in a small preview): the step of every loop
-    float stp = max(1.0, resolution.x / float(textureSize(source, 0).x));
+    float stp = max(1.0, resolution.x / src_px.x);
     if (pass_index == 0) {
         if (r < 0.5) return vec4(shape(uv));
         float best = MAXD;                    // nearest pixel along the row that is in (grow) / out (shrink)

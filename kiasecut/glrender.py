@@ -24,7 +24,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QImage, QTransform
 
-from . import assets, camera, components, curves, fx, ghosts, gpusync, lights, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, videoreader
+from . import assets, camera, components, curves, fx, ghosts, gpusync, lights, livepicture, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, videoreader
 from .i18n import tr
 from .render import TEXT_FIELDS, US, quantize
 
@@ -326,6 +326,8 @@ class GL:
         self.frame_no = 0
         self.moving = {}                # (w, h) -> [texture], reused every frame (video frames)
         self.moving_used = {}
+        self.live = {}                  # which source of OBS -> (texture, its picture's key, straight alpha, has mipmaps): live_texture
+        self.live_share = None          # (kiaselive/share.py's Opener: how they are read from the graphics card)
         self.moving_yuv = {}            # (w, h, "yuv") -> [(Y texture, UV texture, the RGBA Layer they are drawn into)], reused as moving
         self.free = {}                  # (w, h) -> [Layer], the sizes least recently given back first
         self.free_bytes = 0             # what they hold
@@ -401,6 +403,41 @@ class GL:
         self.moving_used[size] = n + 1
         tex = pool[n]
         return tex, self._upload(tex, img)
+
+    def live_texture(self, c, tw):
+        """(texture, straight alpha, picture) of what OBS 物件 clip c shows now, about tw px wide. One texture for each source, written
+        only when there is another picture."""
+        key = json.dumps(c["obs"], sort_keys=True)
+        pic = livepicture.picture(c, self)
+        tex, was, straight, small = self.live.pop(key, (None, None, False, False))
+        size = (pic.width(), pic.height())
+        if tex is not None and tex.size != size:
+            tex.release()
+            tex = None
+        if tex is None:
+            tex = self.ctx.texture(size, 4)
+            tex.repeat_x = tex.repeat_y = False
+            was = None
+        if was != pic.cacheKey():
+            if isinstance(pic, QImage):
+                straight = self._upload(tex, pic)
+            elif pic.copy_into(self, tex):
+                tex.swizzle, straight = "RGBA", False
+            else:                                    # (it cannot be opened here: the next ones are a QImage)
+                self.live[key] = tex, None, False, False
+                return self.live_texture(c, tw)
+            small = False
+        if pic.width() > 1.5 * tw:                   # (shown much smaller than it is)
+            if not small:
+                tex.build_mipmaps()
+                small = True
+            tex.filter = (self.mgl.LINEAR_MIPMAP_LINEAR, self.mgl.LINEAR)
+        else:
+            tex.filter = (self.mgl.LINEAR, self.mgl.LINEAR)
+        self.live[key] = tex, pic.cacheKey(), straight, small         # (most recently used last)
+        while len(self.live) > 16:
+            self.live.pop(next(iter(self.live)))[0].release()
+        return tex, straight, pic
 
     def _yuv_texture(self, img):
         """The RGBA texture of a video picture sent as YUV (videoreader.YuvImage): its two planes are uploaded as they are (3 MB
@@ -748,6 +785,7 @@ class GLRenderer(render.Renderer):
             tgt = gl.layer(full_w, full_h, (0.0, 0.0, 0.0, 0.0 if clear else 1.0))
             self.begin(view)
             self.names = rack.values(view, frame / view["fps"] * US)
+            self.frame = self.frame_of(view, full_w, full_h, tx, ty, width, height)
             try:
                 base = QTransform.fromScale(width / view["width"], height / view["height"]) * QTransform.fromTranslate(tx, ty)
                 self.gl_tracks(tgt, base, view["tracks"], view["width"], view["height"], view["fps"],
@@ -776,6 +814,7 @@ class GLRenderer(render.Renderer):
             tgt = gl.layer(full_w, full_h, (0.0, 0.0, 0.0, 0.0 if view.get("clear_under") else 1.0))
             self.begin(view)
             self.names = rack.values(view, frame / view["fps"] * US)
+            self.frame = self.frame_of(view, full_w, full_h, tx, ty, width, height)
             try:
                 base = QTransform.fromScale(width / view["width"], height / view["height"]) * QTransform.fromTranslate(tx, ty)
                 self.gl_tracks(tgt, base, view["tracks"], view["width"], view["height"], view["fps"],
@@ -1545,6 +1584,9 @@ class GLRenderer(render.Renderer):
                     shape = gl.picture(self.asset(assets.cover(q), tw, th, flat=True), mipmap=True)
             elif c.get("viz"):                       # drawn from the sound at t (viz.py)
                 tex, straight = gl.picture(self.viz_picture(c, t, tw, th))
+            elif c.get("obs"):                       # what OBS shows now (livepicture.py)
+                tex, straight, pic = gl.live_texture(c, tw)
+                rect = livepicture.fitted(rect, pic)
             elif m["path"] in self.missing:          # (its file is not there)
                 pic = self.lost_picture(tw, th)
                 tex, straight = gl.picture(pic, mipmap=True)
@@ -1651,6 +1693,13 @@ class GLRenderer(render.Renderer):
                     gl.release(snap)
                     self.outer = (held, under)
                 window, self.window = self.window, None
+
+                def reach(rect):                         # (vis, were only rect of tgt drawn)
+                    own = inv.mapRect(rect).adjusted(-pad, -pad, pad, pad)
+                    if kind != "group":
+                        own = own.intersected(full)
+                    return own if own.isEmpty() else full if vis is full else full.united(own) if whole else own
+                frame, self.frame = self.frame, render.frame_in(self.frame, tgt.w, tgt.h, reach, vis, k / fit)
                 # (only when nothing reads the layer from further off afterwards: no effect of the clip's own, no 效果片段 in it)
                 if vis is full and not project.visual_effects(c, True) and not any(q["type"] == "filter" for tr_ in comp["tracks"] for q in tr_["clips"]):
                     sx, sy = k / fit, k / fit
@@ -1661,7 +1710,7 @@ class GLRenderer(render.Renderer):
                     self.gl_content(held, inner, comp, cw, ch, fps, inside, k)
                 finally:
                     self.window = window
-                    self.outer, self.clip_dur = outer, outer_dur
+                    self.outer, self.clip_dur, self.frame = outer, outer_dur, frame
                     if under is not None:
                         gl.release(under)
                 tex = held.tex
@@ -1753,16 +1802,20 @@ class GLRenderer(render.Renderer):
         ctx = getattr(getattr(self, "gl", None), "ctx", None)
         if ctx is not None:
             try:
+                if self.gl.live_share is not None:
+                    with ctx:
+                        self.gl.live_share.close()
                 ctx.release()
             except Exception:
                 pass
 
     def gl_matte(self, mask, t, disp, world, fps):
         window, self.window = self.window, None                 # (placed by its own mask: drawn whole)
+        frame, self.frame = self.frame, None
         try:
             return self._gl_matte(mask, t, disp, world, fps)
         finally:
-            self.window = window
+            self.window, self.frame = window, frame
 
     def _gl_matte(self, mask, t, disp, world, fps):
         """(layer, give it back after) with a compound mask's picture (see render.matte_image),
@@ -1859,10 +1912,11 @@ class GLRenderer(render.Renderer):
             lay = Layer(self.gl, max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)))
             lay.fbo.clear(0.0, 0.0, 0.0, 0.0)
             window, self.window = self.window, None             # (kept and read from anywhere: drawn whole)
+            frame, self.frame = self.frame, None
             try:
                 self.gl_tracks(lay, QTransform.fromScale(k, k), comp["tracks"], cw, ch, fps, 0, k)
             finally:
-                self.window = window
+                self.window, self.frame = window, frame
             while self.gl_stills and (len(self.gl_stills) >= 24 or sum(v.bytes for v in self.gl_stills.values()) + lay.bytes > TEX_CACHE_BYTES):
                 self.gl_stills.pop(next(iter(self.gl_stills))).release()
         self.gl_stills[key] = lay
@@ -1876,13 +1930,10 @@ class GLRenderer(render.Renderer):
         # (self.window is for the last effect alone: what the others work out - and what is drawn for them, the
         # pictures and node sources they read - a later one may read from anywhere)
         window, self.window = self.window, None
-        place = self.gl.fx.place
-        self.gl.fx.place = fx.place_of(render.source_map({}, t, disp, world, lay.w, lay.h), disp, (lay.w / ppu, lay.h / ppu))    # (the clip's own frame: its centre, its box)
         try:
             return self._gl_chain(window, list(effects), lay, t, duration, fps, world, disp, ppu, look, start)
         finally:
             self.window = window
-            self.gl.fx.place = place
 
     def _gl_chain(self, window, effects, lay, t, duration, fps, world, disp, ppu, look, start):
         gl = self.gl
@@ -1894,8 +1945,8 @@ class GLRenderer(render.Renderer):
                 continue
             d = fx.get(e["filter"])
             if e["filter"] == fx.GRAPH:                                  # a node graph (nodegraph.py)
-                with self.clip_lasting(duration):
-                    res = self.gl_graph(e, cur, t, duration, fps, world, disp, ppu, look if cur is lay else None, start)    # (after another effect it is not lay's picture any more)
+                with self.clip_lasting(duration), self.framed(gl.fx, nodegraph.takes_frame(e["graph"]), cur.w, cur.h, t, disp, world, ppu) as space:
+                    res = self.gl_graph(e, cur, t, duration, fps, world, disp, ppu, look if cur is lay else None, start, space)    # (after another effect it is not lay's picture any more)
                 if res is None:
                     continue
                 nxt = gl.layer(cur.w, cur.h)
@@ -1926,19 +1977,20 @@ class GLRenderer(render.Renderer):
             if ink is not None and (ink[2] <= ink[0] or ink[3] <= ink[1]):
                 continue                                                 # (nothing on it: nothing comes of it)
             vals = {p.name: fx.uniform_value(p, e["params"].get(p.name), t) for p in d.params}
-            pics, sources = [], {}
+            pics, read = [], []
             for name, src in (e.get("sources") or {}).items():           # colours read from a picture
                 pic = self.gl_matte(src, t, disp, world, fps)
                 if pic is not None:
                     pics.append(pic)
-                    sources[name] = (pic[0].tex, render.source_map(src, t, disp, world, cur.w, cur.h))
+                    read.append((name, src, pic[0].tex))
                     if any(q.name == name and q.type == "float" for q in d.params):
                         vals[name + fx.RANGE_MIN], vals[name + fx.RANGE_MAX] = fx.source_range(src, vals.get(name, 0.0), t)
             gl.fx.window = ink or (window[2] if window and e is effects[-1] and window[:2] == (cur.w, cur.h) else None)     # (a picture that is more than shows: only the part that shows is worked out)
             try:
-                out = gl.fx.run_tex(d, vals, cur.tex, cur.w, cur.h, time=t / US,
-                                    progress=min(1.0, max(0.0, t / max(1, duration))), frame=max(0, round(t * fps / US)),
-                                    unit=ppu, sources=sources)
+                with self.framed(gl.fx, not fx.by_place(d), cur.w, cur.h, t, disp, world, ppu) as space:
+                    out = gl.fx.run_tex(d, vals, cur.tex, cur.w, cur.h, time=t / US,
+                                        progress=min(1.0, max(0.0, t / max(1, duration))), frame=max(0, round(t * fps / US)),
+                                        unit=ppu, sources={name: (tex, render.source_map(src, t, disp, *space)) for name, src, tex in read})
             except fx.FilterError as exc:
                 self.errors.append(tr("效果「{name}」：{exc}").format(name=d.name, exc=exc))
                 continue
@@ -1955,8 +2007,8 @@ class GLRenderer(render.Renderer):
             cur = nxt
         return cur
 
-    def gl_graph(self, e, cur, t, duration, fps, world, disp, ppu, look=None, start=0):
-        """Effect e (a node graph) over layer cur: (the result's texture, a function that gives it back), or
+    def gl_graph(self, e, cur, t, duration, fps, world, disp, ppu, look=None, start=0, space=None):
+        """Effect e (a node graph) over layer cur (space: framed()'s): (the result's texture, a function that gives it back), or
         None when it cannot run. look: what cur's picture is (looks_of), when it can be told: the nodes that read
         it are kept between frames while it is the same."""
         if self.graph_broken(e):
@@ -1964,52 +2016,53 @@ class GLRenderer(render.Renderer):
         self.level_start = start
         gl = self.gl
         sources = e.get("sources") or {}
+        space = space or (world, cur.w, cur.h)
 
         def picture(nid, paint=None, linked=()):
             src = sources.get(nid)
             if self.draws_outlines(e, nid, src):
                 pic, placed = self.vector_source(e, nid, src, t, disp, ppu, fps)
                 tex, _straight = gl.picture(pic)
-                return tex, render.source_map(placed, t, disp, world, cur.w, cur.h), None
+                return tex, render.source_map(placed, t, disp, *space), None
             if src and src.get("kind") in nodegraph.SOUND_PICTURES:
                 pic, placed = self.sound_source(e, nid, src, t, disp, ppu, start + t)
                 tex, _straight = gl.picture(pic)
-                return tex, render.source_map(placed, t, disp, world, cur.w, cur.h), None
+                return tex, render.source_map(placed, t, disp, *space), None
             if src and src.get("kind") in ("shape", "text"):
                 got = self.shape_source(e, nid, src, t, disp, paint, linked, ppu, fps)
                 if got is None and paint:
                     return None
                 pic, placed = got or (nodegraph.shape_image(src), self.centred_source(src, disp, t))
                 tex, _straight = gl.picture(pic)
-                return tex, render.source_map(placed, t, disp, world, cur.w, cur.h), None
+                return tex, render.source_map(placed, t, disp, *space), None
             pic = self.gl_matte(src, t, disp, world, fps) if src else None
             if pic is None:
                 return None
             give = (lambda: gl.release(pic[0])) if pic[1] else None
-            return pic[0].tex, render.source_map(self.centred_source(src, disp, t), t, disp, world, cur.w, cur.h), give
+            return pic[0].tex, render.source_map(self.centred_source(src, disp, t), t, disp, *space), give
         def stamp(nid, paint=None, linked=()):
             """What picture(nid, ...) gives, as something that is the same while the picture is (None: not known)."""
             src = sources.get(nid)
             if self.draws_outlines(e, nid, src):
                 pic, placed = self.vector_source(e, nid, src, t, disp, ppu, fps)
-                return pic.cacheKey(), render.source_map(placed, t, disp, world, cur.w, cur.h)
+                return pic.cacheKey(), render.source_map(placed, t, disp, *space)
             if src and src.get("kind") in nodegraph.SOUND_PICTURES:
                 pic, placed = self.sound_source(e, nid, src, t, disp, ppu, start + t)
-                return pic.cacheKey(), render.source_map(placed, t, disp, world, cur.w, cur.h)
+                return pic.cacheKey(), render.source_map(placed, t, disp, *space)
             if src and src.get("kind") == "image":          # (an image file: the picture GL.picture keeps by the same key)
                 comp = self.matte_compound(src, t)
                 if comp is None or not comp.get("image"):
                     return None
                 k = self.matte_k(src, t, disp, comp, world)
                 return ("image", self.image(comp["image"], comp["width"] * k, comp["height"] * k).cacheKey(),
-                        render.source_map(self.centred_source(src, disp, t), t, disp, world, cur.w, cur.h))
+                        render.source_map(self.centred_source(src, disp, t), t, disp, *space))
             if not (src and src.get("kind") in ("shape", "text")):
                 return None
             got = self.shape_source(e, nid, src, t, disp, paint, linked, ppu, fps)
             if got is None and paint:
                 return ("none",)
             pic, placed = got or (nodegraph.shape_image(src), self.centred_source(src, disp, t))
-            return pic.cacheKey(), render.source_map(placed, t, disp, world, cur.w, cur.h)
+            return pic.cacheKey(), render.source_map(placed, t, disp, *space)
         errors = []
         memo, self.source_memo = self.source_memo, {}          # (a source node is asked for its stamp, then its picture: worked out once)
         try:

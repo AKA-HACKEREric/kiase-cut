@@ -304,8 +304,8 @@ vec4 f1_2_0(vec2 uv) {
         vec2 R = res();
         vec2 rad = max((vec3(f1_1_1(uv))).xy, vec2(0.0));
         if (rad.x < 0.25 && rad.y < 0.25) return f1_1_0(uv);
-        float rot = hash31(vec3(gl_FragCoord.xy, 1.0)) * 6.2831853;
-        float jr = hash31(vec3(gl_FragCoord.xy, 2.0));
+        float rot = hash31(vec3(frame_px_(), 1.0)) * 6.2831853;
+        float jr = hash31(vec3(frame_px_(), 2.0));
         float cap = float(min(BLUR_SAMPLES, 512));
         #if BLUR_ADAPT
         // the bigger the blur, the fewer samples (large blurs are expensive and hide detail anyway): 100% below ~3% of the
@@ -328,8 +328,8 @@ vec4 f1_2_0(vec2 uv) {
         vec2 R = res();
         vec2 rad = max((vec3(f1_1_1(uv))).xy, vec2(0.0));
         if (rad.x < 0.25 && rad.y < 0.25) return f1_1_0(uv);
-        float rot = hash31(vec3(gl_FragCoord.xy, 1.0)) * 6.2831853;
-        float jr = hash31(vec3(gl_FragCoord.xy, 2.0));
+        float rot = hash31(vec3(frame_px_(), 1.0)) * 6.2831853;
+        float jr = hash31(vec3(frame_px_(), 2.0));
         float cap = float(min(BLUR_SAMPLES, 512));
         #if BLUR_ADAPT
         // the bigger the blur, the fewer samples (large blurs are expensive and hide detail anyway): 100% below ~3% of the
@@ -355,8 +355,8 @@ vec4 f1_2_0(vec2 uv) {
         vec2 R = res();
         vec2 rad = max((vec3(f1_1_1(uv))).xy, vec2(0.0));
         if (rad.x < 0.25 && rad.y < 0.25) return f1_1_0(uv);
-        float rot = hash31(vec3(gl_FragCoord.xy, 1.0)) * 6.2831853;
-        float jr = hash31(vec3(gl_FragCoord.xy, 2.0));
+        float rot = hash31(vec3(frame_px_(), 1.0)) * 6.2831853;
+        float jr = hash31(vec3(frame_px_(), 2.0));
         float cap = float(min(BLUR_SAMPLES, 512));
         #if BLUR_ADAPT
         // the bigger the blur, the fewer samples (large blurs are expensive and hide detail anyway): 100% below ~3% of the
@@ -380,8 +380,8 @@ vec4 f1_2_0(vec2 uv) {
         vec2 R = res();
         vec2 rad = max((vec3(f1_1_1(uv))).xy, vec2(0.0));
         if (rad.x < 0.25 && rad.y < 0.25) return f1_1_0(uv);
-        float rot = hash31(vec3(gl_FragCoord.xy, 1.0)) * 6.2831853;
-        float jr = hash31(vec3(gl_FragCoord.xy, 2.0));
+        float rot = hash31(vec3(frame_px_(), 1.0)) * 6.2831853;
+        float jr = hash31(vec3(frame_px_(), 2.0));
         float cap = float(min(BLUR_SAMPLES, 512));
         #if BLUR_ADAPT
         // the bigger the blur, the fewer samples (large blurs are expensive and hide detail anyway): 100% below ~3% of the
@@ -407,8 +407,8 @@ vec4 f1_2_0(vec2 uv) {
         vec2 R = res();
         vec2 rad = max((vec3(f1_1_1(uv))).xy, vec2(0.0));
         if (rad.x < 0.25 && rad.y < 0.25) return f1_1_0(uv);
-        float rot = hash31(vec3(gl_FragCoord.xy, 1.0)) * 6.2831853;
-        float jr = hash31(vec3(gl_FragCoord.xy, 2.0));
+        float rot = hash31(vec3(frame_px_(), 1.0)) * 6.2831853;
+        float jr = hash31(vec3(frame_px_(), 2.0));
         float cap = float(min(BLUR_SAMPLES, 512));
         #if BLUR_ADAPT
         // the bigger the blur, the fewer samples (large blurs are expensive and hide detail anyway): 100% below ~3% of the
@@ -434,8 +434,8 @@ vec4 f1_2_0(vec2 uv) {
         vec2 R = res();
         vec2 rad = max((vec3(f1_1_1(uv))).xy, vec2(0.0));
         if (rad.x < 0.25 && rad.y < 0.25) return f1_1_0(uv);
-        float rot = hash31(vec3(gl_FragCoord.xy, 1.0)) * 6.2831853;
-        float jr = hash31(vec3(gl_FragCoord.xy, 2.0));
+        float rot = hash31(vec3(frame_px_(), 1.0)) * 6.2831853;
+        float jr = hash31(vec3(frame_px_(), 2.0));
         float cap = float(min(BLUR_SAMPLES, 512));
         #if BLUR_ADAPT
         // the bigger the blur, the fewer samples (large blurs are expensive and hide detail anyway): 100% below ~3% of the
@@ -461,8 +461,8 @@ vec4 f1_2_0(vec2 uv) {
         vec2 R = res();
         vec2 rad = max((vec3(f1_1_1(uv))).xy, vec2(0.0));
         if (rad.x < 0.25 && rad.y < 0.25) return f1_1_0(uv);
-        float rot = hash31(vec3(gl_FragCoord.xy, 1.0)) * 6.2831853;
-        float jr = hash31(vec3(gl_FragCoord.xy, 2.0));
+        float rot = hash31(vec3(frame_px_(), 1.0)) * 6.2831853;
+        float jr = hash31(vec3(frame_px_(), 2.0));
         float cap = float(min(BLUR_SAMPLES, 512));
         #if BLUR_ADAPT
         // the bigger the blur, the fewer samples (large blurs are expensive and hide detail anyway): 100% below ~3% of the
@@ -488,8 +488,8 @@ vec4 f1_2_0(vec2 uv) {
         vec2 R = res();
         vec2 rad = max((vec3(f1_1_1(uv))).xy, vec2(0.0));
         if (rad.x < 0.25 && rad.y < 0.25) return f1_1_0(uv);
-        float rot = hash31(vec3(gl_FragCoord.xy, 1.0)) * 6.2831853;
-        float jr = hash31(vec3(gl_FragCoord.xy, 2.0));
+        float rot = hash31(vec3(frame_px_(), 1.0)) * 6.2831853;
+        float jr = hash31(vec3(frame_px_(), 2.0));
         float cap = float(min(BLUR_SAMPLES, 512));
         #if BLUR_ADAPT
         // the bigger the blur, the fewer samples (large blurs are expensive and hide detail anyway): 100% below ~3% of the

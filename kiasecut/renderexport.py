@@ -10,6 +10,7 @@ Every export format but MP4 / H.264 comes here too (formats.py): HEVC, ProRes, t
 MOVs, WebM, GIF, picture sequences, sound alone; and the stems: each track's sound in a
 file of its own, or as one more sound stream of the video.
 """
+import contextlib
 import json
 import os
 import queue
@@ -20,7 +21,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, curves, dsp, formats, glrender, gpu, project, render, soundfx, soundmeter, sysmem, thumbnail, transitions, videoreader, workspace
+from . import assets, audiomix, components, curves, dsp, formats, glrender, gpu, project, render, soundfx, soundmeter, stillspans, sysmem, textvars, thumbnail, transitions, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -47,7 +48,7 @@ def needs_renderer(proj):
     reaching out of its frame or 0 wide or high (MLT divides by its size), or a component's clip with values of its own (MLT would show
     the component's), or has rounded corners (圓角), or is 只當遮罩 (MLT would draw it). Also when
     files are missing (proj["missing"]): only this one draws the picture that stands for them."""
-    if proj.get("missing"):
+    if proj.get("missing") or stillspans.shows_clock(proj):      # (the clock runs on from when the export began: _pictures)
         return True
     if soundfx.used(proj):                      # processed sound: only audiomix makes it
         return True
@@ -57,7 +58,7 @@ def needs_renderer(proj):
                or ((c.get("params") or c.get("places") or components.has_exprs(c.get("compound")))
                    and components.of_clip(c) is not None)
                or project.speed(c) != 1.0 or c.get("speed_curve") or c.get("frame_interp") or project.frozen(c) is not None or project.is_group(c)
-               or project.has_corners(c) or c.get("expr") or c.get("links") or c.get("viz")
+               or project.has_corners(c) or c.get("expr") or c.get("links") or c.get("viz") or c.get("obs")
                or (c["type"] == "text" and project.active_mask(c))
                or (c.get("asset") and 0 in assets.size_at(c["asset"], 0))
                or assets.animated(c.get("asset")) or (c.get("asset") and (assets.overflow(assets.at(c["asset"], 0)) or assets.fade_distance(assets.at(c["asset"], 0))))
@@ -228,6 +229,36 @@ STILL_FORMATS = (("PNG", ".png", True), ("JPEG", ".jpg", False), ("WebP", ".webp
                  ("TIFF", ".tif", True), ("BMP", ".bmp", False))      # (name, extension, can be transparent)
 
 
+SVG = ".svg"               # (beside STILL_FORMATS: not a picture but a drawing - svg_still)
+
+
+def svg_still(view, t_us, out, scale=1.0, outlines=True, background=None, cache_dir=None):
+    """Save the moment t_us of a project-like view to out as an SVG (svgout.py): its shapes and texts stay vectors, what cannot is a
+    picture in it, scale times the size it has on the canvas. outlines: the texts as outlines, else words. Returns (the clips the
+    renderer could not draw, [(clip name, why)] of what became a picture)."""
+    from . import svgout
+    size = max(1, round(view["width"] * scale)), max(1, round(view["height"] * scale))
+    with _still_renderer(view, size, out, cache_dir) as renderer:
+        text, notes = svgout.svg_text(view, t_us, scale, renderer, outlines, background)
+        svgout.write(out, text)
+        return list(renderer.errors), notes
+
+
+@contextlib.contextmanager
+def _still_renderer(view, size, out, cache_dir):
+    """A renderer for one picture of view, size (w, h) big, with the video pictures it needs; closed at the end."""
+    video = _Video(view["fps"], *size)
+    if soundmeter.wanted(view):
+        soundmeter.require(view, cache_dir or os.path.dirname(os.path.abspath(out)))
+    renderer = glrender.make(video) if gpu.enabled else render.Renderer(video)
+    renderer.cache_dir = cache_dir
+    try:
+        yield renderer
+    finally:
+        video.close()
+        renderer.close()
+
+
 def still(view, t_us, size, out, alpha=True, background=None, quality=92, cache_dir=None):
     """Draw the moment t_us of a project-like view at size (w, h) and save it to out (its
     extension picks the format): on a transparent background with alpha (where the format
@@ -235,18 +266,8 @@ def still(view, t_us, size, out, alpha=True, background=None, quality=92, cache_
     not draw are returned."""
     from PySide6.QtGui import QColor, QPainter
     W, H = size
-    video = _Video(view["fps"], W, H)
-
-    if soundmeter.wanted(view):
-        soundmeter.require(view, cache_dir or os.path.dirname(os.path.abspath(out)))
-    renderer = glrender.make(video) if gpu.enabled else render.Renderer(video)
-    renderer.cache_dir = cache_dir
-    try:
-        frame = round(t_us * view["fps"] / US)
-        img = renderer.render(view, frame, W, H, alpha=True)
-    finally:
-        video.close()
-        renderer.close()
+    with _still_renderer(view, size, out, cache_dir) as renderer:
+        img = renderer.render(view, round(t_us * view["fps"] / US), W, H, alpha=True)
     ext = os.path.splitext(out)[1].lower()
     keeps = next((a for _n, e, a in STILL_FORMATS if e == ext or (ext == ".jpeg" and e == ".jpg")), False)
     if not (alpha and keeps):
@@ -448,6 +469,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
     writer = threading.Thread(target=write, name="export frames", daemon=True)
     writer.start()
     spent = waited = 0.0
+    clock = time.time()
     try:
         for i, f in enumerate(range(first, last + 1)):
             if cancelled():
@@ -456,7 +478,8 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
                 break                       # (ffmpeg's own message is below)
             t0 = time.time()
             readers.next_frame()
-            img = renderer.render(view, f, W, H, alpha=alpha)
+            with textvars.clock_at(clock + i / fps):          # (系統時間 goes on evenly, however fast it is drawn)
+                img = renderer.render(view, f, W, H, alpha=alpha)
             if on_picture:
                 on_picture(i, img)
             t1 = time.time()

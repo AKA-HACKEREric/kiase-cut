@@ -290,7 +290,7 @@ def read_frame(path, src_us=0, max_side=1024, still=False):
 def clip_frame(clip, t_us, max_side=1024):
     """The picture a clip shows at clip time t_us (its own material: no transform, no effects, no mask)."""
     media = clip.get("media") or {}
-    if not media.get("path") or clip.get("type") not in ("image", "video") or clip.get("asset") or clip.get("viz"):
+    if not media.get("path") or clip.get("type") not in ("image", "video") or clip.get("asset") or clip.get("viz") or clip.get("obs"):
         raise MattingError(tr("AI 去背只能用在圖片和影片片段"))
     still = clip["type"] == "image"
     return read_frame(media["path"], 0 if still else int(project.source_time(clip, t_us)), max_side, still)

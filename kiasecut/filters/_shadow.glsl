@@ -34,7 +34,7 @@ vec4 effect(vec2 uv) {
     float k = resolution.y / 1080.0;
     float r = max(blur, 0.0) * k;
     float g = min(max(spread, 0.0) * k, MAXD);
-    float stp = max(1.0, resolution.x / float(textureSize(source, 0).x));     // canvas px between two pixels of the picture worked on
+    float stp = max(1.0, resolution.x / src_px.x);     // canvas px between two pixels of the picture worked on
     if (pass_index == 0) {
         if (g < 0.5) return vec4(original(uv).a);
         float best = MAXD;

@@ -12,7 +12,7 @@ from PySide6.QtCore import QPointF, QRectF  # noqa: E402
 from PySide6.QtGui import QPainterPath  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from kiasecut import edit, fx, nodegraph as ng, render, vector  # noqa: E402
+from kiasecut import dashes, edit, fx, nodegraph as ng, render, vector  # noqa: E402
 from test_edit import proj  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -845,6 +845,61 @@ class MoreNodeTests(unittest.TestCase):
         eff["params"][ng.param_key(node, "fill_on")] = True
         eff["params"][ng.param_key(node, "fill")] = [1.0, 0.0, 0.0, 1.0]
         self.assertEqual(self.layers(eff, node)[0].fill, (1.0, 0.0, 0.0, 1.0))
+
+    def test_appearance_node_outline(self):
+        """外框位置 and 線條端點: 照原本的 leaves what the outline has, the others put their own on it."""
+        eff, node = self.graph("appearance")
+        was = self.layers(eff, node)[0]
+        eff["params"].update({ng.param_key(node, "stroke_on"): True, ng.param_key(node, "width"): 10.0})
+        now = self.layers(eff, node)[0]
+        self.assertEqual((now.align, now.cap, now.width), (was.align, was.cap, 10.0))
+        for (side, align), (name, cap) in zip(ng.STROKE_SIDES, dashes.LINE_CAPS):
+            eff["params"].update({ng.param_key(node, "align"): side, ng.param_key(node, "cap"): name})
+            now = self.layers(eff, node)[0]
+            self.assertEqual((now.align, now.cap), (align, cap))
+
+    def test_the_middle_as_kiaselives_first_scenes_saved_it(self):
+        """外框位置 had 居中 there, 置中 in KiaseCut: one name now, a scene saved with the other opens the same."""
+        eff, node = self.graph("appearance")
+        key = ng.param_key(node, "align")
+        eff["params"][key] = "居中"
+        ng.migrate(eff["graph"], eff["params"])
+        self.assertEqual(eff["params"][key], "置中")
+        self.assertEqual(self.layers(eff, node)[0].align, "center")
+        eff["params"][key] = {"keys": [[0, "內側"], [1000, "居中"]]}
+        ng.migrate(eff["graph"], eff["params"])
+        self.assertEqual([k[1] for k in eff["params"][key]["keys"]], ["內側", "置中"])
+
+    def test_line_ends_stay_through_the_nodes_after(self):
+        """線條端點 next to 線型, 錨點 and the stroke made a shape (each came from another branch)."""
+        path = QPainterPath(QPointF(-50, 0))
+        path.lineTo(50, 0)
+        lay = vector.Layer(path, None, (1.0, 0.0, 0.0, 1.0), 20.0, anchor=QPointF(3, 4))
+        for cap, wide in (("butt", 100.0), ("round", 120.0), ("square", 120.0)):
+            now = vector.appearance([lay], cap=cap, align="inside", dash=False)
+            self.assertEqual((now[0].cap, now[0].align, now[0].dash, now[0].anchor), (cap, "center", None, QPointF(3, 4)))
+            self.assertAlmostEqual(vector.outlined(now, 0.0)[0].path.boundingRect().width(), wide, delta=0.5)
+            dashes_on = vector.dashed(now)
+            solid = vector.appearance(dashes_on, dash=False)
+            for after in (dashes_on, solid, vector.reversed_path(now), vector.trimmed(now, 0.0, 50.0)):
+                self.assertEqual((after[0].cap, after[0].anchor), (cap, QPointF(3, 4)))
+            self.assertTrue(all(x.anchor == QPointF(3, 4) for x in vector.arrowed(now)))
+
+    def test_line_ends_and_sides_are_drawn(self):
+        line = QPainterPath(QPointF(-50, 0))
+        line.lineTo(50, 0)
+        lay = vector.Layer(line, None, (1.0, 0.0, 0.0, 1.0), 20.0)
+
+        def width(layers):
+            im = vector.render(layers, 200, 200)
+            xs = [x for x in range(200) if any(im.pixelColor(x, y).alpha() > 128 for y in range(0, 200, 2))]
+            return xs[-1] - xs[0] + 1
+        self.assertEqual([width(vector.appearance([lay], cap=c)) for c in ("butt", "round", "square")], [100, 120, 120])
+        # (it stays with the line through the nodes after it)
+        half = vector.trimmed(vector.appearance([lay], cap="round"), 0.0, 50.0)
+        self.assertAlmostEqual(width(half), 70, delta=1)
+        box = vector.appearance([circle(50.0)], stroke=(0.0, 0.0, 1.0, 1.0), width=10.0)
+        self.assertEqual([width(vector.appearance(box, align=a)) for a in ("inside", "center", "outside")], [100, 110, 120])
 
 
 if __name__ == "__main__":

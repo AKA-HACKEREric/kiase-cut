@@ -38,6 +38,8 @@ class EndMarkTests(unittest.TestCase):
         q = pen()
         self.assertEqual((q["stroke_start"], q["stroke_end"], q["stroke_start_size"], q["stroke_end_size"]), ("none", "none", 100, 100))
         self.assertNotIn("stroke_end", assets.FIELDS["rect"])
+        self.assertEqual(q["stroke_line_cap"], "butt")                      # (a path made before there was the setting: as it was)
+        self.assertNotIn("stroke_line_cap", assets.FIELDS["rect"])
         self.assertEqual(assets.normalize(dict(pen(), stroke_end="nonsense"))["stroke_end"], "none")
 
     def test_every_mark_draws_and_needs_room(self):
@@ -78,6 +80,44 @@ class EndMarkTests(unittest.TestCase):
         self.assertIsNotNone(plain)
         self.assertGreater(marked[1].height(), plain[1].height())          # (the head is wider than the line)
 
+    def test_line_caps(self):
+        """線條端點: flat stops at the point, the others reach half the line's width past it, the square one with its corners."""
+        size = lambda q: (lambda a: a[1] - a[0] + 1)(ink_columns(q))        # noqa: E731
+        flat, rnd, sq = (dict(pen(stroke_line_cap=c), stroke=40) for c in ("butt", "round", "square"))
+        for q, want in ((flat, 300), (rnd, 340), (sq, 340)):
+            self.assertAlmostEqual(size(q), want, delta=1)
+        corner = lambda q: (lambda l, _r, im: im.pixelColor(l + 2, im.height() // 2 - 17).alpha())(*ink_columns(q))     # noqa: E731
+        self.assertEqual((corner(rnd), corner(sq)), (0, 255))
+        slanted = dict(sq, join="round", paths=[{"nodes": [[0, 0, 0, 0, 0, 0], [1, 1, 0, 0, 0, 0]], "closed": False}], h=300)
+        self.assertAlmostEqual(size(slanted), 300 + 40 * 2 ** .5, delta=1.5)          # (its picture has room for the corners)
+        self.assertEqual(assets.svg(pen(closed=True, fill=False)).count("linecap"), 0)
+        self.assertNotIn("stroke-linecap=\"square\"", assets.svg(pen(stroke_line_cap="square", stroke_dash="dash")))   # (dashes have their own)
+
+    def test_a_cap_only_where_there_is_no_mark(self):
+        q = dict(pen(stroke_line_cap="round", stroke_end="triangle"), stroke=20)
+        left, _r, im = ink_columns(q)
+        pad = assets.overflow(q)
+        self.assertAlmostEqual(left, pad - 10, delta=1)                     # (the free end: round, half the width out)
+        plain = ink_columns(dict(q, stroke_line_cap="butt"))
+        self.assertAlmostEqual(plain[0], pad, delta=1)
+        self.assertEqual(plain[1], _r)                                      # (the marked one: as without)
+        mid = im.height() // 2
+        row = [im.pixelColor(x, mid).alpha() for x in range(left + 2, left + 40)]
+        self.assertGreater(min(row), 250)                                   # (no gap where the cap meets the line)
+
+    def test_caps_go_through_a_path_effect(self):
+        from kiasecut import fx
+        p = proj()
+        c = edit.find(p, "c1")[1]
+        edit.add_effect(p, "c1", fx.PATHFX)
+        r = render.Renderer()
+        q = dict(pen(stroke_line_cap="round"), stroke=40)
+        for marks in ({}, {"stroke_end": "triangle"}):
+            now = dict(q, **marks)
+            im, rect = r.pathfx_asset(c, now, q["w"], q["h"], q["w"], q["h"], 0)
+            left = min(x for x in range(im.width()) if im.pixelColor(x, im.height() // 2).alpha() > 128)
+            self.assertAlmostEqual(rect.left() + left * rect.width() / im.width(), -170, delta=1.5)
+
     def test_node_menu_and_keys_agree(self):
         from kiasecut import nodegraph as ng
         self.assertEqual(ng.ARROWS, tuple(n for n, _k in dashes.MARKERS))
@@ -103,6 +143,11 @@ class InspectorTests(unittest.TestCase):
         clip["asset"]["stroke_end"] = "arrow"
         ins.show_clips([clip], 0, 30)
         self.assertTrue(ins._asset_form.isRowVisible(ins._asset_rows["stroke_end_size"]))
+        self.assertEqual(ins.widgets[("asset", "stroke_line_cap")].count(), 3)
+        self.assertTrue(ins._asset_form.isRowVisible(ins._asset_rows["stroke_line_cap"]))
+        clip["asset"]["stroke_dash"] = "dash"
+        ins.show_clips([clip], 0, 30)
+        self.assertFalse(ins._asset_form.isRowVisible(ins._asset_rows["stroke_line_cap"]))
 
     def test_the_arrowhead_nodes_menus_show_each_mark(self):
         from kiasecut import nodegraph as ng

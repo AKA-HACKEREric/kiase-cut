@@ -248,7 +248,8 @@ def look_of(lay):
     out = {"color": hex_of(lay.fill), "fill": lay.fill is not None, "stroke_on": lay.stroke is not None and lay.width > 0}
     if out["stroke_on"]:
         out.update(stroke=max(1, round(lay.width)), stroke_color=hex_of(lay.stroke), join=lay.join if lay.join in ("miter", "round", "bevel") else "round",
-                   stroke_align=lay.align if lay.align in ("center", "inside", "outside") else "center")
+                   stroke_align=lay.align if lay.align in ("center", "inside", "outside") else "center",
+                   stroke_line_cap=lay.cap)
     return out
 
 

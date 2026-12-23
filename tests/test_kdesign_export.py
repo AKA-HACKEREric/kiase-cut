@@ -19,7 +19,7 @@ from kiasedesign.app import make_app  # noqa: E402
 
 APP = make_app([])
 
-from kiasecut import edit, project, render  # noqa: E402
+from kiasecut import edit, fx, project, render  # noqa: E402
 from kiasedesign import document, shots, vectorout  # noqa: E402
 from kiasedesign.window import DesignWindow  # noqa: E402
 
@@ -106,6 +106,41 @@ class PlanTests(unittest.TestCase):
         why = {r[1]: r[2] for r in vectorout.plan(self.root, lvl, draw=False).rasters}
         self.assertEqual(why[project.clip_name(g)], "遮罩")
 
+    def same(self, far=0.01):
+        """The SVG of the level looks as the renderer draws it; {name: why} of what is a picture in it."""
+        lvl = self.level
+        project.link(self.root)
+        pl = vectorout.plan(self.root, lvl)
+        path = os.path.join(self.dir, "s.svg")
+        vectorout.write_svg(path, pl)
+        view = {"width": lvl["width"], "height": lvl["height"], "fps": 30, "duration_us": 1, "compounds": self.root["compounds"], "tracks": lvl["tracks"]}
+        ref = render.Renderer().render(view, 0, lvl["width"], lvl["height"], alpha=True)
+        a, b = (render.image_to_array(i).astype(int) for i in (ref, svg_picture(path, ref.size())))
+        self.assertLess((abs(a - b).max(axis=2) > 40).mean(), far)
+        return {r[1]: r[2] for r in pl.rasters}
+
+    def test_a_masked_layer_is_cut_in_the_file_too(self):
+        lvl = self.level
+        rect, ell = named(lvl, "Rectangle"), named(lvl, "Ellipse")
+        rect["mask"] = dict(kind="circle", invert=False, cx=0.0, cy=0.0, w=.5, h=.5, rotation=0.0, feather=0.0)
+        self.assertEqual(self.same().get("Rectangle"), "遮罩")
+        rect["mask"]["enabled"] = False                                      # (off: it cuts nothing, and the layer stays a vector)
+        self.assertNotIn("Rectangle", self.same())
+        rect.pop("mask")
+        rect["transform"].update(x=ell["transform"]["x"], y=ell["transform"]["y"])
+        edit.mask_by_shape(lvl, ell["id"], [rect["id"]], (lvl["width"], lvl["height"]))         # (cut by another layer of it)
+        self.assertEqual(self.same().get("Rectangle"), "遮罩")
+
+    def test_a_shadow_is_there_and_as_big_as_it_is(self):
+        rect = named(self.level, "Rectangle")
+        rect["transform"].update(shadow_on=True, shadow_x=30, shadow_y=30, shadow_blur=4, shadow_opacity=1.0)
+        self.assertEqual(self.same(far=0.004).get("Rectangle"), "陰影")
+
+    def test_an_effect_switched_off_does_not_make_a_picture(self):
+        rect = named(self.level, "Rectangle")
+        rect["effects"] = [dict(fx.new_effect("builtin:invert", "e1"), disabled=True)]
+        self.assertNotIn("Rectangle", self.same())
+
     def test_a_picture_in_it_is_never_huge(self):
         pl = vectorout.plan(self.root, self.level, dpi=20000)            # (the group with an effect: a picture)
         img = next(i[1] for i in pl.items if i[0] == "image")
@@ -161,6 +196,20 @@ class WindowTests(unittest.TestCase):
         png = QImage(next(p for p in done if p.endswith(".png")))
         self.assertEqual((png.width(), png.height()), (300, 180))
         self.assertEqual(png.pixelColor(png.width() // 2, png.height() // 2).name(), "#3d7bd9")   # (all of it there)
+
+    def test_a_layer_alone_keeps_the_mask_another_layer_gives_it(self):
+        s, w = self.w.session, self.w
+        lvl = s.level()
+        rect, ell = named(lvl, "Rectangle"), named(lvl, "Ellipse")
+        s.apply("m", lambda l: [edit.find(l, rect["id"])[1]["transform"].update(x=ell["transform"]["x"], y=ell["transform"]["y"]),
+                                edit.mask_by_shape(l, ell["id"], [rect["id"]], (l["width"], l["height"]))])
+        rect = named(s.level(), "Rectangle")
+        s.select({rect["id"]}, rect["id"])
+        done = w.export_files(self.dir, [{"scale": 1.0, "suffix": "", "format": "PNG"}, {"scale": 1.0, "suffix": "", "format": "SVG"}])
+        for path in done:
+            pic = QImage(path) if path.endswith(".png") else svg_picture(path, QSvgRenderer(path).defaultSize())
+            self.assertEqual(pic.pixelColor(pic.width() // 2, pic.height() // 2).name(), "#3d7bd9", path)      # (it is there)
+            self.assertEqual(pic.pixelColor(2, 2).alpha(), 0, path)                                            # (and cut)
 
     def test_names_files_cannot_have_two_of_a_name_and_files_there(self):
         s, w = self.w.session, self.w

@@ -1226,6 +1226,68 @@ def add_visualizer(level, kind, source, media_path, start_us, duration_us, width
             "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0},
             "viz": viz.make(kind, source, width, height)}
     clip["media"]["width"], clip["media"]["height"] = (int(round(clip["viz"]["w"])), int(round(clip["viz"]["h"])))
+    return _on_top(level, clip, track_id)
+
+
+def add_obs(level, what, media_path, start_us, duration_us=None, track_id=None):
+    """新增 OBS 物件: a new clip that shows a source of OBS (livepicture.py). what: {"uuid", "name", "width", "height"}; the size not known
+    yet (0): the level's, until set_obs_size says it."""
+    W, H = _canvas(level)
+    clip = {"id": new_clip_id(level), "type": "image", "name": what.get("name") or "OBS", "start_us": int(start_us),
+            "duration_us": int(duration_us or lengths.text_us()), "source_start_us": 0,
+            "media": {"path": media_path, "width": int(what.get("width") or W), "height": int(what.get("height") or H)},
+            "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+    _show_obs(clip, what)
+    if "unsized" not in clip["obs"]:
+        _own_size(level, clip)
+    return _on_top(level, clip, track_id)
+
+
+def _own_size(level, c):
+    """A new OBS 物件 as big as its source is in OBS (px for px), no bigger than the canvas."""
+    c["transform"]["scale"] = min(1.0, 1.0 / _fit(c["media"]["width"], c["media"]["height"], *_canvas(level)))
+
+
+def _show_obs(c, what):
+    c["obs"] = {"uuid": what.get("uuid") or "", "name": what.get("name") or ""}
+    if not (what.get("width") and what.get("height")):
+        c["obs"]["unsized"] = True
+
+
+def set_obs(level, clip_id, what):
+    """OBS 物件 clip_id shows another source, in the same place and as wide."""
+    _, c = find(level, clip_id)
+    if not c.get("obs"):
+        raise EditError(tr("這不是 OBS 物件"))
+    if not c.get("named"):
+        c["name"] = what.get("name") or "OBS"
+    _show_obs(c, what)
+    if what.get("width") and what.get("height"):
+        set_obs_size(level, clip_id, what["width"], what["height"])
+    return c
+
+
+def set_obs_size(level, clip_id, width, height):
+    """How big the source of OBS 物件 clip_id is: its frame takes that shape, as wide as it was - its own size when it was not known
+    before and nobody changed it."""
+    _, c = find(level, clip_id)
+    if c["obs"].pop("unsized", None) and c["transform"].get("scale", 1.0) == 1.0 and "scale_y" not in c["transform"]:
+        c["media"].update(width=int(width), height=int(height))
+        _own_size(level, c)
+        return c
+    m, (W, H) = c["media"], _canvas(level)
+    was, now = _fit(m["width"], m["height"], W, H) * m["width"], _fit(width, height, W, H) * width
+    m["width"], m["height"] = int(width), int(height)
+    if abs(was - now) > 1e-6:
+        tf = c["transform"]
+        for k in ("scale", "scale_y"):
+            if k in tf:
+                tf[k] = _map_value(tf[k], lambda v: v * was / now)
+    return c
+
+
+def _on_top(level, clip, track_id=None):
+    """Put a new picture clip on track track_id when it has room, else the topmost picture track with room, else a new one. The clip."""
     track = track_by_id(level, track_id) if track_id else None
     if track is not None and (track["kind"] == "audio" or free_range(track, clip["start_us"], end(clip)) is None):
         track = None
@@ -1330,9 +1392,19 @@ def remove_text_var(proj, clip_id, name):
     return c
 
 
-def set_text_var(proj, clip_id, name, new_name=None, kind=None, decimals=None, fmt=None):
+def add_time(proj, at_us, source):
+    """新增時間: a text clip that shows a time that runs by itself (textvars.SOURCES: "elapsed", "clock")."""
+    name = tr("時間")
+    title = tr(textvars.SOURCES[source])
+    c = add_text(proj, at_us, "{" + name + "}", style={"vars": [
+        {"name": name, "kind": "time", "value": 0.0, "source": source, "format": textvars.FORMATS[source][0]}]})
+    c["name"], c["named"] = title, True                      # (its words say only {時間})
+    return c
+
+
+def set_text_var(proj, clip_id, name, new_name=None, kind=None, decimals=None, fmt=None, source=None):
     """A text variable's name (its {name}s in the words follow), its kind (its value goes back to
-    that kind's start, keyframes and all), a float's decimal places or a time's format."""
+    that kind's start, keyframes and all), a float's decimal places, a time's format or source (textvars.SOURCES)."""
     _, c = find(proj, clip_id)
     v = textvars.find(c.get("text") or {}, name)
     if v is None:
@@ -1343,12 +1415,20 @@ def set_text_var(proj, clip_id, name, new_name=None, kind=None, decimals=None, f
         v["kind"], v["value"] = kind, textvars.default_value(kind)
         v.pop("decimals", None)
         v.pop("format", None)
+        v.pop("source", None)
         if kind == "float":
             v["decimals"] = 2
         if kind == "time":
             v["format"] = "mm:ss"
     if decimals is not None:
         v["decimals"] = max(0, min(10, int(decimals)))
+    if source is not None and v["kind"] == "time" and source != (v.get("source") or ""):
+        if source not in textvars.SOURCES:
+            raise EditError(f"unknown source {source}")
+        v.pop("source", None)
+        if source:
+            v["source"] = source
+        v["value"], v["format"] = 0.0, textvars.FORMATS[source][0]
     if fmt is not None:
         v["format"] = str(fmt) or "mm:ss"
     if new_name is not None and new_name != name:
@@ -4348,8 +4428,6 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
     if node["type"] == nodegraph.FILTER:
-        if nodegraph.long_node(d) and nodegraph.collapsible(g["nodes"][nid]):
-            g["nodes"][nid]["collapsed"] = True              # (too long to start open: H unfolds it)
         for k, v in fx.default_params(d).items():
             e["params"][nodegraph.param_key(nid, k)] = v
         for k, v in values.items():
@@ -6281,6 +6359,7 @@ def add_library_compound(root, pack):
                 for h in project.compound_holders(c):    # (a compound clip, mask or effect source)
                     if h["compound_id"] in ids:
                         h["compound_id"] = ids[h["compound_id"]]
+        _repoint(comp["tracks"], renamed)
         for p in comp.get("params") or []:               # a component's parameters follow its layers
             p["binds"] = [[renamed.get(cid, cid), prop] for cid, prop in p.get("binds") or []]
             if p.get("exprs"):
@@ -6871,11 +6950,11 @@ def _copy_compound(root, src):
 
 
 def _repoint(obj, renamed):
-    """What names a clip or track of a copied content by its id (父子綁定, 路徑跟隨, text on a path, a track mask or source) names
-    its copy."""
+    """What names a clip or track of a copied content by its id (父子綁定, 路徑跟隨, text on a path, a track mask - of one shape on it
+    too - or source, the sound an LFO keeps time with) names its copy."""
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if k in ("parent", "path_id", "on_path", "track_id") and isinstance(v, str):
+            if k in ("parent", "path_id", "on_path", "track_id", "clip_id", "beat_of") and isinstance(v, str):
                 obj[k] = renamed.get(v, v)
             else:
                 _repoint(v, renamed)

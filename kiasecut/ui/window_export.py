@@ -338,6 +338,7 @@ class ExportWindow:
                  renderexport.static_view(self.proj, comp, clip))
                 for name, path, (_n, comp, clip) in zip(names, outs, items)]
         cache = self.cache_dir()
+        pictures = []                                     # (SVG: [(the still's name, the layer's, why)] of what is a picture in it)
 
         def work(progress):
             os.makedirs(out, exist_ok=True)
@@ -346,7 +347,11 @@ class ExportWindow:
                 progress(i + 1)
                 try:                                      # (one that fails does not stop the rest)
                     soundmeter.require(view, cache)
-                    errors = renderexport.still(view, t, size, path, alpha, bg, quality, cache)
+                    if st["format"] == renderexport.SVG:
+                        errors, notes = renderexport.svg_still(view, t, path, k, st["outlines"], None if alpha else bg, cache)
+                        pictures.extend((name, *n) for n in notes)
+                    else:
+                        errors = renderexport.still(view, t, size, path, alpha, bg, quality, cache)
                     made += 1
                     if errors:
                         problems.append(tr("{name}：{n} 個片段畫不出來").format(name=name, n=len(errors)))
@@ -363,8 +368,19 @@ class ExportWindow:
             self.statusBar().showMessage(said, 6000)
             if problems:
                 QMessageBox.warning(self, dlg.title, said + "\n\n" + "\n".join(problems[:20]))
+            self.tell_pictures(dlg.title, said, pictures if len(jobs) > 1 else [p[1:] for p in pictures])
 
         self.run_task(work, done, lambda m: QMessageBox.warning(self, dlg.title, m), show_progress)
+
+    def tell_pictures(self, title, said, pictures):
+        """After an SVG export (said: what was written): the layers that are pictures in it - [(names..., why)], the layer's own
+        name last but one - when there are any."""
+        if not pictures:
+            return
+        lines = [tr("：").join(names) + tr("（{why}）").format(why=why) for *names, why in pictures]
+        more = "\n…" if len(lines) > 20 else ""
+        QMessageBox.information(self, title, said + "\n\n" + tr("這些圖層 SVG 畫不出來，變成圖片嵌在裡面：") + "\n"
+                                + "\n".join("・" + x for x in lines[:20]) + more)
 
     def export_node_graph(self):
         """匯出節點圖: the graph open in the node editor as an SVG or PNG file (node_export.py), drawn in tiles."""
@@ -433,10 +449,14 @@ class ExportWindow:
             os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
             soundmeter.require(view, cache)
             pathfollow.resolve(view)
-            return renderexport.still(view, t, size, out, alpha, bg, quality, cache)
+            if st["format"] == renderexport.SVG:
+                return renderexport.svg_still(view, t, out, st["scale"], st["outlines"], None if alpha else bg, cache)
+            return renderexport.still(view, t, size, out, alpha, bg, quality, cache), []
 
-        def done(errors):
-            self.statusBar().showMessage(tr("已匯出目前畫面：{out}").format(out=out) + (tr("（{n} 個片段畫不出來）").format(n=len(errors)) if errors else ""),
-                                         6000)
+        def done(result):
+            errors, pictures = result
+            said = tr("已匯出目前畫面：{out}").format(out=out) + (tr("（{n} 個片段畫不出來）").format(n=len(errors)) if errors else "")
+            self.statusBar().showMessage(said, 6000)
+            self.tell_pictures(dlg.title, said, pictures)
 
         self.run_task(work, done, lambda m: QMessageBox.warning(self, tr("匯出目前畫面"), m))
