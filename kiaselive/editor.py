@@ -16,12 +16,13 @@ START_S = 60                               # how long another editor may take to
 
 
 def parse(argv):
-    """{"project", "scene", "name", "width", "height", "fps"} from the command line."""
+    """{"project", "scene", "name", "width", "height", "fps", "obs"} from the command line (obs: OBS's process id, 0: not known)."""
     ap = argparse.ArgumentParser(prog="kiaselive.editor")
     ap.add_argument("--ask", required=True)
     ask = json.loads(bytes.fromhex(ap.parse_args(argv).ask).decode("utf-8"))
     return {"project": os.path.abspath(ask["project"]), "scene": str(ask["scene"]), "name": str(ask.get("name") or "KiaseLive"),
-            "width": int(ask.get("width") or 1920), "height": int(ask.get("height") or 1080), "fps": float(ask.get("fps") or 60)}
+            "width": int(ask.get("width") or 1920), "height": int(ask.get("height") or 1080), "fps": float(ask.get("fps") or 60),
+            "obs": int(ask.get("obs") or 0)}
 
 
 def server_name(path):

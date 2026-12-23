@@ -433,7 +433,7 @@ class _Writer:
             raise NoVector(tr("用樣式表上色的 SVG"))
         if c["type"] == "video":
             raise NoVector(tr("影片畫面"))
-        raise NoVector(tr("聲音視覺化") if c.get("viz") else "")
+        raise NoVector(tr("聲音視覺化") if c.get("viz") else tr("OBS 物件") if c.get("obs") else "")
 
     def svg_file(self, path, rect):
         """The elements of an SVG file drawn in rect as svgimage draws it (whole, in the middle), or None when they cannot simply be

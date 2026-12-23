@@ -11,7 +11,7 @@ import time
 import numpy as np
 from PySide6.QtGui import QTransform
 
-from kiasecut import edit, glrender, gpu, gpusync, pathfollow, project, rack, render, renderexport, soundmeter, stillspans, textvars, thumbnail
+from kiasecut import edit, glrender, gpu, gpusync, livepicture, pathfollow, project, rack, render, renderexport, soundmeter, stillspans, textvars, thumbnail
 from kiasecut.cli import load
 
 from . import wire
@@ -117,6 +117,7 @@ class Content:
     def __init__(self, request, width, height, fps, cache):
         self.view = view_of(load(request["project"]), request.get("compound") or "", fps)
         self.endless = self.view["duration_us"] >= ENDLESS_US
+        self.obs = livepicture.asked(self.view["tracks"], self.view.get("compounds"))        # (the sources of OBS it shows)
         self.frames = max(1, round(self.view["duration_us"] / US * fps))
         # nothing in it moves, but for times shown as words: it is drawn when those change, and that picture handed over until then
         shown = self.view["tracks"][0]["clips"][0] if self.endless else {}
@@ -134,8 +135,9 @@ class Content:
 class Show:
     """Draws frame after frame of a scene into a picture width x height; nothing (transparent) while there is none to draw."""
 
-    def __init__(self, request, width, height, fps):
-        self.request, self.size, self.fps = request, (width, height), fps
+    def __init__(self, request, width, height, fps, feeds=None):
+        """feeds: OBS's own sources, for the scenes that show some (feeds.Reader; livepicture.source reads it)."""
+        self.request, self.size, self.fps, self.feeds = request, (width, height), fps, feeds
         self.loop = bool(request.get("loop", True))
         self.free = {}                     # (w, h) -> [GPU buffer for the way back, not in use]
         self.cache = tempfile.mkdtemp(prefix="kiaselive-")
@@ -168,6 +170,8 @@ class Show:
                 raise ShowError(f"還沒有這個專案檔：{self.request.get('project')}")
             self.waiting = Content(self.request, *self.size, self.fps, self.cache)
             self.trouble = ""
+            if self.feeds is not None:     # (asked for already, so that they are there when it is drawn)
+                self.feeds.want(self.waiting.obs)
         except Exception as exc:
             self.trouble = str(exc) or type(exc).__name__
         self.readings += 1

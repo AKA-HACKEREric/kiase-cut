@@ -48,7 +48,7 @@ from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QImageReader, QPainter, QPainterPath, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
-from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, lfo, lights, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
+from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
 from .i18n import tr
 
 US = 1_000_000
@@ -1538,7 +1538,7 @@ class Renderer:
                     if c.get("expr") or c.get("links") or not (c["start_us"] < sec * US + US + AHEAD_FAR_US
                                                               and c["start_us"] + c["duration_us"] > sec * US):
                         continue
-                    if c["type"] == "image" and not c.get("asset") and not c.get("viz"):
+                    if c["type"] == "image" and not c.get("asset") and not c.get("viz") and not c.get("obs"):
                         path = (c.get("media") or {}).get("path")
                         if path and path not in self.missing and not svgimage.is_svg(path):
                             found.append((c["start_us"], c["start_us"] + c["duration_us"], path, c))
@@ -1639,9 +1639,11 @@ class Renderer:
         named, reads = [], []
         if '"compound_id"' in text or self.names:
             self._still_reads(comp["tracks"], named, reads, set())
+        live = [livepicture.picture({"obs": x}, getattr(self, "gl", None)).cacheKey() for x in livepicture.asked([*comp["tracks"], *(t for x in named for t in x["tracks"])])] \
+            if '"obs"' in text or named else []
         named = [json.dumps(x, sort_keys=True, default=str) for x in named]
         return (text, comp["width"], comp["height"], round(k, 4), tuple(named), self._rack_read(reads),
-                tuple(m for m in sorted(self.missing) if any(json.dumps(m)[1:-1] in x for x in (text, *named))), fonts.map_key())
+                tuple(m for m in sorted(self.missing) if any(json.dumps(m)[1:-1] in x for x in (text, *named))), fonts.map_key(), *live)
 
     def _still_reads(self, tracks, named, reads, seen):
         """Into named: the compounds the clips of tracks (and of what they show) use as masks and effect sources, those of them
@@ -2585,6 +2587,11 @@ class Renderer:
                     cover = lambda qq=p: qq.drawImage(rect, shape)
             elif c.get("viz"):                       # drawn from the sound at t (viz.py)
                 pic = self.viz_picture(c, t, tw, th)
+            elif c.get("obs"):                       # what OBS shows now (livepicture.py)
+                pic = livepicture.picture(c)
+                rect = livepicture.fitted(rect, pic)
+                if pic.width() > 1.5 * tw:           # (the painter blends only the pixels next to each other)
+                    pic = pic.scaled(max(1, round(rect.width() / bw * tw)), max(1, round(rect.height() / bh * th)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             elif m["path"] in self.missing:      # (its file is not there)
                 pic = self.lost_picture(tw, th)
             elif kind == "image":

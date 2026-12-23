@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
 
 from .. import theme
 from .. import soundfx
-from .. import assets, camera, lights, mesh, mesh3d, parenting, textures, build, components, curves, edit, lfo, mapping, menugroups, normalize, project, textanim, textlayout, textvars, viz
+from .. import assets, camera, lights, livepicture, mesh, mesh3d, parenting, textures, build, components, curves, edit, lfo, mapping, menugroups, normalize, project, textanim, textlayout, textvars, viz
 from .. import fonts as fontlib
 from ..i18n import N_, tr
 from ..numberinfo import ANIM_ROWS, HARD, PARAMS, PLACE_ROWS
@@ -533,6 +533,7 @@ class Inspector(QWidget):
     exprRequested = Signal(list, str)               # clip ids, number prop: 表達式… (edit the expression of the number)
     exprCleared = Signal(list, str)                 # clip ids, number prop: 清除表達式
     exprChosen = Signal(list, str, str)             # clip ids, number prop, expression: 綁定到全局參數 (its name)
+    obsPicked = Signal(list, dict)                  # clip ids, the source of OBS they show now ({"uuid", "name", "width", "height"}: livepicture.py)
     vizEdited = Signal(list, dict)                  # clip ids, {Audio Visualizer setting: value} (viz.py)
     audioStreamChosen = Signal(list, int)           # clip ids, which of the file's sound streams plays
 
@@ -859,6 +860,8 @@ class Inspector(QWidget):
                     self._build_asset(form, c["asset"]["family"])
                 if c.get("viz"):
                     self._build_viz(form, c["viz"])
+                if c.get("obs"):
+                    self._build_obs(form)
                 if components.of_clip(c) is not None:
                     self._build_params(form, components.of_clip(c), c)
                 form.cat = "transform"
@@ -1012,7 +1015,7 @@ class Inspector(QWidget):
     def cat_key(c):
         """Clips of one kind share the chosen category."""
         return ":".join(str(x) for x in (c["type"], (c.get("asset") or {}).get("family"), (c.get("viz") or {}).get("kind"),
-                                         "camera" if c.get("camera") else None, "light" if c.get("light") else None) if x)
+                                         "obs" if c.get("obs") else None, "camera" if c.get("camera") else None, "light" if c.get("light") else None) if x)
 
     def _finish_form(self, form, c):
         """Put the pages and the tab row in the body: 類型… on top, the tabs, the page of the chosen category, 曲線 at the end."""
@@ -1394,7 +1397,7 @@ class Inspector(QWidget):
         ed.toggled.connect(self.set_mask_edit)
         self.widgets["mask_edit"] = ed
         form.addRow("", ed)
-        if c["type"] in ("image", "video") and c.get("media") and not c.get("asset") and not c.get("viz"):
+        if c["type"] in ("image", "video") and c.get("media") and not c.get("asset") and not c.get("viz") and not c.get("obs"):
             cut = QPushButton(tr("AI 去背…"))
             cut.setToolTip(tr("用 AI 把這一格（或整段影片）的主體摳出來，變成路徑遮罩（路徑為主，髮絲另存一張很小的灰階圖）；之後可以點選、標記、筆刷微調，也可以用鋼筆改點"))
             cut.clicked.connect(self.maskCutRequested.emit)
@@ -2344,6 +2347,40 @@ class Inspector(QWidget):
         self.widgets[key if group == "transform" else (group, key)] = b
         return b
 
+    # -- OBS 物件 (livepicture.py) ----------------------------------------------------------------------------
+    def _build_obs(self, form):
+        form.addRow(section(tr("OBS 物件")))
+        box = ComboBox()
+        box.setToolTip(tr("這個圖層顯示 OBS 裡的哪個來源。從 OBS 打開 KiaseLive 編輯器時才能換"))
+        box.activated.connect(lambda i: self.clip_ids and box.itemData(i) and self.obsPicked.emit(list(self.clip_ids), box.itemData(i)))
+        shown = box.showPopup
+
+        def fresh():                                   # (OBS's sources as they are when it is opened)
+            self._fill_obs(box)
+            shown()
+        box.showPopup = fresh
+        self.widgets["obs"] = box
+        form.addRow(tr("來源", "obs"), box)
+
+    def _fill_obs(self, box):
+        now = self._obs_now
+        have = livepicture.sources() if livepicture.sources is not None else []
+        box.blockSignals(True)
+        box.clear()
+        at = next((i for i, s in enumerate(have) if s["uuid"] == now.get("uuid")), None)
+        if at is None:
+            at = next((i for i, s in enumerate(have) if s["name"] == now.get("name")), None)
+        if at is None:
+            box.addItem(now.get("name") or tr("沒有選來源"), None)
+            at = 0
+            have = [None, *have]
+        for s in have:
+            if s is not None:
+                box.addItem(s["name"], s)
+        box.setCurrentIndex(at)
+        box.setEnabled(box.count() > 1 or have != [None])
+        box.blockSignals(False)
+
     # -- Audio Visualizer (viz.py) -------------------------------------------------------------------
     VIZ_ROWS = {        # field: (label, lo, hi, step, decimals)
         "attack": ("啟音 秒", 0.0, 2.0, 0.01, 2), "decay": ("釋音 秒", 0.0, 3.0, 0.05, 2),
@@ -2979,7 +3016,7 @@ class Inspector(QWidget):
                                          all(k.get("speed_curve") for k in clips),
                                          tuple((v["name"], v["kind"], v.get("decimals"), v.get("format"), v.get("source"))
                                                for v in textvars.variables(c.get("text") or {})),
-                                         (c.get("asset") or {}).get("family"), (c.get("viz") or {}).get("kind"), mesh3d.primitive(c),
+                                         (c.get("asset") or {}).get("family"), (c.get("viz") or {}).get("kind"), bool(c.get("obs")), mesh3d.primitive(c),
                                          (c.get("light") or {}).get("kind"),
                                          bool((c.get("camera") or {}).get("look_at")),          # (looking at an object: no target rows)
                                          (c.get("mask") or {}).get("compound_id"),
@@ -3236,6 +3273,10 @@ class Inspector(QWidget):
         self._mark_links(clips)
         if ("viz", "kind") in w and clips[0].get("viz"):
             self._show_viz(clips[0])
+        if "obs" in w and clips[0].get("obs"):
+            self._obs_now = clips[0]["obs"]
+            if not w["obs"].view().isVisible():
+                self._fill_obs(w["obs"])
         if any(isinstance(k, tuple) and k[0] == "reset" for k in w):
             self._show_params(clips, ts, easings)
         if "speed" in w:

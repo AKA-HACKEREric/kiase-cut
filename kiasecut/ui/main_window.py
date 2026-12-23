@@ -541,6 +541,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         ins.paramUnbindRequested.connect(self.unbind_params)
         ins.exprRequested.connect(self.ask_prop_expr)
         ins.menu_extender = self.number_menu
+        ins.obsPicked.connect(lambda ids, what: self.apply_each("換 OBS 來源", lambda lvl, cid: edit.set_obs(lvl, cid, what), ids))
         ins.vizEdited.connect(lambda ids, fields: self.apply_each("Audio Visualizer", lambda lvl, cid: edit.set_viz(lvl, cid, **fields), ids,
                                                                    merge=("viz", tuple(ids), tuple(sorted(fields)))))
         ins.exprChosen.connect(lambda ids, prop, text: self.set_prop_exprs("綁定全局參數", ids, prop, text))
@@ -3282,7 +3283,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """AI 去背…: the selected picture or video clip's subject cut out (matting.py) and put in as the clip's 路徑 mask (one frame: the
         playhead's; or the whole clip as path keyframes); the path is then open for the pen, to be adjusted by hand."""
         clip = next((c for c in self.timeline.selected_clips_primary_first()
-                     if c["type"] in ("image", "video") and c.get("media") and not c.get("asset") and not c.get("viz")), None)
+                     if c["type"] in ("image", "video") and c.get("media") and not c.get("asset") and not c.get("viz") and not c.get("obs")), None)
         if not self.proj or clip is None:
             self.statusBar().showMessage(tr("先在時間軸上選取一個圖片或影片片段"), 3000)
             return

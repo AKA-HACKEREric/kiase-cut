@@ -8,13 +8,13 @@ from PySide6.QtNetwork import QLocalServer
 from PySide6.QtGui import QAction, QCursor
 from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
 
-from kiasecut import components, edit, project, textvars, workspace
+from kiasecut import components, edit, livepicture, project, textvars, workspace
 from kiasecut.i18n import N_, tr
 from kiasecut.session import OPEN_PREFIX
 from kiasecut.ui.main_window import MainWindow
 from kiasecut.ui.window_common import too_new_box
 
-from . import pack, scenes, show, texts
+from . import feeds, pack, scenes, show, texts
 from .editor import server_name
 
 WRITE_MS = 250                             # an edit is written this long after the last one
@@ -63,10 +63,13 @@ class LiveSettings:
 
 class LiveWindow(MainWindow):
     APP_ID = "KiaseCut.KiaseLive"          # (the task bar's: a program of its own)
-    MORE_TOOLS = (("time", "clock", N_("時間：加一個會自己走的時間（系統時間、持續時間）"), "time_menu"),)       # (after the tool strip's 文字)
+    MORE_TOOLS = (("time", "clock", N_("時間：加一個會自己走的時間（系統時間、持續時間）"), "time_menu"),       # (after the tool strip's 文字)
+                  ("obs", "source", N_("OBS 物件：把 OBS 的來源（鏡頭、遊戲、視窗…）放進場景"), "obs_menu"))
     ask = None                             # what it is started with (editor.parse)
     _dirty = False
     _writer = None
+    feeds = None                           # OBS's sources (reach_obs)
+    _sizer = None
 
     def settings(self):
         return LiveSettings(super().settings(), QSettings("KiaseCut", "KiaseLive"))
@@ -104,7 +107,12 @@ class LiveWindow(MainWindow):
                 sub = QMenu(tr("新增時間"), menu)
                 self._fill_times(sub)
                 acts = menu.actions()
-                menu.insertMenu(acts[acts.index(after[0]) + 1], sub)
+                before = acts[acts.index(after[0]) + 1]
+                menu.insertMenu(before, sub)
+                sub = QMenu(tr("新增 OBS 物件"), menu)
+                sub.aboutToShow.connect(lambda s=sub: self._fill_obs(s))
+                self._fill_obs(sub)
+                menu.insertMenu(before, sub)
         for a in self.page_bar.actions():                # (one page: 製圖)
             if self.page_bar.widgetForAction(a) is self.page_tabs:
                 a.setVisible(False)
@@ -135,6 +143,64 @@ class LiveWindow(MainWindow):
         """新增時間: a text layer that shows the computer's clock, or how long the scene has shown."""
         if self.proj:
             self.apply("新增時間", edit.add_time, self.edge_us(), source, select=lambda c: c["id"])
+
+    # -- OBS 物件: a source of OBS as a layer (kiasecut/livepicture.py, feeds.py) ----------------------------------
+    def reach_obs(self, pid):
+        """Read the sources of the OBS of that process id from now on (another one than before when it was started again)."""
+        if self.feeds is not None and self.feeds.pid == pid and self.feeds.there:
+            return
+        if self.feeds is not None:
+            self.feeds.close()
+        self.feeds = feeds.Reader(pid, lists=True)
+        livepicture.source, livepicture.sources = self.feeds.picture, self.feeds.listed
+        if self._sizer is None:
+            self._sized = set()
+            self._sizer = QTimer(self, interval=1000)
+            self._sizer.timeout.connect(self._size_obs)
+            self._sizer.start()
+
+    def _fill_obs(self, menu):
+        """OBS's sources, then its scenes."""
+        menu.clear()
+        have = sorted(livepicture.sources() if livepicture.sources is not None else [], key=lambda s: s["name"].casefold())
+        for scene in (False, True):
+            part = [s for s in have if bool(s.get("scene")) == scene]
+            if scene and part:
+                menu.addSeparator()
+            for s in part:
+                kind = tr("OBS 場景") if scene else s.get("type")
+                a = menu.addAction((s["name"] + (f"　{kind}" if kind and kind != s["name"] else "")).replace("&", "&&"))
+                a.triggered.connect(lambda _on=False, s=s: self.do_obs(s))
+        if not have:
+            told = tr("OBS 裡還沒有來源") if self.feeds is not None and self.feeds.there else tr("沒有連上 OBS：請從 OBS 裡 KiaseLive 來源的「編輯」打開")
+            menu.addAction(told).setEnabled(False)
+
+    def obs_menu(self):
+        """The tool strip's button for 新增 OBS 物件."""
+        menu = QMenu(self)
+        self._fill_obs(menu)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(QCursor.pos())
+
+    def do_obs(self, what):
+        """新增 OBS 物件: a layer that shows this source of OBS (one of livepicture.sources())."""
+        if self.proj:
+            self.apply("新增 OBS 物件", edit.add_obs, what, self.viz_media(), self.edge_us(), select=lambda c: c["id"])
+
+    def _size_obs(self):
+        """A camera says how big it is only once it is on: its layer takes its size then."""
+        if not self.proj:
+            return
+        todo = [c for t in self.container()["tracks"] for c in t["clips"]
+                if (c.get("obs") or {}).get("unsized") and (c["id"], c["obs"]["uuid"]) not in self._sized]
+        if not todo:
+            return
+        have = {s["uuid"]: s for s in self.feeds.listed() if s["width"] and s["height"]}
+        for c in todo:
+            s = have.get(c["obs"]["uuid"])
+            if s:
+                self._sized.add((c["id"], c["obs"]["uuid"]))       # (once: undone, it stays undone)
+                self.apply("新增 OBS 物件", edit.set_obs_size, c["id"], s["width"], s["height"])
 
     def _create_scene_actions(self, menu):
         for text, kind in ((N_("新增靜態複合片段"), "static"), (N_("新增靜態元件"), "static_component")):
@@ -167,6 +233,8 @@ class LiveWindow(MainWindow):
     def snapshot(self, *args, **more):
         """The open scene with the time running, as a source shows it (show.view_of), when something in it moves."""
         v = super().snapshot(*args, **more)
+        if self.feeds is not None:
+            self.feeds.want(livepicture.asked(v["tracks"], v.get("compounds")))
         if self.editing_static():
             tracks = components._stretch(v["tracks"], show.ENDLESS_US)
             clocks = show.clock_texts(tracks)
@@ -191,6 +259,8 @@ class LiveWindow(MainWindow):
 
     def show_scene(self, ask):
         """The scene asked for, made when the project - or it - is not there yet."""
+        if ask.get("obs"):
+            self.reach_obs(ask["obs"])
         if self.proj is None:
             path = ask["project"]
             try:

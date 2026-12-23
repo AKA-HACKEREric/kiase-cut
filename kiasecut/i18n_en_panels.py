@@ -1134,4 +1134,5 @@ TEXTS = {
     "對準物件": "Look at",
     "（不對準）": "(none)",
     "相機一直看著這個物件，物件怎麼動都跟著轉（像 Blender 的 Track To）": "The camera keeps looking at this object and turns as it moves (as Blender's Track To)",
+    "這個圖層顯示 OBS 裡的哪個來源。從 OBS 打開 KiaseLive 編輯器時才能換": "Which of OBS's sources this layer shows. It can be changed when KiaseLive's editor was opened from OBS",
 }

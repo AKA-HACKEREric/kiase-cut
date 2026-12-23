@@ -13,7 +13,7 @@ rem (OBS's own build makes this header; nothing in it matters to a plugin)
 echo #pragma once> "%~3\obsconfig.h"
 for %%d in (obs obs-frontend-api) do call :import "%~2" "%~3" %%d || exit /b 1
 cl /nologo /std:c11 /utf-8 /O2 /W3 /MD /LD /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /I "%~3" /I "%~1\libobs" /I "%~1\frontend\api" ^
-  /Fo"%~3\kiaselive.obj" /Fe"%~3\kiaselive.dll" "%~dp0kiaselive.c" "%~3\obs.lib" "%~3\obs-frontend-api.lib" || exit /b 1
+  /Fo"%~3\\" /Fe"%~3\kiaselive.dll" "%~dp0kiaselive.c" "%~dp0feeds.c" "%~3\obs.lib" "%~3\obs-frontend-api.lib" || exit /b 1
 exit /b 0
 :import
 echo LIBRARY %3> "%~2\%3.def"

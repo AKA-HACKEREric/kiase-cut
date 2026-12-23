@@ -18,7 +18,7 @@ import json
 import math
 import re
 
-from . import components, curves, fx, project, rack, textvars, transitions
+from . import components, curves, fx, livepicture, project, rack, textvars, transitions
 
 US = 1_000_000
 INF = float("inf")
@@ -183,13 +183,14 @@ def _clock_node(e):
 
 
 def shows_clock(view):
-    """Whether something in a view shows the computer's clock (系統時間): the same moment of it is another picture each time."""
+    """Whether something in a view shows the computer's clock (系統時間) or a source of OBS (livepicture.py): the same moment of it
+    is another picture each time."""
     kept, seen = view.get("compounds") or {}, set()
 
     def look(tracks):
         for t in tracks or ():
             for c in t["clips"]:
-                if textvars.shows_clock(c.get("text")) or any(_clock_node(e) for e in c.get("effects") or ()):
+                if c.get("obs") or textvars.shows_clock(c.get("text")) or any(_clock_node(e) for e in c.get("effects") or ()):
                     return True
                 for k in [c.get("compound") or c] + [kept.get(h["compound_id"]) for h in project.compound_holders(c)]:
                     if k and id(k) not in seen:
@@ -220,13 +221,14 @@ def _linked(tracks, _seen=()):
 
 def _compound_still(comp):
     """A static compound is one picture: still unless an LFO swings it or a layer follows a global parameter."""
-    return bool(comp.get("static")) and not components.swings(comp) and not _linked(comp.get("tracks") or ())
+    return bool(comp.get("static")) and not components.swings(comp) and not _linked(comp.get("tracks") or ()) \
+        and not livepicture.asked(comp.get("tracks"))
 
 
 def _own_still(c):
     """Whether clip c itself (not what a compound shows) is the same at every moment."""
     t = c.get("type")
-    if t in ("video", "audio") or c.get("viz") or c.get("expr") or c.get("links") or (c.get("asset") or {}).get("family") == "particles":
+    if t in ("video", "audio") or c.get("viz") or c.get("obs") or c.get("expr") or c.get("links") or (c.get("asset") or {}).get("family") == "particles":
         return False                                 # (a particle object moves by itself)
     if textvars.runs(c.get("text")) and c.get("id") not in _ctx["apart"]:
         return False

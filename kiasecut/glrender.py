@@ -24,7 +24,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QImage, QTransform
 
-from . import assets, camera, components, curves, fx, ghosts, gpusync, lights, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, videoreader
+from . import assets, camera, components, curves, fx, ghosts, gpusync, lights, livepicture, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, videoreader
 from .i18n import tr
 from .render import TEXT_FIELDS, US, quantize
 
@@ -326,6 +326,8 @@ class GL:
         self.frame_no = 0
         self.moving = {}                # (w, h) -> [texture], reused every frame (video frames)
         self.moving_used = {}
+        self.live = {}                  # which source of OBS -> (texture, its picture's key, straight alpha, has mipmaps): live_texture
+        self.live_share = None          # (kiaselive/share.py's Opener: how they are read from the graphics card)
         self.moving_yuv = {}            # (w, h, "yuv") -> [(Y texture, UV texture, the RGBA Layer they are drawn into)], reused as moving
         self.free = {}                  # (w, h) -> [Layer], the sizes least recently given back first
         self.free_bytes = 0             # what they hold
@@ -401,6 +403,41 @@ class GL:
         self.moving_used[size] = n + 1
         tex = pool[n]
         return tex, self._upload(tex, img)
+
+    def live_texture(self, c, tw):
+        """(texture, straight alpha, picture) of what OBS 物件 clip c shows now, about tw px wide. One texture for each source, written
+        only when there is another picture."""
+        key = json.dumps(c["obs"], sort_keys=True)
+        pic = livepicture.picture(c, self)
+        tex, was, straight, small = self.live.pop(key, (None, None, False, False))
+        size = (pic.width(), pic.height())
+        if tex is not None and tex.size != size:
+            tex.release()
+            tex = None
+        if tex is None:
+            tex = self.ctx.texture(size, 4)
+            tex.repeat_x = tex.repeat_y = False
+            was = None
+        if was != pic.cacheKey():
+            if isinstance(pic, QImage):
+                straight = self._upload(tex, pic)
+            elif pic.copy_into(self, tex):
+                tex.swizzle, straight = "RGBA", False
+            else:                                    # (it cannot be opened here: the next ones are a QImage)
+                self.live[key] = tex, None, False, False
+                return self.live_texture(c, tw)
+            small = False
+        if pic.width() > 1.5 * tw:                   # (shown much smaller than it is)
+            if not small:
+                tex.build_mipmaps()
+                small = True
+            tex.filter = (self.mgl.LINEAR_MIPMAP_LINEAR, self.mgl.LINEAR)
+        else:
+            tex.filter = (self.mgl.LINEAR, self.mgl.LINEAR)
+        self.live[key] = tex, pic.cacheKey(), straight, small         # (most recently used last)
+        while len(self.live) > 16:
+            self.live.pop(next(iter(self.live)))[0].release()
+        return tex, straight, pic
 
     def _yuv_texture(self, img):
         """The RGBA texture of a video picture sent as YUV (videoreader.YuvImage): its two planes are uploaded as they are (3 MB
@@ -1547,6 +1584,9 @@ class GLRenderer(render.Renderer):
                     shape = gl.picture(self.asset(assets.cover(q), tw, th, flat=True), mipmap=True)
             elif c.get("viz"):                       # drawn from the sound at t (viz.py)
                 tex, straight = gl.picture(self.viz_picture(c, t, tw, th))
+            elif c.get("obs"):                       # what OBS shows now (livepicture.py)
+                tex, straight, pic = gl.live_texture(c, tw)
+                rect = livepicture.fitted(rect, pic)
             elif m["path"] in self.missing:          # (its file is not there)
                 pic = self.lost_picture(tw, th)
                 tex, straight = gl.picture(pic, mipmap=True)
@@ -1762,6 +1802,9 @@ class GLRenderer(render.Renderer):
         ctx = getattr(getattr(self, "gl", None), "ctx", None)
         if ctx is not None:
             try:
+                if self.gl.live_share is not None:
+                    with ctx:
+                        self.gl.live_share.close()
                 ctx.release()
             except Exception:
                 pass

@@ -16,6 +16,7 @@
 #include <util/platform.h>
 #include <util/dstr.h>
 #include "wire.h"
+#include "feeds.h"
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("kiaselive", "en-US")
@@ -338,6 +339,7 @@ static void open_editor(obs_data_t *settings, const char *name)
 	obs_data_set_int(ask, "width", ovi.base_width);
 	obs_data_set_int(ask, "height", ovi.base_height);
 	obs_data_set_double(ask, "fps", (double)ovi.fps_num / ovi.fps_den);
+	obs_data_set_int(ask, "obs", GetCurrentProcessId()); /* (whose sources its OBS 物件 are: feeds.h) */
 
 	struct dstr cmd = {0};
 	dstr_printf(&cmd, "\"%s\\.venv\\Scripts\\pythonw.exe\" -X utf8 -m kiaselive.editor --ask ", home);
@@ -369,6 +371,8 @@ static void on_frontend(enum obs_frontend_event event, void *unused)
 		loaded = true;
 	else if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING || event == OBS_FRONTEND_EVENT_EXIT)
 		loaded = false;
+	if (event == OBS_FRONTEND_EVENT_EXIT)
+		feeds_stop(); /* (while there are still graphics and sources) */
 }
 
 /* ---- the source -------------------------------------------------------------------------------------------------- */
@@ -734,10 +738,12 @@ bool obs_module_load(void)
 {
 	obs_register_source(&live_source);
 	obs_frontend_add_event_callback(on_frontend, NULL);
+	feeds_start();
 	return true;
 }
 
 void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(on_frontend, NULL);
+	feeds_stop();
 }

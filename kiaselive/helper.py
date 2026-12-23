@@ -61,13 +61,18 @@ def ask_priority():
         return False
 
 
-def run(w, waiter, say):
-    """Draw until OBS is gone."""
+def run(w, waiter, say, parent):
+    """Draw until OBS (the process parent) is gone."""
+    from kiasecut import livepicture
+
+    from .feeds import Reader
     from .show import SeenAt, Show, parse
+    feeds, clear = Reader(parent), livepicture.empty()
+    livepicture.source = lambda what, gl=None: feeds.picture(what, gl) or clear       # (on air: nothing where a source is not there)
     h = w.head
     fps = h.fps_num / h.fps_den
     first = ask_priority()
-    show = Show(parse(h.request), h.width, h.height, fps)
+    show = Show(parse(h.request), h.width, h.height, fps, feeds)
     try:
         t0 = time.perf_counter()
         show.warm()
@@ -79,6 +84,7 @@ def run(w, waiter, say):
         seen = SeenAt(fps)
         going = []                         # [(frame, ticket)] asked of the GPU, oldest first
         told = readings = None
+        through_memory = False
         show.follow()
         h.beat += 1
         h.state = wire.READY
@@ -89,6 +95,9 @@ def run(w, waiter, say):
                 if h.asks == now:
                     asks = now
                     show.ask(parse(request))
+            if feeds.trouble and not through_memory:
+                through_memory = True
+                say(f"OBS 的來源經過記憶體傳送：{feeds.trouble}")
             if (show.trouble, show.readings) != (told, readings):
                 if show.trouble != told:
                     tell(w, show.trouble)
@@ -120,6 +129,7 @@ def run(w, waiter, say):
                 h.beat += 1
     finally:
         show.close()
+        feeds.close()
 
 
 def main(argv=None):
@@ -144,7 +154,7 @@ def main(argv=None):
     try:
         from PySide6.QtGui import QGuiApplication
         app = QGuiApplication(["kiaselive"])                       # noqa: F841 (texts and pictures need it)
-        run(w, Waiter(args.event, args.parent), say)
+        run(w, Waiter(args.event, args.parent), say, args.parent)
         say("OBS 關了，結束")
         return 0
     except Exception as exc:

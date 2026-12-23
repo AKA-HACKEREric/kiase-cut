@@ -1226,6 +1226,68 @@ def add_visualizer(level, kind, source, media_path, start_us, duration_us, width
             "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0},
             "viz": viz.make(kind, source, width, height)}
     clip["media"]["width"], clip["media"]["height"] = (int(round(clip["viz"]["w"])), int(round(clip["viz"]["h"])))
+    return _on_top(level, clip, track_id)
+
+
+def add_obs(level, what, media_path, start_us, duration_us=None, track_id=None):
+    """新增 OBS 物件: a new clip that shows a source of OBS (livepicture.py). what: {"uuid", "name", "width", "height"}; the size not known
+    yet (0): the level's, until set_obs_size says it."""
+    W, H = _canvas(level)
+    clip = {"id": new_clip_id(level), "type": "image", "name": what.get("name") or "OBS", "start_us": int(start_us),
+            "duration_us": int(duration_us or lengths.text_us()), "source_start_us": 0,
+            "media": {"path": media_path, "width": int(what.get("width") or W), "height": int(what.get("height") or H)},
+            "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+    _show_obs(clip, what)
+    if "unsized" not in clip["obs"]:
+        _own_size(level, clip)
+    return _on_top(level, clip, track_id)
+
+
+def _own_size(level, c):
+    """A new OBS 物件 as big as its source is in OBS (px for px), no bigger than the canvas."""
+    c["transform"]["scale"] = min(1.0, 1.0 / _fit(c["media"]["width"], c["media"]["height"], *_canvas(level)))
+
+
+def _show_obs(c, what):
+    c["obs"] = {"uuid": what.get("uuid") or "", "name": what.get("name") or ""}
+    if not (what.get("width") and what.get("height")):
+        c["obs"]["unsized"] = True
+
+
+def set_obs(level, clip_id, what):
+    """OBS 物件 clip_id shows another source, in the same place and as wide."""
+    _, c = find(level, clip_id)
+    if not c.get("obs"):
+        raise EditError(tr("這不是 OBS 物件"))
+    if not c.get("named"):
+        c["name"] = what.get("name") or "OBS"
+    _show_obs(c, what)
+    if what.get("width") and what.get("height"):
+        set_obs_size(level, clip_id, what["width"], what["height"])
+    return c
+
+
+def set_obs_size(level, clip_id, width, height):
+    """How big the source of OBS 物件 clip_id is: its frame takes that shape, as wide as it was - its own size when it was not known
+    before and nobody changed it."""
+    _, c = find(level, clip_id)
+    if c["obs"].pop("unsized", None) and c["transform"].get("scale", 1.0) == 1.0 and "scale_y" not in c["transform"]:
+        c["media"].update(width=int(width), height=int(height))
+        _own_size(level, c)
+        return c
+    m, (W, H) = c["media"], _canvas(level)
+    was, now = _fit(m["width"], m["height"], W, H) * m["width"], _fit(width, height, W, H) * width
+    m["width"], m["height"] = int(width), int(height)
+    if abs(was - now) > 1e-6:
+        tf = c["transform"]
+        for k in ("scale", "scale_y"):
+            if k in tf:
+                tf[k] = _map_value(tf[k], lambda v: v * was / now)
+    return c
+
+
+def _on_top(level, clip, track_id=None):
+    """Put a new picture clip on track track_id when it has room, else the topmost picture track with room, else a new one. The clip."""
     track = track_by_id(level, track_id) if track_id else None
     if track is not None and (track["kind"] == "audio" or free_range(track, clip["start_us"], end(clip)) is None):
         track = None

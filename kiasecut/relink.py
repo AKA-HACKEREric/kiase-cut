@@ -35,7 +35,7 @@ def key(path):
 
 
 def _drawn(role, clip):
-    return role == "media" and bool(clip.get("asset") or clip.get("viz"))
+    return role == "media" and bool(clip.get("asset") or clip.get("viz") or clip.get("obs"))
 
 
 def paths(proj):
