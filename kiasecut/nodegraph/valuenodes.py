@@ -359,8 +359,8 @@ def _time(seconds, style, fps):
         cs = int(round(t * 100))
         return f"{neg}{cs // 6000}:{cs // 100 % 60:02d}.{cs % 100:02d}"
     if style == TIME_STYLES[2]:
-        rate = max(1, int(round(fps)))
-        frames = int(round(t * rate))
+        rate = max(1, int(round(fps)))                            # (23.976, 29.97: 24 / 30 frames to a "second", as on the timeline)
+        frames = int(round(t * fps))
         s = frames // rate
         return f"{neg}{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}:{frames % rate:02d}"
     s = int(t)
