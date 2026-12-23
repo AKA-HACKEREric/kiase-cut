@@ -302,8 +302,7 @@ class NodeItem(QGraphicsItem):
 
     def main_input(self, r, rows):
         """Whether row r (of rows, all the node has) is an input the node is nothing without, which it keeps when it is folded: pictures
-        and sounds, its first input, a text's words, and of a node that works with values (數學, 混色, 組合色彩) all of them, A and B.
-        Long nodes are folded as they are added: with no 圖像 to link to, an effect could not be put to use."""
+        and sounds, its first input, a text's words, and of a node that works with values (數學, 混色, 組合色彩) all of them, A and B."""
         sock = r["socket"]
         if not sock or sock == GHOST_ITEM:
             return False

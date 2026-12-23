@@ -246,7 +246,6 @@ class GroupMenuPreview(unittest.TestCase):
         self.mix = edit.add_effect(p, cid, "builtin:nodes/mix")["id"]
         self.graph = edit.add_effect(p, cid, fx.GRAPH)["id"]
         self.mix_node = edit.add_graph_node(p, cid, self.graph, {"type": "filter", "ref": "builtin:nodes/mix"}, 0, 200)
-        edit._graph(edit.find(p, cid)[1], self.graph)[1]["nodes"][self.mix_node]["collapsed"] = False     # (new nodes start folded)
         workspace.save(p, self.file, backup=False)
         self.win = w = MainWindow()
         self.addCleanup(self.close_window)

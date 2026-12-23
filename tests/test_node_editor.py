@@ -163,7 +163,7 @@ class ShownClipTests(unittest.TestCase):
         self.assertEqual([(r["kind"], r["socket"]) for r in item.rows], full)
         self.assertEqual(item.h, h)
 
-    def test_a_long_node_starts_collapsed_when_it_is_added(self):
+    def test_a_node_starts_open_when_it_is_added(self):
         from kiasecut import edit, project
         p = project.new(320, 180, 30)
         p["tracks"].append({"id": "vid", "kind": "video", "name": "V", "clips": [
@@ -174,11 +174,10 @@ class ShownClipTests(unittest.TestCase):
         long = edit.add_graph_node(p, "pic", eid, {"type": ng.FILTER, "ref": "builtin:nodes/map_range"})
         short = edit.add_graph_node(p, "pic", eid, {"type": ng.FILTER, "ref": "builtin:nodes/exposure"})
         nodes = edit.find(p, "pic")[1]["effects"][0]["graph"]["nodes"]
-        self.assertTrue(nodes[long].get("collapsed"))
+        self.assertNotIn("collapsed", nodes[long])                # (long ones started folded for a while: they looked broken)
         self.assertNotIn("collapsed", nodes[short])
 
-    def test_a_long_effect_can_be_linked_as_it_is_added(self):
-        """(Lens Distortion came in folded, with no 圖像 to link a picture to.)"""
+    def test_a_folded_effect_can_be_linked(self):
         def build(e):
             for ref in ("builtin:blender_lens_distortion", "builtin:nodes/map_range"):
                 ng.add_node(e["graph"], {"type": ng.FILTER, "ref": ref, "collapsed": True}, 0, 0, base=ref[-5:])
