@@ -22,13 +22,15 @@ HEX = re.compile(r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 
 
 WAS = {"curve": "cubic-bezier-tools", "lfo": "lfo", "palette": "palette"}        # folder of preset/ -> its place in tools/ before
-_moved = set()                                    # the folders looked at in this run
+_used = {}                                        # a folder of preset/ -> the one used for it in this run (folder())
 
 
 def folder(root, kind):
-    """The folder in preset/ of a kind of WAS; what tools/ held of it is copied there when it is not there yet."""
+    """The folder in preset/ of a kind of WAS; what tools/ held of it is copied there when it is not there yet. When that fails (a full
+    disk; on Windows a virus scanner that holds the copy just made), the one in tools/ is read and written until the program is started
+    again, which tries anew: a folder made in preset/ for a save would pass for one that was brought over, without the old ones."""
     new = os.path.join(root, "preset", kind)
-    if new not in _moved:
+    if new not in _used:
         old = os.path.join(root, "tools", WAS[kind])
         try:
             if not os.path.exists(new) and os.path.isdir(old):
@@ -36,10 +38,10 @@ def folder(root, kind):
                 shutil.rmtree(part, ignore_errors=True)
                 shutil.copytree(old, part)
                 os.replace(part, new)
-            _moved.add(new)
-        except OSError:                           # (a full or read-only disk: looked at again next time)
-            pass
-    return new
+            _used[new] = new
+        except OSError:
+            _used[new] = old
+    return _used[new]
 
 
 # -- cubic-bezier ---------------------------------------------------------------------------------

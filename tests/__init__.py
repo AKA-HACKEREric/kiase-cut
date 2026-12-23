@@ -35,5 +35,15 @@ if not os.environ.get("KIASECUT_TEST_REAL_HOME"):
 
             _Settings.setPath(QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope, os.path.join(_home, ".config"))
             QtCore.QSettings = _Settings
+
+            # nor is the user's 文件 folder (the root folder and the Library are in it) where HOME says: Windows itself is asked
+            _location = QtCore.QStandardPaths.writableLocation
+
+            def _writable(where):
+                if where == QtCore.QStandardPaths.DocumentsLocation:
+                    return os.path.join(_home, "Documents").replace("\\", "/")
+                return _location(where)
+
+            QtCore.QStandardPaths.writableLocation = staticmethod(_writable)
         except ImportError:
             pass
