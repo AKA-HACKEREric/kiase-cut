@@ -168,6 +168,22 @@ class Shortcuts(unittest.TestCase):
         self.assertLess(len(list(r.tracks_near(tracks, 5 * S + 500000))), len(tracks))
         self.assertIs(r.tracks_near(tracks, S), r.tracks_near(tracks, S + 1000))       # (kept by second)
 
+    def test_clips_of_a_month_are_not_entered_second_by_second(self):
+        month = 30 * 86400 * S                           # (KiaseLive's scenes: a layer never ends)
+        clip = lambda i, start, length: {"id": f"c{i}", "type": "image", "start_us": start, "duration_us": length}
+        tracks = [{"id": f"t{i}", "kind": "video", "clips": [clip(i, 0, month)]} for i in range(30)]
+        tracks.append({"id": "short", "kind": "video", "clips": [clip(30, 5 * S, S)]})
+        r = render.Renderer(lambda *a: None)
+        r.begin({"tracks": tracks, "compounds": {}, "shared_copy": True, "width": 64, "height": 36, "fps": 30.0})
+        self.assertTrue(r.trust)
+        for t in (0, 5 * S, month // 2, month - 1):
+            self.assertEqual([i for i, _t in r.tracks_near(tracks, t)], list(range(31 if t == 5 * S else 30)), t)
+        _tracks, by_s, _always, kept = r._facts[("near", id(tracks))]
+        self.assertLess(len(by_s), 10)
+        for h in range(500):
+            r.tracks_near(tracks, h * 3600 * S)
+        self.assertLess(len(kept), 10)                   # (nor is one more list kept for every second it runs)
+
 
 class Keys(unittest.TestCase):
     def test_a_key_is_found_the_same_among_many(self):

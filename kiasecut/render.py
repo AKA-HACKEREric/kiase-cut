@@ -183,6 +183,7 @@ class Mips:
 
 
 AHEAD_US = 1_000_000             # a picture is decoded this long before its clip starts (Ahead): whole seconds
+NEAR_LONG_US = 600_000_000        # a clip longer than this is not entered second by second (tracks_near)
 AHEAD_FAR_US = 3_000_000         # ... and this long before, when many begin at the same moment (whole seconds)
 AHEAD_MANY = 6                   # that many pictures beginning within AHEAD_TOGETHER frames of each other: a part of the project that
 AHEAD_TOGETHER = 6               # opens with eighteen 3555 px pictures stood still for a second, a second ahead being too late for them
@@ -2175,7 +2176,9 @@ class Renderer:
             for i, track in enumerate(tracks):
                 if track["kind"] == "audio":
                     continue
-                if transitions.FLAG in track:
+                # (a clip of hours - KiaseLive's scenes have no end: theirs last a month - is on its track always: entered
+                # second by second, 24 of them were 10 s of work and 900 MB for every new view)
+                if transitions.FLAG in track or any(c["duration_us"] > NEAR_LONG_US for c in track["clips"]):
                     always.append(i)
                     continue
                 for c in track["clips"]:
@@ -2184,6 +2187,8 @@ class Renderer:
                         by_s.setdefault(sec, set()).add(i)
             got = self._facts[("near", id(tracks))] = (tracks, by_s, always, {})
         sec = int(t_us // US)
+        if sec not in got[1]:
+            sec = None                                # (one list for all of those: a live scene goes through them for hours)
         out = got[3].get(sec)
         if out is None:
             out = got[3][sec] = [(i, tracks[i]) for i in sorted(got[1].get(sec, set()).union(got[2]))]
