@@ -517,6 +517,7 @@ class Timeline(_Surface):
         self.setMinimumHeight(220)
         self._bound_now = None                     # (while painting) _bound()
         self._dirty = None                         # (GPU) what update() asked to repaint: a QRect, True (all), None (nothing asked)
+        self._head_moved = False                   # (GPU) the playhead's line moved since the last paint (_place_head)
         self._drawn_on = None                      # (GPU) the framebuffer the last paint went into: another one starts empty
         self._arrays = {}                          # id(track) -> timeline_gl.TrackArrays (GPU drawing)
         # (the base class is QOpenGLWidget then; a test that made its offscreen QApplication after importing this has one
@@ -860,14 +861,31 @@ class Timeline(_Surface):
             return
         x = self._x(self.pos / self.fps) if self.proj else -1
         if x < self.header_w:
-            head.hide()
+            if not head.isHidden():
+                self._head_moved = True
+                head.hide()
             return
         grab = bool(self.hover_playhead or (self.drag and self.drag["mode"] == "seek"))
         if grab != head.held:
             head.held = grab
+            self._head_moved = True
             head.update()
-        head.setGeometry(int(x) - head.HALF, 0, 2 * head.HALF + 1, self.height())
-        head.show()
+        at = QRect(int(x) - head.HALF, 0, 2 * head.HALF + 1, self.height())
+        if at != head.geometry() or head.isHidden():
+            self._head_moved = True
+            head.setGeometry(at)
+            head.show()
+
+    def changeEvent(self, e):
+        """(Qt asks for a paint of its own after a change of the font, the palette, the style: a whole one.)"""
+        if self.__dict__.get("gl"):
+            self._dirty = True
+        super().changeEvent(e)
+
+    def showEvent(self, e):
+        """(What it drew before may be gone, and another framebuffer can have the old one's number.)"""
+        self._drawn_on = None
+        super().showEvent(e)
 
     # -- geometry -------------------------------------------------------------------------------
     def _x(self, sec):
@@ -1150,6 +1168,7 @@ class Timeline(_Surface):
         return len(self.rows), y - self.rows_end
 
     def resizeEvent(self, e):
+        self._drawn_on = None                        # (a framebuffer of its new size, empty)
         self._layout()
         super().resizeEvent(e)
 
@@ -1644,6 +1663,18 @@ class Timeline(_Surface):
         return sorted({e for e in edges if self._snap_near(e, 1, exclude) is not None})
 
     # -- painting -------------------------------------------------------------------------------
+    def _to_paint(self, where):
+        """(GPU) What a paint that has come has to draw, `where` telling the framebuffer: what update() asked for; nothing when only
+        the playhead's line moved (Qt then paints what lies under it, and that is all still there: played, the timeline was
+        painted whole for every picture); all of it otherwise."""
+        dirty, self._dirty = self._dirty, None
+        moved, self._head_moved = self._head_moved, False
+        if where != self._drawn_on or dirty is True:
+            return self.rect()
+        if dirty is None:
+            return QRect() if moved else self.rect()
+        return dirty.intersected(self.rect())
+
     def paintEvent(self, e):
         r, engine = e.rect(), None
         if self.gl:
@@ -1651,16 +1682,15 @@ class Timeline(_Surface):
             # painted again (a system clip keeps the rest - the playhead moving repaints its strip, as a plain widget does);
             # a paint nobody asked for (shown, resized, another window's context) is a whole one
             where = (self.context(), self.defaultFramebufferObject(), self.width(), self.height(), self.devicePixelRatioF())
-            dirty, self._dirty = self._dirty, None
-            r = self.rect()
-            if isinstance(dirty, QRect) and where == self._drawn_on:
-                r = dirty.intersected(self.rect())
-                if r.isEmpty():
-                    return
+            r = self._to_paint(where)
+            if r.isEmpty():
+                return
+            if r != self.rect():
                 dpr = self.devicePixelRatioF()
                 engine = self.paintEngine()
-                engine.setSystemClip(QRegion(math.floor(r.x() * dpr), math.floor(r.y() * dpr),
-                                             math.ceil(r.width() * dpr) + 1, math.ceil(r.height() * dpr) + 1))
+                x, y = math.floor(r.x() * dpr), math.floor(r.y() * dpr)
+                engine.setSystemClip(QRegion(x, y, math.ceil((r.x() + r.width()) * dpr) - x, math.ceil((r.y() + r.height()) * dpr) - y))
+                r = r.adjusted(-1, -1, 1, 1) & self.rect()       # (what is painted covers the clip: a row of it left out kept the ground's colour)
             self._drawn_on = where
         p = QPainter(self)
         self.paint_span = (r.left(), r.right() + 1)  # (clips and headers outside it are not drawn)
