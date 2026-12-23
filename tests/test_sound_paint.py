@@ -50,6 +50,18 @@ def pixels(image):
     return np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), im.width(), 4).astype(int).copy()
 
 
+def where(win, shown, right, wrong):
+    """The first few of the wrong pixels: where, the colour shown and the right one, and the widget there."""
+    said = []
+    for y, x in np.argwhere(wrong)[:6].tolist():
+        names, w = [], win.childAt(x, y)
+        while w is not None and w is not win:
+            names.append(f"{type(w).__name__} {w.objectName()} {w.geometry().getRect()}")
+            w = w.parentWidget()
+        said.append(f"({x}, {y}) {shown[y, x, :3].tolist()} for {right[y, x, :3].tolist()} in {' < '.join(names[:5])}")
+    return "; ".join(said)
+
+
 @unittest.skipIf(dsp.error(), "the sound effects library is not here")
 class CurveTests(unittest.TestCase):
     def setUp(self):
@@ -377,7 +389,9 @@ class StillShownTests(unittest.TestCase):
             run_for(0.4)
             shown = pixels(win.screen().grabWindow(win.winId()).toImage())
             right = pixels(win.grab().toImage())
-            self.assertEqual(int((np.abs(shown - right).max(axis=2) > 12).sum()), 0, what)
+            wrong = np.abs(shown - right).max(axis=2) > 12
+            if wrong.any():
+                self.fail(f"{what}: {int(wrong.sum())} pixels not as painted anew: {where(win, shown, right, wrong)}")
             return shown
 
         def changes(what, do):
