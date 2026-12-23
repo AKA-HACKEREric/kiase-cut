@@ -48,6 +48,12 @@ class Layer:
     def styled(self, path):
         return Layer(path, self.fill, self.stroke, self.width, self.join, self.align, self.dash, anchor=self.anchor, cap=self.cap)
 
+    def reshaped(self, path):
+        """styled(path) for a change that leaves the points of 沿路徑取點 where they are (their dots rounded, grown...)."""
+        lay = self.styled(path)
+        lay.points = self.points
+        return lay
+
 
 def anchored(layers, point):
     """The layers with their 錨點 at QPointF point (where the object they came from is placed by)."""
@@ -684,7 +690,7 @@ def trimmed(layers, start, end, offset=0.0, width=0.0):
         if path.isEmpty():
             continue
         w = width if width > 0 else (lay.width if lay.stroke and lay.width > 0 else 8.0)
-        out.append(Layer(path, None, _ink(lay), w, "round", "center", lay.dash, cap=lay.cap))
+        out.append(Layer(path, None, _ink(lay), w, "round", "center", lay.dash, anchor=lay.anchor, cap=lay.cap))
     return out
 
 
@@ -712,7 +718,7 @@ def dotted(layers, count, start, end, size, spacing=0.0):
                 path.addEllipse(QPointF(*c), size / 2, size / 2)
                 marks.append((float(c[0]), float(c[1]), walk.direction(min(d, walk.length - 1e-6)), d / walk.length))
         if not path.isEmpty():
-            out.append(Layer(path, _ink(lay), None, 0.0, points=marks))
+            out.append(Layer(path, _ink(lay), None, 0.0, points=marks, anchor=lay.anchor))
     return out
 
 
@@ -745,7 +751,7 @@ def scattered(layers, count, seed=0, size=12.0, gap=0.0):
             path.setFillRule(Qt.WindingFill)
             for x, y, *_ in marks:
                 path.addEllipse(QPointF(x, y), size / 2, size / 2)
-            out.append(Layer(path, _ink(lay), None, 0.0, points=marks))
+            out.append(Layer(path, _ink(lay), None, 0.0, points=marks, anchor=lay.anchor))
     return out
 
 
@@ -783,7 +789,8 @@ def gridded(layers, dx, dy, size=12.0, degrees=0.0, inside=True):
             path.setFillRule(Qt.WindingFill)
             for x, y, *_ in marks:
                 path.addEllipse(QPointF(x, y), size / 2, size / 2)
-            out.append(Layer(path, _ink(lay), None, 0.0, points=[(x, y, d, i / max(len(marks) - 1, 1)) for i, (x, y, d, _f) in enumerate(marks)]))
+            out.append(Layer(path, _ink(lay), None, 0.0, points=[(x, y, d, i / max(len(marks) - 1, 1)) for i, (x, y, d, _f) in enumerate(marks)],
+                             anchor=lay.anchor))
     return out
 
 
@@ -795,7 +802,7 @@ def ripples(layers, count, step, width=3.0, join="round"):
         for i in range(max(1, int(round(count)))):
             shown = offset_path([lay], step * i, join)[0].path
             if not shown.isEmpty():
-                out.append(Layer(shown, None, _ink(lay), width, join if join in _JOINS else "round", "center"))
+                out.append(Layer(shown, None, _ink(lay), width, join if join in _JOINS else "round", "center", anchor=lay.anchor))
     return out
 
 
@@ -932,7 +939,7 @@ def vertices(layers, size=12.0, handles=False):
                 for x, y in hands:
                     path.addEllipse(QPointF(x, y), size / 3, size / 3)
         if not path.isEmpty():
-            out.append(Layer(path, _ink(lay), None, 0.0, points=marks))
+            out.append(Layer(path, _ink(lay), None, 0.0, points=marks, anchor=lay.anchor))
     return out
 
 
@@ -971,7 +978,7 @@ def simplified(layers, tolerance):
                 keep = keep[:-1]
             if len(keep) >= (3 if closed else 2):
                 lines.append((keep, closed))
-        out.append(lay.styled(_path_of(lines, lay.path.fillRule())))
+        out.append(lay.reshaped(_path_of(lines, lay.path.fillRule())))
     return out
 
 
@@ -1008,7 +1015,7 @@ def tapered(layers, start, end, profile=None):
             else:
                 path.addPath(_path_of([(np.vstack([left, right[::-1]]), True)]))
         if not path.isEmpty():
-            out.append(Layer(path, _ink(lay), None, 0.0))
+            out.append(Layer(path, _ink(lay), None, 0.0, anchor=lay.anchor))
     return out
 
 
@@ -1037,7 +1044,7 @@ def gradient_line(layers, c0, c1, width, steps=40):
                     continue
                 f = (k + 0.5) / steps
                 col = tuple(c0[j] + (c1[j] - c0[j]) * f for j in range(4))
-                out.append(Layer(_path_of([(ring[idx], False)]), None, col, width, "round", "center"))
+                out.append(Layer(_path_of([(ring[idx], False)]), None, col, width, "round", "center", anchor=lay.anchor))
     return out
 
 
@@ -1082,7 +1089,7 @@ def inked(layers, w0, wmid, w1, peak, c0, cmid, c1, steps=40, shift=0.0, ease=Tr
                 m = float(g[idx].mean()) if not closed else float(((a + b) / 2 - shift / 100.0) % 1.0)
                 col = tuple((c0[j] + (cmid[j] - c0[j]) * min(m / peak, 1.0)) if m <= peak and peak > 0
                             else (cmid[j] + (c1[j] - cmid[j]) * min((m - peak) / max(1.0 - peak, 1e-9), 1.0)) for j in range(4))
-                out.append(Layer(_path_of([(np.vstack([left[idx], right[idx][::-1]]), True)]), col, None, 0.0))
+                out.append(Layer(_path_of([(np.vstack([left[idx], right[idx][::-1]]), True)]), col, None, 0.0, anchor=lay.anchor))
     return out
 
 
@@ -1150,9 +1157,10 @@ def _path_of(lines, rule=Qt.OddEvenFill):
     return path
 
 
-def appearance(layers, fill=None, stroke=None, width=None, join=None, align=None, cap=None):
+def appearance(layers, fill=None, stroke=None, width=None, join=None, align=None, dash=None, cap=None):
     """設定外觀: the layers with a new fill / stroke colour ((r, g, b, a), or False to take it off, None to leave it), stroke width
-    (None: leave), join, side of the outline the stroke is on (align) and ends of its open lines (cap)."""
+    (None: leave), join, side of the outline the stroke is on (Layer.align), dashes (a dashes.Dash, False: a solid line) and ends of
+    its open lines (cap)."""
     out = []
     for lay in layers:
         f = lay.fill if fill is None else (fill or None)
@@ -1160,12 +1168,29 @@ def appearance(layers, fill=None, stroke=None, width=None, join=None, align=None
         w = lay.width if width is None else width
         if s and w <= 0:
             w = 4.0
-        out.append(Layer(lay.path, f, s, w, join or lay.join, align or lay.align, lay.dash, lay.points, cap=cap or lay.cap))
+        side = align or lay.align
+        if align in ("inside", "outside") and not any(closed for _pts, _hands, closed in _anchors(lay.path)):
+            side = "center"                                 # (an open line has no inside)
+        out.append(Layer(lay.path, f, s, w, join or lay.join, side, lay.dash if dash is None else dash or None, lay.points,
+                         lay.anchor, cap or lay.cap))
     return out
 
 
 _JOINS = {"miter": Qt.MiterJoin, "round": Qt.RoundJoin, "bevel": Qt.BevelJoin}
 _CAPS = {"butt": Qt.FlatCap, "round": Qt.RoundCap, "square": Qt.SquareCap}
+
+
+def _grown(path, distance, join):
+    st = QPainterPathStroker()
+    st.setWidth(abs(distance) * 2)
+    st.setJoinStyle(_JOINS.get(join, Qt.RoundJoin))
+    st.setMiterLimit(4.0)
+    ring = st.createStroke(path)                            # (path with its own fill rule: a hole stays a hole, whichever way round it was drawn)
+    ring.setFillRule(Qt.WindingFill)
+    got = path.united(ring) if distance > 0 else path.subtracted(ring)
+    subs = _subpaths(got)
+    real = [q for q in subs if max(q.boundingRect().width(), q.boundingRect().height()) > 1e-3]
+    return got if len(real) == len(subs) else _joined(real, got.fillRule())      # (Qt leaves outlines of no size where round corners meet: not one to count or take points on)
 
 
 def offset_path(layers, distance, join="round"):
@@ -1175,28 +1200,42 @@ def offset_path(layers, distance, join="round"):
         if abs(distance) < 1e-6:
             out.append(lay)
             continue
-        st = QPainterPathStroker()
-        st.setWidth(abs(distance) * 2)
-        st.setJoinStyle(_JOINS.get(join, Qt.RoundJoin))
-        st.setMiterLimit(4.0)
-        ring = st.createStroke(lay.path)
-        base = QPainterPath(lay.path)
-        base.setFillRule(Qt.WindingFill)
-        ring.setFillRule(Qt.WindingFill)
-        out.append(lay.styled(base.united(ring) if distance > 0 else base.subtracted(ring)))
+        dots = _dots(lay) if lay.points else None           # (dots one by one: they stay in the order of their points)
+        out.append(lay.reshaped(_joined([_grown(d, distance, join) for d in dots], lay.path.fillRule()) if dots else _grown(lay.path, distance, join)))
     return out
 
 
-def outlined(layers, width, join="round"):
-    """轉成輪廓: the stroke of every outline (`width` px, 0: the layer's own stroke width) made into a filled shape, in the stroke's colour."""
+def stroke_area(lay, width=0.0, join=None):
+    """The stroke of layer lay as an area (a QPainterPath): its dashes, and only the side of the outline it is on, as render() draws it.
+    width / join: others than its own (0 / None: its own; 4 px where it has none)."""
+    own = lay.stroke and lay.width > 0
+    w = width if width > 0 else lay.width if own else 4.0
+    align = lay.align if own else "center"
+    line, cap, wide = lay.path, _CAPS.get(lay.cap, Qt.FlatCap), w
+    if lay.dash and own:
+        line = dashes.painter_path(dashes.of_path(lay.path, lay.dash, w, align))
+        cap = Qt.RoundCap if lay.dash.cap == "round" else Qt.FlatCap
+    elif align != "center":                                 # (twice as wide, the other half cut off by the outline)
+        wide = 2 * w
+    st = QPainterPathStroker()
+    st.setWidth(wide)
+    st.setJoinStyle(_JOINS.get(join or lay.join, Qt.RoundJoin))
+    st.setCapStyle(cap)
+    area = st.createStroke(line)
+    if align == "center":
+        return area
+    return combine_paths("intersect" if align == "inside" else "subtract", [area, lay.path])
+
+
+def outlined(layers, width, join="round", keep_fill=False):
+    """轉成輪廓: the stroke of every outline (`width` px, 0: the layer's own stroke width) made into a filled shape, in the stroke's colour,
+    looking as the stroke did (its dashes, its ends, the side of the outline it was on). keep_fill: the fill stays under it, a layer of its own."""
     out = []
     for lay in layers:
-        w = width if width > 0 else (lay.width if lay.stroke and lay.width > 0 else 4.0)
-        st = QPainterPathStroker()
-        st.setWidth(w)
-        st.setJoinStyle(_JOINS.get(join if width > 0 or not lay.stroke else lay.join, Qt.RoundJoin))
-        st.setCapStyle(_CAPS.get(lay.cap, Qt.FlatCap))
-        out.append(Layer(st.createStroke(lay.path), _ink(lay), None, 0.0))
+        area = stroke_area(lay, width, join if width > 0 or not lay.stroke else None)
+        if keep_fill and lay.fill:
+            out.append(Layer(lay.path, lay.fill, None, 0.0, points=lay.points, anchor=lay.anchor))
+        out.append(Layer(area, _ink(lay), None, 0.0, points=None if keep_fill and lay.fill else lay.points, anchor=lay.anchor))
     return out
 
 
@@ -1239,13 +1278,22 @@ def rounded(layers, radius, sel=(0.0, 100.0, 0.0)):
                 path.quadTo(QPointF(*v), QPointF(*p2))
             if closed:
                 path.closeSubpath()
-        out.append(lay.styled(path))
+        out.append(lay.reshaped(path))
     return out
 
 
 def reversed_path(layers):
     """反向: every outline run the other way round (the way 修剪路徑, 沿路徑取點 and a dashed stroke go along it)."""
-    return [Layer(lay.path.toReversed(), lay.fill, lay.stroke, lay.width, lay.join, lay.align, lay.dash, None, cap=lay.cap) for lay in layers]
+    out = []
+    for lay in layers:
+        back = lay.styled(lay.path.toReversed())
+        if lay.points:                                      # (points: the last first, each pointing the other way)
+            dots = _dots(lay)
+            if dots is not None:
+                back.path = _joined(dots[::-1], lay.path.fillRule())
+            back.points = [(x, y, deg + 180.0, 1.0 - f) for x, y, deg, f in reversed(lay.points)]
+        out.append(back)
+    return out
 
 
 def mirrored(layers, axis="x", about_frame=False, keep=True):
@@ -1305,12 +1353,70 @@ def _weight(f, sel):
     return t * t * (3 - 2 * t)
 
 
+def _joined(paths, rule):
+    out = QPainterPath()
+    out.setFillRule(rule)
+    for p in paths:
+        out.addPath(p)
+    return out
+
+
+def _dots(lay, split=None):
+    """[QPainterPath] the dot drawn at each of lay.points, None when its path is not one subpath a point (each round its point)."""
+    subs = (split or _subpaths)(lay.path)
+    if len(subs) != len(lay.points or []):
+        return None
+    for sub, pt in zip(subs, lay.points):
+        if not sub.boundingRect().adjusted(-1, -1, 1, 1).contains(QPointF(pt[0], pt[1])):
+            return None
+    return subs
+
+
+def _points_moved(lay, new, turn=None):
+    """A layer of points (沿路徑取點...) with its points at `new` (N x 2), each dot moved whole with its point; `turn`: the degrees each
+    turned by (its direction). A node that bends outlines moves points this way, so 放實例到點上 and 取點連線 can still take them."""
+    old = lay.points
+    marks = [(float(x), float(y), pt[2] + (float(turn[i]) if turn is not None else 0.0), pt[3]) for i, (pt, (x, y)) in enumerate(zip(old, new))]
+    dots = _dots(lay)
+    if dots is None:                                        # (the dots cannot be told apart: 6 px ones)
+        path = QPainterPath()
+        for x, y, *_ in marks:
+            path.addEllipse(QPointF(x, y), 3.0, 3.0)
+    else:
+        path = _joined([d.translated(m[0] - pt[0], m[1] - pt[1]) for d, m, pt in zip(dots, marks, old)], lay.path.fillRule())
+    out = lay.styled(path)
+    out.points = marks
+    return out
+
+
+def _points_mapped(lay, fn):
+    """_points_moved by fn((N x 2) places) -> (N x 2) new places; the directions turn as fn turns what is there."""
+    import numpy as np
+    at = np.array([pt[:2] for pt in lay.points], float).reshape(-1, 2)
+    a = np.radians([pt[2] for pt in lay.points])
+    way = np.stack([np.cos(a), np.sin(a)], axis=1)
+    new, ahead, back = fn(at), fn(at + way * 0.5), fn(at - way * 0.5)
+    d = ahead - back
+    turn = np.where(np.hypot(d[:, 0], d[:, 1]) > 1e-9, np.degrees(np.arctan2(d[:, 1], d[:, 0]) - a), 0.0)
+    return _points_moved(lay, new, turn)
+
+
 def _displaced(layers, fn, step, sel=(0.0, 100.0, 0.0)):
     """The layers with every point of their outlines moved by fn(points, distance along it, length, normals) -> (N x 2) offsets
     (only in the stretch `sel` of every outline: see _weight)."""
     import numpy as np
     out = []
     for lay in layers:
+        if lay.points:                                      # (points: the line through them, one after another, is the outline)
+            res = np.array([pt[:2] for pt in lay.points], float).reshape(-1, 2)
+            a = np.radians([pt[2] for pt in lay.points])
+            d = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(res, axis=0).T)))) if len(res) > 1 else np.zeros(1)
+            total = max(float(d[-1]), 1e-9)
+            move = fn(res, d, total, np.stack([np.sin(a), -np.cos(a)], axis=1))
+            if tuple(sel) != (0.0, 100.0, 0.0):
+                move = move * _weight(d / total, sel)[:, None]
+            out.append(_points_moved(lay, res + move))
+            continue
         rule = lay.path.fillRule()
         lines = []
         for pts, closed in _lines(lay.path):
@@ -1359,7 +1465,14 @@ def _warped(layers, fn, centre, reach, offset=(0.0, 0.0)):
     reach = reach if reach > 0 else max(math.hypot(box.width(), box.height()) / 2, 1.0)
     step = max(1.0, min(reach / 80.0, 8.0))
     out = []
+
+    def place(at):
+        v = at - c
+        return c + fn(np.hypot(v[:, 0], v[:, 1]) / reach, v)
     for lay in layers:
+        if lay.points:
+            out.append(_points_mapped(lay, place))
+            continue
         rule = lay.path.fillRule()
         lines = []
         for pts, closed in _lines(lay.path):
@@ -1367,9 +1480,7 @@ def _warped(layers, fn, centre, reach, offset=(0.0, 0.0)):
             if len(res) < 2:
                 lines.append((pts, closed))
                 continue
-            v = res - c
-            r = np.hypot(v[:, 0], v[:, 1]) / reach
-            lines.append((c + fn(r, v), closed))
+            lines.append((place(res), closed))
         out.append(lay.styled(_path_of(lines, rule)))
     return out
 
@@ -1402,6 +1513,9 @@ def bulged(layers, amount, centre=None, offset=(0.0, 0.0)):
         cx, cy = ((box.center().x(), box.center().y()) if centre is None else centre)
         cx, cy = cx + offset[0], cy + offset[1]
         pt = lambda x, y, k: QPointF(cx + (x - cx) * k, cy + (y - cy) * k)
+        if lay.points:                                      # (points are anchor points)
+            out.append(_points_moved(lay, [(cx + (p[0] - cx) * ka, cy + (p[1] - cy) * ka) for p in lay.points]))
+            continue
         path = QPainterPath()
         path.setFillRule(lay.path.fillRule())
         for sub in _subpaths(lay.path):
@@ -1459,7 +1573,9 @@ def pieces(layers, mode):
         return list(layers)
     out = []
     for lay in layers:
-        subs = [(p, p.boundingRect()) for p in _subpaths(lay.path)]
+        dots = _dots(lay) if lay.points else None
+        mark = {id(d): pt for d, pt in zip(dots, lay.points)} if dots else {}
+        subs = [(p, p.boundingRect()) for p in dots or _subpaths(lay.path)]
         subs.sort(key=lambda s: -s[1].width() * s[1].height())
         groups = []                                    # [[outer, holes...]] as (path, rect) lists
         for p, r in subs:
@@ -1502,7 +1618,10 @@ def pieces(layers, mode):
                 for g, _r in cl:
                     for p, _q in g:
                         path.addPath(p)
-                out.append(lay.styled(path))
+                piece = lay.styled(path)
+                if mark:                                    # (points of 沿路徑取點: each piece knows its own)
+                    piece.points = [mark[id(p)] for g, _r in cl for p, _q in g]
+                out.append(piece)
     return out
 
 
@@ -1633,7 +1752,7 @@ def connected(point_layers, closed=False, width=4.0, smooth=0.0, fill=False):
             path.cubicTo(QPointF(*c1), QPointF(*c2), QPointF(*p2))
         if closed:
             path.closeSubpath()
-        out.append(Layer(path, _ink(lay) if fill else None, _ink(lay), max(width, 0.1), "round", "center"))
+        out.append(Layer(path, _ink(lay) if fill else None, _ink(lay), max(width, 0.1), "round", "center", anchor=lay.anchor))
     return out
 
 
@@ -1646,6 +1765,22 @@ def moved_points(layers, dx=0.0, dy=0.0, amount=0.0, size=80.0, seed=0, phase=0.
     out = []
     hand = {(int(a), int(b), int(c)): (float(x), float(y)) for a, b, c, x, y in (edits or ())}
     for li, lay in enumerate(layers):
+        if lay.points:                                      # (points of 沿路徑取點: each one a point to move, dot and all)
+            new, cnt = [], len(lay.points)
+            for i, (x, y, *_rest) in enumerate(lay.points):
+                f = i / max(cnt - 1, 1)
+                if sel[0] / 100.0 - 1e-9 <= f <= sel[1] / 100.0 + 1e-9:
+                    nx = ny = 0.0
+                    if amount and size > 0:
+                        a, b = np.array([x / size + phase]), np.array([y / size])
+                        nx, ny = float(_noise2(a, b, seed)[0]) * amount, float(_noise2(a - phase, b, seed + 101)[0]) * amount
+                    x, y = x + dx + nx, y + dy + ny
+                new.append((x, y))
+            for (a, b, c), (mx, my) in hand.items():        # (dragged on the preview: outline = which point, point = 0)
+                if a == li and 0 <= b < cnt and c == 0:
+                    new[b] = (new[b][0] + mx, new[b][1] + my)
+            out.append(_points_moved(lay, new))
+            continue
         subs = _anchors(lay.path)
         counts = [len(pts) for pts, _h, _c in subs]
         path = QPainterPath()
@@ -1928,7 +2063,7 @@ def point_piece(layers, i, wrap=False, split=None):
 def _point_piece(lay, i, split=None):
     pts, pt = lay.points, lay.points[i]
     subs = (split or _subpaths)(lay.path)
-    if len(subs) == len(pts):
+    if len(subs) == len(pts) and subs[i].boundingRect().adjusted(-1, -1, 1, 1).contains(QPointF(pt[0], pt[1])):
         path = subs[i]
     else:
         path = QPainterPath()
@@ -1995,7 +2130,7 @@ def subdivided(layers, times=1):
                     path.cubicTo(QPointF(*c1), QPointF(*c2), QPointF(*end))
             if closed:
                 path.closeSubpath()
-        out.append(lay.styled(path))
+        out.append(lay.reshaped(path))
     return out
 
 
@@ -2021,17 +2156,50 @@ def _curve_through(pts, closed, k=1.0):
 
 def smoothed(layers, amount=100.0):
     """平滑: the corners of every outline turned into a smooth curve through its points (`amount` percent: 0 leaves the corners, 100
-    a full curve) - a rectangle becomes a cushion, 路徑的點 of a zigzag a wave."""
+    a full curve) - a rectangle becomes a cushion, 路徑的點 of a zigzag a wave. What is smooth already stays: a circle is still that circle."""
     k = min(max(amount, 0.0), 200.0) / 100.0
+    if k <= 0:
+        return list(layers)
     out = []
     for lay in layers:
         path = QPainterPath()
         path.setFillRule(lay.path.fillRule())
-        for pts, _hands, closed in _anchors(lay.path):
-            if len(pts) < (3 if closed else 2):
+        for sub in _subpaths(lay.path):
+            start, segs, _closed = _segs(sub)
+            if not segs:
                 continue
-            path.addPath(_curve_through(pts, closed, k))
-        out.append(lay.styled(path))
+            pts = [start] + [end for _c1, _c2, end, _line in segs]
+            n = len(segs)
+            closed = n > 1 and math.hypot(pts[-1][0] - start[0], pts[-1][1] - start[1]) < 0.05
+            if closed and n < 3 and all(line for *_c, line in segs):
+                continue                                    # (there and back: no area, as before)
+            handles = [[c1, c2] for c1, c2, _e, _line in segs]
+            for i in range(n + 1 if not closed else n):
+                p = pts[i]
+                before, after = (i - 1) % n if closed or i > 0 else None, i if i < n else None     # (the pieces on both sides of the point)
+                if before is not None and after is not None and not (segs[before][3] and segs[after][3]):
+                    a = (p[0] - segs[before][1][0], p[1] - segs[before][1][1])
+                    b = (segs[after][0][0] - p[0], segs[after][0][1] - p[1])
+                    la, lb = math.hypot(*a), math.hypot(*b)
+                    if la > 1e-6 and lb > 1e-6 and (a[0] * b[0] + a[1] * b[1]) / (la * lb) > 0.9962:
+                        continue                            # (smooth already: turns less than 5 degrees)
+                elif before is None and not segs[after][3] or after is None and not segs[before][3]:
+                    continue                                # (the free end of a curve)
+                pa = pts[before] if before is not None else p
+                pb = segs[after][2] if after is not None else p
+                way = ((pb[0] - pa[0]) / 6, (pb[1] - pa[1]) / 6)
+                for seg, side, sign in ((before, 1, -1), (after, 0, 1)):
+                    if seg is None:
+                        continue
+                    own = p if segs[seg][3] else handles[seg][side]
+                    full = (p[0] + way[0] * sign, p[1] + way[1] * sign)
+                    handles[seg][side] = (own[0] + (full[0] - own[0]) * k, own[1] + (full[1] - own[1]) * k)
+            path.moveTo(QPointF(*start))
+            for (c1, c2), (_a, _b, end, _line) in zip(handles, segs):
+                path.cubicTo(QPointF(*c1), QPointF(*c2), QPointF(*end))
+            if closed:
+                path.closeSubpath()
+        out.append(lay.reshaped(path))
     return out
 
 
@@ -2067,7 +2235,7 @@ def zigzagged(layers, size=10.0, ridges=4, spacing=0.0, smooth=False, phase=0.0)
                 s = (size if i % 2 else -size) if (closed or 0 < i < count - 1) else 0.0
                 marks.append((float(c[0] - math.sin(a) * s), float(c[1] + math.cos(a) * s)))
             path.addPath(_curve_through(marks, closed, 1.0 if smooth else 0.0))
-        out.append(lay.styled(path))
+        out.append(lay.reshaped(path))
     return out
 
 
@@ -2133,30 +2301,33 @@ def warped(layers, style="弧形", bend=50.0, hdist=0.0, vdist=0.0, vertical=Fal
         w, h = h, w
     fn = _warp_fn(style, b, phase)
     step = max(0.5, min(w, h) / 60.0, max(w, h) / 400.0)
+
+    def place(at):
+        dx, dy = at[:, 0] - cx, at[:, 1] - cy
+        if vertical:
+            dx, dy = dy, dx
+        if b:
+            if fn is None:                              # (弧形: the middle line becomes an arc of the same length)
+                r0 = w / (b * math.pi / 2)
+                th = dx / r0
+                r = r0 - dy
+                dx, dy = r * np.sin(th), r0 - r * np.cos(th)
+            else:
+                du, dv = fn(dx / w, dy / h)
+                dx, dy = dx + du * w, dy + dv * h
+        if hd:
+            dy = dy * (1 + hd * np.clip(dx / w, -1.5, 1.5))
+        if vd:
+            dx = dx * (1 + vd * np.clip(dy / h, -1.5, 1.5))
+        if vertical:
+            dx, dy = dy, dx
+        return np.stack([cx + dx, cy + dy], axis=1)
     out = []
     for lay in layers:
-        lines = []
-        for pts, closed in _lines(lay.path):
-            res, _walk = _resampled(pts, closed, step)
-            dx, dy = res[:, 0] - cx, res[:, 1] - cy
-            if vertical:
-                dx, dy = dy, dx
-            if b:
-                if fn is None:                          # (弧形: the middle line becomes an arc of the same length)
-                    r0 = w / (b * math.pi / 2)
-                    th = dx / r0
-                    r = r0 - dy
-                    dx, dy = r * np.sin(th), r0 - r * np.cos(th)
-                else:
-                    du, dv = fn(dx / w, dy / h)
-                    dx, dy = dx + du * w, dy + dv * h
-            if hd:
-                dy = dy * (1 + hd * np.clip(dx / w, -1.5, 1.5))
-            if vd:
-                dx = dx * (1 + vd * np.clip(dy / h, -1.5, 1.5))
-            if vertical:
-                dx, dy = dy, dx
-            lines.append((np.stack([cx + dx, cy + dy], axis=1), closed))
+        if lay.points:
+            out.append(_points_mapped(lay, place))
+            continue
+        lines = [(place(_resampled(pts, closed, step)[0]), closed) for pts, closed in _lines(lay.path)]
         out.append(lay.styled(_path_of(lines, lay.path.fillRule())))
     return out
 
@@ -2173,13 +2344,18 @@ def free_distorted(layers, tl=(0.0, 0.0), tr=(0.0, 0.0), br=(0.0, 0.0), bl=(0.0,
                (((x0, y0), tl), ((x0 + bw, y0), tr), ((x0 + bw, y0 + bh), br), ((x0, y0 + bh), bl))]
     step = max(0.5, max(bw, bh) / 200.0)
     out = []
+
+    def place(at):
+        u, v = ((at[:, 0] - x0) / bw)[:, None], ((at[:, 1] - y0) / bh)[:, None]
+        return (1 - u) * (1 - v) * corners[0] + u * (1 - v) * corners[1] + u * v * corners[2] + (1 - u) * v * corners[3]
     for lay in layers:
+        if lay.points:
+            out.append(_points_mapped(lay, place))
+            continue
         lines = []
         for pts, closed in _lines(lay.path):
             res, _walk = _resampled(pts, closed, step)
-            u, v = ((res[:, 0] - x0) / bw)[:, None], ((res[:, 1] - y0) / bh)[:, None]
-            new = (1 - u) * (1 - v) * corners[0] + u * (1 - v) * corners[1] + u * v * corners[2] + (1 - u) * v * corners[3]
-            lines.append((new, closed))
+            lines.append((place(res), closed))
         out.append(lay.styled(_path_of(lines, lay.path.fillRule())))
     return out
 
@@ -2253,13 +2429,18 @@ def _blend_pairs(a_layers, b_layers):
     return out
 
 
+def _mid(a, b, t):
+    """The 錨點 t of the way from a to b (QPointF or None: the other)."""
+    return a + (b - a) * t if a is not None and b is not None else a if b is None else b
+
+
 def _blend_at(pairs, t):
     out = []
     for la, lb, subs in pairs:
         lines = [(pa + (pb - pa) * t, closed) for pa, pb, closed in subs]
         lay = la if t < 0.5 else lb
         out.append(Layer(_path_of(lines, lay.path.fillRule()), _mix_paint(la.fill, lb.fill, t), _mix_paint(la.stroke, lb.stroke, t),
-                         la.width + (lb.width - la.width) * t, lay.join, lay.align, lay.dash, cap=lay.cap))
+                         la.width + (lb.width - la.width) * t, lay.join, lay.align, lay.dash, anchor=_mid(la.anchor, lb.anchor, t), cap=lay.cap))
     return out
 
 
@@ -2385,7 +2566,7 @@ def scribbled(layers, angle=30.0, spacing=8.0, width=2.0, overlap=2.0, jitter=20
         ink = st.createStroke(path)
         ink.setFillRule(Qt.WindingFill)
         back = to.inverted()[0]
-        out.append(Layer(back.map(ink), lay.fill or _ink(lay), None, 0.0))
+        out.append(Layer(back.map(ink), lay.fill or _ink(lay), None, 0.0, anchor=lay.anchor))
     return out
 
 
@@ -2402,7 +2583,7 @@ def dashed(layers, length=24.0, gap=16.0, offset=0.0, style="dash", round_cap=Tr
         stroke = lay.stroke or lay.fill or (1.0, 1.0, 1.0, 1.0)
         w = width if width > 0 else (lay.width if lay.stroke and lay.width > 0 else 4.0)
         fill = lay.fill if (keep_fill or lay.stroke) else None
-        out.append(Layer(lay.path, fill, stroke, w, lay.join, lay.align, dash, lay.points, lay.anchor))
+        out.append(Layer(lay.path, fill, stroke, w, lay.join, lay.align, dash, lay.points, lay.anchor, lay.cap))
     return out
 
 
@@ -2691,7 +2872,7 @@ def arrowed(layers, start="無", end="三角", size=100.0, pull=True, end_size=N
             heads.addPath(end_caps(lay.path, lay.cap, w, marker_key(start) == "none", marker_key(end) == "none"))
             line.cap = "butt"
         out.append(line)
-        out.append(Layer(heads, _ink(lay), None, 0.0))
+        out.append(Layer(heads, _ink(lay), None, 0.0, anchor=lay.anchor))
     return out
 
 
@@ -2710,7 +2891,7 @@ def spiral(outer=300.0, inner=0.0, turns=5.0, degrees=0.0, colour=(1.0, 1.0, 1.0
 
 
 PATHFINDERS = (("切成每一塊", "divide"), ("剪除後方", "trim"), ("合併同色", "merge"), ("裁切", "crop"), ("減去後方", "minus_back"),
-               ("減去前方", "minus_front"))
+               ("減去前方", "minus_front"), ("全部合成一個", "unite"))
 
 
 def _empty(path):
@@ -2722,8 +2903,11 @@ def pathfinder(layers, how="divide"):
     """路徑管理員 (as Illustrator's 路徑管理員), on the outlines as they lie one over another (the later on top):
     divide - cut into every piece where they overlap, each painted as the top one there; trim - each loses what the ones above cover;
     merge - trim, then touching ones of the same paint become one; crop - everything cut to the top one, which goes away;
-    minus_back - the top one less all under it; minus_front - the bottom one less all above it."""
+    minus_back - the top one less all under it; minus_front - the bottom one less all above it; unite - all of them one outline, painted
+    as the top one."""
     layers = [l for l in layers if not _empty(l.path)]
+    if how == "unite" and layers:                       # (one alone too: a letter's strokes that lie over each other become one)
+        return [layers[-1].styled(combine_paths("union", [l.path for l in layers]) if len(layers) > 1 else QPainterPath(layers[0].path).simplified())]
     if len(layers) < 2:
         return list(layers)
     reg = lambda l: QPainterPath(l.path)
@@ -2785,3 +2969,127 @@ def pathfinder(layers, how="divide"):
 def pieces_of(layer):
     """The islands of one layer (an outline with the holes inside it), each a layer with its paint."""
     return pieces([layer], SPLITS[1])
+
+
+# -- 平鋪 --------------------------------------------------------------------------------------------------------------------------
+TILINGS = (("方格", "grid"), ("磚塊（橫排錯開）", "brick_row"), ("磚塊（直排錯開）", "brick_col"), ("六角（橫排）", "hex_row"),
+           ("六角（直排）", "hex_col"), ("三角（一正一倒）", "triangle"))
+TILE_FLIPS = (("不翻", ""), ("左右", "x"), ("上下", "y"), ("左右和上下", "xy"))
+TILE_EDGES = (("沿範圍裁切", "clip"), ("碰到的整塊留著", "touch"), ("只留完整的", "whole"))
+_TILE_CELLS = 40000                                     # (the most places looked at)
+
+
+def tiled(layers, region_layers=None, layout="grid", columns=5, rows=5, gap=(0.0, 0.0), shift=50.0, scale=100.0, angle=0.0, turn=0.0,
+          flip="", slide=(0.0, 0.0), edge="clip"):
+    """平鋪: the layers as a tile, copied side by side (as Illustrator's 圖樣). With region_layers the copies fill the outlines of those,
+    whatever their size (`edge`, TILE_EDGES: cut along them, the ones that touch them whole, or only the ones that are all inside);
+    without, there are `columns` x `rows` of them about the tile itself. layout: TILINGS; a cell is the tile's box, `scale` percent as
+    big, and gap = (x, y) px more (negative: they overlap); `shift` percent of a cell every row (column) of bricks is pushed on.
+    angle: the whole pattern turned; turn: every cell that much more than the one before it; flip: every other one mirrored. slide px moves
+    the pattern (inside a region it never runs out). No more than MAX_COPIES outlines come out, those nearest the middle."""
+    if not layers:
+        return []
+    box = bounds(layers)
+    k = max(scale, 0.01) / 100.0
+    w, h = max(box.width() * k + gap[0], 0.5), max(box.height() * k + gap[1], 0.5)
+    push = shift / 100.0
+    sx, sy, row_push, col_push = {"brick_row": (w, h, push, 0.0), "brick_col": (w, h, 0.0, push), "hex_row": (w, h * 0.75, 0.5, 0.0),
+                                  "hex_col": (w * 0.75, h, 0.0, 0.5), "triangle": (w / 2, h, 0.0, 0.0)}.get(layout, (w, h, 0.0, 0.0))
+    at = lambda i, j: ((i + (j * row_push) % 1.0) * sx, (j + (i * col_push) % 1.0) * sy)
+    area = None
+    if region_layers is not None:
+        area = region(region_layers)
+        around = area.boundingRect()
+        if area.isEmpty() or around.width() * around.height() <= 0:
+            return []
+        c = around.center()
+    else:
+        c = box.center()
+    grid = QTransform().translate(c.x() + slide[0], c.y() + slide[1]).rotate(angle)
+    if area is not None:
+        reach = grid.inverted()[0].mapRect(around)          # (the region as the pattern sees it, and as far out as a turned tile reaches in)
+        far = max([l.width for l in layers if l.stroke] + [0.0]) * k
+        more = (math.hypot(box.width(), box.height()) * k / 2 + far) if turn else 0.0
+        mx, my = max(box.width() * k / 2 + far, more), max(box.height() * k / 2 + far, more)
+        i0, i1 = math.floor((reach.left() - mx) / sx) - 1, math.ceil((reach.right() + mx) / sx)
+        j0, j1 = math.floor((reach.top() - my) / sy) - 1, math.ceil((reach.bottom() + my) / sy)
+        many = (i1 - i0 + 1) * (j1 - j0 + 1)
+        if many > _TILE_CELLS:                              # (tiny tiles: only the middle)
+            f = math.sqrt(_TILE_CELLS / many)
+            mi, mj, hi, hj = (i0 + i1) // 2, (j0 + j1) // 2, max(int((i1 - i0) * f / 2), 1), max(int((j1 - j0) * f / 2), 1)
+            i0, i1, j0, j1 = max(i0, mi - hi), min(i1, mi + hi), max(j0, mj - hj), min(j1, mj + hj)
+        mid = reach.center()
+        cells = [(i, j, *at(i, j)) for j in range(j0, j1 + 1) for i in range(i0, i1 + 1)]
+    else:
+        columns, rows = max(1, min(int(round(columns)), MAX_COPIES)), max(1, min(int(round(rows)), MAX_COPIES))
+        rows = max(1, min(rows, MAX_COPIES // columns))
+        ox, oy = (columns - 1) / 2 * sx, (rows - 1) / 2 * sy
+        mid = QPointF(0, 0)
+        cells = [(i, j, x - ox, y - oy) for j in range(rows) for i in range(columns) for x, y in [at(i, j)]]
+    b = box.center()
+    ink = box.adjusted(*(s * max([l.width for l in layers if l.stroke] + [0.0]) for s in (-1, -1, 1, 1)))      # (with the strokes)
+    placed, cutter = [], None if area is None else pathops.Cutter(area if finite(area) else QPainterPath())
+    for i, j, x, y in cells:
+        odd = (i % 2, j % 2)
+        fx, fy = (-1 if odd[0] and "x" in flip else 1), (-1 if odd[1] and "y" in flip else 1)
+        if layout == "triangle" and (i + j) % 2:
+            fy = -fy
+        tf = QTransform().translate(x, y).rotate(turn * (i + j)).scale(fx * k, fy * k).translate(-b.x(), -b.y()) * grid
+        where = 1
+        if area is not None:
+            seen = tf.mapRect(ink)
+            if not around.intersects(seen):
+                continue
+            where = 2 if area.contains(seen) else 1 if area.intersects(seen) else 0
+            if not where or where == 1 and edge == "whole" and not _all_in(cutter, layers, tf):
+                continue
+        placed.append(((x - mid.x()) ** 2 + (y - mid.y()) ** 2, tf, where))
+    most = max(1, MAX_COPIES // len(layers))
+    if len(placed) > most:
+        near = sorted(p[0] for p in placed)[most - 1]
+        placed = [p for p in placed if p[0] <= near][:most]
+    out = []
+    for _d, tf, where in placed:
+        for lay in layers:
+            now = lay.mapped(tf)
+            if area is None or where == 2 or edge == "whole":
+                out.append(now)
+            elif edge == "touch":
+                if any(not _none(cutter.cut("intersect", p)) for p in _inks(now)):
+                    out.append(now)
+            else:
+                out += clipped(now, area, cutter)
+    return out
+
+
+def _none(path):
+    """Whether an area is too small to see."""
+    r = path.boundingRect()
+    return path.isEmpty() or r.width() < 1e-3 or r.height() < 1e-3
+
+
+def _inks(lay):
+    """The areas a layer paints: its fill's, its stroke's."""
+    return ([lay.path] if lay.fill else []) + ([stroke_area(lay)] if lay.stroke and lay.width > 0 else [])
+
+
+def _all_in(cutter, layers, tf):
+    return all(_none(cutter.cut("subtract", p)) for lay in layers for p in _inks(lay.mapped(tf)))
+
+
+def clipped(lay, area, cutter):
+    """[Layer] what of layer lay is inside `area` (a QPainterPath; cutter: its pathops.Cutter): the fill cut along it, the stroke as an area of its own cut the same
+    (so no stroke runs along the cut); of a layer of points (沿路徑取點) the points inside, their dots whole."""
+    if lay.points:
+        kept = [p for p, pt in zip(point_pieces([lay]), lay.points) if area.contains(QPointF(pt[0], pt[1]))]
+        if not kept:
+            return []
+        out = lay.styled(_joined([p.path for p in kept], lay.path.fillRule()))
+        out.points = [p.points[0] for p in kept]
+        return [out]
+    out = []
+    for path, paint in ([(lay.path, lay.fill)] if lay.fill else []) + ([(stroke_area(lay), lay.stroke)] if lay.stroke and lay.width > 0 else []):
+        cut = cutter.cut("intersect", path)
+        if not _none(cut):
+            out.append(Layer(cut, paint, None, 0.0, anchor=lay.anchor))
+    return out

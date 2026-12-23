@@ -42,7 +42,7 @@ VECTOR = [SHAPES, node("文字", type=ng.SOURCE, kind="text"), node("SVG 圖片"
           node("螺旋線", type=ng.SOURCE, kind="vector", op="spiral"),
           menu("組合", [node("相加（把多個矢量疊在一起）", type=ng.SOURCE, kind="vector", op="add"),
               node("布林運算（聯集、差集、交集、排除）", type=ng.SOURCE, kind="vector", op="boolean"),
-              node("路徑管理員（分割、剪除、裁切…）", type=ng.SOURCE, kind="vector", op="pathfinder"),
+              node("路徑管理員（分割、剪除、合併…）", type=ng.SOURCE, kind="vector", op="pathfinder"),
               node("混合形狀（兩個形狀之間補出好幾個）", type=ng.SOURCE, kind="vector", op="blend"),
               node("形狀補間（一個形狀變成另一個）", type=ng.SOURCE, kind="vector", op="morph")]),
           menu("變換", [node("移動（矢量）", type=ng.SOURCE, kind="vector", op="move"),
@@ -86,6 +86,7 @@ VECTOR = [SHAPES, node("文字", type=ng.SOURCE, kind="text"), node("SVG 圖片"
           menu("逐項（文字、多個形狀）", [node("逐項動起來（一個字一個字進來）", type=ng.SOURCE, kind="vector", op="stagger"),
                                            node("隨機分組（每一項各自隨機）", type=ng.SOURCE, kind="vector", op="random")]),
           menu("重複", [node("陣列", type=ng.SOURCE, kind="vector", op="array"),
+              node("平鋪（把圖案鋪滿一個範圍）", type=ng.SOURCE, kind="vector", op="tile"),
               node("迴圈區域（中間的節點做好幾輪）", type=ng.FILTER, ref="builtin:nodes/loop_input"),   # (the same zone as the VFX nodes': it carries whatever is linked in)
               "nodes/index", "nodes/random_value",
               node("疊代（自己套自己，分形）", type=ng.SOURCE, kind="vector", op="iterate")])]
@@ -377,7 +378,8 @@ NODE_ALIASES = {
     "vector/dash": "dashed stroke dash dotted marching ants 虛線",
     "vector/arrow": "arrowhead arrow 箭頭",
     "vector/spiral": "spiral curve spiral 螺旋",
-    "vector/pathfinder": "pathfinder divide trim merge crop minus back 路徑管理員 分割 裁切",
+    "vector/pathfinder": "pathfinder divide trim merge crop minus back unite flatten 路徑管理員 分割 裁切 合併 平面化 扁平化",
+    "vector/tile": "tile tiling pattern repeat brick hexagon honeycomb tessellate wallpaper 平鋪 鋪滿 拼貼 圖樣 磁磚 磚塊 蜂巢 重複",
     "vector/noise": "roughen wiggle noise displace jitter 雜訊",
     "vector/twist": "twist 扭轉",
     "vector/bulge": "pucker bloat inflate pinch 膨脹 捏縮",

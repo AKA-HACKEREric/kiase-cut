@@ -183,6 +183,7 @@ class Mips:
 
 
 AHEAD_US = 1_000_000             # a picture is decoded this long before its clip starts (Ahead): whole seconds
+NEAR_LONG_US = 600_000_000        # a clip longer than this is not entered second by second (tracks_near)
 AHEAD_FAR_US = 3_000_000         # ... and this long before, when many begin at the same moment (whole seconds)
 AHEAD_MANY = 6                   # that many pictures beginning within AHEAD_TOGETHER frames of each other: a part of the project that
 AHEAD_TOGETHER = 6               # opens with eighteen 3555 px pictures stood still for a second, a second ahead being too late for them
@@ -739,14 +740,19 @@ class Renderer:
         if op == "appearance":
             col = lambda on, name: (tuple(float(c) for c in val(name, [1, 1, 1, 1])) if val(on, False) else None)
             w = num("width", -1.0)
+            line = val("line", nodegraph.KEEP_JOIN)
+            dash = False if line == nodegraph.SOLID else None
+            if line in nodegraph.DASH_STYLES:
+                dash = dashes.Dash(dict(vector.DASH_STYLES)[line], max(num("dash_len", 24.0), 0.1), max(num("dash_gap", 16.0), 0.0),
+                                   num("dash_offset", 0.0), "round" if val("dash_round", True) else "butt")
             return vector.appearance(layers, col("fill_on", "fill"), col("stroke_on", "stroke"), None if w < 0 else w,
                                      join() if val("join", nodegraph.KEEP_JOIN) in nodegraph.JOINS else None,
-                                     dict(nodegraph.STROKE_ALIGNS).get(val("align", nodegraph.KEEP_JOIN)),
+                                     dict(nodegraph.STROKE_SIDES).get(val("align", nodegraph.KEEP_JOIN)), dash,
                                      dict(dashes.LINE_CAPS).get(val("cap", nodegraph.KEEP_JOIN)))
         if op == "offset":
             return vector.offset_path(layers, num("distance", 10.0), join())
         if op == "outline":
-            return vector.outlined(layers, num("width", 0.0), join())
+            return vector.outlined(layers, num("width", 0.0), join(), bool(val("keep_fill", False)))
         sel = lambda soft=True: (num("sel_from", 0.0), num("sel_to", 100.0), num("sel_soft", 0.0) if soft else 0.0)
         if op == "round":
             return vector.rounded(layers, num("radius", 20.0), sel(False))
@@ -1185,6 +1191,15 @@ class Renderer:
                 if op == "morph":
                     return vector.morphed(a, b, float(val("amount", 50.0)))
                 return vector.blended(a, b, int(round(float(val("steps", 5)))), bool(val("ends", True)), float(val("ease", 0.0)))
+            if op == "tile":
+                val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
+                pick = lambda name, choices: dict(choices).get(val(name, choices[0][0]), choices[0][1])
+                socks = nodegraph.vecop_sockets(node)
+                shape, area = (self.vector_layers(e, graph, links[sk], t, disp, fps, seen) if sk in links else None for sk in socks[:2])
+                gap, off = val("gap", [0.0, 0.0]), val("offset", [0.0, 0.0])
+                return vector.tiled(shape or [], area, pick("layout", vector.TILINGS), float(val("columns", 5)), float(val("rows", 5)),
+                                    (float(gap[0]), float(gap[1])), float(val("shift", 50.0)), float(val("scale", 100.0)), float(val("angle", 0.0)),
+                                    float(val("turn", 0.0)), pick("flip", vector.TILE_FLIPS), (float(off[0]), float(off[1])), pick("edge", vector.TILE_EDGES))
             if op == "instance":
                 val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
                 socks = nodegraph.vecop_sockets(node)
@@ -2216,7 +2231,9 @@ class Renderer:
             for i, track in enumerate(tracks):
                 if track["kind"] == "audio":
                     continue
-                if transitions.FLAG in track:
+                # (a clip of hours - KiaseLive's scenes have no end: theirs last a month - is on its track always: entered
+                # second by second, 24 of them were 10 s of work and 900 MB for every new view)
+                if transitions.FLAG in track or any(c["duration_us"] > NEAR_LONG_US for c in track["clips"]):
                     always.append(i)
                     continue
                 for c in track["clips"]:
@@ -2225,6 +2242,8 @@ class Renderer:
                         by_s.setdefault(sec, set()).add(i)
             got = self._facts[("near", id(tracks))] = (tracks, by_s, always, {})
         sec = int(t_us // US)
+        if sec not in got[1]:
+            sec = None                                # (one list for all of those: a live scene goes through them for hours)
         out = got[3].get(sec)
         if out is None:
             out = got[3][sec] = [(i, tracks[i]) for i in sorted(got[1].get(sec, set()).union(got[2]))]

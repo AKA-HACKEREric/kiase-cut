@@ -280,7 +280,7 @@ class EffectsPanel(QWidget):
             if not self.path_presets:
                 mine.addAction(tr("（用效果框的「存成預設…」存一個）")).setEnabled(False)
             menu.addSeparator()
-            direct = [o for o in nodegraph.SINGLE_OPS if o not in ("measure", "iteration", "loop_in", "loop_out", "for_in", "for_out", "point_count", "vertices")]
+            direct = [o for o in nodegraph.SINGLE_OPS if o not in ("measure", "iteration", "loop_in", "loop_out", "for_in", "for_out", "point_count", "vertices")] + ["tile"]     # (平鋪 does with the pattern alone)
             for entry in nodemenu.VECTOR:
                 if not (isinstance(entry, tuple) and entry[0] == "menu"):
                     continue

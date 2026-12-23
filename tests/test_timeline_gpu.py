@@ -11,11 +11,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QRect  # noqa: E402
+from PySide6.QtGui import QFont  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import project  # noqa: E402
 from kiasecut.ui import timeline_gl  # noqa: E402
-from kiasecut.ui.timeline import Timeline, span  # noqa: E402
+from kiasecut.ui.timeline import PlayheadLine, Timeline, span  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 US = 1_000_000
@@ -163,6 +164,30 @@ class DirtyTests(unittest.TestCase):
         self.assertIs(tl._dirty, True)
         tl.update(5, 5, 5, 5)
         self.assertIs(tl._dirty, True)                           # (all stays all)
+
+    def test_the_playheads_line_moving_does_not_paint_the_timeline(self):
+        """Its widget lies over the timeline, so Qt asks the timeline for a paint each time it moves, with nothing to draw."""
+        tl = Timeline()
+        tl.resize(800, 300)
+        tl.gl, tl._head = True, PlayheadLine(tl)
+        tl.set_project(proj(), keep_view=True)
+        whole, here = tl.rect(), "this framebuffer"
+        self.assertEqual(tl._to_paint(here), whole)              # (the first: an empty framebuffer)
+        tl._drawn_on = here
+        tl.scroll_s, tl.px_per_s = 0.0, 50.0
+        tl.set_position(30, follow=False, playing=True)
+        self.assertTrue(tl._to_paint(here).isEmpty())
+        self.assertEqual(tl._to_paint(here), whole)              # (Qt's own wish, the line where it was: all of it)
+        tl.set_position(31, follow=False, playing=True)
+        tl.update(10, 0, 9, 300)
+        self.assertEqual(tl._to_paint(here), QRect(10, 0, 9, 300))       # (something else was asked for too)
+        tl.set_position(32, follow=False, playing=True)
+        self.assertEqual(tl._to_paint("another"), whole)
+        tl.set_position(33, follow=False, playing=True)
+        tl.setFont(QFont("Arial", 17))                           # (Qt's own update() is not Timeline.update)
+        self.assertEqual(tl._to_paint(here), whole)
+        tl._head.setParent(None)
+        tl._head = None
 
 
 if __name__ == "__main__":
