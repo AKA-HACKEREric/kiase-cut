@@ -534,7 +534,7 @@ class MoreNodeTests(unittest.TestCase):
 
     def test_every_new_node_gives_layers(self):
         for op in ("appearance", "offset", "outline", "round", "reverse", "mirror", "array", "wave", "noise", "vertices", "movepoints", "simplify", "taper", "gradline", "scatter", "grid", "ripple", "twist", "bulge", "stagger", "inked", "random",
-                   "subdivide", "smooth", "zigzag", "warp", "freedistort", "scribble", "dash", "arrow", "pathfinder"):
+                   "subdivide", "smooth", "zigzag", "warp", "freedistort", "scribble", "dash", "arrow", "pathfinder", "tile"):
             eff, node = self.graph(op)
             self.assertTrue(self.layers(eff, node), op)
 
@@ -993,3 +993,236 @@ class IllustratorNodeTests(unittest.TestCase):
     def test_new_presets_make_layers(self):
         for key in ("scribble", "dashed", "arc", "flag", "fisheye", "gear", "cushion", "petals"):
             self.assertIn(key, [k for k, _n, _c in fx.PATH_PRESETS])
+
+
+def ring(way=1):
+    """A disc with a hole, both drawn the same way round (odd-even: as an SVG's or a built-in shape's)."""
+    p = QPainterPath()
+    p.addEllipse(QRectF(-100, -100, 200, 200))
+    p.addEllipse(QRectF(-50, -50, 100, 100))
+    return vector.Layer(p, (1.0, 0.0, 0.0, 1.0))
+
+
+def ink(layers, w=700, h=700):
+    """How much of the picture of the layers is painted, px, and its box from the middle."""
+    import numpy as np
+    im = vector.render(layers, w, h)
+    a = np.frombuffer(im.constBits(), np.uint8).reshape(h, w, 4)[..., 3]
+    ys, xs = np.nonzero(a > 127)
+    return len(xs), (xs.min() - w / 2, ys.min() - h / 2, xs.max() + 1 - w / 2, ys.max() + 1 - h / 2) if len(xs) else None
+
+
+class KeptTests(unittest.TestCase):
+    """What a path node must not lose: the points of 沿路徑取點, holes, the 錨點, how a stroke looked."""
+    DEFORM = ("noise", "wave", "twist", "bulge", "warp", "freedistort", "movepoints", "random", "stagger", "reverse", "round", "subdivide", "offset")
+
+    def points(self):
+        lay = vector.Layer(square(200.0).path, (1.0, 1.0, 1.0, 1.0), anchor=QPointF(3.0, 4.0))
+        return vector.gridded([lay], 40.0, 40.0, 10.0)
+
+    def run_op(self, op, layers, **values):
+        params = {p.name: p.default for p in ng.vecop_def({"type": "source", "kind": "vector", "op": op}).params}
+        params.update(values)
+        return render.Renderer.path_effect(op, lambda name, d=None: params.get(name, d), 0, layers)
+
+    def test_points_go_through_and_stay_on_their_dots(self):
+        base = self.points()
+        star = [vector.Layer(square(10.0).path, (1.0, 1.0, 1.0, 1.0))]
+        for op in self.DEFORM:
+            out = self.run_op(op, base, **({"tl": [-60.0, -60.0]} if op == "freedistort" else {"offset": [30.0, 5.0]} if op == "movepoints" else {}))
+            self.assertEqual(len(vector.instanced(out, star)), len(base[0].points), op)
+            for lay in out:
+                for dot, pt in zip(vector._subpaths(lay.path), lay.points):
+                    c = dot.boundingRect().center()
+                    self.assertLess(abs(c.x() - pt[0]) + abs(c.y() - pt[1]), 0.6, op)
+
+    def test_points_are_moved(self):
+        base = self.points()
+        for op, values in (("noise", {"amount": 30.0}), ("wave", {"amplitude": 20.0}), ("twist", {}), ("bulge", {}), ("warp", {}),
+                           ("freedistort", {"tl": [-60.0, -60.0]}), ("movepoints", {"offset": [30.0, 5.0]})):
+            out = self.run_op(op, base, **values)[0].points
+            self.assertGreater(max(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(out, base[0].points)), 3.0, op)
+
+    def test_a_twist_turns_the_points(self):
+        out = vector.twisted(self.points(), 90.0)[0].points
+        mid = min(out, key=lambda p: (p[0] - 100) ** 2 + (p[1] - 100) ** 2)
+        self.assertAlmostEqual(mid[2] % 360, 90.0, delta=3.0)
+
+    def test_reverse_turns_the_points_round(self):
+        base = vector.dotted([line(0.0, 100.0)], 3, 0.0, 100.0, 6.0)
+        out = vector.reversed_path(base)[0].points
+        self.assertEqual([(round(p[0]), round(p[2]) % 360, round(p[3], 2)) for p in out], [(100, 180, 0.0), (50, 180, 0.5), (0, 180, 1.0)])
+
+    def test_dragged_point(self):
+        base = vector.dotted([line(0.0, 100.0)], 3, 0.0, 100.0, 6.0)
+        out = vector.moved_points(base, edits=[[0, 1, 0, 5.0, 40.0]])[0].points
+        self.assertEqual([(round(p[0]), round(p[1])) for p in out], [(0, 0), (55, 40), (100, 0)])
+
+    def test_offset_keeps_the_hole(self):
+        import math
+        for d in (10.0, -10.0):
+            got, _box = ink(vector.offset_path([ring()], d))
+            self.assertAlmostEqual(got, math.pi * ((100 + d) ** 2 - (50 - d) ** 2), delta=250)
+
+    def test_the_anchor_stays(self):
+        lay = vector.Layer(square().path, (1.0, 1.0, 1.0, 1.0), anchor=QPointF(3.0, 4.0))
+        opened = line(0.0, 200.0)
+        opened.anchor = QPointF(3.0, 4.0)
+        for op in ng.MORE_OPS:
+            if op in ("measure", "iteration", "loop_in", "loop_out", "for_in", "for_out", "point_count", "pick_point", "connect", "mirror", "array", "iterate"):
+                continue                                               # (no outline of their own, or copies: each has its anchor moved with it)
+            out = self.run_op(op, [lay if op != "arrow" else opened])
+            self.assertTrue(out, op)
+            for l in out:
+                self.assertIsNotNone(l.anchor, op)
+
+    def test_a_stroke_made_a_shape_looks_the_same(self):
+        dash = vector.dashes.Dash("dash", 24, 16, 0, "butt")
+        for align in ("inside", "center", "outside"):
+            for d in (None, dash):
+                lay = vector.Layer(square(200.0).path.translated(-100, -100), None, (1.0, 0.0, 0.0, 1.0), 20.0, "miter", align, d)
+                (a, box_a), (b, box_b) = ink([lay]), ink(vector.outlined([lay], 0.0))
+                self.assertAlmostEqual(a, b, delta=a * 0.01, msg=(align, d))
+                self.assertEqual(box_a, box_b, (align, d))
+
+    def test_appearance_sets_the_side_and_the_line(self):
+        lay = vector.Layer(square(200.0).path.translated(-100, -100), None, (1.0, 0.0, 0.0, 1.0), 20.0, "miter", "inside")
+        for name, reach in (("內側", 100.0), ("置中", 110.0), ("外側", 120.0), (ng.KEEP_JOIN, 100.0)):
+            self.assertEqual(ink(self.run_op("appearance", [lay], align=name))[1], (-reach, -reach, reach, reach), name)
+        self.assertIsNone(self.run_op("appearance", [lay])[0].dash)
+        dashed = self.run_op("appearance", [lay], line="虛線", dash_len=30.0, dash_gap=10.0, dash_offset=5.0, dash_round=False)
+        self.assertEqual(dashed[0].dash.key(), ("dash", 30.0, 10.0, 5.0, "butt"))
+        self.assertLess(ink(dashed)[0], ink([lay])[0] * 0.9)
+        self.assertEqual(self.run_op("appearance", dashed)[0].dash, dashed[0].dash)          # (照原本的)
+        self.assertIsNone(self.run_op("appearance", dashed, line=ng.SOLID)[0].dash)
+        self.assertEqual(self.run_op("appearance", [lay], line="點線")[0].dash.style, "dot")
+        for name in ("內側", "外側"):                          # (an open line has no inside: it stays in the middle, not gone)
+            self.assertEqual(ink(self.run_op("appearance", [line(0.0, 200.0)], align=name)), ink([line(0.0, 200.0)]), name)
+
+    def test_flat(self):
+        lay = vector.Layer(square(200.0).path.translated(-100, -100), (1.0, 1.0, 1.0, 1.0), (1.0, 0.0, 0.0, 1.0), 20.0)
+        both = vector.outlined([lay], 0.0, keep_fill=True)
+        self.assertEqual([(l.fill, l.stroke) for l in both], [((1.0, 1.0, 1.0, 1.0), None), ((1.0, 0.0, 0.0, 1.0), None)])
+        one = vector.pathfinder(both, "unite")
+        self.assertEqual(len(one), 1)
+        self.assertEqual(ink(one)[0], ink([lay])[0])
+        self.assertEqual(len(vector._subpaths(one[0].path)), 1)
+
+    def test_smooth_leaves_what_is_smooth(self):
+        self.assertAlmostEqual(ink(vector.smoothed([ring()], 100.0))[0], ink([ring()])[0], delta=30)
+        s = QPainterPath(QPointF(-100, 0))
+        s.cubicTo(-50, -90, 50, 90, 100, 0)
+        lay = vector.Layer(s, None, (1.0, 0.0, 0.0, 1.0), 6.0)
+        self.assertEqual(vector.smoothed([lay], 100.0)[0].path.boundingRect(), s.boundingRect())
+
+
+class TileTests(unittest.TestCase):
+    graph = NodeTests.graph
+    layers = NodeTests.layers
+    WHITE = (1.0, 1.0, 1.0, 1.0)
+
+    def tile(self, w=40.0, h=20.0):
+        p = QPainterPath()
+        p.addRect(QRectF(-w / 2, -h / 2, w, h))
+        return [vector.Layer(p, self.WHITE)]
+
+    def area(self, w=300.0, h=200.0, x=50.0, y=-30.0):
+        p = QPainterPath()
+        p.addRect(QRectF(x - w / 2, y - h / 2, w, h))
+        return [vector.Layer(p, self.WHITE)]
+
+    def test_columns_and_rows_about_the_pattern(self):
+        out = vector.tiled(self.tile(), None, "grid", 3, 2, (10.0, 5.0))
+        self.assertEqual(len(out), 6)
+        b = vector.bounds(out)
+        self.assertEqual((b.left(), b.top(), b.width(), b.height()), (-70.0, -22.5, 140.0, 45.0))
+
+    def test_every_layout_covers_the_area_without_a_hole(self):
+        for name, layout in vector.TILINGS:
+            if layout.startswith("hex") or layout == "triangle":
+                continue
+            for angle, slide in ((0.0, (0.0, 0.0)), (33.0, (1234.5, -987.0))):
+                got, box = ink(vector.tiled(self.tile(), self.area(), layout, angle=angle, slide=slide))
+                self.assertAlmostEqual(got, 300 * 200, delta=600, msg=(name, angle))
+                self.assertEqual(box, (-100.0, -130.0, 200.0, 70.0), (name, angle))
+
+    def test_hexagons_and_triangles_fit_together(self):
+        import math
+        from PySide6.QtGui import QPolygonF
+        r = 30.0
+        for layout, corners in (("hex_row", [(math.sin(k * math.pi / 3) * r, math.cos(k * math.pi / 3) * r) for k in range(6)]),
+                                ("hex_col", [(math.cos(k * math.pi / 3) * r, math.sin(k * math.pi / 3) * r) for k in range(6)]),
+                                ("triangle", [(-30.0, 25.0), (30.0, 25.0), (0.0, -25.0)])):
+            p = QPainterPath()
+            p.addPolygon(QPolygonF([QPointF(*c) for c in corners]))
+            p.closeSubpath()
+            out = vector.tiled([vector.Layer(p, self.WHITE)], self.area(), layout)
+            got = sum(vector.measure([l], "area") for l in out)
+            self.assertAlmostEqual(got, 300 * 200, delta=300, msg=layout)                    # (no gaps...)
+            self.assertAlmostEqual(ink(out)[0], 300 * 200, delta=600, msg=layout)            # (...and none over another)
+
+    def test_the_cutter_cuts_as_the_boolean_does(self):
+        from kiasecut import pathops
+        import math
+        area = vector.combine_paths("subtract", [ring().path, square(60.0).path])
+        cutter = pathops.Cutter(area)
+        for k in range(24):
+            p = QPainterPath()
+            p.addEllipse(QPointF(math.cos(k) * 5 * k, math.sin(k) * 5 * k), 30.0, 12.0)
+            for op in ("intersect", "subtract"):
+                self.assertAlmostEqual(vector._area(cutter.cut(op, p)), vector._area(vector.combine_paths(op, [p, area])), delta=0.5, msg=(k, op))
+
+    def test_the_edge(self):
+        whole = vector.tiled(self.tile(), self.area(), edge="whole")
+        box = vector.bounds(self.area()).adjusted(-0.01, -0.01, 0.01, 0.01)
+        self.assertTrue(whole)
+        self.assertTrue(all(box.contains(l.path.boundingRect()) for l in whole))
+        touch = vector.tiled(self.tile(), self.area(), edge="touch")
+        self.assertGreater(len(touch), len(whole))
+        self.assertTrue(all(abs(l.path.boundingRect().width() - 40.0) < 1e-6 for l in touch))
+
+    def test_a_stroke_is_cut_without_a_line_along_the_cut(self):
+        out = vector.tiled([line(-50.0, 50.0)], self.area(), gap=(0.0, 40.0))
+        self.assertTrue(out)
+        b = ink(out)[1]
+        self.assertEqual((b[0], b[2]), (-100.0, 200.0))
+        self.assertTrue(all(l.path.boundingRect().height() <= 4.01 for l in out if not l.stroke))
+
+    def test_points_are_tiled_as_points(self):
+        out = vector.tiled(vector.dotted([line(0.0, 30.0)], 2, 0.0, 100.0, 6.0), self.area(), gap=(10.0, 10.0))
+        pts = [p for l in out for p in l.points]
+        self.assertGreater(len(pts), 50)
+        self.assertTrue(all(-100 <= p[0] <= 200 and -130 <= p[1] <= 70 for p in pts))
+
+    def test_flip_turn_and_no_more_than_the_most(self):
+        tri = QPainterPath()
+        tri.moveTo(0, 0)
+        tri.lineTo(40, 0)
+        tri.lineTo(0, 20)
+        tri.closeSubpath()
+        lay = [vector.Layer(tri, self.WHITE)]
+        plain = vector.signature(vector.tiled(lay, None, "grid", 4, 4))
+        for kw in ({"flip": "x"}, {"flip": "y"}, {"flip": "xy"}, {"turn": 15.0}, {"scale": 50.0}, {"slide": (5.0, 0.0)}):
+            self.assertNotEqual(vector.signature(vector.tiled(lay, None, "grid", 4, 4, **kw)), plain, kw)
+        self.assertLessEqual(len(vector.tiled(self.tile(0.5, 0.5), self.area())), vector.MAX_COPIES)
+        self.assertLessEqual(len(vector.tiled(lay, None, "grid", 1000, 1000)), vector.MAX_COPIES)
+        self.assertEqual(vector.tiled(lay, []), [])
+        self.assertEqual(vector.tiled([], self.area()), [])
+
+    def test_the_node(self):
+        eff, node = self.graph("tile", layout="磚塊（橫排錯開）", scale=10.0)
+        self.assertEqual([lab for sock, lab in ng.sockets(eff["graph"]["nodes"][node]) if not sock.startswith(ng.PARAM)], ["圖案", "鋪滿的範圍"])
+        self.assertEqual(len(self.layers(eff, node)), 25)                 # (no area: 5 x 5)
+        shape = next(l["from"] for l in eff["graph"]["links"] if l["to"] == node)
+        ng.connect(eff["graph"], shape, node, "v2")
+        out = self.layers(eff, node)
+        self.assertGreater(len(out), 90)
+        whole = self.layers(eff, shape)[0].path.boundingRect()
+        b = vector.bounds(out)
+        self.assertAlmostEqual(b.width(), whole.width(), delta=0.5)
+        self.assertAlmostEqual(b.height(), whole.height(), delta=0.5)
+
+    def test_choices_are_the_same_on_both_sides(self):
+        self.assertEqual(ng.TILINGS, tuple(n for n, _k in vector.TILINGS))
+        self.assertEqual(ng.TILE_FLIPS, tuple(n for n, _k in vector.TILE_FLIPS))
+        self.assertEqual(ng.TILE_EDGES, tuple(n for n, _k in vector.TILE_EDGES))
