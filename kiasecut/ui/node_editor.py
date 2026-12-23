@@ -1394,9 +1394,18 @@ class NodeEditor(QWidget):
             self.muteRequested.emit(self.eid, ids, not all(self.graph["nodes"][i].get("mute") for i in ids))
 
     def collapse_selected(self):
-        """H: fold the selected nodes (or unfold them): only their outputs and linked inputs stay. Kept in the node, saved with the project, not an undo step (as an open panel)."""
+        """H: fold the selected nodes (or unfold them): only their outputs, main inputs and linked inputs stay. Kept in the node, saved with
+        the project, not an undo step (as an open panel)."""
+        self._fold(self.selected())
+
+    def fold_node(self, nid):
+        """The triangle of node nid's head was clicked."""
+        if self.graph:
+            self._fold([nid])
+
+    def _fold(self, ids):
         nodes = self.graph["nodes"]
-        ids = [i for i in self.selected() if i in nodes and ng.collapsible(nodes[i])]
+        ids = [i for i in ids if i in nodes and ng.collapsible(nodes[i])]
         if not ids:
             return
         on = not all(nodes[i].get("collapsed") for i in ids)

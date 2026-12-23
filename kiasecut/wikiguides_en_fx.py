@@ -389,7 +389,7 @@ The color of a dot tells you what kind of data it is (see "[[types|Data types]]"
 <tr><td>{{key:node.copy|Ctrl+C}}, {{key:node.paste|Ctrl+V}}</td><td>Copy, paste</td></tr>
 <tr><td>{{key:node.grab|G}}</td><td>Grab: the selected nodes follow the cursor; click or Enter to drop, Esc to cancel</td></tr>
 <tr><td>{{key:node.mute|M}}</td><td>Mute (filter nodes only): the node is not computed, and the picture on its main input passes through</td></tr>
-<tr><td>{{key:node.collapse|H}}</td><td>Collapse / expand: the node keeps only its outputs, its picture inputs and linked inputs, the other parameters fold away (a ▸ before the title); saved in the project</td></tr>
+<tr><td>{{key:node.collapse|H}}</td><td>Collapse / expand: the node keeps only its outputs, its main inputs (picture, sound, text, A and B…) and linked inputs, the other parameters fold away; or click the triangle before the title (▸ collapsed, ▾ expanded); saved in the project</td></tr>
 <tr><td>{{key:node.frame|Ctrl+J}}</td><td>Put a frame / note around the selected nodes</td></tr>
 <tr><td>{{key:node.group|Ctrl+G}}, {{key:node.ungroup|Ctrl+Alt+G}}</td><td>Group, ungroup</td></tr>
 <tr><td>{{key:node.rename|F2}}</td><td>Rename the selected node (a frame too); the name is kept on the node and goes with copies, pastes and saves; empty brings back its own name</td></tr>
