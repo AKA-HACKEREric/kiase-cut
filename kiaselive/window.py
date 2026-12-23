@@ -5,10 +5,10 @@ import zipfile
 
 from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
 from PySide6.QtNetwork import QLocalServer
-from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtGui import QAction, QCursor
+from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
 
-from kiasecut import components, project, workspace
+from kiasecut import components, edit, project, textvars, workspace
 from kiasecut.i18n import N_, tr
 from kiasecut.session import OPEN_PREFIX
 from kiasecut.ui.main_window import MainWindow
@@ -63,6 +63,7 @@ class LiveSettings:
 
 class LiveWindow(MainWindow):
     APP_ID = "KiaseCut.KiaseLive"          # (the task bar's: a program of its own)
+    MORE_TOOLS = (("time", "clock", N_("時間：加一個會自己走的時間（系統時間、持續時間）"), "time_menu"),)       # (after the tool strip's 文字)
     ask = None                             # what it is started with (editor.parse)
     _dirty = False
     _writer = None
@@ -73,6 +74,7 @@ class LiveWindow(MainWindow):
     # -- what is not here ---------------------------------------------------------------------------------
     def _menus(self):
         texts.add()
+        self.inspector.live = True
         super()._menus()
         hidden, kept = {tr(t) for t in HIDDEN}, {tr(t) for t in KEPT_OF_PLAY}
 
@@ -97,6 +99,13 @@ class LiveWindow(MainWindow):
             a = QAction(tr(text), self)
             a.triggered.connect(lambda *_a, fn=fn: fn())
             m.insertAction(first, a)
+        for menu in [a.menu() for a in self.menuBar().actions() if a.menu()]:
+            after = [a for a in menu.actions() if a.text() == tr("新增文字")]
+            if after:
+                sub = QMenu(tr("新增時間"), menu)
+                self._fill_times(sub)
+                acts = menu.actions()
+                menu.insertMenu(acts[acts.index(after[0]) + 1], sub)
         for a in self.page_bar.actions():                # (one page: 製圖)
             if self.page_bar.widgetForAction(a) is self.page_tabs:
                 a.setVisible(False)
@@ -111,6 +120,22 @@ class LiveWindow(MainWindow):
                 if self.is_fit((it.data(0, Qt.UserRole) or (None, None))[1]):
                     it.setHidden(True)
         self.compounds.set_project = filled
+
+    def _fill_times(self, menu):
+        for source in textvars.RUNNING:
+            menu.addAction(tr(textvars.SOURCES[source]), lambda s=source: self.do_time(s))
+
+    def time_menu(self):
+        """The tool strip's button for 新增時間."""
+        menu = QMenu(self)
+        self._fill_times(menu)
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(QCursor.pos())
+
+    def do_time(self, source):
+        """新增時間: a text layer that shows the computer's clock, or how long the scene has shown."""
+        if self.proj:
+            self.apply("新增時間", edit.add_time, self.edge_us(), source, select=lambda c: c["id"])
 
     def _create_scene_actions(self, menu):
         for text, kind in ((N_("新增靜態複合片段"), "static"), (N_("新增靜態元件"), "static_component")):
@@ -145,8 +170,11 @@ class LiveWindow(MainWindow):
         v = super().snapshot(*args, **more)
         if self.editing_static():
             tracks = components._stretch(v["tracks"], show.ENDLESS_US)
-            if not show.is_still(dict(v, tracks=tracks)):
+            clocks = show.clock_texts(tracks)
+            if clocks or not show.is_still(dict(v, tracks=tracks)):
                 v["tracks"], v["live"] = tracks, True
+                if clocks and show.is_still(dict(v, tracks=tracks), clocks):
+                    v["live_fps"] = show.clock_fps(clocks)
         return v
 
     def changeEvent(self, e):

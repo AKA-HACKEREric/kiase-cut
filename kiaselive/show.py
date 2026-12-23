@@ -3,14 +3,18 @@ and read again on a thread of its own each time the project's file changes (the 
 import json
 import os
 import shutil
+import re
 import tempfile
 import threading
+import time
 
 import numpy as np
 from PySide6.QtGui import QTransform
 
-from kiasecut import edit, glrender, gpu, gpusync, pathfollow, project, rack, render, renderexport, soundmeter, stillspans, thumbnail
+from kiasecut import edit, glrender, gpu, gpusync, pathfollow, project, rack, render, renderexport, soundmeter, stillspans, textvars, thumbnail
 from kiasecut.cli import load
+
+from . import wire
 
 US = 1_000_000
 
@@ -55,9 +59,53 @@ def view_of(proj, name, fps):
 STILL_FRAMES = 1000
 
 
-def is_still(view):
-    """Whether nothing in a view whose clips never end moves."""
-    return stillspans.frame_spans(view, STILL_FRAMES) == [(0, STILL_FRAMES)]
+def is_still(view, apart=()):
+    """Whether nothing in a view whose clips never end moves (apart: but the words of these texts, clock_texts)."""
+    return stillspans.frame_spans(view, STILL_FRAMES, apart=[c["id"] for c in apart]) == [(0, STILL_FRAMES)]
+
+
+def clock_texts(tracks):
+    """The texts of a scene's layers (its groups' too) that show a time that runs by itself, but for those an effect shows at other
+    moments than now: with nothing else moving, the scene is drawn again only when their words change."""
+    out = []
+    for t in tracks:
+        for c in t["clips"]:
+            if any(e.get("filter") in project.PLACE_FILTERS for e in c.get("effects") or ()) or project.frozen(c) is not None:
+                continue
+            if project.is_group(c):
+                out += clock_texts(c["tracks"])
+            elif textvars.runs(c.get("text")):
+                out.append(c)
+    return out
+
+
+def words(texts, t_us, fps):
+    """What texts say at t_us."""
+    return tuple(textvars.expand(c["text"], t_us - c["start_us"], fps) for c in texts)
+
+
+def clock_fps(texts):
+    """How often a view where only the words of these texts change has to be looked at: 10 times a second, or as often as it can when one
+    shows parts of a second."""
+    shapes = [v.get("format") or "" for c in texts for v in textvars.variables(c["text"])]
+    shapes += [m[1] or "" for c in texts for m in textvars.REF.findall(c["text"].get("content", ""))]
+    return None if any(re.search("S|ff", s) for s in shapes) else 10.0
+
+
+class SeenAt:
+    """The computer's clock at the moment a frame is seen. Worked out from when it was asked for, then kept with the frames' own even
+    time (a program is woken a little late now and then: seconds would jump back and forth), until the two differ by SLACK_S."""
+    SLACK_S = 0.1
+
+    def __init__(self, fps):
+        self.fps, self.base = fps, None
+
+    def __call__(self, frame, want):
+        """want: the frame the plugin asks for now, LEAD frames before it is seen."""
+        base = time.time() + (wire.LEAD - want) / self.fps
+        if self.base is None or abs(base - self.base) > self.SLACK_S:
+            self.base = base
+        return self.base + frame / self.fps
 
 
 POLL_S = 0.1                               # how often the project's file is looked at
@@ -70,9 +118,11 @@ class Content:
         self.view = view_of(load(request["project"]), request.get("compound") or "", fps)
         self.endless = self.view["duration_us"] >= ENDLESS_US
         self.frames = max(1, round(self.view["duration_us"] / US * fps))
-        # nothing in it moves: it is drawn once, and that picture handed over from then on
-        self.still = self.endless and is_still(self.view)
-        self.picture = None
+        # nothing in it moves, but for times shown as words: it is drawn when those change, and that picture handed over until then
+        shown = self.view["tracks"][0]["clips"][0] if self.endless else {}
+        self.clocks = clock_texts((shown.get("compound") or {}).get("tracks") or ())
+        self.still = self.endless and is_still(self.view, self.clocks)
+        self.picture = self.said = None
         k = min(width / self.view["width"], height / self.view["height"])
         self.w, self.h = max(1, round(self.view["width"] * k)), max(1, round(self.view["height"] * k))
         self.at = ((width - self.w) // 2, (height - self.h) // 2)
@@ -144,20 +194,26 @@ class Show:
         frames = self.content.frames if self.content else 1
         return n % frames if self.loop else max(0, min(n, frames - 1))
 
-    def start(self, n):
+    def start(self, n, seen=None):
         """Ask the GPU for the picture n frames after the content's start, without waiting for it: a ticket for finish(). Many may be
-        under way: with a game filling the GPU each wait lasts until its frame is done, so a picture is waited for once, not twice."""
+        under way: with a game filling the GPU each wait lasts until its frame is done, so a picture is waited for once, not twice.
+        seen: the computer's clock when it is seen (SeenAt; None: now)."""
+        with textvars.clock_at(textvars.now() if seen is None else seen):
+            return self._start(n)
+
+    def _start(self, n):
         if self.waiting is not None:
             self.content, self.waiting = self.waiting, None
         c = self.content
         if c is None:
-            return None, None
-        if c.picture is not None:
-            return c, None
-        self.video.readers.next_frame()
+            return None, None, None
         frame, r, view = self.frame_at(n), self.renderer, c.view
+        said = words(c.clocks, frame / self.fps * US, self.fps) if c.still else None
+        if c.picture is not None and said == c.said:
+            return None, c.picture, None
+        self.video.readers.next_frame()
         if not isinstance(r, glrender.GLRenderer):
-            return c, r.render(view, frame, c.w, c.h, alpha=True)
+            return c, r.render(view, frame, c.w, c.h, alpha=True), said
         gl = r.gl                          # (GLRenderer.render with alpha, but for how the picture is read back)
         r.root = view
         with gl.ctx:
@@ -178,20 +234,17 @@ class Show:
                 gl.release(tgt)
                 r.drop_frame_mattes()
                 gl.end_frame()
-        return c, back
+        return c, back, said
 
     def finish(self, ticket, out):
         """Wait for a picture and write it to out (a buffer of the whole size): premultiplied RGBA, top row first."""
-        c, back = ticket
-        if c is None:
-            np.frombuffer(out, np.uint8)[:] = 0
-            return
-        if back is None:
-            np.frombuffer(out, np.uint8)[:] = c.picture
+        c, back, said = ticket
+        if c is None:                      # (nothing to show, or a picture there was already)
+            np.frombuffer(out, np.uint8)[:] = 0 if back is None else back
             return
         self._take(c, back, out)
         if c.still and not self.renderer.errors:
-            c.picture = np.frombuffer(out, np.uint8).copy()
+            c.picture, c.said = np.frombuffer(out, np.uint8).copy(), said
 
     def _take(self, c, back, out):
         W, H = self.size
@@ -210,10 +263,10 @@ class Show:
         a[:] = 0
         a[c.at[1]:c.at[1] + c.h, c.at[0]:c.at[0] + c.w] = part
 
-    def draw(self, n):
+    def draw(self, n, seen=None):
         """The picture n frames after the start, at once: an array (height, width, 4)."""
         a = np.empty((self.size[1], self.size[0], 4), np.uint8)
-        self.finish(self.start(n), a)
+        self.finish(self.start(n, seen), a)
         return a
 
     def warm(self, steps=24):

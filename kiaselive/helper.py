@@ -63,7 +63,7 @@ def ask_priority():
 
 def run(w, waiter, say):
     """Draw until OBS is gone."""
-    from .show import Show, parse
+    from .show import SeenAt, Show, parse
     h = w.head
     fps = h.fps_num / h.fps_den
     first = ask_priority()
@@ -76,6 +76,7 @@ def run(w, waiter, say):
         gc.freeze()                        # (the project is millions of objects: never walked again while live)
         last, start, asks = -1, None, h.asks
         cost = busy = 0.0                  # the time a frame takes (a running mean), and that spent since the last one was handed over
+        seen = SeenAt(fps)
         going = []                         # [(frame, ticket)] asked of the GPU, oldest first
         told = readings = None
         show.follow()
@@ -99,7 +100,7 @@ def run(w, waiter, say):
                 start, last = h.start, h.start - 1
             f = wire.next_frame(last, want, cost * fps)
             if f is not None:
-                going.append((f, show.start(f - start)))
+                going.append((f, show.start(f - start, seen(f, want))))
                 h.skipped += max(0, f - last - 1)
                 last = f
             if going and (f is None or len(going) >= UNDER_WAY):

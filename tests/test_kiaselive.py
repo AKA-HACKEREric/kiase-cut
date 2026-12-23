@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -279,6 +280,76 @@ class LiveUpdateTests(unittest.TestCase):
         im.fill(QColor("red"))
         im.save(path)
         return {"path": path, "width": 100, "height": 100}
+
+    def test_a_clock_is_drawn_when_its_words_change(self):
+        from kiasecut.nodegraph import valuenodes                    # noqa: F401
+        path, s = self.scene("clock", [clip("a", 0, 16667, type="image", media=self.picture())])
+        p = project.load(path)
+        for source, y in (("clock", 0.35), ("elapsed", -0.35)):
+            edit.add_time(p["compounds"]["live1"], 0, source)["transform"]["y"] = y
+        project.save(p, path)
+        s.look()
+        noon = time.mktime((2026, 12, 23, 12, 0, 0, 0, 0, -1))
+        drawn = []
+        for name in ("gl_tracks", "render"):
+            real = getattr(s.renderer, name, None)
+            if real:
+                setattr(s.renderer, name, lambda *a, real=real, **k: (drawn.append(1), real(*a, **k))[1])
+        top, under = (lambda a: a[:120].copy()), (lambda a: a[240:].copy())
+        first = s.draw(0, noon)
+        self.assertTrue(top(first)[..., 3].any() and under(first)[..., 3].any())
+        n = len(drawn)
+        for f in range(1, 60):                               # (a second in which neither says anything else)
+            self.assertTrue(np.array_equal(s.draw(f, noon + 0.01 * f), first))
+        self.assertEqual(len(drawn), n)
+        later = s.draw(59, noon + 1)                         # the clock's second
+        self.assertFalse(np.array_equal(top(later), top(first)))
+        self.assertTrue(np.array_equal(under(later), under(first)))
+        more = s.draw(60, noon + 1.5)                        # the scene's
+        self.assertTrue(np.array_equal(top(more), top(later)))
+        self.assertFalse(np.array_equal(under(more), under(first)))
+        self.assertEqual(s.content.said, ("12:00:01", "00:00:01"))
+        self.assertTrue(np.array_equal(s.draw(0, noon), first))                # (begun again)
+
+    def test_the_clock_of_a_frame_is_when_it_is_seen(self):
+        at = show.SeenAt(100.0)
+        with mock.patch.object(show.time, "time", side_effect=[1000.0, 1000.013, 1000.02, 1005.0]):
+            a = at(50, 50)
+            self.assertAlmostEqual(a, 1000.0 + wire.LEAD / 100)
+            self.assertAlmostEqual(at(51, 51) - a, 0.01)     # (woken 3 ms late: as even as the frames)
+            self.assertAlmostEqual(at(52, 52) - a, 0.02)
+            self.assertAlmostEqual(at(53, 53), 1005.0 + wire.LEAD / 100)       # the computer's clock was set
+
+    def test_a_time_in_the_editor(self):
+        w = self.win
+        w.show_scene(dict(self.ask, scene="time", name="時間"))
+        w.inspector.set_mode("params") if hasattr(w.inspector, "set_mode") else None
+        w.do_time("elapsed")
+        cid = w.timeline.selected_id
+        c = edit.find(w.container(), cid)[1]
+        self.assertEqual((project.clip_name(c), c["text"]["content"]), ("持續時間", "{時間}"))
+        v = w.snapshot()
+        self.assertEqual((v["live"], v["live_fps"]), (True, 10.0))
+        got = []
+        for sig in (w.player.worker.frameReady, w.player.worker.textureReady):
+            fn = lambda *_a: got.append(1)                   # noqa: E731
+            sig.connect(fn)
+            self.addCleanup(sig.disconnect, fn)
+        end = time.time() + 1
+        self.pump(lambda: time.time() > end)
+        self.assertTrue(5 <= len(got) <= 14, len(got))
+        src = w.inspector.widgets[("tvar:時間", "source")]
+        self.assertEqual([src.itemData(i) for i in range(src.count())], ["", "elapsed", "clock"])
+        src.setCurrentIndex(2)
+        src.activated.emit(2)
+        fmt = w.inspector.widgets[("tvar:時間", "format")]
+        fmt.setCurrentIndex(1)
+        fmt.activated.emit(1)
+        held = edit.find(w.container(), cid)[1]["text"]["vars"][0]
+        self.assertEqual((held["source"], held["format"]), ("clock", "HH:mm"))
+        w.on_text_var([cid], "set", ("時間", {"fmt": "ss.S"}))
+        self.assertIsNone(w.snapshot()["live_fps"])
+        self.pump(lambda: not w.dirty)
 
     def test_another_scene_is_asked_for_while_it_runs(self):
         path, s = self.scene("two", [clip("a", 0, 16667, type="image", media=self.picture())])
