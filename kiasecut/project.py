@@ -141,7 +141,7 @@ from kiasecut.i18n import tr
 
 FORMAT = "kiasecut"
 OLD_FORMATS = ("tesetoa",)        # the program's earlier name: those projects still open
-VERSION = 17                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window)
+VERSION = 18                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window); 18: 滾動的捲動範圍
 # The rule for the two numbers every saved project carries ("version", "min_reader"):
 #   adding optional data (a new key an older program can leave alone) bumps only VERSION;
 #   changing the meaning of existing data (an older program would misread it) also bumps MIN_READER to the new VERSION.
@@ -1679,6 +1679,13 @@ def normalize(p):
     if p.get("version", VERSION) < 9:
         for c in all_clips(p):
             _tighten_pivot(c)
+    if p.get("version", VERSION) < 18:                     # (滾動 went round the whole frame: now the object, unless it says so)
+        shared = p.get("vfx_nodes") or {}
+        for c in all_clips(p):
+            for e in c.get("effects") or []:
+                keep_old_scroll(e, (shared.get(e.get("vfx")) or {}).get("graph"))
+        for m in shared.values():
+            keep_old_scroll({"graph": m.get("graph"), "params": m.setdefault("params", {})})
     lfo_moved = p.get("version", VERSION) < 11
     stamp_version(p, who=False)                            # (a newer program's file keeps its numbers: its data is kept)
     if not newer(p):                                       # (written_by is said again at each save; a newer program's is kept
@@ -1693,16 +1700,26 @@ def normalize(p):
 
 
 def keep_old_glare(e, graph=None):
-    """An effect saved before the Blender Glare had 光散到透明區域 looks as it did: the setting, which a new Glare has on, is
-    written off into effect e (the effect itself, or the Glare nodes of its graph - `graph` when e keeps it elsewhere)."""
-    if e.get("filter") == "builtin:blender_glare":
-        e.setdefault("params", {}).setdefault("spill", False)
+    """An effect saved before the Blender Glare had 光散到透明區域 looks as it did: the setting, which a new Glare has on, is written off."""
+    _keep_old(e, graph, "builtin:blender_glare", "spill", False)
+
+
+def keep_old_scroll(e, graph=None):
+    """An effect saved before 滾動 had 捲動範圍 looks as it did: over the whole frame."""
+    _keep_old(e, graph, "builtin:scroll", "area", "整個畫面")
+
+
+def _keep_old(e, graph, ref, name, value):
+    """Give parameter `name` of filter ref its value of before it was there, where effect e has none: the effect itself, or such
+    nodes of its graph (`graph` when e keeps it elsewhere)."""
+    if e.get("filter") == ref:
+        e.setdefault("params", {}).setdefault(name, value)
     graph = e.get("graph") or graph
     if graph:
         from . import nodegraph
         for nid, node in nodegraph.flatten(graph)["nodes"].items():
-            if node.get("type") == nodegraph.FILTER and node.get("ref") == "builtin:blender_glare":
-                e.setdefault("params", {}).setdefault(nodegraph.param_key(nid, "spill"), False)
+            if node.get("type") == nodegraph.FILTER and node.get("ref") == ref:
+                e.setdefault("params", {}).setdefault(nodegraph.param_key(nid, name), value)
 
 
 def _flip_y(v):

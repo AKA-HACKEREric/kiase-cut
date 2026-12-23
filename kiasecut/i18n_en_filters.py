@@ -130,8 +130,10 @@ TEXTS = {
     "旋轉幅度": "Rotation amount",
     "放大": "Zoom",
     "滾動": "Scroll",
-    "讓畫面持續往一個方向捲動（像 OBS 的 Scroll），可以循環":
-        "Keeps scrolling the picture one way (like OBS's Scroll), looping if wanted",
+    "讓物件或整個畫面持續往一個方向捲動（像 OBS 的 Scroll），可以循環":
+        "Keeps scrolling the object or the whole frame one way (like OBS's Scroll), looping if wanted",
+    "捲動範圍": "Scroll area",
+    "物件": "Object",
     "水平速度 px/秒": "Horizontal speed, px/s",
     "垂直速度 px/秒": "Vertical speed, px/s",
     "循環": "Loop",
