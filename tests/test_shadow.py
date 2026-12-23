@@ -110,7 +110,8 @@ class Kinds(unittest.TestCase):
                 self.t["text"].pop(k, None)
                 self.t["transform"].pop(k, None)
             plain = self.pictures()
-            self.t["text"].update(shadow_on=True, shadow_color=[0.8, 0.1, 0.0, 0.6], shadow_x=40.0, shadow_y=-25.0, shadow_blur=blur)
+            # (whole pixels at the half size drawn here: between two, the two smooth a sharp edge a little differently)
+            self.t["text"].update(shadow_on=True, shadow_color=[0.8, 0.1, 0.0, 0.6], shadow_x=40.0, shadow_y=-24.0, shadow_blur=blur)
             words = self.pictures()
             self.assertGreater(np.abs(words[0] - plain[0]).mean(), 0.2)
             edit.set_shadow_kind(self.p, self.t["id"], "clip")
@@ -120,7 +121,7 @@ class Kinds(unittest.TestCase):
             edit.set_shadow_kind(self.p, self.t["id"], "text")
             got = self.t["text"]
             self.assertAlmostEqual(got["shadow_x"], 40.0, places=2)
-            self.assertAlmostEqual(got["shadow_y"], -25.0, places=2)
+            self.assertAlmostEqual(got["shadow_y"], -24.0, places=2)
             self.assertAlmostEqual(got["shadow_blur"], blur, places=2)
             self.assertEqual([round(v, 4) for v in got["shadow_color"]], [0.8, 0.1, 0.0, 0.6])
 
