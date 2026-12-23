@@ -1887,14 +1887,10 @@ class GLRenderer(render.Renderer):
         # (self.window is for the last effect alone: what the others work out - and what is drawn for them, the
         # pictures and node sources they read - a later one may read from anywhere)
         window, self.window = self.window, None
-        place, rect = self.gl.fx.place, self.gl.fx.frame_rect
-        self.gl.fx.frame_rect = self.frame_rect(lay.w, lay.h, ppu)
-        self.gl.fx.place = fx.place_of(render.source_map({}, t, disp, world, lay.w, lay.h), disp, (lay.w / ppu, lay.h / ppu))    # (the clip's own frame: its centre, its box)
         try:
             return self._gl_chain(window, list(effects), lay, t, duration, fps, world, disp, ppu, look, start)
         finally:
             self.window = window
-            self.gl.fx.place, self.gl.fx.frame_rect = place, rect
 
     def _gl_chain(self, window, effects, lay, t, duration, fps, world, disp, ppu, look, start):
         gl = self.gl
@@ -1906,8 +1902,8 @@ class GLRenderer(render.Renderer):
                 continue
             d = fx.get(e["filter"])
             if e["filter"] == fx.GRAPH:                                  # a node graph (nodegraph.py)
-                with self.clip_lasting(duration):
-                    res = self.gl_graph(e, cur, t, duration, fps, world, disp, ppu, look if cur is lay else None, start)    # (after another effect it is not lay's picture any more)
+                with self.clip_lasting(duration), self.framed(gl.fx, nodegraph.takes_frame(e["graph"]), cur.w, cur.h, t, disp, world, ppu) as space:
+                    res = self.gl_graph(e, cur, t, duration, fps, world, disp, ppu, look if cur is lay else None, start, space)    # (after another effect it is not lay's picture any more)
                 if res is None:
                     continue
                 nxt = gl.layer(cur.w, cur.h)
@@ -1938,19 +1934,20 @@ class GLRenderer(render.Renderer):
             if ink is not None and (ink[2] <= ink[0] or ink[3] <= ink[1]):
                 continue                                                 # (nothing on it: nothing comes of it)
             vals = {p.name: fx.uniform_value(p, e["params"].get(p.name), t) for p in d.params}
-            pics, sources = [], {}
+            pics, read = [], []
             for name, src in (e.get("sources") or {}).items():           # colours read from a picture
                 pic = self.gl_matte(src, t, disp, world, fps)
                 if pic is not None:
                     pics.append(pic)
-                    sources[name] = (pic[0].tex, render.source_map(src, t, disp, world, cur.w, cur.h))
+                    read.append((name, src, pic[0].tex))
                     if any(q.name == name and q.type == "float" for q in d.params):
                         vals[name + fx.RANGE_MIN], vals[name + fx.RANGE_MAX] = fx.source_range(src, vals.get(name, 0.0), t)
             gl.fx.window = ink or (window[2] if window and e is effects[-1] and window[:2] == (cur.w, cur.h) else None)     # (a picture that is more than shows: only the part that shows is worked out)
             try:
-                out = gl.fx.run_tex(d, vals, cur.tex, cur.w, cur.h, time=t / US,
-                                    progress=min(1.0, max(0.0, t / max(1, duration))), frame=max(0, round(t * fps / US)),
-                                    unit=ppu, sources=sources)
+                with self.framed(gl.fx, not fx.by_place(d), cur.w, cur.h, t, disp, world, ppu) as space:
+                    out = gl.fx.run_tex(d, vals, cur.tex, cur.w, cur.h, time=t / US,
+                                        progress=min(1.0, max(0.0, t / max(1, duration))), frame=max(0, round(t * fps / US)),
+                                        unit=ppu, sources={name: (tex, render.source_map(src, t, disp, *space)) for name, src, tex in read})
             except fx.FilterError as exc:
                 self.errors.append(tr("效果「{name}」：{exc}").format(name=d.name, exc=exc))
                 continue
@@ -1967,8 +1964,8 @@ class GLRenderer(render.Renderer):
             cur = nxt
         return cur
 
-    def gl_graph(self, e, cur, t, duration, fps, world, disp, ppu, look=None, start=0):
-        """Effect e (a node graph) over layer cur: (the result's texture, a function that gives it back), or
+    def gl_graph(self, e, cur, t, duration, fps, world, disp, ppu, look=None, start=0, space=None):
+        """Effect e (a node graph) over layer cur (space: framed()'s): (the result's texture, a function that gives it back), or
         None when it cannot run. look: what cur's picture is (looks_of), when it can be told: the nodes that read
         it are kept between frames while it is the same."""
         if self.graph_broken(e):
@@ -1976,52 +1973,53 @@ class GLRenderer(render.Renderer):
         self.level_start = start
         gl = self.gl
         sources = e.get("sources") or {}
+        space = space or (world, cur.w, cur.h)
 
         def picture(nid, paint=None, linked=()):
             src = sources.get(nid)
             if self.draws_outlines(e, nid, src):
                 pic, placed = self.vector_source(e, nid, src, t, disp, ppu, fps)
                 tex, _straight = gl.picture(pic)
-                return tex, render.source_map(placed, t, disp, world, cur.w, cur.h), None
+                return tex, render.source_map(placed, t, disp, *space), None
             if src and src.get("kind") in nodegraph.SOUND_PICTURES:
                 pic, placed = self.sound_source(e, nid, src, t, disp, ppu, start + t)
                 tex, _straight = gl.picture(pic)
-                return tex, render.source_map(placed, t, disp, world, cur.w, cur.h), None
+                return tex, render.source_map(placed, t, disp, *space), None
             if src and src.get("kind") in ("shape", "text"):
                 got = self.shape_source(e, nid, src, t, disp, paint, linked, ppu, fps)
                 if got is None and paint:
                     return None
                 pic, placed = got or (nodegraph.shape_image(src), self.centred_source(src, disp, t))
                 tex, _straight = gl.picture(pic)
-                return tex, render.source_map(placed, t, disp, world, cur.w, cur.h), None
+                return tex, render.source_map(placed, t, disp, *space), None
             pic = self.gl_matte(src, t, disp, world, fps) if src else None
             if pic is None:
                 return None
             give = (lambda: gl.release(pic[0])) if pic[1] else None
-            return pic[0].tex, render.source_map(self.centred_source(src, disp, t), t, disp, world, cur.w, cur.h), give
+            return pic[0].tex, render.source_map(self.centred_source(src, disp, t), t, disp, *space), give
         def stamp(nid, paint=None, linked=()):
             """What picture(nid, ...) gives, as something that is the same while the picture is (None: not known)."""
             src = sources.get(nid)
             if self.draws_outlines(e, nid, src):
                 pic, placed = self.vector_source(e, nid, src, t, disp, ppu, fps)
-                return pic.cacheKey(), render.source_map(placed, t, disp, world, cur.w, cur.h)
+                return pic.cacheKey(), render.source_map(placed, t, disp, *space)
             if src and src.get("kind") in nodegraph.SOUND_PICTURES:
                 pic, placed = self.sound_source(e, nid, src, t, disp, ppu, start + t)
-                return pic.cacheKey(), render.source_map(placed, t, disp, world, cur.w, cur.h)
+                return pic.cacheKey(), render.source_map(placed, t, disp, *space)
             if src and src.get("kind") == "image":          # (an image file: the picture GL.picture keeps by the same key)
                 comp = self.matte_compound(src, t)
                 if comp is None or not comp.get("image"):
                     return None
                 k = self.matte_k(src, t, disp, comp, world)
                 return ("image", self.image(comp["image"], comp["width"] * k, comp["height"] * k).cacheKey(),
-                        render.source_map(self.centred_source(src, disp, t), t, disp, world, cur.w, cur.h))
+                        render.source_map(self.centred_source(src, disp, t), t, disp, *space))
             if not (src and src.get("kind") in ("shape", "text")):
                 return None
             got = self.shape_source(e, nid, src, t, disp, paint, linked, ppu, fps)
             if got is None and paint:
                 return ("none",)
             pic, placed = got or (nodegraph.shape_image(src), self.centred_source(src, disp, t))
-            return pic.cacheKey(), render.source_map(placed, t, disp, world, cur.w, cur.h)
+            return pic.cacheKey(), render.source_map(placed, t, disp, *space)
         errors = []
         memo, self.source_memo = self.source_memo, {}          # (a source node is asked for its stamp, then its picture: worked out once)
         try:

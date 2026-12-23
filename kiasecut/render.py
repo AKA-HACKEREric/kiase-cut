@@ -493,8 +493,8 @@ class Renderer:
         self.svg_log = None         # a list: every SvgDraw adds what it drew and how (layerpictures.Layered learns from it
         #                             which layers are one vector drawing, drawn again at another size without all this)
         self.square = False         # pictures shown larger than their own size: their pixels as squares (a design app's canvas)
-        self.frame = None           # ((w, h) of a picture being drawn on, QRectF where on it the frame is that the lengths of 陰影 and
-        #                             particles go by), when more or less than the canvas is drawn (margin, region); None: all of it
+        self.frame = None           # ((w, h) of a picture being drawn on, QRectF where on it the frame is that effects go by: framed),
+        #                             when more or less than the canvas is drawn (margin, region); None: all of it
         self.outer = None           # (painter / layer, what is under it) of a 效果穿透 compound's layer
         self.clip_dur = None        # microseconds the outermost compound clip being drawn lasts (components.content)
         self.names = {}             # the names expressions read besides their own (the parameter rack)
@@ -2039,12 +2039,24 @@ class Renderer:
             return None
         return (full_w, full_h), QRectF(tx, ty, width, height)
 
-    def frame_rect(self, w, h, unit):
-        """(x, y, w, h) in canvas px of the frame a picture of w x h px is of, unit of its px to a canvas px; None: all of it."""
-        if self.frame is None or self.frame[0] != (w, h) or unit <= 1e-9:
-            return None
-        r = self.frame[1]
-        return r.x() / unit, r.y() / unit, r.width() / unit, r.height() / unit
+    @contextlib.contextmanager
+    def framed(self, eng, can, w, h, t, disp, world, unit):
+        """A filter or a node graph is about to run on eng over a picture of w x h px (world: from the clip's space to it; unit of its
+        px to a canvas px): gives (world, w, h) of the frame its uv, 0 - 1, goes over. That is the picture - but when the preview
+        draws more than the canvas, or a part of it (self.frame), where the canvas is in it: a length, a pattern, a wave, a split
+        falls then as it does in the export. can: whether it can work so (not fx.by_place)."""
+        kept = eng.overscan, eng.place
+        space = world, w, h
+        if can and self.frame is not None and self.frame[0] == (w, h):
+            at = self.frame[1]
+            ov = (at.width() / w, at.height() / h, at.x() / w, at.y() / h)
+            eng.overscan = (ov, ov)
+            space = world * QTransform.fromTranslate(-at.x(), -at.y()), at.width(), at.height()
+        eng.place = fx.place_of(source_map({}, t, disp, *space), disp, (space[1] / unit, space[2] / unit) if unit > 1e-9 else None)    # (the clip's own frame: its centre, its box)
+        try:
+            yield space
+        finally:
+            eng.overscan, eng.place = kept
 
     def draw_content(self, p, comp, W, H, fps, t_us, px_per_unit, through=False):
         """A compound's or a group's tracks; a group with its matte on: its bottom track's clips
@@ -2839,10 +2851,11 @@ class Renderer:
         got, self.baked = self.baked, None
         return [(lay, wt.map(lay.path)) for lay, wt in got or ()]
 
-    def graph_effect(self, eng, e, arr, t, duration, fps, disp, wt, unit, start=0):
+    def graph_effect(self, eng, e, arr, t, duration, fps, disp, wt, unit, start=0, space=None):
         """Node graph effect e over arr (H x W x 4, premultiplied) on the CPU renderer's engine: the
-        result as such an array, or None when it cannot run."""
+        result as such an array, or None when it cannot run. space: framed()'s."""
         h, w = arr.shape[:2]
+        space = space or (wt, w, h)
         if self.graph_broken(e):
             return None
         self.level_start = start
@@ -2863,21 +2876,21 @@ class Renderer:
                 src = sources.get(nid)
                 if self.draws_outlines(e, nid, src):
                     pic, placed = self.vector_source(e, nid, src, t, disp, unit, fps)
-                    return upload(image_to_array(pic)), source_map(placed, t, disp, wt, w, h), None
+                    return upload(image_to_array(pic)), source_map(placed, t, disp, *space), None
                 if src and src.get("kind") in nodegraph.SOUND_PICTURES:
                     pic, placed = self.sound_source(e, nid, src, t, disp, unit, start + t)
-                    return upload(image_to_array(pic)), source_map(placed, t, disp, wt, w, h), None
+                    return upload(image_to_array(pic)), source_map(placed, t, disp, *space), None
                 if src and src.get("kind") in ("shape", "text"):
                     got = self.shape_source(e, nid, src, t, disp, paint, linked, unit, fps)
                     if got is None and paint:
                         return None
                     pic, placed = got or (nodegraph.shape_image(src), self.centred_source(src, disp, t))
-                    return upload(image_to_array(pic)), source_map(placed, t, disp, wt, w, h), None
+                    return upload(image_to_array(pic)), source_map(placed, t, disp, *space), None
                 comp = self.matte_compound(src, t) if src else None
                 if comp is None:
                     return None
                 pic = self.matte_image(src, comp, t, self.matte_k(src, t, disp, comp, wt), fps)
-                return upload(image_to_array(pic)), source_map(self.centred_source(src, disp, t), t, disp, wt, w, h), None
+                return upload(image_to_array(pic)), source_map(self.centred_source(src, disp, t), t, disp, *space), None
             errors = []
             owner = None
             try:
@@ -2910,14 +2923,7 @@ class Renderer:
         if eng is None:
             return img
         arr = image_to_array(img)
-        place, rect = eng.place, eng.frame_rect
-        eng.frame_rect = self.frame_rect(arr.shape[1], arr.shape[0], unit)
-        eng.place = fx.place_of(source_map({}, t, disp, wt, arr.shape[1], arr.shape[0]), disp,
-                                (arr.shape[1] / unit, arr.shape[0] / unit) if unit > 1e-9 else None)    # (the clip's own frame: its centre, its box)
-        try:
-            return self._run_effects(todo, eng, arr, t, duration, fps, wt, disp, unit, start)
-        finally:
-            eng.place, eng.frame_rect = place, rect
+        return self._run_effects(todo, eng, arr, t, duration, fps, wt, disp, unit, start)
 
     def _run_effects(self, todo, eng, arr, t, duration, fps, wt, disp, unit, start):
         for e in todo:
@@ -2926,8 +2932,8 @@ class Renderer:
                 continue
             d = fx.get(e["filter"])
             if e["filter"] == fx.GRAPH:                                  # a node graph (nodegraph.py)
-                with self.clip_lasting(duration):
-                    out = self.graph_effect(eng, e, arr, t, duration, fps, disp, wt, unit, start)
+                with self.clip_lasting(duration), self.framed(eng, nodegraph.takes_frame(e["graph"]), arr.shape[1], arr.shape[0], t, disp, wt, unit) as space:
+                    out = self.graph_effect(eng, e, arr, t, duration, fps, disp, wt, unit, start, space)
                 if out is None:
                     continue
                 mk = e.get("mask")
@@ -2952,17 +2958,18 @@ class Renderer:
                 continue
             vals = {p.name: fx.uniform_value(p, e["params"].get(p.name), t) for p in d.params}
             h, w = arr.shape[:2]
-            sources = {}
+            pics = []
             for name, src in (e.get("sources") or {}).items():           # colours read from a picture
                 comp = self.matte_compound(src, t)
                 if comp is not None:
-                    pic = self.matte_image(src, comp, t, self.matte_k(src, t, disp, comp, wt), fps)
-                    sources[name] = (image_to_array(pic), source_map(src, t, disp, wt, w, h))
+                    pics.append((name, src, image_to_array(self.matte_image(src, comp, t, self.matte_k(src, t, disp, comp, wt), fps))))
                     if any(q.name == name and q.type == "float" for q in d.params):
                         vals[name + fx.RANGE_MIN], vals[name + fx.RANGE_MAX] = fx.source_range(src, vals.get(name, 0.0), t)
             try:
-                out = eng.run(d, vals, arr, time=t / US, progress=min(1.0, max(0.0, t / max(1, duration))),
-                              frame=max(0, round(t * fps / US)), unit=unit, sources=sources)
+                with self.framed(eng, not fx.by_place(d), w, h, t, disp, wt, unit) as space:
+                    out = eng.run(d, vals, arr, time=t / US, progress=min(1.0, max(0.0, t / max(1, duration))),
+                                  frame=max(0, round(t * fps / US)), unit=unit,
+                                  sources={name: (pic, source_map(src, t, disp, *space)) for name, src, pic in pics})
             except fx.FilterError as exc:
                 self.errors.append(tr("效果「{name}」：{exc}").format(name=d.name, exc=exc))
                 continue

@@ -406,6 +406,8 @@ OVERSCAN_STEPS = (0, 25, 50, 100)                           # 延伸範圍: % of
 GEOMETRY_NODES = ("rotate", "transform", "map_uv", "corner_pin")          # (builtin:nodes/...) and the filters below: what moves a picture, so the part that leaves the frame is wanted again
 GEOMETRY_FILTERS = ("transform", "scale", "translate")
 GLARE = "builtin:blender_glare"            # (reads by place on the card only for its grain's random seeds; Sun Beams reads every step under a margin, not its runs)
+# (filters a graph never had a margin of its own with, when they read by place on the card: it stays so, or old projects would change)
+NO_MARGIN = frozenset("builtin:" + f for f in ("blender_glare", "blur_number", "mask_blur"))
 OVERSCAN_IN, OVERSCAN_OUT = "builtin:_overscan_in", "builtin:_overscan_out"
 AI_DENOISE = "builtin:ai_denoise"           # (AI 降噪: worked out on the CPU, _ai_denoise)
 LINEAR_LIGHT = "builtin:_linear_light"      # (a node effect's 線性光: pictures turned into linear light as they come in, and back at the end)
@@ -422,7 +424,15 @@ OVERSCAN_MAX_PX = 8192
 def overscan_safe(d):
     """Whether filter d works the same with a bigger picture under it: it does not read pixels by their place on the card."""
     code = d.code or ""
-    return "gl_FragCoord" not in code and "texelFetch" not in code
+    return d.ref not in NO_MARGIN and "gl_FragCoord" not in code and "texelFetch" not in code
+
+
+def takes_frame(graph):
+    """Whether a node effect can work on a picture whose frame is only a part of it (render.framed)."""
+    try:
+        return not any(fx.by_place(fx.get(n["ref"])) for n in (graph.get("nodes") or {}).values() if n["type"] == FILTER)
+    except (KeyError, fx.FilterError):
+        return False
 
 
 def overscan_fraction(graph, setting="auto", params=None):
@@ -466,7 +476,8 @@ def evaluate(eng, graph, params, src_tex, w, h, alloc, free, *args, overscan=Non
     """Work out graph's output - see _evaluate. The values a shape or text node reads from the nodes linked into its parameters are
     put into `params` while it runs (the shape and the text are drawn from the effect's params) and taken out again after.
     overscan: the effect's 延伸範圍 (overscan_fraction): the graph is worked out on pictures that many times bigger round the frame,
-    so what a Rotate or Transform takes out of the frame can come back; the result is the frame's part. None: no margin."""
+    so what a Rotate or Transform takes out of the frame can come back; the result is the frame's part. None: no margin. The
+    picture itself can be more or less than the frame (eng.overscan as it is when this is called: render.framed)."""
     m = 0.0 if overscan is None else overscan_fraction(graph, overscan, params)
     mx, my = round(w * m), round(h * m)
     while m > 0 and max(w + 2 * mx, h + 2 * my) > OVERSCAN_MAX_PX:
@@ -474,21 +485,25 @@ def evaluate(eng, graph, params, src_tex, w, h, alloc, free, *args, overscan=Non
     if mx <= 0 and my <= 0:
         return _evaluate_given(eng, graph, params, src_tex, w, h, alloc, free, *args, **kw)
     W, H = w + 2 * mx, h + 2 * my
-    ov = (w / W, h / H, mx / W, my / H)
+    given = eng.overscan
+    own = given[0] if given else (1.0, 1.0, 0.0, 0.0)            # (where the frame is in the picture, and - ov - in the bigger one)
+    whole = (w / W, h / H, mx / W, my / H)
+    ov = (own[0] * whole[0], own[1] * whole[1], own[2] * whole[0] + whole[2], own[3] * whole[1] + whole[3])
     ident = (1.0, 1.0, 0.0, 0.0)
     unit, errors = kw.get("unit", 1.0), kw.setdefault("errors", [])
     big = alloc(W, H)
     result = (None, None)
     try:
-        eng.overscan = (ident, ov)                                  # (drawn in the middle of the bigger picture)
+        eng.overscan = (ident, whole)                               # (drawn in the middle of the bigger picture)
         if not _run(eng, fx.get(OVERSCAN_IN), {}, src_tex, W, H, [(0, big)], 0.0, 0.0, 0, unit, None, None, errors):
+            eng.overscan = given
             return _evaluate_given(eng, graph, params, src_tex, w, h, alloc, free, *args, **kw)
         eng.overscan = (ov, ov)
         tex, owner = _evaluate_given(eng, graph, params, big.tex, W, H, alloc, free, *args, **kw)
         if tex is None:
             return None, None
         out = alloc(w, h)
-        eng.overscan = (ov, ident)                                  # (and the frame's part taken back)
+        eng.overscan = (whole, ident)                               # (and the frame's part taken back)
         ok = _run(eng, fx.get(OVERSCAN_OUT), {}, tex, w, h, [(0, out)], 0.0, 0.0, 0, unit, None, None, errors)
         if owner is not None:
             free(owner)
@@ -498,7 +513,7 @@ def evaluate(eng, graph, params, src_tex, w, h, alloc, free, *args, overscan=Non
         result = (out.tex, out)
         return result
     finally:
-        eng.overscan = None
+        eng.overscan = given
         free(big)
 
 
@@ -802,7 +817,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     warm = ()
     if cache is not None or _peek is not None:
         for n in order:
-            _sign(n, nodes[n], feed, sigs, values, w, h, unit, time, prog, frame, stamp, input_stamp)
+            _sign(n, nodes[n], feed, sigs, values, w, h, (unit, eng.overscan), time, prog, frame, stamp, input_stamp)
     if cache is not None:
         cache.begin(free)
         cache.settle(scope, sigs, feed)

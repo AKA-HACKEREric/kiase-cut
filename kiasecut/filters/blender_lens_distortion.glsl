@@ -31,13 +31,15 @@ vec3 lin_to_srgb(vec3 c) { c = limit8(c); return mix(c * 12.92, 1.055 * pow(max(
 // nothing outside the picture (Blender leaves it empty: the edge texels blend with nothing)
 vec4 texel(ivec2 i, ivec2 n) {
     if (mirror) i = clamp(i, ivec2(0), n - 1);                      // (延伸邊界: the edge texels go on, see lin())
-    if (i.x < 0 || i.y < 0 || i.x >= n.x || i.y >= n.y) return vec4(0.0);
+    i += ov_margin_px();                                            // (the frame can be a part of the picture: what is round it is there too)
+    ivec2 all_ = textureSize(source, 0);
+    if (i.x < 0 || i.y < 0 || i.x >= all_.x || i.y >= all_.y) return vec4(0.0);
     vec4 c = unpremultiply(texelFetch(source, i, 0));
     return vec4(srgb_to_lin(c.rgb) * c.a, c.a);
 }
 vec4 lin(vec2 p) {
     if (mirror) p = 1.0 - abs(1.0 - mod(p, 2.0));                   // 延伸邊界: what is past the edge is the picture turned over it
-    ivec2 n = textureSize(source, 0);
+    ivec2 n = ivec2(src_px + 0.5);
     vec2 t = p * vec2(n) - 0.5;
     ivec2 i = ivec2(floor(t));
     vec2 f = t - vec2(i);
@@ -127,7 +129,7 @@ vec4 integrate_distortion(int start, int end, float distance_squared, vec2 uv, i
 }
 
 vec4 lens_(vec2 uv_in) {
-    tex_size = vec2(textureSize(source, 0));
+    tex_size = floor(src_px + 0.5);
     if (mode == 1) {                          // 水平 (Blender's projector): red and blue 5 px apart per unit of dispersion
         float shift = 5.0 * clamp(dispersion, 0.0, 1.0) / tex_size.x;
         vec4 red = lin(uv_in + vec2(shift, 0.0));

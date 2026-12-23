@@ -221,7 +221,7 @@ vec3 ghosts_sampled(vec2 uv, vec2 R, float q) {
                            vec3(1, 1, 0), vec3(1, 0, 1), vec3(0, 1, 1), vec3(0, 2, 2), vec3(1, 2, 1), vec3(1, 1, 2),
                            vec3(1, 1, 0), vec3(1, 2, 1), vec3(2, 2, 0), vec3(2, 1, 1), vec3(1, 0, 1), vec3(1, 1, 2),
                            vec3(2, 1, 1), vec3(2, 0, 2));
-    float rot = hash31(vec3(gl_FragCoord.xy, 8.0)), jr = hash31(vec3(gl_FragCoord.xy, 9.0));
+    float rot = hash31(vec3(frame_px_(), 8.0)), jr = hash31(vec3(frame_px_(), 9.0));
     int ns = quality == 0 ? 8 : quality == 1 ? 6 : 4;
     vec3 g = vec3(0.0);
     for (int t = 0; t < 20; t++) {
@@ -275,7 +275,7 @@ vec3 streak_lines(vec2 uv, vec2 R, float q) {
         wlow *= vec3(1.0) + f1 * vec3(1.0, c, c) + f1 * f1 * vec3(c, c, 1.0) + f1 * f1 * f1 * vec3(c, 1.0, c);
     }
     float st = exp2(2.0 * float(m));
-    float jit = m > 0 ? hash31(vec3(gl_FragCoord.xy, 7.0)) * st : 0.0;
+    float jit = m > 0 ? hash31(vec3(frame_px_(), 7.0)) * st : 0.0;
     int nt = int(ceil(nmax / st));
     vec3 acc = vec3(0.0);
     for (int si = 0; si < ns; si++) {
@@ -382,7 +382,7 @@ vec3 fog_glow(vec2 uv, vec2 R, float q) {
     }
     float r0 = 2.5, r1 = max(length(Rh), 3.5);                 // far: sampled on a log scale (nothing is lit beyond the image)
     float lr = log(r1 / r0);
-    float rot = hash31(vec3(gl_FragCoord.xy, 10.0)), jr = hash31(vec3(gl_FragCoord.xy, 11.0));
+    float rot = hash31(vec3(frame_px_(), 10.0)), jr = hash31(vec3(frame_px_(), 11.0));
     int ns = quality == 0 ? 48 : quality == 1 ? 32 : 20;
     for (int i = 0; i < ns; i++) {
         vec2 rq = r2(i, jr, rot);
