@@ -144,7 +144,7 @@ float vnoise(vec2 p) {
     return mix(mix(rand(i), rand(i + vec2(1.0, 0.0)), f.x), mix(rand(i + vec2(0.0, 1.0)), rand(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
-float K() { return resolution.y / 1080.0; }                       // (the lengths are px of a 1080-high canvas: the same look at any size)
+float K() { return canvas_k_(); }                                  // (the lengths are px of a 1080-high canvas: the same look at any size)
 
 vec2 turn(vec2 v, float a) { float c = cos(a), s = sin(a); return vec2(c * v.x - s * v.y, s * v.x + c * v.y); }
 
@@ -172,7 +172,7 @@ bool born(int i, out Born b) {
     b.k = k;
     b.lf = life * (1.0 - life_var * R(i, k, 1.0));
 
-    vec2 centre = vec2(origin_x, origin_y) * resolution;
+    vec2 centre = frame_at_() + vec2(origin_x, origin_y) * frame_size_();
     b.base = centre;
     float zoff = 0.0;
     vec3 out3 = vec3(0.0);
@@ -194,7 +194,7 @@ bool born(int i, out Born b) {
     } else if (emitter == 4) {                                     // anywhere the picture is there: a few tries
         bool found = false;
         for (int t = 0; t < 12; t++) {
-            vec2 q = vec2(R(i, k, 20.0 + float(t)), R(i, k, 40.0 + float(t)));
+            vec2 q = (frame_at_() + vec2(R(i, k, 20.0 + float(t)), R(i, k, 40.0 + float(t))) * frame_size_()) / resolution;
             vec4 c = src(q);
             if (c.a > threshold) {
                 b.base = q * resolution;
@@ -204,7 +204,7 @@ bool born(int i, out Born b) {
             }
         }
         if (!found) return false;
-        centre = 0.5 * resolution;
+        centre = frame_at_() + 0.5 * frame_size_();
     }
     vec2 dir;
     vec2 away = b.base - centre;
@@ -249,7 +249,7 @@ void move(vec2 base, vec2 v0, float s, out vec2 pos, out vec2 vel) {
     }
     if (floor_on && gravity > 0.0) {
         float gk = gravity * K();                               // the vertical motion again, bouncing (no drag)
-        float fy = floor_y * resolution.y;
+        float fy = frame_at_().y + floor_y * frame_size_().y;
         float y = base.y, vy = v0.y, left = s;
         for (int b = 0; b < 8; b++) {
             float c = y - fy;                                      // (above the floor: negative)
@@ -267,7 +267,7 @@ void move(vec2 base, vec2 v0, float s, out vec2 pos, out vec2 vel) {
         vel.y = vy + gk * left;
     }
     if (turb > 0.0) {
-        vec2 q = pos / (turb_scale * K());
+        vec2 q = (pos - frame_at_()) / (turb_scale * K());
         float tz = (time + time_offset) * turb_speed;
         pos += turb * K() * (1.0 - exp(-3.0 * s)) * (vec2(vnoise(q + vec2(tz, 0.0)), vnoise(q + vec2(17.3, tz))) - 0.5) * 2.0;
     }
@@ -349,19 +349,19 @@ bool particle(int id, out Particle p) {
     }
     float near_fade = 1.0;
     if (scene_f > 0.0) {                                           // in a 3D 場景: through the scene's camera, from the clip's own place and turn
-        vec2 mid = 0.5 * resolution;
+        vec2 mid = frame_at_() + 0.5 * frame_size_();
         vec4 cs = scene_m * vec4(p.pos - mid, depth_on ? z : 0.0, 1.0);
-        if (cs.z <= 0.0005 * resolution.y) return false;           // (behind the camera)
+        if (cs.z <= 0.0005 * frame_size_().y) return false;           // (behind the camera)
         if (cs.z < scene_z.x || cs.z >= scene_z.y) return false;   // (another stretch of depth's: drawn with the planes it is among)
         float sc = scene_f / cs.z;
         p.pos = mid + cs.xy * sc;
         p.size *= sc;
         near_fade = mix(1.0, clamp(sc * scene_m[3].z / scene_f, 0.0, 1.0), fog);
     } else if (depth_on) {                                         // perspective about the middle of the picture: farther is smaller, nearer bigger
-        float d = 0.5 * resolution.y / tan(radians(persp) * 0.5);
+        float d = 0.5 * frame_size_().y / tan(radians(persp) * 0.5);
         if (d + z < 0.05 * d) return false;                        // (behind the viewer)
         float sc = d / (d + z);
-        vec2 mid = 0.5 * resolution;
+        vec2 mid = frame_at_() + 0.5 * frame_size_();
         p.pos = mid + (p.pos - mid) * sc;
         p.size *= sc;
         near_fade = mix(1.0, clamp(sc, 0.0, 1.0), fog);

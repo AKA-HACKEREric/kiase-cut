@@ -128,7 +128,8 @@ def draw_part(renderer, view, t_us, window, px):
     px = min(px, math.sqrt(PICTURE_PX / max(window.width() * window.height(), 1e-9)))
     x0, y0, x1, y1 = window.left() / W, window.top() / H, window.right() / W, window.bottom() / H
     whole = max(abs(x0), abs(y0), abs(x1 - 1), abs(y1 - 1)) < 1e-9
-    img = renderer.render(view, round(t_us * view["fps"] / US), max(1, round(W * px)), max(1, round(H * px)), alpha=True,
+    # (own_frame: what is in window is drawn in a picture of its own there, too - not a part of the canvas's)
+    img = renderer.render(dict(view, own_frame=True), round(t_us * view["fps"] / US), max(1, round(W * px)), max(1, round(H * px)), alpha=True,
                           region=None if whole else (x0, y0, x1, y1))
     box = ink_box(img)
     if box is None:

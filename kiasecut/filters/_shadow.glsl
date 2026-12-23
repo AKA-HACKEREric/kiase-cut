@@ -31,7 +31,7 @@ float gauss_a(vec2 uv, vec2 dir, float r) {
 float solid(vec2 p) { return (p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0) ? 0.0 : step(0.04, original(p).a); }
 
 vec4 effect(vec2 uv) {
-    float k = resolution.y / 1080.0;
+    float k = canvas_k_();
     float r = max(blur, 0.0) * k;
     float g = min(max(spread, 0.0) * k, MAXD);
     float stp = max(1.0, resolution.x / float(textureSize(source, 0).x));     // canvas px between two pixels of the picture worked on

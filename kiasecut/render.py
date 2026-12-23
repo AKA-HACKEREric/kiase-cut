@@ -397,6 +397,19 @@ def whole_or_near(vis, whole, step):
     return QRectF(x0, y0, x1 - x0, y1 - y0)
 
 
+def frame_in(frame, w, h, reach, vis, s):
+    """Renderer.frame of the layer a live group or compound is drawn in: where that layer would be if its level were drawn without
+    anything round the canvas. frame: the level's own (or None), w x h px its picture; reach(rect): the part of the group drawn
+    when rect of that picture shows; vis: the part that is; s: the layer's px per unit of them."""
+    if frame is None or frame[0] != (w, h):
+        return None
+    own = reach(frame[1])
+    if own.isEmpty():
+        return None
+    return (max(1, math.ceil(vis.width() * s)), max(1, math.ceil(vis.height() * s))), \
+        QRectF((own.left() - vis.left()) * s, (own.top() - vis.top()) * s, own.width() * s, own.height() * s)
+
+
 def pivot_choice(name):
     """A path node's 繞著 / 以此為中心 menu (nodegraph.ROTATE_ABOUT) as vector.pivot's about: True (the frame), "anchor" or False."""
     return {nodegraph.ROTATE_ABOUT[1]: True, nodegraph.ROTATE_ABOUT[2]: "anchor"}.get(name, False)
@@ -480,6 +493,8 @@ class Renderer:
         self.svg_log = None         # a list: every SvgDraw adds what it drew and how (layerpictures.Layered learns from it
         #                             which layers are one vector drawing, drawn again at another size without all this)
         self.square = False         # pictures shown larger than their own size: their pixels as squares (a design app's canvas)
+        self.frame = None           # ((w, h) of a picture being drawn on, QRectF where on it the frame is that the lengths of 陰影 and
+        #                             particles go by), when more or less than the canvas is drawn (margin, region); None: all of it
         self.outer = None           # (painter / layer, what is under it) of a 效果穿透 compound's layer
         self.clip_dur = None        # microseconds the outermost compound clip being drawn lasts (components.content)
         self.names = {}             # the names expressions read besides their own (the parameter rack)
@@ -1667,11 +1682,13 @@ class Renderer:
             im = QImage(max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)), QImage.Format_ARGB32_Premultiplied)
             im.fill(Qt.transparent)
             lp = QPainter(im)
+            frame, self.frame = self.frame, None
             try:
                 lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
                 lp.scale(k, k)
                 self.draw_tracks(lp, comp["tracks"], cw, ch, fps, 0, k)
             finally:
+                self.frame = frame
                 lp.end()
             if len(self.stills) >= 24:
                 self.stills.pop(next(iter(self.stills)))
@@ -1886,6 +1903,13 @@ class Renderer:
         return max(curves.value(mask.get("w", 1.0), t) * disp[0], 1.0) * kd / comp["width"]
 
     def matte_image(self, mask, comp, t, k, fps):
+        frame, self.frame = self.frame, None               # (a picture of its own: all of it)
+        try:
+            return self._matte_image(mask, comp, t, k, fps)
+        finally:
+            self.frame = frame
+
+    def _matte_image(self, mask, comp, t, k, fps):
         """A mask's compound drawn at k px per compound unit: a static one's still, else its
         frame at clip time t + t_off (held at its first / last frame); an image mask's picture;
         a video mask's frame at clip time t + t_off (a white one while it cannot be had)."""
@@ -1996,6 +2020,7 @@ class Renderer:
             p.scale(width / view["width"], height / view["height"])
             self.begin(view)
             self.names = rack.values(view, frame / view["fps"] * US)
+            self.frame = self.frame_of(view, full_w, full_h, tx, ty, width, height)
             self.draw_tracks(p, view["tracks"], view["width"], view["height"], view["fps"],
                              frame / view["fps"] * US, width / view["width"], view.get("camera"))
             if clear and not alpha:
@@ -2005,6 +2030,21 @@ class Renderer:
         finally:
             p.end()
         return img
+
+    @staticmethod
+    def frame_of(view, full_w, full_h, tx, ty, width, height):
+        """self.frame of a picture full_w x full_h with the canvas (width x height) at tx, ty. view["own_frame"]: the part drawn
+        is a frame of its own (svgout.draw_part)."""
+        if view.get("own_frame") or (full_w, full_h) == (width, height):
+            return None
+        return (full_w, full_h), QRectF(tx, ty, width, height)
+
+    def frame_rect(self, w, h, unit):
+        """(x, y, w, h) in canvas px of the frame a picture of w x h px is of, unit of its px to a canvas px; None: all of it."""
+        if self.frame is None or self.frame[0] != (w, h) or unit <= 1e-9:
+            return None
+        r = self.frame[1]
+        return r.x() / unit, r.y() / unit, r.width() / unit, r.height() / unit
 
     def draw_content(self, p, comp, W, H, fps, t_us, px_per_unit, through=False):
         """A compound's or a group's tracks; a group with its matte on: its bottom track's clips
@@ -2585,15 +2625,19 @@ class Renderer:
                 inv, ok = q.worldTransform().inverted()
                 dev = q.device()
                 full = QRectF(-bw / 2, -bh / 2, bw, bh)
-                vis = inv.mapRect(QRectF(0, 0, dev.width(), dev.height())) if ok else full
                 pad = 2 * fit / k
-                vis = vis.adjusted(-pad, -pad, pad, pad)
-                if kind != "group":                    # a group only gathers its clips: what reaches past the
-                    vis = vis.intersected(full)        # canvas still shows where the group takes it
+
+                def reach(rect):
+                    vis = inv.mapRect(rect) if ok else full
+                    vis = vis.adjusted(-pad, -pad, pad, pad)
+                    if kind != "group":                # a group only gathers its clips: what reaches past the
+                        vis = vis.intersected(full)    # canvas still shows where the group takes it
+                    if not vis.isEmpty() and under is None and project.visual_effects(c, True):       # its own effects work on the whole object (its edge is the object's, not the canvas's)
+                        vis = whole_or_near(vis, full.united(vis), fit / k)
+                    return vis
+                vis = reach(QRectF(0, 0, dev.width(), dev.height()))
                 if vis.isEmpty():
                     return
-                if under is None and project.visual_effects(c, True):       # its own effects work on the whole object (its edge is the object's, not the canvas's)
-                    vis = whole_or_near(vis, full.united(vis), fit / k)
                 ux, uy = (vis.left() + bw / 2) / fit, (vis.top() + bh / 2) / fit      # compound units
                 layer = QImage(max(1, math.ceil(vis.width() / fit * k)), max(1, math.ceil(vis.height() / fit * k)),
                                QImage.Format_ARGB32_Premultiplied)
@@ -2613,11 +2657,12 @@ class Renderer:
                     up.drawImage(0, 0, under)
                     up.end()
                     self.outer = (lp, seen)
+                frame, self.frame = self.frame, frame_in(self.frame, dev.width(), dev.height(), reach, vis, k / fit)
                 try:
                     self.draw_content(lp, comp, cw, ch, fps, project.source_time(c, t) if kind == "group" else 0 if comp.get("static") and not live
                                       else project.source_time(c, t), k)
                 finally:
-                    self.outer, self.clip_dur = outer, outer_dur
+                    self.outer, self.clip_dur, self.frame = outer, outer_dur, frame
                     lp.end()                           # (also after an error: a painter left on `layer` crashes Qt as it goes)
                 q.drawImage(QRectF(vis.left(), vis.top(), layer.width() / k * fit, layer.height() / k * fit), layer)
             draw = draw or draw_live
@@ -2865,13 +2910,14 @@ class Renderer:
         if eng is None:
             return img
         arr = image_to_array(img)
-        place = eng.place
+        place, rect = eng.place, eng.frame_rect
+        eng.frame_rect = self.frame_rect(arr.shape[1], arr.shape[0], unit)
         eng.place = fx.place_of(source_map({}, t, disp, wt, arr.shape[1], arr.shape[0]), disp,
                                 (arr.shape[1] / unit, arr.shape[0] / unit) if unit > 1e-9 else None)    # (the clip's own frame: its centre, its box)
         try:
             return self._run_effects(todo, eng, arr, t, duration, fps, wt, disp, unit, start)
         finally:
-            eng.place = place
+            eng.place, eng.frame_rect = place, rect
 
     def _run_effects(self, todo, eng, arr, t, duration, fps, wt, disp, unit, start):
         for e in todo:

@@ -748,6 +748,7 @@ class GLRenderer(render.Renderer):
             tgt = gl.layer(full_w, full_h, (0.0, 0.0, 0.0, 0.0 if clear else 1.0))
             self.begin(view)
             self.names = rack.values(view, frame / view["fps"] * US)
+            self.frame = self.frame_of(view, full_w, full_h, tx, ty, width, height)
             try:
                 base = QTransform.fromScale(width / view["width"], height / view["height"]) * QTransform.fromTranslate(tx, ty)
                 self.gl_tracks(tgt, base, view["tracks"], view["width"], view["height"], view["fps"],
@@ -776,6 +777,7 @@ class GLRenderer(render.Renderer):
             tgt = gl.layer(full_w, full_h, (0.0, 0.0, 0.0, 0.0 if view.get("clear_under") else 1.0))
             self.begin(view)
             self.names = rack.values(view, frame / view["fps"] * US)
+            self.frame = self.frame_of(view, full_w, full_h, tx, ty, width, height)
             try:
                 base = QTransform.fromScale(width / view["width"], height / view["height"]) * QTransform.fromTranslate(tx, ty)
                 self.gl_tracks(tgt, base, view["tracks"], view["width"], view["height"], view["fps"],
@@ -1651,6 +1653,13 @@ class GLRenderer(render.Renderer):
                     gl.release(snap)
                     self.outer = (held, under)
                 window, self.window = self.window, None
+
+                def reach(rect):                         # (vis, were only rect of tgt drawn)
+                    own = inv.mapRect(rect).adjusted(-pad, -pad, pad, pad)
+                    if kind != "group":
+                        own = own.intersected(full)
+                    return own if own.isEmpty() else full if vis is full else full.united(own) if whole else own
+                frame, self.frame = self.frame, render.frame_in(self.frame, tgt.w, tgt.h, reach, vis, k / fit)
                 # (only when nothing reads the layer from further off afterwards: no effect of the clip's own, no 效果片段 in it)
                 if vis is full and not project.visual_effects(c, True) and not any(q["type"] == "filter" for tr_ in comp["tracks"] for q in tr_["clips"]):
                     sx, sy = k / fit, k / fit
@@ -1661,7 +1670,7 @@ class GLRenderer(render.Renderer):
                     self.gl_content(held, inner, comp, cw, ch, fps, inside, k)
                 finally:
                     self.window = window
-                    self.outer, self.clip_dur = outer, outer_dur
+                    self.outer, self.clip_dur, self.frame = outer, outer_dur, frame
                     if under is not None:
                         gl.release(under)
                 tex = held.tex
@@ -1759,10 +1768,11 @@ class GLRenderer(render.Renderer):
 
     def gl_matte(self, mask, t, disp, world, fps):
         window, self.window = self.window, None                 # (placed by its own mask: drawn whole)
+        frame, self.frame = self.frame, None
         try:
             return self._gl_matte(mask, t, disp, world, fps)
         finally:
-            self.window = window
+            self.window, self.frame = window, frame
 
     def _gl_matte(self, mask, t, disp, world, fps):
         """(layer, give it back after) with a compound mask's picture (see render.matte_image),
@@ -1859,10 +1869,11 @@ class GLRenderer(render.Renderer):
             lay = Layer(self.gl, max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)))
             lay.fbo.clear(0.0, 0.0, 0.0, 0.0)
             window, self.window = self.window, None             # (kept and read from anywhere: drawn whole)
+            frame, self.frame = self.frame, None
             try:
                 self.gl_tracks(lay, QTransform.fromScale(k, k), comp["tracks"], cw, ch, fps, 0, k)
             finally:
-                self.window = window
+                self.window, self.frame = window, frame
             while self.gl_stills and (len(self.gl_stills) >= 24 or sum(v.bytes for v in self.gl_stills.values()) + lay.bytes > TEX_CACHE_BYTES):
                 self.gl_stills.pop(next(iter(self.gl_stills))).release()
         self.gl_stills[key] = lay
@@ -1876,13 +1887,14 @@ class GLRenderer(render.Renderer):
         # (self.window is for the last effect alone: what the others work out - and what is drawn for them, the
         # pictures and node sources they read - a later one may read from anywhere)
         window, self.window = self.window, None
-        place = self.gl.fx.place
+        place, rect = self.gl.fx.place, self.gl.fx.frame_rect
+        self.gl.fx.frame_rect = self.frame_rect(lay.w, lay.h, ppu)
         self.gl.fx.place = fx.place_of(render.source_map({}, t, disp, world, lay.w, lay.h), disp, (lay.w / ppu, lay.h / ppu))    # (the clip's own frame: its centre, its box)
         try:
             return self._gl_chain(window, list(effects), lay, t, duration, fps, world, disp, ppu, look, start)
         finally:
             self.window = window
-            self.gl.fx.place = place
+            self.gl.fx.place, self.gl.fx.frame_rect = place, rect
 
     def _gl_chain(self, window, effects, lay, t, duration, fps, world, disp, ppu, look, start):
         gl = self.gl

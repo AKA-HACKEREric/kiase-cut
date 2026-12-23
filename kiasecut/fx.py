@@ -52,7 +52,7 @@ BIG = 0                          # a filter longer than this is first compiled w
 TYPES = ("float", "int", "bool", "color", "vec2", "vec3", "menu", "curve", "gradient", "lut")
 LUT_UNIT = 14                     # the texture unit of a filter's "lut" parameter (one a filter; its @input pictures stop below it)
 VALUE_TYPES = ("string",)                 # (what only a node worked out on the CPU holds: register(), valuenodes.py - never a shader's uniform)
-RESERVED = {"extra", "extra_", "pass_px", "src_px", "extra_px", "source", "original_", "resolution", "scene_m", "scene_f", "scene_z", "time", "progress", "frame", "scale", "pass_index", "output_index", "src",
+RESERVED = {"frame_r_", "frame_at_", "frame_size_", "canvas_k_", "extra", "extra_", "pass_px", "src_px", "extra_px", "source", "original_", "resolution", "scene_m", "scene_f", "scene_z", "time", "progress", "frame", "scale", "pass_index", "output_index", "src",
             "original", "effect", "curve_ease", "gradient_eval", "unpremultiply", "premultiply", "limit8", "out8_", "rand", "uv_", "fragColor", "main"}
 
 
@@ -1059,6 +1059,7 @@ uniform float time;
 uniform float progress;
 uniform int frame;
 uniform float scale;
+uniform vec4 frame_r_;                              // (canvas px, x y w h: where in the picture its frame is, when the preview draws more than that - 畫布外 - or a part of it; resolution is the picture's)
 uniform int pass_index;
 uniform int output_index;
 uniform int shrink_;                                // (@shrink: how many more times the @levels passes are halved now)
@@ -1075,6 +1076,9 @@ uniform bool obj_on_;                               // (an effect on a clip: obj
 uniform mat3 obj_m_;                                //  0 - 1 over its box, y down, as the preview's handles have it -, obj_inv_ back, obj_px_ the
 uniform mat3 obj_inv_;                              //  box's size in canvas px before the clip's scale; off a clip the frame is the picture's own)
 uniform vec2 obj_px_;
+vec2 frame_at_() { return frame_r_.xy; }
+vec2 frame_size_() { return frame_r_.zw; }
+float canvas_k_() { return frame_r_.w / 1080.0; }    // (what a length in px of a 1080-high canvas is multiplied by)
 vec2 ov_(vec2 uv) { return clamp(uv * ov_scale + ov_off, 0.0, 1.0); }
 // the clip's own frame: obj_uv(uv) where this pixel is on it, frame_uv(p) where a point of it is on this picture, obj_px() its size
 // (canvas px), obj_center() where its middle is. Off a clip (an effect clip, a node graph's preview) they are the picture's own
@@ -1534,6 +1538,7 @@ class Engine:
     def __init__(self, mgl=None, ctx=None):
         self.window = None                    # (x0, y0, x1, y1) px of the full-size result: the last pass draws only there (glrender's static_live compounds)
         self.scene = None                     # (16 numbers of a mat4 by columns, focal px) while a particle system is drawn in a 3D 場景 (camera.scene_matrix)
+        self.frame_rect = None                # ((x, y, w, h) canvas px: where in the picture worked on its frame is, when that is not all of it - Renderer.frame)
         self.overscan = None                  # (scale, offset) of the pictures read and of the one drawn, while a node effect with 延伸範圍 runs (nodegraph._evaluate)
         self.place = None                     # (9 numbers of a 3 x 3 matrix by columns: the picture's uv -> the clip's own frame's, its box's size in canvas px) while a clip's effects run (place_of)
         if ctx is None:
@@ -1780,7 +1785,7 @@ class Engine:
         def fill(prog):
             for name, v in (("resolution", (w / unit * ov[1][0], h / unit * ov[1][1])), ("ov_scale", ov[0][:2]), ("ov_off", ov[0][2:]),
                             ("ov_dst_scale", ov[1][:2]), ("ov_dst_off", ov[1][2:]), ("time", float(time)), ("progress", float(progress)),
-                            ("frame", int(frame)), ("scale", 1.0)):
+                            ("frame", int(frame)), ("scale", 1.0), ("frame_r_", self.frame_rect or (0.0, 0.0, w / unit * ov[1][0], h / unit * ov[1][1]))):
                 prog.put(name, v)
             m, inv_m, box = self.place or (_IDENT3, _IDENT3, (0.0, 0.0))
             for name, v in (("obj_on_", self.place is not None), ("obj_m_", m), ("obj_inv_", inv_m), ("obj_px_", box)):
