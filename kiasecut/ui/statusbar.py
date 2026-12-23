@@ -226,6 +226,9 @@ class StatusBar(QObject):
         self.bar.setContextMenuPolicy(Qt.CustomContextMenu)         # (a right click on a cell comes here too)
         self.bar.customContextMenuRequested.connect(lambda at: self.popup(self.visibility_menu(), self.bar.mapToGlobal(at)))
         self.bar.installEventFilter(self)
+        # (Qt paints only the message's own room again, from 6 px in: with coloured font smoothing (LCD) the first letter reaches a
+        # pixel further left, and that pixel stayed when the message went)
+        self.bar.messageChanged.connect(lambda _text: self.bar.update(0, 0, PAD, self.bar.height()))
         self.tasks = {}             # key -> (label, fraction or None): work the window itself tells of (importing)
         self.compiling = {}         # thread id -> the filter whose shader it compiles now
         self.memory = None

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractScrollArea, QComboBox, QFrame, QListView
                                QStyleOptionMenuItem, QStyleOptionProgressBar, QStyleOptionTab, QStyleOptionToolButton, QMenuBar, QTabBar)
 
 from .. import theme
-from . import bigcombo, branchdrag, ctrlwheel, motion, smoothscroll, spindrag, symbolfont, touchsize, wheel
+from . import bigcombo, branchdrag, ctrlwheel, motion, smoothscroll, spindrag, symbolfont, touchsize, wheel, wrapkeep
 
 FILES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "look").replace("\\", "/")
 FRAME = "#404042"         # Breeze's frame around scroll areas, spin boxes and tool buttons
@@ -339,6 +339,7 @@ class Style(QProxyStyle):
         return QProxyStyle.generatedIconPixmap(self, mode, pixmap, option)
 
     def polish(self, widget):
+        wrapkeep.keep(widget)                         # (first: what is put on it below lives as long as it does)
         QProxyStyle.polish(self, widget)
         if (isinstance(widget, QTreeView) or isinstance(widget, QListWidget) and widget.viewMode() == QListView.ListMode) \
                 and widget.objectName() != "settingsCategories":

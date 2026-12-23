@@ -4,7 +4,6 @@
 
 # known on main before CI was added
 test_shortcut_editor::WidgetKeys.test_node_view_runs_the_command_of_the_key    # known failing on main (TypeError not raised)
-test_sound_paint::StillShownTests.test_every_change_reaches_the_screen   # timing under load: a pixel or two not yet redrawn
 
 # only on the CI machine's software OpenGL (Mesa llvmpipe)
 test_builtin_filters::BuiltinFilterTests.test_a_chain_of_smaller_passes_reaches_the_last_one   # Mesa writes 25.5/255 as 26, the test wants 25 (NVIDIA)
