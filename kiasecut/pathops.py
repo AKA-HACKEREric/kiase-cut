@@ -419,6 +419,36 @@ def combine(op, qpaths, scale=1.0):
     return QPainterPath(got)
 
 
+class Cutter:
+    """One area that many small outlines are cut with (平鋪's tiles): it is flattened and looked over once, and each outline is worked
+    out against only the loops of it that come near. cut(op, path): what combine(op, [path, area]) gives, op "intersect" or "subtract"."""
+
+    def __init__(self, area):
+        self.area, self.ints = area, None
+        if pyclipper is not None and _reach([area]) < LIMIT:
+            ints = _ints(area, flatness(1.0))
+            if not _heavy(ints):
+                self.ints, self.boxes, self.rule = ints, _boxes(ints), _rule(area)
+
+    def cut(self, op, path):
+        if self.ints is not None and _reach([path]) < LIMIT:
+            mine = _ints(path, flatness(1.0))
+            count = sum(len(p) for p in mine)
+            if count * (count - 1) // 2 <= HEAVY_CROSSINGS or not _heavy(mine):
+                if not mine:
+                    return QPainterPath()
+                own = _boxes(mine)
+                lo, hi = own[:, :2].min(0), own[:, 2:].max(0)
+                near = np.nonzero((self.boxes[:, 0] <= hi[0]) & (self.boxes[:, 2] >= lo[0]) & (self.boxes[:, 1] <= hi[1]) & (self.boxes[:, 3] >= lo[1]))[0]
+                try:
+                    got = _execute(pyclipper.CT_INTERSECTION if op == "intersect" else pyclipper.CT_DIFFERENCE, mine, _rule(path),
+                                   [self.ints[i] for i in near], self.rule)
+                    return path_of([p / UNIT for p in got])
+                except pyclipper.ClipperException:
+                    pass
+        return combine(op, [path, self.area])
+
+
 def forget():
     """Drop the kept results (tests; memory)."""
     with _lock:

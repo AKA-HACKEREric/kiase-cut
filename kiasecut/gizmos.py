@@ -254,7 +254,8 @@ def points_handles(e, t, bw, bh):
     edits = [list(x) for x in (pv("edits", []) or [])]
     out = []
     for li, lay in enumerate(base):
-        for si, (pts, _hands, _closed) in enumerate(vector._anchors(lay.path)):
+        subs = [[pt[:2]] for pt in lay.points] if lay.points else [pts for pts, _hands, _closed in vector._anchors(lay.path)]     # (沿路徑取點: one a dot)
+        for si, pts in enumerate(subs):
             for idx, (bx, by) in enumerate(pts):
                 if len(out) >= MAX_POINT_HANDLES:
                     return out

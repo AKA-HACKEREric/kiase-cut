@@ -724,12 +724,18 @@ class Renderer:
         if op == "appearance":
             col = lambda on, name: (tuple(float(c) for c in val(name, [1, 1, 1, 1])) if val(on, False) else None)
             w = num("width", -1.0)
+            line = val("line", nodegraph.KEEP_JOIN)
+            dash = False if line == nodegraph.SOLID else None
+            if line in nodegraph.DASH_STYLES:
+                dash = dashes.Dash(dict(vector.DASH_STYLES)[line], max(num("dash_len", 24.0), 0.1), max(num("dash_gap", 16.0), 0.0),
+                                   num("dash_offset", 0.0), "round" if val("dash_round", True) else "butt")
             return vector.appearance(layers, col("fill_on", "fill"), col("stroke_on", "stroke"), None if w < 0 else w,
-                                     join() if val("join", nodegraph.KEEP_JOIN) in nodegraph.JOINS else None)
+                                     join() if val("join", nodegraph.KEEP_JOIN) in nodegraph.JOINS else None,
+                                     dict(nodegraph.STROKE_SIDES).get(val("align", nodegraph.KEEP_JOIN)), dash)
         if op == "offset":
             return vector.offset_path(layers, num("distance", 10.0), join())
         if op == "outline":
-            return vector.outlined(layers, num("width", 0.0), join())
+            return vector.outlined(layers, num("width", 0.0), join(), bool(val("keep_fill", False)))
         sel = lambda soft=True: (num("sel_from", 0.0), num("sel_to", 100.0), num("sel_soft", 0.0) if soft else 0.0)
         if op == "round":
             return vector.rounded(layers, num("radius", 20.0), sel(False))
@@ -1168,6 +1174,15 @@ class Renderer:
                 if op == "morph":
                     return vector.morphed(a, b, float(val("amount", 50.0)))
                 return vector.blended(a, b, int(round(float(val("steps", 5)))), bool(val("ends", True)), float(val("ease", 0.0)))
+            if op == "tile":
+                val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
+                pick = lambda name, choices: dict(choices).get(val(name, choices[0][0]), choices[0][1])
+                socks = nodegraph.vecop_sockets(node)
+                shape, area = (self.vector_layers(e, graph, links[sk], t, disp, fps, seen) if sk in links else None for sk in socks[:2])
+                gap, off = val("gap", [0.0, 0.0]), val("offset", [0.0, 0.0])
+                return vector.tiled(shape or [], area, pick("layout", vector.TILINGS), float(val("columns", 5)), float(val("rows", 5)),
+                                    (float(gap[0]), float(gap[1])), float(val("shift", 50.0)), float(val("scale", 100.0)), float(val("angle", 0.0)),
+                                    float(val("turn", 0.0)), pick("flip", vector.TILE_FLIPS), (float(off[0]), float(off[1])), pick("edge", vector.TILE_EDGES))
             if op == "instance":
                 val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
                 socks = nodegraph.vecop_sockets(node)

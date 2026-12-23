@@ -678,6 +678,7 @@ PATH_PRESETS = (                 # (key, name, [(path node, its parameters)]): �
     ("fisheye", N_("魚眼鼓起"), [("warp", {"style": "魚眼", "bend": 50.0})]),
     ("gear", N_("齒輪邊"), [("zigzag", {"size": 10.0, "spacing": 24.0})]),
     ("cushion", N_("軟墊"), [("smooth", {"amount": 100.0})]),
+    ("tiles", N_("磚牆圖案"), [("tile", {"layout": "磚塊（橫排錯開）", "columns": 6, "rows": 6, "scale": 30.0, "gap": [8.0, 8.0]})]),
     ("petals", N_("十六瓣花"), [("subdivide", {"times": 2}), ("bulge", {"amount": 60.0})]),
 )
 GRAPHS = (GRAPH, PATHFX)         # the effects that are node graphs of one kind or the other
