@@ -1,23 +1,34 @@
 """Random scenes put in groups, taken apart, moved in and out and deleted, by the mix that comes out: without 獨奏 a group taken apart
 leaves the sound and the tracks as they were; a track in a group never has 獨奏 or a bus; and with every 獨奏 and 靜音 there is to be seen
-off - the tracks', and 取消群組裡的靜音 of the groups - every clip is heard."""
+off - the tracks', and 取消群組裡的靜音 of the groups - every clip is heard.
+
+EveryStep does the same with everything there is to do to a group and its tracks, and looks at each clip by itself after each step
+(groupsoundkit.py: what is checked, A to E). The scenes are the same each time. KIASECUT_GROUP_SCENES=20000 runs that many,
+KIASECUT_GROUP_SEED=<n> begins with that one (with KIASECUT_GROUP_SCENES=1: that one alone). ReviewNotes: the six cases of the review of
+PR #125 (S1, F1 to F6), with its numbers."""
 import copy
 import json
 import os
 import random
 import sys
 import unittest
+from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import numpy as np  # noqa: E402
+
+import groupsoundkit as kit  # noqa: E402
 import test_group_sound as gs  # noqa: E402
 import test_soundgraph as sg  # noqa: E402
 from kiasecut import edit, project  # noqa: E402
 
 S = gs.S
 BUS = [{"id": "b1", "name": "B", "gain": 0.25}]
+SCENES = int(os.environ.get("KIASECUT_GROUP_SCENES", "1000"))
+FIRST = int(os.environ.get("KIASECUT_GROUP_SEED", "0"))
 
 
 def groups(tracks):
@@ -128,6 +139,211 @@ class RandomGroups(unittest.TestCase):
                 for cid, x in self.each(p).items():
                     self.assertGreater(float((x ** 2).mean()) ** 0.5, 0.002, cid)
         self.assertGreaterEqual(len(done), 8)
+
+
+class EveryStep(kit.Tones):
+    def mixed(self, failed):
+        """What the mix says of it: [clip: how loud before the last step, and after]."""
+        was = self.measured(kit.play(failed.scene, failed.steps[:-1], failed.other).p, 4.5)
+        now = self.measured(project.link(json.loads(failed.broken.p)), 4.5)
+        told = []
+        for name in was:
+            if name in now and np.abs(was[name] - now[name]).max() > 0.02:
+                side = int(np.abs(was[name] - now[name]).max(0).argmax())          # (left or right, the one that changed more)
+                a, b = (x[name][:, side].round(2) for x in (was, now))
+                n = np.flatnonzero(np.maximum(a, b))
+                told.append(f"mixed: {name}, {('left', 'right')[side]}, from {n[0] / 10} s: {a[n[0]:n[-1] + 1].tolist()} -> {b[n[0]:n[-1] + 1].tolist()}")
+        return told
+
+    def test_each_clip_by_itself_after_every_step(self):
+        kinds, first, done, met, known = Counter(), {}, Counter(), Counter(), Counter()
+        for seed in range(FIRST, FIRST + SCENES):
+            world, failed = kit.random_run(seed)
+            if failed is not None:
+                kinds[failed.kind()] += 1
+                first.setdefault(failed.kind(), (seed, failed))
+                continue
+            done.update(world.done)
+            met.update(world.met)
+            known.update(world.known)
+            if seed % 10 == 0:
+                self.agree(world.p, 4.0)
+        print(f"[group sound] {SCENES} scenes from {FIRST}: {sum(kinds.values())} failed, {sum(done.values())} steps in the others {dict(done)}; "
+              f"known {dict(known)}", file=sys.stderr)
+        for kind, n in kinds.most_common():
+            with self.subTest(kind=kind):
+                seed, failed = first[kind]
+                failed = kit.smallest(failed)
+                self.fail("\n".join([f"{n} of {SCENES} scenes: {kit.report(failed, seed)}", *self.mixed(failed)]))
+        if SCENES >= 1000:                               # (they had it all in them)
+            self.assertEqual([m for m in kit.MEET if met[m] < 5], [])
+            self.assertEqual([s for s, _ in kit.STEPS if s != "delete_clip" and done[s] < 20], [])
+
+    def test_the_same_scene_again(self):
+        """A seed is the same scene and the same steps each time, and its steps played again end the same."""
+        for seed in range(FIRST, FIRST + 12):
+            runs = [kit.random_run(seed) for _ in range(2)]
+            said = [(w.scene, w.steps, project.dumps(w.p)) if w is not None else (f.scene, f.steps, str(f)) for w, f in runs]
+            self.assertEqual(said[0], said[1], seed)
+            world, failed = runs[0]
+            if failed is None:
+                again = kit.play(world.scene, world.steps, world.other)
+                self.assertEqual([(i.name, i.start, i.total.tolist()) for i in again.now], [(i.name, i.start, i.total.tolist()) for i in world.now])
+
+
+class ReviewNotes(kit.Tones):
+    """The review of PR #125 (S1_group_sound.md), F1 to F6: its steps and its numbers, by the mix."""
+
+    def project(self, *tracks):
+        """[(kind, what the track does, its clips (name, kind, start, seconds))]: tracks t0, t1 ... from the bottom up."""
+        return kit.build([(f"t{i}", *t) for i, t in enumerate(tracks)])
+
+    def loud(self, p, name, *times):
+        """How loud clip `name` is, left, in the 0.1 s from each of these times on (none: 0.3)."""
+        x = self.measured(project.link(p), 3.0)[name][:, 0]
+        got = [round(float(x[int(round(t * 10))]), 2) for t in times or (0.3,)]
+        return got if times else got[0]
+
+    def on(self, p, tid):
+        """What track tid does."""
+        return {k: v for k, v in edit.track_by_id(p, tid).items() if k not in ("id", "kind", "name", "clips")}
+
+    def near(self, got, want, msg=None):
+        np.testing.assert_allclose(got, want, atol=0.02, err_msg=str(msg))
+
+    def test_f1_a_pictures_track_does_nothing_to_the_sounds_it_is_grouped_with(self):
+        for on, was in (({"muted": True}, 1.0), ({"gain": 0.5}, 1.0), ({"solo": True}, 0.0)):
+            with self.subTest(on):
+                p = self.project(("video", on, [("im", "image", 0, 1)]), ("audio", {}, [("a", "audio", 0, 1)]))
+                heard = [self.loud(p, "a")]
+                g = edit.make_group(p, p, ["im", "a"])
+                heard.append(self.loud(p, "a"))
+                edit.ungroup(p, p, g["id"])
+                heard.append(self.loud(p, "a"))
+                self.near(heard, [was] * 3, "before, grouped, ungrouped")
+                self.assertEqual(self.on(p, "t1"), {})
+
+    def test_f1_again_and_again_it_is_no_quieter(self):
+        p = self.project(("video", {"gain": 0.8}, [("im", "image", 0, 1)]), ("audio", {}, [("a", "audio", 0, 1)]))
+        heard = []
+        for _ in range(5):
+            edit.ungroup(p, p, edit.make_group(p, p, ["im", "a"])["id"])
+            heard.append(self.loud(p, "a"))
+        self.near(heard, [1.0] * 5)                      # (it was 0.8, 0.64, 0.51, 0.41, 0.33)
+
+    def test_f1_deleted_the_sounds_track_is_as_it_was(self):
+        p = self.project(("video", {"muted": True}, [("im", "image", 0, 1)]), ("audio", {}, [("a", "audio", 0, 1)]))
+        edit.delete_many(p, [edit.make_group(p, p, ["im", "a"])["id"]])
+        self.assertEqual(self.on(p, "t1"), {})
+
+    def test_f1_a_sound_moved_into_a_group_of_pictures(self):
+        p = self.project(("video", {"muted": True}, [("im", "image", 0, 1)]), ("audio", {}, [("a", "audio", 0, 1)]))
+        g = edit.make_group(p, p, ["im"])
+        edit.move_into_group(p, p, ["a"], g["id"])
+        heard = [self.loud(p, "a")]
+        edit.move_out_of_group(p, p, ["a"])
+        self.near(heard + [self.loud(p, "a")], [1.0, 1.0], "in, out")
+
+    def test_f2_moved_in_a_clip_does_not_go_through_the_tracks_setting(self):
+        """The group has one sound, and is on its track: four ways to have more to do with that one."""
+        def later(p):
+            return edit.make_group(p, p, ["v"])
+
+        def cut(p):
+            g = edit.make_group(p, p, ["v"])
+            edit.split(p, g["id"], S // 2)
+            return g
+
+        def nested(p):
+            g = edit.make_group(p, p, ["v"])
+            edit.make_group(p, p, [g["id"], "w"])
+            return g
+
+        def changed(p):
+            g = edit.make_group(p, p, ["v"])
+            g["tracks"][0]["gain"] = 0.9
+            return g
+        for how in (later, cut, nested, changed):
+            for on in ({"gain": 0.5}, {"muted": True}):
+                with self.subTest((how.__name__, on)):
+                    p = self.project(("video", on, [("v", "video", 0, 1)] + ([("late", "video", 1.5, 0.5)] if how is later else [])),
+                                     ("video", {}, [("w", "video", 0, 1)]), ("audio", {}, [("a", "audio", 0, 0.5)]))
+                    g = how(p)
+                    heard = [self.loud(p, "a")]
+                    edit.move_into_group(p, p, ["a"], g["id"])
+                    heard.append(self.loud(p, "a"))
+                    edit.ungroup(p, p, g["id"])
+                    heard.append(self.loud(p, "a"))
+                    self.near(heard, [1.0] * 3, "before, in, ungrouped")
+
+    def test_f3_moved_into_one_the_copy_on_another_track_is_as_loud_as_before(self):
+        p = self.project(("video", {"gain": 0.5}, [("v", "video", 0, 1)]), ("video", {}, []), ("audio", {}, [("a", "audio", 0, 1)]))
+        g = edit.make_group(p, p, ["v"])
+        copy_ = edit.duplicate_clips(p, p, [g["id"]])[0]
+        edit.move_many(p, [copy_["id"]], 0, -1)
+        self.assertEqual([[c["id"] for c in t["clips"]] for t in p["tracks"]], [[g["id"]], [copy_["id"]], ["a"]])
+        self.near(self.loud(p, "v", 0.5, 1.5), [0.5, 1.0])
+        edit.move_into_group(p, p, ["a"], g["id"])
+        self.near(self.loud(p, "v", 0.5, 1.5), [0.5, 1.0])
+
+    def test_f4_however_it_is_deleted_the_track_has_its_settings_back(self):
+        def outer(p, g):
+            edit.delete_many(p, [edit.make_group(p, p, [g["id"], "w"])["id"]])
+
+        def inner(p, g):
+            h = edit.make_group(p, p, [g["id"], "w"])
+            edit.delete_many(p, [g["id"]])
+            edit.ungroup(p, p, h["id"])
+
+        def sound_first(p, g):
+            edit.delete_many(p, ["a"])
+            edit.delete_many(p, [g["id"]])
+
+        def sound_first_then_ungrouped(p, g):
+            edit.delete_many(p, ["a"])
+            edit.ungroup(p, p, g["id"])
+
+        def compound(p, g):
+            edit.set_canvas(p, g["compound_id"], True)
+            edit.delete_many(p, [g["id"]])
+        for how in (outer, inner, sound_first, sound_first_then_ungrouped, compound):
+            with self.subTest(how.__name__):
+                p = self.project(("video", {}, [("v", "video", 0, 1)]), ("video", {}, [("w", "video", 0, 1)]),
+                                 ("audio", {"gain": 0.5}, [("a", "audio", 0, 1)]))
+                how(p, edit.make_group(p, p, ["v", "a"]))
+                self.assertEqual(self.on(p, "t2"), {"gain": 0.5})
+
+    def test_f5_pasted_into_another_project_its_tracks_are_left_alone(self):
+        p = self.project(("video", {}, [("v", "video", 0, 1)]), ("audio", {"gain": 0.5, "muted": True}, [("a", "audio", 0, 1)]))
+        g = edit.make_group(p, p, ["v", "a"])
+        held = edit.copy_clips(p, [g["id"]])
+        for on in ({"solo": True}, {}):
+            with self.subTest(on):
+                q = self.project(("video", {}, [("w", "video", 0, 1)]), ("audio", on, []))
+                new = edit.paste_clips(q, q, held, 3 * S // 2)[0]
+                self.assertEqual((self.on(q, "t0"), self.on(q, "t1")), ({}, on), "pasted")
+                edit.delete_many(q, [new["id"]])
+                self.assertEqual((self.on(q, "t0"), self.on(q, "t1")), ({}, on), "deleted")
+
+    def test_f5_a_new_track_is_not_the_one_deleted(self):
+        p = self.project(("video", {}, [("v", "video", 0, 1)]), ("audio", {"gain": 0.5}, [("a", "audio", 0, 1)]))
+        g = edit.make_group(p, p, ["v", "a"])
+        edit.delete_track(p, "t1")
+        new = edit.add_track(p, "audio")
+        edit.delete_many(p, [g["id"]])
+        self.assertNotIn("gain", new)
+
+    def test_f6_moved_in_an_earlier_clip_the_keyframes_stay_where_they_are(self):
+        for on, want in (({"gain": gs.keys((1, 0.2), (2, 1.0))}, [0.24, 0.48, 0.72, 0.96]), ({"muted": gs.keys((0, True), (1.5, False))}, [0, 0, 1, 1])):
+            with self.subTest(on):
+                p = self.project(("video", {}, [("v", "video", 1, 1)]), ("audio", on, [("a", "audio", 1, 1)]), ("audio", {}, [("e", "audio", 0, 1)]))
+                g = edit.make_group(p, p, ["v", "a"])
+                times = (1.0, 1.3, 1.6, 1.9)
+                self.near(self.loud(p, "a", *times), want, "grouped")
+                edit.move_into_group(p, p, ["e"], g["id"])
+                self.near(self.loud(p, "a", *times), want, "moved in")
+                edit.ungroup(p, p, g["id"])
+                self.near(self.loud(p, "a", *times), want, "ungrouped")
 
 
 if __name__ == "__main__":
