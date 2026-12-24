@@ -110,6 +110,22 @@ class GroupPivot(Base):
         self.assertEqual(w.preview.drag["kind"], "move")
         mouse(w.preview, "release", QPointF(x, y))
 
+    def test_alt_at_the_corner_the_pivot_is_on(self):
+        w, s = self.demo()
+        self.pick(s, "Rectangle", "Ellipse")
+        w.layer_action("group")
+        gid = s.selected_clips()[0]["id"]
+        b = self.middle(s, gid)[2]
+        spot, W, H = b.spot(1, 1), s.level()["width"], s.level()["height"]
+        s.apply("x", lambda lvl: edit.find(lvl, gid)[1]["transform"].update(pivot_x=spot.x() / (W / 2), pivot_y=-spot.y() / (H / 2)))
+        a = next(q for x, y, q in self.middle(s, gid)[2].handles() if (x, y) == (1, 1))
+        mods = Qt.AltModifier | Qt.ControlModifier
+        mouse(w.preview, "press", a, Qt.AltModifier)
+        for i in (0.5, 1.0):
+            mouse(w.preview, "move", a + QPointF(30, 16) * i, mods)
+        mouse(w.preview, "release", a + QPointF(30, 16), mods)
+        self.assertTrue(1.0 < edit.find(s.level(), gid)[1]["transform"]["scale"] < 1.3)
+
     # -- X / Y / W / H of the right panel ------------------------------------------------------------------------------------
     def numbers(self, w):
         shots.settle(3)

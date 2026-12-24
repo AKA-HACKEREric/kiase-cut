@@ -542,17 +542,24 @@ class MaskGeo:
     def anchored(self):
         return bool(self.ax or self.ay)
 
-    def about_anchor(self, kind, q0, q):
+    def about_anchor(self, kind, q0, q, reach=0.0):
         """q of a size drag (pressed at q0, now at q, the mask's frame) as it would be with the anchor in the middle: the
-        sizing is about the anchor, and the handle taken stays under the pointer. kind: "w", "h" or "wh"."""
+        sizing is about the anchor, and the handle taken stays under the pointer. kind: "w", "h" or "wh". reach: how near the
+        handle may be to the anchor and still size nothing, canvas px (of a small frame: a quarter of it)."""
         a = self.anchor_local()
         half = (self.mw * self.dw / 2, self.mh * self.dh / 2)
         hx, hy = math.copysign(half[0], q0.x()) - a.x(), math.copysign(half[1], q0.y()) - a.y()    # anchor -> handle
         dx, dy = q.x() - a.x(), q.y() - a.y()
 
-        def grown(num, den):                         # (a handle on the anchor's own line has nothing to size with)
-            return max(0.0, num / den) if abs(den) > 1e-6 else 1.0
-        return QPointF(half[0] * grown(dx, hx), half[1] * grown(dy, hy)), grown(dx * hx + dy * hy, hx * hx + hy * hy)
+        def far(x, y, w, h):
+            d, size = (self.xf.map(a + v) - self.xf.map(a) for v in (QPointF(x, y), QPointF(w, h)))
+            return math.hypot(d.x(), d.y()) > min(reach, math.hypot(size.x(), size.y()) / 4)
+
+        def grown(num, den, *lever):                 # (a handle on the anchor's own line has nothing to size with)
+            return max(0.0, num / den) if abs(den) > 1e-6 and far(*lever) else 1.0
+        w, h = 2 * half[0], 2 * half[1]
+        return QPointF(half[0] * grown(dx, hx, hx, 0.0, w, 0.0), half[1] * grown(dy, hy, 0.0, hy, 0.0, h)), \
+            grown(dx * hx + dy * hy, hx * hx + hy * hy, hx, hy, w, h)
 
     def outline(self):
         """Canvas path of the mask edge (lines reach across the clip)."""

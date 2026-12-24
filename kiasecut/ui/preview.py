@@ -3300,7 +3300,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         q = linv.map(p1)                                       # in the mask's own frame
         along = None
         if g.anchored():
-            q, along = g.about_anchor(kind, linv.map(p0), q)
+            q, along = g.about_anchor(kind, linv.map(p0), q, PICK_PX * touch.scale() * self._kd())
         if g.kind == "text":
             return self._text_node_values(box, g, kind, q, free)
         out = {}
@@ -3353,7 +3353,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
     def _scale_values(self, box, d, m, mods):
         """(group, values) of a drag of scale handle d["side"] to canvas point m (see the
         module notes): scale, scale_y - or a built-in asset's or an Audio Visualizer's w / h - and, unless Alt holds
-        the centre, x / y so that the opposite corner or edge stays where it is."""
+        the centre, x / y so that the opposite corner or edge stays where it is. A group's pivot may be right at the handle: a drag of
+        a few px would be many times its size then, so Alt does nothing there."""
         sx, sy = d["side"]
         centre = bool(mods & Qt.AltModifier)
         lx0, ly0 = box.to_local(d["m0"])
@@ -3361,14 +3362,23 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         ux, uy = sx * box.fw / 2, sy * box.fh / 2
         hx, hy = box.mx + ux, box.my + uy                      # the handle (clip frame, px)
         px, py = hx + lx - lx0, hy + ly - ly0                  # where it is dragged to
-        ax, ay = box.scales_about() if centre else (box.mx - ux, box.my - uy)          # what stays put
-        least = 1.0 if getattr(box, "group", False) else 0.0   # (a group's pivot may be right at the handle: no ratio to scale by)
-        kx = (px - ax) / (hx - ax) if sx and abs(hx - ax) > least else 1.0
-        ky = (py - ay) / (hy - ay) if sy and abs(hy - ay) > least else 1.0
         tf = box.clip.get("transform") or {}
         sized = "asset" if box.clip.get("asset") else "viz" if box.clip.get("viz") else None   # (has a w / h of its own)
         framed = box.clip["type"] == "text" and textlayout.boxed(box.clip["text"])     # (its 文字框 is resized)
         tied = bool((edit.linked(tf) and not (sized or framed)) or (sx and sy and mods & Qt.ShiftModifier))
+        ax, ay = box.scales_about()                            # what stays put
+        least = (0.0, 0.0)                                     # (as near to the handle, there is no ratio to scale by)
+        if getattr(box, "group", False):
+            near = lambda size: min(PICK_PX * touch.scale() * self._kd(), size / 4)
+            least = near(box.fw), near(box.fh)
+            if tied and sx and sy:
+                centre = centre and math.hypot(hx - ax, hy - ay) > near(math.hypot(box.fw, box.fh))
+            else:
+                centre = centre and bool(sx and abs(hx - ax) > least[0] or sy and abs(hy - ay) > least[1])
+        if not centre:
+            ax, ay = box.mx - ux, box.my - uy
+        kx = (px - ax) / (hx - ax) if sx and abs(hx - ax) > least[0] else 1.0
+        ky = (py - ay) / (hy - ay) if sy and abs(hy - ay) > least[1] else 1.0
         if tied:
             if sx and sy:                                      # along the diagonal
                 vx, vy = hx - ax, hy - ay
@@ -3523,14 +3533,16 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 continue
             axis, base, sign = ("x", box.cx, u[0]) if u[0] else ("y", box.cy, u[1])
             a = anchor[i]
+            most = max(abs(mid + half - a), abs(mid - half - a))
             for e in (mid + half, mid - half):                 # each edge: at base + (a + (e - a) k) sign
                 v = (e - a) * sign
                 if abs(v) < 1e-9:                              # the edge that stays put
                     continue
                 pos = base + a * sign + v * ks[i]
-                for g in _near_ordered(targets[axis], pos, tol):
+                reach = tol * abs(v) / most                    # (one nearer to what stays put: it takes the other along further)
+                for g in _near_ordered(targets[axis], pos, reach):
                     k = (g - base - a * sign) / v
-                    if abs(pos - g) < tol and k > 0 and (hits[i] is None or abs(pos - g) < hits[i][0]):
+                    if abs(pos - g) < reach and k > 0 and (hits[i] is None or abs(pos - g) < hits[i][0]):
                         hits[i] = (abs(pos - g), k, axis, g)
         kx, ky = ks
         back = (lambda a, v: v) if pxf is None else (            # (a guide is drawn on the canvas)

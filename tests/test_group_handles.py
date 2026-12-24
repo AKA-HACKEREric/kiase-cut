@@ -165,6 +165,60 @@ class ScaleAndTurn(Case):
                 near(self, self.ring(), ring, 0.1)
                 self.assertAlmostEqual(vals["scale"], 1.3, 2)
 
+    def pivot_near(self, x, y, off):
+        """The pivot off px inside the corner (or edge middle) x, y of the frame."""
+        self.g["transform"].update(scale=1.0, x=0.0, y=0.0)
+        self.g["transform"].pop("scale_y", None)
+        s = self.box().spot(x, y)
+        self.g["transform"].update(pivot_x=(s.x() - x * off) / 960, pivot_y=-(s.y() - y * off) / 540)
+
+    def scaled(self, a, d, mods):
+        self.box()
+        mouse(self.pv, "press", a, mods & Qt.AltModifier)
+        self.assertEqual(self.pv.drag["kind"], "scale")
+        for i in (0.5, 1.0):
+            mouse(self.pv, "move", a + d * i, mods)
+        mouse(self.pv, "release", a + d, mods)
+        return self.got.pop()[2]
+
+    def test_alt_at_a_handle_the_pivot_is_on(self):
+        """There is nothing to measure the scale by from there: the other side stays, as without Alt."""
+        for tied in (True, False):
+            for side in ((1, 1), (-1, 1), (1, 0), (0, -1)):
+                for off in (0, 0.6, 1.0, 3, 10):
+                    with self.subTest((tied, side, off)):
+                        self.pivot_near(*side, off)
+                        self.g["transform"].update({} if tied else {"scale_y": 1.0, "scale_link": False})
+                        a, d = self.at(*side), QPointF(30, 16)
+                        alt, plain = (self.scaled(a, d, m | Qt.ControlModifier) for m in (Qt.AltModifier, Qt.NoModifier))
+                        self.assertEqual(alt, plain)
+                        self.assertTrue(0.8 < alt["scale"] < 1.2 and 0.8 < alt["scale_y"] < 1.2, alt)
+                        self.g["transform"].pop("scale_link", None)
+
+    def test_alt_with_the_pivot_on_the_edge_beside_the_corner(self):
+        """Not tied, the way there is nothing to measure by is left alone."""
+        self.pivot_near(1, 0, 3)
+        self.g["transform"].update(scale_y=1.0, scale_link=False)
+        vals = self.scaled(self.at(1, 1), QPointF(30, 52), Qt.AltModifier | Qt.ControlModifier)
+        self.assertEqual((vals["scale"], vals["scale_y"]), (1.0, 1.5))
+
+    def test_alt_on_a_tiny_group_is_still_about_its_pivot(self):
+        self.g["transform"].update(scale=0.02)
+        ring, b = self.ring(), self.at(1, 1)
+        self.scaled(b, (b - ring) * 4, Qt.AltModifier | Qt.ControlModifier)
+        vals = self.scaled(b, (b - ring) * 4, Qt.AltModifier | Qt.ControlModifier)
+        self.assertEqual(vals, {"scale": 0.1, "scale_y": 0.1})
+
+    def test_an_edge_by_the_pivot_does_not_snap_far(self):
+        """Alt, the corner across from the pivot dragged by a little: the edge the pivot is on is 8 px from a line, and to get there it
+        would have to be many times as big."""
+        edit.find(self.p, "k2")[1]["transform"].update(x=(796 + 96 + 8 - 960) / 960, y=0.0)
+        for off in (0.6, 3, 12, 30):
+            with self.subTest(off):
+                self.pivot_near(1, 1, off)
+                vals = self.scaled(self.at(-1, -1), QPointF(-15, -8), Qt.AltModifier)
+                self.assertTrue(1.0 < vals["scale"] < 1.1, vals)
+
     def test_the_edge_dragged_snaps_to_another_clip(self):
         edit.find(self.p, "k2")[1]["transform"].update(x=(1300 - 960) / 960, y=0.8)       # (its left edge: 1204)
         b = self.at(1, 1)
