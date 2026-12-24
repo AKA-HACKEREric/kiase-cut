@@ -86,6 +86,13 @@ GUIDES_MID = {
 <p align="center"><img src="shot:mid_text_adv"></p>
 <h3>Text variables</h3>
 <p>Variable on the Parameter tab adds a named value (a whole number, a number, a colour, a time, text); write <code>{name}</code> in the text to show it. Variables keyframe: numbers count up step by step, so "{score} points" counting from 0 to 100, or a countdown, is easy. A time has a format such as <code>mm:ss</code>, a number its decimal places. Set a time's source to Elapsed time and it needs no keyframes: it shows how long the clip has been on screen. System time is the computer's clock: the preview shows the time now, and an exported video runs on second by second from the moment the export began. For just a part of it, write a format after the name: <code>{name:HH}</code> is the hour alone, <code>{name:yyyy}</code> the year; to use it as a number (the hand of a clock, say), use the Separate Time node.</p>
+<h3>Text nodes</h3>
+<p>Text Nodes… under the content box puts the words through a node graph before they are drawn. Original Text is what the content box says (its variables written in), the Variable node has a socket for each of the variables, and the string linked into Output is the text in the picture; it can also be put together without the original text. Untick Enable beside the button and the text is as it was; the graph stays.</p>
+<ul>
+<li>REC 00:01: the seconds of Scene Time → [[node:nodes/str_time|Format Time]] (style Custom, format <code>mm:ss</code>) → [[node:nodes/str_join|Join Strings]], with Original Text linked in before it.</li>
+<li>A typewriter: Original Text → [[node:nodes/str_slice|Slice String]], its length from the frame of Scene Time.</li>
+</ul>
+<p>The line under the button is the result at this frame; when the graph is linked up wrongly the picture keeps the original text and the line says why.</p>
 <p>[[guide:text_anim|Text animators]], which move every letter on its own (flying in by letter, waves), are in Advanced.</p>"""),
 
     "guide:curves": ("Keyframe curves and the Keyframes panel", """<h1>Keyframe curves and the Keyframes panel</h1>

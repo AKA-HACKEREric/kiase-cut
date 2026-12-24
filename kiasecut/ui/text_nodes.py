@@ -2,7 +2,7 @@
 (lit while its nodes are on), the switch beside it, and while they are on a line with what the text says at the playhead: the 內容
 above it holds the words before the nodes. The graph itself is textnodes.py's, its edits edit.py's."""
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QFontInfo, QPainter
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QPushButton, QToolTip, QWidget
 
 from .. import edit, project, propexpr, rack, textnodes, textvars, theme
@@ -16,7 +16,7 @@ class ResultLine(QWidget):
     def __init__(self):
         super().__init__()
         f = self.font()
-        f.setPointSizeF(max(6.0, f.pointSizeF() * 0.9))
+        f.setPointSizeF(max(6.0, QFontInfo(f).pointSizeF() * 0.9))
         self.setFont(f)
         self.setFixedHeight(self.fontMetrics().height() + 2)
         self.words, self.bad = "", False

@@ -10,9 +10,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import edit, fx, nodegraph as ng, nodemenu, project, render, renderexport, stillspans, textlayout, textnodes, textvars  # noqa: E402
+from kiasecut.build import find_ffmpeg  # noqa: E402
 from kiasecut.nodegraph import kinds as K  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
+try:
+    FFMPEG = find_ffmpeg()
+except Exception:
+    FFMPEG = None
 N = "builtin:nodes/"
 S = 1_000_000
 
@@ -222,6 +227,33 @@ class DrawingTests(Case):
         self.assertEqual(drawn, ["00:00", "00:01", "00:02"])
         self.assertEqual(images[0], images[1])
         self.assertNotEqual(images[0], images[-1])
+
+    @unittest.skipUnless(FFMPEG, "no ffmpeg")
+    def test_every_exported_frame_is_the_previews(self):
+        """What the file holds is what the preview draws, frame by frame."""
+        import shutil
+        import tempfile
+        from PySide6.QtGui import QImage
+        from kiasecut import gpu
+        t, f, j = self.add("time"), self.add("str_time"), self.add("str_join")
+        self.set(f, style="自己打", shape="ss:ff")
+        self.link(t, f, "param:seconds", "seconds")
+        self.link("input", j)
+        self.link(f, j, "i2")
+        self.link(j, "output")
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.addCleanup(setattr, gpu, "enabled", gpu.enabled)
+        gpu.enabled = False                                     # (the CPU renderer: the same on every computer)
+        view = project.link(json.loads(project.dumps(self.p)))
+        r = renderexport.export(self.p, os.path.join(folder, "s.png"), (320, 180), 30.0, 20, 39, {}, cache_dir=folder, spec={"format": "png_seq"})
+        files = sorted(e.path for e in os.scandir(r.get("done") or renderexport.sequence_dir(os.path.join(folder, "s.png"))) if e.name.endswith(".png"))
+        self.assertEqual(len(files), 20)
+        same = lambda a: a.convertToFormat(QImage.Format_RGBA8888)
+        preview = render.Renderer()
+        shown = [same(preview.render(view, n, 320, 180)) for n in range(20, 40)]
+        self.assertEqual([i for i, (a, b) in enumerate(zip(files, shown)) if same(QImage(a)) != b], [])
+        self.assertTrue(all(a != b for a, b in zip(shown, shown[1:])))              # (the words did change at every frame)
 
     def test_a_text_without_nodes_loads_none_of_this(self):
         import subprocess
