@@ -263,6 +263,85 @@ class AutosaveTests(Base):
         self.assertIn("#203040", json.dumps(doc.session.root))
         self.assertFalse(again.offer_recovery())                           # (offered once)
 
+    def test_a_saved_tab_is_not_offered_back_even_before_the_next_autosave(self):
+        w = self.window(*document.demo())
+        w.start_autosave(self.where)
+        self.addCleanup(lambda: w.autosave_dir and autosave.end(w.autosave_dir))
+        for name, colour in (("mine.kdesign", "#203040"), ("mine.free", "#405060")):
+            with self.subTest(name):
+                w.session.apply("fill", lambda lvl: lvl.update(design_fill=colour))
+                w.autosave_now()
+                (_session, data), = recovery.sessions(self.where)
+                self.assertEqual(len(data["tabs"]), 1)
+                w.ask_losses = lambda d, losses: "free"
+                self.assertTrue(w.save_as(path=self.path(name)))
+                (_session, data), = recovery.sessions(self.where)
+                self.assertEqual(data["tabs"], [])
+        self.ended(w)
+        self.assertEqual(autosave.crashed(self.where), [])
+
+    def test_a_session_file_that_cannot_be_written_does_not_fail_the_save(self):
+        w = self.window(*document.demo())
+        w.start_autosave(self.where)
+        self.addCleanup(lambda: w.autosave_dir and autosave.end(w.autosave_dir))
+        toasts = []
+        w.toast = toasts.append
+        for write, name, colour in ((w._write, "mine.kdesign", "#203040"), (w._write_free, "mine.free", "#405060")):
+            with self.subTest(name):
+                w.session.apply("fill", lambda lvl: lvl.update(design_fill=colour))
+                w.ask_losses = lambda d, losses: "free"
+                toasts.clear()
+                with mock.patch.object(autosave, "note", side_effect=OSError("disk full")):
+                    self.assertTrue(write(w.doc, self.path(name)))
+                self.assertFalse(w.doc.dirty(exact=True))
+                self.assertIn(self.path(name), prefs.recent())
+                self.assertEqual(len(toasts), 1)
+                self.assertIn("disk full", toasts[0])
+
+    def test_saving_one_tab_keeps_the_other_unsaved_one_listed(self):
+        w = self.window(*document.demo())
+        w.start_autosave(self.where)
+        self.addCleanup(lambda: w.autosave_dir and autosave.end(w.autosave_dir))
+        w.session.apply("fill", lambda lvl: lvl.update(design_fill="#203040"))
+        first = w.doc
+        w.new_document()
+        w.session.apply("fill", lambda lvl: lvl.update(design_fill="#405060"))
+        other = w.doc
+        self.assertIsNot(first, other)
+        w.autosave_now()
+        kept = other.autosaved[1]
+        self.assertTrue(w.save_as(first, path=self.path("mine.kdesign")))
+        (_session, data), = recovery.sessions(self.where)
+        self.assertEqual([t["autosave"] for t in data["tabs"]], [kept])
+
+    def test_an_autosave_older_than_its_file_is_opened_beside_it(self):
+        w = self.window(*document.demo())
+        w.start_autosave(self.where)
+        self.addCleanup(lambda: w.autosave_dir and autosave.end(w.autosave_dir))
+        path = self.path("mine.kdesign")
+        self.assertTrue(w.save_as(path=path))
+        w.session.apply("fill", lambda lvl: lvl.update(design_fill="#203040"))
+        w.autosave_now()
+        (old,) = autosave.files(self.where)
+        at = os.path.getmtime(path)
+        os.utime(old, (at - 60, at - 60))                                  # (the file was saved again after it)
+        with open(path, "rb") as f:
+            was = f.read()
+        self.ended(w)
+
+        again = self.window()
+        again.start_autosave(self.where)
+        self.addCleanup(lambda: again.autosave_dir and autosave.end(again.autosave_dir))
+        again.ask_recover = lambda tabs: True
+        self.assertTrue(again.offer_recovery())
+        doc = again.doc
+        self.assertIsNone(doc.path)
+        self.assertEqual(doc.title, "mine（復原）")
+        self.assertTrue(doc.dirty(exact=True))
+        self.assertIn("#203040", json.dumps(doc.session.root))
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), was)
+
     def test_closing_as_it_should_leaves_nothing_to_bring_back(self):
         w = self.window(*document.demo())
         w.start_autosave(self.where)
