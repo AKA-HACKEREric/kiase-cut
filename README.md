@@ -203,7 +203,7 @@ My Video/
 - 🙅 **Pull Request 暫不收**：作者必須先自己完整審核過才敢收，目前還沒有時間 / 把握建立這套審核流程。
   如果你很想自己改，歡迎自行 fork 使用或用 AI 生一份屬於你自己的版本。
 - 👤 **作者 / 主要開發者**：[KIASENOLO](https://github.com/kiasenolo)（專案發起人，所有美術素材與架構決策出自本人）
-- 🧑‍💻 **小幫手**：［HACKER Eric](https://github.com/AKA-HACKEREric) (懂Python，但寫程式很爛，有問題也可以聯絡)
+- 🧑‍💻 **小幫手**：[HACKER Eric](https://github.com/AKA-HACKEREric) (懂Python，但寫程式很爛，有問題也可以聯絡)
 
 ## 圖片與字體來源
 
