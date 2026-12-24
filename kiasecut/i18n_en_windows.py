@@ -573,6 +573,8 @@ TEXTS = {
     "批量裁切": "Batch crop",
     "請先選擇輸出資料夾。": "Choose an output folder first.",
     "將直接覆蓋 {n} 個原檔，無法復原。繼續？": "{n} original files will be overwritten and cannot be restored. Continue?",
+    "輸出資料夾裡已經有 {n} 個同名的檔，會被覆蓋，無法復原。繼續？": "The output folder already has {n} files of the same names. They will be overwritten and cannot be restored. Continue?",
+    "輸出資料夾裡已經有 {n} 個同名的檔，其中 {m} 個就是要裁切的原圖。都會被覆蓋，無法復原。繼續？": "The output folder already has {n} files of the same names, {m} of them the very pictures being cropped. They will all be overwritten and cannot be restored. Continue?",
     "%v / %m\u3000{name}": "%v / %m\u3000{name}",
     "{n} 個失敗：\n": "{n} failed:\n",
     "完成。": "Done.",
