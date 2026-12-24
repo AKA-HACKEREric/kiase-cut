@@ -1,4 +1,5 @@
 """群組的中心點 in KiaseDesign: a new group (群組, 加入自動排版, a boolean one) turns about the middle of its layers."""
+import math
 import os
 import sys
 import unittest
@@ -9,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPointF, Qt  # noqa: E402
 
 from kiasecut import canvasgeo  # noqa: E402
-from tests.test_kdesign_copy_paste import Base, document, edit, named  # noqa: E402
+from tests.test_kdesign_copy_paste import Base, document, edit, named, shots  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_group_handles import mouse_at as mouse  # noqa: E402
@@ -96,6 +97,96 @@ class GroupPivot(Base):
         g = edit.find(s.level(), gid)[1]
         self.assertAlmostEqual(g["transform"]["scale"], 0.5, 1)
         self.assertAlmostEqual({(x, y): q for x, y, q in find().handles()}[(-1, -1)].x(), a.x(), delta=0.5)
+
+    # -- X / Y / W / H of the right panel ------------------------------------------------------------------------------------
+    def numbers(self, w):
+        shots.settle(3)
+        return [round(w.design.fields[k].value(), 2) for k in "XYWH"]
+
+    def frame(self, s, gid):
+        """(left, top, width, height) of the group's frame as it is when not turned, about its middle."""
+        b = next(b for b in document.boxes(s.level()) if b.clip["id"] == gid)
+        a, c, d, e = b.outline()
+        w, h = (c - a), (e - a)
+        w, h = math.hypot(w.x(), w.y()), math.hypot(h.x(), h.y())
+        m = (a + d) / 2
+        return [m.x() - w / 2, m.y() - h / 2, w, h]
+
+    def near(self, a, b, delta=0.05):
+        for x, y in zip(a, b):
+            self.assertAlmostEqual(x, y, delta=delta, msg=f"{a} {b}")
+
+    def grouped(self):
+        w, s = self.demo()
+        self.pick(s, "Rectangle", "Ellipse")
+        w.layer_action("group")
+        return w, s, s.selected_clips()[0]["id"]
+
+    def test_the_panel_shows_what_is_in_it(self):
+        w, s, gid = self.grouped()
+        l, t, r, b = document.extents([next(b for b in document.boxes(s.level()) if b.clip["id"] == gid)])
+        at = [l, t, r - l, b - t]
+        self.near(self.numbers(w), at)
+        for deg in (90.0, 45.0, 180.0):                                  # (turned about its middle: it is where it was, as big)
+            s.apply("x", lambda lvl: edit.set_param(lvl, gid, "transform", "rotation", deg))
+            self.near(self.numbers(w), at)
+        s.apply("x", lambda lvl: (edit.set_param(lvl, gid, "transform", "rotation", 0.0), edit.set_param(lvl, gid, "transform", "scale", 1.5)))
+        self.near(self.numbers(w), [l - at[2] / 4, t - at[3] / 4, at[2] * 1.5, at[3] * 1.5])
+        css = w.design.css_of(s.selected_clips()[0])
+        self.assertIn(f"width: {round(at[2] * 1.5)}px;", css)
+        self.assertIn(f"left: {round(l - at[2] / 4)}px;", css)
+
+    def test_a_number_typed_is_where_and_how_big_it_is(self):
+        for tf in ({}, {"rotation": 30.0, "scale": 0.8}, {"rotation": -70.0, "pivot_x": 0.0, "pivot_y": 0.0, "flip_h": True}):
+            with self.subTest(tf):
+                w, s, gid = self.grouped()
+                s.apply("x", lambda lvl: edit.find(lvl, gid)[1]["transform"].update(tf))
+                shots.settle(3)
+                x, y, wide, high = self.frame(s, gid)
+                n = len(s.history.undo_stack)
+                w.design.set_value("X", 300)
+                self.near(self.frame(s, gid), [300, y, wide, high])
+                w.design.set_value("Y", 150)
+                self.near(self.frame(s, gid), [300, 150, wide, high])
+                w.design.set_value("W", wide * 0.5)                      # (its proportions kept, its middle where it is)
+                self.near(self.frame(s, gid), [300 + wide / 4, 150 + high / 4, wide / 2, high / 2])
+                w.design.set_value("H", high)
+                self.near(self.frame(s, gid), [300, 150, wide, high], 0.1)
+                self.near(self.numbers(w), [300, 150, wide, high], 0.1)
+                self.assertEqual(len(s.history.undo_stack), n + 4)
+
+    def test_a_hidden_one_too(self):
+        w, s, gid = self.grouped()
+        was = self.numbers(w)
+        s.apply("x", lambda lvl: edit.find(lvl, gid)[0].update(hidden=True))
+        s.select({gid}, gid)
+        self.near(self.numbers(w), was)
+
+    def test_after_a_corner_was_dragged(self):
+        """(which writes both scales, still tied)"""
+        w, s, gid = self.grouped()
+        s.apply("x", lambda lvl: edit.find(lvl, gid)[1]["transform"].update(scale=1.2, scale_y=1.2))
+        x, y, wide, high = self.frame(s, gid)
+        w.design.set_value("W", wide / 2)
+        self.near(self.frame(s, gid)[2:], [wide / 2, high / 2])
+
+    def test_a_group_in_a_group(self):
+        w, s, gid = self.grouped()
+        out = s.apply_root("x", lambda root, lvl: edit.make_group(root, lvl, [gid, named(lvl, "Title")["id"]]))
+        s.select({gid}, gid)
+        was = self.numbers(w)
+        w.design.set_value("X", was[0] + 40)
+        self.near(self.numbers(w), [was[0] + 40] + was[1:])
+        self.assertIsNotNone(out)
+
+    def test_a_layer_has_the_numbers_it_had(self):
+        w, s = self.demo()
+        (rid,) = self.pick(s, "Rectangle")
+        s.apply("x", lambda lvl: edit.set_param(lvl, rid, "transform", "rotation", 30.0))
+        b = next(b for b in document.boxes(s.level()) if b.clip["id"] == rid)
+        self.near(self.numbers(w), [b.cx - b.w / 2, b.cy - b.h / 2, b.w, b.h])
+        w.design.set_value("X", 77)
+        self.near(self.numbers(w)[:1], [77])
 
 
 if __name__ == "__main__":

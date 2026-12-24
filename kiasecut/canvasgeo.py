@@ -175,6 +175,23 @@ class Box:
         """The corners of its frame, turned as it is, on the preview's canvas."""
         return self.corners()
 
+    def frame_middle(self, kx=1.0, ky=1.0):
+        """The middle of its frame - scaled kx x ky more about (cx, cy) - in the canvas its values are in."""
+        c, s, x, y = math.cos(self.rot), math.sin(self.rot), self.mx * kx, self.my * ky
+        return QPointF(self.cx + x * c - y * s, self.cy + x * s + y * c)
+
+    def frame(self):
+        """(left, top, width, height) of its frame there, turned back upright about its middle."""
+        m = self.frame_middle()
+        return m.x() - self.fw / 2, m.y() - self.fh / 2, self.fw, self.fh
+
+    def sized(self, kx, ky):
+        """{x, y} that leave the middle of its frame where it is when it is scaled kx x ky more."""
+        d = self.frame_middle() - self.frame_middle(kx, ky)
+        dx, dy = project.pivot_shift(project.placed_tf(self.clip, self.t, self.W, self.H), self.t, self.W, self.H,
+                                     scale=self.s * kx, scale_y=self.sy * ky)
+        return {"x": self.x_at(self.cx + d.x(), dx), "y": self.y_at(self.cy + d.y(), dy)}
+
     def spot(self, gx, gy):
         """The corner / edge middle / middle (gx, gy: -1 / 0 / 1) of what is framed, in its own frame (centre origin, unscaled, y down)."""
         return QPointF(gx * self.bw / 2, gy * self.bh / 2)
@@ -263,9 +280,8 @@ class Box:
 
     def rot_handle(self, k):
         """Canvas point of the rotation handle (above the top edge; k = canvas px per screen px)."""
-        c, s = math.cos(self.rot), math.sin(self.rot)
-        up = QPointF(s, -c)
-        return QPointF(self.cx + self.mx * c - self.my * s, self.cy + self.mx * s + self.my * c) + up * (self.fh / 2 + ROT_PX * k)
+        up = QPointF(math.sin(self.rot), -math.cos(self.rot))
+        return self.frame_middle() + up * (self.fh / 2 + ROT_PX * k)
 
 
 class CanvasFrame:
