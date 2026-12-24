@@ -12,6 +12,7 @@ It looks and works as KiaseCut's node editor (and qpwgraph-kc, whose behaviours 
     Shift+D duplicate, Ctrl+C / V, G grab, Ctrl+J frame, Home show all
 """
 import math
+import time
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QPainter, QPainterPath, QPainterPathStroker, QPen, QPolygonF
@@ -1523,6 +1524,7 @@ class SoundNodeEditor(QWidget):
     def add_menu(self, global_pos, scene_pos, feed=None, into=None, on_link=None, auto=False):
         menu = Menu(self)
         self.view.drag = None
+        opened = time.monotonic_ns()                        # (this opening of the menu, for the undo step; not the menu: pick would hold it for good)
 
         def pick(kind):
             feed_, on_link_ = feed, on_link                 # (assigned below: not the outer names)
@@ -1534,7 +1536,7 @@ class SoundNodeEditor(QWidget):
                 node = self.graph()["nodes"][after[0]]
                 x, y = node["x"] + self.view.nodes[after[0]].w + 2 * GRID, node["y"]
                 feed_, on_link_ = (None, after[2]) if after[2] else (after[1], None)
-            key = ("snode-add", id(menu), kind)
+            key = ("snode-add", opened, kind)
             made = self.edit("新增節點", soundedit.add_node, kind, round(x / GRID) * GRID, round(y / GRID) * GRID,
                              feed_, into, on_link_, merge=key)
             if made:

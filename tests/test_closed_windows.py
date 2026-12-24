@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEvent, QPoint, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMainWindow, QMenu, QPushButton  # noqa: E402
 
-from kiasecut.ui import closedwindows, winmenu  # noqa: E402
+from kiasecut.ui import closedwindows, searchbox, winmenu  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
@@ -117,6 +117,22 @@ class ClosedWindowsTests(unittest.TestCase):
         settle()
         self.assertEqual(names(self.win), ["attribute", "button", "not run"])
         self.assertEqual(len(self.kept.actions()), 2)
+
+    def test_a_context_menu_with_a_search_box_is_deleted(self):
+        def run():
+            m = winmenu.Menu(self.win)
+            m.setObjectName("search")
+            box = searchbox.SearchBox(m, lambda _p: None)
+            box.add("", "mix", "mix")
+            box.groups.append(m.addAction("category"))
+            QTimer.singleShot(0, lambda: box.search.setText("m"))
+            QTimer.singleShot(50, m.close)
+            m.exec(QPoint(5, 5))
+        run()
+        settle()
+        self.assertEqual(closedwindows.sweep(), 1)
+        settle()
+        self.assertEqual(names(self.win), [])
 
     def test_a_dialog_s_own_children_go_with_it_and_a_sweep_with_nothing_to_do_is_harmless(self):
         d = self.opened("with child")
