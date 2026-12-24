@@ -809,6 +809,25 @@ def store(tracks, s, held, W, H, fps, matte=None, level=False):
     return changed
 
 
+def _inside_out(comps):
+    """[(id, compound)] of all but the groups', a component with a layout before what shows it: that one goes by its size."""
+    out, seen = [], set()
+
+    def visit(kid):
+        comp = comps.get(kid)
+        if comp is None or kid in seen or comp.get("canvas") == "parent":
+            return
+        seen.add(kid)
+        for c in (c for tr in project.all_tracks(comp.get("tracks") or ()) for c in tr["clips"] if c.get("type") == "compound"):
+            for k in (c.get("compound_id"), *(c.get("variant_comps") or ())):
+                if on(comps.get(k)):
+                    visit(k)
+        out.append((kid, comp))
+    for kid in comps:
+        visit(kid)
+    return out
+
+
 def settle(root):
     """After an edit: every layout of these rules in project root stored in its layers. Whether anything changed. (A project
     with none: one look at each compound.)"""
@@ -834,9 +853,7 @@ def settle(root):
                 if on(comp):
                     changed |= store(comp["tracks"], settings(comp), comp["auto_layout"], W, H, fps, comp.get("matte"))
     with textvars.rate_at(fps):
-        for kid, comp in list(comps.items()):
-            if comp.get("canvas") == "parent":
-                continue
+        for kid, comp in _inside_out(comps):
             W, H = comp.get("width") or root.get("width") or 1920, comp.get("height") or root.get("height") or 1080
             if on(comp) and not comp.get("component"):       # (nothing would lay it out: its layers could not be moved)
                 _take_off(comp, {}, H)
@@ -857,6 +874,8 @@ def _resize(root, kid, comp, W, H, w, h):
         for key in ("scale", "scale_y"):
             if key in c["transform"]:
                 c["transform"][key] = edit._times(c["transform"][key], k)
+        if "base" in (c.get("layout") or {}) and "scale" in c["transform"]:      # (in a layout: how big it counts there goes with it)
+            c["layout"]["base"] = [round(v * k, 6) for v in base_of(c)]
 
 
 def _settle_component(root, kid, comp, W, H, fps):

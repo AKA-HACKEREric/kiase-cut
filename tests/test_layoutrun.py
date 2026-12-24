@@ -756,6 +756,72 @@ class ComponentTests(Case):
         self.assertAlmostEqual(canvasgeo.Box(c, W, H, 0).w, seen + 80, delta=1.0)
 
 
+class ComponentInALayoutTests(Case):
+    """A component with a layout of its own, in another layout: changed, it takes the room it needs there at that very edit."""
+
+    def component(self, *ids, **s):
+        def fn(root):
+            c = edit.make_compound(root, root, list(ids), component=True)
+            c["compound"]["auto_layout"] = {"basis": "own", "dir": "row", "gap": 10.0, "size": ["hug", "hug"], **s}
+            return c["id"]
+        return self.do(fn)
+
+    def layer(self, cid):
+        """The layer cid of any compound of the project."""
+        return next(c for comp in self.p["compounds"].values() for tr in comp["tracks"] for c in tr["clips"] if c["id"] == cid)
+
+    def fresh(self):
+        """Nothing is left for another edit to put right."""
+        before = project.dumps(self.p)
+        self.do(lambda root: None)
+        self.assertEqual(project.dumps(self.p), before)
+
+    def test_its_neighbour_makes_room_at_the_edit(self):
+        box, a = shape(self.p, 80, 80), shape(self.p, 400, 160)              # (top first: the component, the box)
+        cid = self.component(a["id"])
+        self.lay(box, edit.find(self.p, cid)[1], at=[760.0, 460.0])
+        was = self.at(0)
+        self.assertEqual((was[cid], was[box["id"]]), ((760.0, 460.0, 1160.0, 620.0), (1170.0, 460.0, 1250.0, 540.0)))
+        self.do(lambda root: self.layer(a["id"])["asset"].update(w=1069.0))
+        now = self.at(0)
+        self.assertEqual((now[cid], now[box["id"]]), ((760.0, 460.0, 1829.0, 620.0), (1839.0, 460.0, 1919.0, 540.0)))
+        self.fresh()
+        self.h.undo()
+        self.h.undo()
+        self.assertEqual(self.at(0), was)
+
+    def test_its_words_changed(self):
+        back, t = shape(self.p, 50, 50), words(self.p, "one")
+        back["layout"] = {"absolute": True, "w": "fill", "h": "fill"}
+        cid = self.component(back["id"], t["id"], pad=[10, 20, 10, 20])
+        box = shape(self.p, 80, 50)
+        self.lay(edit.find(self.p, cid)[1], box, at=[100.0, 500.0], dir="column")
+        for text in ("one and many more words", "1", "one and"):
+            self.do(lambda root: self.layer(t["id"])["text"].update(content=text))
+            now, comp = self.at(0), edit.find(self.p, cid)[1]["compound"]
+            self.assertAlmostEqual(now[cid][2] - now[cid][0], comp["width"], delta=0.2)
+            self.assertAlmostEqual(now[cid][0], 100, delta=0.2)
+            self.assertAlmostEqual(now[cid][1] - now[box["id"]][3], 10, delta=0.2)
+            self.fresh()
+
+    def test_components_in_components(self):
+        """The one inside first, whatever order the project has them in; shown smaller, it takes less room."""
+        for turned in (False, True):
+            self.setUp()
+            box, a, b = shape(self.p, 80, 50), shape(self.p, 100, 50), shape(self.p, 60, 50)
+            inner = self.component(a["id"])
+            self.do(lambda root: edit.find(root, inner)[1]["transform"].update(scale=edit.find(root, inner)[1]["transform"]["scale"] / 2))
+            outer = self.component(inner, b["id"])
+            self.lay(box, edit.find(self.p, outer)[1])
+            if turned:
+                self.p["compounds"] = dict(reversed(self.p["compounds"].items()))
+                project.link(self.p)
+            self.assertEqual([self.at(0)[k][::2] for k in (outer, box["id"])], [(100.0, 220.0), (230.0, 310.0)])        # (60 + 10 + 100 / 2)
+            self.do(lambda root: self.layer(a["id"])["asset"].update(w=300.0))
+            self.assertEqual([self.at(0)[k][::2] for k in (outer, box["id"])], [(100.0, 320.0), (330.0, 410.0)])
+            self.fresh()
+
+
 class LeavingTests(Case):
     """What was laid out becomes something no layout goes with - 畫布：自己的大小, 轉回複合片段, a group put back from the Library: the
     layout is taken away, and its layers stay where they were seen."""
