@@ -14,7 +14,7 @@ from kiasecut.session import OPEN_PREFIX
 from kiasecut.ui.main_window import MainWindow
 from kiasecut.ui.window_common import too_new_box
 
-from . import feeds, pack, scenes, show, texts
+from . import feeds, follow, pack, scenes, show, texts
 from .editor import server_name
 
 WRITE_MS = 250                             # an edit is written this long after the last one
@@ -71,6 +71,10 @@ class LiveWindow(MainWindow):
     feeds = None                           # OBS's sources (reach_obs)
     _sizer = None
 
+    def __init__(self, *args, **more):
+        self.teller = follow.Teller(self)  # (what is being changed, to OBS at once; before the window is made: it may ask for a picture)
+        super().__init__(*args, **more)
+
     def settings(self):
         return LiveSettings(super().settings(), QSettings("KiaseCut", "KiaseLive"))
 
@@ -101,6 +105,13 @@ class LiveWindow(MainWindow):
             a = QAction(tr(text), self)
             a.triggered.connect(lambda *_a, fn=fn: fn())
             m.insertAction(first, a)
+        view = next(a.menu() for a in self.menuBar().actions() if a.text() == tr("檢視(&V)"))
+        self.editing_action = QAction(tr("在 OBS 顯示編輯畫面"), self, checkable=True)
+        self.editing_action.setChecked(str(self.settings().value("show_editing", "true")).lower() in ("true", "1"))
+        self.editing_action.toggled.connect(self.show_editing)
+        view.insertAction(view.actions()[0], self.editing_action)
+        self.teller.show(self.editing_action.isChecked())
+        self.teller.watch(self.preview)
         for menu in [a.menu() for a in self.menuBar().actions() if a.menu()]:
             after = [a for a in menu.actions() if a.text() == tr("新增文字")]
             if after:
@@ -243,6 +254,26 @@ class LiveWindow(MainWindow):
                 if clocks and show.is_still(dict(v, tracks=tracks), clocks):
                     v["live_fps"] = show.clock_fps(clocks)
         return v
+
+    def show_editing(self, on):
+        """在 OBS 顯示編輯畫面: the frame and handles of what is selected, and the caret of words being typed, are in OBS's picture too."""
+        self.settings().setValue("show_editing", "true" if on else "false")
+        self.editing_action.setChecked(on)
+        self.teller.show(on)
+
+    def push_view(self):
+        super().push_view()
+        self.teller.tell()
+
+    def rebuild(self, changed=True):
+        super().rebuild(changed)
+        self.teller.tell()
+
+    def take_commit(self, items, source):
+        if super().take_commit(items, source):
+            return True
+        self.teller.committed(items)
+        return False
 
     def changeEvent(self, e):
         super().changeEvent(e)
@@ -389,6 +420,7 @@ class LiveWindow(MainWindow):
             self._writer and self._writer.start(2000)    # (once more: another program may have had the file)
             return False
         self._dirty = False
+        self.teller.wrote(self.path)
         return True
 
     def save_project(self, save_as=False):
@@ -427,6 +459,13 @@ class LiveWindow(MainWindow):
             if not s.canReadLine():
                 return
             ask = json.loads(bytes(s.readLine().data()).decode("utf-8"))
+            if ask.get("watch"):           # (a source's helper: it stays, and is told what is being changed)
+                s.readyRead.disconnect(read)
+                if ask["watch"] == follow.SPEAKS:
+                    self.teller.add(s)
+                else:                      # (an OBS still open from before an update)
+                    s.disconnectFromServer()
+                return
             s.write(b"ok\n")
             s.flush()
             s.disconnectFromServer()

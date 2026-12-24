@@ -4,6 +4,7 @@ from kiasecut import i18n
 EN = {
     "匯入場景…": "Import scene…",
     "匯出場景…": "Export scene…",
+    "在 OBS 顯示編輯畫面": "Show editing in OBS",
     "匯入場景": "Import scene",
     "匯出場景": "Export scene",
     "undo|匯入場景": "Import scene",
