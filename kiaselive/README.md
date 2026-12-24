@@ -51,9 +51,12 @@
 
 ## 編譯和安裝
 
+先開過一次 KiaseCut，關掉 OBS，然後在 repo 的資料夾裡執行 `install_kiaselive.bat`（Linux：`./install_kiaselive.sh`），
+它會編譯並裝進 OBS。移除：後面加 `remove`。下面是分開做的步驟。
+
 ### Windows
 
-需要 Visual Studio 2022（C++），和跟你的 OBS 同版本的 OBS 原始碼（只用到標頭檔）：
+需要 Visual Studio 2022（C++），和跟你的 OBS 同版本的 OBS 原始碼（只用到標頭檔；`install_kiaselive.bat` 會自己抓）：
 
     git clone --depth 1 -b 32.2.2 https://github.com/obsproject/obs-studio.git
     kiaselive\plugin\build.bat OBS原始碼 "C:\Program Files\obs-studio" out\kiaselive
