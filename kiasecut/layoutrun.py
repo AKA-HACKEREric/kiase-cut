@@ -717,13 +717,14 @@ def layer_at(root, level, cid, x, y, t_us):
     return None
 
 
-def swap(root, level, a, b):
-    """Layers a and b of one layout change places: the tracks they are on do, with whatever else is on them."""
+def put_at(root, level, a, b):
+    """Layer a goes to the place of layer b of the same layout, and those from there to where it was move up by one: its track does,
+    with whatever else is on it."""
     from . import edit
     comp = Home(root, level, a, 0).comp
     ids = [t["id"] for t in reversed(comp["tracks"]) if t["kind"] != "audio"] + [t["id"] for t in comp["tracks"] if t["kind"] == "audio"]
     i, j = (ids.index(edit.find(level, cid)[0]["id"]) for cid in (a, b))
-    ids[i], ids[j] = ids[j], ids[i]
+    ids.insert(j, ids.pop(i))
     edit.set_track_order(comp, ids)
     return True
 

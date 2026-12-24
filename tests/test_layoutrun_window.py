@@ -219,7 +219,7 @@ class SectionTests(WindowTests):
     def boxes_of(self, cid):
         return next(b for b in self.win.preview.visible_boxes() if b.clip["id"] == cid)
 
-    def test_dragged_onto_another_they_change_places(self):
+    def test_dragged_onto_another_it_goes_there(self):
         gid, ids = self.three()
         self.rows.add([gid])
         order = lambda: sorted(ids, key=lambda cid: self.ext(cid)[0])
@@ -227,8 +227,8 @@ class SectionTests(WindowTests):
         x = self.ext(first)[0]
         held = self.drag(first, 0, 0, to=third)
         self.assertGreater(held.cx, self.ext(third)[0] - 40)                      # (it went along with the pointer)
-        self.assertEqual(order(), [third, second, first])
-        self.assertEqual(self.ext(third)[0], x)
+        self.assertEqual(order(), [second, third, first])
+        self.assertEqual(self.ext(second)[0], x)
         self.assertFalse(any(self.clip(cid)["transform"].get("lay_x") for cid in ids))
         self.win.do_undo()
         self.assertEqual(order(), [first, second, third])

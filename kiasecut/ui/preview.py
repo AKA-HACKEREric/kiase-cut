@@ -3679,7 +3679,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.setCursor(cur)
 
     def _drop_laid(self, d, live):
-        """A drag of layers an 自動排版 places ends: they go back to their places - one alone changes places with the one it was let go on
+        """A drag of layers an 自動排版 places ends: they go back to their places - one alone to the place of the one it was let go on
         (layoutDropped) - and the others dragged with them stay where they were put. False: none of them is."""
         boxes = d.get("boxes") or [d["box"]]
         laid = [b for b in boxes if layoutrun.relative(b.clip)]

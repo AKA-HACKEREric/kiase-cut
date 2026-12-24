@@ -10,7 +10,7 @@ from .layoutfields import LayerFields, LayoutFields
 
 US = 1_000_000
 ADD, REMOVE, CHANGE = N_("加入自動排版"), N_("移除自動排版"), N_("自動排版")
-SWAP = N_("調換圖層順序")
+ORDER = N_("圖層順序")
 
 
 class LayoutControl(QObject):
@@ -165,7 +165,7 @@ class LayoutControl(QObject):
         return {"lay_" + k: round(vals[k] - at, 6) for k, at in zip(("x", "y"), place) if k in vals and at is not None}
 
     def dropped(self, cid, at):
-        """Layer cid was dragged and let go at `at` (px of its group's canvas): it changes places with the layer there, or goes back."""
+        """Layer cid was dragged and let go at `at` (px of its group's canvas): it goes to the place of the layer there, or back to its own."""
         win = self.win
         try:
             other = layoutrun.layer_at(win.proj, win.container(), cid, at.x(), at.y(), win.playhead_us())
@@ -173,7 +173,7 @@ class LayoutControl(QObject):
             other = None
         win.cancel_live("preview")
         if other is not None:
-            win.apply_root(SWAP, lambda root: layoutrun.swap(root, win.container(root), cid, other))
+            win.apply_root(ORDER, lambda root: layoutrun.put_at(root, win.container(root), cid, other))
 
     # -- the edits ---------------------------------------------------------------------------------------------------------
     def _apply(self, label, fn, merge=None, select=None):

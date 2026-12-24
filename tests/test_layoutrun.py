@@ -243,8 +243,9 @@ class OffsetTests(Case):
             self.assertNotIn("lay_x", c["transform"])
 
 
-class SwapTests(Case):
-    def test_two_change_places(self):
+class OrderTests(Case):
+    def test_one_takes_the_place_of_another(self):
+        """It goes where the other is, and those between move up by one - the way it came from."""
         a, b, c = shape(self.p, 100, 50), shape(self.p, 80, 50), shape(self.p, 60, 50)
         late = shape(self.p, 40, 50, start=2 * S, long=S)                # (on the first one's track, later)
         c["duration_us"] = S
@@ -258,8 +259,12 @@ class SwapTests(Case):
         self.assertEqual(layoutrun.layer_at(self.p, self.p, c["id"], x, y, t), a["id"])
         self.assertIsNone(layoutrun.layer_at(self.p, self.p, c["id"], 900, 900, t))
         self.assertIsNone(layoutrun.layer_at(self.p, self.p, c["id"], 105, 225, t))         # (itself)
-        self.do(lambda root: layoutrun.swap(root, root, c["id"], a["id"]))
-        self.assertEqual((order(0), order(75)), ([a["id"], b["id"], c["id"]], [a["id"], b["id"], late["id"]]))
+        self.do(lambda root: layoutrun.put_at(root, root, c["id"], a["id"]))          # (the first onto the last)
+        self.assertEqual((order(0), order(75)), ([b["id"], a["id"], c["id"]], [b["id"], a["id"], late["id"]]))
+        self.do(lambda root: layoutrun.put_at(root, root, c["id"], b["id"]))          # (the last onto the first)
+        self.assertEqual(order(0), [c["id"], b["id"], a["id"]])
+        self.do(lambda root: layoutrun.put_at(root, root, c["id"], b["id"]))          # (onto the next one)
+        self.assertEqual(order(0), [b["id"], c["id"], a["id"]])
         self.h.undo()
         self.assertEqual(order(0), [c["id"], b["id"], a["id"]])
 
