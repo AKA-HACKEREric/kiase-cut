@@ -3,7 +3,8 @@
 A group's own picture is the whole canvas, so without a pivot (transform.pivot_x / pivot_y) it turns and scales about the canvas's
 middle, and what is in a corner is thrown out of the picture. place() gives a group just made (edit.make_group) the middle of the
 outline of what shows in it at the playhead - the outline the preview draws round it (canvasgeo.layer_box); when nothing does, each
-layer counts where it is at its moment nearest to that. A new group is not turned nor scaled, so nothing moves.
+layer counts where it is at its moment nearest to that. A new group is not turned nor scaled, so nothing moves. The groups an
+importer makes (SVG, Lunacy) get theirs the same way: place_made().
 
 move() puts the pivot of a group that is there anywhere (to_middle(): in the middle) and changes its position by what that would
 move the picture by: exact at the playhead, and all through when its turn and size have no keyframes. Clips bound to the group go by
@@ -57,6 +58,18 @@ def place(root, level, gid, at_us=None):
     if at is not None:
         g["transform"].update(zip(PIVOT, at))
     return g
+
+
+def place_made(root, tracks, W, H):
+    """place() for every group in tracks (of a W x H canvas) and in those: what an importer has just made of a file - none of them
+    turned or scaled, each as it is at its start."""
+    for t in tracks:
+        for g in t["clips"]:
+            if project.is_group(g):
+                place_made(root, g["tracks"], W, H)
+                at = middle(root, g, W, H, 0)
+                if at is not None:
+                    g["transform"].update(zip(PIVOT, at))
 
 
 def to_middle(root, level, gid, at_us):

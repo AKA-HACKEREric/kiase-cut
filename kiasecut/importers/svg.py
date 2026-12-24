@@ -23,7 +23,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QImage, QPainter, QPainterPath, QPainterPathStroker, QTransform
 
-from .. import assets, components, edit, library, project, render, svgimage, vector
+from .. import assets, components, edit, grouppivot, library, project, render, svgimage, vector
 from ..i18n import tr
 
 MAX_SHAPES = 2000                 # (more would not be edited one by one, and each is a layer)
@@ -917,7 +917,9 @@ def expand(root, level, clip_id, media_dir):
     c.update(type="group", source_start_us=0, matte=dict(project.GROUP_MATTE_DEFAULT), tracks=tracks)
     project.adopt_groups(root, [{"clips": [c]}])
     project.link(root)
-    return edit.find(level, clip_id)[1], reader.kept, left
+    c = edit.find(level, clip_id)[1]
+    grouppivot.place_made(root, c["tracks"], W, H)           # (the file's own groups; the clip goes on turning about the picture's middle)
+    return c, reader.kept, left
 
 
 def expand_many(root, level, clip_ids, media_dir):
