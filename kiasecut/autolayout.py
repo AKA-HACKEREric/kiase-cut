@@ -41,6 +41,29 @@ def settings(holder):
     return out
 
 
+def change(s, key, v):
+    """A setting of the stored settings s made v: dir, gap, spread, w, h, "pad:i", "align:i", "size:i"."""
+    if key.startswith(("pad:", "align:", "size:")):
+        name, i = key.split(":")
+        base = {"pad": [0.0, 0.0, 0.0, 0.0], "align": ["start", "start"], "size": ["hug", "hug"]}[name]
+        arr = list(s.get(name) or base)
+        arr[int(i)] = v
+        s[name] = arr
+    else:
+        s[key] = v
+    if key.startswith("size:") and v == "fixed":
+        s.setdefault("w", 100.0)
+        s.setdefault("h", 100.0)
+
+
+def change_layer(c, key, v):
+    """Layer c's own way in its layout: w / h ("fixed" / "fill"), absolute."""
+    own = c.setdefault("layout", {})
+    own[key] = v
+    if not any(own.values()) or own == {"w": "fixed", "h": "fixed"}:
+        c.pop("layout", None)
+
+
 def has(tracks, _depth=0):
     """Whether anything in tracks (groups inside too) has an auto layout."""
     if _depth > 12:

@@ -29,7 +29,7 @@ from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QPainter, Q
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QStackedWidget, QTextEdit, QWidget)
 
-from kiasecut import assets, edit, fonts, fx, gpu, library, project, recovery, shortcuts, theme
+from kiasecut import assets, autolayout, edit, fonts, fx, gpu, library, project, recovery, shortcuts, theme
 from kiasecut.i18n import N_, tr
 from kiasecut.ui import look, pentool
 from kiasecut.ui.docks import Panels, Spec
@@ -2616,18 +2616,7 @@ class DesignWindow(QMainWindow):
         gid = g["id"] if g is not None else None
 
         def fn(lvl):
-            st = (edit.find(lvl, gid)[1]["compound"] if gid else lvl)["auto_layout"]
-            if key.startswith(("pad:", "align:", "size:")):
-                name, i = key.split(":")
-                base = {"pad": [0.0, 0.0, 0.0, 0.0], "align": ["start", "start"], "size": ["hug", "hug"]}[name]
-                arr = list(st.get(name) or base)
-                arr[int(i)] = v
-                st[name] = arr
-            else:
-                st[key] = v
-            if key.startswith("size:") and v == "fixed":
-                st.setdefault("w", 100.0)
-                st.setdefault("h", 100.0)
+            autolayout.change((edit.find(lvl, gid)[1]["compound"] if gid else lvl)["auto_layout"], key, v)
             return True
         return self.session.apply("自動排版", fn, merge=f"layout:{gid}:{key}")
 
@@ -2651,11 +2640,7 @@ class DesignWindow(QMainWindow):
         cid = clips[0]["id"]
 
         def fn(lvl):
-            c = edit.find(lvl, cid)[1]
-            own = c.setdefault("layout", {})
-            own[key] = v
-            if not any(own.values()) or own == {"w": "fixed", "h": "fixed"}:
-                c.pop("layout", None)
+            autolayout.change_layer(edit.find(lvl, cid)[1], key, v)
             return True
         return self.session.apply("自動排版", fn)
 
