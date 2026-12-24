@@ -84,10 +84,7 @@ class NewGroup(Case):
         p, _pv = scene(*CORNER, (1500, 900))
         edit.find(p, "k2")[0]["hidden"] = True
         g = edit.make_group(p, p, ["k0", "k1", "k2"])
-        # (the group's own tracks are new ones, shown: it counts there as it is seen there)
-        self.assertEqual([bool(t.get("hidden")) for t in g["tracks"]], [False] * 3)
-        g["tracks"][2]["hidden"] = True
-        grouppivot.place(p, p, g["id"], 0)
+        self.assertEqual([bool(t.get("hidden")) for t in g["tracks"]], [False, False, True])
         g["transform"]["rotation"] = 90.0
         self.same(middle(extents(p, g["id"])), (300.0, 200.0))
 

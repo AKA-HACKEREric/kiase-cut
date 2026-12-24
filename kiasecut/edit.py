@@ -3292,7 +3292,8 @@ def make_group(root, level, clip_ids):
     """Put clips of the open level into a new group (Ctrl+G) and return it: it spans them, sits on the topmost picture
     track they used (or a new one above it when that has no room; with only sounds, a new top picture track), and the
     tracks they were on come along, in order - their clips keep their places on the canvas and in time. Sounds come
-    along on sound tracks of the group (version 6). It turns and scales about the middle of what shows in it at the playhead
+    along on sound tracks of the group (version 6). What was on a hidden track stays hidden: its track in the group is - or, when
+    all of the pictures are, the group's own. It turns and scales about the middle of what shows in it at the playhead
     (grouppivot.py)."""
     from . import grouppivot
     picked = [find(level, cid) for cid in dict.fromkeys(clip_ids)]
@@ -3309,6 +3310,8 @@ def make_group(root, level, clip_ids):
     s0 = min(c["start_us"] for _, c in picked)
     span = max(end(c) for _, c in picked) - s0
     used = [t for t in holder if any(t is tt for tt, _ in picked)]           # bottom first
+    pics = [t for t in used if t["kind"] == "video"]
+    dark = bool(pics) and all(t.get("hidden") for t in pics)
     inner = []
     for t in used:
         moved = [c for c in t["clips"] if c["id"] in ids]
@@ -3316,18 +3319,17 @@ def make_group(root, level, clip_ids):
         for c in moved:
             c["start_us"] -= s0
         inner.append({"id": "g" + uuid.uuid4().hex[:8], "kind": t["kind"], "name": t.get("name") or t["kind"],
-                      "clips": moved})
+                      "clips": moved, **({"hidden": True} if t["kind"] == "video" and t.get("hidden") and not dark else {})})
     n = sum(1 for c in project.walk_clips(level["tracks"]) if project.is_group(c)) + 1
     group = {"id": new_clip_id(), "type": "group", "name": tr("群組 {n}").format(n=n), "start_us": int(s0), "duration_us": int(span),
              "source_start_us": 0, "tracks": inner, "matte": dict(GROUP_MATTE_DEFAULT),
              "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
-    top = next((t for t in reversed(used) if t["kind"] == "video"), None)
-    if top is None or free_range(top, s0, s0 + span) is None:
-        pics = [t for t in used if t["kind"] == "video"]       # (above the topmost picture track it used, else on top of the pictures)
+    top = next((t for t in reversed(pics) if bool(t.get("hidden")) == dark), None)
+    if top is None or free_range(top, s0, s0 + span) is None:  # (above the topmost picture track it used, else on top of the pictures)
         at = holder.index(pics[-1]) + 1 if pics else next((i for i, x in enumerate(holder) if x["kind"] == "audio"), len(holder))
         n = sum(1 for t in holder if t["kind"] == "video") + 1
         top = {"id": "g" + uuid.uuid4().hex[:8] if outer is not None else new_track_id(level), "kind": "video",
-               "name": f"video {n}", "clips": []}
+               "name": f"video {n}", "clips": [], **({"hidden": True} if dark else {})}
         holder.insert(at, top)
     top["clips"].append(group)
     _sort(top)
@@ -3337,7 +3339,7 @@ def make_group(root, level, clip_ids):
 
 def ungroup(root, level, group_id):
     """Take a group's clips out of it (Ctrl+Shift+G): onto tracks of the level around the
-    group's (one of their kind with room, going up from it, else a new one above), at the same
+    group's (one of their kind with room, going up from it, else a new one above; hidden ones on a hidden one), at the same
     times, with the group's position, scale and opacity folded into theirs. A turned group,
     or one whose transform has keyframes, is refused (that cannot be folded in exactly). Its content is a compound: the
     clips of the part it shows come out (copies when other clips still show the compound, else the very clips, and the
@@ -3406,14 +3408,16 @@ def ungroup(root, level, group_id):
                 ktf["scale"] = _map_value(sx, lambda v: v * gs)
                 ktf["opacity"] = _map_value(ktf.get("opacity", 1.0), lambda v: v * go)
         dst = None
+        dark = ct["kind"] != "audio" and bool(ct["clips"]) and bool(ct.get("hidden") or t.get("hidden"))
         for cand in holder[at:]:
-            if cand["kind"] == ct["kind"] and all(free_range(cand, k["start_us"], end(k)) is not None for k in ct["clips"]):
+            if cand["kind"] == ct["kind"] and (ct["kind"] == "audio" or bool(cand.get("hidden")) == dark) \
+                    and all(free_range(cand, k["start_us"], end(k)) is not None for k in ct["clips"]):
                 dst = cand
                 break
         if dst is None:
             n = sum(1 for x in holder if x["kind"] == ct["kind"]) + 1
             dst = {"id": "g" + uuid.uuid4().hex[:8] if outer is not None else new_track_id(level), "kind": ct["kind"],
-                   "name": ct.get("name") or f"{ct['kind']} {n}", "clips": []}
+                   "name": ct.get("name") or f"{ct['kind']} {n}", "clips": [], **({"hidden": True} if dark else {})}
             holder.insert(at + 1, dst)
         dst["clips"] += ct["clips"]
         _sort(dst)
@@ -3437,11 +3441,14 @@ def move_out_of_group(root, level, clip_ids):
     layoutrun.let_go(root, level, [c["id"] for _, c in picked])
     every = abs_starts(level)
     spaces = {id(c): _space(level, t, every[c["id"]]) for t, c in picked}    # (refused before anything changes)
+    dark = {id(c) for t, c in picked if t["kind"] != "audio" and _unseen(level, t)}
     out = []
     for t, c in picked:
         t["clips"].remove(c)
         c["start_us"] = every[c["id"]]
         dst = add_track(level, t["kind"])                         # (a picture on top of the pictures, a sound below the sounds)
+        if id(c) in dark:
+            dst["hidden"] = True
         dst["clips"].append(c)
         _refit(c, spaces[id(c)], [], _canvas(level))
         out.append(c)
@@ -3878,6 +3885,11 @@ def _groups_around(level, track):
     return out
 
 
+def _unseen(level, track):
+    """Whether what is on a track is hidden: by its own switch, or by that of a track a group round it is on."""
+    return any(t.get("hidden") for t in [track] + [find(level, g["id"])[0] for g in _groups_around(level, track)])
+
+
 def _space(level, track, t_us):
     """[(group (x, y, scale x, scale y), its anchored() move)] of the groups track is inside,
     innermost first: how a clip on it at level time t_us is placed on the level's canvas."""
@@ -3931,7 +3943,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
     group, the same on the canvas (the groups' places and sizes folded out of theirs and into
     the new one's) and in time; the group grows to take them in. track_id: a track of the group
     to put them on when there is room (else each goes on a track of its kind in the group with
-    room, going up, or on a new one on top); start_us: where the first of them starts, in the
+    room, going up, or on a new one on top - a hidden one for what is on a hidden track); start_us: where the first of them starts, in the
     level's time (else they keep their times). Returns the clips."""
     gt, g = find(level, group_id)
     if not project.is_group(g):
@@ -3993,6 +4005,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
         g["duration_us"] = hi - g0
         g["compound"]["duration_us"] = max(g["compound"].get("duration_us") or 0, ss + hi - g0)
     spaces = {id(c): _space(level, t, starts[c["id"]]) for t, c in picked}
+    unseen = {id(c) for t, c in picked if t["kind"] != "audio" and _unseen(level, t)}
     for t, c in picked:
         t["clips"].remove(c)
     out = []
@@ -4000,11 +4013,13 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
         c["start_us"] = starts[c["id"]] + shift - g0 + ss
         kind = "audio" if t["kind"] == "audio" else "video"
         want = next((x for x in g["tracks"] if x["id"] == track_id and x["kind"] == kind), None)
-        cands = ([want] if want else []) + [x for x in g["tracks"] if x["kind"] == kind]
+        dark = id(c) in unseen
+        cands = ([want] if want else []) + [x for x in g["tracks"] if x["kind"] == kind
+                                            and (kind == "audio" or bool(x.get("hidden")) == dark)]
         dst = next((x for x in cands if free_range(x, c["start_us"], end(c)) is not None), None)
         if dst is None:
             n = sum(1 for x in g["tracks"] if x["kind"] == kind) + 1
-            dst = {"id": "g" + uuid.uuid4().hex[:8], "kind": kind, "name": f"{kind} {n}", "clips": []}
+            dst = {"id": "g" + uuid.uuid4().hex[:8], "kind": kind, "name": f"{kind} {n}", "clips": [], **({"hidden": True} if dark else {})}
             first_sound = next((i for i, x in enumerate(g["tracks"]) if x["kind"] == "audio"), len(g["tracks"]))
             g["tracks"].insert(len(g["tracks"]) if kind == "audio" else first_sound, dst)
         dst["clips"].append(c)
