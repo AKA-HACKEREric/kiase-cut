@@ -116,6 +116,7 @@ class PlayWindow:
             self.subtitle_list.set_playhead(round(self.playhead_us()))
         if self.track_panel.isVisible():
             self.track_control.refresh()
+        self.text_nodes.refresh()
         if self.audio_page_open():
             self.audio_page.after_frame(img)
         sel = self.timeline.selected

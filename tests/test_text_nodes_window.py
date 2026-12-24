@@ -141,6 +141,35 @@ class WindowTests(unittest.TestCase):
         self.win.show_selection_props()
         self.assertTrue(nd.panel_btn.isEnabled())
 
+    def test_the_line_says_what_the_frame_shows(self):
+        line = lambda: (self.row.line.words, self.row.line.bad)
+        self.assertFalse(self.row.line.isVisibleTo(self.win.inspector))
+        self.row.button.click()
+        wait()
+        self.assertTrue(self.row.line.isVisibleTo(self.win.inspector))
+        self.assertEqual(line(), ("REC ", False))
+        t = self.add(type=ng.FILTER, ref=N + "time")
+        self.link(t, "output", "src", "frame")
+        for frame in (7, 31):
+            self.win.seek(frame)
+            wait(0.3)
+            self.assertEqual(line(), (str(frame), False))
+        self.win.nodes.disconnectRequested.emit(self.win.nodes.eid, "output", "src")
+        wait()
+        self.assertEqual(line(), ("輸出沒有接東西", True))
+        self.assertEqual(self.shown(), "REC ")
+        self.row.switch.click()
+        wait()
+        self.assertFalse(self.row.line.isVisibleTo(self.win.inspector))
+
+    def test_the_line_with_words_from_a_global_parameter(self):
+        self.row.button.click()
+        self.win.apply("x", lambda lvl: edit.find(lvl, self.id)[1].update(expr={"tvar:value.value": "7"}))
+        v = self.add(type=ng.PARAMS)
+        self.link(v, "output", "src", "value")
+        wait()
+        self.assertEqual(self.row.line.words, "7")
+
     def test_the_row_is_the_shown_text_s(self):
         """The inspector shows a form it made before: the row in it is the one that says how this text is."""
         self.row.switch.click()
