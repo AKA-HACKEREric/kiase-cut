@@ -483,13 +483,13 @@ class MenuPanel(QFrame):
         if not shiboken6.isValid(self):
             return
         self.hide()
-        for w in self.given:                          # (widgets of widget actions: given back, they are made once and shown many times)
+        for w in self.given:                          # (widgets of widget actions: given back to the menu, they are made once and shown many times)
             if shiboken6.isValid(w):
                 w.hide()
                 if w in self.pinned:
                     w.setMinimumWidth(0)
                     w.setMaximumWidth(16777215)
-                w.setParent(self.host)
+                w.setParent(self.menu if shiboken6.isValid(self.menu) else self.host)      # (not to the window: a closed menu that is laid out again shows them where they are)
         self.given, self.pinned = [], []
         self.deleteLater()
 
