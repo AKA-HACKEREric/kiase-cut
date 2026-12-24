@@ -102,15 +102,6 @@ def files(where):
 
 
 def prune(where, keep_n):
-    """Keep the newest keep_n autosaves - and every one a session may still need."""
-    keep = set()
-    for _p, data in recovery.sessions(where):
-        for t in data.get("tabs") or []:
-            if isinstance(t, dict) and t.get("autosave"):
-                keep.add(os.path.abspath(t["autosave"]))
-    for path in files(where)[max(1, int(keep_n)):]:
-        if os.path.abspath(path) not in keep:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+    """Keep the newest keep_n autosaves - and every one a session may still need, or that is the file of a tab it lists."""
+    recovery.remove_old(files(where), keep_n, [t.get(k) for _p, data in recovery.sessions(where) for t in data.get("tabs") or []
+                                               if isinstance(t, dict) for k in ("autosave", "path")])

@@ -20,7 +20,7 @@ from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox  # noqa: E402
 
-from kiasecut import gpu, project, renderexport  # noqa: E402
+from kiasecut import formats, gpu, project, renderexport  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
 from kiasecut.ui import main_window  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
@@ -128,7 +128,8 @@ class ExportPreviewTests(unittest.TestCase):
         rest()
 
     def held_export(self, fail=None):
-        """renderexport.export that stops after half the frames until self.go; fail: it then fails with that."""
+        """renderexport.export that stops after half the frames until self.go; fail: it then fails with that. One that
+        stops has begun its file (or its first picture), whether ffmpeg got as far or not."""
         real = renderexport._pictures
 
         def pictures(*a):
@@ -144,7 +145,13 @@ class ExportPreviewTests(unittest.TestCase):
                         raise RuntimeError(fail)
 
             a[14] = held
-            return real(*a)
+            try:
+                return real(*a)
+            except RuntimeError:
+                begun = self.shot(os.path.splitext(a[1])[0], 0) if a[2].kind == "sequence" else a[1]
+                with open(begun, "ab") as fh:
+                    fh.write(b"half a film")
+                raise
 
         patch = mock.patch.object(renderexport, "_pictures", pictures)
         patch.start()
@@ -285,6 +292,110 @@ class ExportPreviewTests(unittest.TestCase):
         self.assertIsNone(self.win.export_panel)
         self.assertEqual((asked, [b[0] for b in self.boxes]), ([], ["warning"]))
         self.assertEqual(os.path.getsize(self.picture), before)
+
+    def sequence(self, old):
+        """The export dialog answered with a picture sequence, its folder holding the first `old` pictures of an export made before;
+        the folder."""
+        folder = os.path.splitext(self.out)[0]
+        self.addCleanup(shutil.rmtree, folder, True)
+        os.makedirs(folder)
+        for i in range(old):
+            with open(self.shot(folder, i), "wb") as fh:
+                fh.write(b"old")
+        for name, fn in (("spec", lambda dlg: {"format": "png_seq", "audio": False}),
+                         ("format", lambda dlg: formats.get("png_seq"))):
+            patch = mock.patch.object(main_window.ExportDialog, name, fn)
+            patch.start()
+            self.addCleanup(patch.stop)
+        return folder
+
+    def shot(self, folder, i):
+        return os.path.join(folder, f"{os.path.basename(folder)}_{i:05d}.png")
+
+    def old_shots(self, folder):
+        """The numbers of the pictures that are still those of the export made before."""
+        out = []
+        for i in range(100):
+            if os.path.exists(self.shot(folder, i)):
+                with open(self.shot(folder, i), "rb") as fh:
+                    if fh.read() == b"old":
+                        out.append(i)
+        return out
+
+    def test_a_sequence_asks_about_pictures_that_are_there(self):
+        self.open()
+        folder = self.sequence(FRAMES + 5)
+        asked = self.answer(QMessageBox.No)
+        self.win.export()
+        self.assertEqual(len(asked), 1)
+        self.assertIn(f" {FRAMES} ", asked[0])                               # (those it would write over)
+        self.assertIn(" 5 ", asked[0])                                       # (and those that would stay)
+        self.assertIsNone(self.win.export_panel)
+        self.assertEqual(self.old_shots(folder), list(range(FRAMES + 5)))
+
+    def test_a_sequence_cancelled_leaves_the_pictures_that_were_there(self):
+        self.open()
+        self.held_export()
+        folder = self.sequence(FRAMES)
+        self.answer(QMessageBox.Yes)
+        self.win.export()
+        self.assertTrue(pump(self.halfway.is_set))
+        self.win.export_panel.cancel_btn.click()
+        self.go.set()
+        self.check_restored()
+        self.assertEqual(self.old_shots(folder), list(range(FRAMES)))
+        self.assertEqual(self.left_behind(), [])
+
+    def test_a_sequence_that_fails_leaves_the_pictures_that_were_there(self):
+        self.open()
+        self.held_export(fail="壞掉了")
+        folder = self.sequence(FRAMES)
+        self.answer(QMessageBox.Yes)
+        self.win.export()
+        self.assertTrue(pump(self.halfway.is_set))
+        self.go.set()
+        self.check_restored()
+        self.assertEqual(self.boxes[0][0], "critical")
+        self.assertEqual(self.old_shots(folder), list(range(FRAMES)))
+        self.assertEqual(self.left_behind(), [])
+
+    def test_a_sequence_done_takes_the_place_of_its_own_pictures_only(self):
+        self.open()
+        folder = self.sequence(FRAMES + 5)
+        with open(os.path.join(folder, "notes.txt"), "wb") as fh:
+            fh.write(b"mine")
+        self.answer(QMessageBox.Yes)
+        self.win.export()
+        self.check_restored()
+        self.assertEqual([b[0] for b in self.boxes], ["information"])
+        self.assertIn(folder.replace("\\", "/"), self.boxes[0][1].replace("\\", "/"))
+        self.assertEqual(self.old_shots(folder), list(range(FRAMES, FRAMES + 5)))
+        self.assertEqual(len(os.listdir(folder)), FRAMES + 5 + 1)
+        self.assertFalse(QImage(self.shot(folder, FRAMES - 1)).isNull())
+        self.assertEqual(self.left_behind(), [])
+
+    def test_a_sequence_in_a_new_folder_asks_nothing(self):
+        self.open()
+        folder = self.sequence(0)
+        os.rmdir(folder)
+        asked = self.answer(QMessageBox.No)
+        self.win.export()
+        self.check_restored()
+        self.assertEqual(asked, [])
+        self.assertEqual(sorted(os.listdir(folder)), [os.path.basename(self.shot(folder, i)) for i in range(FRAMES)])
+
+    def test_a_sequence_not_over_a_picture_the_project_uses(self):
+        folder = self.sequence(0)
+        with mock.patch.object(self, "picture", self.shot(folder, 3)):
+            shutil.copy(type(self).picture, self.picture)
+            self.open()
+            asked = self.answer(QMessageBox.Yes)
+            before = os.path.getsize(self.picture)
+            self.win.export()
+            self.assertIsNone(self.win.export_panel)
+            self.assertEqual((asked, [b[0] for b in self.boxes]), ([], ["warning"]))
+            self.assertIn(os.path.basename(self.picture), self.boxes[0][1])
+            self.assertEqual((os.listdir(folder), os.path.getsize(self.picture)), ([os.path.basename(self.picture)], before))
 
     def test_failure(self):
         self.open()

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -359,15 +360,33 @@ class StressTest(unittest.TestCase):
         return [f for f in self.files() if f != "T.free"]
 
     def test_a_pictures_name_cannot_lead_out_of_the_media_folder(self):
-        made = self.import_picture("..\\..\\..\\evil.png")
-        self.assertEqual([f for f in made if not f.startswith("a/b/Media/Lunacy/")], [])
-        self.assertEqual(made, ["a/b/Media/Lunacy/evil.png"])                  # (the picture itself still comes in, and no .tmp stays)
+        for image in ("..\\..\\..\\evil.png", "../../../evil.png"):
+            with self.subTest(image=image):
+                made = self.import_picture(image)
+                self.assertEqual([f for f in made if not f.startswith("a/b/Media/Lunacy/")], [])
+                # (the picture itself still comes in, and no .tmp stays; but on Windows zipfile reads every \ in the zip's names
+                # as /, so there no picture of that name is found in it: turned down)
+                found = os.sep == "/" or "\\" not in image
+                self.assertEqual(made, ["a/b/Media/Lunacy/evil.png"] if found else [])
+            shutil.rmtree(os.path.join(self.dir, "a"))
 
     def test_a_pictures_name_that_is_no_file_name_is_not_written(self):
         for image in ("..", "x\\..", "x/.", "x\\"):
             with self.subTest(image=image):
                 self.assertEqual([f for f in self.import_picture(image) if not f.endswith(".svg")], [])
             shutil.rmtree(os.path.join(self.dir, "a"))
+
+    def test_a_pictures_name_with_a_nul_is_turned_down_as_any_other(self):
+        """It cannot be made, and the import goes on. (Linux's realpath raises ValueError for such a name,
+        Windows's gives it back: raised here on both.)"""
+        real = os.path.realpath
+
+        def realpath(p, *a, **kw):
+            if "\0" in os.fspath(p):
+                raise ValueError("lstat: embedded null character in path")
+            return real(p, *a, **kw)
+        with mock.patch.object(lunacy.os.path, "realpath", realpath):
+            self.assertEqual([f for f in self.import_picture("a\0b.png") if not f.endswith(".svg")], [])
 
     def test_a_link_in_the_media_folder_is_not_followed_out_of_it(self):
         b = lunacy.Builder({"path": os.path.join(self.dir, "T.free")}, {"size": [200, 100]}, 1.0, self.media)

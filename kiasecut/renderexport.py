@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -339,6 +340,18 @@ def still_names(names):
 def sequence_dir(out):
     """The folder a picture sequence export out is written to."""
     return os.path.splitext(out)[0]
+
+
+def sequence_names(out, count):
+    """The names of the count pictures a picture sequence export out writes there (as _pictures has ffmpeg number them)."""
+    stem = os.path.basename(sequence_dir(out))
+    return [f"{stem}_{i:05d}.png" for i in range(count)]
+
+
+def is_sequence_name(out, name):
+    """Whether name is one a picture sequence export out can write there, however long it is."""
+    stem = os.path.basename(sequence_dir(out))
+    return re.fullmatch(re.escape(os.path.normcase(stem)) + r"_\d{5,}\.png", os.path.normcase(name)) is not None
 
 
 def _profile(renderer, readers, log, i, spent, waited):

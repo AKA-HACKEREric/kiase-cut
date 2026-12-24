@@ -342,6 +342,49 @@ class AutosaveTests(Base):
         with open(path, "rb") as f:
             self.assertEqual(f.read(), was)
 
+    def test_a_file_opened_from_the_autosave_folder_is_an_unsaved_tab(self):
+        # (saved where it lies it would be removed later as an old autosave)
+        w = self.window(*document.demo())
+        w.start_autosave(self.where)
+        self.addCleanup(lambda: w.autosave_dir and autosave.end(w.autosave_dir))
+        save = autosave.write(self.where, w.doc)
+        recent = prefs.recent()
+        doc = w.open_file(save)
+        self.assertIs(w.doc, doc)
+        self.assertIsNone(doc.path)
+        self.assertEqual(doc.title, kdesign.name_of(save))
+        self.assertTrue(doc.dirty(exact=True))
+        self.assertEqual(prefs.recent(), recent)                           # (nor is the folder the one a save starts in)
+        with open(save, "rb") as f:
+            was = f.read()
+        w.pick_save = lambda d, kind=None: self.path("kept.kdesign")
+        self.assertTrue(w.save())
+        self.assertEqual(doc.path, self.path("kept.kdesign"))
+        with open(save, "rb") as f:
+            self.assertEqual(f.read(), was)
+        self.assertEqual(w.open_file(self.path("kept.kdesign")), doc)      # (a file of its own: as before)
+
+    def test_so_is_one_opened_before_the_autosave_began(self):
+        """A file named on the command line is opened first (__main__.start)."""
+        w = self.window(*document.demo())
+        save = autosave.write(self.where, w.doc)
+        with mock.patch.object(autosave, "folder", lambda: self.where):
+            self.assertIsNone(w.open_file(save).path)
+
+    def test_the_file_a_listed_tab_is_of_is_never_pruned(self):
+        os.makedirs(self.where)
+        names = ["Mine 2020-01-01 00-00-00", "Old 2020-01-02 00-00-00"] + [f"Other 2026-01-0{i} 00-00-00" for i in range(1, 5)]
+        for i, n in enumerate(names):
+            path = os.path.join(self.where, n + kdesign.EXT)
+            with open(path, "wb"):
+                pass
+            os.utime(path, (1_000_000_000 + i, 1_000_000_000 + i))
+        mine = os.path.join(self.where, names[0] + kdesign.EXT).replace("\\", "/")     # (saved there by an older version)
+        autosave.note(self.where, [{"title": "Mine", "path": mine, "free": False, "autosave": self.path("away.kdesign")}])
+        autosave.prune(self.where, 2)
+        self.assertEqual({os.path.basename(p) for p in autosave.files(self.where)},
+                         {names[0] + kdesign.EXT, names[4] + kdesign.EXT, names[5] + kdesign.EXT})
+
     def test_closing_as_it_should_leaves_nothing_to_bring_back(self):
         w = self.window(*document.demo())
         w.start_autosave(self.where)

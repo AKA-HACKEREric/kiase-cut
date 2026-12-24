@@ -847,12 +847,12 @@ class Builder:
             raise Unsupported("picture")
         out = os.path.join(d, base).replace("\\", "/")
         if not os.path.isfile(out):
-            if os.path.dirname(os.path.realpath(out)) != os.path.realpath(d):
-                raise Unsupported("picture")
             try:
+                if os.path.dirname(os.path.realpath(out)) != os.path.realpath(d):
+                    raise Unsupported("picture")
                 with zipfile.ZipFile(self.doc["path"]) as z:
                     data = z.read("images/" + name)
-            except (KeyError, OSError, zipfile.BadZipFile):
+            except (KeyError, OSError, ValueError, zipfile.BadZipFile):       # (ValueError: a name with a NUL)
                 raise Unsupported("picture")
             os.makedirs(d, exist_ok=True)
             with open(out + ".tmp", "wb") as fh:
