@@ -10,23 +10,10 @@ move the picture by: exact at the playhead, and all through when its turn and si
 where it is drawn, so they stay too. What reads its x / y themselves would jump - a 相機 looking at it, the layers over it that
 count their place from it (中心點跟隨最下層物件) - and a position that is an expression's, or a component's parameter's, cannot be
 changed: those are refused, unless there is nothing to make up for."""
-from PySide6.QtCore import QPointF
-
 from . import camera, canvasgeo, components, curves, edit, layoutrun, parenting, pathfollow, project, propexpr, rack
 from .i18n import tr
 
 PIVOT = ("pivot_x", "pivot_y")
-
-
-def _corners(b):
-    """The corners of box b as canvasgeo has them, but the groups in it that show nothing (only sounds, a gap) left out: [] for one."""
-    if not getattr(b, "group", False):
-        return b.corners()
-    pts = [b.gxf.map(q) for k in b.kids for q in _corners(k)]
-    if not pts:
-        return []
-    xs, ys = [q.x() for q in pts], [q.y() for q in pts]
-    return [QPointF(x, y) for x in (min(xs), max(xs)) for y in (min(ys), max(ys))]
 
 
 def middle(root, g, W, H, t):
@@ -37,11 +24,13 @@ def middle(root, g, W, H, t):
         g = dict(g, tracks=pathfollow.resolved(view, True)["tracks"])
     g = dict(g, transform={})                                # (in its own canvas)
     with layoutrun.forcing(True):                            # (自動排版: its layers may not be stored in their places yet)
-        pts = _corners(canvasgeo.layer_box(g, W, H, t, fps)) or _corners(canvasgeo.layer_box(g, W, H, t, fps, near=True))
-    if not pts:
+        b = canvasgeo.layer_box(g, W, H, t, fps)
+        if b.empty:
+            b = canvasgeo.layer_box(g, W, H, t, fps, near=True)
+    if b.empty:
         return None
-    xs, ys = [q.x() for q in pts], [q.y() for q in pts]
-    return round((min(xs) + max(xs)) / W - 1.0, 6), round(1.0 - (min(ys) + max(ys)) / H, 6)
+    left, right, top, bottom = b.inner
+    return round((left + right) / W - 1.0, 6), round(1.0 - (top + bottom) / H, 6)
 
 
 def _time(root, level, g, at_us):
@@ -115,34 +104,51 @@ def _made_up(root, level, g, new, t):
     return {k: v for k, v in out.items() if abs(v) > 1e-6}
 
 
-def _refuse(root, level, track, g, moved):
-    """EditError when the numbers `moved` of group g cannot be changed, or something would jump if they were."""
-    held = {p for p in g.get("expr") or {}} | {p for _q, p in components.bound(level).get(g["id"], ())}
+def holds(root, level, gid):
+    """What stands in the way of the pivot of group gid: (why it cannot be moved at all or None, why not when its position has to be
+    changed for it or None, the props of its that are not its own to change). Goes through the level's clips: asked once for a drag."""
+    track, g = edit.find(level, gid)
+    held = set(g.get("expr") or ()) | {p for _q, p in components.bound(level).get(gid, ())}
+    if _in_scene(root, level, track):
+        return tr("3D 場景裡的圖層沒有中心點"), None, held
     if any(f"transform.{k}" in held for k in PIVOT):
-        raise edit.EditError(tr("中心點由表達式、LFO 或元件參數決定，不能移動"))
-    if not moved:
-        return
-    if any(f"transform.{k}" in held for k in moved):
-        raise edit.EditError(tr("位置由表達式、LFO 或元件參數決定：移動中心點會讓畫面跳動"))
-    if any((c.get("camera") or {}).get("look_at") == g["id"] for t in project.all_tracks(level["tracks"]) for c in t["clips"]):
-        raise edit.EditError(tr("有相機對準這個群組：移動中心點會讓相機轉向"))
+        return tr("中心點由表達式、LFO 或元件參數決定，不能移動"), None, held
+    if any((c.get("camera") or {}).get("look_at") == gid for t in project.all_tracks(level["tracks"]) for c in t["clips"]):
+        return None, tr("有相機對準這個群組：移動中心點會讓相機轉向"), held
     holder = edit.group_of(level, track)
     if holder is not None and project.group_anchor(holder):
         pics = project.matte_tracks(holder["tracks"])
         if len(pics) > 1 and pics[0] is track:
-            raise edit.EditError(tr("上面的物件跟隨這個群組的位置：移動中心點會讓它們跳動"))
+            return None, tr("上面的物件跟隨這個群組的位置：移動中心點會讓它們跳動"), held
+    return None, None, held
+
+
+def _change(root, level, gid, at, at_us, held=None):
+    """(group gid, its time, {pivot_x, pivot_y}, _made_up() for them); EditError when it cannot be (held: holds())."""
+    never, if_moved, props = held or holds(root, level, gid)
+    if never:
+        raise edit.EditError(never)
+    _track, g = edit.find(level, gid)
+    t = _time(root, level, g, at_us)
+    new = {k: round(float(v), 6) for k, v in zip(PIVOT, at)}
+    moved = _made_up(root, level, g, new, t)
+    if any(f"transform.{k}" in props for k in moved):
+        raise edit.EditError(tr("位置由表達式、LFO 或元件參數決定：移動中心點會讓畫面跳動"))
+    if moved and if_moved:
+        raise edit.EditError(if_moved)
+    return g, t, new, moved
+
+
+def numbers(root, level, gid, at, at_us, held=None):
+    """{key: value} of the transform of group gid at time at_us of the level as move() would leave it: what a drag shows meanwhile."""
+    g, t, new, moved = _change(root, level, gid, at, at_us, held)
+    return {**new, **{k: curves.value(g["transform"].get(k, 0.0), t) + d for k, d in moved.items()}}
 
 
 def move(root, level, gid, at, at_us):
     """The pivot of group gid goes to at = (pivot_x, pivot_y), its picture staying where it is at time at_us of the level (see
     above). Keyframes of the pivot and of the position are kept, all moved by as much."""
-    track, g = edit.find(level, gid)
-    if _in_scene(root, level, track):
-        raise edit.EditError(tr("3D 場景裡的圖層沒有中心點"))
-    t = _time(root, level, g, at_us)
-    new = {k: round(float(v), 6) for k, v in zip(PIVOT, at)}
-    moved = _made_up(root, level, g, new, t)
-    _refuse(root, level, track, g, moved)
+    g, t, new, moved = _change(root, level, gid, at, at_us)
     tf = g["transform"]
     for k, v in new.items():
         old = tf.get(k, 0.0)

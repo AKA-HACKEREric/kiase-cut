@@ -51,7 +51,9 @@ component (LayerFrame): drag it to move it, its squares to size it (no turning, 
 
 Groups (群組), as in Figma / Lunacy: a group is one box around its clips (GroupBox, through the group's transform):
 a click on one of its clips selects the group (the outermost one not entered), then drag it by anything inside its box -
-its clips or the space between them - to move it (its transform; scale and turn it in the inspector). A double-click goes
+its clips or the space between them - to move it (its transform). It has the
+handles of any clip, round what is in it (Box.outline), which scale and turn the group itself; its pivot begins in the middle
+of that and dragging it leaves the picture where it is (grouppivot.py), and its anchor shows only once it was moved. A double-click goes
 in one level: the clip (or group) under the mouse inside it (groupPicked); while the selection is inside a group, a click
 on another of its clips (or of a group around it) picks that one at once, a click outside leaves the groups. Ctrl (Cmd)
 +click on a group picks the deepest clip under the mouse, whatever groups it is in (on a clip of no group it adds to the
@@ -1049,7 +1051,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             return self._grabs_source_anchor(box.clip, g, bm, bk, Qt.NoModifier) or any(self._near(pt, bm, bk) for _n, pt in g.handles(bk))
         if box is not None and self.gizmo_hit(box, bm, bk) is not None:                     # (編輯控制點: an effect's handles)
             return True
-        if box is not None and not self.mask_mode and not self.multi() and not getattr(box, "group", False):
+        if box is not None and not self.mask_mode and not self.multi() and not self._bare(box):
             return (self._near(box.rot_handle(bk), bm, bk) or self._grabs_anchor(box, bm, bk, Qt.NoModifier)
                     or self._grabs_pivot(box, bm, bk, Qt.NoModifier)
                     or self._side_at(box, bm, bk) is not None)
@@ -1559,7 +1561,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         if (self.pen is not None or not self.interactive or not self.show_guides or self.mask_mode or self.drag is not None or self.text_box is not None
                 or box is None or box.locked):
             return False
-        return kind == "move" or (not self.multi() and not getattr(box, "group", False) and not getattr(box, "followed", False))
+        return kind == "move" or (not self.multi() and not box.empty and not getattr(box, "followed", False))
 
     def _grab_begin(self, kind):
         """G (move, the whole selection), R (rotate) or S (scale) of the selected clip: it follows the pointer, X / Y
@@ -2421,16 +2423,17 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         """The frame and handles of the selected clip; one inside moved, scaled or turned groups (lifted) has them where it
         shows, mapped through its groups' transforms (box.cmap), the squares upright and as big as any."""
         to, lb, lk = box.cmap, unlift(box), box.local_k(k)
-        pts = box.corners()
+        pts = box.outline()
         p.setBrush(Qt.NoBrush)
         p.setPen(QPen(_mark(self.marks["frame"]), 2 * k))
         p.drawPolygon(QPolygonF(pts))
         p.setPen(QPen(_mark(self.marks["frame_inner"]), 1 * k))
         p.drawPolygon(QPolygonF(pts))
-        if getattr(box, "group", False):                # a group: its outline only (moved by dragging)
+        if getattr(box, "group", False):                # a group: the outlines of what is in it too
             p.setPen(QPen(_mark(self.marks["group_kids"]), 1 * k, Qt.DashLine))
             for kid in box.kids:
                 p.drawPolygon(QPolygonF([to(box.gxf.map(q)) for q in kid.corners()]))
+        if self._bare(box):
             return
         top = (pts[0] + pts[1]) / 2
         rh = to(lb.rot_handle(lk))
@@ -2452,7 +2455,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.paint_shape_handles(p, box, k)
         an, d = to(lb.anchor_pt()), 4 * k                         # 錨點: a diamond
         diamond = QPolygonF([an + QPointF(0, -d), an + QPointF(d, 0), an + QPointF(0, d), an + QPointF(-d, 0)])
-        for w, col in ((3 * k, "#111114"), (1.25 * k, "#fcfe67")):
+        for w, col in ((3 * k, "#111114"), (1.25 * k, "#fcfe67")) if self._has_anchor(box) else ():
             p.setPen(QPen(QColor(col), w))
             p.setBrush(Qt.NoBrush)
             p.drawPolygon(diamond)
@@ -2478,7 +2481,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         p.setBrush(Qt.NoBrush)
         for b in boxes:
             p.setPen(QPen(_mark(self.marks["multi"]), (2 if b.clip["id"] == self.selected_id else 1.25) * k))
-            p.drawPolygon(QPolygonF(b.corners()))
+            p.drawPolygon(QPolygonF(b.outline()))
         l, r, t, b = self._union(boxes)
         p.setPen(QPen(_mark(self.marks["multi_box"]), 1 * k, Qt.DashLine))
         p.drawRect(QRectF(l, t, r - l, b - t))
@@ -2965,7 +2968,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             if hit is not None:
                 self.drag = {"kind": hit, "box": mbox, "geo": g, "m0": bm, "moved": False, **lx}
                 return
-        elif box is not None and not self.mask_mode and not self.multi() and not getattr(box, "group", False) \
+        elif box is not None and not self.mask_mode and not self.multi() and not box.empty \
                 and not getattr(box, "followed", False) and self.gizmo_effect(box) is None:
             if self._near(box.rot_handle(bk), bm, bk):
                 self.drag = {"kind": "rotate", "box": box, "m0": bm, "moved": False, **lx}
@@ -2975,6 +2978,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 return
             if self._grabs_pivot(box, bm, bk, e.modifiers()):
                 self.drag = {"kind": "pivot", "box": box, "m0": bm, "moved": False, **lx}
+                if getattr(box, "group", False) and e.modifiers() & Qt.ControlModifier:
+                    self.drag["deep"] = m                # (Ctrl+click, not dragged: the clip in the group there, as anywhere on it)
                 return
             side = self._side_at(box, bm, bk)
             if side is not None:
@@ -3021,11 +3026,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             if cid not in ids:
                 return
         elif cid != self.selected_id and (self.mask_mode or deep or cid not in self.selected_ids):
-            self.selected_id, self.selected_ids = cid, {cid}
-            if hit.lifted:                               # a clip inside a group: its groups open on the timeline
-                self.groupPicked.emit(hit.clip)
-            else:
-                self.clipPicked.emit(hit.clip)
+            self._pick(hit)
         if self.mask_mode:                               # masks only: the clip stays put
             self.update()
             return
@@ -3036,6 +3037,14 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         others = snap_others(boxes, {b.clip["id"] for b in moving})
         self.drag = {"kind": "move", "box": hit, "boxes": moving, "x0": x, "y0": y, "moved": False, "others": others}
         self.update()
+
+    def _pick(self, hit):
+        """The clip of box hit is selected, alone."""
+        self.selected_id, self.selected_ids = hit.clip["id"], {hit.clip["id"]}
+        if hit.lifted:                                   # a clip inside a group: its groups open on the timeline
+            self.groupPicked.emit(hit.clip)
+        else:
+            self.clipPicked.emit(hit.clip)
 
     def _select(self, ids, primary):
         self.selected_ids, self.selected_id = (set(ids), primary) if primary else (set(), None)
@@ -3349,11 +3358,13 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         centre = bool(mods & Qt.AltModifier)
         lx0, ly0 = box.to_local(d["m0"])
         lx, ly = box.to_local(m)
-        hx, hy = sx * box.w / 2, sy * box.h / 2               # the handle (clip frame, px)
+        ux, uy = sx * box.fw / 2, sy * box.fh / 2
+        hx, hy = box.mx + ux, box.my + uy                      # the handle (clip frame, px)
         px, py = hx + lx - lx0, hy + ly - ly0                  # where it is dragged to
-        ax, ay = (0.0, 0.0) if centre else (-hx, -hy)          # what stays put
-        kx = (px - ax) / (hx - ax) if sx and hx != ax else 1.0
-        ky = (py - ay) / (hy - ay) if sy and hy != ay else 1.0
+        ax, ay = box.scales_about() if centre else (box.mx - ux, box.my - uy)          # what stays put
+        least = 1.0 if getattr(box, "group", False) else 0.0   # (a group's pivot may be right at the handle: no ratio to scale by)
+        kx = (px - ax) / (hx - ax) if sx and abs(hx - ax) > least else 1.0
+        ky = (py - ay) / (hy - ay) if sy and abs(hy - ay) > least else 1.0
         tf = box.clip.get("transform") or {}
         sized = "asset" if box.clip.get("asset") else "viz" if box.clip.get("viz") else None   # (has a w / h of its own)
         framed = box.clip["type"] == "text" and textlayout.boxed(box.clip["text"])     # (its 文字框 is resized)
@@ -3413,10 +3424,21 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             del vals["transform"]
         return ("multi" if sized or framed else "transform"), vals
 
+    @staticmethod
+    def _bare(box):
+        """A group without handles, only its outline: one that shows nothing now, or that follows a path."""
+        return box.empty or getattr(box, "group", False) and getattr(box, "followed", False)
+
+    @staticmethod
+    def _has_anchor(box):
+        """Whether the anchor's diamond is there: always, but a group's only once it was moved (it begins in the middle of the canvas,
+        which may be far from what is in it)."""
+        return not getattr(box, "group", False) or any(abs(v) > 1e-9 for v in box.anchor)
+
     def _grabs_anchor(self, box, m, k, mods):
         """Whether a press at m takes the anchor's diamond: once it is off the centre, else with
         Alt (a plain press there moves the clip)."""
-        return self._near(box.anchor_pt(), m, k * PIVOT_PICK) and (
+        return self._has_anchor(box) and self._near(box.anchor_pt(), m, k * PIVOT_PICK) and (
             any(abs(v) > 1e-9 for v in box.anchor) or bool(mods & Qt.AltModifier))
 
     def _anchor_values(self, box, d, m):
@@ -3429,27 +3451,30 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
     def _grabs_pivot(self, box, m, k, mods):
         """Whether a press at m takes the pivot's ring: once it is off the centre, else with
         Ctrl (a plain press at the centre moves the clip)."""
-        return self._near(box.pivot_pt(), m, k * PIVOT_PICK) and (
-            any(abs(v) > 1e-9 for v in box.pivot) or bool(mods & Qt.ControlModifier))
+        return self._near(box.pivot_pt(), m, k * PIVOT_PICK) and (box.pivot_moved() or bool(mods & Qt.ControlModifier))
 
     def _pivot_values(self, box, m, mods):
         """pivot_x / pivot_y of a drag of the pivot (中心點) to canvas point m, and x / y so
         unchanged (like CSS transform-origin: x / y place the clip, the pivot only says what it
         turns and scales about, so a turned or scaled clip swings round the new pivot). It snaps to the clip's centre, corners and edge
-        middles (Shift: freely)."""
+        middles (Shift: freely). A group stays where it is seen: its x / y are changed too (the edit is grouppivot.move's)."""
         inv, ok = box.xf().inverted()
         if not ok:
             return {}
         q = inv.map(m)
         if not mods & Qt.ShiftModifier:
             tol = self.snap_px * self._kd()
-            spots = [QPointF(sx * box.bw / 2, sy * box.bh / 2) for sx in (-1, 0, 1) for sy in (-1, 0, 1)]
+            spots = [box.spot(sx, sy) for sx in (-1, 0, 1) for sy in (-1, 0, 1)]
             dist = lambda s: math.hypot(box.xf().map(s).x() - m.x(), box.xf().map(s).y() - m.y())
             near = min(spots, key=dist)
             if dist(near) <= tol:
                 q = near
         px, py = round(q.x() / (box.W / 2) / box.unit[0], 5), round(-q.y() / (box.H / 2) / box.unit[1], 5)
-        return {"pivot_x": px, "pivot_y": py}
+        out = {"pivot_x": px, "pivot_y": py}
+        if getattr(box, "group", False):
+            pdx, pdy = project.pivot_shift(dict(box.clip["transform"], **out), box.t, box.W, box.H)
+            out.update(x=box.x_at(box.cx, pdx), y=box.y_at(box.cy, pdy))
+        return out
 
     @staticmethod
     def _others_ext(d):
@@ -3492,12 +3517,12 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                                                        (pxf.m11(), pxf.m22(), pxf.dx(), pxf.dy())), make)
         c, s = round(math.cos(box.rot)), round(math.sin(box.rot))
         hits = [None, None]                                    # per axis: (distance, k, canvas axis, target)
-        for i, u, half in ((0, (c, s), box.w / 2), (1, (-s, c), box.h / 2)):
+        for i, u, half, mid in ((0, (c, s), box.fw / 2, box.mx), (1, (-s, c), box.fh / 2, box.my)):
             if not driven[i]:
                 continue
             axis, base, sign = ("x", box.cx, u[0]) if u[0] else ("y", box.cy, u[1])
             a = anchor[i]
-            for e in (half, -half):                            # each edge: at base + (a + (e - a) k) sign
+            for e in (mid + half, mid - half):                 # each edge: at base + (a + (e - a) k) sign
                 v = (e - a) * sign
                 if abs(v) < 1e-9:                              # the edge that stays put
                     continue
@@ -3659,17 +3684,17 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             if grabs(box, x, y):
                 cur = Qt.SizeAllCursor
         elif box is not None and not self.mask_mode:
-            group = getattr(box, "group", False)
-            if not group and self._near(lbox.rot_handle(bk), bm, bk):
+            held = self._bare(box)
+            if not held and self._near(lbox.rot_handle(bk), bm, bk):
                 cur = Qt.PointingHandCursor
-            elif not group and (self._grabs_anchor(lbox, bm, bk, e.modifiers())
+            elif not held and (self._grabs_anchor(lbox, bm, bk, e.modifiers())
                                 or self._grabs_pivot(lbox, bm, bk, e.modifiers())):
                 cur = Qt.CrossCursor
-            elif not group and (side := next(((sx, sy) for sx, sy, pt in lbox.handles() if self._near(pt, bm, bk)), None)):
+            elif not held and (side := next(((sx, sy) for sx, sy, pt in lbox.handles() if self._near(pt, bm, bk)), None)):
                 sx, sy = side
                 cur = (Qt.SizeHorCursor if not sy else Qt.SizeVerCursor if not sx else
                        Qt.SizeFDiagCursor if sx == sy else Qt.SizeBDiagCursor)
-            elif not group and (key := self.shape_handle_hit(lbox, bm, bk)) is not None:
+            elif (key := self.shape_handle_hit(lbox, bm, bk)) is not None:
                 cur, shape_hover = Qt.PointingHandCursor, (box.clip["id"], key)
             elif self._has_radius_handles(lbox) and self._radius_hit(lbox, bm, bk) is not None:
                 cur = Qt.PointingHandCursor
@@ -3776,6 +3801,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 self._select(ids, primary)
         elif d and d["moved"] and live:
             self._commit(d, live)
+        elif d and "deep" in d and (hit := self._pick_at(d["deep"].x(), d["deep"].y(), True)) is not None:
+            self._pick(hit)
         self.update()
 
     def mouseDoubleClickEvent(self, e):
