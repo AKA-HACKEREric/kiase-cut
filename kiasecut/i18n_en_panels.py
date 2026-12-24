@@ -115,6 +115,8 @@ TEXTS = {
     "inspector|下邊中間": "middle of the bottom edge",
     "inspector|右下角": "bottom-right corner",
     "錨點位置": "Anchor point",
+    "中心點移到內容中央": "Center pivot on content",
+    "以播放頭這一格看到的內容為準，畫面不會動": "Goes by what shows at the playhead. The picture does not move",
     "⇋ 水平": "⇋ Horizontal",
     "⇅ 垂直": "⇅ Vertical",
     "左右翻轉（Shift+H，滑鼠在預覽上）": "Flip left to right (Shift+H, with the mouse over the preview)",

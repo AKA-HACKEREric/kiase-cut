@@ -535,7 +535,7 @@ def places(root, level, gid):
     from . import edit
     if not on(edit.find(level, gid)[1].get("compound")):
         return {}
-    return Home(root, level, gid, getattr(_here, "at", 0), own=True).solve(slide=True)[0]
+    return Home(root, level, gid, playhead_us(), own=True).solve(slide=True)[0]
 
 
 @contextmanager
@@ -547,6 +547,11 @@ def playhead(t_us):
         yield
     finally:
         _here.at = was
+
+
+def playhead_us():
+    """The time of the open level the playhead is at, as playhead() says it (0: nothing did)."""
+    return getattr(_here, "at", 0)
 
 
 def let_go(root, level, clip_ids):

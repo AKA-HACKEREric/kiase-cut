@@ -29,7 +29,7 @@ from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QPainter, Q
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QStackedWidget, QTextEdit, QWidget)
 
-from kiasecut import assets, autolayout, edit, fonts, fx, gpu, library, project, recovery, shortcuts, theme
+from kiasecut import assets, autolayout, edit, fonts, fx, gpu, grouppivot, library, project, recovery, shortcuts, theme
 from kiasecut.i18n import N_, tr
 from kiasecut.ui import look, pentool
 from kiasecut.ui.docks import Panels, Spec
@@ -2574,7 +2574,8 @@ class DesignWindow(QMainWindow):
         frame starts where its layers are."""
         s = self.session
         holder, g = self.layout_holder()
-        if holder is None:
+        made = holder is None
+        if made:
             ids = [c["id"] for c in edit.layers(s.level()) if c["id"] in s.selected_ids]
             if not ids:
                 self.toast(tr("自動排版：先選圖層、一個群組或畫板"))
@@ -2588,7 +2589,7 @@ class DesignWindow(QMainWindow):
             return holder
         gid = g["id"] if g is not None else None
 
-        def fn(lvl):
+        def fn(root, lvl):
             target = edit.find(lvl, gid)[1]["compound"] if gid else lvl
             st = {"dir": "row", "gap": 10.0, "pad": [0.0, 0.0, 0.0, 0.0], "align": ["start", "start"],
                   "size": ["hug", "hug"] if gid or s.editing() else ["fixed", "fixed"]}       # (an artboard keeps its size)
@@ -2597,8 +2598,11 @@ class DesignWindow(QMainWindow):
                                                        "tracks": target["tracks"]}))
                 st.update(x=round(ext[0], 3), y=round(ext[1], 3)) if ext else st.update(x=0.0, y=0.0)
             target["auto_layout"] = st
+            if made:                                         # (its 中心點: the middle of where the layout puts its layers)
+                autolayout.relayout(lvl, s.frame_us, root.get("fps", 30))
+                grouppivot.place(root, lvl, gid)
             return True
-        return s.apply("加入自動排版", fn)
+        return s.apply_root("加入自動排版", fn)
 
     def remove_layout(self):
         holder, g = self.layout_holder()

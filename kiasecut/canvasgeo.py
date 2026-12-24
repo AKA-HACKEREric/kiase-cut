@@ -400,8 +400,9 @@ class GroupBox(Box):
         return l <= x <= r and t <= y <= b
 
 
-def layer_box(c, W, H, t, fps, shift=(0.0, 0.0)):
-    """The Box of layer c at its time t: a group's round the layers of it that show then (GroupBox)."""
+def layer_box(c, W, H, t, fps, shift=(0.0, 0.0), near=False):
+    """The Box of layer c at its time t: a group's round the layers of it that show then (GroupBox). near: round all of them, each
+    at its moment nearest to t."""
     if not project.is_group(c):
         return Box(c, W, H, t, shift)
     kids, at = [], project.source_time(c, t)
@@ -409,8 +410,9 @@ def layer_box(c, W, H, t, fps, shift=(0.0, 0.0)):
         if tr["kind"] == "audio" or tr.get("hidden"):
             continue
         ax, ay = project.anchored(c, tr, at)
-        kids += [layer_box(k, W, H, at - k["start_us"], fps, (ax * W / 2, -ay * H / 2)) for k in tr["clips"]
-                 if k["type"] != "filter" and k.get("transform") is not None and render.on_frame(k, at, fps)]
+        when = (lambda k: min(max(at - k["start_us"], 0), max(0, k["duration_us"] - 1))) if near else (lambda k: at - k["start_us"])
+        kids += [layer_box(k, W, H, when(k), fps, (ax * W / 2, -ay * H / 2), near) for k in tr["clips"]
+                 if k["type"] != "filter" and k.get("transform") is not None and (near or render.on_frame(k, at, fps))]
     return GroupBox(c, W, H, t, kids, shift)
 
 

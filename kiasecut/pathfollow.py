@@ -333,6 +333,27 @@ def _apply_text(c, p, W, H):
     tf["y"] = _shifted(tf.get("y", 0.0), (H / 2 - cy) / (H / 2))
 
 
+def _follow(c, by_id, W, H, fps, names_at):
+    """Clip c (a private copy's) put on the path it follows: plain x / y (and rotation) from now on."""
+    tf = c["transform"]
+    _drive(c, names_at, fps)
+    _apply(c, by_id.get(tf["path_id"]), W, H, fps)
+    tf["_followed"] = True
+    for k in FIELDS:
+        tf.pop(k, None)
+
+
+def placed(c, by_id, W, H, fps, names_at):
+    """Clip c of the level whose clips are by_id where it is seen on its path: a copy, or c when it follows none."""
+    if not (c.get("transform") or {}).get("path_id"):
+        return c
+    c = dict(c, transform=dict(c["transform"]))
+    if c.get("expr"):
+        c["expr"] = dict(c["expr"])
+    _follow(c, by_id, W, H, fps, names_at)
+    return c
+
+
 def resolve(root):
     """Write the followers of a private copy of a project (or of the open level's view) as plain x / y; True when there were any."""
     found = False
@@ -349,11 +370,7 @@ def resolve(root):
                 c.setdefault("transform", {})["_followed"] = True
             elif tf and tf.get("path_id"):
                 found = True
-                _drive(c, lambda T: rack.values(root, T), fps)
-                _apply(c, by_id.get(tf["path_id"]), W, H, fps)
-                tf["_followed"] = True
-                for k in FIELDS:
-                    tf.pop(k, None)
+                _follow(c, by_id, W, H, fps, lambda T: rack.values(root, T))
     # 父子綁定 (after the paths: a parent that follows one takes its clips along)
     if parenting.has_parents(root):
         found = parenting.bake(root, lambda T: rack.values(root, T)) or found

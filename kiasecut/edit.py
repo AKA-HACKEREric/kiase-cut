@@ -3292,7 +3292,9 @@ def make_group(root, level, clip_ids):
     """Put clips of the open level into a new group (Ctrl+G) and return it: it spans them, sits on the topmost picture
     track they used (or a new one above it when that has no room; with only sounds, a new top picture track), and the
     tracks they were on come along, in order - their clips keep their places on the canvas and in time. Sounds come
-    along on sound tracks of the group (version 6)."""
+    along on sound tracks of the group (version 6). It turns and scales about the middle of what shows in it at the playhead
+    (grouppivot.py)."""
+    from . import grouppivot
     picked = [find(level, cid) for cid in dict.fromkeys(clip_ids)]
     if not picked:
         raise EditError(tr("先選取要放進群組的片段"))
@@ -3330,7 +3332,7 @@ def make_group(root, level, clip_ids):
     top["clips"].append(group)
     _sort(top)
     project.link(root)
-    return group
+    return grouppivot.place(root, level, group["id"])
 
 
 def ungroup(root, level, group_id):

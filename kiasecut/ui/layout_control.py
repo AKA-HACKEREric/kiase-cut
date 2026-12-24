@@ -4,7 +4,7 @@ layoutfields.py's, KiaseDesign's too."""
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from .. import edit, layoutrun, layoutslide, project
+from .. import edit, grouppivot, layoutrun, layoutslide, project
 from ..i18n import N_, tr
 from .layoutfields import LayerFields, LayoutFields
 
@@ -186,8 +186,10 @@ class LayoutControl(QObject):
 
         def fn(root, level, t):
             picked = [edit.find(level, cid)[1] for cid in ids]
-            c = picked[0] if len(picked) == 1 and layoutrun.can_have(picked[0]) else edit.make_group(root, level, ids)
-            return layoutrun.add(root, level, c["id"], t)
+            if len(picked) == 1 and layoutrun.can_have(picked[0]):
+                return layoutrun.add(root, level, picked[0]["id"], t)
+            c = layoutrun.add(root, level, edit.make_group(root, level, ids)["id"], t)
+            return grouppivot.place(root, level, c["id"], t)         # (its layers have gone to their places in the layout)
         return self._apply(ADD, fn, select=lambda c: c["id"])
 
     def remove(self):
