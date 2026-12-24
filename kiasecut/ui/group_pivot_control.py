@@ -1,9 +1,9 @@
 """The 中心點 of a group in the main window (grouppivot.py), each one undo step: 中心點移到內容中央, the button of the inspector for the
 groups picked, and the ring dragged on the canvas - the picture stays where it is, also while it is dragged."""
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QEvent, QObject
 
 from .. import edit, grouppivot, project
-from ..i18n import N_
+from ..i18n import N_, tr
 
 LABEL, DRAGGED = N_("中心點移到內容中央"), N_("中心點")
 
@@ -13,7 +13,18 @@ class GroupPivotControl(QObject):
         super().__init__(win)
         self.win = win
         self.held = (None, None)                 # ((the project's state, a group), grouppivot.holds() of it): asked once for a drag
+        inspector.pivot_control = self           # (it asks for the button's tooltip here)
         inspector.pivotMiddleRequested.connect(self.to_middle)
+
+    def eventFilter(self, button, e):
+        """The tooltip of the button, worked out when it is to be shown: whether the picture moves at other times."""
+        if e.type() == QEvent.ToolTip:
+            level = self.win.container()
+            says = tr("以播放頭這一格看到的內容為準，播放頭這一格不會動")
+            if any(project.is_group(c) and grouppivot.swings(level, c["id"]) for c in self.win.timeline.selected_clips()):
+                says += "\n" + tr("旋轉或縮放會隨時間變：其他時間的位置會改變")
+            button.setToolTip(says)
+        return False
 
     def to_middle(self, ids):
         t = self.win.playhead_us()

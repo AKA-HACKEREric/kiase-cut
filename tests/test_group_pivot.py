@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QPointF  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from kiasecut import canvasgeo, edit, grouppivot, layoutrun, parenting, pathfollow, project  # noqa: E402
+from kiasecut import assets, canvasgeo, edit, grouppivot, layoutrun, parenting, pathfollow, project  # noqa: E402
 from test_align_space import scene  # noqa: E402
 from test_edit import S, clip  # noqa: E402
 from test_path_follow import scene as path_scene  # noqa: E402
@@ -206,6 +206,58 @@ class ToMiddle(Case):
         self.check(p, g["id"], S // 2)
         self.assertEqual(len(g["transform"]["rotation"]["keys"]), 2)
         self.turns_about(p, g["id"], S // 2)
+
+    def test_when_the_other_frames_move_it_is_known(self):
+        """swings(): what is said before the button is pressed is what happens then."""
+        from kiasecut import propexpr, rack
+
+        def seen(p, gid, T):
+            view = pathfollow.resolved(p)
+            g, names = edit.find(view, gid)[1], rack.values(p, T)
+            tf = dict(propexpr.at(g, T, names)["transform"], **parenting.seen(view["tracks"], gid, T, W, H, names))
+            return canvasgeo.layer_box(dict({k: v for k, v in g.items() if k != "parent"}, transform=tf), W, H, T, FPS).extents()
+
+        def on_path(p, g, rotate):
+            path = clip("path", 0, S)
+            path["asset"] = assets.path_params([{"nodes": [[0, 0, 0, 0, 0, 0], [600, 0, 0, 0, 0, 0], [600, 500, 0, 0, 0, 0]], "closed": False}])[0]
+            p["tracks"].append({"id": "tp", "kind": "video", "name": "p", "clips": [path]})
+            g["transform"].update(path_id="path", path_progress=keys((0, 0.0), (S, 1.0)), path_rotate=rotate)
+
+        def bound(p, g, **tf):
+            up = clip("up", 0, S)
+            up["transform"].update(tf)
+            p["tracks"].append({"id": "tq", "kind": "video", "name": "q", "clips": [up]})
+            parenting.bind(p["tracks"], g["id"], "up", 0, W, H)
+        turn = keys((0, 0.0), (S, 90.0))
+        cases = {
+            "still": (False, {"rotation": 30.0, "scale": 1.5}, None),
+            "a moving place": (False, {"rotation": 30.0, "x": keys((0, 0.0), (S, 0.4))}, None),
+            "one key": (False, {"rotation": keys((0, 30.0))}, None),
+            "keys all the same": (False, {"scale": keys((0, 1.5), (S, 1.5))}, None),
+            "turned": (True, {"rotation": turn}, None),
+            "scaled": (True, {"scale": keys((0, 1.0), (S, 3.0))}, None),
+            "scaled one way": (True, {"scale_y": keys((0, 1.0), (S, 3.0)), "scale_link": False}, None),
+            "flipped": (True, {"flip_h": keys((0, False), (S // 2, True))}, None),
+            "an expression": (True, {}, lambda p, g: g.update(expr={"transform.rotation": "value + time * 30"})),
+            "an expression of its opacity": (False, {"rotation": 30.0}, lambda p, g: g.update(expr={"transform.opacity": "time"})),
+            "on a path": (False, {"rotation": 30.0}, lambda p, g: on_path(p, g, False)),
+            "turned by a path": (True, {}, lambda p, g: on_path(p, g, True)),
+            "bound": (False, {"rotation": 30.0}, lambda p, g: bound(p, g, rotation=20.0, x=keys((0, 0.0), (S, 0.3)))),
+            "bound to what turns": (True, {}, lambda p, g: bound(p, g, rotation=turn)),
+        }
+        for name, (moves, tf, more) in cases.items():
+            with self.subTest(name):
+                p, g = self.corner(**tf)
+                if more:
+                    more(p, g)
+                p = project.link(p)
+                times = [int(S * k / 10) for k in range(10)]
+                was = [seen(p, g["id"], T) for T in times]
+                self.assertEqual(grouppivot.swings(p, g["id"]), moves)
+                grouppivot.to_middle(p, p, g["id"], 0)
+                off = [max(abs(a - b) for a, b in zip(seen(p, g["id"], T), w)) for T, w in zip(times, was)]
+                self.assertLess(off[0], 0.05)
+                (self.assertGreater if moves else self.assertLess)(max(off), 100 if moves else 0.05)
 
     def test_a_keyframed_pivot_goes_as_a_whole(self):
         p, g = self.corner(rotation=30.0, pivot_x=keys((0, 0.0), (S, 0.2)))

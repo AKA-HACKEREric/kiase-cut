@@ -565,6 +565,7 @@ class Inspector(QWidget):
         self.tracks = []                  # [(id, name)] tracks of the open level a 軌道 mask can use
         self.picture_of = lambda md: None  # the picture a drag carries (dropped on an image picker)
         self.layout_control = None         # the 自動排版 sections (layout_control.py; set by the window)
+        self.pivot_control = None          # 中心點移到內容中央 (group_pivot_control.py; set by the window)
         self.text_nodes = None             # the 文字節點 row (text_nodes.py; set by the window)
         self.component_of = lambda: None   # the component being edited (its content), or None
         self.expr_texts = {}              # {number prop: its expression} of the primary clip (表達式)
@@ -2079,7 +2080,8 @@ class Inspector(QWidget):
     def _build_pivot_middle(self, form):
         """中心點移到內容中央 (groups): what it turns and scales about goes to the middle of what is in it (grouppivot.py)."""
         b = QPushButton(tr("中心點移到內容中央"))
-        b.setToolTip(tr("以播放頭這一格看到的內容為準，畫面不會動"))
+        if self.pivot_control is not None:                # (its tooltip)
+            b.installEventFilter(self.pivot_control)
         b.clicked.connect(lambda: self._emit_now(self.pivotMiddleRequested))
         self.widgets["pivot_middle"] = b
         form.addRow("", b)

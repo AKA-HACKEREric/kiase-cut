@@ -10,7 +10,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("KIASECUT_NO_WIKI_DEMOS", "1")
 
-from PySide6.QtCore import QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QHelpEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication, QToolTip  # noqa: E402
 
 from kiasecut import canvasgeo, edit, layoutrun, project  # noqa: E402
 from tests import test_layoutrun_window as laid  # noqa: E402
@@ -90,6 +92,22 @@ class PivotTests(unittest.TestCase):
         self.win.inspector.widgets["pivot_middle"].click()
         self.assertEqual((self.clip(gid)["transform"], len(self.win.history.undo_stack)), (tf, n))
         self.assertIn("表達式", self.win.statusBar().currentMessage())
+
+    def test_the_button_says_when_the_other_frames_will_move(self):
+        gid, _ = self.made(rotation=30.0)
+
+        def says():
+            b = self.win.inspector.widgets["pivot_middle"]
+            QApplication.sendEvent(b, QHelpEvent(QEvent.ToolTip, QPoint(2, 2), b.mapToGlobal(QPoint(2, 2))))
+            QToolTip.hideText()
+            return b.toolTip()
+        self.assertIn("播放頭這一格不會動", says())
+        self.assertNotIn("其他時間", says())
+        turn = {"keys": [[0, 0.0, 0, 0, 0, 0], [1_000_000, 90.0, 0, 0, 0, 0]]}
+        self.win.apply("x", lambda lvl: edit.find(lvl, gid)[1]["transform"].update(rotation=turn))
+        self.assertIn("其他時間的位置會改變", says())
+        self.win.apply("x", lambda lvl: edit.find(lvl, gid)[1]["transform"].update(rotation=0.0))
+        self.assertNotIn("其他時間", says())
 
     def test_only_a_group_has_the_button(self):
         ids = self.corner()
