@@ -39,7 +39,7 @@ import numpy as np
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QTransform
 
-from .. import fonts, fx, project, render, sysmem
+from .. import fonts, fx, layoutrun, project, render, sysmem, textvars
 from ..canvasgeo import Box, GroupBox
 from .canvas import separable
 
@@ -84,7 +84,7 @@ def outline(view, track, t_us=0):
                     continue
                 ct = t - c["start_us"]
                 if project.is_group(c):
-                    out.append(GroupBox(c, W, H, ct, walk(c["tracks"], project.source_time(c, ct), c), shift))
+                    out.append(GroupBox(c, W, H, ct, walk(layoutrun.shown(c, W, H, project.source_time(c, ct), textvars.rate()), project.source_time(c, ct), c), shift))
                 else:
                     out.append(Box(c, W, H, ct, shift))
         return out

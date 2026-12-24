@@ -257,10 +257,11 @@ def viewing_as(on):
 
 def at_view_rate(draw):
     """Decorator of a renderer's draw(self, view, …): meanwhile rate() is the view's (an export may have another than the project), and
-    viewing() whether it is the editor's."""
+    viewing() whether it is the editor's; and every 自動排版 is laid out afresh in a view that says "laying" (layoutrun.forcing)."""
     @functools.wraps(draw)
     def drawn(self, view, *a, **k):
-        with rate_at(view["fps"]), viewing_as(bool(view.get("editing"))):
+        from . import layoutrun                  # (it is built on this module)
+        with rate_at(view["fps"]), viewing_as(bool(view.get("editing"))), layoutrun.forcing(view.get("laying")):
             return draw(self, view, *a, **k)
     return drawn
 

@@ -16,7 +16,7 @@ import re
 import time
 import uuid
 
-from . import vfxtree, assets, clipstore, lengths, camera, components, curves, expr, fonts, fx, lfo, mapping, masks, nodegraph, project, rack, racklinks, soundfx, soundmeter, textanim, textlayout, textnodes, textvars, transitions, viz
+from . import vfxtree, assets, clipstore, lengths, camera, components, curves, expr, fonts, fx, layoutrun, lfo, mapping, masks, nodegraph, project, rack, racklinks, soundfx, soundmeter, textanim, textlayout, textnodes, textvars, transitions, viz
 from .i18n import N_, tr
 
 MIN_US = 1_000_000 // 60          # a clip never gets shorter than one 60 fps frame
@@ -70,6 +70,7 @@ class History:
             project.sync_vfx(self.proj, TOUCHED)
             sync_beats(self.proj)
             transitions.settle(self.proj)      # (轉場: one whose two clips no longer meet goes with the edit that parted them)
+            layoutrun.settle(self.proj)        # (自動排版: its layers stored where the layout has them)
         except Exception:
             self._restore(before)              # never leave a half-applied edit behind
             raise
@@ -4152,11 +4153,11 @@ def _scale_camera(cam, ax, ay):
             cam["fov"] = _map_value(cam["fov"], lens)
 
 
-def rescale_tracks(tracks, comps, old, new, s, effects=True):
+def rescale_tracks(tracks, comps, old, new, s, effects=True, laid=False):
     """(resize_compound's work) The clips of tracks - on a canvas old (w, h) that becomes new - set so that each comes out s
     times its old size in px, its place from the middle s times as far (positions, 中心點 and 錨點, a text's size, a picture's
     fit, shapes, corners, shadows, 3D depths, cameras inside; effects: their px numbers too); in place. comps: the compounds
-    compound clips show (theirs: c["compound"] when not there)."""
+    compound clips show (theirs: c["compound"] when not there). laid: they are laid out (自動排版, layoutrun.py)."""
     W0, H0 = old
     W1, H1 = new
     ax, ay = s * W0 / W1, s * H0 / H1                      # half-canvas units: x, y and the pivots; ay: also z (half-heights) and
@@ -4178,10 +4179,12 @@ def rescale_tracks(tracks, comps, old, new, s, effects=True):
             return 1.0                                     # (its picture is the canvas; its clips are changed themselves)
         return s                                           # shapes, Audio Visualizers: their size is in canvas px
 
-    def level(tracks):
+    def level(tracks, laid=False):
         clips = [c for t in tracks for c in t["clips"] if c.get("type") not in ("audio", "filter")]
         r = {c["id"]: grows(c) for c in clips}
         for c in clips:
+            if laid and abs(r[c["id"]] - 1) > 1e-12:       # (how big it counts in its layout goes with its scale)
+                c["layout"] = dict(c.get("layout") or {}, base=[k * r[c["id"]] for k in layoutrun.base_of(c)])
             tf = c.get("transform")
             if tf is not None:
                 rp = r.get(c.get("parent"), 1.0)           # 父子綁定: its place and size are in its parent's space
@@ -4224,12 +4227,14 @@ def rescale_tracks(tracks, comps, old, new, s, effects=True):
                 for e in c.get("effects") or ():
                     scale_effect_px(e, s, ay)
             if project.is_group(c) and "tracks" in c:
-                level(c["tracks"])
+                level(c["tracks"], layoutrun.on(c.get("compound")))
+                if layoutrun.on(c.get("compound")):
+                    layoutrun.rescale(c["compound"]["auto_layout"], old, new, s)
         if effects:                                        # filter clips: no transform, their effects work on the canvas
             for c in (c for t in tracks for c in t["clips"] if c.get("type") == "filter"):
                 for e in c.get("effects") or ():
                     scale_effect_px(e, s, ay)
-    level(tracks)
+    level(tracks, laid)
 
 
 def resize_compound(root, kid, size, effects=True, scale=None):
@@ -4256,7 +4261,10 @@ def resize_compound(root, kid, size, effects=True, scale=None):
     s = min(W1 / W0, H1 / H0) if scale is None else float(scale)
     ax, ay = s * W0 / W1, s * H0 / H1
     comps = root["compounds"]
-    rescale_tracks(comp["tracks"], comps, (W0, H0), (W1, H1), s, effects)
+    laid = layoutrun.on(comp)
+    rescale_tracks(comp["tracks"], comps, (W0, H0), (W1, H1), s, effects, laid)
+    if laid:
+        layoutrun.rescale(comp["auto_layout"], (W0, H0), (W1, H1), s)
     if isinstance(comp.get("camera"), dict):
         _scale_camera(comp["camera"], ax, ay)
     comp["width"], comp["height"] = W1, H1

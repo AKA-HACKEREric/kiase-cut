@@ -35,7 +35,7 @@ frame). It reaches the layer as layer["place"] (the renderers draw the picture t
 """
 import os
 
-from . import assets, autolayout, camera, curves, expr, fx, lfo, lights, mapping, numberinfo, project, svgimage, textanim, textvars
+from . import assets, autolayout, camera, curves, expr, fx, layoutrun, lfo, lights, mapping, numberinfo, project, svgimage, textanim, textvars
 from .i18n import tr
 
 ICON = "❖"
@@ -440,7 +440,7 @@ def content(c, t, dur=None, swing=None, names=None):
     LFO stays at its start). Their fade-outs and holds count back from the end of the clip showing it (dur: microseconds).
     A static clip inside is handed the outer one's time and dur, swing given: the outermost static clip decides for all of it.
     names: the global parameters' values at the moment (rack.values), for an LFO they control."""
-    comp = _content(c, t)
+    comp = _content(c, t, names)
     if comp is not None and comp.get("static") and project.static_live(c):
         comp = dict(comp, tracks=_stretch(comp["tracks"], int(max(t, project.source_time(c, t))) + curves.US))   # (its layers last as long as the clip plays: past the frame it is drawn at, which is rounded)
     if comp is not None and comp.get("static"):
@@ -547,12 +547,13 @@ def _variant(c, t):
     return dict(c, compound=pick, params=mine, places=places)
 
 
-def _content(c, t):
+def _content(c, t, names=None):
     c = _variant(c, t)
     comp = c.get("compound")
     own = c.get("params") or {}
     places = c.get("places") or {}
-    if not is_component(comp) or not (own or places or has_exprs(comp)):
+    runs = layoutrun.component_runs(c)               # (自動排版: laid out for the moment, whatever its own values are)
+    if not is_component(comp) or not (own or places or has_exprs(comp) or runs):
         return comp
     over = {}
     index = None
@@ -576,16 +577,19 @@ def _content(c, t):
                 for cid, prop in p.get("binds") or []:
                     if prop == "source":
                         over.setdefault(cid, []).append(("place", pl))
-    if not over:
+    if not over and not runs:
         return comp
-    tracks = _subst(comp["tracks"], over)
+    tracks = _subst(comp["tracks"], over) if over else comp["tracks"]
     size = None
-    if tracks is not comp["tracks"]:                 # 自動排版: its own values may make its layers bigger (a button widens)
+    if runs or tracks is not comp["tracks"]:         # 自動排版: its own values may make its layers bigger (a button widens)
         # (in the time of its layers. A static one's last one frame, at 0 - read at its own time, as long as it plays: content)
         at = 0 if comp.get("static") and not project.static_live(c) else project.source_time(c, t)
         if comp.get("static") and at:
             tracks = _stretch(tracks, int(at) + curves.US)
-        tracks, size = autolayout.laid_out(comp, tracks, at, textvars.rate())
+        if layoutrun.on(comp):
+            tracks, size = layoutrun.component(comp, tracks, at, textvars.rate(), names)
+        else:
+            tracks, size = autolayout.laid_out(comp, tracks, at, textvars.rate())
     if size is not None:                             # (bigger or smaller, at the scale it has: fit_as - render.draw_clip)
         return dict(comp, tracks=tracks, width=size[0], height=size[1], fit_as=(comp["width"], comp["height"]))
     return comp if tracks is comp["tracks"] else dict(comp, tracks=tracks)

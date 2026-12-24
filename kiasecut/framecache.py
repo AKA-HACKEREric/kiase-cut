@@ -40,7 +40,7 @@ GLOBAL_SKIP = ("tracks", "compounds", "markers", "guides", "selected", "thumbs",
 # open_component: the open level's own dict, for the timeline. meter_channels: how the sound is mixed for the meters.)
 # (shared_copy: the view is a copy made by History.private_copy - a clip of it is never written into: see _clip)
 NOT_DRAWN = ("library", "info", "view", "compound_folders", "vfx_nodes", "open_component", "meter_channels", "typing", "sound_probe",
-             "shared_copy")
+             "shared_copy", "laying")
 SOUND_KEYS = ("master_gain", "buses", "master")      # heard only: what an Audio Visualizer shows has them
 PER_CLIP = ("matte_preview", "meter_generation")     # part of the signatures of the clips they show on
 TRACK_UI = ("clips", "name", "locked", "color", "transitions")      # (transitions: derived from the clips - transitions.py)

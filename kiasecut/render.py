@@ -48,7 +48,7 @@ from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QImageReader, QPainter, QPainterPath, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
-from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
+from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, layoutrun, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
 from .i18n import tr
 
 US = 1_000_000
@@ -2636,7 +2636,7 @@ class Renderer:
             disp = (bw, bh)
         elif kind in ("compound", "group"):
             dur = self.clip_dur or c.get("duration_us")        # (the outermost clip: its LFOs fade out at its end)
-            comp = components.content(c, t, dur, names=self.names) if kind == "compound" else group_content(c, W, H)
+            comp = components.content(c, t, dur, names=self.names) if kind == "compound" else group_content(c, W, H, project.source_time(c, t), fps, self.names)
             if kind == "compound" and camera.on(c.get("camera"), project.source_time(c, t)):          # 攝影機 (camera.py): the clip's own
                 comp = dict(comp, camera=c["camera"])
             cw, ch = comp["width"], comp["height"]
@@ -3341,9 +3341,11 @@ def rounded_path(disp, radii):
     return path
 
 
-def group_content(g, W, H):
-    """A group as compound-like content: its tracks on a canvas the size of its level."""
-    return {"width": W, "height": H, "tracks": g["tracks"], "group": True, "matte": g.get("matte"),
+def group_content(g, W, H, t_us=None, fps=30.0, names=None):
+    """A group as compound-like content: its tracks on a canvas the size of its level. t_us: its time, whose 自動排版 is wanted
+    (layoutrun.shown; None: the layers as they are stored); names: the global parameters then."""
+    tracks = g["tracks"] if t_us is None else layoutrun.shown(g, W, H, t_us, fps, names)
+    return {"width": W, "height": H, "tracks": tracks, "group": True, "matte": g.get("matte"),
             "anchor": project.group_anchor(g), "camera": g.get("camera"), "duration_us": (g.get("compound") or g)["duration_us"]}
 
 
@@ -3365,7 +3367,7 @@ def clip_outline(c, t, W, H, fps=30.0, depth=0, scale=1.0):
         if layers:
             return layers[0].path, assets.hex_of(layers[0].fill) if layers[0].fill else "#ffffff"
     elif project.is_group(c) and (c.get("matte") or {}).get("boolean"):
-        got = boolean_path(group_content(c, W, H), project.source_time(c, t), W, H, fps, depth + 1, scale)
+        got = boolean_path(group_content(c, W, H, project.source_time(c, t), fps), project.source_time(c, t), W, H, fps, depth + 1, scale)
         if got:
             return got[0].translated(-W / 2, -H / 2), got[1]
     return None

@@ -396,4 +396,5 @@ def bake(root, names_at=None):
         if c.get("expr"):                               # (worked in already)
             c["expr"] = {p: e for p, e in c["expr"].items() if not (p.startswith("transform.") and p.split(".")[1] in KEYS)}
         c.pop("parent", None)
+        c["_bound"] = True                              # (its place is worked out from another's: 自動排版 leaves it there)
     return bool(done)

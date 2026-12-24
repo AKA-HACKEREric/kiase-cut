@@ -24,7 +24,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, videoreader, workspace
+from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -60,6 +60,7 @@ def needs_renderer(proj):
     return any(c["type"] == "filter" or c.get("effects") or c.get("matte_only") or project.is_static(c) or _blend_or_mask_keys(c)
                or ((c.get("params") or c.get("places") or components.has_exprs(c.get("compound")))
                    and components.of_clip(c) is not None)
+               or layoutrun.component_runs(c)               # (自動排版 that moves by itself)
                or project.speed(c) != 1.0 or c.get("speed_curve") or c.get("frame_interp") or project.frozen(c) is not None or project.is_group(c)
                or project.has_corners(c) or c.get("expr") or c.get("links") or c.get("viz") or c.get("obs")
                or (c["type"] == "text" and (project.active_mask(c) or textnodes.is_on(c["text"])))     # (文字節點: every frame the preview's own)

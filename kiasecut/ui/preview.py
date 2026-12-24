@@ -136,7 +136,7 @@ from PySide6.QtGui import (QFontMetricsF, QColor, QCursor, QFontMetrics, QGuiApp
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QFrame, QInputDialog, QLineEdit,
                                QPlainTextEdit, QTextEdit, QWidget)
 
-from .. import assets, camera, components, curves, edit, fonts, gizmos, masks, mesh3d, nodegraph, project, render, shortcuts, sharedgl, textlayout, textvars
+from .. import assets, camera, components, curves, edit, fonts, gizmos, layoutrun, masks, mesh3d, nodegraph, project, render, shortcuts, sharedgl, textlayout, textvars
 from ..i18n import N_, tr
 from .. import theme
 from . import escapekey
@@ -1933,7 +1933,9 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                         if got is not None and got[0] is c["tracks"]:
                             kids = got[1]
                         else:
-                            kids = boxes(c["tracks"], inner_t, lock, gxf * xf if xf is not None else gxf, c)
+                            with textvars.viewing_as(True):         # (自動排版: where it has them at this moment)
+                                laid = layoutrun.shown(c, self.W, self.H, inner_t, fps)
+                            kids = boxes(laid, inner_t, lock, gxf * xf if xf is not None else gxf, c)
                             if memo is not None:
                                 if len(kids_kept) > 200:      # (a view that is a new copy each time never finds its own again)
                                     kids_kept.clear()

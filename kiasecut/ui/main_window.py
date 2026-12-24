@@ -4247,6 +4247,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if self.gone:                                    # (the preview says so where such a picture would be)
             v["missing"] = sorted(self.gone)
         self.sync.holds.apply(v)                        # (what is being changed: every view has it)
+        v["laying"] = bool(self.sync.holds.values) or words is not None       # (自動排版 follows what is being changed: layoutrun.forcing)
         if self.sync.holds.dups:
             self._add_dups(v, self.sync.holds.dups)
         v["meter_generation"] = soundmeter.generation()       # (new numbers: the RAM preview's frames are old)
