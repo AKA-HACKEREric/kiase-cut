@@ -196,8 +196,8 @@ class Box:
         """The corner / edge middle / middle (gx, gy: -1 / 0 / 1) of what is framed, in its own frame (centre origin, unscaled, y down)."""
         return QPointF(gx * self.bw / 2, gy * self.bh / 2)
 
-    def pivot_moved(self):
-        """Whether its pivot is anywhere else than where one begins, the middle."""
+    def pivot_moved(self, reach):
+        """Whether its pivot is anywhere else than where one begins, the middle. reach: how far from it a press takes it, px."""
         return any(abs(v) > 1e-9 for v in self.pivot)
 
     def scales_about(self):
@@ -436,9 +436,11 @@ class GroupBox(Box):
         l, r, t, b = self.inner
         return QPointF((l + r + gx * (r - l)) / 2 - self.W / 2, (t + b + gy * (b - t)) / 2 - self.H / 2)
 
-    def pivot_moved(self):
-        d = self.pivot_local() - self.spot(0, 0)
-        return math.hypot(d.x() * self.s, d.y() * self.sy) > 0.5
+    def pivot_moved(self, reach):
+        """Whether its pivot is off its frame, so far that no press in the frame or on its edge takes it: that is for the group and its
+        handles. (What is in it moves: how far from the middle the pivot is says nothing.)"""
+        x, y = self.to_local(self.pivot_pt())
+        return math.hypot(max(0.0, abs(x - self.mx) - self.fw / 2), max(0.0, abs(y - self.my) - self.fh / 2)) > reach
 
     def scales_about(self):
         q = self.pivot_local()
@@ -540,17 +542,24 @@ class MaskGeo:
     def anchored(self):
         return bool(self.ax or self.ay)
 
-    def about_anchor(self, kind, q0, q):
+    def about_anchor(self, kind, q0, q, reach=0.0):
         """q of a size drag (pressed at q0, now at q, the mask's frame) as it would be with the anchor in the middle: the
-        sizing is about the anchor, and the handle taken stays under the pointer. kind: "w", "h" or "wh"."""
+        sizing is about the anchor, and the handle taken stays under the pointer. kind: "w", "h" or "wh". reach: how near the
+        handle may be to the anchor and still size nothing, canvas px (of a small frame: a quarter of it)."""
         a = self.anchor_local()
         half = (self.mw * self.dw / 2, self.mh * self.dh / 2)
         hx, hy = math.copysign(half[0], q0.x()) - a.x(), math.copysign(half[1], q0.y()) - a.y()    # anchor -> handle
         dx, dy = q.x() - a.x(), q.y() - a.y()
 
-        def grown(num, den):                         # (a handle on the anchor's own line has nothing to size with)
-            return max(0.0, num / den) if abs(den) > 1e-6 else 1.0
-        return QPointF(half[0] * grown(dx, hx), half[1] * grown(dy, hy)), grown(dx * hx + dy * hy, hx * hx + hy * hy)
+        def far(x, y, w, h):
+            d, size = (self.xf.map(a + v) - self.xf.map(a) for v in (QPointF(x, y), QPointF(w, h)))
+            return math.hypot(d.x(), d.y()) > min(reach, math.hypot(size.x(), size.y()) / 4)
+
+        def grown(num, den, *lever):                 # (a handle on the anchor's own line has nothing to size with)
+            return max(0.0, num / den) if abs(den) > 1e-6 and far(*lever) else 1.0
+        w, h = 2 * half[0], 2 * half[1]
+        return QPointF(half[0] * grown(dx, hx, hx, 0.0, w, 0.0), half[1] * grown(dy, hy, 0.0, hy, 0.0, h)), \
+            grown(dx * hx + dy * hy, hx * hx + hy * hy, hx, hy, w, h)
 
     def outline(self):
         """Canvas path of the mask edge (lines reach across the clip)."""

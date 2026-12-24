@@ -7,7 +7,7 @@ layer counts where it is at its moment nearest to that. A new group is not turne
 importer makes (SVG, Lunacy) get theirs the same way: place_made().
 
 move() puts the pivot of a group that is there anywhere (to_middle(): in the middle) and changes its position by what that would
-move the picture by: exact at the playhead, and all through when its turn and size have no keyframes. Clips bound to the group go by
+move the picture by: exact at the playhead, and all through when its turn and size stay the same (swings() says when not). Clips bound to the group go by
 where it is drawn, so they stay too. What reads its x / y themselves would jump - a 相機 looking at it, the layers over it that
 count their place from it (中心點跟隨最下層物件) - and a position that is an expression's, or a component's parameter's, cannot be
 changed: those are refused, unless there is nothing to make up for."""
@@ -81,6 +81,24 @@ def to_middle(root, level, gid, at_us):
     if at is None:
         raise edit.EditError(tr("群組裡沒有畫面"))
     return move(root, level, gid, at, at_us)
+
+
+def _varies(v):
+    """Whether number (or switch) v is not the same all along."""
+    return curves.is_animated(v) and (len({k[1] for k in v["keys"]}) > 1 or any(h for k in v["keys"] for h in (k[3:4] + k[5:6])))
+
+
+def swings(level, gid):
+    """Whether group gid turns, grows or flips as time goes - by keyframes, an expression, along a path, or what it is bound to does: its
+    pivot moved, it is seen elsewhere at other times than the playhead's."""
+    g = edit.find(level, gid)[1]
+    for c in [g] + parenting.chain(g, parenting.scope_of(level["tracks"], gid)):
+        tf, expr = c["transform"], c.get("expr") or {}
+        if any(_varies(tf.get(k)) or f"transform.{k}" in expr for k in ("rotation", *parenting.SIZE, *parenting.FLIPS)):
+            return True
+        if tf.get("path_id") and tf.get("path_rotate"):
+            return True
+    return False
 
 
 def _on_paths(root, level, clips, W, H, fps):

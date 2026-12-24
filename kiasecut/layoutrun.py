@@ -717,6 +717,73 @@ def leave(root, kid, level, t_us):
     _stop(root, kid, Home(root, level, cid, t_us, own=True))
 
 
+def spots(root, level, t_us):
+    """{(ids of the groups and compounds it is in, its own): [its corners, px of the level's canvas]} of every picture seen at t_us of
+    the level, whatever it is in: whether an edit moved any."""
+    from PySide6.QtGui import QTransform
+
+    from . import canvasgeo, components, render
+    fps, out = float(root.get("fps") or 30.0), {}
+
+    def walk(tracks, t, W, H, xf, path, holder=None):
+        for tr in tracks:
+            if tr.get("kind") == "audio" or tr.get("hidden"):
+                continue
+            ax, ay = project.anchored(holder, tr, t) if holder is not None else (0.0, 0.0)
+            on_it = QTransform.fromTranslate(ax * W / 2, -ay * H / 2) * xf
+            for c in tr["clips"]:
+                if c["type"] == "filter" or c.get("transform") is None or not render.on_frame(c, t, fps):
+                    continue
+                at = t - c["start_us"]
+                if project.is_group(c):
+                    src = project.source_time(c, at)
+                    walk(shown(c, W, H, src, fps), src, W, H, canvasgeo.group_xf(c, W, H, at) * on_it, (*path, c["id"]), c)
+                elif c["type"] == "compound":
+                    comp = components.content(c, at)
+                    w, h = comp["width"], comp["height"]
+                    k = min(W / w, H / h)
+                    inside = QTransform.fromTranslate(-w / 2, -h / 2) * QTransform.fromScale(k, k) * render.clip_world(c, at, W, H) * on_it
+                    walk(comp["tracks"], 0 if comp.get("static") else project.source_time(c, at), w, h, inside, (*path, c["id"]))
+                else:
+                    out[(*path, c["id"])] = [on_it.map(q).toTuple() for q in canvasgeo.Box(c, W, H, at).corners()]
+    walk(level["tracks"], t_us, level.get("width") or root["width"], level.get("height") or root["height"], QTransform(), ())
+    return out
+
+
+def rooms(root, kids, level, t_us):
+    """How big the clips that show compounds kids count in the layouts they are in, for keep_rooms(): asked before 畫布 changes what
+    that is - a group is as big as what is in it, a compound clip as its canvas. At the playhead, t_us of the open level."""
+    from . import edit
+    starts, fps, out = edit.abs_starts(level), float(root.get("fps") or 30.0), []
+    for comp in root["compounds"].values():
+        own = comp if comp.get("canvas") != "parent" else level
+        W, H = own.get("width") or root["width"], own.get("height") or root["height"]
+        for c in (c for tr in comp.get("tracks") or () for c in tr["clips"] if on(comp)):
+            if c.get("compound_id") not in kids or not relative(c):
+                continue
+            t = min(max(t_us - starts.get(c["id"], t_us), 0), max(0, c["duration_us"] - 1))
+            if min(own_size(c, W, H, t, fps)[:2]) <= EPS:         # (nothing in it there: as when the first of it comes)
+                begins = [k["start_us"] - c.get("source_start_us", 0) for _tr, k in _layers(c["compound"]["tracks"])]
+                t = min((b for b in begins if 0 <= b < c["duration_us"]), default=t)
+            size = own_size(c, W, H, t, fps)
+            out.append((c, W, H, t, size, place(c, 0.0, 0.0, None, None, W, H, c["start_us"] + t, size)[:2]))
+    return out
+
+
+def keep_rooms(root, held):
+    """The clips of rooms() count as big as they did, and are where they were in the room they have."""
+    fps = float(root.get("fps") or 30.0)
+    for c, W, H, t, was, at in held:
+        now = own_size(c, W, H, t, fps)
+        if min(*was[:2], *now[:2]) <= EPS:
+            continue
+        c["layout"]["base"] = [round(b * a / n, 9) for b, a, n in zip(base_of(c), was, now)]
+        there = place(c, 0.0, 0.0, None, None, W, H, c["start_us"] + t, own_size(c, W, H, t, fps))
+        for (_k, off), a, b in zip(OFFSET, at, there):
+            if abs(a - b) > 1e-6:
+                c["transform"][off] = plus(c["transform"].get(off), a - b)
+
+
 def change_layer(root, level, cid, key, v, t_us):
     """Layer cid's own way in the layout it is in: w / h ("fixed" / "fill"), absolute, "room:w" / "room:h" (how big it counts: it is
     made that big, its own proportions kept)."""

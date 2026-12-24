@@ -18,6 +18,8 @@ track    {id, kind: video | audio, name, clips: [clip],      (video: any picture
                      multiplies the track's sound; a reference (參考) track shows and sounds
                      only while its level is edited, in the editor's preview - not in an
                      export, nor where its timeline or compound is used (level_tracks())
+                     home: in a group, the id of the track its clips came from; made_for: the id of the group the track
+                     was made for (edit.make_group, for edit.ungroup)
 clip     {id, type: image | video | audio | text | compound, name,
           start_us, duration_us, source_start_us,
           media: {path, width, height, duration_us}         image / video / audio
