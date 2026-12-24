@@ -195,6 +195,41 @@ class WrittenOutTests(Graph):
         self.assertEqual(say(1e10 * 1e3), "")                                     # (past the calendar)
 
 
+class DissolveTests(Graph):
+    """刪除並保留連線 on nodes whose inputs are all parameters' sockets."""
+
+    def goes_to(self, end, sock):
+        return [(l["from"], l.get("out") or "") for l in self.g["links"] if (l["to"], l["socket"]) == (end, sock)]
+
+    def test_what_goes_through_a_string_node_goes_on(self):
+        word, t, cut, up = self.add(type=ng.STRING, value="abc"), self.add("time"), self.node("str_slice"), self.node("str_case")
+        ng.connect(self.g, t, cut, "param:count", "frame")                       # (linked first, and not what goes through it)
+        ng.connect(self.g, word, cut, "param:text")
+        ng.connect(self.g, cut, up, "param:text")
+        ng.dissolve(self.g, cut)
+        self.assertEqual(self.goes_to(up, "param:text"), [(word, "")])
+        self.assertEqual(self.out(up), (K.STRING, "ABC"))
+
+    def test_the_output_it_came_from_is_kept(self):
+        t, f, up = self.add("time"), self.node("str_time"), self.node("str_case")
+        ng.connect(self.g, t, f, "param:seconds", "seconds")
+        ng.connect(self.g, f, up, "param:text")
+        ng.dissolve(self.g, f)
+        self.assertEqual(self.goes_to(up, "param:text"), [(t, "seconds")])
+
+    def test_only_a_setting_linked_in_is_nothing_that_goes_through(self):
+        t, cut, up = self.add("time"), self.node("str_slice"), self.node("str_case")
+        ng.connect(self.g, t, cut, "param:count", "frame")
+        ng.connect(self.g, cut, up, "param:text")
+        ng.dissolve(self.g, cut)
+        self.assertEqual(self.goes_to(up, "param:text"), [])
+        blur, end = ng.add_node(self.g, {"type": ng.FILTER, "ref": "builtin:blur"}), ng.add_node(self.g, {"type": ng.FILTER, "ref": "builtin:blur"})
+        ng.connect(self.g, t, blur, "param:" + fx.get("builtin:blur").params[0].name, "seconds")
+        ng.connect(self.g, blur, end, "src")
+        ng.dissolve(self.g, blur)
+        self.assertEqual(self.goes_to(end, "src"), [])
+
+
 class ScrambleAndDateTests(Graph):
     def test_scramble_decodes_character_by_character(self):
         say = lambda **kw: self.got("str_scramble", **{"text": "HELLO 世界\nOK", "seed": 1, **kw})[1]

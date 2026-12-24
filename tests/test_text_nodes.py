@@ -333,6 +333,15 @@ class EditTests(unittest.TestCase):
         self.assertRaises(edit.EditError, self.do, edit.paste_graph_nodes, pack(a, b))
         self.assertEqual(json.dumps(self.e), before)
 
+    def test_dissolved_the_words_go_on(self):
+        cut = self.do(edit.add_graph_node, {"type": ng.FILTER, "ref": N + "str_slice"})
+        self.do(edit.connect_graph, "input", cut, "param:text")
+        self.do(edit.connect_graph, cut, "output", "src")
+        edit.set_param(self.p, self.id, "fx:" + self.e["id"], ng.param_key(cut, "count"), 1)
+        self.assertEqual(self.shown(), "0")
+        self.do(edit.dissolve_graph_node, cut)
+        self.assertEqual((self.shown(), len(self.e["graph"]["links"])), ("00:00", 1))
+
     def test_split_and_copies_have_graphs_of_their_own(self):
         t = self.do(edit.add_graph_node, {"type": ng.FILTER, "ref": N + "time"})
         self.do(edit.connect_graph, t, "output", "src", "frame")

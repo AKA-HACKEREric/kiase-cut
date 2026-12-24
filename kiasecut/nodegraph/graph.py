@@ -2204,8 +2204,12 @@ def insert_on_link(graph, nid, src, dst, socket, out=None):
 
 
 def dissolve(graph, nid):
-    """Delete node nid but keep the picture going through it (its first picture input to what its output fed)."""
+    """Delete node nid but keep what goes through it (its first picture input to what its output fed; of a value node with parameters
+    alone - the string nodes… - its first one that is no menu: the words, the seconds)."""
     feeds = [l for l in graph["links"] if l["to"] == nid and not l["socket"].startswith(PARAM)]
+    if not feeds and is_cpu_only(graph["nodes"][nid]):
+        first = next((k.name for k in _nt.of(graph["nodes"][nid]).inputs(graph["nodes"][nid]) if k.kind != "menu"), None)
+        feeds = [l for l in graph["links"] if l["to"] == nid and l["socket"] == first]
     main = next((l for l in feeds if l["socket"] == "src"), feeds[0] if feeds else None)
     outs = [l for l in graph["links"] if l["from"] == nid]
     remove_node(graph, nid)
