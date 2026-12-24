@@ -93,10 +93,21 @@ class Row:
     def __init__(self, kind, action=None, y=0, h=0, widget=None):
         self.kind, self.action, self.y, self.h, self.widget = kind, action, y, h, widget      # kind: item, sep, head, widget
         self.choose = False                           # (a press on it, waiting for its release)
+        self.text, self.keys = (plain(action.text()), shortcut_text(action)) if kind in ("item", "head") else ("", "")     # (still drawn once the action is deleted)
+
+    @property
+    def alive(self):
+        """Its action is still there: a menu cleared and filled again deletes them at once, the rows are made again later (rebuild) -
+        or never, when the menu is already closing."""
+        return shiboken6.isValid(self.action)
 
     @property
     def selectable(self):
-        return self.kind == "item" and self.action.isEnabled()
+        return self.kind == "item" and self.alive and self.action.isEnabled()
+
+    @property
+    def submenu(self):
+        return self.action.menu() if self.alive else None
 
 
 class MenuPanel(QFrame):
@@ -104,7 +115,7 @@ class MenuPanel(QFrame):
 
     def __init__(self, host, menu, level, parent_panel=None):
         super().__init__(host)
-        self.host, self.menu, self.level, self.parent_panel = host, menu, level, parent_panel
+        self.menu, self.level, self.parent_panel = menu, level, parent_panel
         self.setObjectName("winmenu")
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.setMouseTracking(True)
@@ -130,6 +141,12 @@ class MenuPanel(QFrame):
         self.rebuild_queued = False
         self.build()
         menu.installEventFilter(self)                 # (actions shown, hidden, added or changed while it is up: a search box showing its matches)
+
+    @property
+    def host(self):
+        """The window it is in. Asked of Qt, not kept: a panel that was the last to hold a closed dialog took it along when it was
+        deleted, and the dialog deleted the panel again - the program ended there."""
+        return self.parentWidget()
 
     # -- what it is made of ----------------------------------------------------------------------------------------
     def build(self):
@@ -175,7 +192,7 @@ class MenuPanel(QFrame):
     def rebuild(self):
         """The menu's actions are not what it was built from: laid out again, kept where it is."""
         self.rebuild_queued = False
-        if self.closing or not shiboken6.isValid(self):
+        if self.closing or not shiboken6.isValid(self) or not shiboken6.isValid(self.menu):       # (asking a deleted menu for its actions ends the program)
             return
         old, pinned = self.given, self.pinned
         self.given, self.pinned = [], []
@@ -197,7 +214,7 @@ class MenuPanel(QFrame):
         h = min(self.content_h, max_h)
         self.resize(self.hint_w, h)
         for r in self.rows:
-            if r.kind == "widget":
+            if r.kind == "widget" and shiboken6.isValid(r.widget):
                 w = r.widget
                 if w.minimumWidth() != w.maximumWidth() or w in self.pinned:           # (its own width fixed: left as it is)
                     w.setFixedWidth(self.hint_w - 2)                                    # (a field not held to the width it is given goes back to its hint when it is drawn)
@@ -232,7 +249,8 @@ class MenuPanel(QFrame):
             if r.kind == "widget":
                 continue
             a = r.action
-            on = r.kind == "head" or a.isEnabled()
+            alive = r.alive                                     # (deleted: drawn from what was kept of it, as an item that is off)
+            on = r.kind == "head" or r.selectable
             lit = self.glow.get(i)
             if r.kind == "item" and on and (i == self.hot or lit is not None and lit[0] > 0.0):
                 p.fillRect(box, QColor(ink.red(), ink.green(), ink.blue(), round(26 * (1.0 if lit is None else lit[0]))))
@@ -243,13 +261,15 @@ class MenuPanel(QFrame):
                 c = muted
             p.setPen(c)
             text_box = QRect(box.left() + PAD_LEFT, box.top(), box.width() - PAD_LEFT - PAD_RIGHT, box.height())
-            p.drawText(text_box, Qt.AlignLeft | Qt.AlignVCenter, plain(a.text()))
+            p.drawText(text_box, Qt.AlignLeft | Qt.AlignVCenter, plain(a.text()) if alive else r.text)
             if r.kind == "head":
                 continue
-            keys = shortcut_text(a)
+            keys = shortcut_text(a) if alive else r.keys
             if keys:
                 p.setPen(QColor(muted.red(), muted.green(), muted.blue(), 255 if on else 128))
                 p.drawText(text_box, Qt.AlignRight | Qt.AlignVCenter, keys)
+            if not alive:
+                continue
             if a.menu() is not None:
                 look.arrow_icon("-right").paint(p, QRect(box.right() - 18, box.center().y() - 7, 14, 14))
             elif a.isCheckable() and a.isChecked():
@@ -294,7 +314,7 @@ class MenuPanel(QFrame):
             self.hot = i
             self.update()
         self.sub_timer.stop()
-        if i >= 0 and self.rows[i].kind == "item" and self.rows[i].action.menu() is not None and self.rows[i].action.isEnabled():
+        if i >= 0 and self.rows[i].selectable and self.rows[i].submenu is not None:
             if self.sub is not None and self.sub_row == i:
                 return
             self.sub_timer.start(SUB_DELAY_MS)
@@ -316,7 +336,7 @@ class MenuPanel(QFrame):
     def mousePressEvent(self, e):
         i = self.row_at(e.position().toPoint())
         if e.button() == Qt.LeftButton and i >= 0 and self.rows[i].kind == "item" and self.rows[i].selectable:
-            if self.rows[i].action.menu() is not None:
+            if self.rows[i].submenu is not None:
                 self.open_sub(i)
             else:
                 self.rows[i].choose = True
@@ -326,7 +346,7 @@ class MenuPanel(QFrame):
         i = self.row_at(e.position().toPoint())
         if e.button() == Qt.LeftButton and i >= 0 and self.rows[i].choose:
             self.rows[i].choose = False
-            if _session is not None:
+            if _session is not None and self.rows[i].alive:
                 _session.choose(self.rows[i].action)
         e.accept()
 
@@ -336,7 +356,7 @@ class MenuPanel(QFrame):
         if v != self.shift:
             self.shift = v
             for r in self.rows:
-                if r.kind == "widget":
+                if r.kind == "widget" and shiboken6.isValid(r.widget):
                     r.widget.move(1, r.y - self.shift)
             self.update()
 
@@ -379,7 +399,7 @@ class MenuPanel(QFrame):
         if self.sub is not None and self.sub_row == i:
             return
         self.close_sub()
-        sub_menu = r.action.menu()
+        sub_menu = r.submenu
         if sub_menu is None or _session is None:
             return
         sub_menu.aboutToShow.emit()
@@ -646,10 +666,11 @@ class Session(QObject):
         menu = self.menu
         if action is not None and shiboken6.isValid(action):
             action.trigger()
-            owner = action.parent()
-            for m in {menu, owner}:
-                if isinstance(m, QMenu) and shiboken6.isValid(m):
-                    m.triggered.emit(action)
+            if shiboken6.isValid(action):                  # (its own handler may have filled the menu again; Qt's menu says nothing then either)
+                owner = action.parent()
+                for m in {menu, owner}:
+                    if isinstance(m, QMenu) and shiboken6.isValid(m):
+                        m.triggered.emit(action)
             if self.loop is not None:
                 self.loop.quit()
 
@@ -731,7 +752,7 @@ class Session(QObject):
             return False
         if t == QEvent.KeyPress:
             return self.key(e)
-        if t == QEvent.ApplicationDeactivate:
+        if t == QEvent.ApplicationDeactivate or t == QEvent.Hide and obj is self.host:       # (its window closed by the title bar's X: no click of ours told)
             self.close(False)
         return False
 
@@ -774,7 +795,7 @@ class Session(QObject):
         if p is not None:
             i = p.row_at(p.mapFromGlobal(gp))
             if i >= 0 and p.rows[i].kind == "item" and p.rows[i].selectable:
-                if p.rows[i].action.menu() is not None:
+                if p.rows[i].submenu is not None:
                     p.open_sub(i)
                 else:
                     self.choose(p.rows[i].action)
@@ -820,7 +841,7 @@ class Session(QObject):
             elif self.bar is not None:
                 self._neighbour(-1)
             return True
-        if k == Qt.Key_Right and top.hot >= 0 and top.rows[top.hot].kind == "item" and top.rows[top.hot].action.menu() is None \
+        if k == Qt.Key_Right and top.hot >= 0 and top.rows[top.hot].kind == "item" and top.rows[top.hot].submenu is None \
                 and self.bar is not None and len(panels) == 1:
             self._neighbour(1)
             return True
