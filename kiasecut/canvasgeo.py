@@ -196,8 +196,8 @@ class Box:
         """The corner / edge middle / middle (gx, gy: -1 / 0 / 1) of what is framed, in its own frame (centre origin, unscaled, y down)."""
         return QPointF(gx * self.bw / 2, gy * self.bh / 2)
 
-    def pivot_moved(self):
-        """Whether its pivot is anywhere else than where one begins, the middle."""
+    def pivot_moved(self, reach):
+        """Whether its pivot is anywhere else than where one begins, the middle. reach: how far from it a press takes it, px."""
         return any(abs(v) > 1e-9 for v in self.pivot)
 
     def scales_about(self):
@@ -436,9 +436,11 @@ class GroupBox(Box):
         l, r, t, b = self.inner
         return QPointF((l + r + gx * (r - l)) / 2 - self.W / 2, (t + b + gy * (b - t)) / 2 - self.H / 2)
 
-    def pivot_moved(self):
-        d = self.pivot_local() - self.spot(0, 0)
-        return math.hypot(d.x() * self.s, d.y() * self.sy) > 0.5
+    def pivot_moved(self, reach):
+        """Whether its pivot is off its frame, so far that no press in the frame or on its edge takes it: that is for the group and its
+        handles. (What is in it moves: how far from the middle the pivot is says nothing.)"""
+        x, y = self.to_local(self.pivot_pt())
+        return math.hypot(max(0.0, abs(x - self.mx) - self.fw / 2), max(0.0, abs(y - self.my) - self.fh / 2)) > reach
 
     def scales_about(self):
         q = self.pivot_local()

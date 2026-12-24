@@ -232,6 +232,58 @@ class Pivot(Case):
         self.apply()
         near(self, self.ring(), QPointF(796, 504), 0.05)
 
+    def moved_from_the_middle(self, t=0):
+        """The group is taken hold of in the middle of its frame at t, without Ctrl, and dragged by (80, 40): it goes along."""
+        self.pv.set_scene(self.p, t, self.gid, {self.gid})
+        l, r, top, bot = self.pv.selected_box().extents()
+        a = QPointF((l + r) / 2, (top + bot) / 2)
+        mouse(self.pv, "press", a)
+        self.assertEqual(self.pv.drag["kind"], "move", (t, a))
+        for i in (0.5, 1.0):
+            mouse(self.pv, "move", a + QPointF(80, 40) * i, FREE)
+        mouse(self.pv, "release", a + QPointF(80, 40), FREE)
+        self.assertEqual(self.got.pop()[2].keys(), {"x", "y"})
+        self.assertEqual(self.got, [])
+
+    def test_a_plain_drag_from_the_middle_moves_it_whatever_was_changed_in_it(self):
+        self.moved_from_the_middle()
+        k1 = edit.find(self.p, "k1")[1]["transform"]
+        x = k1["x"]
+        for px in (1, 2, 5, 20):
+            k1["x"] = x + px / 960
+            self.moved_from_the_middle()
+        k1["x"] = {"keys": [[0, x, 0, 0, 0, 0], [1_000_000, x + 0.3, 0, 0, 0, 0]]}
+        for f in range(4):
+            self.moved_from_the_middle(round(f * 1_000_000 / 30))
+
+    def test_a_plain_drag_from_the_middle_moves_a_group_made_before(self):
+        """Its pivot is the middle of the canvas, what is in it is nearly there."""
+        for k, x in (("k0", 863), ("k1", 1063)):
+            edit.find(self.p, k)[1]["transform"].update(x=(x - 960) / 960, y=0.0)
+        self.g["transform"].update(pivot_x=0.0, pivot_y=0.0)
+        for tf in ({}, {"rotation": 30.0, "scale": 1.5, "flip_h": True}):
+            self.g["transform"].update(tf)
+            self.moved_from_the_middle()
+
+    def test_the_ring_on_the_frame_leaves_its_handles_free(self):
+        for x, y, kind in ((796, 504, "scale"), (600, 296, "scale"), (798, 506, "scale"), (830, 504, "pivot")):
+            self.g["transform"].update(pivot_x=(x - 960) / 960, pivot_y=(540 - y) / 540)
+            self.box()
+            mouse(self.pv, "press", QPointF(x, y))
+            self.assertEqual(self.pv.drag["kind"], kind, (x, y))
+            mouse(self.pv, "release", QPointF(x, y))
+            mouse(self.pv, "press", QPointF(x, y), FREE)
+            self.assertEqual(self.pv.drag["kind"], "pivot", (x, y))
+            mouse(self.pv, "release", QPointF(x, y), FREE)
+
+    def test_a_clip_is_as_it_was(self):
+        c = edit.find(self.p, "k2")[1]
+        for x, mods, kind in ((0.0, Qt.NoModifier, "move"), (0.0, FREE, "pivot"), (0.001, Qt.NoModifier, "pivot"), (0.03, Qt.NoModifier, "pivot")):
+            c["transform"]["pivot_x"] = x
+            mouse(self.pv, "press", self.ring("k2"), mods)
+            self.assertEqual(self.pv.drag["kind"], kind, (x, mods))
+            self.pv.drag = None
+
     def test_a_ctrl_click_there_picks_the_clip_under_it(self):
         edit.find(self.p, "k1")[1]["transform"].update(x=(600 - 960) / 960, y=(540 - 400) / 540)
         self.g["transform"].update(pivot_x=(600 - 960) / 960, pivot_y=(540 - 380) / 540)

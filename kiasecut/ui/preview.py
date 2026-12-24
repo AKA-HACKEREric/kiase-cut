@@ -53,7 +53,7 @@ Groups (群組), as in Figma / Lunacy: a group is one box around its clips (Grou
 a click on one of its clips selects the group (the outermost one not entered), then drag it by anything inside its box -
 its clips or the space between them - to move it (its transform). It has the
 handles of any clip, round what is in it (Box.outline), which scale and turn the group itself; its pivot begins in the middle
-of that and dragging it leaves the picture where it is (grouppivot.py), and its anchor shows only once it was moved. A double-click goes
+of that and dragging it (with Ctrl as long as it is in the frame, where a plain drag always moves the group) leaves the picture where it is (grouppivot.py), and its anchor shows only once it was moved. A double-click goes
 in one level: the clip (or group) under the mouse inside it (groupPicked); while the selection is inside a group, a click
 on another of its clips (or of a group around it) picks that one at once, a click outside leaves the groups. Ctrl (Cmd)
 +click on a group picks the deepest clip under the mouse, whatever groups it is in (on a clip of no group it adds to the
@@ -3449,9 +3449,10 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 "anchor_y": round((a0[1] - (m.y() - d["m0"].y()) / (box.H / 2)) / box.unit[1], 5)}
 
     def _grabs_pivot(self, box, m, k, mods):
-        """Whether a press at m takes the pivot's ring: once it is off the centre, else with
+        """Whether a press at m takes the pivot's ring: once it is off the centre (a group's: off its frame), else with
         Ctrl (a plain press at the centre moves the clip)."""
-        return self._near(box.pivot_pt(), m, k * PIVOT_PICK) and (box.pivot_moved() or bool(mods & Qt.ControlModifier))
+        return self._near(box.pivot_pt(), m, k * PIVOT_PICK) and (
+            bool(mods & Qt.ControlModifier) or box.pivot_moved(PICK_PX * touch.scale() * k * PIVOT_PICK))
 
     def _pivot_values(self, box, m, mods):
         """pivot_x / pivot_y of a drag of the pivot (中心點) to canvas point m, and x / y so

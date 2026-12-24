@@ -98,6 +98,18 @@ class GroupPivot(Base):
         self.assertAlmostEqual(g["transform"]["scale"], 0.5, 1)
         self.assertAlmostEqual({(x, y): q for x, y, q in find().handles()}[(-1, -1)].x(), a.x(), delta=0.5)
 
+    def test_a_plain_drag_from_the_middle_moves_it_once_a_layer_of_it_was_moved(self):
+        w, s = self.demo()
+        self.pick(s, "Rectangle", "Ellipse")
+        w.layer_action("group")
+        gid = s.selected_clips()[0]["id"]
+        kid = edit.find(s.level(), gid)[1]["tracks"][0]["clips"][0]["id"]
+        s.apply("x", lambda lvl: edit.set_param(lvl, kid, "transform", "x", edit.find(lvl, kid)[1]["transform"]["x"] + 0.02))
+        x, y, _b = self.middle(s, gid)
+        mouse(w.preview, "press", QPointF(x, y))
+        self.assertEqual(w.preview.drag["kind"], "move")
+        mouse(w.preview, "release", QPointF(x, y))
+
     # -- X / Y / W / H of the right panel ------------------------------------------------------------------------------------
     def numbers(self, w):
         shots.settle(3)
