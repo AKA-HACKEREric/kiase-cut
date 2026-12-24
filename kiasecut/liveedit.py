@@ -57,6 +57,16 @@ def _put(c, group, key, h, t, canvas, value):
     return project.own_pivot(c, key, value, t, *canvas)
 
 
+def add_dups(view, moves):
+    """Draw copies of clips ({clip id: {x, y}}) in view, a copy of one's own, moved and on top of everything (Holds.dups)."""
+    copies = []
+    for c in project.walk_clips(view["tracks"]):
+        if c["id"] in moves:
+            copies.append(dict(c, id=c["id"] + "~copy", transform=dict(c.get("transform") or {}, **moves[c["id"]])))
+    audio_at = next((i for i, t in enumerate(view["tracks"]) if t["kind"] == "audio"), len(view["tracks"]))
+    view["tracks"].insert(audio_at, {"id": "~copies", "kind": "video", "name": "", "clips": copies})
+
+
 class Holds:
     def __init__(self):
         self.canvas = None         # (W, H) of the level the values are of

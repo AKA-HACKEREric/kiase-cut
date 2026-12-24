@@ -29,22 +29,34 @@ def server_name(path):
     return "KiaseLive-" + hashlib.sha1(os.path.normcase(os.path.abspath(path)).encode()).hexdigest()[:16]
 
 
-def _reach(name):
-    """A connection to the QLocalServer of that name (window.py), as a binary file; OSError when there is none."""
+def reach(name, wait=5):
+    """A connection to the QLocalServer of that name (window.py), as a binary file; OSError when there is none. wait: the seconds an
+    answer may take (None: any time)."""
     if sys.platform == "win32":
         return open("\\\\.\\pipe\\" + name, "r+b", buffering=0)
     import socket
     import tempfile
     s = socket.socket(socket.AF_UNIX)
-    s.settimeout(5)
+    s.settimeout(wait)
     s.connect(os.path.join(tempfile.gettempdir(), name))
     return s.makefile("rwb", buffering=0)
+
+
+def lines(f):
+    """The lines that come from reach()'s file f, one after the other, until its other side is gone."""
+    rest = b""
+    while True:
+        got = f.read(65536)                # (what there is, at least a byte: a line at a time would be read byte by byte)
+        if not got:
+            return
+        *whole, rest = (rest + got).split(b"\n")
+        yield from whole
 
 
 def hand_over(ask):
     """Ask the editor that has this project open to show the scene. Whether there is one. (Without Qt: it is there at once.)"""
     try:
-        with _reach(server_name(ask["project"])) as f:
+        with reach(server_name(ask["project"])) as f:
             if sys.platform == "win32":    # (this program was started by a click, so it may come to the front: it passes that on)
                 import ctypes
                 ctypes.windll.user32.AllowSetForegroundWindow(ALLOW_ANY)

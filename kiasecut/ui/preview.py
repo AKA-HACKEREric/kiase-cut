@@ -2302,10 +2302,15 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         k = self._k()
         self._paint_grid(p, k)
         self._paint_measure(p, k)
+        self.paint_editing(p, k)
+        if self.pen is not None and getattr(self, "update_penbar", None):
+            self.update_penbar()
+
+    def paint_editing(self, p, k):
+        """What is being edited, over the picture: the frame and handles of what is selected, the pen's points, snap lines, ... p counts
+        in canvas px; k: canvas px per screen px. (Also for another screen than this one: kiaselive/follow.py.)"""
         if self.pen is not None:
             self.paint_pen(p, k)
-            if getattr(self, "update_penbar", None):
-                self.update_penbar()
         if self.pencil is not None:
             self.paint_pencil(p, k)
         if self.shape_tool is not None:

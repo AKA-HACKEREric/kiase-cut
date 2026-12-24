@@ -4518,15 +4518,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.sync.holds.dups = dict(moves)
         self.push_view()
 
-    @staticmethod
-    def _add_dups(view, moves):
-        copies = []
-        for c in project.walk_clips(view["tracks"]):
-            if c["id"] in moves:
-                dup = dict(c, id=c["id"] + "~copy", transform=dict(c.get("transform") or {}, **moves[c["id"]]))
-                copies.append(dup)
-        audio_at = next((i for i, t in enumerate(view["tracks"]) if t["kind"] == "audio"), len(view["tracks"]))
-        view["tracks"].insert(audio_at, {"id": "~copies", "kind": "video", "name": "", "clips": copies})
+    _add_dups = staticmethod(liveedit.add_dups)
 
     def on_live_edit(self, ids, group, key, value):
         """A value being typed or scrubbed in the inspector: the preview shows it at once
