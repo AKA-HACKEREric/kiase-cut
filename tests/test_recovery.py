@@ -82,6 +82,18 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn(kept, left)
         self.assertIn(os.path.join(self.dir, "My Video 2020-01-05 00-00-00.kiasecut.json"), left)
 
+    def test_the_project_a_session_has_open_is_never_pruned(self):
+        mine = os.path.join(self.dir, "My Video 2020-01-01 00-00-00.kiasecut.json")     # opened from the folder and saved there
+        os.makedirs(self.dir, exist_ok=True)
+        project.save(self.proj, mine)
+        os.utime(mine, (time.time() - 5000, time.time() - 5000))
+        self.session(os.getpid(), project=mine)
+        for i in range(4):
+            project.save(self.proj, os.path.join(self.dir, f"Other 2026-01-0{i + 1} 00-00-00.kiasecut.json"))
+        recovery.prune(self.dir, 2)
+        self.assertTrue(os.path.exists(mine))
+        self.assertEqual(len(recovery.files(self.dir)), 3)
+
 
 class OfferTests(unittest.TestCase):
     def test_recover_opens_it_unsaved(self):
@@ -127,6 +139,36 @@ class OfferTests(unittest.TestCase):
         self.assertEqual(opened, [(1234, path)])
         self.assertTrue(win.dirty)
         self.assertEqual(recovery.crashed(where), [])               # answered: not asked again
+
+
+    def test_a_file_opened_from_the_autosave_folder_is_an_unsaved_project(self):
+        # (saved where it lies it would be removed later as an old autosave)
+        from PySide6.QtWidgets import QApplication
+        from kiasecut.ui import main_window, window_project
+        QApplication.instance() or QApplication([])
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        where = os.path.join(tmp, "auto-save")
+        proj, path = workspace.create(tmp, "Clip")
+        save = recovery.autosave(where, proj, path)
+        calls = []
+
+        def set_project(_p):
+            calls.append(("set", win.path))
+            win.dirty = False
+            return True
+        win = SimpleNamespace(autosave_dir=where, path="before", dirty=False, proj=None, root=None, set_project=set_project,
+                              open_loaded=lambda p, f: calls.append(("open_loaded", f)) or True,
+                              show_compile_progress=lambda p: None, close_compile_progress=lambda: None,
+                              _update_title=lambda: None)
+        with mock.patch.object(window_project, "newer_note"), mock.patch.object(window_project, "repaired_note"):
+            self.assertTrue(main_window.MainWindow.open_path(win, save))
+            self.assertEqual(calls, [("set", None)])
+            self.assertIsNone(win.path)
+            self.assertTrue(win.dirty)
+            calls.clear()
+            self.assertTrue(main_window.MainWindow.open_path(win, path))      # (a project of its own: as before)
+        self.assertEqual(calls, [("open_loaded", path)])
 
 
 if __name__ == "__main__":

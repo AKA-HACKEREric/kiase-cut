@@ -341,6 +341,47 @@ class StressTest(unittest.TestCase):
         self.assertEqual(im.getpixel((140, 50))[:3], (0, 0, 255))
         self.assertEqual(im.getpixel((20, 50))[:3], (0, 0, 0))               # (the picture is 200 wide: cut to the box)
 
+    def files(self):
+        return sorted(os.path.relpath(os.path.join(d, n), self.dir).replace("\\", "/") for d, _dirs, names in os.walk(self.dir) for n in names)
+
+    def import_picture(self, image):
+        """A design whose one layer is filled with the picture named image (its zip has it under that name) imported, with
+        Media/Lunacy there already and three folders deep; the files made."""
+        self.media = os.path.join(self.dir, "a", "b", "Media")
+        os.makedirs(os.path.join(self.media, "Lunacy"))
+        path = os.path.join(self.dir, "T.free")
+        pic = {"_t": "RECT", "id": "p", "size": [100, 100], "fills": [{"type": 4, "pattern": {"type": 1, "image": image}}]}
+        page = {"id": "pg", "layers": [{"_t": "FRAME", "id": "f", "name": "T", "size": [200, 100], "layers": [pic]}]}
+        write(path, {"document.json": {"id": "d", "pages": ["pg"]}, "meta.json": {}, "pages/pg.json": page})
+        with zipfile.ZipFile(path, "a") as z:
+            z.writestr("images/" + image, picture_png())
+        lunacy.import_file(project.new(200, 100, 30.0), path, self.media)
+        return [f for f in self.files() if f != "T.free"]
+
+    def test_a_pictures_name_cannot_lead_out_of_the_media_folder(self):
+        made = self.import_picture("..\\..\\..\\evil.png")
+        self.assertEqual([f for f in made if not f.startswith("a/b/Media/Lunacy/")], [])
+        self.assertEqual(made, ["a/b/Media/Lunacy/evil.png"])                  # (the picture itself still comes in, and no .tmp stays)
+
+    def test_a_pictures_name_that_is_no_file_name_is_not_written(self):
+        for image in ("..", "x\\..", "x/.", "x\\"):
+            with self.subTest(image=image):
+                self.assertEqual([f for f in self.import_picture(image) if not f.endswith(".svg")], [])
+            shutil.rmtree(os.path.join(self.dir, "a"))
+
+    def test_a_link_in_the_media_folder_is_not_followed_out_of_it(self):
+        b = lunacy.Builder({"path": os.path.join(self.dir, "T.free")}, {"size": [200, 100]}, 1.0, self.media)
+        with zipfile.ZipFile(b.doc["path"], "w") as z:
+            z.writestr("images/p.png", picture_png())
+        os.makedirs(os.path.join(self.media, "Lunacy"))
+        try:
+            os.symlink(os.path.join(self.dir, "outside.png"), os.path.join(self.media, "Lunacy", "p.png"))
+        except OSError:
+            self.skipTest("no links here")
+        with self.assertRaises(lunacy.Unsupported):
+            b.picture("p.png")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "outside.png")))
+
     def test_blurs(self):
         """A layer's blur: a 模糊 on it; a background blur: a 模糊 on what is under it (套用至背景), the layer drawn over it."""
         soft = {"_t": "RECT", "id": "a", "size": [50, 50], "fill": "F", "blur": {"radius": 8}}

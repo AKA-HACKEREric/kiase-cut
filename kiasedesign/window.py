@@ -538,6 +538,11 @@ class DesignWindow(QMainWindow):
         doc.mark_saved()
         prefs.add_recent(path)
         self.update_tab(doc)
+        doc.autosaved = None                                 # (what was autosaved is older than its file from here on)
+        try:
+            self._note_autosaved()
+        except OSError as exc:                               # (the file is saved all the same)
+            self.toast(tr("自動存檔失敗：{why}").format(why=exc))
         return True
 
     def _write(self, doc, path):
@@ -559,6 +564,11 @@ class DesignWindow(QMainWindow):
         doc.mark_saved()
         prefs.add_recent(path)
         self.update_tab(doc)
+        doc.autosaved = None                                 # (what was autosaved is older than its file from here on)
+        try:
+            self._note_autosaved()
+        except OSError as exc:                               # (the file is saved all the same)
+            self.toast(tr("自動存檔失敗：{why}").format(why=exc))
         return True
 
     # (the questions a test answers by replacing them)
@@ -865,7 +875,6 @@ class DesignWindow(QMainWindow):
         stays), listed in the session file; the older files past the limit removed."""
         if not self.autosave_dir:
             return
-        tabs = []
         for doc in self.docs:
             if not doc.dirty():
                 doc.autosaved = None
@@ -885,12 +894,19 @@ class DesignWindow(QMainWindow):
                         os.remove(old)
                     except OSError:
                         pass
-            tabs.append({"title": doc.title, "path": doc.path, "free": doc.free is not None, "autosave": doc.autosaved[1]})
         try:
-            autosave.note(self.autosave_dir, tabs)
+            self._note_autosaved()
             autosave.prune(self.autosave_dir, autosave.limit())
         except OSError:
             pass
+
+    def _note_autosaved(self):
+        """The autosaved tabs listed in the session file: those offered back should this program end unexpectedly."""
+        if not self.autosave_dir:
+            return
+        autosave.note(self.autosave_dir, [
+            {"title": doc.title, "path": doc.path, "free": doc.free is not None, "autosave": doc.autosaved[1]}
+            for doc in self.docs if doc.autosaved is not None])
 
     def offer_recovery(self):
         """At start: a KiaseDesign that ended unexpectedly left tabs with unsaved changes; offered back (each in a tab, with
@@ -915,6 +931,8 @@ class DesignWindow(QMainWindow):
             path = t.get("path") if not t.get("free") else None      # (a Lunacy file's: what it kept of the file is gone)
             if path and any(d.path and os.path.normcase(d.path) == os.path.normcase(path) for d in self.docs):
                 path = None                                          # (open already, as saved: this one beside it)
+            if path and os.path.isfile(path) and os.path.getmtime(path) > os.path.getmtime(t["autosave"]):
+                path = None                                          # (saved since: a save of this one must not replace it)
             title = t.get("title") or tr("未命名")
             kid = self._first_level(root)
             doc = Document(root, kid, untitled=title if path else tr("{name}（復原）").format(name=title), path=path,

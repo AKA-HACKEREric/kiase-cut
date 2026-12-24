@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from kiasecut import edit, project, thumbnail, workspace  # noqa: E402
 from kiasecut.ui.project_manager import Crumb, ProjectManager, label  # noqa: E402
@@ -286,6 +286,54 @@ class FolderTests(Base):
         workspace.remove_project(a, lambda p: (gone.append(p), os.remove(p)))
         self.assertEqual(gone, [a])                                               # just the file
         self.assertTrue(os.path.exists(other))
+
+    def test_a_loose_project_file_does_not_own_the_folder_it_lies_in(self):
+        proj, made = self.make("friend")
+        downloads = os.path.join(self.dir, "Downloads")
+        os.makedirs(downloads)
+        for n in ("tax.pdf", "photo.jpg"):
+            open(os.path.join(downloads, n), "w").close()
+        loose = os.path.join(downloads, "friend" + workspace.EXT)
+        project.save(proj, loose)
+        self.assertFalse(workspace.owns_folder(loose))
+        copy = workspace.copy_project(loose)
+        self.assertEqual(os.path.dirname(copy), downloads.replace("\\", "/"))            # (the file, not the folder)
+        renamed = workspace.rename_project(loose, "MyEdit")
+        self.assertEqual(os.path.dirname(renamed), downloads.replace("\\", "/"))
+        self.assertTrue(os.path.isfile(os.path.join(downloads, "tax.pdf")))
+        gone = []
+        workspace.remove_project(renamed, lambda p: (gone.append(p), os.remove(p)))
+        self.assertEqual(gone, [renamed])                                         # just the file
+        self.assertTrue(os.path.isdir(downloads))
+        alone = os.path.join(self.home, "alone" + workspace.EXT)                  # the only thing in a folder of another name
+        project.save(proj, alone)
+        shutil.rmtree(workspace.root_of(made))
+        self.assertFalse(workspace.owns_folder(alone))
+
+    def test_a_project_folder_with_something_else_in_it_is_not_deleted_whole(self):
+        _, a = self.make("A")
+        root = workspace.root_of(a)
+        for n in (".DS_Store", "Thumbs.db", "desktop.ini"):                       # (what a file manager leaves: still the project's)
+            open(os.path.join(root, n), "w").close()
+        self.assertTrue(workspace.owns_folder(a))
+        open(os.path.join(root, "notes.txt"), "w").close()
+        self.assertFalse(workspace.owns_folder(a))
+
+    def test_deleting_a_whole_folder_names_it_and_is_always_asked(self):
+        from unittest import mock
+        from kiasecut.ui import ask
+        _, a = self.make("A")
+        dlg = ProjectManager(None, self.home, [])
+        ask.remember("delete_project", "yes")                                     # (不再詢問 ticked once, for a file)
+        self.addCleanup(ask.reset)
+        it = dlg.list.item(0)
+        with mock.patch("kiasecut.ui.project_manager.QMessageBox.question", return_value=QMessageBox.No) as asked, \
+                mock.patch.object(ProjectManager, "trash") as trash:
+            dlg.delete(it)
+        self.assertEqual(asked.call_count, 1)
+        self.assertIn(os.path.abspath(workspace.root_of(a)), os.path.abspath(asked.call_args[0][2].split("\n")[-1]))
+        trash.assert_not_called()
+        self.assertTrue(os.path.exists(a))
 
     def test_dialog_folders(self):
         _, a = self.make("A")

@@ -262,12 +262,21 @@ def in_program_folder(path, root):
     return len(rel) > 1 and rel[0] in PROGRAM + (AUTOSAVES,)
 
 
+LEFT_BY_SYSTEM = ("thumbs.db", "desktop.ini")       # (what a file manager leaves in a folder it showed, with the dot files)
+
+
 def owns_folder(path):
-    """Whether a project file is the only one in its folder (its folder is the project: it is
-    moved, renamed, copied and deleted with it)."""
+    """Whether a project file's folder is the project (it is moved, renamed, copied and deleted with it): the folder has
+    the project's name and holds this one project file, what goes with it and the project's own folders - nothing else.
+    A project file lying somewhere (in Downloads, in the projects folder itself) does not make that folder its own."""
     root = root_of(path)
+    mine = {os.path.basename(f) for f in [path] + [f for f, _ in _sidecars(path)]}
     try:
-        return other_projects(root) == [os.path.basename(path)]
+        if other_projects(root) != [os.path.basename(path)] or os.path.basename(os.path.abspath(root)) != project_name(path):
+            return False
+        with os.scandir(root) as entries:
+            return all(e.name in mine or (e.name in SPECIAL and e.is_dir())
+                       or (e.is_file() and (e.name.startswith(".") or e.name.lower() in LEFT_BY_SYSTEM)) for e in entries)
     except OSError:
         return False
 
@@ -458,7 +467,9 @@ def make_backup(path, tag=None):
     folder = sub(root_of(path), BACKUP)
     os.makedirs(folder, exist_ok=True)
     stem = project_name(path)
-    mine = sorted(f for f in os.listdir(folder) if f.startswith(stem + " ") and f.endswith(EXTS))
+    # (this project's own: "A 2" and "A 副本" keep theirs in the same folder, and their names start with "A " too)
+    own = re.compile(re.escape(stem) + r" \d{4}-\d\d-\d\d \d\d-\d\d-\d\d( .+)?(" + "|".join(re.escape(e) for e in EXTS) + ")")
+    mine = sorted(f for f in os.listdir(folder) if own.fullmatch(f))
     if tag is None and mine:
         last = os.path.getmtime(os.path.join(folder, mine[-1]))
         if now().timestamp() - last < BACKUP_EVERY_S:
@@ -466,7 +477,7 @@ def make_backup(path, tag=None):
     stamp = now().strftime("%Y-%m-%d %H-%M-%S")
     dest = os.path.join(folder, f"{stem} {stamp}{' ' + tag if tag else ''}{EXT}")
     shutil.copy2(path, dest)
-    mine = sorted(f for f in os.listdir(folder) if f.startswith(stem + " ") and f.endswith(EXTS)
+    mine = sorted(f for f in os.listdir(folder) if own.fullmatch(f)
                   and not any(f.endswith(" autosave" + e) for e in EXTS))     # (autosaves of older versions)
     for old in mine[:-BACKUPS_KEPT]:
         os.remove(os.path.join(folder, old))

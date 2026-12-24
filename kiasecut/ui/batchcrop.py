@@ -507,6 +507,15 @@ class BatchCropTool(QWidget):
         w, h, keep = self.wbox.value(), self.hbox.value(), self.meta.isChecked()
         jobs = [(it.path, it.path if overwrite else dest_path(it.path, root, out),
                  (w, h, it.zoom, it.cx, it.cy, keep)) for it in self.items]
+        if not overwrite:                                 # what is there already - the pictures themselves, when the output
+            same = lambda p: os.path.normcase(os.path.abspath(p))      # folder is their own - is not written over unasked
+            sources = {same(it.path) for it in self.items}
+            there = [dst for _src, dst, _args in jobs if os.path.exists(dst)]
+            originals = sum(same(dst) in sources for dst in there)
+            text = (tr("輸出資料夾裡已經有 {n} 個同名的檔，其中 {m} 個就是要裁切的原圖。都會被覆蓋，無法復原。繼續？").format(n=len(there), m=originals)
+                    if originals else tr("輸出資料夾裡已經有 {n} 個同名的檔，會被覆蓋，無法復原。繼續？").format(n=len(there)))
+            if there and QMessageBox.question(self, tr("批量裁切"), text) != QMessageBox.Yes:
+                return
         self.bar.setRange(0, len(jobs))
         self.bar.setValue(0)
         self.bar.setVisible(True)

@@ -633,7 +633,11 @@ class ProjectManager(QDialog):
                     if workspace.owns_folder(path) else tr("專案檔「{v}」").format(v=os.path.basename(path)))
         else:
             what = tr("資料夾「{v}」和裡面所有的專案").format(v=os.path.basename(path))
-        if not ask.question(self, "delete_project", tr("刪除"), tr("把{what}移到資源回收筒？").format(what=what)):
+        if kind == "project" and workspace.owns_folder(path):     # a whole folder: named in full, asked every time
+            text = tr("把{what}移到資源回收筒？").format(what=what) + "\n\n" + os.path.abspath(workspace.root_of(path))
+            if QMessageBox.question(self, tr("刪除"), text, QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+                return
+        elif not ask.question(self, "delete_project", tr("刪除"), tr("把{what}移到資源回收筒？").format(what=what)):
             return
         try:
             if kind == "project":

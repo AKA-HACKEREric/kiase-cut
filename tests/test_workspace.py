@@ -79,6 +79,26 @@ class Layout(Base):
         self.assertEqual(len(b), 1)
         self.assertIsNotNone(workspace.make_backup(self.path, tag="x"))
 
+    def test_backups_of_a_project_with_a_longer_name_are_not_this_ones(self):
+        # ("另存新檔" names the copy "My Video 2" in the same folder: both share Backup/)
+        folder = os.path.join(self.root, workspace.BACKUP)
+        other = [f"My Video 2 2026-01-01 10-00-{i:02d}{workspace.EXT}" for i in range(10)]
+        other += [f"My Video 副本 2026-01-01 10-00-{i:02d}{workspace.EXT}" for i in range(5)]
+        for n in other:
+            open(os.path.join(folder, n), "w").close()
+        workspace.save(self.proj, self.path)
+        for i in range(workspace.BACKUPS_KEPT + 5):
+            self.assertIsNotNone(workspace.make_backup(self.path, tag=f"t{i:02d}"))
+        left = os.listdir(folder)
+        self.assertEqual([n for n in other if n not in left], [])
+        self.assertEqual(len(left) - len(other), workspace.BACKUPS_KEPT)
+
+    def test_another_projects_fresh_backup_does_not_hold_this_ones_back(self):
+        folder = os.path.join(self.root, workspace.BACKUP)
+        stamp = workspace.now().strftime("%Y-%m-%d %H-%M-%S")
+        open(os.path.join(folder, f"My Video 副本 {stamp}{workspace.EXT}"), "w").close()
+        self.assertIsNotNone(workspace.make_backup(self.path))
+
     def test_old_project_gets_info(self):
         old = project.new()
         project.save(old, self.path)

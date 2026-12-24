@@ -842,16 +842,22 @@ class Builder:
         if not self.media_dir:
             raise Unsupported("picture")
         d = os.path.join(self.media_dir, SVG_FOLDER)
-        out = os.path.join(d, os.path.basename(name)).replace("\\", "/")
+        base = os.path.basename(name.replace("\\", "/"))       # (the name is the file's word: it must not lead out of the folder)
+        if base in ("", ".", ".."):
+            raise Unsupported("picture")
+        out = os.path.join(d, base).replace("\\", "/")
         if not os.path.isfile(out):
+            if os.path.dirname(os.path.realpath(out)) != os.path.realpath(d):
+                raise Unsupported("picture")
             try:
                 with zipfile.ZipFile(self.doc["path"]) as z:
                     data = z.read("images/" + name)
             except (KeyError, OSError, zipfile.BadZipFile):
                 raise Unsupported("picture")
             os.makedirs(d, exist_ok=True)
-            with open(out, "wb") as fh:
+            with open(out + ".tmp", "wb") as fh:
                 fh.write(data)
+            os.replace(out + ".tmp", out)
         return out
 
     def picture_layer(self, l, m, name, opacity):

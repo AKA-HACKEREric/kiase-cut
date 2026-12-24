@@ -196,8 +196,8 @@ def files(where):
 
 
 def prune(where, limit):
-    """Keep the newest `limit` autosaves - and every one a session may still need."""
-    keep = {os.path.abspath(d["autosave"]) for _p, d in sessions(where) if d.get("autosave")}
+    """Keep the newest `limit` autosaves - and every one a session may still need, or has open as its project."""
+    keep = {os.path.abspath(d[k]) for _p, d in sessions(where) for k in ("autosave", "project") if d.get(k)}
     for path in files(where)[max(1, int(limit)):]:
         if os.path.abspath(path) not in keep:
             try:
