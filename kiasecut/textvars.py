@@ -193,6 +193,14 @@ def expand(tx, t, fps=30.0):
 RUNNING = ("elapsed", "clock")
 
 
+def _nodes(tx):
+    """The module of a text's own nodes, when tx has them on; None (nothing loaded, nothing asked) for any other text."""
+    if not (tx.get("nodes") or {}).get("on"):
+        return None
+    from . import textnodes                      # (it is built on this module)
+    return textnodes
+
+
 def runs(tx):
     """Whether its words change by themselves (a time with a source)."""
     return any(v.get("kind") == "time" and v.get("source") in RUNNING for v in variables(tx or {}))
@@ -205,7 +213,10 @@ def shows_clock(tx):
 
 def animated(tx):
     """Whether its words change along the clip (a variable with keyframes, or one that runs by itself)."""
-    return runs(tx) or any(curves.is_animated(v.get("value")) for v in variables(tx))
+    if runs(tx) or any(curves.is_animated(v.get("value")) for v in variables(tx)):
+        return True
+    own = _nodes(tx)
+    return own is not None and own.moves(tx)
 
 
 def set_rate(fps):
@@ -237,14 +248,23 @@ def at_view_rate(draw):
     return drawn
 
 
-def spec_at(tx, t, fields, fps=None):
+def clip_spec(c, t, fields, fps=None):
+    """spec_at of text clip c."""
+    return spec_at(c["text"], t, fields, fps, c.get("duration_us"))
+
+
+def spec_at(tx, t, fields, fps=None, length=None):
     """A text's spec at clip time t (curves.static of fields) with its variables written into its
-    words - what is drawn. fps: None - rate()'s."""
+    words, and those through its nodes (textnodes.py) - what is drawn. fps: None - rate()'s. length: the clip's, us."""
     fps = rate() if fps is None else fps
     spec = curves.static(tx, t, fields)
+    own = _nodes(tx)
+    spec.pop("nodes", None)                     # (what is drawn is known by the spec: the graph is no part of it)
     if tx.get("editing"):                       # (words being typed show as typed: the caret is a place in them)
         return spec
     if tx.get("vars") or "\\{" in tx.get("content", ""):
         spec["content"] = expand(tx, t, fps)
         spec.pop("vars", None)
+    if own is not None:
+        spec["content"] = own.result(tx, spec["content"], t, fps, length)[0]
     return spec

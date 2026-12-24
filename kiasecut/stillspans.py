@@ -18,7 +18,7 @@ import json
 import math
 import re
 
-from . import components, curves, fx, livepicture, project, rack, textvars, transitions
+from . import components, curves, fx, livepicture, project, rack, textnodes, textvars, transitions
 
 US = 1_000_000
 INF = float("inf")
@@ -231,6 +231,8 @@ def _own_still(c):
     if t in ("video", "audio") or c.get("viz") or c.get("obs") or c.get("expr") or c.get("links") or (c.get("asset") or {}).get("family") == "particles":
         return False                                 # (a particle object moves by itself)
     if textvars.runs(c.get("text")) and c.get("id") not in _ctx["apart"]:
+        return False
+    if textnodes.moves(c.get("text")):               # (its nodes read the clip's time: _moves does not look into a graph)
         return False
     if _moves({k: v for k, v in c.items() if k not in LINKED + ("effects", "mask", "sound_effects", "eq", "channels")}):
         return False

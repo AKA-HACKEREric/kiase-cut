@@ -166,7 +166,7 @@ def _walk(root, out, tracks, W, H, t_us, xf, opacity, dpi, window=None):
                 rect = QRectF(-(q["w"] / 2 + ov), -(q["h"] / 2 + ov), q["w"] + 2 * ov, q["h"] + 2 * ov)
                 out.items.append(("svg", assets.svg(q), rect, world, op))
             elif c["type"] == "text":
-                for layer in vector.text_layers(textvars.spec_at(c["text"], t, render.TEXT_FIELDS, fps), H):
+                for layer in vector.text_layers(textvars.clip_spec(c, t, render.TEXT_FIELDS, fps), H):
                     for path, colour in _layer_paths(layer):
                         out.items.append(("path", world.map(path), colour, op))
 

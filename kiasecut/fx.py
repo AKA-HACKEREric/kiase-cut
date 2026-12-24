@@ -657,6 +657,7 @@ GRAPH = "nodes:graph"            # the filter of an effect that is a node graph 
 GRAPH_DEF = FilterDef(GRAPH, "節點效果", "", category="節點", description="用節點編輯器組出來的效果")
 PATHFX = "nodes:pathfx"          # the filter of a 路徑效果: a node graph of path nodes (e["graph"], graph["path"]) that changes the outline of a shape clip before it is drawn
 PATHFX_DEF = FilterDef(PATHFX, N_("路徑效果"), "", category="節點", description=N_("用路徑節點改形狀的輪廓"))
+TEXTFX = "nodes:text"            # the "filter" of a text's own nodes (textnodes.py; text["nodes"]): words in, words out - never one of a clip's effects
 PATH_PRESETS = (                 # (key, name, [(path node, its parameters)]): 路徑效果 made up already, in the path effect menu's 預設 (nodes:pathfx:@key)
     ("hand", N_("手繪抖動"), [("noise", {"amount": 6.0, "size": 40.0})]),
     ("brush", N_("毛筆線"), [("inked", {"w0": 2.0, "wmid": 24.0, "w1": 0.0, "peak": 40.0})]),
@@ -683,6 +684,7 @@ PATH_PRESETS = (                 # (key, name, [(path node, its parameters)]): �
     ("petals", N_("十六瓣花"), [("subdivide", {"times": 2}), ("bulge", {"amount": 60.0})]),
 )
 GRAPHS = (GRAPH, PATHFX)         # the effects that are node graphs of one kind or the other
+EDITED = GRAPHS + (TEXTFX,)      # what the node editor's commands work on
 
 
 _paths = {}                       # ref -> (file path, name when the file has none)

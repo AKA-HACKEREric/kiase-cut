@@ -193,6 +193,20 @@ PATH_ROOT = [
     menu("聲音", [node("電平 → 數值", type=ng.SOUND_LEVEL)]),
     menu("佈局", [node("繞線點", type=ng.REROUTE), node("框架／註解", type=ng.FRAME)]),
 ]
+# A text's own nodes (textnodes.py, which takes no node that is not here): what works on words and numbers, but nothing that reads the
+# computer's clock by itself (系統時間, 分離時間) or that only the renderer knows (名稱, 時間線時間, 全局參數, sounds, pictures)
+TEXT_ROOT = [
+    menu("輸入", [node("原始內容", type=ng.INPUT), node("變數", type=ng.PARAMS), SEP, "nodes/time", SEP,
+                  node("字串", type=ng.STRING), "nodes/value", "nodes/integer", "nodes/boolean"]),
+    menu("字串", STRINGS[:STRINGS.index("nodes/names") - 1]),
+    menu("時間", ["nodes/time", SEP, TIMES[4], menu("日期", [r for r in TIMES[5][2] if r != "nodes/time_split"]), SEP,
+                  "nodes/time_convert", "nodes/time_range", SEP, "nodes/str_time", "nodes/str_date"]),
+    menu("列表", LISTS),
+    menu("數學", UTILITIES[0][2]),
+    menu("工具", ["nodes/switch", "nodes/index_switch", "nodes/menu_switch", SEP, node("LFO", type=ng.LFO), "nodes/index", "nodes/random_value",
+                  node("迴圈區域（中間的節點做好幾輪）", type=ng.FILTER, ref="builtin:nodes/loop_input")]),
+    menu("佈局", [node("繞線點", type=ng.REROUTE), node("框架／註解", type=ng.FRAME)]),
+]
 AFTER = [menu("字串", STRINGS), menu("時間", TIMES), menu("列表", LISTS), menu("聲音", SOUND), menu("佈局", LAYOUT)]            # (after KiaseCut's own: Blender's Group and Layout come last)
 
 

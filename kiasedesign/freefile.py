@@ -922,7 +922,7 @@ class Writer:
                     d["linePos"] = pos
 
     def text(self, c, d, world, W, H, t):
-        spec = textvars.spec_at(c["text"], t, render.TEXT_FIELDS, self.fps)
+        spec = textvars.clip_spec(c, t, render.TEXT_FIELDS, self.fps)
         bw, bh = textlayout.box_size(spec, H)
         orig = self.src.layers.get(c.get("free_id")) if self.src else None
         orig = orig if orig and orig.get("_t") == "TEXT" else None

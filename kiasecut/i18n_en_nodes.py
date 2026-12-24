@@ -1259,6 +1259,11 @@ TEXTS = {
     "分:秒.百分秒": "m:ss.cc",
     "時間碼（時:分:秒:格）": "Timecode (h:m:s:frame)",
     "自己打": "Custom",
+    # -- 文字節點 (textnodes.py)
+    "原始內容": "Original Text",
+    "文字節點裡不能用「{name}」": "“{name}” cannot be used in text nodes",
+    "輸出沒有接東西": "Nothing is linked to the output",
+    "這張節點圖算不出文字": "This node graph gives no text",
     "當成長度": "As a length",
     "當成日期時間": "As a date and time",
     # -- 列表節點 (nodegraph/valuenodes.py)

@@ -11,7 +11,7 @@ import time
 import numpy as np
 from PySide6.QtGui import QTransform
 
-from kiasecut import edit, glrender, gpu, gpusync, livepicture, pathfollow, project, rack, render, renderexport, soundmeter, stillspans, textvars, thumbnail
+from kiasecut import edit, glrender, gpu, gpusync, livepicture, pathfollow, project, rack, render, renderexport, soundmeter, stillspans, textnodes, textvars, thumbnail
 from kiasecut.cli import load
 
 from . import wire
@@ -81,7 +81,7 @@ def clock_texts(tracks):
 
 def words(texts, t_us, fps):
     """What texts say at t_us."""
-    return tuple(textvars.expand(c["text"], t_us - c["start_us"], fps) for c in texts)
+    return tuple(textvars.clip_spec(c, t_us - c["start_us"], (), fps)["content"] for c in texts)
 
 
 def clock_fps(texts):
@@ -89,6 +89,8 @@ def clock_fps(texts):
     shows parts of a second."""
     shapes = [v.get("format") or "" for c in texts for v in textvars.variables(c["text"])]
     shapes += [m[1] or "" for c in texts for m in textvars.REF.findall(c["text"].get("content", ""))]
+    if any(textnodes.is_on(c["text"]) for c in texts):       # (文字節點 may write the time any way)
+        return None
     return None if any(re.search("S|ff", s) for s in shapes) else 10.0
 
 

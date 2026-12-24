@@ -35,7 +35,7 @@ def text_frame(spec, canvas_h):
 def base_size(c, W, H, t):
     """On-canvas size of clip c at scale 1."""
     if c["type"] == "text":
-        spec = textvars.spec_at(c["text"], t, render.TEXT_FIELDS)
+        spec = textvars.clip_spec(c, t, render.TEXT_FIELDS)
         return textlayout.box_size(spec, H)
     if c["type"] == "compound":
         comp = c["compound"]
@@ -60,7 +60,7 @@ def disp_size(c, W, H, t, box):
     without a 文字框 places them in its drawn picture, margin included."""
     if c["type"] != "text":
         return box
-    return textlayout.picture_size(textvars.spec_at(c["text"], t, render.TEXT_FIELDS), H)
+    return textlayout.picture_size(textvars.clip_spec(c, t, render.TEXT_FIELDS), H)
 
 
 def text_node(clip, group, t):

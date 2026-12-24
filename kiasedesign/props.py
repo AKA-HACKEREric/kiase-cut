@@ -1509,7 +1509,7 @@ class DesignPanel(QWidget):
                 return q, (q.get("w", 100), q.get("h", 100))
             if c.get("text"):                            # (a text's: its letters' fill / outline across its frame)
                 from kiasecut import render, textlayout, textvars
-                spec = textvars.spec_at(c["text"], 0, render.TEXT_FIELDS)
+                spec = textvars.clip_spec(c, 0, render.TEXT_FIELDS)
                 q = dict(textlayout.gradient_params(spec, "fill"), **textlayout.gradient_params(spec, "stroke"))
                 q.update(fill=spec.get("fill", True), stroke_on=spec.get("stroke_on", False), stroke=spec.get("stroke", 2.0))
                 q["color"], q["stroke_color"] = assets.hex_of(q["color"]), assets.hex_of(q["stroke_color"])

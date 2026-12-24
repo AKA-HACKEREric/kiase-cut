@@ -21,7 +21,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, curves, dsp, formats, glrender, gpu, project, render, soundfx, soundmeter, stillspans, sysmem, textvars, thumbnail, transitions, videoreader, workspace
+from . import assets, audiomix, components, curves, dsp, formats, glrender, gpu, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -59,7 +59,7 @@ def needs_renderer(proj):
                    and components.of_clip(c) is not None)
                or project.speed(c) != 1.0 or c.get("speed_curve") or c.get("frame_interp") or project.frozen(c) is not None or project.is_group(c)
                or project.has_corners(c) or c.get("expr") or c.get("links") or c.get("viz") or c.get("obs")
-               or (c["type"] == "text" and project.active_mask(c))
+               or (c["type"] == "text" and (project.active_mask(c) or textnodes.is_on(c["text"])))     # (文字節點: every frame the preview's own)
                or (c.get("asset") and 0 in assets.size_at(c["asset"], 0))
                or assets.animated(c.get("asset")) or (c.get("asset") and (assets.overflow(assets.at(c["asset"], 0)) or assets.fade_distance(assets.at(c["asset"], 0))))
                for c in project.all_clips(proj))

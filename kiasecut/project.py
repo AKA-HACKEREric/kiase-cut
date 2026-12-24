@@ -694,7 +694,7 @@ def pivot_size(c, t, W, H):
     """(ux, uy): what one width / height of text clip c's box (textlayout.box_size, at scale 1, clip time t) is in
     half-canvas units on a W x H canvas."""
     from . import textlayout, textvars
-    spec = textvars.spec_at(c["text"], t, textlayout.ANIM_FIELDS + tuple(textlayout.DECOR))
+    spec = textvars.clip_spec(c, t, textlayout.ANIM_FIELDS + tuple(textlayout.DECOR))
     bw, bh = textlayout.box_size(spec, H)
     return max(bw, 1e-6) / (W / 2), max(bh, 1e-6) / (H / 2)
 
@@ -725,7 +725,7 @@ def _tighten_pivot(c):
     from . import textlayout, textvars
 
     def ratio(t, axis):
-        spec = textvars.spec_at(c["text"], t, textlayout.ANIM_FIELDS + tuple(textlayout.DECOR))
+        spec = textvars.clip_spec(c, t, textlayout.ANIM_FIELDS + tuple(textlayout.DECOR))
         box, drawn = textlayout.box_size(spec), textlayout.picture_size(spec)
         return drawn[axis] / max(box[axis], 1e-6)
 

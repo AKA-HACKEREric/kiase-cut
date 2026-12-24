@@ -1144,7 +1144,7 @@ def keep_aligned_edge(level, clip_id, old_text, t):
     b = math.radians(curves.value(tf.get("rotation", 0.0), t))
 
     def edge(text):
-        spec = textvars.spec_at(text, t, textlayout.ANIM_FIELDS + tuple(textlayout.DECOR))
+        spec = textvars.clip_spec(dict(c, text=text), t, textlayout.ANIM_FIELDS + tuple(textlayout.DECOR))
         w = textlayout.box_size(spec, H)[0]
         view = dict(c, text=text)
         cx, cy = project.centre_px(project.placed_tf(view, t, W, H), t, W, H)
@@ -1513,7 +1513,7 @@ def set_text_box(proj, clip_id, mode, t=None):
     if mode not in TEXT_BOX_MODES:
         raise EditError(f"unknown text box {mode}")
     tx = c["text"]
-    w, h = textlayout.frame_size(textvars.spec_at(tx, t or 0, TEXT_ANIM_FIELDS))
+    w, h = textlayout.frame_size(textvars.clip_spec(c, t or 0, TEXT_ANIM_FIELDS))
     for key, size, on in (("box_w", w, mode != "auto"), ("box_h", h, mode == "fixed")):
         if not on:
             tx.pop(key, None)
@@ -2323,7 +2323,7 @@ def _aspect(c):
     if c.get("compound"):
         return c["compound"]["width"] / c["compound"]["height"]
     if c.get("text"):
-        w, h = textlayout.frame_size(textvars.spec_at(c["text"], 0, TEXT_ANIM_FIELDS))
+        w, h = textlayout.frame_size(textvars.clip_spec(c, 0, TEXT_ANIM_FIELDS))
         return w / h if w > 0 and h > 0 else 16 / 9
     return 16 / 9
 

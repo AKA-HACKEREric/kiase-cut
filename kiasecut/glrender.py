@@ -1265,11 +1265,11 @@ class GLRenderer(render.Renderer):
             size = tx.get("size", 5.0)
             if curves.is_animated(size) and not any(curves.is_animated(tx.get(f)) for f in TEXT_FIELDS if f != "size"):
                 ref = curves.max_abs(size) or 1.0                  # (a growing text is one mesh made bigger, not a mesh a frame)
-                spec = textvars.spec_at(tx, t, TEXT_FIELDS, fps)
+                spec = textvars.clip_spec(c, t, TEXT_FIELDS, fps)
                 spec["size"] = ref
                 grown = curves.value(size, t) / ref
             else:
-                spec = textvars.spec_at(tx, t, TEXT_FIELDS, fps)
+                spec = textvars.clip_spec(c, t, TEXT_FIELDS, fps)
             data = mesh.text_mesh(spec, H, depth, bevel)
         else:                                                       # (an asset's sizes are canvas px, as its picture's)
             q = assets.at(c["asset"], t)
@@ -1420,7 +1420,7 @@ class GLRenderer(render.Renderer):
         if not ok:
             return
         if c["type"] == "text":
-            disp = textlayout.frame_size(textvars.spec_at(c["text"], t, TEXT_FIELDS, fps), H)
+            disp = textlayout.frame_size(textvars.clip_spec(c, t, TEXT_FIELDS, fps), H)
         else:
             disp = project.picture_size(c, W, H, t=t)
         effects = project.visual_effects(c, True)
@@ -1543,10 +1543,10 @@ class GLRenderer(render.Renderer):
             animated = any(curves.is_animated(tx.get(k)) for k in TEXT_FIELDS if k != "size") or textvars.animated(tx) or (
                 textlayout.boxed(tx) and curves.is_animated(size))      # (a 文字框 does not grow with the words)
             if animated:
-                spec, k_size = textvars.spec_at(tx, t, TEXT_FIELDS, fps), 1.0
+                spec, k_size = textvars.clip_spec(c, t, TEXT_FIELDS, fps), 1.0
             else:
                 ref = curves.max_abs(size) or 1.0
-                spec = textvars.spec_at(tx, t, TEXT_FIELDS, fps)
+                spec = textvars.clip_spec(c, t, TEXT_FIELDS, fps)
                 spec["size"] = ref
                 k_size = curves.value(size, t) / ref
             em_unit = (curves.value(spec.get("size", 5.0), 0) or 1.0) * textlayout.PX_PER_FONT_UNIT * H / 1080
