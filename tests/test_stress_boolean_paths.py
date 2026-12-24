@@ -255,7 +255,7 @@ class SelfCrossing(unittest.TestCase):
         with sk.Timer() as t:
             _, errors = cpu(p)
         self.assertEqual(errors, [], f"seed {seed}")
-        self.assertLess(t.secs, 10.0, f"seed {seed}")
+        self.assertLess(t.secs, 30.0, f"seed {seed}")          # (stuck, it was 45 s and more; ~11 s on a slow CI machine)
 
     def test_1500_points_in_a_nest(self):
         rng, seed = sk.seeded("self-crossing nest")

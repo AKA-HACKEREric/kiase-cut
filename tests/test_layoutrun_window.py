@@ -91,7 +91,10 @@ class WindowTests(unittest.TestCase):
         wide = {}
         for f in (59, 60):
             self.win.seek(round(f * self.win.fps / FPS))
-            wait()
+            end = time.monotonic() + 20                                      # (the preview gets there when the frame is drawn)
+            while abs(self.win.preview.t_us - f / FPS * S) > 0.5 / FPS * S and time.monotonic() < end:
+                wait(0.02)
+            self.assertAlmostEqual(self.win.preview.t_us, f / FPS * S, delta=0.5 / FPS * S)
             b = self.boxes()
             wide[f] = b[self.back].w
             self.assertAlmostEqual(b[self.back].w, b[self.tx].w + 40, delta=0.2)
