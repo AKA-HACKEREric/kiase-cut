@@ -63,6 +63,7 @@ from .curve_editor import CurveEditor
 from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
 from .. import scopes
+from .text_nodes import TextNodes
 from .track_control import TrackControl
 from .recorder import RecordControl, inputs as recorder_inputs
 from .track_panel import TrackPanel
@@ -1237,6 +1238,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
         self.track_control = TrackControl(self, self.track_panel, self.preview)
+        self.text_nodes = TextNodes(self, self.inspector)
         self.record = RecordControl(self)
         self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
@@ -3399,7 +3401,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             c = edit.find(self.container(), c["id"])[1]
         except (KeyError, StopIteration, edit.EditError):
             return None
-        return c if any(e.get("filter") in fx.GRAPHS for e in c.get("effects") or []) else None
+        return c if edit.graph_effects(c) else None
 
     def _update_side_tabs(self, clips):
         """The side panels a selection has use for (屬性 always): 效果 for pictures, texts and
@@ -3415,7 +3417,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                 "subtitle": any(c["type"] == "text" for c in clips),
                 "curves": bool(clips),
                 "keysheet": bool(clips),
-                "nodes": self._nodes_shared(clips) and any(e.get("filter") in fx.GRAPHS for e in clips[0].get("effects") or [])
+                "nodes": self._nodes_shared(clips) and bool(edit.graph_effects(clips[0]))
                          or self._nodes_kept(clips) is not None}
         for key, dock in (("nodes", "nodes"), ("fx", "effects"), ("soundlib", "soundlib"), ("mask", "mask"), ("beat", "beats"), ("subtitle", "subtitles"),
                           ("curves", "curves"), ("keysheet", "keysheet")):
@@ -3449,11 +3451,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         names = {}
         if p and wanted:
             for c in project.all_clips(p):
-                for e in c.get("effects") or ():
-                    if e.get("filter") in fx.GRAPHS:
-                        k = node_editor.tab_key(c, e)
-                        if k in wanted and k not in names:
-                            names[k] = node_editor.tab_label(c, e, vfx_names)
+                for e in edit.graph_effects(c):
+                    k = node_editor.tab_key(c, e)
+                    if k in wanted and k not in names:
+                        names[k] = node_editor.tab_label(c, e, vfx_names)
         self.nodes.set_tab_names(names)
 
     def jump_edit(self, d):

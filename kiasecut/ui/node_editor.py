@@ -23,7 +23,7 @@ from PySide6.QtCore import QEvent, QPointF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence
 from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QHBoxLayout, QLabel, QDoubleSpinBox, QMenu, QPushButton, QSplitter, QTabBar, QVBoxLayout, QWidget
 
-from .. import assets, curves, dynamic, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, shortcuts, soundmeter, vfxtree
+from .. import assets, curves, dynamic, edit, fx, i18n, liveedit, menugroups, nodegraph as ng, nodemenu, shortcuts, soundmeter, vfxtree
 from .. import theme
 from ..nodegraph.valuenodes import RACK_REF
 from ..project import PLACE_FILTERS
@@ -60,6 +60,8 @@ def tab_label(clip, e, vfx_names):
         return vfx_names.get(e["vfx"]) or "VFX Node"
     es = [x for x in clip.get("effects") or [] if x.get("filter") == e.get("filter")]
     n = next((i for i, x in enumerate(es) if x["id"] == e["id"]), 0) + 1
+    if e.get("filter") == fx.TEXTFX:
+        return tr("{clip}：文字節點").format(clip=clip.get("name") or tr("片段"))
     if e.get("filter") == fx.PATHFX:
         return tr("{clip}：路徑效果 {n}").format(clip=clip.get("name") or tr("片段"), n=n)
     return tr("{clip}：節點效果 {n}").format(clip=clip.get("name") or tr("片段"), n=n)
@@ -216,6 +218,7 @@ class NodeEditor(QWidget):
         save = QPushButton(tr("存成自定效果"))
         save.setToolTip(tr("把這個節點效果（節點、設定、圖片）存進 Library 的「效果預設」，之後可以套用到別的片段"))
         save.clicked.connect(lambda: self.eid and self.saveRequested.emit(self.eid))
+        self.save_btn = save
         bar.addWidget(save)
         self.clip = None
         self.media = {"image": [], "video": [], "compound": [], "track": []}     # [(path / id, name)] a source node can show
@@ -236,6 +239,7 @@ class NodeEditor(QWidget):
         group = QPushButton(tr("群組 (Ctrl+G)"))
         group.setToolTip(tr("把選取的節點包成一個群組節點；雙擊群組（或選取後按 Tab）進去看，Ctrl+Alt+G 拆開"))
         group.clicked.connect(self.group_selected)
+        self.group_btn = group
         bar.addWidget(group)
         self.show_thumbs = False
         self.thumbs = {}                                    # {node id: {output: QImage}} of the last frame drawn
@@ -244,6 +248,7 @@ class NodeEditor(QWidget):
         thumb.setCheckable(True)
         thumb.setToolTip(tr("每個節點下面顯示它輸出的圖（預覽目前這一格的結果）"))
         thumb.toggled.connect(self.set_show_thumbs)
+        self.thumb_btn = thumb
         bar.addWidget(thumb)
         snap = QPushButton(tr("吸附"))
         snap.setCheckable(True)
@@ -365,7 +370,7 @@ class NodeEditor(QWidget):
         """The picker's list again when what the Add menu offers changed (a path graph's nodes, the project's VFX Nodes, the user's effects, the language)."""
         if not self.picker.isVisible():
             return
-        sig = (ng.is_path_graph(self.graph), tuple(sorted((v, m.get("name")) for v, m in self.vfx_trees.items())), tuple(self.user_filters), i18n.language(),
+        sig = (ng.is_path_graph(self.graph), ng.is_words_graph(self.graph), tuple(sorted((v, m.get("name")) for v, m in self.vfx_trees.items())), tuple(self.user_filters), i18n.language(),
                self.in_transition)
         if sig == self._picker_sig:
             return
@@ -436,7 +441,7 @@ class NodeEditor(QWidget):
         self.panel_btn.blockSignals(True)
         self.panel_btn.setChecked(on)
         self.panel_btn.blockSignals(False)
-        self.panel.setVisible(bool(on) and self.eid is not None)
+        self.panel.setVisible(bool(on) and self.eid is not None and not ng.is_words_graph(self.graph))
         try:
             QSettings("KiaseCut", "KiaseCut").setValue("node_param_panel", "true" if on else "false")
         except Exception:
@@ -681,10 +686,13 @@ class NodeEditor(QWidget):
         fields at clip time t."""
         was = (self.clip or {}).get("id"), self.eid
         self.clip = clip
-        es = [e for e in (clip or {}).get("effects") or [] if e.get("filter") in fx.GRAPHS]
+        es = edit.graph_effects(clip, t) if clip else []
         names = [(e["id"], tr("VFX：{name}").format(name=self.vfx_names.get(e["vfx"], "")) if e.get("vfx")
+                  else tr("文字節點") if e["filter"] == fx.TEXTFX
                   else (tr("路徑效果 {n}") if e["filter"] == fx.PATHFX else tr("節點效果 {n}")).format(n=i + 1))
-                 for i, e in enumerate(es)]
+                 for i, e in enumerate(x for x in es if x["filter"] != fx.TEXTFX)]
+        if len(names) < len(es):                             # (a text's own first, not counted among its effects)
+            names.insert(0, (es[0]["id"], tr("文字節點")))
         if names != self.effects:
             self.effects = names
             self.combo.blockSignals(True)
@@ -710,7 +718,10 @@ class NodeEditor(QWidget):
         self.unshare_btn.setVisible(bool(e.get("vfx")))
         self.note.hide()
         self.view.show()
-        self.panel.setVisible(self.panel_btn.isChecked())
+        words = e["filter"] == fx.TEXTFX                    # (a text's: its parameters are the variables of the inspector, nothing in it is a picture)
+        for b in (self.panel_btn, self.save_btn, self.group_btn, self.thumb_btn):
+            b.setEnabled(not words)
+        self.panel.setVisible(self.panel_btn.isChecked() and not words)
         self.picker.setVisible(self.picker_btn.isChecked())
         self.fill_picker()
         key = tab_key(clip, e)
@@ -2015,9 +2026,14 @@ class NodeEditor(QWidget):
             options = [(N_("參數輸入（效果自己的參數）"), {"type": ng.PARAMS})]
         else:
             return
+        if ng.is_words_graph(self.graph):                      # (a text's: its words, a constant, each of its variables)
+            options = [(tr("原始內容"), {"type": ng.INPUT}), (tr("字串"), {"type": ng.STRING})] + \
+                      [(tr("變數 {name}").format(name=x["name"]), {"type": ng.PARAMS, "out": x["name"]}) for x in ng.exposed(self.graph)]
+        else:
+            options = [(tr(name), n) for name, n in options]
         menu = QMenu(self)
         for name, n in options:
-            menu.addAction(tr(name), lambda _=False, n=n: self.addFeedingRequested.emit(
+            menu.addAction(name, lambda _=False, n=n: self.addFeedingRequested.emit(
                 self.eid, dict(n, **({"group": self.level} if self.level else {})), scene_pos.x(), scene_pos.y(), nid, sock))
         self.popup(menu, global_pos)
 
@@ -2122,6 +2138,10 @@ class NodeEditor(QWidget):
                 groups.append(shortcuts.hint(menu.addAction(tr("匯出節點圖…"), self.exportRequested.emit), "file.export_nodes"))
         if ng.is_path_graph(self.graph):                  # (a 路徑效果: only the nodes that work on outlines)
             fill(menu, nodemenu.PATH_ROOT, "", True)
+            export_item()
+            return menu, box
+        if ng.is_words_graph(self.graph):                 # (a text's: what gives and takes words and numbers)
+            fill(menu, nodemenu.TEXT_ROOT, "", True)
             export_item()
             return menu, box
         fill(menu, nodemenu.ROOT, "", True)

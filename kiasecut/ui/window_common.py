@@ -3,7 +3,7 @@ import functools
 
 from PySide6.QtWidgets import QMessageBox
 
-from .. import components, edit, project
+from .. import components, edit, project, textnodes
 from ..i18n import tr
 from . import followmenu
 from .timeline import US
@@ -19,8 +19,9 @@ def same_group(c, other, group):
     eid, colon, name = eid.partition(":")                 # (fxsrc:<effect id>:<colour param>, fxnode:<effect id>:<node id>)
     mine = c.get("effects") or []
     e = next((e for e in mine if e["id"] == eid), None)
-    if e is None:
-        return None
+    if e is None:                                         # (a text's 文字節點: another text's own)
+        own, its = textnodes.of(c.get("text")), textnodes.of(other.get("text"))
+        return f"{kind}:{its['id']}{colon}{name}" if own and its and own["id"] == eid else None
     n = [x["id"] for x in mine if x["filter"] == e["filter"]].index(eid)
     theirs = [x for x in other.get("effects") or [] if x["filter"] == e["filter"]]
     return f"{kind}:{theirs[n]['id']}{colon}{name}" if n < len(theirs) else None
@@ -52,14 +53,20 @@ def _adds_clips(fn):
     return run
 
 
+def _unplaced(graph):
+    return dict(graph, nodes={nid: {k: v for k, v in n.items() if k not in ("x", "y")} for nid, n in graph["nodes"].items()})
+
+
 def unplaced(c):
     """Clip c as far as its picture goes: its node effects without where each node sits in the editor (a node moved there
     changed nothing of the picture, and drawing the layer's small picture again made letting go of a node take half a second)."""
+    own = textnodes.of(c.get("text"))
+    if own is not None:
+        c = dict(c, text=dict(c["text"], nodes=dict(own, graph=_unplaced(own["graph"]))))
     es = c.get("effects")
     if not es or not any(isinstance(e.get("graph"), dict) for e in es):
         return c
-    return dict(c, effects=[dict(e, graph=dict(e["graph"], nodes={
-        nid: {k: v for k, v in n.items() if k not in ("x", "y")} for nid, n in e["graph"]["nodes"].items()}))
+    return dict(c, effects=[dict(e, graph=_unplaced(e["graph"]))
         if isinstance(e.get("graph"), dict) and isinstance(e["graph"].get("nodes"), dict) else e for e in es])
 
 

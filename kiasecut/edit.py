@@ -4380,6 +4380,12 @@ def _graph(c, effect_id):
     return e, e["graph"]
 
 
+def graph_effects(c, t=0):
+    """What of clip c the node editor can show: its node effects, and - a text whose 文字節點 are on - those (at clip time t)."""
+    own = [textnodes.effect_of(c["text"], t)] if textnodes.is_on(c.get("text")) else []
+    return own + [e for e in c.get("effects") or [] if e.get("filter") in fx.GRAPHS]
+
+
 def _of_text(e):
     """Whether e is a text's own nodes: what an effect alone can have is refused there."""
     return e["filter"] == fx.TEXTFX
@@ -4706,6 +4712,9 @@ def add_graph_node_feeding(proj, clip_id, effect_id, node, x, y, dst, socket):
     e, g = _graph(c, effect_id)
     value = nodegraph.socket_value(g, e["params"], dst, socket)
     nid = add_graph_node(proj, clip_id, effect_id, node, x, y)
+    if _of_text(e) and node["type"] == nodegraph.PARAMS:             # (one of the text's variables: node["out"])
+        connect_graph(proj, clip_id, effect_id, nid, dst, socket, node.get("out"))
+        return nid
     if node["type"] == nodegraph.PARAMS:
         expose_graph_param(proj, clip_id, effect_id, nid, dst, socket)
         return nid
