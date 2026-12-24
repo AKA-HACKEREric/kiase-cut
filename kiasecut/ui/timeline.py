@@ -3835,6 +3835,8 @@ class Timeline(_Surface):
                         (tr("設為獨立（不再共用）"), "unique"),
                         (tr("✓ 最下面的物件當遮罩") if m.get("on") else tr("最下面的物件當遮罩"), "group_matte"),
                         (tr("✓ 中心點跟隨最下層物件") if project.group_anchor(c) else tr("中心點跟隨最下層物件"), "group_anchor")]
+                if edit.muted_inside(self.proj, [c["id"]]):
+                    head.append((tr("取消群組裡的靜音"), "group_unmute"))
                 if m.get("on"):
                     head.append((tr("✓ 反轉遮罩") if m.get("invert") else tr("反轉遮罩"), "group_invert"))
                 items = head + [None] + items

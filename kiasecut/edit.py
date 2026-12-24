@@ -881,6 +881,8 @@ def paste_clips(root, level, payload, at_us, own=False):
         elif up is not None and up not in here:
             c.pop("parent")
     project.link(root)
+    for item, c in zip(payload["items"], new):
+        _take_back(level, c, item["clip"]["start_us"])
     if own:
         for c in new:
             if project.is_group(c) and c.get("compound_id"):
@@ -3375,6 +3377,25 @@ def _group_going(level, t, c):
         return []
     outer = group_of(level, t)
     return [(outer["tracks"] if outer is not None else level["tracks"], t, c)]
+
+
+def _take_back(level, g, was_us):
+    """Group g was pasted, copied when it began at was_us: what _give_back() gave the tracks its clips came from as it was deleted since is
+    in the group again - they let go of it, or the group would go through it twice."""
+    if not project.is_group(g):
+        return
+    t = find(level, g["id"])[0]
+    for i, home in _homes(level["tracks"], g).items():
+        if any(c is not g for c in home["clips"]) or _fed(level, home):
+            continue
+        for at in {g["start_us"], was_us}:
+            own = _channel(g["tracks"][i])
+            _retime_channel(own, g.get("source_start_us", 0), 1.0, at)
+            if own and _channel(home) == own:
+                _clear_channel(home)
+        if home.get("solo") and home is not t:
+            home.pop("solo")
+            t["solo"] = True
 
 
 def _give_back(level, gone):

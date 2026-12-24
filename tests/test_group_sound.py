@@ -518,6 +518,28 @@ class GroupSound(unittest.TestCase):
         edit.paste_clips(p, p, held, 0)
         self.same(self.heard(project.link(p)), was, "pasted")
 
+    def test_copied_deleted_and_pasted(self):
+        """Its tracks had their settings back when it was deleted: pasted onto them, each clip goes through them once."""
+        fade = {"gain": keys((0.1, 0.2), (0.9, 1.0))}
+        for at in (0, S // 2):
+            for on in ({"v2": {"gain": 0.5}, "a1": self.full("e1")}, {"v2": fade, "a1": fade}, {"a1": {"solo": True, "gain": 0.5}}, {"v2": {"muted": True}}):
+                with self.subTest((at, on)):
+                    p = self.scene(**on)
+                    g = edit.make_group(p, p, ["a1", "v2"])
+                    want, tracks = self.heard(p, 1.0), self.tracks_only(p)
+                    held = edit.copy_clips(p, [g["id"]])
+                    edit.delete_many(p, [g["id"]])
+                    self.assertNotEqual(self.tracks_only(p), tracks)
+                    edit.paste_clips(p, p, held, at)
+                    p = project.link(p)
+                    self.assertEqual(self.tracks_only(p), tracks)
+                    for t in p["tracks"]:                                     # (the ones not in it begin where they did)
+                        if at and not any(project.is_group(c) for c in t["clips"]):
+                            for c in t["clips"]:
+                                c["start_us"] += at
+                    got = self.heard(p, 1.5)[at * 48000 // S:]
+                    self.same(got[:48000], want[:len(got[:48000])], "pasted")
+
     # -- what is told, and 取消群組裡的靜音 ------------------------------------------------------------------------------------
     def test_what_is_told(self):
         lfo = {"expr": {"gain": "value - 30"}}

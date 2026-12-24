@@ -229,9 +229,12 @@ class CompoundsWindow:
         if not self.proj or not ids:
             self.statusBar().showMessage(tr("先選取要放進群組的片段"), 3000)
             return
-        g = self.apply_root("建立群組", lambda root: edit.make_group(root, self.container(root), ids),
+        told = {}
+        g = self.apply_root("建立群組", lambda root: edit.make_group(root, self.container(root), ids, told=told),
                             select=lambda g: g["id"])
         if g:
+            if told:
+                self.group_sound.say(told)
             self.timeline.open_groups.add(g["id"])
             self.timeline._layout()
             self.timeline.update()

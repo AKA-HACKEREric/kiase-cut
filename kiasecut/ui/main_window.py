@@ -64,6 +64,7 @@ from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
 from .. import scopes
 from .group_pivot_control import GroupPivotControl
+from .group_sound_control import GroupSoundControl
 from .layout_control import LayoutControl
 from .text_nodes import TextNodes
 from .track_control import TrackControl
@@ -1244,6 +1245,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.text_nodes = TextNodes(self, self.inspector)
         self.layout_control = LayoutControl(self, self.inspector)
         self.group_pivot_control = GroupPivotControl(self, self.inspector)
+        self.group_sound = GroupSoundControl(self)
         self.record = RecordControl(self)
         self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
@@ -2936,7 +2938,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         for a, text in zip(getattr(self, "_delete_actions", ()), texts):
             a.setText(tr(text))
 
-    def _delete(self, ripple):
+    def _delete(self, ripple, kept=False):
+        """kept: they are on the clipboard (edit.delete_many)."""
         if self.timeline.auto.delete_selected():             # 自動化線: the points picked
             return
         if self.timeline.picked_transition:                  # 轉場: its block is picked - it goes, the clips stay
@@ -2945,7 +2948,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if ripple and self.timeline.selected_clips():
             ids = [c["id"] for c in self.timeline.selected_clips()]
             self.timeline.selected_id = None
-            self.apply("波紋刪除", edit.ripple_delete, ids)
+            self.apply("波紋刪除", edit.ripple_delete, ids, kept)
             return
         if self.timeline.selected_tracks and not self.editing_static():     # tracks picked by their headers
             self.delete_tracks([t["id"] for t in self.timeline.rows if t["id"] in self.timeline.selected_tracks])
@@ -2953,7 +2956,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         ids = [c["id"] for c in self.timeline.selected_clips()]
         if ids:
             self.timeline.selected_id = None
-            self.apply("刪除" if len(ids) == 1 else tr("刪除 {n} 個片段").format(n=len(ids)), edit.delete_many, ids)
+            self.apply("刪除" if len(ids) == 1 else tr("刪除 {n} 個片段").format(n=len(ids)), edit.delete_many, ids, kept)
 
     def do_move_rows(self, d_rows):
         """Ctrl+Up / Ctrl+Down: the selected clips one track up (-1) or down (+1) the screen, at
@@ -2997,7 +3000,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         systempaste.mark_clips(self._layers_for_design(self.clipboard) if features.has_design() else None)
         self.statusBar().showMessage((tr("已剪下 {n} 個片段") if cut else tr("已複製 {n} 個片段")).format(n=len(ids)), 3000)
         if cut:
-            self.do_delete()
+            self._delete(habits.state["delete"] == "close", kept=True)
 
     def _layers_for_design(self, payload):
         """What KiaseDesign pastes of the clips just copied (payload: edit.copy_clips), as a function that makes it when
@@ -4009,6 +4012,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.toggle_group_matte([cid])
         elif action == "group_anchor":
             self.toggle_group_anchor([cid])
+        elif action == "group_unmute":
+            self.group_sound.unmute(cid)
         elif action == "group_invert":
             self.toggle_group_matte([cid], "invert")
         elif action == "enter":

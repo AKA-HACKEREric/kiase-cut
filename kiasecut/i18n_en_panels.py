@@ -570,6 +570,13 @@ TEXTS = {
     "node|外框漸變色": "Outline gradient",
     # -- the timeline ---------------------------------------------------------------------------------
     "移入群組": "Move into group",
+    "取消群組裡的靜音": "Unmute what is in the group",
+    "軌道的音量、聲像等設定已移進群組，解散時會放回": "The tracks' volume, pan and other sound settings are in the group now; ungrouping puts them back",
+    "群組所在的軌道已設為獨奏，整組都會有聲音": "The group's track is soloed now: all of the group is heard",
+    "整組改送到「{name}」": "All of the group goes to \"{name}\" now",
+    "移入的片段改送到「{name}」": "The clips moved in go to \"{name}\" now",
+    "群組所在的軌道沒有接到任何輸出，整組不會有聲音": "The group's track goes to no output: none of the group is heard",
+    "推桿有 LFO 或表達式，組成群組後聲音可能會變": "A fader has an LFO or an expression: grouped, it may sound different",
     "移入群組：{name}": "Move into group: {name}",
     "同時間": "At this time",
     "timeline|全部": "All",
