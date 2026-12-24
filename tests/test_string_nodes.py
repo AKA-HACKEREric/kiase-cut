@@ -178,6 +178,22 @@ class WrittenOutTests(Graph):
         at = lambda us: values.Values(self.r, self.e, ng.flatten(self.g), us, (1920, 1080), 24.0).out(n)[1]
         self.assertEqual((at(0), at(1_500_000), at(61_000_000)), ("00:00:00:00", "00:00:01:12", "00:01:01:00"))
 
+    def test_time_format_of_ones_own(self):
+        say = lambda seconds, shape: self.got("str_time", seconds=seconds, style="自己打", shape=shape)[1]
+        self.assertEqual([say(s, "mm:ss") for s in (0.0, 0.99, 1.0, 0.99999, 61.0)], ["00:00", "00:00", "00:01", "00:01", "01:01"])
+        self.assertEqual(say(3723.5, "H:mm:ss.S"), "1:02:03.5")
+        self.assertEqual(say(1.5, "ss:ff"), "01:15")
+        self.assertEqual(say(-5.0, "mm:ss"), "-00:05")
+        self.assertEqual(say(float("inf"), "mm:ss"), "00:00")
+
+    def test_seconds_as_a_date(self):
+        import datetime
+        at = datetime.datetime(2026, 12, 24, 14, 5, 9)
+        say = lambda seconds, **kw: self.got("str_time", seconds=seconds, reads="當成日期時間", **kw)[1]
+        self.assertEqual(say(at.timestamp()), "2026/12/24 14:05:09")
+        self.assertEqual(say(at.timestamp() + 0.25, date_shape="星期W HH:mm:ss.SS"), "星期四 14:05:09.25")       # (no part of a second lost)
+        self.assertEqual(say(1e10 * 1e3), "")                                     # (past the calendar)
+
 
 class ScrambleAndDateTests(Graph):
     def test_scramble_decodes_character_by_character(self):

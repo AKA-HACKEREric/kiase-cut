@@ -1258,6 +1258,9 @@ TEXTS = {
     "時:分:秒": "h:mm:ss",
     "分:秒.百分秒": "m:ss.cc",
     "時間碼（時:分:秒:格）": "Timecode (h:m:s:frame)",
+    "自己打": "Custom",
+    "當成長度": "As a length",
+    "當成日期時間": "As a date and time",
     # -- 列表節點 (nodegraph/valuenodes.py)
     "列表": "List",
     "數列": "Number Sequence",
