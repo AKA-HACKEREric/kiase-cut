@@ -197,8 +197,23 @@ def files(where):
 
 def prune(where, limit):
     """Keep the newest `limit` autosaves - and every one a session may still need, or has open as its project."""
-    keep = {os.path.abspath(d[k]) for _p, d in sessions(where) for k in ("autosave", "project") if d.get(k)}
-    for path in files(where)[max(1, int(limit)):]:
+    remove_old(files(where), limit, [d.get(k) for _p, d in sessions(where) for k in ("autosave", "project")])
+
+
+def lies_in(where, path):
+    """Whether the file path lies in the autosave folder where: saved there it would be removed later as an old autosave,
+    so it is opened as unsaved work."""
+    try:
+        return bool(where) and os.path.samefile(os.path.dirname(os.path.abspath(path)), where)
+    except OSError:                                      # (one of them is not there)
+        return False
+
+
+def remove_old(paths, limit, keep):
+    """Remove the autosave files past the first `limit` of paths (newest first), but none of keep (paths, or None).
+    KiaseDesign's prune (kiasedesign/autosave.py) too."""
+    keep = {os.path.abspath(p) for p in keep if p}
+    for path in paths[max(1, int(limit)):]:
         if os.path.abspath(path) not in keep:
             try:
                 os.remove(path)

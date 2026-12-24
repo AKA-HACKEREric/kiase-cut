@@ -536,7 +536,7 @@ class ProjectWindow:
         old_format = "info" not in proj
         workspace.opened(proj, fn)
         self.show_compile_progress(proj)
-        if self.autosave_dir and os.path.abspath(os.path.dirname(fn)) == os.path.abspath(self.autosave_dir):
+        if recovery.lies_in(self.autosave_dir, fn):
             was, self.path = self.path, None             # an autosave is an unsaved project: saved where it lies, it would be
             if not self.set_project(proj):               # removed later as an old autosave (recovery.prune)
                 self.path = was

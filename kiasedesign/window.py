@@ -29,7 +29,7 @@ from PySide6.QtGui import QAction, QColor, QCursor, QGuiApplication, QPainter, Q
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QFileDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
                                QPlainTextEdit, QStackedWidget, QTextEdit, QWidget)
 
-from kiasecut import assets, edit, fonts, fx, gpu, library, project, shortcuts, theme
+from kiasecut import assets, edit, fonts, fx, gpu, library, project, recovery, shortcuts, theme
 from kiasecut.i18n import N_, tr
 from kiasecut.ui import look, pentool
 from kiasecut.ui.docks import Panels, Spec
@@ -450,6 +450,10 @@ class DesignWindow(QMainWindow):
             self.failed(tr("無法開啟「{name}」").format(name=name), exc)
             return None
         kid = self._first_level(root)
+        if recovery.lies_in(self.autosave_dir or autosave.folder(), path):      # (None: a file named on the command line)
+            doc = Document(root, kid, untitled=kdesign.name_of(path), kept=kept)       # an autosave is unsaved work: saved where it
+            doc.mark_unsaved()                               # lies, it would be removed later as an old autosave (autosave.prune)
+            return self._show_new(doc)
         prefs.add_recent(path)
         return self._show_new(Document(root, kid, path=path, kept=kept))
 
@@ -918,7 +922,6 @@ class DesignWindow(QMainWindow):
             return False
         session, tabs = found[0]                             # (others are offered at the next start)
         answer = self.ask_recover(tabs)
-        from kiasecut import recovery
         recovery.forget(session)
         if not answer:
             return False                                     # (the files stay in the folder, within the limit)
