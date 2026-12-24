@@ -8,9 +8,8 @@
  * (kiaselive/editor.py): a program too, opened from the source's properties and when a source is added.
  *
  * Copyright (C) 2026 KIASENOLO. GPL-3.0 (LICENSE); built against OBS Studio's libobs (GPL-2.0-or-later). */
+#include "plat.h"
 #include <stddef.h>
-#include <stdio.h>
-#include <windows.h>
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <util/platform.h>
@@ -39,12 +38,16 @@ struct live {
 	uint32_t width, height;
 	bool restart; /* from the beginning each time it is shown */
 
-	HANDLE map, event;
+	struct plat_mem map;
+	struct plat_wake wake; /* tells the helper that another frame is wanted */
 	struct klv_header *head;
-	SRWLOCK hold; /* head is not taken away while OBS's window reads its message */
-	wchar_t map_name[96], event_name[96];
+	struct plat_lock hold; /* head is not taken away while OBS's window reads its message */
+	char map_name[PLAT_NAME], event_name[PLAT_NAME];
+	long serial; /* the number in them */
 
-	HANDLE thread, stop;
+	struct plat_thread thread;
+	struct plat_flag stop;
+	bool watched; /* wake, stop and thread are there */
 	char *home;
 
 	/* graphics thread only */
@@ -52,7 +55,7 @@ struct live {
 	int on;                      /* the one shown */
 	uint8_t *mapped[TEXTURES];   /* since it was made, until its first picture */
 	uint32_t line[TEXTURES];
-	volatile LONG touched;       /* the watching thread is done with them */
+	volatile long touched;       /* the watching thread is done with them */
 	uint64_t t0; /* the video time of frame 0 */
 	int64_t now, shown;
 	bool begin;
@@ -63,7 +66,9 @@ struct live {
 	uint32_t up_hist[STAT_BUCKETS], up_max;
 };
 
-static volatile LONG serial;
+static volatile long serial;
+
+#define now_ms() (os_gettime_ns() / 1000000)
 
 static int64_t frame_now(struct live *s)
 {
@@ -75,9 +80,8 @@ static int64_t frame_now(struct live *s)
 
 /* ---- the helper ------------------------------------------------------------------------------------------------ */
 
-static HANDLE start_helper(struct live *s, HANDLE job)
+static bool start_helper(struct live *s, struct plat_proc *proc)
 {
-	struct dstr cmd = {0};
 	char *folder = obs_module_config_path("");
 	os_mkdirs(folder);
 	char *full = os_get_abs_path_ptr(folder); /* (a portable OBS gives one relative to its own program) */
@@ -85,76 +89,51 @@ static HANDLE start_helper(struct live *s, HANDLE job)
 	dstr_printf(&log, "%s/helper.log", full ? full : folder);
 	bfree(full);
 	bfree(folder);
-	dstr_printf(&cmd,
-		    "\"%s\\.venv\\Scripts\\python.exe\" -X utf8 -m kiaselive.helper --map %ls --event %ls --parent %lu --log \"%s\"",
-		    s->home, s->map_name, s->event_name, GetCurrentProcessId(), log.array);
+	char parent[32];
+	snprintf(parent, sizeof(parent), "%lu", plat_id());
+	const char *args[] = {"-m", "kiaselive.helper", "--map", s->map_name, "--event", s->event_name,
+			      "--parent", parent, "--log", log.array, NULL};
+	const bool ok = plat_proc_start(proc, s->home, args, &s->wake);
 	dstr_free(&log);
-
-	wchar_t *wcmd = NULL, *whome = NULL;
-	os_utf8_to_wcs_ptr(cmd.array, 0, &wcmd);
-	os_utf8_to_wcs_ptr(s->home, 0, &whome);
-	dstr_free(&cmd);
-
-	STARTUPINFOW si = {.cb = sizeof(si)};
-	PROCESS_INFORMATION pi = {0};
-	/* suspended until it is in the job: what it starts itself (the venv's real Python, ffmpeg) is then in it too */
-	BOOL ok = CreateProcessW(NULL, wcmd, NULL, NULL, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, whome, &si, &pi);
-	DWORD err = GetLastError();
-	bfree(wcmd);
-	bfree(whome);
-	if (!ok) {
-		say(LOG_ERROR, "could not start the helper in '%s' (error %lu)", s->home, err);
-		return NULL;
-	}
-	AssignProcessToJobObject(job, pi.hProcess);
-	ResumeThread(pi.hThread);
-	CloseHandle(pi.hThread);
-	say(LOG_INFO, "helper started (pid %lu)", pi.dwProcessId);
-	return pi.hProcess;
+	if (ok)
+		say(LOG_INFO, "helper started (pid %lu)", proc->id);
+	else
+		say(LOG_ERROR, "could not start the helper in '%s' (error %lu)", s->home, proc->error);
+	return ok;
 }
 
-static HANDLE make_job(void)
-{
-	HANDLE job = CreateJobObjectW(NULL, NULL);
-	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
-	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-	SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
-	return job;
-}
-
-static DWORD WINAPI watch(LPVOID data)
+static void watch(void *data)
 {
 	struct live *s = data;
 	struct klv_header *h = s->head;
-	DWORD pause = 1000;
+	uint32_t pause = 1000;
 
 	/* every page read once here: the first read of a picture's pages cost the graphics thread 1.9 ms */
 	volatile uint8_t sum = 0;
 	for (size_t i = 0, n = KLV_PIXELS + (size_t)KLV_SLOTS * h->slot_bytes; i < n; i += 4096)
 		sum += ((const uint8_t *)h)[i];
+	(void)sum;
 	/* and every page of the textures' memory written once (see TEXTURES) */
-	for (int i = 0; i < TEXTURES && WaitForSingleObject(s->stop, 0) == WAIT_TIMEOUT; i++)
+	for (int i = 0; i < TEXTURES && !plat_flag_wait(&s->stop, 0); i++)
 		for (size_t at = 0, n = s->mapped[i] ? (size_t)s->line[i] * s->height : 0; at < n; at += 4096)
 			((volatile uint8_t *)s->mapped[i])[at] = 0;
-	InterlockedExchange(&s->touched, 1);
+	plat_set(&s->touched, 1);
 
-	while (WaitForSingleObject(s->stop, 0) == WAIT_TIMEOUT) {
-		HANDLE job = make_job();
+	while (!plat_flag_wait(&s->stop, 0)) {
+		struct plat_proc proc = {0};
 		h->state = KLV_STARTING;
-		HANDLE proc = start_helper(s, job);
-		uint64_t born = GetTickCount64(), alive = born, beat = h->beat;
+		const bool started = start_helper(s, &proc);
+		uint64_t born = now_ms(), alive = born, beat = h->beat;
 		uint32_t state = KLV_STARTING;
-		DWORD code = 0;
-		bool ended = !proc, stopped = false;
+		unsigned long code = 0;
+		bool ended = !started, stopped = false;
 
 		while (!ended) {
-			HANDLE both[2] = {s->stop, proc};
-			DWORD got = WaitForMultipleObjects(2, both, FALSE, 1000);
-			uint64_t t = GetTickCount64();
-			if (got == WAIT_OBJECT_0) {
+			const int got = plat_proc_wait(&proc, &s->stop, 1000, &code);
+			uint64_t t = now_ms();
+			if (got == PLAT_STOPPED) {
 				stopped = ended = true;
-			} else if (got == WAIT_OBJECT_0 + 1) {
-				GetExitCodeProcess(proc, &code);
+			} else if (got == PLAT_ENDED) {
 				ended = true;
 			} else if (h->beat != beat) {
 				beat = h->beat;
@@ -169,11 +148,7 @@ static DWORD WINAPI watch(LPVOID data)
 					say(LOG_INFO, "helper ready after %.1f s", (t - born) / 1000.0);
 			}
 		}
-		if (proc) {
-			TerminateJobObject(job, 1);
-			CloseHandle(proc);
-		}
-		CloseHandle(job);
+		plat_proc_end(&proc);
 		if (stopped)
 			break;
 		if (code == HELPER_FAILED) {
@@ -181,14 +156,13 @@ static DWORD WINAPI watch(LPVOID data)
 			break;
 		}
 		h->state = KLV_STARTING;
-		if (GetTickCount64() - born > 30000)
+		if (now_ms() - born > 30000)
 			pause = 1000;
-		say(LOG_WARNING, "the helper ended (code %lu): starting it again in %lu ms", code, pause);
-		if (WaitForSingleObject(s->stop, pause) != WAIT_TIMEOUT)
+		say(LOG_WARNING, "the helper ended (code %lu): starting it again in %u ms", code, pause);
+		if (plat_flag_wait(&s->stop, pause))
 			break;
 		pause = min(pause * 2, 30000);
 	}
-	return 0;
 }
 
 static void tell(struct live *s)
@@ -206,8 +180,9 @@ static void tell(struct live *s)
 	say(LOG_INFO,
 	    "'%s': %llu frames shown: %llu new, %llu held, %llu empty, %llu read again; helper drew %llu, skipped %llu; "
 	    "upload p99 <= %u us, longest %u us",
-	    obs_source_get_name(s->source), s->ticks, s->fresh, s->held, s->blank, s->torn, s->head ? s->head->drawn : 0,
-	    s->head ? s->head->skipped : 0, p99, s->up_max);
+	    obs_source_get_name(s->source), (unsigned long long)s->ticks, (unsigned long long)s->fresh, (unsigned long long)s->held,
+	    (unsigned long long)s->blank, (unsigned long long)s->torn, (unsigned long long)(s->head ? s->head->drawn : 0),
+	    (unsigned long long)(s->head ? s->head->skipped : 0), p99, s->up_max);
 	s->ticks = s->fresh = s->held = s->blank = s->torn = 0;
 	s->up_max = 0;
 	memset(s->up_hist, 0, sizeof(s->up_hist));
@@ -215,25 +190,20 @@ static void tell(struct live *s)
 
 static void end_helper(struct live *s)
 {
-	if (s->thread) {
-		SetEvent(s->stop);
-		WaitForSingleObject(s->thread, INFINITE);
-		CloseHandle(s->thread);
-		s->thread = NULL;
+	if (s->watched) {
+		plat_flag_set(&s->stop);
+		plat_thread_join(&s->thread);
 	}
 	tell(s);
-	AcquireSRWLockExclusive(&s->hold);
-	if (s->head)
-		UnmapViewOfFile(s->head);
+	plat_lock(&s->hold);
 	s->head = NULL;
-	ReleaseSRWLockExclusive(&s->hold);
-	if (s->map)
-		CloseHandle(s->map);
-	if (s->event)
-		CloseHandle(s->event);
-	if (s->stop)
-		CloseHandle(s->stop);
-	s->map = s->event = s->stop = NULL;
+	plat_mem_end(&s->map);
+	plat_unlock(&s->hold);
+	if (s->watched) {
+		plat_wake_end(&s->wake);
+		plat_flag_end(&s->stop);
+	}
+	s->watched = false;
 }
 
 static void drop_textures(struct live *s)
@@ -308,7 +278,9 @@ static void choose_project(obs_data_t *settings)
 				if (!taken)
 					break;
 			}
+#ifdef _WIN32
 			dstr_replace(&path, "\\", "/");
+#endif
 			found.project = path.array;
 			bfree(full);
 			bfree(folder);
@@ -339,29 +311,19 @@ static void open_editor(obs_data_t *settings, const char *name)
 	obs_data_set_int(ask, "width", ovi.base_width);
 	obs_data_set_int(ask, "height", ovi.base_height);
 	obs_data_set_double(ask, "fps", (double)ovi.fps_num / ovi.fps_den);
-	obs_data_set_int(ask, "obs", GetCurrentProcessId()); /* (whose sources its OBS 物件 are: feeds.h) */
+	obs_data_set_int(ask, "obs", plat_id()); /* (whose sources its OBS 物件 are: feeds.h) */
 
-	struct dstr cmd = {0};
-	dstr_printf(&cmd, "\"%s\\.venv\\Scripts\\pythonw.exe\" -X utf8 -m kiaselive.editor --ask ", home);
+	struct dstr hex = {0};
 	for (const unsigned char *c = (const unsigned char *)obs_data_get_json(ask); *c; c++) /* (hex: nothing to quote) */
-		dstr_catf(&cmd, "%02x", *c);
+		dstr_catf(&hex, "%02x", *c);
 	obs_data_release(ask);
 
-	wchar_t *wcmd = NULL, *whome = NULL;
-	os_utf8_to_wcs_ptr(cmd.array, 0, &wcmd);
-	os_utf8_to_wcs_ptr(home, 0, &whome);
-	dstr_free(&cmd);
-	STARTUPINFOW si = {.cb = sizeof(si)};
-	PROCESS_INFORMATION pi = {0};
-	if (CreateProcessW(NULL, wcmd, NULL, NULL, FALSE, 0, NULL, whome, &si, &pi)) {
-		say(LOG_INFO, "editor started (pid %lu)", pi.dwProcessId);
-		CloseHandle(pi.hThread);
-		CloseHandle(pi.hProcess);
-	} else {
-		say(LOG_ERROR, "could not start the editor in '%s' (error %lu)", home, GetLastError());
-	}
-	bfree(wcmd);
-	bfree(whome);
+	const char *args[] = {"-m", "kiaselive.editor", "--ask", hex.array, NULL};
+	if (plat_open(home, args))
+		say(LOG_INFO, "editor started");
+	else
+		say(LOG_ERROR, "could not start the editor in '%s' (error %lu)", home, plat_error());
+	dstr_free(&hex);
 }
 
 static void on_frontend(enum obs_frontend_event event, void *unused)
@@ -401,12 +363,12 @@ static void live_update(void *data, obs_data_t *settings)
 	struct klv_header *h = s->head;
 	if (h && video && *project && strcmp(home, s->home) == 0 && h->width == ovi.base_width && h->height == ovi.base_height &&
 	    h->fps_num == ovi.fps_num && h->fps_den == ovi.fps_den && strlen(json) < sizeof(h->request) &&
-	    WaitForSingleObject(s->thread, 0) == WAIT_TIMEOUT) {
+	    plat_thread_alive(&s->thread)) {
 		if (strcmp(h->request, json) != 0) {
-			InterlockedIncrement((volatile LONG *)&h->asks);
+			bump32(&h->asks);
 			strcpy(h->request, json);
-			InterlockedIncrement((volatile LONG *)&h->asks);
-			SetEvent(s->event);
+			bump32(&h->asks);
+			plat_wake_set(&s->wake);
 		}
 		obs_data_release(ask);
 		return;
@@ -431,14 +393,11 @@ static void live_update(void *data, obs_data_t *settings)
 	if (strlen(json) >= sizeof(h->request)) {
 		say(LOG_ERROR, "the settings are too long");
 	} else {
-		LONG n = InterlockedIncrement(&serial);
-		swprintf(s->map_name, 96, L"KiaseLive-%lu-%ld", GetCurrentProcessId(), n);
-		swprintf(s->event_name, 96, L"KiaseLive-%lu-%ld-want", GetCurrentProcessId(), n);
-		s->map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, (DWORD)(size >> 32), (DWORD)size, s->map_name);
-		if (s->map)
-			h = MapViewOfFile(s->map, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+		s->serial = plat_count(&serial);
+		snprintf(s->map_name, PLAT_NAME, "KiaseLive-%lu-%ld", plat_id(), s->serial);
+		h = plat_mem_make(&s->map, s->map_name, size);
 		if (!h)
-			say(LOG_ERROR, "no shared memory of %llu bytes (error %lu)", size, GetLastError());
+			say(LOG_ERROR, "no shared memory of %llu bytes (error %lu)", (unsigned long long)size, plat_error());
 	}
 	if (h) {
 		h->width = s->width;
@@ -462,9 +421,10 @@ static void live_update(void *data, obs_data_t *settings)
 		}
 		s->touched = 0;
 		obs_leave_graphics();
-		s->event = CreateEventW(NULL, FALSE, FALSE, s->event_name);
-		s->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
-		s->thread = CreateThread(NULL, 0, watch, s, 0, NULL);
+		plat_wake_make(&s->wake, s->event_name, s->serial);
+		plat_flag_make(&s->stop);
+		s->watched = true;
+		plat_thread_make(&s->thread, watch, s);
 	}
 	obs_data_release(ask);
 }
@@ -473,6 +433,7 @@ static void *live_create(obs_data_t *settings, obs_source_t *source)
 {
 	struct live *s = bzalloc(sizeof(*s));
 	s->source = source;
+	plat_lock_make(&s->hold);
 	if (loaded && !*obs_data_get_string(settings, "project")) { /* the user just added it */
 		choose_project(settings);
 		open_editor(settings, obs_source_get_name(source));
@@ -486,6 +447,7 @@ static void live_destroy(void *data)
 	struct live *s = data;
 	end_helper(s);
 	drop_textures(s);
+	plat_lock_end(&s->hold);
 	bfree(s->home);
 	bfree(s);
 }
@@ -530,7 +492,7 @@ static void live_tick(void *data, float seconds)
 	}
 	h->want = s->now + KLV_LEAD;
 	s->ticked = true;
-	SetEvent(s->event);
+	plat_wake_set(&s->wake);
 }
 
 /* The slot of the newest whole picture up to now that is not shown yet, or -1. */
@@ -694,10 +656,10 @@ static obs_properties_t *live_properties(void *data)
 	if (!s)
 		return p;
 	char message[sizeof(s->head->message)] = "";
-	AcquireSRWLockShared(&s->hold);
+	plat_lock(&s->hold);
 	if (s->head)
 		memcpy(message, s->head->message, sizeof(message) - 1);
-	ReleaseSRWLockShared(&s->hold);
+	plat_unlock(&s->hold);
 	if (*message) {
 		obs_property_t *why = obs_properties_add_text(p, "why", message, OBS_TEXT_INFO);
 		obs_property_text_set_info_type(why, OBS_TEXT_INFO_WARNING);
@@ -736,6 +698,8 @@ const char *obs_module_description(void)
 
 bool obs_module_load(void)
 {
+	plat_id(); /* (looked up once, before any thread asks) */
+	plat_sweep();
 	obs_register_source(&live_source);
 	obs_frontend_add_event_callback(on_frontend, NULL);
 	feeds_start();
@@ -746,4 +710,5 @@ void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(on_frontend, NULL);
 	feeds_stop();
+	plat_leave();
 }

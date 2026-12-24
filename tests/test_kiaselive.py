@@ -126,29 +126,37 @@ class ShowTests(SceneCase):
         self.assertIn("直播測試", self.show(compound="沒有這個").trouble)
 
 
-@unittest.skipUnless(sys.platform == "win32" and HAVE_GL, "Windows only so far")
+@unittest.skipUnless(HAVE_GL, "no OpenGL")
 class HelperTests(SceneCase):
     """The helper as a program, with this test in the plugin's place."""
 
     def start(self, **ask):
-        k = C.WinDLL("kernel32")
-        k.CreateEventW.restype = C.c_void_p
-        k.CreateEventW.argtypes = [C.c_void_p, C.c_int, C.c_int, C.c_wchar_p]
-        k.SetEvent.argtypes = k.CloseHandle.argtypes = [C.c_void_p]
         w = wire.Wire(create=(640, 360, 60, 1))
-        name = f"KiaseLive-test-{os.getpid()}-{id(w)}"
-        event = k.CreateEventW(None, 0, 0, name)
         w.head.request = json.dumps({"project": self.path, "compound": "直播測試", **ask}).encode()
-        p = subprocess.Popen([sys.executable, "-X", "utf8", "-m", "kiaselive.helper", "--map", w.mem.name, "--event", name,
-                              "--parent", str(os.getpid())], cwd=ROOT, stderr=subprocess.DEVNULL)
+        cmd = [sys.executable, "-X", "utf8", "-m", "kiaselive.helper", "--map", w.mem.name, "--parent", str(os.getpid())]
+        if sys.platform == "win32":
+            k = C.WinDLL("kernel32")
+            k.CreateEventW.restype = C.c_void_p
+            k.CreateEventW.argtypes = [C.c_void_p, C.c_int, C.c_int, C.c_wchar_p]
+            k.SetEvent.argtypes = k.CloseHandle.argtypes = [C.c_void_p]
+            name = f"KiaseLive-test-{os.getpid()}-{id(w)}"
+            event = k.CreateEventW(None, 0, 0, name)
+            p = subprocess.Popen(cmd + ["--event", name], cwd=ROOT, stderr=subprocess.DEVNULL)
+            poke, shut = (lambda: k.SetEvent(event)), (lambda: k.CloseHandle(event))
+        else:                                                               # (a pipe as its input: plugin/plat.h)
+            read, write = os.pipe()
+            p = subprocess.Popen(cmd + ["--event", "stdin"], cwd=ROOT, stdin=read, stderr=subprocess.DEVNULL)
+            os.close(read)
+            self.gone = lambda: os.close(write)
+            poke, shut = (lambda: os.write(write, b"1")), (lambda: None)
 
         def end():
             p.kill()
             p.wait()
-            k.CloseHandle(event)
+            shut()
             w.close(unlink=True)
         self.addCleanup(end)
-        return w, p, lambda: k.SetEvent(event)
+        return w, p, poke
 
     def until(self, true, seconds=60):
         end = time.time() + seconds
@@ -176,6 +184,14 @@ class HelperTests(SceneCase):
         self.until(lambda: "沒有這個" in w.head.message.decode())
         self.until(lambda: w.head.state == wire.READY)                      # (the scene may still be made: it keeps looking)
         self.assertIsNone(p.poll())
+
+    @unittest.skipIf(sys.platform == "win32", "there it waits for OBS's process")
+    def test_it_ends_when_obs_is_gone(self):
+        w, p, _poke = self.start()
+        self.until(lambda: w.head.state == wire.READY)
+        self.gone()
+        self.assertEqual(p.wait(30), 0)
+        self.assertTrue(os.path.exists("/dev/shm/" + w.mem.name), "the memory is the plugin's: the helper leaves it")
 
 
 class LiveUpdateTests(unittest.TestCase):
