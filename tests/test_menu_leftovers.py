@@ -4,6 +4,7 @@ the menu showed them there, over the menu bar - those of every search made so fa
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -76,6 +77,93 @@ class GivenBackTest(MenuCase):
         self.open(m)
         self.assertIs(box.search.parentWidget(), winmenu._session.panels[0])
         self.assertTrue(box.search.isVisible())
+
+
+@unittest.skipUnless(winmenu.ENABLED, "the menus in the window are off")
+class LeftoverTest(MenuCase):
+    """Should a panel or a borrowed widget ever stay behind again: Esc, a click anywhere or the next menu takes it away, and it is logged."""
+
+    def setUp(self):
+        super().setUp()
+        self.field = QLineEdit(self.win.centralWidget())
+        self.field.setGeometry(10, 300, 100, 30)
+        self.field.show()
+        self.field.setFocus()
+        self.said = []
+        patch = mock.patch.object(winmenu, "note", self.said.append)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def lost_panel(self):
+        self.lost = winmenu.Menu(self.win)
+        self.lost.addAction("lost")
+        p = winmenu.MenuPanel(self.win, self.lost, 0)
+        p.fit(300)
+        p.show()
+        return p
+
+    def left(self):
+        return [t for t in self.said if t.startswith("left over")]
+
+    def test_a_click_takes_a_lost_panel_away_and_is_still_a_click(self):
+        self.lost_panel()
+        clicks = []
+        with mock.patch.object(QLineEdit, "mousePressEvent", lambda *_a: clicks.append(1)):
+            field = QLineEdit(self.win.centralWidget())
+            field.setGeometry(200, 300, 100, 30)
+            field.show()
+            QTest.mouseClick(field, Qt.LeftButton)
+        self.assertEqual(self.on_the_window(), [])
+        self.assertEqual(clicks, [1])
+        self.assertEqual(len(self.left()), 1)
+
+    def test_esc_takes_a_lost_panel_away_another_key_does_not(self):
+        self.lost_panel()
+        QTest.keyClick(self.field, Qt.Key_A)
+        self.assertEqual(len(self.on_the_window()), 1)
+        self.assertEqual(self.field.text(), "a")
+        QTest.keyClick(self.field, Qt.Key_Escape)
+        self.assertEqual(self.on_the_window(), [])
+
+    def test_the_next_menu_takes_a_lost_panel_away(self):
+        lost = self.lost_panel()
+        self.searched("m")
+        self.assertEqual(self.on_the_window(), [winmenu._session.panels[0]])
+        self.assertIsNot(winmenu._session.panels[0], lost)
+
+    def test_a_panel_whose_closing_stopped_half_way(self):
+        self.searched("m")
+        p = winmenu._session.panels[0]
+        winmenu._session.close(True)
+        p.anim.stop()
+        QTest.mouseClick(self.field, Qt.LeftButton)
+        self.assertEqual(self.on_the_window(), [p])          # (just closed: it may still be rolling up)
+        p.closed_at -= 10
+        QTest.mouseClick(self.field, Qt.LeftButton)
+        self.assertEqual(self.on_the_window(), [])
+
+    def test_a_search_box_shown_on_the_window(self):
+        _m, box = self.searched("m")
+        winmenu._session.close(True)
+        QTest.qWait(CLOSED_MS)
+        box.search.setParent(self.win)
+        box.search.show()
+        QTest.mouseClick(self.field, Qt.LeftButton)
+        self.assertEqual(self.on_the_window(), [])
+        self.assertEqual(len(self.left()), 1)
+
+    def test_an_open_menu_and_one_rolling_up_are_let_be(self):
+        _m, box = self.searched("m")
+        p = winmenu._session.panels[0]
+        QTest.mouseClick(box.search, Qt.LeftButton)
+        self.assertEqual(self.on_the_window(), [p])
+        self.assertTrue(box.search.isVisible())
+        winmenu._session.close(True)
+        QTest.mouseClick(self.field, Qt.LeftButton)
+        self.assertEqual(self.on_the_window(), [p])
+        QTest.qWait(CLOSED_MS)
+        self.assertEqual(self.on_the_window(), [])
+        self.assertEqual(self.left(), [])
 
 
 if __name__ == "__main__":

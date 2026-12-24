@@ -20,6 +20,7 @@ import math
 import os
 import sys
 import time
+import weakref
 
 import shiboken6
 from PySide6.QtCore import QEasingCurve, QEvent, QEventLoop, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QVariantAnimation
@@ -43,14 +44,36 @@ MAX_SPEED = 4000.0
 SUB_DELAY_MS = 120                       # hovering an item with a submenu: it opens after this
 ENABLED = sys.platform != "android" and os.environ.get("KIASECUT_WINMENU") != "0"
 
+STUCK_S = 1.0                            # a panel still there this long after it was closed is not rolling up any more
+
 _session = None
 _logged = [0]
+_made = weakref.WeakSet()                # every panel there is
+_lent = weakref.WeakSet()                # the widgets of widget actions that were in one
 
 
 def note(text):
     """A line in ~/.cache/KiaseCut/menuanim.log (what the menus did: found out from it why one has no hover)."""
     from . import menuanim
     menuanim.log(None, text)
+
+
+def clear_leftovers():
+    """Take away what no open menu has: a panel that was not closed or stopped half way, a menu's widget shown outside of one. There should
+    be none: each is noted in the log, as a fault to be found. Asked at every click, Esc and opening or closing of a menu."""
+    mine = _session.panels if _session is not None else []
+    for p in list(_made):
+        if not shiboken6.isValid(p) or p in mine or p.closing and (p.isHidden() or time.monotonic() - p.closed_at < STUCK_S):
+            continue
+        note(f"left over: a panel, closing={p.closing} level={p.level} at {p.geometry().getRect()}")
+        if p.closing:
+            p._gone()
+        else:
+            p.shut(animate=False)
+    for w in list(_lent):
+        if shiboken6.isValid(w) and w.isVisible() and not isinstance(w.parentWidget(), (MenuPanel, QMenu)):
+            note(f"left over: {type(w).__name__} on {type(w.parentWidget()).__name__} at {w.geometry().getRect()}")
+            w.hide()
 
 
 def plain(text):
@@ -132,6 +155,7 @@ class MenuPanel(QFrame):
         self.given = []                              # widgets of widget actions, put back when it closes
         self.pinned = []                             # those given the width of the menu (set free again with them)
         self.closing = False
+        self.closed_at = 0.0                          # (time.monotonic)
         self.anim = None
         self.fx = None
         self.sub_timer = QTimer(self)
@@ -140,6 +164,7 @@ class MenuPanel(QFrame):
         self.max_h = 10 ** 6
         self.rebuild_queued = False
         self.build()
+        _made.add(self)
         menu.installEventFilter(self)                 # (actions shown, hidden, added or changed while it is up: a search box showing its matches)
 
     @property
@@ -161,6 +186,7 @@ class MenuPanel(QFrame):
                 if w.parentWidget() is not self:          # (set again on a rebuild it would be hidden: a search box typed in loses the focus)
                     w.setParent(self)
                 self.given.append(w)
+                _lent.add(w)
                 h = w.sizeHint().height()
                 rows.append(Row("widget", a, y, h, w))
                 text_w = max(text_w, w.sizeHint().width() - PAD_LEFT - PAD_RIGHT)
@@ -467,7 +493,7 @@ class MenuPanel(QFrame):
         """Take it away: rolled up (the opening played backwards: slow first, quick at the end), or at once."""
         if self.closing:
             return
-        self.closing = True
+        self.closing, self.closed_at = True, time.monotonic()
         self.sub_timer.stop()
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         if animate and self.isVisible():
@@ -619,6 +645,7 @@ class Session(QObject):
 
     def start(self, pos, animate=True):
         menu = self.menu
+        clear_leftovers()
         menu.aboutToShow.emit()
         self.drag = bool(QApplication.mouseButtons() & (Qt.LeftButton | Qt.RightButton))
         self.t0 = time.monotonic()                     # (a click - down and up at once, on the spot - leaves the menu open; only a hold or a slide chooses)
@@ -701,6 +728,7 @@ class Session(QObject):
             QTimer.singleShot(0, self.loop.quit)
         if self.owner is not None:                     # (a combo box's list was made for this opening)
             QTimer.singleShot(DURATION_MS + 100, self.menu.deleteLater)
+        clear_leftovers()
 
     def inside(self, gp):
         for p in self.panels:
@@ -1059,5 +1087,11 @@ def install():
             QTimer.singleShot(0, swap)
         return False
 
+    def tidy(_obj, e):
+        if e.type() == QEvent.MouseButtonPress or e.key() == Qt.Key_Escape:
+            clear_leftovers()
+        return False                                       # (the click and the key are whoever's they were)
+
     appevents.watch(QApplication.instance(), [QEvent.MouseButtonPress], press, first=True)
+    appevents.watch(QApplication.instance(), [QEvent.MouseButtonPress, QEvent.KeyPress], tidy, first=True)
     appevents.watch(QApplication.instance(), [QEvent.Show], native, first=True)
