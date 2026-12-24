@@ -669,23 +669,42 @@ def change(root, level, cid, key, v, t_us):
 def remove(root, level, cid, t_us):
     """移除自動排版: the layers stay where they are at the playhead."""
     home = Home(root, level, cid, t_us, own=True)
-    _take_off(home.comp, home.solve(slide=True)[0] if on(home.comp) else {}, home.H)
+    _stop(root, home.clip["compound_id"], home)
     return True
 
 
-def _take_off(comp, placed, H):
-    """Compound comp laid out no more, its layers where solve has them (placed), those not in it where they are stored."""
+def _stop(root, kid, home):
+    """Compound kid (home's) laid out no more, its layers and a component's canvas as they are drawn at home's time."""
+    comp = home.comp
+    if on(comp):
+        if home.level:
+            slide = varies(home.tracks, comp.get("duration_us") or 0)
+            drawn = lambda: component(comp, comp["tracks"], home.t, home.fps, slide=slide)
+            size = drawn()[1]
+            if size is not None:
+                _resize(root, kid, comp, home.W, home.H, *size)
+            tracks = drawn()[0]
+        else:
+            tracks = shown(home.clip, home.W, home.H, home.t, home.fps)
+        seen = {c["id"]: c for _tr, c in _layers(tracks)}
+        for _tr, c in _layers(comp["tracks"]):
+            c.update({k: seen[c["id"]][k] for k in ("transform", "asset", "text", "expr") if k in seen[c["id"]]})
+    _take_off(comp)
+
+
+def _take_off(comp):
+    """Compound comp laid out no more, its layers where they are stored."""
     comp.pop("auto_layout", None)
     for tr in comp.get("tracks") or ():
         for c in tr["clips"]:
             if "base" in (c.get("layout") or {}):
-                release(c, placed.get(c["id"]), H)
+                release(c)
             c.pop("layout", None)
 
 
 def leave(root, kid, level, t_us):
-    """Compound kid is about to become something no layout goes with (畫布：自己的大小, 轉回複合片段): 移除自動排版, its layers and a
-    component's canvas as they are seen at the playhead, t_us of the open level. One that is not seen there is left to settle()."""
+    """Compound kid is about to become something no layout goes with (畫布：自己的大小, 轉回複合片段): 移除自動排版, as it is seen at the
+    playhead, t_us of the open level. One that is not seen there is left to settle()."""
     comp = root["compounds"][kid]
     uses = [c for tr in project.all_tracks(level["tracks"]) for c in tr["clips"] if c.get("compound_id") == kid and c.get("transform")]
     if not on(comp) or not uses and level is not comp:
@@ -695,20 +714,7 @@ def leave(root, kid, level, t_us):
     if uses:                                                  # (the one the playhead is on, when it is on one)
         starts = edit.abs_starts(level)
         cid = min(uses, key=lambda c: not 0 <= t_us - starts[c["id"]] < c["duration_us"])["id"]
-    home = Home(root, level, cid, t_us, own=True)
-    if home.level:
-        slide = varies(home.tracks, comp.get("duration_us") or 0)
-        drawn = lambda: component(comp, comp["tracks"], home.t, home.fps, slide=slide)
-        size = drawn()[1]
-        if size is not None:
-            _resize(root, kid, comp, home.W, home.H, *size)
-        tracks = drawn()[0]
-    else:
-        tracks = shown(home.clip, home.W, home.H, home.t, home.fps)
-    seen = {c["id"]: c for _tr, c in _layers(tracks)}
-    for _tr, c in _layers(comp["tracks"]):
-        c.update({k: seen[c["id"]][k] for k in ("transform", "asset", "text", "expr") if k in seen[c["id"]]})
-    _take_off(comp, {}, home.H)
+    _stop(root, kid, Home(root, level, cid, t_us, own=True))
 
 
 def change_layer(root, level, cid, key, v, t_us):
@@ -856,7 +862,7 @@ def settle(root):
         for kid, comp in _inside_out(comps):
             W, H = comp.get("width") or root.get("width") or 1920, comp.get("height") or root.get("height") or 1080
             if on(comp) and not comp.get("component"):       # (nothing would lay it out: its layers could not be moved)
-                _take_off(comp, {}, H)
+                _take_off(comp)
                 changed = True
             level(comp.get("tracks") or (), W, H, on(comp))
             if on(comp) and comp.get("component"):

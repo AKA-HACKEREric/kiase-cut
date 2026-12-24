@@ -911,10 +911,11 @@ class LeavingTests(Case):
                 def fn(root):
                     layoutrun.leave(root, kid, root, round(frame / FPS * S))
                     return edit.set_canvas(root, kid, True, (W, H)) if group else edit.unmake_component(root, kid)
-                self.do(fn)
-                self.close(self.seen(cid, frame), was, 1.1)
-                self.free(edit.find(self.p, cid)[1]["compound"])
-                self.h.undo()
+                for way in (fn, lambda root: layoutrun.remove(root, root, cid, round(frame / FPS * S))):      # (移除自動排版 too)
+                    self.do(way)
+                    self.close(self.seen(cid, frame), was, 1.1)
+                    self.free(edit.find(self.p, cid)[1]["compound"])
+                    self.h.undo()
 
     def test_a_group_from_the_library(self):
         _b, kid = self.three(0.1)
