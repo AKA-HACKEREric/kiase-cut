@@ -458,7 +458,9 @@ def make_backup(path, tag=None):
     folder = sub(root_of(path), BACKUP)
     os.makedirs(folder, exist_ok=True)
     stem = project_name(path)
-    mine = sorted(f for f in os.listdir(folder) if f.startswith(stem + " ") and f.endswith(EXTS))
+    # (this project's own: "A 2" and "A 副本" keep theirs in the same folder, and their names start with "A " too)
+    own = re.compile(re.escape(stem) + r" \d{4}-\d\d-\d\d \d\d-\d\d-\d\d( .+)?(" + "|".join(re.escape(e) for e in EXTS) + ")")
+    mine = sorted(f for f in os.listdir(folder) if own.fullmatch(f))
     if tag is None and mine:
         last = os.path.getmtime(os.path.join(folder, mine[-1]))
         if now().timestamp() - last < BACKUP_EVERY_S:
@@ -466,7 +468,7 @@ def make_backup(path, tag=None):
     stamp = now().strftime("%Y-%m-%d %H-%M-%S")
     dest = os.path.join(folder, f"{stem} {stamp}{' ' + tag if tag else ''}{EXT}")
     shutil.copy2(path, dest)
-    mine = sorted(f for f in os.listdir(folder) if f.startswith(stem + " ") and f.endswith(EXTS)
+    mine = sorted(f for f in os.listdir(folder) if own.fullmatch(f)
                   and not any(f.endswith(" autosave" + e) for e in EXTS))     # (autosaves of older versions)
     for old in mine[:-BACKUPS_KEPT]:
         os.remove(os.path.join(folder, old))
