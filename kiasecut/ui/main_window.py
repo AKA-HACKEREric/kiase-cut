@@ -2564,6 +2564,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             panel.pending.clear()
         self.proj = proj
         fonts.use_map(self.font_map_here())          # before anything draws its texts
+        layoutrun.settle(proj)                          # (自動排版: words may be another size here - a font this computer has not got)
         self.history = edit.History(proj, habits.state["undo_limit"])
         self.sound_meter.forget()
         self.dirty = False

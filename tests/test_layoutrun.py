@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -16,7 +17,7 @@ from PySide6.QtGui import QGuiApplication  # noqa: E402
 
 APP = QGuiApplication.instance() or QGuiApplication([])
 
-from kiasecut import assets, canvasgeo, components, edit, glrender, gpu, layoutrun, layoutslide, library, project, render, renderexport, stillspans, textnodes  # noqa: E402
+from kiasecut import assets, canvasgeo, components, edit, glrender, gpu, layoutrun, layoutslide, library, project, render, renderexport, stillspans, textnodes, textvars  # noqa: E402
 
 S = 1_000_000
 W, H, FPS = 1920, 1080, 30.0
@@ -415,6 +416,24 @@ class SlideTests(Case):
             self.assertEqual({self.at(f)[back["id"]][still] for f in (59, 60, 65, 75)}, {500.0})
             self.assertEqual(len({self.at(f)[tx["id"]][still] for f in (59, 60, 65, 75)}), 1)     # (the side it is held by does not shake)
             self.h.undo()
+
+    def test_words_of_the_computers_clock(self):
+        """系統時間: the same moment of the clock is the same place, and 9:59:59 -> 10:00:00 slides as any other words do."""
+        back, tx = shape(self.p, 50, 50), words(self.p, "{T}")
+        back["layout"] = {"absolute": True, "w": "fill", "h": "fill"}
+        tx["text"]["vars"] = [{"name": "T", "kind": "time", "source": "clock", "value": 0.0, "format": "H:mm:ss"}]
+        self.lay(back, tx)
+        ten = time.mktime((2026, 12, 24, 10, 0, 0, 0, 0, -1))
+
+        def wide(f, shake=0.0):
+            with textvars.clock_at(ten - 1 + (f - 30) / FPS + shake), textvars.rate_at(FPS):
+                r = self.at(f)[back["id"]]
+                return r[2] - r[0]
+        a, b = wide(55), wide(80)
+        self.assertGreater(b, a + 10)
+        self.assertEqual((wide(59), wide(60)), (a, a))
+        self.assertAlmostEqual(wide(65), (a + b) / 2, delta=0.2)
+        self.assertEqual(wide(65, 0.004), wide(65))                          # (a frame drawn a little late)
 
     def test_a_subtitle_after_a_subtitle(self):
         """On one track, one ends where the next begins: the box goes from the one's width to the other's, no further - early or not."""

@@ -1,5 +1,6 @@
 """自動排版 in KiaseCut's window: an edit stores it, what is dragged is followed at once, and what the canvas picks is where the
 layers are drawn at the playhead."""
+import json
 import os
 import sys
 import tempfile
@@ -240,6 +241,19 @@ class SectionTests(WindowTests):
         self.assertEqual([self.ext(cid) for cid in ids], was)
         self.assertEqual(len(self.win.history.undo_stack), n)
         self.assertFalse(self.win.sync.holds.values)
+
+    def test_opened_where_the_words_are_another_size(self):
+        """Stored on a computer with another font: laid out by the words as they are here."""
+        self.open("one")
+        want = self.boxes()[self.back].w
+        p = json.loads(project.dumps(self.win.proj))
+        for comp in p["compounds"].values():
+            for c in (c for t in comp["tracks"] for c in t["clips"] if c["id"] == self.back):
+                c["asset"]["w"] = 33.0
+        self.win.dirty = False
+        self.win.set_project(project.link(p))
+        wait()
+        self.assertAlmostEqual(self.boxes()[self.back].w, want, delta=0.1)
 
     def test_the_slide(self):
         gid, _ids = self.three()
