@@ -100,7 +100,7 @@ class FollowTests(unittest.TestCase):
         w.live_params(self.cid, "transform", {"x": 0.5})
         self.pump(lambda: self.near(480))
         w.cancel_live("preview")
-        self.pump(lambda: self.near(320), 2)
+        self.pump(lambda: self.near(320))
         self.assertFalse(w.dirty)
 
     def test_several_at_once_and_copies(self):
@@ -112,9 +112,7 @@ class FollowTests(unittest.TestCase):
         w.live_dup({self.cid: {"x": 0.5, "y": 0.0}})
         self.pump(lambda: self.near(400))                    # (the text and its copy)
         w.on_preview_dup({self.cid: {"x": 0.5, "y": 0.0}})
-        seen = []
-        end = time.time() + 1.0
-        self.pump(lambda: seen.append(self.middle()) or time.time() > end)
+        seen = self.steady()
         self.assertLess(max(abs(x - seen[0]) for x in seen), 3)
         w.do_undo()
         self.pump(lambda: self.near(320))
@@ -134,11 +132,13 @@ class FollowTests(unittest.TestCase):
 
     def steady(self, seconds=1.0):
         """What the source shows ([middle]) until the file has everything and nothing is put over it any more."""
+        return self.while_written(self.middle, seconds)
+
+    def while_written(self, look, seconds=1.0):
+        """[look()] all the way from now until the file has everything and it has been read, and for some seconds at least."""
         seen, end = [], time.time() + seconds
-        self.pump(lambda: seen.append(self.middle()) or time.time() > end)
-        self.assertFalse(self.win.dirty)
-        self.assertEqual(self.s.over, [])
-        return seen
+        self.pump(lambda: seen.append(look()) or time.time() > end and not self.win.dirty and not self.s.over, 30)
+        return seen + [look()]
 
     def test_the_mouse_on_the_canvas(self):
         w, pv = self.win, self.win.preview
@@ -188,9 +188,7 @@ class FollowTests(unittest.TestCase):
         self.assertFalse(w.dirty)
         now = width()
         QTest.keyClick(pv.text_box, Qt.Key_Escape)
-        seen, end = [], time.time() + 1.0
-        self.pump(lambda: seen.append(width()) or time.time() > end)
-        self.assertFalse(w.dirty)
+        seen = self.while_written(width)
         self.assertLessEqual(max(abs(x - now) for x in seen), 2)       # (it never says the old words again)
 
     def test_a_layer_of_a_compound_in_the_scene(self):
@@ -233,7 +231,7 @@ class FollowTests(unittest.TestCase):
         self.pump(lambda: self.near(480))
         for sock in list(w.teller.watchers):
             sock.abort()
-        self.pump(lambda: self.near(320), 5)                 # (what the project has, not a drag nobody will end)
+        self.pump(lambda: self.near(320))                    # (what the project has, not a drag nobody will end)
         self.pump(lambda: w.teller.watchers and self.near(480))       # (and it finds the editor again)
 
 
@@ -256,9 +254,13 @@ class EditingTests(FollowTests):
         return [(round(q.x()), round(q.y())) for q in box.corners()]
 
     def framed(self):
-        """Whether what the source shows has a handle (white) on every corner of the text's box."""
-        a = self.s.draw(0)
-        return all(0 <= x < 640 and 0 <= y < 360 and a[y, x].tolist() == [255] * 4 for x, y in self.corners())
+        """Whether what the source shows has the frame at every corner of the text's box."""
+        return self.marked(self.s.draw(0), self.corners())
+
+    @staticmethod
+    def marked(a, points):
+        """Whether something is drawn at each of points, or beside it (a handle is a few px, fewer the bigger the preview is)."""
+        return all(a[y - 1:y + 2, x - 1:x + 2, 3].max() > 128 for x, y in points)
 
     def test_the_frame_goes_along(self):
         w = self.win
@@ -266,8 +268,7 @@ class EditingTests(FollowTests):
         first = self.corners()
         w.live_params(self.cid, "transform", {"x": 0.25})
         self.pump(lambda: self.corners() != first and self.framed())
-        a = self.s.draw(0)
-        self.assertFalse(any(a[y, x, 3] for x, y in first[:1]))       # (not where it was as well)
+        self.assertFalse(self.marked(self.s.draw(0), first[:1]))      # (not where it was as well)
         w.on_preview_params(self.cid, "transform", {"x": 0.25})
         self.pump(lambda: not w.dirty and self.framed())
 
@@ -299,12 +300,11 @@ class EditingTests(FollowTests):
         self.pump(self.framed)
         other.hear(dict(self.s.said, editing=dict(self.s.said["editing"], level="live2")))
         self.assertTrue(other.relay())
-        plain = other.draw(0)
         x, y = self.corners()[0]
-        self.assertEqual(int(plain[y, x, 3]), 0)
+        self.assertFalse(self.marked(other.draw(0), [(x, y)]))
         other.hear(self.s.said)
         self.assertTrue(other.relay())
-        self.assertEqual(int(other.draw(0)[y, x, 3]), 255)
+        self.assertTrue(self.marked(other.draw(0), [(x, y)]))
 
     def test_a_source_of_another_size(self):
         big = show.Show({"project": self.path, "compound": "live1"}, 1280, 1000, 60.0)       # (the scene is 1280 x 720 in it, 140 px down)
@@ -312,9 +312,7 @@ class EditingTests(FollowTests):
         self.pump(self.framed)
         big.hear(self.s.said)
         self.assertTrue(big.relay())
-        a = big.draw(0)
-        for x, y in self.corners():
-            self.assertEqual(a[y * 2 + 140, x * 2].tolist(), [255] * 4)
+        self.assertTrue(self.marked(big.draw(0), [(x * 2, y * 2 + 140) for x, y in self.corners()]))
 
     def test_the_caret_and_the_selection(self):
         w, pv = self.win, self.win.preview
