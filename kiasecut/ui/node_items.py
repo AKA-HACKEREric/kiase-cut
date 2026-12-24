@@ -6,7 +6,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionButton, QGraphicsItem, QGraphicsProxyWidget, QGraphicsPathItem
 
-from .. import fx, nodegraph as ng, soundmeter
+from .. import fx, nodegraph as ng, soundmeter, textnodes
 from .. import theme
 from ..i18n import N_, tr
 from . import habits, icons, motion, touch, touchsize
@@ -89,6 +89,8 @@ class NodeItem(QGraphicsItem):
         self.setZValue(1)
         self.folding = False                                # (the triangle is pressed)
         self.title = ng.shown_title(node)
+        if ng.is_words_graph(editor.graph) and node["type"] in textnodes.NAMES and not node.get("label"):
+            self.title = tr(textnodes.NAMES[node["type"]])            # (a text's: 原始內容, 變數)
 
     def say(self, text):
         """A word of the node's own definition (a label, a choice, a panel) as the node shows it."""
@@ -159,7 +161,13 @@ class NodeItem(QGraphicsItem):
             if kind == "param" and p is not None and p.type in ("curve", "gradient") and socket not in self.linked:     # (its picture, under the label - gone while an effect parameter gives it)
                 rows.append({"y": y, "kind": "plot", "socket": None, "label": "", "shown": "", "p": p, "panel": None, "h": PLOT_H[p.type]})
                 y += PLOT_H[p.type]
-        if node["type"] in (ng.PARAMS, ng.INPUT):
+        words = ng.is_words_graph(self.editor.graph)
+        if words and node["type"] == ng.INPUT:
+            add("out", N_("字串"), p="")
+        elif words and node["type"] == ng.PARAMS:
+            for x in ng.exposed(self.editor.graph):
+                add("expose", x["label"], p=x, shown=x["label"])
+        elif node["type"] in (ng.PARAMS, ng.INPUT):
             if node["type"] == ng.INPUT:                       # (Blender's Group Input: the picture, then the parameters)
                 add("out", N_("路徑輪廓") if ng.is_path_graph(self.editor.graph) else N_("圖像"), p="")
             used = ng.params_used(self.editor.graph, self.nid) if ng.used_only(node) else None
@@ -190,7 +198,7 @@ class NodeItem(QGraphicsItem):
         if node["type"] == ng.OUTPUT:
             add("image", N_("路徑輪廓") if ng.is_path_graph(self.editor.graph) else N_("結果"), "src")
         elif node["type"] == ng.VIEWER:
-            add("image", N_("圖像"), "src")
+            add("image", N_("字串") if words else N_("圖像"), "src")
         elif node["type"] == ng.SOUND_SOURCE:                            # (its output above, what it hears here)
             if ng.SOUND_PICK not in self.linked:                         # (an effect parameter's: each clip chooses in the 效果 panel)
                 add("sndlevel", N_("時間線"))
@@ -449,6 +457,8 @@ class NodeItem(QGraphicsItem):
             r = next((r for r in self.rows if r["kind"] == "expose" and r["p"] and r["p"]["name"] == out), None)
             if r is not None:
                 return type_color(r["p"]["type"])
+            if t == ng.INPUT and ng.is_words_graph(self.editor.graph):
+                return SOCKET_COLORS["string"]
             if t == ng.INPUT and ng.is_path_graph(self.editor.graph):      # (a 路徑效果's: the outline of the clip)
                 return SOCKET_COLORS["outline"]
         if t == ng.FILTER:
@@ -619,6 +629,8 @@ class NodeItem(QGraphicsItem):
             return SOCKET_COLORS["float"]
         if self.node["type"] in SOUND_NODES or (sock == ng.SOUND_SOCKET and ng.is_soundpic(self.node)):
             return SOCKET_COLORS["sound"]
+        if self.node["type"] in (ng.OUTPUT, ng.VIEWER) and ng.is_words_graph(self.editor.graph):
+            return SOCKET_COLORS["string"]
         if self.node["type"] == ng.OUTPUT and ng.is_path_graph(self.editor.graph):
             return SOCKET_COLORS["outline"]
         if ng.is_vecop(self.node) and (sock == GHOST_ITEM or sock in ng.vecop_sockets(self.node)):
@@ -863,8 +875,8 @@ class NodeItem(QGraphicsItem):
         viewed = ng.viewed(self.editor.graph)
         if viewed and viewed[0] == self.nid:                # the node a 預覽 node shows (Ctrl + Shift + click)
             p.setPen(QColor("#ffe27a"))
-            tag = tr("◉ 預覽") + (tr("：{name}").format(name=self.say_output(viewed[1], dict(ng.outputs(self.node)).get(viewed[1], "")))
-                                  if len(ng.outputs(self.node)) > 1 else "")
+            outs = {s.name: s.label for s in ng.nodetypes.outputs(self.editor.graph, self.nid)} if self.node["type"] == ng.PARAMS else dict(ng.outputs(self.node))
+            tag = tr("◉ 預覽") + (tr("：{name}").format(name=self.say_output(viewed[1], outs.get(viewed[1], ""))) if len(outs) > 1 else "")
             p.drawText(QRectF(8, 0, self.w - 16, HEAD), Qt.AlignVCenter | Qt.AlignRight, tag)
         f.setBold(False)
         p.setFont(f)

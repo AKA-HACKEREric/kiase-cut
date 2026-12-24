@@ -35,7 +35,7 @@ def text_frame(spec, canvas_h):
 def base_size(c, W, H, t):
     """On-canvas size of clip c at scale 1."""
     if c["type"] == "text":
-        spec = textvars.spec_at(c["text"], t, render.TEXT_FIELDS)
+        spec = textvars.clip_spec(c, t, render.TEXT_FIELDS)
         return textlayout.box_size(spec, H)
     if c["type"] == "compound":
         comp = c["compound"]
@@ -60,7 +60,7 @@ def disp_size(c, W, H, t, box):
     without a 文字框 places them in its drawn picture, margin included."""
     if c["type"] != "text":
         return box
-    return textlayout.picture_size(textvars.spec_at(c["text"], t, render.TEXT_FIELDS), H)
+    return textlayout.picture_size(textvars.clip_spec(c, t, render.TEXT_FIELDS), H)
 
 
 def text_node(clip, group, t):
@@ -96,6 +96,9 @@ class Box:
     kf = 1.0                            # (how many preview px one px of its group's canvas is, about)
 
     def __init__(self, c, W, H, t, shift=(0.0, 0.0)):
+        if c["type"] == "text" and textvars.viewing() is None:       # (made for the editor: round the words its preview shows)
+            with textvars.viewing_as(True):
+                return self.__init__(c, W, H, t, shift)
         tf = project.placed_tf(c, t, W, H)                  # (中心點 / 錨點 in half-canvas units)
         v = lambda k, d: curves.value(tf.get(k, d), t)
         self.bw, self.bh = base_size(c, W, H, t)

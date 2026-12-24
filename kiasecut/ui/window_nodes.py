@@ -463,7 +463,7 @@ class NodesWindow:
         found = None
         if self.proj:
             for c in project.walk_clips(self.container()["tracks"]):
-                found = next(((c, e) for e in c.get("effects") or () if e.get("filter") in fx.GRAPHS and node_editor.tab_key(c, e) == key), None)
+                found = next(((c, e) for e in edit.graph_effects(c) if node_editor.tab_key(c, e) == key), None)
                 if found:
                     break
         if found is None:

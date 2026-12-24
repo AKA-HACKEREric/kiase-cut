@@ -234,14 +234,14 @@ class Pool:
 
 
 def viewed(graph):
-    """(node id, output) the graph's last 預覽 node takes its picture from, or None."""
+    """(node id, output) the graph's last 預覽 node takes its picture from (in a text's own graph, its words: a variable or a constant too), or None."""
     nodes = graph.get("nodes") or {}
     found = None
     for vid, n in nodes.items():
         if n["type"] == VIEWER:
             for l in graph.get("links") or []:
-                if l["to"] == vid and l["socket"] == "src" and l["from"] in nodes and not gives_params(nodes[l["from"]], l.get("out")) \
-                        and nodes[l["from"]]["type"] not in WORDS:
+                if l["to"] == vid and l["socket"] == "src" and l["from"] in nodes and (
+                        bool(graph.get("text")) or not gives_params(nodes[l["from"]], l.get("out")) and nodes[l["from"]]["type"] not in WORDS):
                     found = (l["from"], l.get("out") or "")
     return found
 

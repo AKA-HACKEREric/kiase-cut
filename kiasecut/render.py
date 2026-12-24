@@ -1307,7 +1307,7 @@ class Renderer:
             q = assets.at(c["asset"], t)
             return [self.asset_outline(q, bw, bh)] if q.get("family") in self.OUTLINE_FAMILIES else []
         if c.get("type") == "text":
-            return vector.text_layers(textvars.spec_at(c["text"], t, TEXT_FIELDS, fps), self.canvas_h)
+            return vector.text_layers(textvars.clip_spec(c, t, TEXT_FIELDS, fps), self.canvas_h)
         m = c.get("media") or {}
         if c.get("type") == "image" and svgimage.is_svg(m.get("path")):
             layers, box = vector.load_svg(m["path"])
@@ -2016,6 +2016,7 @@ class Renderer:
         if self.ahead is not None:
             self.ahead.close()
 
+    @textvars.at_view_rate
     def render(self, view, frame, width, height, alpha=False, margin=0.0, region=None):
         """RGB frame `frame` of a project-like view, drawn at width x height; on a transparent
         background instead of black with alpha (transparent exports). margin: the picture is
@@ -2565,10 +2566,10 @@ class Renderer:
             animated = any(curves.is_animated(tx.get(k)) for k in TEXT_FIELDS if k != "size") or textvars.animated(tx) or (
                 textlayout.boxed(tx) and curves.is_animated(size))      # (a 文字框 does not grow with the words)
             if animated:
-                spec, k_size = textvars.spec_at(tx, t, TEXT_FIELDS, fps), 1.0
+                spec, k_size = textvars.clip_spec(c, t, TEXT_FIELDS, fps), 1.0
             else:
                 ref = curves.max_abs(size) or 1.0
-                spec = textvars.spec_at(tx, t, TEXT_FIELDS, fps)
+                spec = textvars.clip_spec(c, t, TEXT_FIELDS, fps)
                 spec["size"] = ref
                 k_size = curves.value(size, t) / ref
             # draw at the target resolution so text stays sharp at any preview size, but
@@ -3360,7 +3361,7 @@ def clip_outline(c, t, W, H, fps=30.0, depth=0, scale=1.0):
         qp.translate(-q["w"] / 2, -q["h"] / 2)
         return qp, q.get("color") or "#ffffff"
     if c["type"] == "text":
-        layers = vector.text_layers(textvars.spec_at(c["text"], t, TEXT_FIELDS, fps), H)
+        layers = vector.text_layers(textvars.clip_spec(c, t, TEXT_FIELDS, fps), H)
         if layers:
             return layers[0].path, assets.hex_of(layers[0].fill) if layers[0].fill else "#ffffff"
     elif project.is_group(c) and (c.get("matte") or {}).get("boolean"):

@@ -208,7 +208,8 @@ class _Reader:
         if t == G.GROUP:
             o = next((o for o in node.get("outputs") or [] if o["name"] == out), None)
             return [(o["from"], o.get("out") or "")] if o else False
-        if G.gives_params(node, out) or t in G.WORDS or t in (G.SOUND_SOURCE, G.SOUND_LEVEL, G.LFO) or G.number_output(node, out):
+        if G.gives_params(node, out) or t in G.WORDS or t in (G.SOUND_SOURCE, G.SOUND_LEVEL, G.LFO) or G.number_output(node, out) \
+                or t == G.INPUT and G.is_words_graph(self.graph):
             return True
         up = self._zone_up(nid, out, node)
         if up is not False:                                        # (上一次的輸出 is what the zone's own nodes make of it: it decides nothing itself)

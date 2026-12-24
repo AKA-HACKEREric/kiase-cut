@@ -344,7 +344,7 @@ USAGE = {
         ["String → ＊ (progress from the Scene Time's clip progress) → Text (Text): a typing effect"]),
     "nodes/str_number": ("Writes a number out with a set number of decimals, at least so many digits before the point (zeros in front), commas every three digits, and a + before a positive one if you want. A number linked straight into a string is written as it is; go through this node for a fixed width (a score board, a countdown).",
         ["Math → ＊ (0 decimals, at least 3 digits) → Text (Text): 007, 008, 009…"]),
-    "nodes/str_time": ("Writes seconds as a time: 00:01:23, 1:23.45, or the timecode 00:01:23:15 (its last part is the frame of that second, at the frame rate of the project).",
+    "nodes/str_time": ("Writes seconds as a time: 00:01:23, 1:23.45, or the timecode 00:01:23:15 (its last part is the frame of that second, at the frame rate of the project); Custom takes a format such as mm:ss. As a date and time writes seconds since 1970 as a date and a time of day, in the computer's time zone.",
         ["Scene Time (seconds) → ＊ (timecode) → Text (Text): a running timecode on the picture"]),
     "nodes/str_scramble": ("The string comes out of scrambled characters one by one: at 0 it is all scramble, at 1 the whole string. You type which characters it scrambles with; the scramble changes each time the progress moves on one character, and all the time with the Scene Time's frame linked into the scramble phase.",
         ["String → ＊ (progress keyframed; scramble phase from the Scene Time's frame) → Text (Text): a decoding effect"]),

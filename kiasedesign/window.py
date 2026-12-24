@@ -2667,7 +2667,7 @@ class DesignWindow(QMainWindow):
             qp.translate(-q["w"] / 2, -q["h"] / 2)
             return box.xf().map(qp), q.get("color") or "#ffffff"
         if c["type"] == "text":
-            spec = textvars.spec_at(c["text"], box.t, render.TEXT_FIELDS)
+            spec = textvars.clip_spec(c, box.t, render.TEXT_FIELDS)
             layers = vector.text_layers(spec, box.H)
             if layers:
                 return box.xf().map(layers[0].path), assets.hex_of(layers[0].fill) if layers[0].fill else "#ffffff"

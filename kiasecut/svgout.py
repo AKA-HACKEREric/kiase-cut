@@ -473,7 +473,7 @@ class _Writer:
 
     # -- texts ----------------------------------------------------------------------------------------------------------
     def _text(self, c, t, W, H, xf):
-        spec = textvars.spec_at(c["text"], t, render.TEXT_FIELDS, self.fps)
+        spec = textvars.clip_spec(c, t, render.TEXT_FIELDS, self.fps)
         (bw, bh), px = textlayout.picture_size(spec, H), H / 1080
         d = {k: spec.get(k, v) for k, v in textlayout.DECOR.items()}
         if spec.get("path_pts"):

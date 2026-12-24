@@ -19,6 +19,7 @@ clock     the computer's clock, by the tokens of format_clock - the moment it is
             when it began (clock_at)
 
 \\{ shows a { as it is (so does a {name} with no such variable)."""
+import functools
 import re
 import threading
 import time
@@ -39,6 +40,7 @@ CLOCK_TOKENS = re.compile(r"yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d|W|HH|H|hh|h|mm|m
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _here = threading.local()
+_rate = [30.0]                               # the open project's frame rate (set_rate)
 
 
 def default_value(kind):
@@ -191,6 +193,14 @@ def expand(tx, t, fps=30.0):
 RUNNING = ("elapsed", "clock")
 
 
+def _nodes(tx):
+    """The module of a text's own nodes, when tx has them on; None (nothing loaded, nothing asked) for any other text."""
+    if not (tx.get("nodes") or {}).get("on"):
+        return None
+    from . import textnodes                      # (it is built on this module)
+    return textnodes
+
+
 def runs(tx):
     """Whether its words change by themselves (a time with a source)."""
     return any(v.get("kind") == "time" and v.get("source") in RUNNING for v in variables(tx or {}))
@@ -203,16 +213,75 @@ def shows_clock(tx):
 
 def animated(tx):
     """Whether its words change along the clip (a variable with keyframes, or one that runs by itself)."""
-    return runs(tx) or any(curves.is_animated(v.get("value")) for v in variables(tx))
+    if runs(tx) or any(curves.is_animated(v.get("value")) for v in variables(tx)):
+        return True
+    own = _nodes(tx)
+    return own is not None and own.moves(tx)
 
 
-def spec_at(tx, t, fields, fps=30.0):
+def set_rate(fps):
+    """The frame rate of the project that is open: what rate() gives where nothing says another."""
+    _rate[0] = float(fps)
+
+
+def rate():
+    """The frame rate words are written at here: that of the view this thread is drawing (at_view_rate), else the open project's."""
+    return getattr(_here, "fps", None) or _rate[0]
+
+
+@contextmanager
+def rate_at(fps):
+    was = getattr(_here, "fps", None)
+    _here.fps = float(fps)
+    try:
+        yield
+    finally:
+        _here.fps = was
+
+
+def viewing():
+    """Whether a text's nodes show what their 預覽 node takes, here: True while the editor's preview is drawn (never an export), None
+    where nothing is being drawn."""
+    return getattr(_here, "viewing", None)
+
+
+@contextmanager
+def viewing_as(on):
+    was = viewing()
+    _here.viewing = on
+    try:
+        yield
+    finally:
+        _here.viewing = was
+
+
+def at_view_rate(draw):
+    """Decorator of a renderer's draw(self, view, …): meanwhile rate() is the view's (an export may have another than the project), and
+    viewing() whether it is the editor's."""
+    @functools.wraps(draw)
+    def drawn(self, view, *a, **k):
+        with rate_at(view["fps"]), viewing_as(bool(view.get("editing"))):
+            return draw(self, view, *a, **k)
+    return drawn
+
+
+def clip_spec(c, t, fields, fps=None):
+    """spec_at of text clip c."""
+    return spec_at(c["text"], t, fields, fps, c.get("duration_us"))
+
+
+def spec_at(tx, t, fields, fps=None, length=None):
     """A text's spec at clip time t (curves.static of fields) with its variables written into its
-    words - what is drawn."""
+    words, and those through its nodes (textnodes.py) - what is drawn. fps: None - rate()'s. length: the clip's, us."""
+    fps = rate() if fps is None else fps
     spec = curves.static(tx, t, fields)
+    own = _nodes(tx)
+    spec.pop("nodes", None)                     # (what is drawn is known by the spec: the graph is no part of it)
     if tx.get("editing"):                       # (words being typed show as typed: the caret is a place in them)
         return spec
     if tx.get("vars") or "\\{" in tx.get("content", ""):
         spec["content"] = expand(tx, t, fps)
         spec.pop("vars", None)
+    if own is not None:
+        spec["content"] = own.result(tx, spec["content"], t, fps, length, bool(viewing()))[0]
     return spec

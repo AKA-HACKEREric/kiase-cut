@@ -9,7 +9,7 @@ filter as one value, as an effect parameter does.
 """
 import math
 
-from .. import fx
+from .. import fx, textvars
 from ..i18n import N_
 from . import kinds as K
 from . import values
@@ -333,7 +333,8 @@ define("str_typewriter", N_("打字機"), N_("節點用：照進度一個字一�
        lambda s, out: _typed(s["text"], s["amount"]))
 
 # -- numbers and times written out -------------------------------------------------------------------------------------------------
-TIME_STYLES = (N_("時:分:秒"), N_("分:秒.百分秒"), N_("時間碼（時:分:秒:格）"))
+TIME_STYLES = (N_("時:分:秒"), N_("分:秒.百分秒"), N_("時間碼（時:分:秒:格）"), N_("自己打"))
+TIME_READS = (N_("當成長度"), N_("當成日期時間"))      # (時間格式: how long, or a moment - seconds since 1970)
 
 
 def _number(v, decimals, digits, thousands, sign):
@@ -387,12 +388,26 @@ define("str_number", N_("數字轉文字"), N_("節點用：把數字寫成字�
 
 
 def _define_time():
-    d = define("str_time", N_("時間格式"), N_("節點用：把秒數寫成時間：時:分:秒（00:01:23）、分:秒.百分秒（1:23.45），或時間碼（00:01:23:15，最後是那一秒的第幾格，照專案的影格率）。秒數接「場景時間」的秒就是片段的時間"),
-               [fx.Param("seconds", "float", 0.0, -1e9, 1e9, N_("秒")), fx.Param("style", "menu", TIME_STYLES[0], label=N_("樣式"), items=list(TIME_STYLES))],
+    d = define("str_time", N_("時間格式"), N_("節點用：把秒數寫成時間：時:分:秒（00:01:23）、分:秒.百分秒（1:23.45），或時間碼（00:01:23:15，最後是那一秒的第幾格，照專案的影格率）。秒數接「場景時間」的秒就是片段的時間。「自己打」照格式寫：hh mm ss 是時分秒（h m s 不補 0），ff 是格，SSS / SS / S 是小數。「當成日期時間」把秒數當成 1970 年起的秒數，照電腦的時區寫年月日和時分秒，格式的寫法和「日期格式」一樣"),
+               [fx.Param("seconds", "float", 0.0, -1e10, 1e10, N_("秒")), fx.Param("reads", "menu", TIME_READS[0], label=N_("方式"), items=list(TIME_READS)),
+                fx.Param("style", "menu", TIME_STYLES[0], label=N_("樣式"), items=list(TIME_STYLES)),
+                text("shape", N_("格式"), "mm:ss"), text("date_shape", N_("格式"), "yyyy/MM/dd HH:mm:ss")],
                [("", "string", N_("字串"))], lambda s, out: "")
+    show = {p.name: p for p in d.params}
+    show["style"].show = [("reads", False, [TIME_READS[0]])]
+    show["shape"].show = [("reads", False, [TIME_READS[0]]), ("style", False, [TIME_STYLES[3]])]
+    show["date_shape"].show = [("reads", False, [TIME_READS[1]])]
 
     def run(v, nid, node, out):                                    # (the timecode needs the frame rate: the evaluator's)
         s = v.filter_values(nid, d, strict=True)
+        if s["reads"] == TIME_READS[1]:
+            from .timenodes import from_unix                       # (timenodes.py is built on this module)
+            at = from_unix(float(s["seconds"]))
+            return K.STRING, textvars.format_date(at, s["date_shape"]) if at else ""
+        if s["style"] == TIME_STYLES[3]:
+            t = float(s["seconds"])
+            t = t + math.copysign(1e-4, t) if math.isfinite(t) else 0.0      # (a frame's time may be a hair before its second)
+            return K.STRING, textvars.format_time(t, s["shape"].replace("H", "h"), v.fps)
         return K.STRING, _time(s["seconds"], s["style"], v.fps)
     values.FILTERS["str_time"] = run
 

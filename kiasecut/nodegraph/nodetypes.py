@@ -89,8 +89,8 @@ def of(node):
 
 # -- the ends of a graph ---------------------------------------------------------------------------------------------------
 def _flow(graph):
-    """What goes through a graph from its 輸入 to its 輸出: outlines in a 路徑效果, a picture otherwise."""
-    return K.OUTLINE if G.is_path_graph(graph) else K.IMAGE
+    """What goes through a graph from its 輸入 to its 輸出: outlines in a 路徑效果, words in a text's own graph, a picture otherwise."""
+    return K.STRING if G.is_words_graph(graph) else K.OUTLINE if G.is_path_graph(graph) else K.IMAGE
 
 
 @register(by_type(G.OUTPUT))
@@ -98,7 +98,8 @@ class Output(NodeType):
     name = "輸出"
 
     def inputs(self, node, graph=None, nid=None):
-        return [Socket("src", "結果", _flow(graph))]
+        flow = _flow(graph)
+        return [Socket("src", "結果", flow, SINGLE if flow == K.STRING else FIELD)]
 
     def outputs(self, node, graph=None, nid=None):
         return [Socket("", "圖像")]
@@ -131,6 +132,8 @@ class Input(NodeType):
 
     def outputs(self, node, graph=None, nid=None):
         flow = _flow(graph)
+        if flow == K.STRING:                                       # (a text's: its variables are the 變數 node's alone)
+            return [Socket("", "字串", flow, SINGLE)]
         return [Socket("", "圖像", flow, outline=flow == K.OUTLINE)] + (_exposed_sockets(graph) if graph is not None else [])
 
 

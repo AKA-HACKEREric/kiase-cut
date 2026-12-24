@@ -3876,7 +3876,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             if box is None or box.clip["type"] != "text":
                 return None
             box = box.moved(dict(box.clip, text=dict(box.clip["text"], content=words)))     # (its size with what is typed)
-            spec = textvars.spec_at(dict(box.clip["text"], editing=state), box.t, render.TEXT_FIELDS)
+            spec = textvars.clip_spec(dict(box.clip, text=dict(box.clip["text"], editing=state)), box.t, render.TEXT_FIELDS)
             xf = box.cxf()                               # (a clip inside moved, scaled or turned groups: where it shows)
         else:
             box = self.selected_box()

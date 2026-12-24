@@ -563,6 +563,7 @@ class Inspector(QWidget):
         self.videos = []                  # [(path, name)] videos a video mask can use
         self.tracks = []                  # [(id, name)] tracks of the open level a 軌道 mask can use
         self.picture_of = lambda md: None  # the picture a drag carries (dropped on an image picker)
+        self.text_nodes = None             # the 文字節點 row (text_nodes.py; set by the window)
         self.component_of = lambda: None   # the component being edited (its content), or None
         self.expr_texts = {}              # {number prop: its expression} of the primary clip (表達式)
         self.rack_names = lambda: []      # the names of the global parameters (全局參數架)
@@ -717,6 +718,8 @@ class Inspector(QWidget):
                 self.words_caret.changed.connect(self._words_moved)
             self._inst_menu(edit_, "content")           # (綁定全局參數)
             form.addRow(tr("內容"), edit_)
+            if self.text_nodes is not None:
+                self.text_nodes.build(form)
             if len(self.clip_ids) == 1:                  # 文字變數 (one text at a time)
                 self._build_vars(form, c["text"])
             font = ComboBox()
@@ -3169,6 +3172,8 @@ class Inspector(QWidget):
                 b.setChecked((valigns if a[0] == "valign" else modes) == {a[1]})
                 b.blockSignals(False)
             self._key_state(w[("key", "text", "valign")], [k["text"].get("valign", "top") for k in clips], clips, ts)
+            if self.text_nodes is not None:
+                self.text_nodes.show(clips)
             if w["content"].toPlainText() != text and not w["content"].hasFocus():
                 w["content"].blockSignals(True)
                 w["content"].setPlainText(text)

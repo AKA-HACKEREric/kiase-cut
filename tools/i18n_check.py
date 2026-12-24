@@ -210,7 +210,7 @@ def node_texts():
                 if item[0] == "menu":
                     menu(item[2])
 
-    menu(nodemenu.ROOT + nodemenu.AFTER + nodemenu.PATH_ROOT)
+    menu(nodemenu.ROOT + nodemenu.AFTER + nodemenu.PATH_ROOT + nodemenu.TEXT_ROOT)
     add("node", "nodegraph.MANUAL_TYPES", *(row[0] for row in ng.MANUAL_TYPES.values()))
     return out
 

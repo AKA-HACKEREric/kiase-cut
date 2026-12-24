@@ -36,19 +36,27 @@ class GraphError(Exception):
 
 
 # -- the graph as data ----------------------------------------------------------------------------
-def new_graph(path=False):
-    """A graph of an Input going straight to an Output. path: a 路徑效果's (its Input is the outline of the clip, its nodes path nodes)."""
+def new_graph(path=False, words=False):
+    """A graph of an Input going straight to an Output. path: a 路徑效果's (its Input is the outline of the clip, its nodes path nodes).
+    words: a text's (textnodes.py: its Input the text's words, its Output what is drawn)."""
     g = {"nodes": {"input": {"type": INPUT, "x": -240.0, "y": 0.0},
                    "output": {"type": OUTPUT, "x": 240.0, "y": 0.0}},
          "links": [{"from": "input", "to": "output", "socket": "src"}]}
     if path:
         g["path"] = True
+    if words:
+        g["text"] = True
     return g
 
 
 def is_path_graph(graph):
     """Whether graph is a 路徑效果's: its Input gives the outline of the clip, and what goes into its Output is outlines."""
     return bool((graph or {}).get("path"))
+
+
+def is_words_graph(graph):
+    """Whether graph is a text's own (textnodes.py): words go through it from its Input to its Output."""
+    return bool((graph or {}).get("text"))
 
 
 def new_effect(effect_id, graph=None):
@@ -2196,8 +2204,12 @@ def insert_on_link(graph, nid, src, dst, socket, out=None):
 
 
 def dissolve(graph, nid):
-    """Delete node nid but keep the picture going through it (its first picture input to what its output fed)."""
+    """Delete node nid but keep what goes through it (its first picture input to what its output fed; of a value node with parameters
+    alone - the string nodes… - its first one that is no menu: the words, the seconds)."""
     feeds = [l for l in graph["links"] if l["to"] == nid and not l["socket"].startswith(PARAM)]
+    if not feeds and is_cpu_only(graph["nodes"][nid]):
+        first = next((k.name for k in _nt.of(graph["nodes"][nid]).inputs(graph["nodes"][nid]) if k.kind != "menu"), None)
+        feeds = [l for l in graph["links"] if l["to"] == nid and l["socket"] == first]
     main = next((l for l in feeds if l["socket"] == "src"), feeds[0] if feeds else None)
     outs = [l for l in graph["links"] if l["from"] == nid]
     remove_node(graph, nid)
