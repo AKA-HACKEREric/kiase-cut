@@ -360,9 +360,15 @@ class StressTest(unittest.TestCase):
         return [f for f in self.files() if f != "T.free"]
 
     def test_a_pictures_name_cannot_lead_out_of_the_media_folder(self):
-        made = self.import_picture("..\\..\\..\\evil.png")
-        self.assertEqual([f for f in made if not f.startswith("a/b/Media/Lunacy/")], [])
-        self.assertEqual(made, ["a/b/Media/Lunacy/evil.png"])                  # (the picture itself still comes in, and no .tmp stays)
+        for image in ("..\\..\\..\\evil.png", "../../../evil.png"):
+            with self.subTest(image=image):
+                made = self.import_picture(image)
+                self.assertEqual([f for f in made if not f.startswith("a/b/Media/Lunacy/")], [])
+                # (the picture itself still comes in, and no .tmp stays; but on Windows zipfile reads every \ in the zip's names
+                # as /, so there no picture of that name is found in it: turned down)
+                found = os.sep == "/" or "\\" not in image
+                self.assertEqual(made, ["a/b/Media/Lunacy/evil.png"] if found else [])
+            shutil.rmtree(os.path.join(self.dir, "a"))
 
     def test_a_pictures_name_that_is_no_file_name_is_not_written(self):
         for image in ("..", "x\\..", "x/.", "x\\"):
