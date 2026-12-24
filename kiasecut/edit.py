@@ -3301,6 +3301,11 @@ def _channel(t):
     return out
 
 
+def _way_out(t):
+    """Where track t sends its sound (buses), as it holds it, a copy: {} when straight into the master."""
+    return {k: copy.deepcopy(t[k]) for k in ("routes", "output", "sends") if k in t}
+
+
 def _channels_joined(inner, outer):
     """Two tracks' _channel() one after the other, as one: the sound goes through inner's, then through outer's."""
     out = dict(outer, **inner)
@@ -3336,8 +3341,10 @@ def make_group(root, level, clip_ids):
     track they used (or a new one above it when that has no room; with only sounds, a new top picture track), and the
     tracks they were on come along, in order - their clips keep their places on the canvas and in time. Sounds come
     along on sound tracks of the group (version 6). What was on a hidden track stays hidden: its track in the group is - or, when
-    all of the pictures are, the group's own - and what a track does to its sound goes along the same way (_channel). It turns and scales about the middle of what shows in it at the playhead
-    (grouppivot.py)."""
+    all of the pictures are, the group's own - and what a track does to its sound goes along the same way (_channel). A new track goes
+    where the sounds went (獨奏, the topmost one's buses); when only some of them are soloed, those are in the group too. Which track
+    each came from ("home") and that a new one was made for the group ("made_for") is kept for ungroup(), not in a KiaseDesign document
+    (it has pages). It turns and scales about the middle of what shows in it at the playhead (grouppivot.py)."""
     from . import grouppivot
     picked = [find(level, cid) for cid in dict.fromkeys(clip_ids)]
     if not picked:
@@ -3357,11 +3364,17 @@ def make_group(root, level, clip_ids):
     dark = bool(pics) and all(t.get("hidden") for t in pics)
     loud = [t for t in used if _heard(c for c in t["clips"] if c["id"] in ids)]
     top = next((t for t in reversed(pics) if bool(t.get("hidden")) == dark), None)
-    if top is not None and _channel(top) and any(t is not top for t in loud):
+    lead = next((t for t in reversed(loud) if t["kind"] == "video"), loud[0] if loud else None)        # (goes out as this one does)
+    solo = [bool(t.get("solo")) for t in loud]
+    some = any(solo) and not all(solo)
+    if top is not None and (_channel(top) or some) and any(t is not top for t in loud):
         top = None                                             # (what it does to its own sound is not for the others')
+    if top is not None and lead is not None and lead is not top and (
+            bool(top.get("solo")) != any(solo) or _way_out(top) != _way_out(lead)):
+        top = None                                             # (only pictures there: it is not where the sounds go)
     if top is not None and free_range(dict(top, clips=[c for c in top["clips"] if c["id"] not in ids]), s0, s0 + span) is None:
         top = None
-    inner = []
+    inner, back = [], "pages" not in root
     for t in used:
         moved = [c for c in t["clips"] if c["id"] in ids]
         t["clips"] = [c for c in t["clips"] if c["id"] not in ids]
@@ -3370,7 +3383,8 @@ def make_group(root, level, clip_ids):
         own = _channel(t) if t is not top and any(t is x for x in loud) else {}        # (the group's own track goes on doing it)
         _retime_channel(own, s0, 1.0, 0)
         inner.append({"id": "g" + uuid.uuid4().hex[:8], "kind": t["kind"], "name": t.get("name") or t["kind"],
-                      "clips": moved, **own, **({"hidden": True} if t["kind"] == "video" and t.get("hidden") and not dark else {})})
+                      "clips": moved, **own, **({"hidden": True} if t["kind"] == "video" and t.get("hidden") and not dark else {}),
+                      **({"solo": True} if some and t.get("solo") else {}), **({"home": t["id"]} if back else {})})
     n = sum(1 for c in project.walk_clips(level["tracks"]) if project.is_group(c)) + 1
     group = {"id": new_clip_id(), "type": "group", "name": tr("群組 {n}").format(n=n), "start_us": int(s0), "duration_us": int(span),
              "source_start_us": 0, "tracks": inner, "matte": dict(GROUP_MATTE_DEFAULT),
@@ -3379,7 +3393,8 @@ def make_group(root, level, clip_ids):
         at = holder.index(pics[-1]) + 1 if pics else next((i for i, x in enumerate(holder) if x["kind"] == "audio"), len(holder))
         n = sum(1 for t in holder if t["kind"] == "video") + 1
         top = {"id": "g" + uuid.uuid4().hex[:8] if outer is not None else new_track_id(level), "kind": "video",
-               "name": f"video {n}", "clips": [], **({"hidden": True} if dark else {})}
+               "name": f"video {n}", "clips": [], **({"hidden": True} if dark else {}), **({"solo": True} if any(solo) else {}),
+               **(_way_out(lead) if lead is not None else {}), **({"made_for": group["id"]} if back else {})}
         holder.insert(at, top)
     top["clips"].append(group)
     _sort(top)
@@ -3387,8 +3402,20 @@ def make_group(root, level, clip_ids):
     return grouppivot.place(root, level, group["id"])
 
 
+def _homes(holder, g, t):
+    """{index of a track in group g, on track t of holder: the track its clips came from}, of those that are there; {} when what is
+    heard goes another way now than from any of them: the group's track was soloed or sent into a bus meanwhile (or no more)."""
+    by = {x["id"]: x for x in holder}
+    out = {i: by[ct["home"]] for i, ct in enumerate(g["tracks"]) if ct.get("home") in by}
+    loud = [h for i, h in out.items() if _heard(g["tracks"][i]["clips"])]
+    if loud and (bool(t.get("solo")) != any(h.get("solo") for h in loud) or not any(_way_out(h) == _way_out(t) for h in loud)):
+        return {}
+    return out
+
+
 def ungroup(root, level, group_id):
-    """Take a group's clips out of it (Ctrl+Shift+G): onto tracks of the level around the
+    """Take a group's clips out of it (Ctrl+Shift+G): back onto the tracks they came from when that changes nothing that is seen or
+    heard (the track made for the group goes, when nothing else is on it), else onto tracks of the level around the
     group's (one of their kind with room, going up from it, else a new one above; hidden ones on a hidden one), at the same
     times, with the group's position, scale and opacity folded into theirs. A turned group,
     or one whose transform has keyframes, is refused (that cannot be folded in exactly). Its content is a compound: the
@@ -3439,9 +3466,10 @@ def ungroup(root, level, group_id):
     holder = outer["tracks"] if outer is not None else level["tracks"]
     moves = {id(k): project.anchored(g, ct, k["start_us"]) for ct in g["tracks"] for k in ct["clips"]}
     t["clips"].remove(g)
-    at = holder.index(t)
+    at, low = holder.index(t), 0                                 # (low: none of the next goes under this)
+    homes, solo = _homes(holder, g, t), any(ct.get("solo") for ct in g["tracks"])
     out = []
-    for ct in g["tracks"]:                                       # bottom first: each goes above the last
+    for i, ct in enumerate(g["tracks"]):                         # bottom first: each goes above the last
         for k in ct["clips"]:
             k["start_us"] += g["start_us"]
             ktf = k.get("transform")
@@ -3464,20 +3492,31 @@ def ungroup(root, level, group_id):
             own = _channel(ct)
             _retime_channel(own, g.get("source_start_us", 0) if kid else 0, 1.0, g["start_us"])
             own = _channels_joined(own, _channel(t))
-        for cand in holder[at:]:
-            if cand["kind"] == ct["kind"] and (ct["kind"] == "audio" or bool(cand.get("hidden")) == dark) \
-                    and (not loud or _channel(cand) == own) and all(free_range(cand, k["start_us"], end(k)) is not None for k in ct["clips"]):
-                dst = cand
-                break
+        room = lambda x: all(free_range(x, k["start_us"], end(k)) is not None for k in ct["clips"])
+        fits = lambda x: x["kind"] == ct["kind"] and (ct["kind"] == "audio" or bool(x.get("hidden")) == dark) \
+            and (not loud or _channel(x) == own) and room(x)
+        home = homes.get(i)
+        if home is not None and fits(home):
+            a, b = sorted((holder.index(home), holder.index(t)))
+            if ct["kind"] == "audio" or holder.index(home) >= low and all(room(x) for x in holder[a:b + 1] if x is not home):
+                dst = home                                       # (nothing it was over is over it there)
+        if dst is None:
+            alone = loud and bool(t.get("solo")) and bool(ct.get("solo") or not solo)      # (what is heard goes on as the group's did)
+            dst = next((x for x in holder[at:] if fits(x) and (not loud or bool(x.get("solo")) == alone and _way_out(x) == _way_out(t))), None)
         if dst is None:
             n = sum(1 for x in holder if x["kind"] == ct["kind"]) + 1
             dst = {"id": "g" + uuid.uuid4().hex[:8] if outer is not None else new_track_id(level), "kind": ct["kind"],
-                   "name": ct.get("name") or f"{ct['kind']} {n}", "clips": [], **own, **({"hidden": True} if dark else {})}
+                   "name": ct.get("name") or f"{ct['kind']} {n}", "clips": [], **own, **({"hidden": True} if dark else {}),
+                   **({"solo": True} if alone else {}), **(_way_out(t) if loud else {})}
             holder.insert(at + 1, dst)
         dst["clips"] += ct["clips"]
         _sort(dst)
-        at = holder.index(dst)
+        at = max(at, holder.index(dst))
+        if ct["kind"] != "audio":
+            low = holder.index(dst)
         out += ct["clips"]
+    if t.get("made_for") == group_id and not t["clips"] and not _channel(t):
+        holder.remove(t)
     for k in out:                                                 # (copies of compound clips show the same compounds)
         if "compound_id" in k and k["compound_id"] in root["compounds"]:
             project.link_clip(root["compounds"], k)
