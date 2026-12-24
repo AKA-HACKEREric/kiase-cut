@@ -6,6 +6,7 @@ filter engine works on this computer, the questions answered for good (不再詢
 import os
 import sys
 import threading
+import weakref
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -864,11 +865,13 @@ class SettingsDialog(QDialog):
         self.adapter.setEnabled(False)
         self.adapter_note.setText(tr("正在讀取顯卡…"))
         self.adapters_ready.connect(self._adapters_found)
+        dialog = weakref.ref(self)                   # (not kept by the thread: closed meanwhile, it would be let go from there)
+
         def ask():
             found = gpuselect.list_adapters()
             try:
-                self.adapters_ready.emit(found)
-            except RuntimeError:                     # (the dialog is gone)
+                dialog().adapters_ready.emit(found)
+            except (AttributeError, RuntimeError):   # (the dialog is gone)
                 pass
         threading.Thread(target=ask, daemon=True).start()
 
