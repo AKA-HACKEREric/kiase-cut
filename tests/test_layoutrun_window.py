@@ -193,6 +193,27 @@ class SectionTests(WindowTests):
         self.rows.layer.changed.emit("absolute", False)
         self.assertEqual((self.ext(ids[1]), self.ext(ids[0])), was)
 
+    def test_its_position_is_shown_from_its_place(self):
+        gid, ids = self.three()
+        w = self.win.inspector.widgets
+        self.pick(ids[1])
+        self.assertIn(("transform", "x"), self.win.inspector.widgets)
+        self.rows.add([gid])
+        self.pick(ids[1])
+        w = self.win.inspector.widgets
+        self.assertNotIn(("transform", "x"), w)
+        self.assertEqual(w[("transform", "lay_x")].value(), 0.0)
+        was, other = self.ext(ids[1]), self.ext(ids[0])
+        w[("transform", "lay_x")].edited.emit(0.1)
+        wait(0.5)
+        self.win.settle()
+        self.assertEqual((self.ext(ids[1])[0], self.ext(ids[0])), (was[0] + 96, other))
+        self.rows.layer.changed.emit("absolute", True)
+        self.pick(ids[1])
+        self.assertEqual(self.ext(ids[1])[0], was[0] + 96)
+        self.assertNotIn(("transform", "lay_x"), self.win.inspector.widgets)
+        self.assertIn(("transform", "x"), self.win.inspector.widgets)
+
     def test_how_big_words_count(self):
         tx, sh = self.plain(lambda p: words(p, "one"), lambda p: shape(p, 100, 50))
         self.win.apply("x", lambda lvl: edit.set_param(lvl, tx, "transform", "scale", 2.0))

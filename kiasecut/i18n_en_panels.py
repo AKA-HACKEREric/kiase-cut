@@ -1151,6 +1151,10 @@ TEXTS = {
     "autolayout|固定": "Fixed",
     "autolayout|填滿": "Fill",
     "絕對位置": "Absolute position",
+    "相對位置": "Offset",
+    "inspector|相對位置 X": "Offset X",
+    "inspector|相對位置 Y": "Offset Y",
+    "會隨時間變的自動排版（照圖層一開始的位置）": "Auto layout that changes with time (the layers' first places are used)",
     "佔的大小": "Room it takes",
     "這個圖層顯示 OBS 裡的哪個來源。從 OBS 打開 KiaseLive 編輯器時才能換": "Which of OBS's sources this layer shows. It can be changed when KiaseLive's editor was opened from OBS",
 }

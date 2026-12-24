@@ -6,13 +6,15 @@ Set on the compound as autolayout.py's settings are, with two more keys:
                         left edge, middle or right edge by the alignment (and top, middle, bottom)
 and on a layer, clip["layout"], one more:
     "base": [sx, sy]    the scale the layer had when it was put into the layout: how big it counts
+and in its transform, "lay_x" / "lay_y" (相對位置): how far from its place in the layout it is seen, as x / y count it, 0 when it
+comes in; keyframes too. x / y are its place, without that: whatever reads them alone knows where the layout has it.
 
 What counts is how big an object is by itself - a shape's w and h, a text's words and box, a picture as it was put in, a group
 round its layers - times its base. Its position, scale and rotation are only how it is seen: they move nothing else. (A plain
 group is measured with its layers where they are half way through their time, so that one that slides or pops in it does not
 shake the layout.) Not laid out, and taking no room: a layer set to 絕對位置, one that is not there at the frame, sound, effect
-clips, the mask object of a group with its mask on, a layer bound to another or following a path, one whose position has
-keyframes or an expression.
+clips, the mask object of a group with its mask on, a layer bound to another or following a path, one whose position has an
+expression. (Keyframes of its position become its 相對位置 as it comes in.)
 
 A layout whose content does not change with time is worked out at each edit and stored in the layers' x / y (settle, called by
 the undo history): playing it costs nothing. One that does (varies: words that run, sizes with keyframes, layers that come
@@ -33,6 +35,7 @@ SIDES = {"start": 0.0, "center": 0.5, "end": 1.0}
 NOT_SIZE = frozenset(("color", "fill", "stroke_on", "stroke_color", "stroke", "stroke_align"))     # (of textlayout.ANIM_FIELDS)
 SIZE_PROPS = ("asset.w", "asset.h", "viz.w", "viz.h", "text.", "tvar:", "params.", "inst:", "content", "font")
 PLACE_PROPS = ("transform.x", "transform.y")
+OFFSET = (("x", "lay_x"), ("y", "lay_y"))
 _here = threading.local()
 
 
@@ -73,10 +76,10 @@ def base_of(c):
 
 
 def placed_by_itself(c):
-    """Whether something else says where layer c is: a parent, a path, keyframes or an expression of its position."""
+    """Whether something else says where layer c is: a parent, a path, an expression of its position."""
     tf = c.get("transform") or {}
     return bool(c.get("parent") or c.get("_bound") or tf.get("path_id") or tf.get("_followed")
-                or curves.is_animated(tf.get("x")) or curves.is_animated(tf.get("y")) or any(p in PLACE_PROPS for p in c.get("expr") or ()))
+                or any(p in PLACE_PROPS for p in c.get("expr") or ()))
 
 
 def _layers(tracks, matte=None):
@@ -88,6 +91,11 @@ def _layers(tracks, matte=None):
         for c in sorted(tr["clips"], key=lambda k: k["start_us"]) if len(tr["clips"]) > 1 else tr["clips"]:
             if c.get("transform") is not None and c["type"] != "filter" and not c.get("matte_only"):
                 yield tr, c
+
+
+def relative(c):
+    """Whether layer c is placed by a layout: its position is shown and changed as 相對位置 (lay_x / lay_y)."""
+    return "base" in (c.get("layout") or {}) and in_flow(c)
 
 
 def in_flow(c):
@@ -260,11 +268,37 @@ def moved(c, got, H):
     return dict(c, transform=dict(tf, **new)) if new else c
 
 
-def _with(tracks, placed, H):
-    """tracks with their layers where solve has put them: copies of what is moved only."""
+def plus(v, d):
+    """The number or keyframes v, d more."""
+    if not curves.is_animated(v):
+        return round(float(v or 0.0) + d, 6)
+    return dict(v, keys=[[k[0], round(k[1] + d, 6), *k[2:]] for k in v["keys"]])
+
+
+def plain(c, names=None, t=None):
+    """Layer c where it is seen - its 相對位置 put into its x / y - for what draws or measures it (a copy; c when it has none).
+    names, t: the global parameters and its time, for a 相對位置 with an expression."""
+    tf = c.get("transform") or {}
+    if not tf.get("lay_x") and not tf.get("lay_y"):
+        return c
+    if t is not None and any(p.startswith("transform.lay_") for p in c.get("expr") or ()):
+        c = dict(c, expr={p: e for p, e in c["expr"].items() if not p.startswith("transform.lay_")}, transform=dict(tf, **{
+            k: v for k, v in _as_now(c, t, names)["transform"].items() if k in ("lay_x", "lay_y")}))
+        tf = c["transform"]
+    new = {k: v for k, v in tf.items() if k not in ("lay_x", "lay_y")}
+    for k, off in OFFSET:
+        at = tf.get(k, 0.0)
+        new[k] = plus(tf.get(off) or 0.0, 0.0 if curves.is_animated(at) else float(at or 0.0))
+    return dict(c, transform=new)
+
+
+def _with(tracks, placed, H, t_us, names=None):
+    """tracks as they are seen: their layers where solve has put them (placed; {}: where they are stored), each as far from
+    there as its 相對位置 says. Copies of what is moved only."""
     out, changed = [], False
     for tr in tracks:
-        clips = [moved(c, placed[c["id"]], H) if c["id"] in placed else c for c in tr["clips"]]
+        clips = [plain(moved(c, placed[c["id"]], H) if c["id"] in placed else c, names, t_us - c["start_us"]) if c.get("transform") else c
+                 for c in tr["clips"]]
         touched = any(a is not b for a, b in zip(clips, tr["clips"]))
         out.append(dict(tr, clips=clips) if touched else tr)
         changed = changed or touched
@@ -327,14 +361,17 @@ def shown(g, W, H, t_us, fps, names=None):
     comp = g.get("compound")
     if not on(comp):
         return g["tracks"]
-    if not (getattr(_here, "force", False) or g["tracks"] is not comp["tracks"] or group_varies(g)):
-        return g["tracks"]
-    return _with(g["tracks"], solve(g["tracks"], settings(comp), W, H, t_us, fps, names, g.get("matte"))[0], H)
+    placed = {}
+    if getattr(_here, "force", False) or g["tracks"] is not comp["tracks"] or group_varies(g):
+        placed = solve(g["tracks"], settings(comp), W, H, t_us, fps, names, g.get("matte"))[0]
+    return _with(g["tracks"], placed, H, t_us, names)
 
 
 def component_runs(c):
     """Whether what component instance c shows has to be laid out where it is drawn, whatever its own values are."""
-    return on(c.get("compound")) and (getattr(_here, "force", False) or component_varies(c))
+    comp = c.get("compound")
+    return on(comp) and (getattr(_here, "force", False) or component_varies(c) or any(
+        k["transform"].get("lay_x") or k["transform"].get("lay_y") for _tr, k in _layers(comp["tracks"])))
 
 
 def _hug(s):
@@ -361,7 +398,7 @@ def component(comp, tracks, t_us, fps, names=None):
         tracks = autolayout._copy(tracks)
         edit.rescale_tracks(tracks, {}, (W, H), (w, h), 1.0, laid=True)
     got = solve(tracks, dict(s, w=w, h=h, size=["fixed", "fixed"]), w, h, t_us, fps, names, level=True)[0]
-    return _with(tracks, got, h), ((w, h) if (w, h) != (W, H) else None)
+    return _with(tracks, got, h, t_us, names), ((w, h) if (w, h) != (W, H) else None)
 
 
 # -- edits (of the open level: level; t_us: the playhead on it) -------------------------------------------------------------
@@ -413,9 +450,60 @@ def scale_at(c, t):
 
 
 def join(c, t):
-    """Layer c comes into a layout: as big as it is at its time t is how big it counts."""
+    """Layer c comes into a layout: as big as it is at its time t is how big it counts, and there it is in its place - keyframes
+    of its position go on from that as its 相對位置."""
     own = {k: v for k, v in (c.get("layout") or {}).items() if k != "base"}
     c["layout"] = dict(own, base=[round(v, 6) for v in scale_at(c, t)])
+    c["transform"].pop("lay_x", None)
+    c["transform"].pop("lay_y", None)
+    if not own.get("absolute"):
+        _loosen(c, t)
+
+
+def _loosen(c, t):
+    """Keyframes of layer c's x / y become its 相對位置, nothing at its time t (more of it, when it has some)."""
+    tf, changed = c["transform"], False
+    for k, off in OFFSET:
+        if curves.is_animated(tf.get(k)):
+            now = curves.value(tf[k], t)
+            tf[off], tf[k], changed = plus(tf[k], -float(now)), round(float(now), 6), True
+    return changed
+
+
+def release(c, got=None, H=1080):
+    """Layer c is laid out no more: where it is seen (got: where solve has it) is its position from now on."""
+    if got is not None and in_flow(c):
+        _put_in(c, got, H)
+    c["transform"] = dict(plain(c)["transform"])
+    c.pop("layout", None)
+
+
+def places(root, level, gid):
+    """{layer id: where the layout of group gid has it at the playhead (playhead())}, {} when it has none."""
+    from . import edit
+    if not on(edit.find(level, gid)[1].get("compound")):
+        return {}
+    return Home(root, level, gid, getattr(_here, "at", 0), own=True).solve()[0]
+
+
+@contextmanager
+def playhead(t_us):
+    """Meanwhile an edit that takes layers out of a layout (edit.py) leaves them where they are seen at t_us of the open level."""
+    was = getattr(_here, "at", 0)
+    _here.at = t_us
+    try:
+        yield
+    finally:
+        _here.at = was
+
+
+def let_go(root, level, clip_ids):
+    """Clips of the level that leave the group they are in: those that are laid out stay where they are seen at the playhead."""
+    from . import edit
+    for cid in clip_ids:
+        c, gid = edit.find(level, cid)[1], edit.layer_parent(level, cid)
+        if gid and "base" in (c.get("layout") or {}):
+            release(c, places(root, level, gid).get(cid), level.get("height") or root.get("height") or 1080)
 
 
 def _backing(layers, boxes):
@@ -523,22 +611,14 @@ def change(root, level, cid, key, v, t_us):
 def remove(root, level, cid, t_us):
     """移除自動排版: the layers stay where they are at the playhead."""
     home = Home(root, level, cid, t_us, own=True)
-    if on(home.comp):
-        by = {c["id"]: c for _tr, c in _layers(home.tracks, home.matte)}
-        for k, got in home.solve()[0].items():
-            _put_in(by[k], got, home.H)
+    placed = home.solve()[0] if on(home.comp) else {}
     home.comp.pop("auto_layout", None)
     for tr in home.tracks:
         for c in tr["clips"]:
+            if "base" in (c.get("layout") or {}):
+                release(c, placed.get(c["id"]), home.H)
             c.pop("layout", None)
     return True
-
-
-def leave(home):
-    """The layer of home stays where it is at the playhead, laid out no more."""
-    got = home.solve()[0].get(home.clip["id"]) if in_flow(home.clip) else None
-    if got is not None:
-        _put_in(home.clip, got, home.H)
 
 
 def change_layer(root, level, cid, key, v, t_us):
@@ -552,8 +632,8 @@ def change_layer(root, level, cid, key, v, t_us):
     own = c.setdefault("layout", {})
     if key == "absolute":
         if v:
-            leave(home)
-            own["absolute"] = True
+            release(c, home.solve()[0].get(cid), home.H)
+            c["layout"] = dict(own, absolute=True)
         else:
             own.pop("absolute", None)
             join(c, home.time_of(c))
@@ -592,6 +672,8 @@ def store(tracks, s, held, W, H, fps, matte=None, level=False):
         if in_flow(c) and "base" not in (c.get("layout") or {}):         # (new in it: moved in, pasted, drawn there)
             join(c, c["duration_us"] / 2)
             changed = True
+        elif in_flow(c):
+            changed |= _loosen(c, c["duration_us"] / 2)
     for t in sorted({c["start_us"] for c in by.values()} | {0}):
         placed, f = solve(tracks, s, W, H, t, fps, matte=matte, level=level)
         for cid, got in placed.items():
@@ -626,7 +708,7 @@ def settle(root):
         for tr in tracks:
             for g in tr["clips"]:
                 if not laid and "base" in (g.get("layout") or {}):       # (out of the layout it was in)
-                    del g["layout"]
+                    release(g)
                     changed = True
                 comp = g.get("compound") if project.is_group(g) else None
                 if comp is None or id(comp) in seen or depth > 12:

@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
 
 from .. import theme
 from .. import soundfx
-from .. import assets, camera, lights, livepicture, mesh, mesh3d, parenting, textures, build, components, curves, edit, lfo, mapping, menugroups, normalize, project, textanim, textlayout, textvars, viz
+from .. import assets, camera, lights, livepicture, mesh, mesh3d, parenting, textures, build, components, curves, edit, layoutrun, lfo, mapping, menugroups, normalize, project, textanim, textlayout, textvars, viz
 from .. import fonts as fontlib
 from ..i18n import N_, tr
 from ..numberinfo import ANIM_ROWS, HARD, PARAMS, PLACE_ROWS
@@ -945,10 +945,11 @@ class Inspector(QWidget):
                 form.cat = "transform"
                 scene = bool(self.scene_check and self.scene_check(c))
                 form.addRow(section(tr("位置與變形")))
+                relative = self.shape is not None and self.shape[-1]        # (every one placed by an 自動排版)
                 self._rows(form, "transform", [(r[0], N_("旋轉 Z °")) + r[2:] if scene and r[0] == "rotation" else r for r in PARAMS["transform"]
                                                if r[0] not in project.CORNERS and not r[0].startswith("path_") and not r[0].startswith("shadow_")
-                                               and r[0] != "opacity" and (scene or r[0] not in ("z", "rot_x", "rot_y"))],
-                           (("x", "y", N_("位置")), ("scale", "scale_y", N_("縮放")), ("anchor_x", "anchor_y", N_("錨點")),
+                                               and r[0] not in (("x", "y") if relative else ("lay_x", "lay_y")) and r[0] != "opacity" and (scene or r[0] not in ("z", "rot_x", "rot_y"))],
+                           (("x", "y", N_("位置")), ("lay_x", "lay_y", N_("相對位置")), ("scale", "scale_y", N_("縮放")), ("anchor_x", "anchor_y", N_("錨點")),
                             ("pivot_x", "pivot_y", N_("中心點"))))
                 self._build_anchor_grid(form)
                 self._build_flip(form)
@@ -3119,7 +3120,8 @@ class Inspector(QWidget):
         through = bool(clips) and all(k["type"] == "compound" for k in clips) and any(
             k.get("fx_through") or project.backdrop_inside(k.get("compound")) for k in clips)
         shape = shape and shape + (through, bool(c and self.scene_check and self.scene_check(c)),
-                                   self.layout_control.shape(clips) if self.layout_control is not None else None)
+                                   self.layout_control.shape(clips) if self.layout_control is not None else None,
+                                   bool(clips) and all(layoutrun.relative(k) for k in clips))
         ids = [k["id"] for k in clips]
         if shape != self.shape or ids != self.clip_ids:
             self._flush()                                # (to the clips it was typed for)

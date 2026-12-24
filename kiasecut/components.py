@@ -244,7 +244,8 @@ def number_props_of(c):
     out = []
     t = c["type"]
     if t not in NO_NUMBERS:
-        out += [k for k in NUMBERS if k.startswith("transform.")]
+        other = layoutrun.PLACE_PROPS if layoutrun.relative(c) else ("transform.lay_x", "transform.lay_y")     # (位置 or 相對位置)
+        out += [k for k in NUMBERS if k.startswith("transform.") and k not in other]
     elif t == "filter":
         out.append("transform.opacity")                  # (its 強度)
     if t == "text":

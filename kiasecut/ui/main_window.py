@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpin
                                QProgressDialog, QSpinBox, QMenu, QToolButton, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QStackedWidget,
                                QTabBar, QTextEdit, QToolBar, QVBoxLayout, QWidget)
 
-from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gpu, i18n, layouts, library, parenting, prewarm, project,
+from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gpu, i18n, layoutrun, layouts, library, parenting, prewarm, project,
                 recovery, mapping, nodegraph, rack, relink, render, textlayout, textvars, thumbnail, toolsdata, userlib, viz, waveform, workspace)
 from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transitions
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
@@ -302,7 +302,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     MATTE_UNDO = {("on", True): N_("群組遮罩"), ("on", False): N_("取消群組遮罩"),
                   ("invert", True): N_("反轉遮罩"), ("invert", False): N_("取消反轉遮罩")}
     GLOBAL_KEYS = ("儲存專案", "復原", "重做", "全螢幕預覽", "離線維基")     # menu items whose keys work everywhere in the program
-    PARAM_LABELS = {("transform", "x"): N_("位置"), ("transform", "y"): N_("位置"), ("transform", "scale"): N_("縮放"),
+    PARAM_LABELS = {("transform", "x"): N_("位置"), ("transform", "y"): N_("位置"), ("transform", "lay_x"): N_("相對位置"), ("transform", "lay_y"): N_("相對位置"),
+                    ("transform", "scale"): N_("縮放"),
                     ("transform", "scale_y"): N_("縮放"), ("transform", "scale_link"): N_("縮放連動"), ("mask", "size_link"): N_("遮罩大小連動"), ("transform", "radius_link"): N_("圓角關聯"), ("transform", "shadow_on"): N_("陰影"), ("transform", "shadow_color"): N_("陰影顏色"),
                     ("transform", "shadow_opacity"): N_("陰影"), ("transform", "shadow_x"): N_("陰影"), ("transform", "shadow_y"): N_("陰影"), ("transform", "shadow_blur"): N_("陰影"), ("transform", "shadow_spread"): N_("陰影"), ("transform", "flip_h"): N_("水平翻轉"), ("transform", "flip_v"): N_("垂直翻轉"),
                     ("transform", "rotation"): N_("旋轉"), ("transform", "opacity"): N_("不透明度"),
@@ -2728,7 +2729,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         # (nothing has touched the project since rebuild() last looked through it: the history need not read every clip again)
         self.history.vouched = self._looked is not None and self._looked == self.content_stamp()
         try:                                             # (a static level is flattened; a compound may grow: session.run)
-            result = self.session.run(label, fn, args, merge)
+            with layoutrun.playhead(self.playhead_us()):
+                result = self.session.run(label, fn, args, merge)
         except edit.EditError as exc:
             self.statusBar().showMessage(tr("{label}：{exc}").format(label=tr(label, "undo"), exc=exc), 4000)
             self._show_as_it_is()

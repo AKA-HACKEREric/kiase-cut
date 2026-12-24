@@ -1032,7 +1032,7 @@ TEXT_DASH_CHOICES = {"stroke_dash": ("solid", "dash", "dot", "dashdot"), "stroke
                      **{f"{pre}_type": ("solid", "gradient") for pre in ("fill", "stroke")}, **{f"{pre}_gtype": ("linear", "radial", "angular", "diamond") for pre in ("fill", "stroke")},
                      **textanim.CHOICE_KEYS}
 TEXT_BOX_MODES = ("auto", "auto_h", "fixed")             # 自動寬度 / 自動高度 / 固定大小 (Lunacy's)
-TRANSFORM_FIELDS = ("x", "y", "scale", "scale_y", "rotation", "opacity", "pivot_x", "pivot_y",
+TRANSFORM_FIELDS = ("x", "y", "lay_x", "lay_y", "scale", "scale_y", "rotation", "opacity", "pivot_x", "pivot_y",
                     "anchor_x", "anchor_y", "path_progress", "path_shift", "z", "rot_x", "rot_y") + project.CORNERS   # (pivot: 中心點, anchor: 錨點; 圓角)
 
 
@@ -3303,6 +3303,7 @@ def make_group(root, level, clip_ids):
     holder = outer["tracks"] if outer is not None else level["tracks"]
     ids = {c["id"] for _, c in picked}
     _sever(level, ids)
+    layoutrun.let_go(root, level, ids)
     s0 = min(c["start_us"] for _, c in picked)
     span = max(end(c) for _, c in picked) - s0
     used = [t for t in holder if any(t is tt for tt, _ in picked)]           # bottom first
@@ -3346,6 +3347,7 @@ def ungroup(root, level, group_id):
     for inside in [k for ct in g["tracks"] for k in ct["clips"] if k.get("parent")]:     # (the group's place is folded into each: unbound first)
         parenting.bind(g["tracks"], inside["id"], None, inside["start_us"], *_canvas(level))
     _sever(level, [group_id])
+    laid = layoutrun.places(root, level, group_id)               # (自動排版: where its layers are seen now)
     kid = g.get("compound_id")
     if kid:
         ss, shown = g.get("source_start_us", 0), g["duration_us"]
@@ -3355,13 +3357,16 @@ def ungroup(root, level, group_id):
         tracks = []
         for ct in g["tracks"]:                                   # (what it shows of its content)
             clips = [k for k in ct["clips"] if k["start_us"] < ss + shown and end(k) > ss]
+            was = [k["id"] for k in clips]
             if others:                                           # (the compound stays for them: copies come out)
                 clips = [dict(copy.deepcopy(project.unlinked(k)), id=new_clip_id()) for k in clips]
                 for k in clips:
                     _reid(k)
                     if "compound_id" in k:                       # (a copied group shows its compound at once: the
                         project.link_clip(root["compounds"], k)  # level is walked below, group_of wants its tracks)
-            for k in clips:
+            for k, old in zip(clips, was):
+                if "base" in (k.get("layout") or {}):
+                    layoutrun.release(k, laid.get(old), _canvas(level)[1])
                 k["start_us"] -= ss
             tracks.append(dict(ct, clips=clips))
         g = dict(g, tracks=tracks)
@@ -3427,6 +3432,7 @@ def move_out_of_group(root, level, clip_ids):
     if not picked:
         raise EditError(tr("片段已經在最上層"))
     _sever(level, [c["id"] for _, c in picked])
+    layoutrun.let_go(root, level, [c["id"] for _, c in picked])
     every = abs_starts(level)
     spaces = {id(c): _space(level, t, every[c["id"]]) for t, c in picked}    # (refused before anything changes)
     out = []
@@ -3945,6 +3951,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
     for x in into:
         _flat_group(x)                                             # (refused before anything changes)
     _sever(level, [c["id"] for _, c in picked])
+    layoutrun.let_go(root, level, [c["id"] for _, c in picked])
     every = abs_starts(level)
     starts = {c["id"]: every[c["id"]] for _, c in picked}
     shift = 0 if start_us is None else int(start_us) - min(starts.values())
@@ -4192,7 +4199,7 @@ def rescale_tracks(tracks, comps, old, new, s, effects=True, laid=False):
                 piv, anc, held = _pivot(was), _anchor(was), c.get("parent") in r
                 rel = c["type"] == "text" and tf.get("pivot_rel")         # (a text's can be in its box's widths / heights)
                 unit = project.pivot_size(c, 0, W0, H0) if rel else (1.0, 1.0)
-                for k, a in (("x", ax / rp), ("y", ay / rp), ("scale", r[c["id"]] / rp), ("scale_y", r[c["id"]] / rp)):
+                for k, a in (("x", ax / rp), ("y", ay / rp), ("scale", r[c["id"]] / rp), ("scale_y", r[c["id"]] / rp), ("lay_x", ax), ("lay_y", ay)):
                     if k in tf or (k == "scale" and abs(a - 1) > 1e-12):
                         tf[k] = _times(tf.get(k, 1.0), a)
                 for i, (k, a) in enumerate((("x", ax), ("y", ay))):

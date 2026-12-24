@@ -132,11 +132,12 @@ class StillTests(Case):
     def test_a_layer_placed_by_something_else_is_left_alone(self):
         a, b = shape(self.p, 100, 50), shape(self.p, 80, 50, x=0.5)
         b["layout"] = {"absolute": True}
-        c = shape(self.p, 80, 50, x={"keys": [[0, 0.1, 0, 0, 0, 0], [S, 0.4, 0, 0, 0, 0]]})
+        c = shape(self.p, 80, 50, x=0.2)
+        c["expr"] = {"transform.x": "sin(time)"}
         self.lay(a, b, c)
         self.assertEqual(self.at(0)[a["id"]][0], 100.0)
         self.assertEqual(edit.find(self.p, b["id"])[1]["transform"]["x"], 0.5)
-        self.assertTrue(edit.find(self.p, c["id"])[1]["transform"]["x"]["keys"])
+        self.assertEqual(edit.find(self.p, c["id"])[1]["transform"]["x"], 0.2)
 
     def test_it_is_not_counted_from_the_bottom_object_too(self):
         a, b = shape(self.p, 100, 50, x=0.3), shape(self.p, 80, 50)
@@ -163,6 +164,79 @@ class StillTests(Case):
         self.assertLess(need(), project.LAYOUT_READER)
         self.lay(a)
         self.assertEqual(need(), project.LAYOUT_READER)
+
+
+class OffsetTests(Case):
+    """相對位置: how far from its place a layer is seen - it moves nothing else."""
+
+    def two(self, **tf):
+        a, b = shape(self.p, 100, 50), shape(self.p, 80, 50, **tf)           # (b first in the layout)
+        self.lay(a, b)
+        return a["id"], b["id"]
+
+    def set(self, cid, key, v, t=None):
+        self.do(lambda root: edit.set_param(root, cid, "transform", key, v, t))
+
+    def test_a_number(self):
+        a, b = self.two()
+        self.assertEqual((self.at(0)[b][0], self.at(0)[a][0]), (100.0, 190.0))
+        self.set(b, "lay_x", 0.1)
+        self.set(b, "lay_y", 0.2)
+        self.assertEqual((self.at(0)[b][:2], self.at(0)[a][:2]), ((196.0, 92.0), (190.0, 200.0)))
+        c = edit.find(self.p, b)[1]["transform"]
+        self.assertEqual(round((c["x"] + 1) * W / 2), 140)                     # (x says where the layout has it)
+
+    def test_keyframes(self):
+        a, b = self.two()
+        self.do(lambda root: edit.toggle_key(root, b, "transform", "lay_x", 0))
+        self.set(b, "lay_x", -0.5, 0)
+        self.set(b, "lay_x", 0.0, S)
+        self.assertEqual([self.at(f)[b][0] for f in (0, 15, 30, 60)], [100 - 480.0, 100 - 240.0, 100.0, 100.0])
+        self.assertEqual({self.at(f)[a][0] for f in (0, 15, 30, 60)}, {190.0})
+        self.assertFalse(layoutrun.group_varies(self.g))                       # (it is no reason to lay out each frame)
+        self.do(lambda root: edit.split(root, self.gid, S // 2))              # (its keys go along as any other's)
+        halves = [c for t in self.p["tracks"] for c in t["clips"] if project.is_group(c)]
+        self.assertEqual(len(halves), 2)
+        self.assertEqual(self.at(0, next(g for g in halves if g["start_us"]))[b][0], 100 - 240.0)
+
+    def test_keyframes_of_the_position_it_came_with(self):
+        a, b = self.two(x={"keys": [[0, -0.5, 0, 0, 0, 0], [S, 0.1, 0, 0, 0, 0]]})
+        tf = edit.find(self.p, b)[1]["transform"]
+        self.assertFalse(isinstance(tf["x"], dict))
+        self.assertEqual([round(k[1], 3) for k in tf["lay_x"]["keys"]], [-0.6, 0.0])       # (its place: where it rests)
+        self.assertEqual([self.at(f)[b][0] for f in (0, 30)], [100 - 0.6 * 960, 100.0])
+        self.assertEqual(self.at(0)[a][0], 190.0)
+
+    def test_popping_in(self):
+        a, b = self.two()
+        self.do(lambda root: edit.find(root, b)[1]["transform"].update(
+            scale={"keys": [[0, 0.0, 0, 0, 0, 0], [S, 1.0, 0, 0, 0, 0]]}, rotation={"keys": [[0, -90.0, 0, 0, 0, 0], [S, 0.0, 0, 0, 0, 0]]}))
+        self.assertEqual([self.at(f)[a] for f in (0, 10, 30)], [self.at(60)[a]] * 3)
+        for f in (5, 10, 30):
+            l, t, r, bot = self.at(f)[b]
+            self.assertAlmostEqual((l + r) / 2, 140, delta=0.1)
+            self.assertAlmostEqual((t + bot) / 2, 225, delta=0.1)
+
+    def test_out_of_the_layout_it_stays_where_it_is_seen(self):
+        for how in ("absolute", "remove", "ungroup", "out", "group"):
+            self.setUp()
+            a, b = shape(self.p, 100, 50), shape(self.p, 80, 50, start=S, long=2 * S)
+            self.lay(a, b)
+            a, b = a["id"], b["id"]
+            for cid, key, v in ((a, "lay_x", 0.1), (b, "lay_y", 0.3)):
+                self.set(cid, key, v)
+            f = 45
+            was, t = self.at(f), round(f / FPS * S)
+            with layoutrun.playhead(t):
+                self.do({"absolute": lambda r: layoutrun.change_layer(r, r, a, "absolute", True, t),
+                         "remove": lambda r: layoutrun.remove(r, r, self.gid, t),
+                         "ungroup": lambda r: edit.ungroup(r, r, self.gid),
+                         "out": lambda r: edit.move_out_of_group(r, r, [a]),
+                         "group": lambda r: edit.make_group(r, r, [a])}[how])
+            c = edit.find(self.p, a)[1]
+            self.assertEqual(self.box(c, t), was[a], how)
+            self.assertFalse(layoutrun.relative(c))
+            self.assertNotIn("lay_x", c["transform"])
 
 
 class RunningTests(Case):
