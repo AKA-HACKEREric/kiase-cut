@@ -183,6 +183,18 @@ class ButtonTests(unittest.TestCase):
         lvl = s.level()                                                              # (an undo puts new objects in)
         self.assertEqual(canvasgeo.base_size(edit.find(lvl, self.inst)[1], lvl["width"], lvl["height"], 0), before)
 
+    def test_it_stays_as_big_while_it_plays(self):
+        """A static component's layers last one frame: the frames after the first are laid out as that one is."""
+        s = self.w.session
+        s.select({self.inst}, self.inst)
+        self.w.set_instance_param(components.params(s.root["compounds"][self.kid])[0]["id"], "KiaseDesign, and more words")
+        inst = edit.find(s.level(), self.inst)[1]
+        first = components.content(inst, 0)
+        for c in (inst, dict(inst, static_live=True)):
+            for t in (33_334, 500_000, 3_000_000):
+                got = components.content(c, t)
+                self.assertEqual((got["width"], got["height"]), (first["width"], first["height"]))
+
     def test_an_instance_that_grows_keeps_its_words_their_size(self):
         """Taller (three lines): the canvas grows both ways, the words stay as big in px as in the component."""
         s = self.w.session

@@ -581,7 +581,11 @@ def _content(c, t):
     tracks = _subst(comp["tracks"], over)
     size = None
     if tracks is not comp["tracks"]:                 # 自動排版: its own values may make its layers bigger (a button widens)
-        tracks, size = autolayout.laid_out(comp, tracks, t)
+        # (in the time of its layers. A static one's last one frame, at 0 - read at its own time, as long as it plays: content)
+        at = 0 if comp.get("static") and not project.static_live(c) else project.source_time(c, t)
+        if comp.get("static") and at:
+            tracks = _stretch(tracks, int(at) + curves.US)
+        tracks, size = autolayout.laid_out(comp, tracks, at, textvars.rate())
     if size is not None:                             # (bigger or smaller, at the scale it has: fit_as - render.draw_clip)
         return dict(comp, tracks=tracks, width=size[0], height=size[1], fit_as=(comp["width"], comp["height"]))
     return comp if tracks is comp["tracks"] else dict(comp, tracks=tracks)
