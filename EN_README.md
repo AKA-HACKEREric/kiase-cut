@@ -246,6 +246,7 @@ attach it when filing an issue.
   with AI.
 - 👤 **Author / primary developer**: [KIASENOLO](https://github.com/kiasenolo) — project creator,
   responsible for all artwork and architectural decisions.
+- 🧑‍💻 **Assistant**: [HACKER Eric](https://github.com/AKA-HACKEREric) (Knows Python, but is terrible at coding; feel free to reach out if you have questions.)
 
 ## Image & font credits
 
