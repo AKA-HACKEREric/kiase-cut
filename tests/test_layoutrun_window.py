@@ -10,6 +10,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("KIASECUT_NO_WIKI_DEMOS", "1")
 
+from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QMouseEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -193,6 +195,51 @@ class SectionTests(WindowTests):
         self.assertEqual(round(was[1][0] - self.ext(ids[0])[0]), 90)
         self.rows.layer.changed.emit("absolute", False)
         self.assertEqual((self.ext(ids[1]), self.ext(ids[0])), was)
+
+    def drag(self, cid, dx, dy, to=None):
+        """Drag layer cid on the canvas from its middle by dx, dy canvas px (to: onto that layer's middle)."""
+        pv = self.win.preview
+        self.pick(cid)
+        self.assertEqual(pv.selected_id, cid)
+        mid = lambda i: (lambda r: QPointF((r[0] + r[1]) / 2, (r[2] + r[3]) / 2))(self.ext(i))
+        a = mid(cid)
+        b = mid(to) if to else a + QPointF(dx, dy)
+        r = pv._rect()
+        at = lambda q: QPointF(r.x() + q.x() / W * r.width(), r.y() + q.y() / H * r.height())
+        send = lambda kind, q, held: QApplication.sendEvent(pv, QMouseEvent(kind, at(q), pv.mapToGlobal(at(q)), Qt.LeftButton, held, Qt.NoModifier))
+        send(QEvent.MouseButtonPress, a, Qt.LeftButton)
+        for k in (0.3, 0.7, 1.0):
+            send(QEvent.MouseMove, a + (b - a) * k, Qt.LeftButton)
+        held = self.boxes_of(cid)
+        send(QEvent.MouseButtonRelease, b, Qt.NoButton)
+        wait()
+        return held
+
+    def boxes_of(self, cid):
+        return next(b for b in self.win.preview.visible_boxes() if b.clip["id"] == cid)
+
+    def test_dragged_onto_another_they_change_places(self):
+        gid, ids = self.three()
+        self.rows.add([gid])
+        order = lambda: sorted(ids, key=lambda cid: self.ext(cid)[0])
+        first, second, third = order()
+        x = self.ext(first)[0]
+        held = self.drag(first, 0, 0, to=third)
+        self.assertGreater(held.cx, self.ext(third)[0] - 40)                      # (it went along with the pointer)
+        self.assertEqual(order(), [third, second, first])
+        self.assertEqual(self.ext(third)[0], x)
+        self.assertFalse(any(self.clip(cid)["transform"].get("lay_x") for cid in ids))
+        self.win.do_undo()
+        self.assertEqual(order(), [first, second, third])
+
+    def test_dragged_off_it_goes_back(self):
+        gid, ids = self.three()
+        self.rows.add([gid])
+        was, n = [self.ext(cid) for cid in ids], len(self.win.history.undo_stack)
+        self.drag(ids[0], 0, 300)
+        self.assertEqual([self.ext(cid) for cid in ids], was)
+        self.assertEqual(len(self.win.history.undo_stack), n)
+        self.assertFalse(self.win.sync.holds.values)
 
     def test_the_slide(self):
         gid, _ids = self.three()

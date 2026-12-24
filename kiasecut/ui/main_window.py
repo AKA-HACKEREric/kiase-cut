@@ -3525,6 +3525,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """What to set on clip cid for it to be seen with `vals` (what was dragged on the canvas): the same, unless it is bound to a
         parent, whose space its own numbers are in."""
         c = edit.find(level, cid)[1]
+        if layoutrun.relative(c):                        # (自動排版: from where it has the clip)
+            return self.layout_control.own_numbers(level, cid, vals)
         if not c.get("parent"):
             return vals
         W, H = level.get("width") or self.proj["width"], level.get("height") or self.proj["height"]
@@ -3666,7 +3668,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             for k, x in v.items())}
         if moves:
             self.apply(label, lambda level: [edit.set_param(level, cid, "transform", k, x, times[cid])
-                                            for cid, vals in moves.items() for k, x in vals.items()])
+                                            for cid, vals in moves.items() for k, x in (
+                                                self.own_numbers(level, cid, times[cid], vals) if layoutrun.relative(clips[cid]) else vals).items()])
 
     def on_preview_dup(self, moves):
         """Alt+drag on the canvas: copies of the clips, put where they were dragged (one edit)."""
@@ -4472,7 +4475,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         for cid, vals in sorted(moves.items(), key=lambda kv: len(parenting.chain(by[kv[0]], by)) if kv[0] in by else 0):
             if cid not in by:
                 continue
-            if by[cid].get("parent"):
+            if by[cid].get("parent") or layoutrun.relative(by[cid]):
                 shown = dict(level, tracks=holds.tracks(level["tracks"], self.clip_time))
                 vals = self.own_numbers(shown, cid, times[cid], vals)
             for k, v in vals.items():

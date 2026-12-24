@@ -703,6 +703,31 @@ def change_layer(root, level, cid, key, v, t_us):
     return True
 
 
+def layer_at(root, level, cid, x, y, t_us):
+    """The id of the layer beside cid in its layout that is seen at (x, y) px of their canvas at the playhead, or None."""
+    from . import canvasgeo
+    home = Home(root, level, cid, t_us)
+    flow = _now(home.tracks, home.matte, home.t, home.fps)[0]
+    placed, _frame = home.solve(slide=True)
+    for c in flow:
+        if c["id"] != cid and c["id"] in placed:
+            t = home.t - c["start_us"]
+            if canvasgeo.layer_box(plain(moved(c, placed[c["id"]], home.H), None, t), home.W, home.H, t, home.fps).contains(x, y):
+                return c["id"]
+    return None
+
+
+def swap(root, level, a, b):
+    """Layers a and b of one layout change places: the tracks they are on do, with whatever else is on them."""
+    from . import edit
+    comp = Home(root, level, a, 0).comp
+    ids = [t["id"] for t in reversed(comp["tracks"]) if t["kind"] != "audio"] + [t["id"] for t in comp["tracks"] if t["kind"] == "audio"]
+    i, j = (ids.index(edit.find(level, cid)[0]["id"]) for cid in (a, b))
+    ids[i], ids[j] = ids[j], ids[i]
+    edit.set_track_order(comp, ids)
+    return True
+
+
 # -- stored at every edit --------------------------------------------------------------------------------------------------
 def _put_in(c, got, H):
     """Layer c itself put where solve has it."""

@@ -10,6 +10,7 @@ from .layoutfields import LayerFields, LayoutFields
 
 US = 1_000_000
 ADD, REMOVE, CHANGE = N_("加入自動排版"), N_("移除自動排版"), N_("自動排版")
+SWAP = N_("調換圖層順序")
 
 
 class LayoutControl(QObject):
@@ -21,6 +22,7 @@ class LayoutControl(QObject):
         self.room = {}                         # "w" / "h": how big the layer counts (not a shape's: its own size is above)
         self.cid = None
         inspector.layout_control = self
+        win.preview.layoutDropped.connect(self.dropped)
 
     # -- what is picked ----------------------------------------------------------------------------------------------------
     def _parent(self, cid):
@@ -147,6 +149,31 @@ class LayoutControl(QObject):
 
     def _home(self):
         return layoutrun.Home(self.win.proj, self.win.container(), self.cid, self.win.playhead_us())
+
+    # -- the canvas ----------------------------------------------------------------------------------------------------------
+    def own_numbers(self, level, cid, vals):
+        """What to set on layer cid, which a layout places, for it to be seen with vals (what was dragged on the canvas): its 相對位置
+        for a position - none when it was turned, sized or its pivot moved: it does that where it is."""
+        if not ("x" in vals or "y" in vals):
+            return vals
+        out = {k: v for k, v in vals.items() if k not in ("x", "y")}
+        if out:
+            return out
+        place = layoutrun.Home(self.win.proj, level, cid, self.win.playhead_us()).solve(slide=True)[0].get(cid)
+        if place is None:                                    # (not there at the playhead)
+            return {}
+        return {"lay_" + k: round(vals[k] - at, 6) for k, at in zip(("x", "y"), place) if k in vals and at is not None}
+
+    def dropped(self, cid, at):
+        """Layer cid was dragged and let go at `at` (px of its group's canvas): it changes places with the layer there, or goes back."""
+        win = self.win
+        try:
+            other = layoutrun.layer_at(win.proj, win.container(), cid, at.x(), at.y(), win.playhead_us())
+        except edit.EditError:                               # (gone meanwhile)
+            other = None
+        win.cancel_live("preview")
+        if other is not None:
+            win.apply_root(SWAP, lambda root: layoutrun.swap(root, win.container(root), cid, other))
 
     # -- the edits ---------------------------------------------------------------------------------------------------------
     def _apply(self, label, fn, merge=None, select=None):

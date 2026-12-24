@@ -385,6 +385,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
     penFinishedIn = Signal(list, str)           # the same drawn in an entered group: the parts in that group's canvas (px), its id
     maskPathDrawn = Signal(str, list)           # clip id, the parts of a new 路徑 mask drawn on it, across the clip (0 - 1, y down)
     guidesCommitted = Signal(dict)              # {"x": [canvas px], "y": [canvas px]}: the reference lines after one was made, moved or taken away
+    layoutDropped = Signal(str, object)         # a layer of an 自動排版 was dragged: its id, where the pointer let go (QPointF, px of its group's canvas)
     grabCancelled = Signal()                    # a G / R / S grab was put back (Esc / right button): draw the clips as they were
     trackPointsMoved = Signal(list)             # 動態追蹤: the points dragged to [[u, v]] (trackgizmo.py)
     selectToolRequested = Signal()              # V (快速鍵 preview.select): back to the select tool, as the tool strip's 選取
@@ -3601,6 +3602,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             d["hits"] = self._marquee_hits(d["rect"])
             self.update()
             return
+        d["at"] = m
         group, vals = self._values(e, m)
         self._live(d, group, vals)
 
@@ -3676,9 +3678,28 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self.update()
         self.setCursor(cur)
 
+    def _drop_laid(self, d, live):
+        """A drag of layers an 自動排版 places ends: they go back to their places - one alone changes places with the one it was let go on
+        (layoutDropped) - and the others dragged with them stay where they were put. False: none of them is."""
+        boxes = d.get("boxes") or [d["box"]]
+        laid = [b for b in boxes if layoutrun.relative(b.clip)]
+        if not laid:
+            return False
+        rest = {cid: v for cid, v in live[1].items() if all(b.clip["id"] != cid for b in laid)} if live[0] == "moves" else {}
+        if rest:
+            self.movesCommitted.emit(rest)
+        elif len(laid) == 1:
+            b, m = laid[0], d.get("at")
+            self.layoutDropped.emit(b.clip["id"], QPointF(*b.lmap(m.x(), m.y())) if m is not None else QPointF(b.cx, b.cy))
+        else:
+            self.grabCancelled.emit()
+        return True
+
     def _commit(self, d, live):
         if live[0] == "moves" and d.get("dup"):
             self.dupCommitted.emit(live[1])
+        elif d["kind"] == "move" and self._drop_laid(d, live):
+            return
         elif live[0] == "moves":
             self.movesCommitted.emit(live[1])
         else:

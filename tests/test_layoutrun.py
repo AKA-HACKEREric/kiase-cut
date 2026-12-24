@@ -242,6 +242,27 @@ class OffsetTests(Case):
             self.assertNotIn("lay_x", c["transform"])
 
 
+class SwapTests(Case):
+    def test_two_change_places(self):
+        a, b, c = shape(self.p, 100, 50), shape(self.p, 80, 50), shape(self.p, 60, 50)
+        late = shape(self.p, 40, 50, start=2 * S, long=S)                # (on the first one's track, later)
+        c["duration_us"] = S
+        self.p["tracks"][:] = [t for t in self.p["tracks"] if late not in t["clips"]]
+        next(t for t in self.p["tracks"] if c in t["clips"])["clips"].append(late)
+        self.lay(a, b, c, late)
+        order = lambda f: [cid for cid, r in sorted(self.at(f).items(), key=lambda kv: kv[1][0])]
+        self.assertEqual((order(0), order(75)), ([c["id"], b["id"], a["id"]], [late["id"], b["id"], a["id"]]))
+        t = 0
+        x, y = self.at(0)[a["id"]][0] + 5, 225
+        self.assertEqual(layoutrun.layer_at(self.p, self.p, c["id"], x, y, t), a["id"])
+        self.assertIsNone(layoutrun.layer_at(self.p, self.p, c["id"], 900, 900, t))
+        self.assertIsNone(layoutrun.layer_at(self.p, self.p, c["id"], 105, 225, t))         # (itself)
+        self.do(lambda root: layoutrun.swap(root, root, c["id"], a["id"]))
+        self.assertEqual((order(0), order(75)), ([a["id"], b["id"], c["id"]], [a["id"], b["id"], late["id"]]))
+        self.h.undo()
+        self.assertEqual(order(0), [c["id"], b["id"], a["id"]])
+
+
 class RunningTests(Case):
     def clock(self, nodes=False, **s):
         back, tx = shape(self.p, 50, 50), words(self.p, "{T}")

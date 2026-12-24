@@ -1160,6 +1160,7 @@ TEXTS = {
     "新圖層進場": "A new layer",
     "提早讓位": "Finds its room made",
     "出現時才讓": "Gets room as it comes",
+    "調換圖層順序": "Swap layers",
     "佔的大小": "Room it takes",
     "這個圖層顯示 OBS 裡的哪個來源。從 OBS 打開 KiaseLive 編輯器時才能換": "Which of OBS's sources this layer shows. It can be changed when KiaseLive's editor was opened from OBS",
 }
