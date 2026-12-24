@@ -4615,7 +4615,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if own:
             self.layout_control.convert(N_("畫布：自己的大小"), kids, fn)
         else:
-            self.apply_root("畫布：跟外層同一個", fn)
+            self.layout_control.convert(N_("畫布：跟外層同一個"), kids, fn, leave=False)
 
     def do_deselect(self):
         """Ctrl+D: the clips (and tracks) picked on the timeline let go; with nothing picked, the in / out range (入出點) goes."""

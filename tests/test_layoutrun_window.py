@@ -325,6 +325,98 @@ class SectionTests(WindowTests):
         self.win.on_canvas([edit.layer_parent(self.win.container(), ids[0])], True)
         self.assertNotEqual(bar.currentMessage(), said)
 
+    SAME = "自動排版已移除，圖層留在原來的位置（可以復原）"
+    AT_THE_PLAYHEAD = "自動排版已移除，圖層留在播放頭這一格的位置（可以復原）"
+    AS_IT_BEGINS = "自動排版已移除，圖層留在剛出現時的位置（可以復原）"
+    MOVED = "自動排版已移除，圖層的位置有改變（可以復原）"
+
+    def nested(self, inner=True, outer=True, **own):
+        """Layers of 100 and 80 px in a group, a third of 48 px beside it in another: (the inner group, the three). inner, outer: laid out."""
+        ids = self.plain(lambda p: shape(p, 100, 100, x=-0.4, y=0.3), lambda p: shape(p, 80, 80, x=-0.2, y=0.4), lambda p: shape(p, 48, 120))
+        if inner:
+            gid = self.rows.add(ids[:2])["id"]
+        else:
+            self.win.make_group(ids[:2])
+            gid = edit.layer_parent(self.win.container(), ids[0])
+        if own:
+            self.win.apply("x", lambda lvl: edit.find(lvl, gid)[1]["transform"].update(own))
+        if outer:
+            self.rows.add([gid, ids[2]])
+        else:
+            self.win.make_group([gid, ids[2]])
+        self.pick(gid)
+        return gid, ids
+
+    def come_late(self, cid, start):
+        """Layer cid begins `start` seconds later, and ends when it did."""
+        def fn(lvl):
+            c = edit.find(lvl, cid)[1]
+            c["start_us"] += int(start * S)
+            c["duration_us"] -= int(start * S)
+        self.win.apply("x", fn)
+
+    def where(self, t=None):
+        """{layer id: its corners on the canvas} at the playhead (or t us), whatever it is in."""
+        got = layoutrun.spots(self.win.proj, self.win.container(), self.win.playhead_us() if t is None else t)
+        return {path[-1]: [round(v, 1) for q in quad for v in q] for path, quad in got.items()}
+
+    def near(self, a, b, delta=0.2):
+        self.assertEqual(set(a), set(b))
+        for k in a:
+            for x, y in zip(a[k], b[k]):
+                self.assertAlmostEqual(x, y, delta=delta, msg=f"{k}: {a[k]} {b[k]}")
+
+    def test_a_group_in_a_layout_given_a_canvas_of_its_own(self):
+        """It takes the room it took, not a whole canvas's: nothing moves, and nothing does when it is a group again."""
+        bar = self.win.statusBar()
+        for inner in (True, False):
+            for own in ({}, {"scale": 1.5, "rotation": 30.0}, {"pivot_x": 0.2, "pivot_y": -0.1, "scale": 0.7}):
+                with self.subTest((inner, own)):
+                    gid, ids = self.nested(inner, **own)
+                    was, n = self.where(), len(self.win.history.undo_stack)
+                    self.assertEqual(set(was), set(ids))
+                    bar.clearMessage()
+                    self.win.on_canvas([gid], True)
+                    self.assertEqual((self.clip(gid)["type"], self.clip(gid)["compound"]["width"]), ("compound", W))
+                    self.near(self.where(), was)
+                    self.assertEqual(bar.currentMessage() == self.SAME, inner)
+                    self.assertEqual(len(self.win.history.undo_stack), n + 1)
+                    self.win.apply("x", lambda lvl: edit.set_param(lvl, ids[2], "transform", "lay_x", 0.0))       # (as it is after another edit)
+                    self.near(self.where(), was)
+                    self.win.on_canvas([gid], False)
+                    self.assertTrue(project.is_group(self.clip(gid)))
+                    self.near(self.where(), was)
+
+    def test_what_is_said_is_what_happened(self):
+        bar = self.win.statusBar()
+
+        for outer in (True, False):                                 # (one comes later: the others would have made room for it)
+            gid, ids = self.nested(outer=outer)
+            self.come_late(ids[1], 0.5)
+            was = self.where()
+            bar.clearMessage()
+            self.win.on_canvas([gid], True)
+            self.near(self.where(), was)
+            self.assertEqual(bar.currentMessage(), self.AT_THE_PLAYHEAD)
+        gid, ids = self.nested()                                    # (its 相對位置 is an expression's: it cannot make up for the canvas's middle)
+        self.win.apply("x", lambda lvl: edit.find(lvl, gid)[1].update(expr={"transform.lay_x": "0"}))
+        was = self.where()
+        bar.clearMessage()
+        self.win.on_canvas([gid], True)
+        same = all(abs(a - b) < 0.5 for k in was for a, b in zip(was[k], self.where()[k]))
+        self.assertEqual((same, bar.currentMessage()), (False, self.MOVED))
+
+    def test_what_is_said_of_one_from_the_library(self):
+        bar = self.win.statusBar()
+        for start, said in ((0.0, self.SAME), (0.5, self.AS_IT_BEGINS)):
+            gid, ids = self.nested(outer=False)
+            self.come_late(ids[1], start)
+            with tempfile.TemporaryDirectory() as d:
+                path = userlib.save_compound(d, os.path.join(d, "compounds"), "g", self.win.proj, self.clip(gid)["compound_id"])
+                bar.clearMessage()
+                self.win.place_library_compound(path, "", 0)
+            self.assertEqual(bar.currentMessage(), said)
+
     def test_opened_where_the_words_are_another_size(self):
         """Stored on a computer with another font: laid out by the words as they are here."""
         self.open("one")
