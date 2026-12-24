@@ -4319,6 +4319,8 @@ def set_group_anchor(proj, clip_id, on):
     holder = g.get("compound") or g                      # (its compound keeps it: every clip showing it alike)
     if project.group_anchor(g) == bool(on):
         return g
+    if on and layoutrun.on(holder):
+        raise EditError(tr("自動排版決定了圖層的位置，不能再跟隨最下層物件"))
     holder["anchor"] = True                              # (anchored() reads the moves with it on)
     moves = [(k, project.anchored(g, t, k["start_us"])) for t in g["tracks"] for k in t["clips"]]
     sign = -1 if on else 1

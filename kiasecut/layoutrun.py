@@ -25,6 +25,7 @@ import threading
 from contextlib import contextmanager
 
 from . import curves, project
+from .i18n import tr
 
 OWN = "own"
 EPS = 1e-3
@@ -363,6 +364,212 @@ def component(comp, tracks, t_us, fps, names=None):
     return _with(tracks, got, h), ((w, h) if (w, h) != (W, H) else None)
 
 
+# -- edits (of the open level: level; t_us: the playhead on it) -------------------------------------------------------------
+class Home:
+    """What lays clip cid of a level out, or (own) the layout clip cid itself has: .comp (the compound the settings are on), .tracks, the
+    canvas (.W, .H), .t (its own time at the playhead), .matte, .level (a component's own)."""
+
+    def __init__(self, root, level, cid, t_us, own=False):
+        from . import edit
+        W, H = level.get("width") or root["width"], level.get("height") or root["height"]
+        self.clip = None if cid is None else edit.find(level, cid)[1]
+        gid = cid if own else edit.layer_parent(level, cid)
+        g = self.holder = None if gid is None else self.clip if own else edit.find(level, gid)[1]
+        self.level = g is None or not project.is_group(g)
+        self.comp = level if g is None else g.get("compound") or {}
+        if self.level and g is not None:
+            W, H = self.comp.get("width") or W, self.comp.get("height") or H
+        self.W, self.H, self.tracks, self.matte = W, H, self.comp.get("tracks") or [], None if self.level else self.comp.get("matte")
+        if g is None:
+            self.t = 0 if level.get("static") else t_us
+        else:
+            at = min(max(t_us - edit.abs_start(level, gid), 0), max(0, g["duration_us"] - 1))
+            self.t = 0 if self.comp.get("static") else project.source_time(g, at)
+        self.fps = float(root.get("fps") or 30.0)
+
+    def solve(self, s=None):
+        s = s or settings(self.comp)
+        if self.level:
+            s = dict(s, w=self.W, h=self.H, size=["fixed", "fixed"])
+        return solve(self.tracks, s, self.W, self.H, self.t, self.fps, matte=self.matte, level=self.level)
+
+    def time_of(self, c):
+        """The time of layer c the playhead is at (the nearest it has)."""
+        return min(max(self.t - c["start_us"], 0), max(0, c["duration_us"] - 1))
+
+
+def can_have(c):
+    """Whether clip c can be laid out: a group (not a boolean one: its layers are the shapes of one outline), a component."""
+    from . import components
+    if project.is_group(c):
+        return not (c.get("matte") or {}).get("boolean")
+    return components.of_clip(c) is not None
+
+
+def scale_at(c, t):
+    tf = c.get("transform") or {}
+    s = tf.get("scale", 1.0)
+    return [abs(float(curves.value(v, t))) or 1.0 for v in (s, tf.get("scale_y", s))]
+
+
+def join(c, t):
+    """Layer c comes into a layout: as big as it is at its time t is how big it counts."""
+    own = {k: v for k, v in (c.get("layout") or {}).items() if k != "base"}
+    c["layout"] = dict(own, base=[round(v, 6) for v in scale_at(c, t)])
+
+
+def _backing(layers, boxes):
+    """The layer under all the others that is their background - a shape, not turned, round all of them - or None."""
+    if len(layers) < 2:
+        return None
+    c = layers[-1]
+    turned = curves.is_animated(c["transform"].get("rotation")) or abs(float(c["transform"].get("rotation") or 0.0)) > 1e-6
+    if (c.get("asset") or {}).get("family") in (None, "empty", "particles") or turned:
+        return None
+    l, r, t, b = boxes[c["id"]]
+    return c if all(x[0] >= l - 0.5 and x[1] <= r + 0.5 and x[2] >= t - 0.5 and x[3] <= b + 0.5
+                    for k, x in boxes.items() if k != c["id"]) else None
+
+
+def add(root, level, cid, t_us):
+    """加入自動排版 to clip cid, a group or a component's: a row of its layers from where they begin, each as big as it is now. A shape
+    under all of them that is round them becomes their background: as big as the frame, the room it leaves them the padding."""
+    from . import autolayout, canvasgeo, edit
+    c = edit.find(level, cid)[1]
+    if not can_have(c):
+        raise edit.EditError(tr("自動排版：先選圖層、群組或元件"))
+    comp = c["compound"]
+    if comp.get("auto_layout"):
+        return c
+    if project.is_group(c):
+        edit.set_group_anchor(level, cid, False)              # (their places are counted from the canvas's middle again)
+    home = Home(root, level, cid, t_us, own=True)
+    layers = [k for _tr, k in _layers(home.tracks, home.matte) if not placed_by_itself(k)]
+    boxes = {k["id"]: canvasgeo.layer_box(k, home.W, home.H, home.time_of(k), home.fps).extents() for k in layers}
+    for k in layers:
+        k.pop("layout", None)
+        join(k, home.time_of(k))
+    back = _backing(layers, boxes)
+    rest = [boxes[k["id"]] for k in layers if k is not back] or [(0.0, 0.0, 0.0, 0.0)]
+    l, r, t, b = min(x[0] for x in rest), max(x[1] for x in rest), min(x[2] for x in rest), max(x[3] for x in rest)
+    pad = [0.0] * 4
+    if back is not None:
+        L, R, T, B = boxes[back["id"]]
+        pad = [round(max(0.0, v), 3) for v in (t - T, R - r, B - b, l - L)]
+        back["layout"].update(absolute=True, w="fill", h="fill")
+    comp["auto_layout"] = dict(autolayout.DEFAULT, basis=OWN, pad=pad, align=["start", "start"], size=["hug", "hug"],
+                               at=[round(l - pad[3], 3), round(t - pad[0], 3)])
+    if home.level:                                            # (its canvas becomes the frame: what shows it stays where it is seen)
+        x, y = comp["auto_layout"].pop("at")
+        _x, _y, w, h = solve(home.tracks, settings(comp), home.W, home.H, home.t, home.fps, level=True)[1]
+        _shift_instances(root, c["compound_id"], x + w / 2 - home.W / 2, y + h / 2 - home.H / 2, home.W, home.H)
+    return c
+
+
+def _instances(root, kid):
+    """[(the level, clip)] of the clips showing component kid, each once."""
+    done, out = set(), []
+    for lvl in root["compounds"].values():
+        if lvl.get("canvas") == "parent":
+            continue
+        for tr in project.all_tracks(lvl["tracks"]):
+            for c in tr["clips"]:
+                if c.get("compound_id") == kid and c.get("type") == "compound" and c.get("transform") and id(c) not in done:
+                    done.add(id(c))                           # (a group's layers come up once for each clip that shows it)
+                    out.append((lvl, c))
+    return out
+
+
+def _shift_instances(root, kid, dx, dy, W, H):
+    """What shows component kid moved by dx, dy px of the component's canvas (W x H)."""
+    from PySide6.QtCore import QPointF
+
+    from . import edit, render
+    for lvl, c in _instances(root, kid):
+        LW, LH = lvl.get("width") or root["width"], lvl.get("height") or root["height"]
+        k, xf = min(LW / W, LH / H), render.clip_world(c, 0, LW, LH)
+        d = xf.map(QPointF(dx * k, dy * k)) - xf.map(QPointF(0.0, 0.0))
+        for key, v in (("x", d.x() / (LW / 2)), ("y", -d.y() / (LH / 2))):
+            c["transform"][key] = edit._map_value(c["transform"].get(key, 0.0), lambda u, v=v: round(u + v, 6))
+
+
+def _adopt(home):
+    """A layout made in KiaseDesign becomes one of these: its frame where it is, its layers as big as they are."""
+    s = home.comp["auto_layout"]
+    if is_own(s):
+        return
+    s["at"] = [round(v, 3) for v in point_of(settings(home.comp))]
+    s["basis"] = OWN
+    for _tr, c in _layers(home.tracks, home.matte):
+        join(c, home.time_of(c))
+
+
+def change(root, level, cid, key, v, t_us):
+    """A setting of the layout of clip cid (autolayout.change). The frame stays where it is at the playhead."""
+    from . import autolayout
+    home = Home(root, level, cid, t_us, own=True)
+    s = home.comp["auto_layout"]
+    _adopt(home)
+    frame = None if home.level or key.split(":")[0] not in ("dir", "align", "size") else home.solve()[1]
+    autolayout.change(s, key, v)
+    if frame is not None:
+        s["at"] = [round(p, 3) for p in point_of(dict(settings(home.comp), at=None, x=frame[0], y=frame[1], w=frame[2], h=frame[3]))]
+        if key.startswith("size:"):
+            i = int(key[-1])
+            s["wh"[i]] = round(frame[2 + i], 3)               # (as big as it was, to go on from)
+    return True
+
+
+def remove(root, level, cid, t_us):
+    """移除自動排版: the layers stay where they are at the playhead."""
+    home = Home(root, level, cid, t_us, own=True)
+    if on(home.comp):
+        by = {c["id"]: c for _tr, c in _layers(home.tracks, home.matte)}
+        for k, got in home.solve()[0].items():
+            _put_in(by[k], got, home.H)
+    home.comp.pop("auto_layout", None)
+    for tr in home.tracks:
+        for c in tr["clips"]:
+            c.pop("layout", None)
+    return True
+
+
+def leave(home):
+    """The layer of home stays where it is at the playhead, laid out no more."""
+    got = home.solve()[0].get(home.clip["id"]) if in_flow(home.clip) else None
+    if got is not None:
+        _put_in(home.clip, got, home.H)
+
+
+def change_layer(root, level, cid, key, v, t_us):
+    """Layer cid's own way in the layout it is in: w / h ("fixed" / "fill"), absolute, "room:w" / "room:h" (how big it counts: it is
+    made that big, its own proportions kept)."""
+    from . import edit
+    home = Home(root, level, cid, t_us)
+    c = home.clip
+    if not on(home.comp):
+        _adopt(home)
+    own = c.setdefault("layout", {})
+    if key == "absolute":
+        if v:
+            leave(home)
+            own["absolute"] = True
+        else:
+            own.pop("absolute", None)
+            join(c, home.time_of(c))
+    elif key.startswith("room:"):
+        now = own_size(c, home.W, home.H, home.time_of(c), home.fps)[key[-1] == "h"]
+        k = float(v) / now if now > EPS else 1.0
+        if k > 0:
+            own["base"] = [round(x * k, 6) for x in base_of(c)]
+            for name in ("scale", "scale_y"):
+                if name in c["transform"]:
+                    c["transform"][name] = edit._times(c["transform"][name], k)
+    else:
+        own[key] = v
+    return True
+
+
 # -- stored at every edit --------------------------------------------------------------------------------------------------
 def _put_in(c, got, H):
     """Layer c itself put where solve has it."""
@@ -381,6 +588,10 @@ def store(tracks, s, held, W, H, fps, matte=None, level=False):
     settings). Whether anything changed."""
     changed, frame, done = False, None, set()
     by = {c["id"]: c for _tr, c in _layers(tracks, matte)}
+    for c in by.values():
+        if in_flow(c) and "base" not in (c.get("layout") or {}):         # (new in it: moved in, pasted, drawn there)
+            join(c, c["duration_us"] / 2)
+            changed = True
     for t in sorted({c["start_us"] for c in by.values()} | {0}):
         placed, f = solve(tracks, s, W, H, t, fps, matte=matte, level=level)
         for cid, got in placed.items():
@@ -410,15 +621,18 @@ def settle(root):
     fps = float(root.get("fps") or 30.0)
     changed, seen = False, set()
 
-    def level(tracks, W, H, depth=0):
+    def level(tracks, W, H, laid=False, depth=0):
         nonlocal changed
         for tr in tracks:
             for g in tr["clips"]:
+                if not laid and "base" in (g.get("layout") or {}):       # (out of the layout it was in)
+                    del g["layout"]
+                    changed = True
                 comp = g.get("compound") if project.is_group(g) else None
                 if comp is None or id(comp) in seen or depth > 12:
                     continue
                 seen.add(id(comp))
-                level(comp["tracks"], W, H, depth + 1)
+                level(comp["tracks"], W, H, on(comp), depth + 1)
                 if on(comp):
                     changed |= store(comp["tracks"], settings(comp), comp["auto_layout"], W, H, fps, comp.get("matte"))
     with textvars.rate_at(fps):
@@ -426,7 +640,7 @@ def settle(root):
             if comp.get("canvas") == "parent":
                 continue
             W, H = comp.get("width") or root.get("width") or 1920, comp.get("height") or root.get("height") or 1080
-            level(comp.get("tracks") or (), W, H)
+            level(comp.get("tracks") or (), W, H, on(comp))
             if on(comp) and comp.get("component"):
                 changed |= _settle_component(root, kid, comp, W, H, fps)
     return changed
@@ -441,15 +655,10 @@ def _settle_component(root, kid, comp, W, H, fps):
     changed = (w, h) != (W, H)
     if changed:
         edit.resize_compound(root, kid, (w, h), scale=1.0)
-        done = set()                                     # (a group's layers come up once for each clip that shows it)
-        for lvl in root["compounds"].values():
-            for c in (c for t in project.all_tracks(lvl["tracks"]) for c in t["clips"]) if lvl.get("canvas") != "parent" else ():
-                if c.get("compound_id") != kid or c.get("type") != "compound" or not c.get("transform") or id(c) in done:
-                    continue
-                done.add(id(c))
-                LW, LH = lvl.get("width") or root["width"], lvl.get("height") or root["height"]
-                k = min(LW / W, LH / H) / min(LW / w, LH / h)
-                for key in ("scale", "scale_y"):
-                    if key in c["transform"]:
-                        c["transform"][key] = edit._times(c["transform"][key], k)
+        for lvl, c in _instances(root, kid):
+            LW, LH = lvl.get("width") or root["width"], lvl.get("height") or root["height"]
+            k = min(LW / W, LH / H) / min(LW / w, LH / h)
+            for key in ("scale", "scale_y"):
+                if key in c["transform"]:
+                    c["transform"][key] = edit._times(c["transform"][key], k)
     return store(comp["tracks"], dict(s, w=w, h=h, size=["fixed", "fixed"]), None, w, h, fps, level=True) or changed

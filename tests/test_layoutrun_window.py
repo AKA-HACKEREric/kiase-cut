@@ -94,5 +94,143 @@ class WindowTests(unittest.TestCase):
         self.assertGreater(wide[60], wide[59] + 10)
 
 
+class SectionTests(WindowTests):
+    """The inspector's section and the menus' 加入自動排版."""
+    test_words_changed_and_a_value_dragged = test_the_canvas_picks_a_running_box_where_it_is = None
+
+    def plain(self, *made):
+        p = project.new(W, H, fps=FPS)
+        ids = [fn(p)["id"] for fn in made]
+        self.win.dirty = False
+        self.win.set_project(project.link(p))
+        self.win.apply("x", lambda lvl: None)
+        return ids
+
+    def pick(self, *ids):
+        self.win.timeline.set_selection(set(ids), ids[0])
+        wait()
+        self.win.show_selection_props()
+
+    def clip(self, cid):
+        return edit.find(self.win.container(), cid)[1]
+
+    @property
+    def rows(self):
+        return self.win.layout_control
+
+    def ext(self, cid):
+        g = self.clip(edit.layer_parent(self.win.container(), cid))
+        c = next(k for tr in render.group_content(g, W, H, 0, FPS)["tracks"] for k in tr["clips"] if k["id"] == cid)
+        return [round(v, 1) for v in canvasgeo.Box(c, W, H, 0).extents()]
+
+    def test_a_rectangle_round_words_becomes_their_box(self):
+        back, tx = self.plain(lambda p: shape(p, 600, 200), lambda p: words(p, "one"))
+        before = self.ext_of_level(tx), self.ext_of_level(back)
+        self.pick(tx, back)
+        g = self.win.layout_control.add([back, tx])                 # (the right-click menu's: a group is made of them)
+        self.assertTrue(project.is_group(g))
+        self.assertEqual(self.clip(back)["layout"]["absolute"], True)
+        for was, now in zip(before, (self.ext(tx), self.ext(back))):
+            for a, b in zip(was, now):
+                self.assertAlmostEqual(a, b, delta=0.2)                  # (nothing moves as it is added)
+        left = self.ext(back)
+        self.win.apply("x", lambda lvl: edit.set_param(lvl, tx, "text", "content", "one and more"))
+        self.assertGreater(self.ext(back)[1], left[1] + 50)
+        self.assertAlmostEqual(self.ext(back)[1] - self.ext(tx)[1], left[1] - before[0][1], delta=0.2)
+        self.win.do_undo()
+        self.win.do_undo()
+        self.assertEqual([c["id"] for tr in self.win.container()["tracks"] for c in tr["clips"]], [back, tx])
+
+    def ext_of_level(self, cid):
+        return [round(v, 1) for v in canvasgeo.Box(self.clip(cid), W, H, 0).extents()]
+
+    def three(self):
+        ids = self.plain(*[lambda p, w=w: shape(p, w, 50, x=w / 200) for w in (100, 80, 60)])
+        self.win.make_group(ids)
+        gid = edit.layer_parent(self.win.container(), ids[0])
+        self.pick(gid)
+        return gid, ids
+
+    def test_the_section_of_a_group(self):
+        gid, ids = self.three()
+        self.assertIsNone(self.rows.own)
+        self.win.inspector.widgets["layout_button"].click()
+        wait()
+        self.win.show_selection_props()
+        f = self.rows.own.fields
+        self.assertEqual((f["dir"].currentData(), f["gap"].value(), f["size:0"].currentData(), f["w"].isEnabled()), ("row", 10.0, "hug", False))
+        lefts = lambda: [self.ext(cid)[0] for cid in reversed(ids)]
+        a = lefts()
+        self.assertEqual([round(v - a[0]) for v in a], [0, 70, 160])
+        f["gap"].edited.emit(30.0)
+        self.assertEqual([round(v - a[0]) for v in lefts()], [0, 90, 200])
+        self.rows.own.changed.emit("dir", "column")
+        self.assertEqual([round(v - a[0]) for v in lefts()], [0, 0, 0])
+        at = self.ext(ids[0])
+        self.rows.own.changed.emit("align:1", "center")                  # (the frame stays where it is)
+        self.assertEqual(self.ext(ids[0]), at)
+        self.rows.own.changed.emit("size:0", "fixed")
+        self.assertEqual(self.clip(gid)["compound"]["auto_layout"]["w"], 100.0)
+        self.assertEqual(self.ext(ids[0]), at)
+        self.pick(gid)
+        self.assertTrue(self.rows.own.fields["w"].isEnabled())
+        there = [self.ext(cid) for cid in ids]
+        self.win.inspector.widgets["layout_button"].click()
+        self.assertNotIn("auto_layout", self.clip(gid)["compound"])
+        self.assertEqual([self.ext(cid) for cid in ids], there)
+        self.assertFalse(any("layout" in self.clip(cid) for cid in ids))
+
+    def test_a_layer_in_it(self):
+        gid, ids = self.three()
+        self.rows.add([gid])
+        self.pick(ids[1])
+        self.assertIsNotNone(self.rows.layer)
+        self.assertFalse(self.rows.room)                                   # (a shape: its size is its own numbers)
+        was = self.ext(ids[1]), self.ext(ids[0])
+        self.rows.layer.changed.emit("absolute", True)
+        self.assertEqual(self.ext(ids[1]), was[0])                          # (it stays, the next one closes up)
+        self.assertEqual(round(was[1][0] - self.ext(ids[0])[0]), 90)
+        self.rows.layer.changed.emit("absolute", False)
+        self.assertEqual((self.ext(ids[1]), self.ext(ids[0])), was)
+
+    def test_how_big_words_count(self):
+        tx, sh = self.plain(lambda p: words(p, "one"), lambda p: shape(p, 100, 50))
+        self.win.apply("x", lambda lvl: edit.set_param(lvl, tx, "transform", "scale", 2.0))
+        big = self.ext_of_level(tx)
+        self.rows.add([tx, sh])
+        self.assertAlmostEqual(self.ext(tx)[1] - self.ext(tx)[0], big[1] - big[0], delta=0.2)
+        self.assertAlmostEqual(self.ext(tx)[0], self.ext(sh)[1] + 10, delta=0.2)       # (as big as it was seen, it counts)
+        self.pick(tx)
+        self.assertAlmostEqual(self.rows.room["w"].value(), big[1] - big[0], delta=0.2)
+        self.rows.room["w"].edited.emit((big[1] - big[0]) / 2)
+        self.assertAlmostEqual(self.clip(tx)["transform"]["scale"], 1.0, delta=0.001)
+        self.assertAlmostEqual(self.ext(tx)[0], self.ext(sh)[1] + 10, delta=0.2)
+
+    def test_a_component(self):
+        back, tx = self.plain(lambda p: shape(p, 600, 200, x=0.25, y=0.1), lambda p: words(p, "one"))
+        self.win.apply("x", lambda lvl: edit.set_param(lvl, tx, "transform", "x", 0.25))
+        self.win.apply("x", lambda lvl: edit.set_param(lvl, tx, "transform", "y", 0.1))
+        seen = self.ext_of_level(back)
+        c = self.win.apply_root("x", lambda root: edit.make_compound(root, self.win.container(root), [back, tx], component=True))
+        self.pick(c["id"])
+        self.win.inspector.widgets["layout_button"].click()
+        wait()
+        c = self.clip(c["id"])
+        self.assertEqual((c["compound"]["width"], c["compound"]["height"]), (600, 200))
+        for a, b in zip(seen, canvasgeo.Box(c, W, H, 0).extents()):
+            self.assertAlmostEqual(a, b, delta=0.5)                          # (its canvas is its box now, and nothing moved)
+
+    def test_one_made_in_kiasedesign(self):
+        gid, ids = self.three()
+        self.win.apply("x", lambda lvl: edit.find(lvl, gid)[1]["compound"].update(
+            auto_layout={"dir": "row", "gap": 10.0, "x": 300.0, "y": 400.0, "w": 260.0, "h": 50.0}))
+        was = [self.ext(cid) for cid in ids]
+        self.win.apply("x", lambda lvl: None)
+        self.assertEqual([self.ext(cid) for cid in ids], was)               # (as it came, until it is changed here)
+        self.pick(gid)
+        self.rows.own.changed.emit("gap", 20.0)
+        self.assertEqual([self.ext(cid)[0] for cid in reversed(ids)], [300.0, 380.0, 480.0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -138,6 +138,12 @@ class StillTests(Case):
         self.assertEqual(edit.find(self.p, b["id"])[1]["transform"]["x"], 0.5)
         self.assertTrue(edit.find(self.p, c["id"])[1]["transform"]["x"]["keys"])
 
+    def test_it_is_not_counted_from_the_bottom_object_too(self):
+        a, b = shape(self.p, 100, 50, x=0.3), shape(self.p, 80, 50)
+        self.lay(a, b)
+        with self.assertRaises(edit.EditError):
+            self.do(lambda root: edit.set_group_anchor(root, self.gid, True))
+
     def test_what_was_not_made_here_is_not_touched(self):
         a, b = shape(self.p, 100, 50, x=0.3), shape(self.p, 80, 50, x=-0.3)
         g = self.lay(a, b)

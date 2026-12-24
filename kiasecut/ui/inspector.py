@@ -563,6 +563,7 @@ class Inspector(QWidget):
         self.videos = []                  # [(path, name)] videos a video mask can use
         self.tracks = []                  # [(id, name)] tracks of the open level a 軌道 mask can use
         self.picture_of = lambda md: None  # the picture a drag carries (dropped on an image picker)
+        self.layout_control = None         # the 自動排版 sections (layout_control.py; set by the window)
         self.text_nodes = None             # the 文字節點 row (text_nodes.py; set by the window)
         self.component_of = lambda: None   # the component being edited (its content), or None
         self.expr_texts = {}              # {number prop: its expression} of the primary clip (表達式)
@@ -626,7 +627,7 @@ class Inspector(QWidget):
         """What a form that is kept can be put back for, or None: this one is always built. Next to what tells the open form
         from the one needed (shape), all a builder asks a clip about: which fields it has. Not for a clip whose form is made
         of the clip's own content (a compound, a group, variables of a text, …)."""
-        if c is None or c["type"] in ("compound", "group") or any(c.get(k) for k in ("viz", "camera", "light")) \
+        if c is None or c["type"] in ("compound", "group") or any(c.get(k) for k in ("viz", "camera", "light", "layout")) \
                 or textvars.variables(c.get("text") or {}):
             return None
         return (shape, tuple(sorted(k for k, v in c.items() if v and k not in FORM_FREE)), bool((c.get("mask") or {}).get("hair")),
@@ -1006,6 +1007,8 @@ class Inspector(QWidget):
             form.addRow(tr("畫布"), canvas)
         if c["type"] == "group":
             self._build_group(form, c)
+        if self.layout_control is not None:
+            self.layout_control.build(form, section)
         if self.through_row or project.is_static(c):
             form.addRow(section(tr("複合片段")))
         if self.through_row:
@@ -3115,7 +3118,8 @@ class Inspector(QWidget):
         # 效果穿透: compound clips with something inside that works on what is under it
         through = bool(clips) and all(k["type"] == "compound" for k in clips) and any(
             k.get("fx_through") or project.backdrop_inside(k.get("compound")) for k in clips)
-        shape = shape and shape + (through, bool(c and self.scene_check and self.scene_check(c)))
+        shape = shape and shape + (through, bool(c and self.scene_check and self.scene_check(c)),
+                                   self.layout_control.shape(clips) if self.layout_control is not None else None)
         ids = [k["id"] for k in clips]
         if shape != self.shape or ids != self.clip_ids:
             self._flush()                                # (to the clips it was typed for)
@@ -3227,6 +3231,8 @@ class Inspector(QWidget):
         for name, (group, key) in SWITCH_BOXES.items():         # (each clip's at its own time)
             if name in w and ("key", group, key) in w:
                 self._show_switch(w[name], group, key, clips, ts)
+        if self.layout_control is not None:
+            self.layout_control.show(clips)
         if "parent" in w and not w["parent"].view().isVisible():
             self._fill_parents(w["parent"], clips)
         if "light_shadow" in w:

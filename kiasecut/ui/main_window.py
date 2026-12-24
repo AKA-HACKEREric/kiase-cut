@@ -63,6 +63,7 @@ from .curve_editor import CurveEditor
 from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
 from .. import scopes
+from .layout_control import LayoutControl
 from .text_nodes import TextNodes
 from .track_control import TrackControl
 from .recorder import RecordControl, inputs as recorder_inputs
@@ -1170,7 +1171,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lp.replaceDropped.connect(self.replace_source)
         lp.renameRequested.connect(lambda cid: self.on_clip_action("rename", cid))
         lp.actionRequested.connect(self.layer_action)
-        lp.expands_svg = True
+        lp.expands_svg = lp.lays_out = True
         lp.paramBind.connect(self.layer_param_bind)
         lp.paramUnbind.connect(self.unbind_params)
         lp.paramAction.connect(self.layer_param_action)
@@ -1239,6 +1240,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
         self.track_control = TrackControl(self, self.track_panel, self.preview)
         self.text_nodes = TextNodes(self, self.inspector)
+        self.layout_control = LayoutControl(self, self.inspector)
         self.record = RecordControl(self)
         self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
@@ -3973,6 +3975,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return
         if action == "to_static":
             self.compound_to_static(edit.find(self.container(), cid)[1]["compound_id"])
+            return
+        if action == "auto_layout":
+            sel = self.timeline.selected_ids
+            self.layout_control.add(sorted(sel) if cid in sel else [cid])
             return
         if action == "group":
             sel = self.timeline.selected_ids
