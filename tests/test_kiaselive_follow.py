@@ -4,8 +4,10 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -18,7 +20,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import edit, project  # noqa: E402
-from kiaselive import follow, scenes, show  # noqa: E402
+from kiaselive import editor, follow, scenes, show  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
@@ -47,7 +49,10 @@ class FollowTests(unittest.TestCase):
         self.cid = w.timeline.selected_id
         self.pump(lambda: not w.dirty)
         self.s = show.Show({"project": self.path, "compound": "live1"}, 640, 360, 60.0)
+        self.addCleanup(lambda: [sock.abort() for sock in list(w.teller.watchers)])      # (after it is closed: the next test waits for its own)
         self.addCleanup(self.s.close)
+        w.teller.show(False)                                 # (the picture alone: EditingTests are about the frame and the handles.
+        #                                                      Not by the menu: that is kept in the settings of whoever runs this)
         self.s.follow()
         self.pump(lambda: w.teller.watchers and self.middle() is not None)
 
@@ -204,6 +209,24 @@ class FollowTests(unittest.TestCase):
         self.pump(lambda: not w.dirty)
         self.pump(lambda: self.near(320))
 
+    def test_a_helper_from_before_an_update(self):
+        w, got = self.win, []
+        before = set(w.teller.watchers)
+
+        def old():
+            with editor.reach(editor.server_name(self.path)) as f:
+                f.write(b'{"watch": true}\n')
+                try:
+                    got.append(f.read(100))
+                except OSError:                              # (how Windows says that the other side is gone)
+                    got.append(b"")
+        t = threading.Thread(target=old)
+        t.start()
+        self.pump(lambda: got)
+        t.join()
+        self.assertEqual(got, [b""])                         # (told nothing it could not read)
+        self.assertFalse(set(w.teller.watchers) - before)
+
     def test_the_editor_closing_in_a_drag(self):
         w = self.win
         w.live_params(self.cid, "transform", {"x": 0.5})
@@ -212,6 +235,115 @@ class FollowTests(unittest.TestCase):
             sock.abort()
         self.pump(lambda: self.near(320), 5)                 # (what the project has, not a drag nobody will end)
         self.pump(lambda: w.teller.watchers and self.near(480))       # (and it finds the editor again)
+
+
+class EditingTests(FollowTests):
+    """在 OBS 顯示編輯畫面: the frame and handles of what is selected, the caret and the selection of words being typed."""
+
+    def setUp(self):
+        super().setUp()
+        self.win.teller.show(True)
+        self.win.timeline.set_selection({self.cid}, self.cid)
+        self.win.refresh_inspector()
+        self.win.rebuild()
+
+    def tearDown(self):
+        self.win.teller.show(False)
+        super().tearDown()
+
+    def corners(self):
+        box = next(b for b in self.win.preview.visible_boxes() if b.clip["id"] == self.cid)
+        return [(round(q.x()), round(q.y())) for q in box.corners()]
+
+    def framed(self):
+        """Whether what the source shows has a handle (white) on every corner of the text's box."""
+        a = self.s.draw(0)
+        return all(0 <= x < 640 and 0 <= y < 360 and a[y, x].tolist() == [255] * 4 for x, y in self.corners())
+
+    def test_the_frame_goes_along(self):
+        w = self.win
+        self.pump(self.framed)
+        first = self.corners()
+        w.live_params(self.cid, "transform", {"x": 0.25})
+        self.pump(lambda: self.corners() != first and self.framed())
+        a = self.s.draw(0)
+        self.assertFalse(any(a[y, x, 3] for x, y in first[:1]))       # (not where it was as well)
+        w.on_preview_params(self.cid, "transform", {"x": 0.25})
+        self.pump(lambda: not w.dirty and self.framed())
+
+        self.steady(0.5)
+        kept = self.s.content
+        w.timeline.set_selection(set(), None)                # nothing selected: only the picture
+        w.preview.set_scene(w.preview_view(), 0, None, set())
+        w.teller.look()
+        self.pump(lambda: not self.framed())
+        self.assertIs(self.s.content, kept)                  # (a frame is no reason to make the scene again)
+        w.timeline.set_selection({self.cid}, self.cid)
+        w.rebuild()
+        self.pump(self.framed)
+        w.teller.show(False)
+        self.pump(lambda: not self.framed())
+
+    def test_the_menu(self):
+        w, kept = self.win, {}
+        with mock.patch.object(w, "settings", lambda: mock.Mock(setValue=kept.__setitem__)):
+            w.editing_action.setChecked(True)
+            w.editing_action.setChecked(False)
+            self.assertEqual((w.teller.shows, kept), (False, {"show_editing": "false"}))
+            w.editing_action.setChecked(True)
+            self.assertEqual((w.teller.shows, kept), (True, {"show_editing": "true"}))
+
+    def test_not_in_another_scene(self):
+        other = show.Show({"project": self.path, "compound": "live1"}, 640, 360, 60.0)
+        self.addCleanup(other.close)
+        self.pump(self.framed)
+        other.hear(dict(self.s.said, editing=dict(self.s.said["editing"], level="live2")))
+        self.assertTrue(other.relay())
+        plain = other.draw(0)
+        x, y = self.corners()[0]
+        self.assertEqual(int(plain[y, x, 3]), 0)
+        other.hear(self.s.said)
+        self.assertTrue(other.relay())
+        self.assertEqual(int(other.draw(0)[y, x, 3]), 255)
+
+    def test_a_source_of_another_size(self):
+        big = show.Show({"project": self.path, "compound": "live1"}, 1280, 1000, 60.0)       # (the scene is 1280 x 720 in it, 140 px down)
+        self.addCleanup(big.close)
+        self.pump(self.framed)
+        big.hear(self.s.said)
+        self.assertTrue(big.relay())
+        a = big.draw(0)
+        for x, y in self.corners():
+            self.assertEqual(a[y * 2 + 140, x * 2].tolist(), [255] * 4)
+
+    def test_the_caret_and_the_selection(self):
+        w, pv = self.win, self.win.preview
+        w.resize(1400, 900)
+        w.show()
+        w.activateWindow()
+        self.addCleanup(w.hide)
+        end = time.time() + 0.3
+        self.pump(lambda: time.time() > end)
+        pv.edit_text(next(b for b in pv.visible_boxes() if b.clip["id"] == self.cid))
+        self.pump(lambda: pv.text_box is not None)
+
+        def blue():
+            a = self.s.draw(0).astype(int)
+            return int(((a[..., 2] > a[..., 0] + 40) & (a[..., 3] > 60)).sum())
+        QTest.keyClick(pv.text_box, Qt.Key_Home, Qt.ControlModifier)
+        self.pump(lambda: blue() < 40)
+        QTest.keyClick(pv.text_box, Qt.Key_End, Qt.ControlModifier | Qt.ShiftModifier)
+        self.pump(lambda: blue() > 200)
+        w.teller.show(False)
+        self.pump(lambda: blue() < 40)
+        w.teller.show(True)
+        self.pump(lambda: blue() > 200)
+        QTest.keyClick(pv.text_box, Qt.Key_Escape)
+        self.pump(lambda: blue() < 40)
+
+
+for name in [n for n in dir(FollowTests) if n.startswith("test_")]:
+    setattr(EditingTests, name, None)                        # (run there)
 
 
 class OverTests(unittest.TestCase):
@@ -233,16 +365,19 @@ class OverTests(unittest.TestCase):
 
     def test_words_being_typed(self):
         p, c = self.project()
-        batch = {"level": "a", "canvas": [640, 360], "values": [], "file": None, "words": [c["id"], None, "你好"]}
+        batch = {"level": "a", "canvas": [640, 360], "values": [], "file": None, "words": [c["id"], None, "你好", None]}
         follow.put_over(p, json.loads(json.dumps([batch])))
         self.assertEqual(c["text"]["content"], "你好")
-        self.assertNotIn("editing", c["text"])               # (no caret in OBS)
+        self.assertNotIn("editing", c["text"])               # (no caret)
+        batch["words"][3] = {"caret": 1, "anchor": 0, "compose": [0, 0], "on": True}
+        follow.put_over(p, json.loads(json.dumps([batch])))
+        self.assertEqual(c["text"]["editing"]["caret"], 1)
 
     def test_what_is_gone_is_left_out(self):
         p, c = self.project()
         was = json.dumps(c, sort_keys=True)
         gone = {"canvas": [640, 360], "file": None, "values": [["nobody", "transform", "x", 1.0, False], [c["id"], "fx:nothing", "x", 1.0, False]],
-                "words": ["nobody", None, "x"], "dups": {"nobody": {"x": 0.0}}}
+                "words": ["nobody", None, "x", None], "dups": {"nobody": {"x": 0.0}}}
         follow.put_over(p, [dict(gone, level="a"), dict(gone, level="no such level")])
         self.assertEqual(json.dumps(c, sort_keys=True), was)
 

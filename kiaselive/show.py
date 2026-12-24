@@ -120,6 +120,7 @@ class Content:
 
     def __init__(self, proj, request, width, height, fps, cache):
         self.view = view_of(proj, request.get("compound") or "", fps)
+        self.level = (self.view["tracks"][0]["clips"] or [{}])[0].get("compound_id") if self.view["tracks"] else None      # (the scene's id)
         self.endless = self.view["duration_us"] >= ENDLESS_US
         self.obs = livepicture.asked(self.view["tracks"], self.view.get("compounds"))        # (the sources of OBS it shows)
         self.frames = max(1, round(self.view["duration_us"] / US * fps))
@@ -154,7 +155,10 @@ class Show:
         self.readings = 0
         self._seen = None
         self._read = None                                # the project as it was read (pickled: each change is put over a copy)
-        self.said, self.over = [], []                    # what the editor is changing (follow.py); that of it which is put over the reading
+        self.said = follow.NOTHING                       # what the editor says it is changing (follow.py)
+        self.over = []                                   # ... that of it which is put over the reading
+        self.editing = None                              # ... and what it draws over the picture (follow.Editing)
+        self._edited = None                              # (what that was made from)
         self._news = threading.Event()
         self._listener = None
         self._stop = threading.Event()
@@ -178,39 +182,50 @@ class Show:
             if stamp is None:
                 raise ShowError(f"還沒有這個專案檔：{self.request.get('project')}")
             self._read = pickle.dumps(load(self.request["project"]), pickle.HIGHEST_PROTOCOL)
-            self._make(follow.fresh(self.said, stamp[0]))
+            self._make(self.said, follow.fresh(self.said["changes"], stamp[0]))
         except Exception as exc:
             self.trouble = str(exc) or type(exc).__name__
         self.readings += 1
         return True
 
-    def _make(self, over):
-        """The content of the last reading with `over` put over it, to be drawn from the next frame on."""
+    def _overlay(self, said):
+        """The Editing of what the editor said: the same one while it stays."""
+        if said["editing"] == self._edited:
+            return self.editing
+        return follow.Editing(said["editing"]) if said["editing"] else None
+
+    def _make(self, said, over):
+        """The content of the last reading with `over` put over it, to be drawn from the next frame on, and what goes over the picture."""
         proj = pickle.loads(self._read)
         follow.put_over(proj, over)
         made = Content(proj, self.request, *self.size, self.fps, self.cache)
         if self.feeds is not None:         # (asked for already, so that they are there when it is drawn)
             self.feeds.want(made.obs)
-        with self.swap:
-            self.waiting = made
-        self.over, self.trouble = over, ""
+        editing = self._overlay(said)
+        with self.swap:                    # (together: a frame is never beside what it is round)
+            self.waiting, self.editing = made, editing
+        self._edited, self.over, self.trouble = said["editing"], over, ""
 
     def relay(self):
         """Show what the editor says is being changed, when it is something else than what shows. Whether it was."""
         if self._read is None or not self._seen:
             return False
-        over = follow.fresh(self.said, self._seen[0])
-        if over == self.over:
-            return False
+        said = self.said
+        over = follow.fresh(said["changes"], self._seen[0])
         try:
-            self._make(over)
+            if over == self.over:
+                if said["editing"] == self._edited:
+                    return False
+                self.editing, self._edited = self._overlay(said), said["editing"]
+            else:
+                self._make(said, over)
         except Exception as exc:
             self.over = over               # (not again for the same)
             self.trouble = str(exc) or type(exc).__name__
         return True
 
-    def hear(self, batches):
-        self.said = batches
+    def hear(self, said):
+        self.said = said
         self._news.set()
 
     def ask(self, request):
@@ -249,16 +264,17 @@ class Show:
         with self.swap:
             if self.waiting is not None:
                 self.content, self.waiting = self.waiting, None
-        c = self.content
+            c, editing = self.content, self.editing
         if c is None:
-            return None, None, None
+            return None, None, None, None
+        over = (editing, *c.at, c.w, c.h) if editing is not None and editing.level == c.level else None
         frame, r, view = self.frame_at(n), self.renderer, c.view
         said = words(c.clocks, frame / self.fps * US, self.fps) if c.still else None
         if c.picture is not None and said == c.said:
-            return None, c.picture, None
+            return None, c.picture, None, over
         self.video.readers.next_frame()
         if not isinstance(r, glrender.GLRenderer):
-            return c, r.render(view, frame, c.w, c.h, alpha=True), said
+            return c, r.render(view, frame, c.w, c.h, alpha=True), said, over
         gl = r.gl                          # (GLRenderer.render with alpha, but for how the picture is read back)
         r.root = view
         with gl.ctx:
@@ -279,17 +295,19 @@ class Show:
                 gl.release(tgt)
                 r.drop_frame_mattes()
                 gl.end_frame()
-        return c, back, said
+        return c, back, said, over
 
     def finish(self, ticket, out):
         """Wait for a picture and write it to out (a buffer of the whole size): premultiplied RGBA, top row first."""
-        c, back, said = ticket
+        c, back, said, over = ticket
         if c is None:                      # (nothing to show, or a picture there was already)
             np.frombuffer(out, np.uint8)[:] = 0 if back is None else back
-            return
-        self._take(c, back, out)
-        if c.still and not self.renderer.errors:
-            c.picture, c.said = np.frombuffer(out, np.uint8).copy(), said
+        else:
+            self._take(c, back, out)
+            if c.still and not self.renderer.errors:
+                c.picture, c.said = np.frombuffer(out, np.uint8).copy(), said
+        if over is not None:               # (last: what is kept is the picture alone)
+            over[0].draw(out, *self.size, *over[1:])
 
     def _take(self, c, back, out):
         W, H = self.size

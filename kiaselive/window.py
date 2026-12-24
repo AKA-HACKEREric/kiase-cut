@@ -105,6 +105,13 @@ class LiveWindow(MainWindow):
             a = QAction(tr(text), self)
             a.triggered.connect(lambda *_a, fn=fn: fn())
             m.insertAction(first, a)
+        view = next(a.menu() for a in self.menuBar().actions() if a.text() == tr("檢視(&V)"))
+        self.editing_action = QAction(tr("在 OBS 顯示編輯畫面"), self, checkable=True)
+        self.editing_action.setChecked(str(self.settings().value("show_editing", "true")).lower() in ("true", "1"))
+        self.editing_action.toggled.connect(self.show_editing)
+        view.insertAction(view.actions()[0], self.editing_action)
+        self.teller.show(self.editing_action.isChecked())
+        self.teller.watch(self.preview)
         for menu in [a.menu() for a in self.menuBar().actions() if a.menu()]:
             after = [a for a in menu.actions() if a.text() == tr("新增文字")]
             if after:
@@ -247,6 +254,12 @@ class LiveWindow(MainWindow):
                 if clocks and show.is_still(dict(v, tracks=tracks), clocks):
                     v["live_fps"] = show.clock_fps(clocks)
         return v
+
+    def show_editing(self, on):
+        """在 OBS 顯示編輯畫面: the frame and handles of what is selected, and the caret of words being typed, are in OBS's picture too."""
+        self.settings().setValue("show_editing", "true" if on else "false")
+        self.editing_action.setChecked(on)
+        self.teller.show(on)
 
     def push_view(self):
         super().push_view()
@@ -448,7 +461,10 @@ class LiveWindow(MainWindow):
             ask = json.loads(bytes(s.readLine().data()).decode("utf-8"))
             if ask.get("watch"):           # (a source's helper: it stays, and is told what is being changed)
                 s.readyRead.disconnect(read)
-                self.teller.add(s)
+                if ask["watch"] == follow.SPEAKS:
+                    self.teller.add(s)
+                else:                      # (an OBS still open from before an update)
+                    s.disconnectFromServer()
                 return
             s.write(b"ok\n")
             s.flush()
