@@ -87,6 +87,10 @@ class EngineClient:
             self.proc.wait(timeout=5)
         except Exception:
             self.proc.kill()
+            try:
+                self.proc.wait(timeout=5)                  # (till it has ended, the file it was writing cannot be removed on Windows)
+            except subprocess.TimeoutExpired as exc:
+                print(f"kiasecut: the engine has not ended: {exc}", file=sys.stderr)
         for pipe in (self.proc.stdin, self.proc.stdout):   # (an engine that was killed: the line never sent is not tried again when
             try:                                           # the pipe is thrown away - that was an error nobody could catch, and
                 pipe.close()                               # a crash report for every cancelled export)
