@@ -536,12 +536,20 @@ class ProjectWindow:
         old_format = "info" not in proj
         workspace.opened(proj, fn)
         self.show_compile_progress(proj)
-        if not self.open_loaded(proj, fn):
+        if self.autosave_dir and os.path.abspath(os.path.dirname(fn)) == os.path.abspath(self.autosave_dir):
+            was, self.path = self.path, None             # an autosave is an unsaved project: saved where it lies, it would be
+            if not self.set_project(proj):               # removed later as an old autosave (recovery.prune)
+                self.path = was
+                self.close_compile_progress()
+                return False
+            self.dirty = True
+            self._update_title()
+        elif not self.open_loaded(proj, fn):
             self.close_compile_progress()
             return False
         newer_note(self, proj)
         repaired_note(self, fn)
-        if old_format and library.external_media(proj, self.root):
+        if old_format and self.root and library.external_media(proj, self.root):
             self.collect_external(ask=True)
         return True
 
