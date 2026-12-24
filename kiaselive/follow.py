@@ -126,10 +126,10 @@ class Teller(QObject):
 
     # -- the connections ------------------------------------------------------------------------------------
     def add(self, sock):
+        self.say()                         # (first: the others are told what this one is about to hear)
         self.watchers.append(sock)
         sock.disconnected.connect(lambda: self._gone(sock))
         sock.bytesWritten.connect(lambda _n: self._more(sock))
-        self.line = self._line()
         self._send(sock)
 
     def _gone(self, sock):

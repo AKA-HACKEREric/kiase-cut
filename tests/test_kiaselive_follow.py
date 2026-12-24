@@ -225,6 +225,17 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(got, [b""])                         # (told nothing it could not read)
         self.assertFalse(set(w.teller.watchers) - before)
 
+    def test_another_source_connects_in_a_drag(self):
+        t = follow.Teller(self.win)
+        one, two = (mock.Mock(bytesToWrite=lambda: 0) for _ in range(2))
+        t.add(one)
+        self.win.live_params(self.cid, "transform", {"x": 0.5})
+        t.tell()                                             # (to be said in a moment)
+        t.add(two)
+        t.say()
+        self.assertIn(b"0.5", two.write.call_args[0][0])
+        self.assertEqual(one.write.call_args, two.write.call_args)
+
     def test_the_editor_closing_in_a_drag(self):
         w = self.win
         w.live_params(self.cid, "transform", {"x": 0.5})
