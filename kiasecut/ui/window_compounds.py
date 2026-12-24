@@ -173,7 +173,7 @@ class CompoundsWindow:
         n = sum(1 for _tl, _p, c in project.compound_uses(self.proj).get(kid) or [] if c.get("params"))
         if n and not questions.question(self, "unmake_component", label, tr("有 {n} 個片段自己設定了這個元件的參數，{label}後這些設定會消失。要繼續嗎？").format(n=n, label=label)):
             return
-        self.apply_root(label, edit.unmake_component, kid)
+        self.layout_control.convert(label, [kid], lambda root: edit.unmake_component(root, kid))
 
     def ask_lfo_kept(self, clips):
         """Turning clips into a static one: when they have LFOs, whether they stay ("keep": a static clip has no keyframes, but its LFOs
@@ -293,7 +293,7 @@ class CompoundsWindow:
 
         def fn(root):
             return edit.place_library_compound(root, self.container(root), pack, track_id or None, start_us, self.asset_media_dir())
-        self.apply_root("加入複合片段", fn, select=lambda c: c["id"])
+        self.layout_control.from_library(pack, self.apply_root("加入複合片段", fn, select=lambda c: c["id"]))
 
     def save_compound_to_library(self, kid, folder=None, clip=None):
         """存到 Library: compound kid (with what it shows) as a file in the Library's 複合片段,

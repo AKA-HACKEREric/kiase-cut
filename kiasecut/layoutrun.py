@@ -669,14 +669,52 @@ def change(root, level, cid, key, v, t_us):
 def remove(root, level, cid, t_us):
     """移除自動排版: the layers stay where they are at the playhead."""
     home = Home(root, level, cid, t_us, own=True)
-    placed = home.solve(slide=True)[0] if on(home.comp) else {}
-    home.comp.pop("auto_layout", None)
-    for tr in home.tracks:
+    _stop(root, home.clip["compound_id"], home)
+    return True
+
+
+def _stop(root, kid, home):
+    """Compound kid (home's) laid out no more, its layers and a component's canvas as they are drawn at home's time."""
+    comp = home.comp
+    if on(comp):
+        if home.level:
+            slide = varies(home.tracks, comp.get("duration_us") or 0)
+            drawn = lambda: component(comp, comp["tracks"], home.t, home.fps, slide=slide)
+            size = drawn()[1]
+            if size is not None:
+                _resize(root, kid, comp, home.W, home.H, *size)
+            tracks = drawn()[0]
+        else:
+            tracks = shown(home.clip, home.W, home.H, home.t, home.fps)
+        seen = {c["id"]: c for _tr, c in _layers(tracks)}
+        for _tr, c in _layers(comp["tracks"]):
+            c.update({k: seen[c["id"]][k] for k in ("transform", "asset", "text", "expr") if k in seen[c["id"]]})
+    _take_off(comp)
+
+
+def _take_off(comp):
+    """Compound comp laid out no more, its layers where they are stored."""
+    comp.pop("auto_layout", None)
+    for tr in comp.get("tracks") or ():
         for c in tr["clips"]:
             if "base" in (c.get("layout") or {}):
-                release(c, placed.get(c["id"]), home.H)
+                release(c)
             c.pop("layout", None)
-    return True
+
+
+def leave(root, kid, level, t_us):
+    """Compound kid is about to become something no layout goes with (畫布：自己的大小, 轉回複合片段): 移除自動排版, as it is seen at the
+    playhead, t_us of the open level. One that is not seen there is left to settle()."""
+    comp = root["compounds"][kid]
+    uses = [c for tr in project.all_tracks(level["tracks"]) for c in tr["clips"] if c.get("compound_id") == kid and c.get("transform")]
+    if not on(comp) or not uses and level is not comp:
+        return
+    from . import edit
+    cid = None
+    if uses:                                                  # (the one the playhead is on, when it is on one)
+        starts = edit.abs_starts(level)
+        cid = min(uses, key=lambda c: not 0 <= t_us - starts[c["id"]] < c["duration_us"])["id"]
+    _stop(root, kid, Home(root, level, cid, t_us, own=True))
 
 
 def change_layer(root, level, cid, key, v, t_us):
@@ -777,6 +815,25 @@ def store(tracks, s, held, W, H, fps, matte=None, level=False):
     return changed
 
 
+def _inside_out(comps):
+    """[(id, compound)] of all but the groups', a component with a layout before what shows it: that one goes by its size."""
+    out, seen = [], set()
+
+    def visit(kid):
+        comp = comps.get(kid)
+        if comp is None or kid in seen or comp.get("canvas") == "parent":
+            return
+        seen.add(kid)
+        for c in (c for tr in project.all_tracks(comp.get("tracks") or ()) for c in tr["clips"] if c.get("type") == "compound"):
+            for k in (c.get("compound_id"), *(c.get("variant_comps") or ())):
+                if on(comps.get(k)):
+                    visit(k)
+        out.append((kid, comp))
+    for kid in comps:
+        visit(kid)
+    return out
+
+
 def settle(root):
     """After an edit: every layout of these rules in project root stored in its layers. Whether anything changed. (A project
     with none: one look at each compound.)"""
@@ -802,29 +859,36 @@ def settle(root):
                 if on(comp):
                     changed |= store(comp["tracks"], settings(comp), comp["auto_layout"], W, H, fps, comp.get("matte"))
     with textvars.rate_at(fps):
-        for kid, comp in list(comps.items()):
-            if comp.get("canvas") == "parent":
-                continue
+        for kid, comp in _inside_out(comps):
             W, H = comp.get("width") or root.get("width") or 1920, comp.get("height") or root.get("height") or 1080
+            if on(comp) and not comp.get("component"):       # (nothing would lay it out: its layers could not be moved)
+                _take_off(comp)
+                changed = True
             level(comp.get("tracks") or (), W, H, on(comp))
             if on(comp) and comp.get("component"):
                 changed |= _settle_component(root, kid, comp, W, H, fps)
     return changed
 
 
-def _settle_component(root, kid, comp, W, H, fps):
-    """Component comp as big as its layers want, the ways it hugs them - the instances as big per px of it as they were - and
-    its layers put in place."""
+def _resize(root, kid, comp, W, H, w, h):
+    """Component comp's canvas, W x H, made w x h round its layers, the instances as big per px of it as they were."""
     from . import edit
+    edit.resize_compound(root, kid, (w, h), scale=1.0)
+    for lvl, c in _instances(root, kid):
+        LW, LH = lvl.get("width") or root["width"], lvl.get("height") or root["height"]
+        k = min(LW / W, LH / H) / min(LW / w, LH / h)
+        for key in ("scale", "scale_y"):
+            if key in c["transform"]:
+                c["transform"][key] = edit._times(c["transform"][key], k)
+        if "base" in (c.get("layout") or {}) and "scale" in c["transform"]:      # (in a layout: how big it counts there goes with it)
+            c["layout"]["base"] = [round(v * k, 6) for v in base_of(c)]
+
+
+def _settle_component(root, kid, comp, W, H, fps):
+    """Component comp as big as its layers want, the ways it hugs them, and its layers put in place."""
     s = settings(comp)
     w, h = wanted(comp["tracks"], s, W, H, 0, fps)
     changed = (w, h) != (W, H)
     if changed:
-        edit.resize_compound(root, kid, (w, h), scale=1.0)
-        for lvl, c in _instances(root, kid):
-            LW, LH = lvl.get("width") or root["width"], lvl.get("height") or root["height"]
-            k = min(LW / W, LH / H) / min(LW / w, LH / h)
-            for key in ("scale", "scale_y"):
-                if key in c["transform"]:
-                    c["transform"][key] = edit._times(c["transform"][key], k)
+        _resize(root, kid, comp, W, H, w, h)
     return store(comp["tracks"], dict(s, w=w, h=h, size=["fixed", "fixed"]), None, w, h, fps, level=True) or changed

@@ -307,16 +307,33 @@ def slides(comp):
     return layoutrun.on(comp) and length(comp["auto_layout"]) > 0
 
 
+def _resized(c, depth=0):
+    """The moments, on the level clip c is on, group c may become another size because a layer in it, or in a group in it, comes or goes."""
+    if not project.is_group(c) or depth > 12:
+        return
+    laid, slack = layoutrun.on(c.get("compound")), curves.US / 240
+    for _tr, k in layoutrun._layers(c["tracks"], c.get("matte") if laid else None):
+        if laid and not layoutrun.in_flow(k):
+            continue
+        for u in (k["start_us"], k["start_us"] + k["duration_us"], *_resized(k, depth + 1)):
+            t = (u - c.get("source_start_us", 0)) / project.speed(c)
+            if slack < t < c["duration_us"] - slack:
+                yield c["start_us"] + t
+
+
 def moving(comp):
-    """[(from, to)] us of compound comp's own time in which its layers may be sliding because one came or went."""
+    """[(from, to)] us of compound comp's own time in which its layers may be sliding because one came or went, or one in a group
+    among them did."""
     if not slides(comp):
         return []
     s = comp["auto_layout"]
-    long, out = length(s) + curves.US / 24, []             # (a frame more: the slide ends between two)
+    more = curves.US / 24                                   # (a frame more: the slide ends between two, and is counted from the
+    long, out = length(s) + more, []                        # frame a layer first shows at, which may be after its start)
     for _tr, c in layoutrun._layers(comp.get("tracks") or (), comp.get("matte")):
         if layoutrun.in_flow(c):
             a, b = c["start_us"], c["start_us"] + c["duration_us"]
             if a > curves.US / 240:                         # (there from the first frame on: it did not come)
-                out.append((a - long, a) if s.get("early") else (a, a + long))
+                out.append((a - long, a + more) if s.get("early") else (a, a + long))
             out.append((b, b + long))
+            out += [(t, t + long) for t in _resized(c)]
     return out

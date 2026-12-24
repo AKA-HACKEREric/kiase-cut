@@ -13,11 +13,11 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtGui import QGuiApplication, QImage  # noqa: E402
 
 APP = QGuiApplication.instance() or QGuiApplication([])
 
-from kiasecut import assets, canvasgeo, components, edit, glrender, gpu, layoutrun, layoutslide, library, project, render, renderexport, stillspans, textnodes, textvars  # noqa: E402
+from kiasecut import assets, canvasgeo, components, edit, framecache, glrender, gpu, layoutrun, layoutslide, library, project, render, renderexport, stillspans, textnodes, textvars, userlib  # noqa: E402
 
 S = 1_000_000
 W, H, FPS = 1920, 1080, 30.0
@@ -573,6 +573,138 @@ class SlideTests(Case):
         self.assertEqual([self.at(f, right)[a][0] for f in range(12)], want[3:])
 
 
+class NestedStillTests(Case):
+    """The stretches said to be one still picture (stillspans.frame_spans: the RAM preview shows all of one by one of its frames), where
+    a layer of a group in the layout comes or goes: the layout slides then, though none of its own layers does."""
+
+    @staticmethod
+    def picture(p, frame, fps=FPS):
+        """Where every layer is drawn at a frame, groups' too, each on the canvas it is on."""
+        def level(tracks, t):
+            out = []
+            for tr in tracks:
+                for c in tr["clips"]:
+                    if not render.on_frame(c, t, fps):
+                        continue
+                    at = t - c["start_us"]
+                    if project.is_group(c):
+                        u = project.source_time(c, at)
+                        out.append((c["id"], c["transform"]["x"], c["transform"]["y"], level(render.group_content(c, W, H, u, fps)["tracks"], u)))
+                    else:
+                        out.append((c["id"], [round(v, 2) for v in canvasgeo.layer_box(c, W, H, at, fps).extents()]))
+            return out
+        return level(p["tracks"], frame / fps * S)
+
+    def wrong(self, p, frames, fps=FPS):
+        """[(first, end, the first frame that is another picture)] of the still stretches that are not."""
+        out = []
+        for a, b in stillspans.frame_spans(dict(p, fps=fps), frames):
+            first = self.picture(p, a, fps)
+            bad = next((f for f in range(a + 1, b) if self.picture(p, f, fps) != first), None)
+            if bad is not None:
+                out.append((a, b, bad))
+        return out
+
+    def nest(self, slide, inner, start=0, long=LONG, early=False):
+        """[a group of a layer and one from start on, long], c in a row; inner: that group's own layout or None. c's left edge by frame."""
+        c = shape(self.p, 60, 50)
+        a, b = shape(self.p, 80, 50), shape(self.p, 80, 50, x=0.2, start=start, long=long)
+
+        def fn(root):
+            g = edit.make_group(root, root, [a["id"], b["id"]])
+            if inner is not None:
+                g["compound"]["auto_layout"] = {"basis": "own", "dir": "row", "gap": 10.0, "at": [100.0, 200.0], **inner}
+            return g["id"]
+        g = edit.find(self.p, self.do(fn))[1]
+        self.lay(c, g, slide_us=round(slide / FPS * S), early=early)
+        return lambda f: self.at(f)[c["id"]][0]
+
+    def test_a_layer_in_a_plain_group_comes_or_goes(self):
+        for start, long in ((S, LONG - S), (0, S)):
+            self.setUp()
+            left = self.nest(10, None, start, long)
+            self.assertNotEqual(left(30), left(35))                       # (it slides from frame 30 on, for 10)
+            self.assertEqual(left(41), left(100))
+            self.assertEqual(stillspans.frame_spans(dict(self.p, fps=FPS), 120), [(0, 30), (42, 120)])
+            self.assertEqual(self.wrong(self.p, 120), [])
+
+    def test_a_layer_in_a_layout_that_makes_room_early(self):
+        """Both as 加入自動排版 sets them (提早讓位, 0.3 s): the one in it has done sliding when the outer one begins to."""
+        nine = layoutslide.DEFAULT_US
+        self.assertEqual(round(nine / S * FPS), 9)
+        left = self.nest(9, {"slide_us": nine, "early": True}, S, LONG - S, early=True)
+        self.assertNotEqual(left(30), left(35))
+        spans = stillspans.frame_spans(dict(self.p, fps=FPS), 120)
+        self.assertEqual((spans[0], spans[-1]), ((0, 20), (41, 120)))
+        self.assertEqual(self.wrong(self.p, 120), [])
+
+    def test_the_preview_keeps_what_an_export_draws(self):
+        """The frames the RAM preview gives (framecache.FrameCache) are the ones drawn afresh."""
+        left, kept, made = self.nest(10, None, S, LONG - S), framecache.FrameCache(1 << 20), {}
+        kept.set_view(dict(project.link(copy.deepcopy(self.p)), fps=FPS, frames=120))
+        for f in (30, 60):
+            img = QImage(8, 8, QImage.Format_RGB32)
+            made[id(img)] = (img, left(f))
+            kept.put(f, 0, img)
+        self.assertIsNotNone(kept.get(100, 0))                            # (one frame for all of what stands still)
+        for f in range(30, 100):
+            got = kept.get(f, 0)
+            if got is not None:
+                self.assertEqual(made[id(got)][1], left(f), f)
+
+    def test_a_slide_that_ends_between_two_frames(self):
+        """Room made early for a layer that starts between two frames: it is done at the frame the layer shows at, not at its start."""
+        a, b = shape(self.p, 300, 50), shape(self.p, 280, 50, start=round(9.7 / FPS * S))
+        self.lay(a, b, slide_us=round(9 / FPS * S), early=True)
+        self.do(lambda root: edit.find(root, self.gid)[1].update(start_us=round(0.3 / FPS * S)))
+        self.assertEqual(self.wrong(self.p, 60), [])
+
+    def test_random_groups_in_groups(self):
+        """Layouts and plain groups in one another, layers that come and go, cut and moved groups: every still stretch is one picture."""
+        import random
+        frames, still, slid = 60, 0, 0
+        for seed in range(120):
+            r = random.Random(seed)
+            fps = r.choice((24.0, 30.0, 60.0))
+            self.p = p = project.new(W, H, fps=fps)
+            self.h = edit.History(p)
+            us = lambda f: round((f + r.choice((0, 0, 0.3))) / fps * S)
+
+            def layer():
+                a = r.choice((0, 0, r.randrange(2, 40)))
+                b = r.choice((frames, frames, r.randrange(a + 1, frames)))
+                return shape(p, r.randrange(20, 200), r.randrange(20, 90), x=r.uniform(-0.5, 0.5), y=r.uniform(-0.5, 0.5),
+                             start=us(a), long=us(b) - us(a) if b > a + 1 else us(2))["id"]
+
+            def group(depth, laid):
+                ids = [layer() for _ in range(r.randrange(1, 4))]
+                if depth:
+                    ids.append(group(depth - 1, r.random() < 0.5))
+                r.shuffle(ids)
+
+                def fn(root):
+                    g = edit.make_group(root, root, ids)
+                    if laid:
+                        g["compound"]["auto_layout"] = {
+                            "basis": "own", "dir": r.choice(("row", "column")), "gap": 10.0, "at": [500.0, 300.0], "early": r.random() < 0.5,
+                            "slide_us": round(r.choice((0, 4, 9, 14)) / fps * S), "align": [r.choice(("start", "center", "end")), "start"]}
+                    if r.random() < 0.3 and g["duration_us"] > 12 / fps * S:                # (its beginning cut off, moved)
+                        cut = us(r.randrange(1, 8))
+                        g["source_start_us"] = g.get("source_start_us", 0) + cut
+                        g["duration_us"] -= cut
+                        g["start_us"] += r.choice((0, cut))
+                    return g["id"]
+                return self.do(fn)
+            top = group(r.choice((1, 2)), True)
+            with self.subTest(seed=seed):
+                self.assertEqual(self.wrong(p, frames, fps), [])
+            spans = stillspans.frame_spans(dict(p, fps=fps), frames)
+            still += sum(b - a for a, b in spans)
+            slid += bool(layoutslide.slides(edit.find(p, top)[1]["compound"]))
+        self.assertGreater(still, 120 * frames * 0.4)                   # (not all of it said to move)
+        self.assertGreater(slid, 60)
+
+
 class ComponentTests(Case):
     """A live component whose words run: its canvas, and with it its background, follows them in every instance."""
 
@@ -622,6 +754,193 @@ class ComponentTests(Case):
         c = edit.find(self.p, c["id"])[1]
         self.assertEqual(c["compound"]["width"], wide + 80)
         self.assertAlmostEqual(canvasgeo.Box(c, W, H, 0).w, seen + 80, delta=1.0)
+
+
+class ComponentInALayoutTests(Case):
+    """A component with a layout of its own, in another layout: changed, it takes the room it needs there at that very edit."""
+
+    def component(self, *ids, **s):
+        def fn(root):
+            c = edit.make_compound(root, root, list(ids), component=True)
+            c["compound"]["auto_layout"] = {"basis": "own", "dir": "row", "gap": 10.0, "size": ["hug", "hug"], **s}
+            return c["id"]
+        return self.do(fn)
+
+    def layer(self, cid):
+        """The layer cid of any compound of the project."""
+        return next(c for comp in self.p["compounds"].values() for tr in comp["tracks"] for c in tr["clips"] if c["id"] == cid)
+
+    def fresh(self):
+        """Nothing is left for another edit to put right."""
+        before = project.dumps(self.p)
+        self.do(lambda root: None)
+        self.assertEqual(project.dumps(self.p), before)
+
+    def test_its_neighbour_makes_room_at_the_edit(self):
+        box, a = shape(self.p, 80, 80), shape(self.p, 400, 160)              # (top first: the component, the box)
+        cid = self.component(a["id"])
+        self.lay(box, edit.find(self.p, cid)[1], at=[760.0, 460.0])
+        was = self.at(0)
+        self.assertEqual((was[cid], was[box["id"]]), ((760.0, 460.0, 1160.0, 620.0), (1170.0, 460.0, 1250.0, 540.0)))
+        self.do(lambda root: self.layer(a["id"])["asset"].update(w=1069.0))
+        now = self.at(0)
+        self.assertEqual((now[cid], now[box["id"]]), ((760.0, 460.0, 1829.0, 620.0), (1839.0, 460.0, 1919.0, 540.0)))
+        self.fresh()
+        self.h.undo()
+        self.h.undo()
+        self.assertEqual(self.at(0), was)
+
+    def test_its_words_changed(self):
+        back, t = shape(self.p, 50, 50), words(self.p, "one")
+        back["layout"] = {"absolute": True, "w": "fill", "h": "fill"}
+        cid = self.component(back["id"], t["id"], pad=[10, 20, 10, 20])
+        box = shape(self.p, 80, 50)
+        self.lay(edit.find(self.p, cid)[1], box, at=[100.0, 500.0], dir="column")
+        for text in ("one and many more words", "1", "one and"):
+            self.do(lambda root: self.layer(t["id"])["text"].update(content=text))
+            now, comp = self.at(0), edit.find(self.p, cid)[1]["compound"]
+            self.assertAlmostEqual(now[cid][2] - now[cid][0], comp["width"], delta=0.2)
+            self.assertAlmostEqual(now[cid][0], 100, delta=0.2)
+            self.assertAlmostEqual(now[cid][1] - now[box["id"]][3], 10, delta=0.2)
+            self.fresh()
+
+    def test_components_in_components(self):
+        """The one inside first, whatever order the project has them in; shown smaller, it takes less room."""
+        for turned in (False, True):
+            self.setUp()
+            box, a, b = shape(self.p, 80, 50), shape(self.p, 100, 50), shape(self.p, 60, 50)
+            inner = self.component(a["id"])
+            self.do(lambda root: edit.find(root, inner)[1]["transform"].update(scale=edit.find(root, inner)[1]["transform"]["scale"] / 2))
+            outer = self.component(inner, b["id"])
+            self.lay(box, edit.find(self.p, outer)[1])
+            if turned:
+                self.p["compounds"] = dict(reversed(self.p["compounds"].items()))
+                project.link(self.p)
+            self.assertEqual([self.at(0)[k][::2] for k in (outer, box["id"])], [(100.0, 220.0), (230.0, 310.0)])        # (60 + 10 + 100 / 2)
+            self.do(lambda root: self.layer(a["id"])["asset"].update(w=300.0))
+            self.assertEqual([self.at(0)[k][::2] for k in (outer, box["id"])], [(100.0, 320.0), (330.0, 410.0)])
+            self.fresh()
+
+
+class LeavingTests(Case):
+    """What was laid out becomes something no layout goes with - 畫布：自己的大小, 轉回複合片段, a group put back from the Library: the
+    layout is taken away, and its layers stay where they were seen."""
+
+    def three(self, lay_x):
+        """Layers of 100, 80 and 60 px in a row from 430 on, the middle one lay_x from its place: (its id, the group's compound's)."""
+        a, b, c = (shape(self.p, w, 50) for w in (100, 80, 60))
+        self.lay(a, b, c, at=[430.0, 500.0])
+        self.do(lambda root: edit.set_param(root, b["id"], "transform", "lay_x", lay_x, 0))
+        return b["id"], self.g["compound_id"]
+
+    def seen(self, cid, frame=0):
+        """[(left, right)] on the project's canvas of the layers of clip cid as drawn at a frame, from the bottom one up."""
+        c, t = edit.find(self.p, cid)[1], round(frame / FPS * S)
+        comp = render.group_content(c, W, H, t, FPS) if project.is_group(c) else components.content(c, t)
+        w, h = (W, H) if project.is_group(c) else (comp["width"], comp["height"])
+        l, r = canvasgeo.layer_box(c, W, H, t, FPS).extents()[:2] if not project.is_group(c) else (0, W)
+        k = (r - l) / w
+        boxes = [canvasgeo.layer_box(q, w, h, t, FPS).extents() for tr in comp["tracks"] for q in tr["clips"]]
+        return [(round(l + b[0] * k, 1), round(l + b[1] * k, 1)) for b in boxes]
+
+    def free(self, comp):
+        """Nothing of a layout is left in comp."""
+        self.assertNotIn("auto_layout", comp)
+        for c in (c for tr in comp["tracks"] for c in tr["clips"]):
+            self.assertFalse({"layout"} & set(c) or {"lay_x", "lay_y"} & set(c["transform"]), c)
+
+    def close(self, got, want, delta=0.2):
+        self.assertEqual(len(got), len(want))
+        for a, b in zip(got, want):
+            self.assertAlmostEqual(a[0], b[0], delta=delta)
+            self.assertAlmostEqual(a[1], b[1], delta=delta)
+
+    def test_a_group_given_a_canvas_of_its_own(self):
+        b, kid = self.three(0.1)
+        self.assertEqual(self.seen(self.gid), [(590.0, 690.0), (596.0, 676.0), (430.0, 490.0)])
+        self.do(lambda root: edit.set_canvas(root, kid, True, (W, H)))
+        self.close(self.seen(self.gid), [(590.0, 690.0), (596.0, 676.0), (430.0, 490.0)])
+        self.free(self.g["compound"])
+        self.do(lambda root: edit.find(root["compounds"][kid], b)[1]["transform"].update(x=0.0))       # (it can be moved again)
+        self.close(self.seen(self.gid)[1:2], [(920.0, 1000.0)])
+        self.h.undo()
+        self.h.undo()
+        self.assertTrue(layoutrun.on(self.g["compound"]) and project.is_group(self.g))
+        self.assertEqual(self.seen(self.gid)[1], (596.0, 676.0))
+
+    def component(self, lay_x):
+        ids = [shape(self.p, w, 50)["id"] for w in (100, 80, 60)]
+
+        def fn(root):
+            c = edit.make_compound(root, root, ids, component=True)
+            c["compound"]["auto_layout"] = {"basis": "own", "dir": "row", "gap": 10.0, "size": ["hug", "hug"]}
+            return c["id"]
+        cid = self.do(fn)
+        self.do(lambda root: edit.find(edit.find(root, cid)[1]["compound"], ids[1])[1]["transform"].update(lay_x=lay_x))
+        return cid
+
+    def test_a_component_back_to_a_compound(self):
+        cid = self.component(0.5)
+        was = self.seen(cid)
+        self.assertEqual(was, [(990.0, 1090.0), (965.0, 1045.0), (830.0, 890.0)])
+        self.do(lambda root: edit.unmake_component(root, edit.find(root, cid)[1]["compound_id"]))
+        self.close(self.seen(cid), was)
+        self.free(edit.find(self.p, cid)[1]["compound"])
+
+    def test_a_running_box_stops_as_it_is_seen(self):
+        for group in (True, False):
+            self.setUp()
+            back, t = shape(self.p, 50, 50), words(self.p, "{T}")
+            back["layout"] = {"absolute": True, "w": "fill", "h": "fill"}
+            t["text"]["vars"] = [{"name": "T", "kind": "time", "source": "elapsed", "value": 598.0, "format": "m:ss"}]
+            if group:
+                self.lay(back, t, pad=[10, 20, 10, 20], slide_us=10 / FPS * S)
+                cid = self.gid
+            else:
+                def fn(root):
+                    c = edit.make_compound(root, root, [back["id"], t["id"]], component=True)
+                    c["compound"]["auto_layout"] = {"basis": "own", "dir": "row", "size": ["hug", "hug"], "pad": [10, 20, 10, 20],
+                                                    "align": ["center", "start"], "slide_us": 10 / FPS * S}
+                    return c["id"]
+                cid = self.do(fn)
+            kid = edit.find(self.p, cid)[1]["compound_id"]
+            for frame in (65, 90):                            # (on its way to its new size, there)
+                was = self.seen(cid, frame)
+                self.assertNotEqual(was[0], self.seen(cid, 0)[0])
+
+                def fn(root):
+                    layoutrun.leave(root, kid, root, round(frame / FPS * S))
+                    return edit.set_canvas(root, kid, True, (W, H)) if group else edit.unmake_component(root, kid)
+                for way in (fn, lambda root: layoutrun.remove(root, root, cid, round(frame / FPS * S))):      # (移除自動排版 too)
+                    self.do(way)
+                    self.close(self.seen(cid, frame), was, 1.1)
+                    self.free(edit.find(self.p, cid)[1]["compound"])
+                    self.h.undo()
+
+    def test_a_group_from_the_library(self):
+        _b, kid = self.three(0.1)
+        with tempfile.TemporaryDirectory() as d:
+            pack = userlib.load_compound(userlib.save_compound(d, os.path.join(d, "compounds"), "g", self.p, kid))
+        c = self.do(lambda root: edit.place_library_compound(root, root, pack, None, 0))
+        self.assertEqual(c["type"], "compound")
+        self.close(self.seen(c["id"]), [(590.0, 690.0), (596.0, 676.0), (430.0, 490.0)])
+        self.free(edit.find(self.p, c["id"])[1]["compound"])
+        self.assertTrue(layoutrun.on(self.g["compound"]))                    # (the group it was saved from keeps its own)
+
+    def test_a_project_saved_with_layers_that_could_not_be_moved(self):
+        """Saved when the layout was left in them, doing nothing: put right as it is opened."""
+        b, kid = self.three(0.1)
+        comp = self.p["compounds"][kid]
+        comp.pop("canvas")
+        comp.pop("matte", None)
+        comp.update(width=W, height=H)
+        self.g.update(type="compound")
+        p = project.link(json.loads(project.dumps(self.p)))
+        self.assertTrue(layoutrun.settle(p))
+        self.p = p
+        self.close(self.seen(self.gid), [(590.0, 690.0), (596.0, 676.0), (430.0, 490.0)])
+        self.free(p["compounds"][kid])
+        self.assertFalse(layoutrun.settle(p))
 
 
 if __name__ == "__main__":

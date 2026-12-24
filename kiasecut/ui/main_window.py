@@ -3570,6 +3570,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
 
     def on_preview_moves(self, moves):
         """Several clips dragged together on the canvas ({clip id: {x, y}}): one edit."""
+        self.sync.cancel("preview", but=moves)              # (dragged with them, but an 自動排版 places them: back to where it has them)
         times = self.clip_times(moves)
         if self.take_commit(self.move_items(moves), "preview"):
             return
@@ -4610,8 +4611,11 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if not kids:
             return
         size = self.level_size()
-        self.apply_root("畫布：自己的大小" if own else "畫布：跟外層同一個",
-                        lambda root: [edit.set_canvas(root, k, own, size) for k in kids])
+        fn = lambda root: [edit.set_canvas(root, k, own, size) for k in kids]
+        if own:
+            self.layout_control.convert(N_("畫布：自己的大小"), kids, fn)
+        else:
+            self.apply_root("畫布：跟外層同一個", fn)
 
     def do_deselect(self):
         """Ctrl+D: the clips (and tracks) picked on the timeline let go; with nothing picked, the in / out range (入出點) goes."""

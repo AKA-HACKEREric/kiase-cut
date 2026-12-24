@@ -1,8 +1,11 @@
 """設定: the two-pane dialog keeps every setting; values() is the contract MainWindow.open_settings reads."""
+import gc
 import os
 import sys
 import tempfile
+import threading
 import unittest
+import weakref
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -118,6 +121,29 @@ class Dialog(unittest.TestCase):
             dlg.accept = lambda: None
             dlg._accept()
             remember.assert_any_call(key, "yes")
+
+    def test_closed_while_the_graphics_cards_are_still_being_read(self):
+        """The thread that reads them does not keep the dialog: its editors' settings were written when that ended - from that
+        thread, into a folder being removed (Directory not empty, on CI)."""
+        asked, go = threading.Event(), threading.Event()
+
+        def slow():
+            asked.set()
+            go.wait(20)
+            return []
+        with mock.patch.object(settings_dialog.gpuselect, "list_adapters", slow), \
+                mock.patch.object(settings_dialog.gpuselect, "unsupported_reason", lambda a=None: ""):
+            dlg, _ = self.make()
+            dlg.question_boxes                               # (every page made)
+            self.assertTrue(asked.wait(5))
+            gone = weakref.ref(dlg)
+            try:
+                self.doCleanups()                            # (the dialog deleted, then the folder)
+                del dlg
+                gc.collect()
+                self.assertIsNone(gone())
+            finally:
+                go.set()
 
     def test_remembers_the_category_and_size(self):
         dlg, _ = self.make()
