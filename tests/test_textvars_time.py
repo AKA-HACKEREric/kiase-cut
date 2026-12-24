@@ -8,13 +8,44 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from kiasecut import edit, project, stillspans, textvars  # noqa: E402
+from kiasecut import canvasgeo, edit, project, render, stillspans, textlayout, textvars  # noqa: E402
 
 S = 1_000_000
 
 
 def at(*when):
     return time.mktime((*when, 0, 0, -1))
+
+
+class RateTests(unittest.TestCase):
+    """Words that count frames are as wide in the editor's boxes as they are drawn, at any frame rate."""
+    T = 900_000                                  # (at 120 fps frame 108: a digit more than at 30, 27)
+
+    def setUp(self):
+        self.p = project.new(1920, 1080, fps=120.0)
+        c = edit.add_text(self.p, 0, "{f}", style={"vars": [{"name": "f", "kind": "time", "value": 0.0, "source": "elapsed", "format": "ff"}]})
+        c["transform"].update(pivot_x=0.5, pivot_rel=True)
+        self.c = c
+        self.addCleanup(textvars.set_rate, 30.0)
+
+    def width(self, fps):
+        return textlayout.box_size(textvars.spec_at(self.c["text"], self.T, render.TEXT_FIELDS, fps), 1080)[0]
+
+    def test_the_box_is_of_the_open_project(self):
+        self.assertNotAlmostEqual(self.width(120.0), self.width(30.0), places=1)
+        textvars.set_rate(120.0)
+        self.assertAlmostEqual(canvasgeo.base_size(self.c, 1920, 1080, self.T)[0], self.width(120.0))
+        self.assertAlmostEqual(project.pivot_size(self.c, self.T, 1920, 1080)[0], self.width(120.0) / 960)
+
+    def test_a_picture_is_drawn_at_its_views_rate(self):
+        seen = []
+
+        class Seen(render.Renderer):
+            def begin(self, view):
+                seen.append(textvars.rate())
+                super().begin(view)
+        Seen().render(project.link(self.p), 108, 192, 108)
+        self.assertEqual((seen, textvars.rate()), ([120.0], 30.0))              # (and what was open before is again)
 
 
 class TimeTests(unittest.TestCase):

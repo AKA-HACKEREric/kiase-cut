@@ -202,7 +202,7 @@ class Show:
         """Ask the GPU for the picture n frames after the content's start, without waiting for it: a ticket for finish(). Many may be
         under way: with a game filling the GPU each wait lasts until its frame is done, so a picture is waited for once, not twice.
         seen: the computer's clock when it is seen (SeenAt; None: now)."""
-        with textvars.clock_at(textvars.now() if seen is None else seen):
+        with textvars.clock_at(textvars.now() if seen is None else seen), textvars.rate_at(self.fps):
             return self._start(n)
 
     def _start(self, n):

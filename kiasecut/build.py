@@ -619,7 +619,8 @@ class Builder:
 
 def build(proj, cache_dir, out_path, mask_mode="native", preview=False, size=None, fps=None):
     """Write the MLT XML for proj to out_path; returns out_path."""
-    doc = Builder(proj, cache_dir, mask_mode, preview, size, fps).document()
+    with textvars.rate_at(fps or proj["fps"]):
+        doc = Builder(proj, cache_dir, mask_mode, preview, size, fps).document()
     tmp = out_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(doc)

@@ -19,6 +19,7 @@ clock     the computer's clock, by the tokens of format_clock - the moment it is
             when it began (clock_at)
 
 \\{ shows a { as it is (so does a {name} with no such variable)."""
+import functools
 import re
 import threading
 import time
@@ -39,6 +40,7 @@ CLOCK_TOKENS = re.compile(r"yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d|W|HH|H|hh|h|mm|m
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _here = threading.local()
+_rate = [30.0]                               # the open project's frame rate (set_rate)
 
 
 def default_value(kind):
@@ -206,9 +208,39 @@ def animated(tx):
     return runs(tx) or any(curves.is_animated(v.get("value")) for v in variables(tx))
 
 
-def spec_at(tx, t, fields, fps=30.0):
+def set_rate(fps):
+    """The frame rate of the project that is open: what rate() gives where nothing says another."""
+    _rate[0] = float(fps)
+
+
+def rate():
+    """The frame rate words are written at here: that of the view this thread is drawing (at_view_rate), else the open project's."""
+    return getattr(_here, "fps", None) or _rate[0]
+
+
+@contextmanager
+def rate_at(fps):
+    was = getattr(_here, "fps", None)
+    _here.fps = float(fps)
+    try:
+        yield
+    finally:
+        _here.fps = was
+
+
+def at_view_rate(draw):
+    """Decorator of a renderer's draw(self, view, …): meanwhile rate() is the view's (an export may have another than the project)."""
+    @functools.wraps(draw)
+    def drawn(self, view, *a, **k):
+        with rate_at(view["fps"]):
+            return draw(self, view, *a, **k)
+    return drawn
+
+
+def spec_at(tx, t, fields, fps=None):
     """A text's spec at clip time t (curves.static of fields) with its variables written into its
-    words - what is drawn."""
+    words - what is drawn. fps: None - rate()'s."""
+    fps = rate() if fps is None else fps
     spec = curves.static(tx, t, fields)
     if tx.get("editing"):                       # (words being typed show as typed: the caret is a place in them)
         return spec

@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpin
                                QTabBar, QTextEdit, QToolBar, QVBoxLayout, QWidget)
 
 from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gpu, i18n, layouts, library, parenting, prewarm, project,
-                recovery, mapping, nodegraph, rack, relink, render, textlayout, thumbnail, toolsdata, userlib, viz, waveform, workspace)
+                recovery, mapping, nodegraph, rack, relink, render, textlayout, textvars, thumbnail, toolsdata, userlib, viz, waveform, workspace)
 from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transitions
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
 from ..i18n import N_, tr
@@ -2571,6 +2571,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.level_zoom, self._level_key = {}, (self.proj["active_timeline"], ())
         self._thumb_renderer = None                    # (layer thumbnails: the last project's pictures go)
         self.fps = edit_rate(proj)
+        textvars.set_rate(proj["fps"])
         self.show_master()
         self.timeline.edit_fps = self.fps if self.fps != proj["fps"] else None
         self.timeline.clip_fps = proj["fps"]

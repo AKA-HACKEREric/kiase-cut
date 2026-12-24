@@ -767,6 +767,7 @@ class GLRenderer(render.Renderer):
         self.frame_mattes = {}         # (compound, size, moment...) -> (the compound, the Layer with its picture as a mask), for the frame being drawn
         self.frame_matte_bytes = 0
 
+    @textvars.at_view_rate
     def render(self, view, frame, width, height, alpha=False, margin=0.0, region=None):
         """RGBA frame `frame` of a project-like view, drawn at width x height (RGBA8888); on a
         transparent background instead of black with alpha (premultiplied RGBA8888 then).
@@ -802,6 +803,7 @@ class GLRenderer(render.Renderer):
             img.setText("rect", repr(_rect))
         return img
 
+    @textvars.at_view_rate
     def render_gpu(self, view, frame, width, height, margin=0.0, region=None):
         """render() (on black) without the read back: a GpuFrame of the texture the picture was drawn in (the renderer must be
         shared: GL(shared=True)). The texture stays out of the layer pool until SHOWN newer frames have been made."""
