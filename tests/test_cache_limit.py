@@ -4,9 +4,12 @@ import shutil
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
-from kiasecut import audiomix, cachelimit
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from kiasecut import audiomix, cachelimit, workspace  # noqa: E402
 
 
 def put(path, size, age=0, data=b"x"):
@@ -20,8 +23,8 @@ def put(path, size, age=0, data=b"x"):
 class Trim(unittest.TestCase):
     def setUp(self):
         self.top = tempfile.mkdtemp()
-        self.cache = os.path.join(self.top, "abc123")                  # (a project's, next to the others')
-        self.other = os.path.join(self.top, "def456")
+        self.cache = os.path.join(self.top, "0123456789abcdef")        # (a project's, next to the others')
+        self.other = os.path.join(self.top, "fedcba9876543210")
         self.addCleanup(shutil.rmtree, self.top, True)
 
     def test_oldest_goes_first_across_projects_and_new_ones_stay(self):
@@ -74,10 +77,80 @@ class Trim(unittest.TestCase):
         self.assertEqual(cachelimit.top_of("/x/cache/unsaved/k1"), os.path.abspath("/x/cache"))
 
 
+class FolderOfTheUser(unittest.TestCase):
+    """緩存位置 > 自訂 can be any folder, with the user's own files next to the project caches: only what is in the folders the
+    program made itself (<cache_id>/<kind>, unsaved/<key>/<kind>) is cache."""
+
+    def setUp(self):
+        self.top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.top, True)
+
+    def make(self, *paths, age=9000):
+        files = [os.path.join(self.top, *p.split("/")) for p in paths]
+        for f in files:
+            put(f, 1000, age=age)
+        return files
+
+    def caches(self):
+        """The cache folders of a saved and of an unsaved project as the program names them, in top."""
+        from kiasecut.ui.main_window import MainWindow
+        saved = workspace.cache_id({"info": {"created": "2026-01-01T00:00:00+00:00"}}, "/x")
+        with mock.patch("kiasecut.ui.main_window.QStandardPaths.writableLocation", lambda _where: self.top):
+            unsaved = MainWindow.cache_dir(SimpleNamespace(root=None, proj={}))
+        return saved, os.path.relpath(unsaved, self.top).replace("\\", "/")
+
+    def test_the_users_files_stay_and_the_cache_goes(self):
+        saved, unsaved = self.caches()
+        mine = self.make("素材/audio/x.wav", "notes/text/a.txt", "audio/song.wav", "proxy/video-ab12.mp4", "unsaved/text/b.txt",
+                         "unsaved/mine/audio/c.wav", "素材/" + saved + "/audio/d.wav", saved + "/other/audio/e.wav", age=90000)
+        cache = self.make(saved + "/audio/a.npz", saved + "/text/k_frames/0.png", unsaved + "/peaks/p.bin")
+        self.assertEqual(cachelimit.total(self.top), 3000)
+        self.assertEqual(cachelimit.trim(self.top, 1), 3000)
+        self.assertEqual([f for f in mine if not os.path.exists(f)], [])
+        self.assertEqual([f for f in cache if os.path.exists(f)], [])
+
+    def test_a_full_disk_takes_only_cache(self):
+        saved, _unsaved = self.caches()
+        mine, = self.make("素材/audio/x.wav", age=90000)
+        cache, = self.make(saved + "/audio/a.npz")
+        with mock.patch("shutil.disk_usage", lambda p: mock.Mock(free=0)):
+            self.assertFalse(cachelimit.make_room(os.path.join(self.top, saved), 10 ** 9))
+        self.assertTrue(os.path.exists(mine))
+        self.assertFalse(os.path.exists(cache))
+
+    def test_a_folder_of_the_user_named_cache_is_not_a_projects_own(self):
+        self.top = os.path.join(self.top, "Cache")
+        saved, _unsaved = self.caches()
+        mine, = self.make("audio/x.wav", age=90000)
+        cache, = self.make(saved + "/audio/a.npz")
+        with mock.patch("shutil.disk_usage", lambda p: mock.Mock(free=0)):
+            cachelimit.make_room(os.path.join(self.top, saved), 10 ** 9)
+        self.assertTrue(os.path.exists(mine))
+        self.assertFalse(os.path.exists(cache))
+
+    def test_the_cache_in_a_project_still_goes(self):
+        self.top = os.path.join(self.top, "Cache")
+        mine, = self.make("media/audio/x.wav", age=90000)
+        cache, = self.make("audio/a.npz")
+        with mock.patch("shutil.disk_usage", lambda p: mock.Mock(free=0)):
+            cachelimit.make_room(self.top, 10 ** 9)
+        self.assertTrue(os.path.exists(mine))
+        self.assertFalse(os.path.exists(cache))
+
+    def test_other_folders_are_not_looked_through(self):
+        saved, _unsaved = self.caches()
+        self.make("素材/audio/x.wav", saved + "/audio/a.npz")
+        seen, scandir = [], os.scandir
+        with mock.patch("os.scandir", lambda p: seen.append(str(p)) or scandir(p)):
+            cachelimit.total(self.top)
+        self.assertTrue(seen)
+        self.assertEqual([p for p in seen if "素材" in p], [])
+
+
 class FullDisk(unittest.TestCase):
     def setUp(self):
         self.top = tempfile.mkdtemp()
-        self.cache = os.path.join(self.top, "abc123")
+        self.cache = os.path.join(self.top, "0123456789abcdef")
         self.addCleanup(shutil.rmtree, self.top, True)
 
     def usage(self, free):
