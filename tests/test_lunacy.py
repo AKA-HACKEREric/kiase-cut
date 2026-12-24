@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -368,6 +369,18 @@ class StressTest(unittest.TestCase):
             with self.subTest(image=image):
                 self.assertEqual([f for f in self.import_picture(image) if not f.endswith(".svg")], [])
             shutil.rmtree(os.path.join(self.dir, "a"))
+
+    def test_a_pictures_name_with_a_nul_is_turned_down_as_any_other(self):
+        """It cannot be made, and the import goes on. (Linux's realpath raises ValueError for such a name,
+        Windows's gives it back: raised here on both.)"""
+        real = os.path.realpath
+
+        def realpath(p, *a, **kw):
+            if "\0" in os.fspath(p):
+                raise ValueError("lstat: embedded null character in path")
+            return real(p, *a, **kw)
+        with mock.patch.object(lunacy.os.path, "realpath", realpath):
+            self.assertEqual([f for f in self.import_picture("a\0b.png") if not f.endswith(".svg")], [])
 
     def test_a_link_in_the_media_folder_is_not_followed_out_of_it(self):
         b = lunacy.Builder({"path": os.path.join(self.dir, "T.free")}, {"size": [200, 100]}, 1.0, self.media)
