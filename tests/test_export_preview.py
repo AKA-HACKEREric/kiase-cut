@@ -209,6 +209,83 @@ class ExportPreviewTests(unittest.TestCase):
         self.assertEqual(self.boxes, [])
         self.assertFalse(os.path.exists(self.out))
 
+    def answer(self, button):
+        """The 要覆蓋嗎 question, answered with button; the questions asked."""
+        asked = []
+        patch = mock.patch.object(QMessageBox, "question", lambda *a: asked.append(a[2]) or button)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return asked
+
+    def old_file(self):
+        with open(self.out, "wb") as fh:
+            fh.write(b"the export made before")
+
+    def left_behind(self):
+        return [n for n in os.listdir(self.dir) if n.startswith(".kiasecut-render-")]
+
+    def test_a_file_that_is_there_is_asked_about(self):
+        self.open()
+        self.old_file()
+        asked = self.answer(QMessageBox.No)
+        self.win.export()
+        self.assertEqual(len(asked), 1)
+        self.assertIn(os.path.basename(self.out), asked[0])
+        self.assertIsNone(self.win.export_panel)
+        with open(self.out, "rb") as fh:
+            self.assertEqual(fh.read(), b"the export made before")
+
+    def test_cancel_leaves_the_file_that_was_there(self):
+        self.open()
+        self.held_export()
+        self.old_file()
+        self.answer(QMessageBox.Yes)
+        self.win.export()
+        self.assertTrue(pump(self.halfway.is_set))
+        with open(self.out, "rb") as fh:
+            self.assertEqual(fh.read(), b"the export made before")       # (whole until the new one is)
+        self.win.export_panel.cancel_btn.click()
+        self.go.set()
+        self.check_restored()
+        with open(self.out, "rb") as fh:
+            self.assertEqual(fh.read(), b"the export made before")
+        self.assertEqual(self.left_behind(), [])
+
+    def test_failure_leaves_the_file_that_was_there(self):
+        self.open()
+        self.held_export(fail="壞掉了")
+        self.old_file()
+        self.answer(QMessageBox.Yes)
+        self.win.export()
+        self.assertTrue(pump(self.halfway.is_set))
+        self.go.set()
+        self.check_restored()
+        self.assertEqual(self.boxes[0][0], "critical")
+        with open(self.out, "rb") as fh:
+            self.assertEqual(fh.read(), b"the export made before")
+        self.assertEqual(self.left_behind(), [])
+
+    def test_done_takes_the_place_of_the_file_that_was_there(self):
+        self.open()
+        self.old_file()
+        self.answer(QMessageBox.Yes)
+        self.win.export()
+        self.check_restored()
+        self.assertEqual([b[0] for b in self.boxes], ["information"])
+        self.assertGreater(os.path.getsize(self.out), 1000)
+        self.assertEqual(self.left_behind(), [])
+
+    def test_not_over_a_file_the_project_uses(self):
+        self.open()
+        asked = self.answer(QMessageBox.Yes)
+        before = os.path.getsize(self.picture)
+        with mock.patch.object(main_window.ExportDialog, "result_options",
+                               lambda dlg: (self.picture, 0.0, SECONDS * S, {"width": W, "height": H, "fps": FPS}, {})):
+            self.win.export()
+        self.assertIsNone(self.win.export_panel)
+        self.assertEqual((asked, [b[0] for b in self.boxes]), ([], ["warning"]))
+        self.assertEqual(os.path.getsize(self.picture), before)
+
     def test_failure(self):
         self.open()
         self.held_export(fail="壞掉了")

@@ -3,6 +3,8 @@ has no state of its own."""
 import json
 import os
 import re
+import shutil
+import tempfile
 import threading
 import time
 
@@ -121,6 +123,15 @@ class ExportWindow:
         first, last = dlg.frames()                      # frames of the export's own rate
         if not out:
             return
+        same = os.path.normcase(os.path.abspath(out))
+        if any(os.path.normcase(os.path.abspath(p)) == same for p in relink.paths(self.proj)):
+            QMessageBox.warning(self, tr("匯出"), tr("「{name}」是這個專案用到的檔案，不能匯出成它。").format(name=os.path.basename(out)))
+            return
+        staged = dlg.format().kind != "sequence"         # (a sequence is a folder of pictures: written where it goes)
+        if staged and os.path.exists(out) and QMessageBox.question(
+                self, tr("匯出"), tr("「{name}」已經存在，要覆蓋嗎？").format(name=os.path.basename(out)),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
         self.player.worker.set_playing(False)
         snapshot = json.loads(json.dumps(self.proj))
         if self.gone:
@@ -194,26 +205,52 @@ class ExportWindow:
         def written(r):
             """r, when the export left its file (or its folder of pictures) - an encoder that could not open the file says
             nothing, and 匯出完成 was shown with no file made."""
-            made = r.get("done", out)
+            made = r.get("done", target[0])
             if not (os.path.isdir(made) or (os.path.isfile(made) and os.path.getsize(made) > 0)):
-                raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=made))
-            return r
+                raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=made if target[0] == out else out))
+            return placed(r)
+
+        def placed(r):
+            """r, the whole file moved from where it was written to out (and its stem files to out's stems folder)."""
+            if target[0] == out:
+                return r
+            os.replace(target[0], out)
+            stems = renderexport.stems_dir(target[0])
+            if os.path.isdir(stems):
+                os.makedirs(renderexport.stems_dir(out), exist_ok=True)
+                for name in os.listdir(stems):
+                    os.replace(os.path.join(stems, name), os.path.join(renderexport.stems_dir(out), name))
+                r = dict(r, stems=[os.path.join(renderexport.stems_dir(out), os.path.basename(s)) for s in r.get("stems") or []])
+            return dict(r, done=out)
+
+        target = [out]                                    # where the export is written
 
         def work(progress):
             os.makedirs(cache, exist_ok=True)
             os.makedirs(os.path.dirname(out), exist_ok=True)
-            if f.kind != "sequence":                      # the file can be written (not open in a player, not a folder, a name the
-                new = not os.path.exists(out)             # system takes): said now, not after the whole film was drawn
-                open(out, "ab").close()
-                if new:
-                    os.remove(out)
+            if not staged:
+                return export_to(progress)
+            new = not os.path.exists(out)                 # the file can be written (not open in a player, not a folder, a name the
+            open(out, "ab").close()                       # system takes): said now, not after the whole film was drawn
+            if new:
+                os.remove(out)
+            # written beside out, under its name in a folder of its own, and put in out's place when whole: a file that was
+            # there is not lost to an export that stops, fails or is ended half way (as cli.py does)
+            folder = tempfile.mkdtemp(prefix=".kiasecut-render-", dir=os.path.dirname(out))
+            target[0] = os.path.join(folder, os.path.basename(out))
+            try:
+                return export_to(progress)
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+
+        def export_to(progress):
             if heard:
                 stage(tr("分析聲音"))
                 soundmeter.require(snapshot, cache, cancelled)
                 pathfollow.resolve(snapshot)
             if own:
                 # filters, blend modes, the other formats, transparency: our own renderer
-                return written(renderexport.export(snapshot, out, (fmt["width"], fmt["height"]), fps, first, last, opts,
+                return written(renderexport.export(snapshot, target[0], (fmt["width"], fmt["height"]), fps, first, last, opts,
                                                    progress, cache, cancelled, spec, stage, on_picture))
             r = written(mlt_export(progress))
             if spec.get("stems"):
@@ -250,7 +287,7 @@ class ExportWindow:
                 running["engine"] = eng
                 try:
                     check()                       # (取消 while the engine was starting)
-                    r = eng.export(xml, out, progress, threads=os.cpu_count() or 4,
+                    r = eng.export(xml, target[0], progress, threads=os.cpu_count() or 4,
                                    **{"in": first, "out": last}, **dict(opts, **(attempt or {})))
                 except RuntimeError:
                     check()                       # a killed engine is a 取消, not a reason to try x264
@@ -260,7 +297,7 @@ class ExportWindow:
                 finally:
                     running["engine"] = None
                     eng.close()
-                if attempt is None or (os.path.exists(out) and os.path.getsize(out) > 1024):
+                if attempt is None or (os.path.exists(target[0]) and os.path.getsize(target[0]) > 1024):
                     return dict(r, encoder="NVENC (GPU)" if attempt else "x264 (CPU)")
 
         def failed(m):
@@ -268,11 +305,6 @@ class ExportWindow:
             if not cancel.is_set():
                 QMessageBox.critical(self, tr("匯出失敗"), m)
                 return
-            if f.kind != "sequence" and os.path.isfile(out):          # the half-written file is no use
-                try:
-                    os.remove(out)
-                except OSError:
-                    pass
             if running["why"]:
                 peak = tr("，KiaseCut 記憶體最高 {v}").format(v=sysmem.gb(prog.peak)) if prog.peak else ""
                 QMessageBox.warning(self, tr("已自動取消匯出"),
