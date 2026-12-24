@@ -101,6 +101,26 @@ class LayoutTests(unittest.TestCase):
         autolayout.relayout(lvl)
         self.assertTrue(isinstance(kids[1]["transform"]["x"], dict))
 
+    def test_a_group_is_as_big_as_its_layers(self):
+        """A group among the layers takes the room of what is in it, not of the whole canvas."""
+        root, lvl, g, kids = shapes((100, 50), (80, 30), (60, 70))
+        edit.ROOTS.append(root)
+        try:
+            lone = document._shape(root, lvl, "shape.rect", "#336699", "#000000", "X", 0.2, 0.1, 200, 40)
+            inner = edit.make_group(root, lvl, [lone["id"]])
+            outer = edit.make_group(root, lvl, [inner["id"], document._shape(root, lvl, "shape.rect", "#336699", "#000000", "Y", 0, 0, 50, 50)["id"]])
+        finally:
+            edit.ROOTS.pop()
+        project.link(root)
+        outer["compound"]["auto_layout"] = {"dir": "row", "gap": 10, "x": 100, "y": 200}
+        autolayout.relayout(lvl)
+        boxes = {b.clip["id"]: b for b in document.boxes({"width": W, "height": H, "tracks": outer["tracks"]})}
+        l, r, t, b = boxes[inner["id"]].extents()
+        self.assertEqual((round(r - l), round(b - t)), (200, 40))
+        self.assertEqual(sorted(round(x.extents()[0]) for x in boxes.values()), [100, 100 + 50 + 10])
+        self.assertEqual(round(outer["compound"]["auto_layout"]["w"]), 260)
+        self.assertFalse(autolayout.relayout(lvl))
+
     def test_laid_out_works_on_copies(self):
         root, lvl, g, kids = shapes((100, 50), (80, 30))
         g["compound"]["auto_layout"] = {"dir": "row", "x": 0, "y": 0}

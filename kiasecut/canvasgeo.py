@@ -400,6 +400,20 @@ class GroupBox(Box):
         return l <= x <= r and t <= y <= b
 
 
+def layer_box(c, W, H, t, fps, shift=(0.0, 0.0)):
+    """The Box of layer c at its time t: a group's round the layers of it that show then (GroupBox)."""
+    if not project.is_group(c):
+        return Box(c, W, H, t, shift)
+    kids, at = [], project.source_time(c, t)
+    for tr in reversed(c["tracks"]):
+        if tr["kind"] == "audio" or tr.get("hidden"):
+            continue
+        ax, ay = project.anchored(c, tr, at)
+        kids += [layer_box(k, W, H, at - k["start_us"], fps, (ax * W / 2, -ay * H / 2)) for k in tr["clips"]
+                 if k["type"] != "filter" and k.get("transform") is not None and render.on_frame(k, at, fps)]
+    return GroupBox(c, W, H, t, kids, shift)
+
+
 def snap_others(boxes, moving, xf=None):
     """The boxes a drag of the clips `moving` (their ids) snaps to, of the visible boxes: the rest - a group that holds one of
     them by its other clips, not by its own outline (which goes along with the one dragged). Those clips are lifted onto

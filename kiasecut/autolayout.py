@@ -68,10 +68,10 @@ def _flow(tracks, t_us, fps):
     return flow, absolute
 
 
-def _measure(c, W, H, t):
-    """(w, h, box) of layer c at its time t: its upright extents on its canvas."""
-    from .canvasgeo import Box
-    b = Box(c, W, H, t)
+def _measure(c, W, H, t, fps=30.0):
+    """(w, h, box) of layer c at its time t: its upright extents on its canvas (a group's: round its layers)."""
+    from .canvasgeo import layer_box
+    b = layer_box(c, W, H, t, fps)
     l, r, top, bot = b.extents()
     return r - l, bot - top, b
 
@@ -83,7 +83,7 @@ def plan(tracks, s, W, H, t_us, fps=30.0):
     sizes = {}
     for c in flow + absolute:
         t = t_us - c["start_us"]
-        sizes[c["id"]] = _measure(c, W, H, t)
+        sizes[c["id"]] = _measure(c, W, H, t, fps)
     top, right, bottom, left = (float(v) for v in (list(s["pad"]) + [0, 0, 0, 0])[:4])
     gap = float(s["gap"])
     row = s["dir"] != "column"
@@ -198,8 +198,7 @@ def _apply(tracks, s, W, H, t_us, fps, store=None):
             if (nw is not None and abs(nw - w0) > EPS) or (nh is not None and abs(nh - h0) > EPS):
                 _resize(c, nw, nh, W, H, t)
                 changed = True
-        from .canvasgeo import Box
-        changed |= _place(c, cx, cy, W, H, t, Box(c, W, H, t))
+        changed |= _place(c, cx, cy, W, H, t, _measure(c, W, H, t, fps)[2])
     if store is not None:
         for k, v in zip(("x", "y", "w", "h"), frame):
             if abs(float(store.get(k, 0.0) or 0.0) - v) > EPS:
