@@ -2,9 +2,12 @@
 while nothing in it changes with time, worked out for the frame drawn when something does (a clock, a size with keyframes, layers
 that come and go): the frame alone says where everything is."""
 import copy
+import json
 import os
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -13,7 +16,7 @@ from PySide6.QtGui import QGuiApplication  # noqa: E402
 
 APP = QGuiApplication.instance() or QGuiApplication([])
 
-from kiasecut import assets, autolayout, canvasgeo, components, edit, layoutrun, library, project, render, renderexport, stillspans, textnodes  # noqa: E402
+from kiasecut import assets, canvasgeo, components, edit, glrender, gpu, layoutrun, layoutslide, library, project, render, renderexport, stillspans, textnodes  # noqa: E402
 
 S = 1_000_000
 W, H, FPS = 1920, 1080, 30.0
@@ -318,6 +321,213 @@ class RunningTests(Case):
         self.assertEqual(stillspans.frame_spans(dict(self.p, fps=FPS), 120), [])
 
 
+class SlideTests(Case):
+    """補位動畫: what moves in a layout slides there; where it is at a frame is the frame's alone."""
+    LINE = [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0, 0.0, 0.0]]
+
+    def lay(self, *clips, frames=10, curve=None, **s):
+        return super().lay(*clips, **{"slide_us": frames / FPS * S, "slide_curve": curve or self.LINE, **s})
+
+    def lefts(self, cid, frames):
+        return [self.at(f)[cid][0] for f in frames]
+
+    def come_and_go(self, **s):
+        a, b = shape(self.p, 100, 50), shape(self.p, 80, 50, start=S, long=S)       # (b, first in the row, is there in the 2nd second)
+        self.lay(a, b, **s)
+        return a["id"], b["id"]
+
+    def test_a_layer_that_comes_and_goes(self):
+        a, b = self.come_and_go()
+        self.assertEqual(self.lefts(a, (0, 29, 30, 31, 35, 40, 59)), [100.0, 100.0, 100.0, 109.0, 145.0, 190.0, 190.0])
+        self.assertEqual(self.lefts(a, (60, 61, 65, 70, 100)), [190.0, 181.0, 145.0, 100.0, 100.0])
+        self.assertEqual(self.lefts(b, (30, 35, 59)), [100.0] * 3)
+
+    def test_room_made_before_it_comes(self):
+        a, b = self.come_and_go(early=True)
+        self.assertEqual(self.lefts(a, (19, 20, 21, 25, 29, 30, 31, 59)), [100.0, 100.0, 109.0, 145.0, 181.0, 190.0, 190.0, 190.0])
+        self.assertEqual(self.lefts(a, (60, 65, 70)), [190.0, 145.0, 100.0])         # (one that goes: from then on, always)
+
+    def test_no_length_is_a_jump(self):
+        a, _b = self.come_and_go(frames=0)
+        self.assertEqual(self.lefts(a, (29, 30, 59, 60)), [100.0, 190.0, 190.0, 100.0])
+
+    def test_the_length_and_the_curve(self):
+        a, _b = self.come_and_go(frames=20)
+        self.assertEqual(self.lefts(a, (30, 40, 50)), [100.0, 145.0, 190.0])
+        g = self.g["compound"]["auto_layout"]
+        g["slide_curve"] = [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.5, 1.2, 0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0, 0.0, 0.0]]
+        self.assertEqual(self.lefts(a, (30, 40, 50)), [100.0, 100 + 90 * 1.2, 190.0])       # (past it and back)
+
+    def test_a_change_while_another_runs(self):
+        """One goes, and half way through that another gets wider: the two slides add up, and nothing jumps."""
+        a, b, c = shape(self.p, 60, 50), shape(self.p, 80, 50, long=2 * S), shape(self.p, 100, 50, long=S)
+        self.lay(a, b, c)
+        got = self.lefts(a["id"], range(25, 80))
+        steps = [abs(q - p) for p, q in zip(got, got[1:])]
+        self.assertEqual((got[0], got[-1]), (100 + 110 + 90, 100.0))
+        self.assertLessEqual(max(steps), 11.01)
+        self.setUp()
+        a, b, c = shape(self.p, 60, 50), shape(self.p, 80, 50, long=S + S // 6), shape(self.p, 100, 50, long=S)
+        self.lay(a, b, c)
+        a = a["id"]
+        self.assertEqual(self.lefts(a, (30, 35, 38, 40, 45)), [300.0, 245.0, 300 - 88 - 27.0, 145.0, 100.0])
+
+    def test_a_layer_gone_half_way(self):
+        """It goes while it is on its way: the others go on, and take its room."""
+        a, b, c = shape(self.p, 60, 50), shape(self.p, 80, 50, long=S + 5 * S // 30), shape(self.p, 100, 50, long=S)
+        self.lay(a, b, c)
+        self.assertEqual(self.lefts(b["id"], (30, 34)), [210.0, 210 - 44.0])
+        self.assertNotIn(b["id"], self.at(35))
+        self.assertEqual(self.lefts(a["id"], (100,)), [100.0])
+
+    def test_words_that_get_wider(self):
+        back, tx = shape(self.p, 50, 50), words(self.p, "{T}")
+        back["layout"] = {"absolute": True, "w": "fill", "h": "fill"}
+        tx["text"]["vars"] = [{"name": "T", "kind": "time", "source": "elapsed", "value": 598.0, "format": "m:ss"}]
+        for align, still in (("start", 0), ("end", 2)):
+            self.lay(back, tx, pad=[10, 20, 10, 20], align=[align, "start"], at=[500.0, 200.0])
+            a, b = self.at(59), self.at(75)
+            wide = lambda r: r[2] - r[0]
+            self.assertEqual(self.at(60)[back["id"]], a[back["id"]])                      # (the box is where it was)
+            self.assertAlmostEqual(wide(self.at(60)[tx["id"]]), wide(b[tx["id"]]), delta=0.1)    # (the words are the new ones at once)
+            self.assertAlmostEqual(wide(self.at(65)[back["id"]]), (wide(a[back["id"]]) + wide(b[back["id"]])) / 2, delta=0.2)
+            self.assertEqual({self.at(f)[back["id"]][still] for f in (59, 60, 65, 75)}, {500.0})
+            self.assertEqual(len({self.at(f)[tx["id"]][still] for f in (59, 60, 65, 75)}), 1)     # (the side it is held by does not shake)
+            self.h.undo()
+
+    def test_a_subtitle_after_a_subtitle(self):
+        """On one track, one ends where the next begins: the box goes from the one's width to the other's, no further - early or not."""
+        for early in (False, True):
+            self.setUp()
+            back, a = shape(self.p, 10, 10), shape(self.p, 200, 50, long=S)
+            b = shape(self.p, 260, 50, start=S)
+            back["layout"] = {"absolute": True, "w": "fill", "h": "fill"}
+            tr = next(t for t in self.p["tracks"] if a in t["clips"])
+            other = next(t for t in self.p["tracks"] if b in t["clips"])
+            other["clips"].remove(b)
+            tr["clips"].append(b)
+            self.lay(back, a, b, early=early)
+            wide = [self.at(f)[back["id"]][2] - self.at(f)[back["id"]][0] for f in (15, 25, 29, 30, 35, 40, 60)]
+            self.assertEqual([round(v) for v in wide], [200, 200, 200, 200, 230, 260, 260])
+
+    def test_what_grows_by_keyframes_is_kept_to(self):
+        a, b = shape(self.p, 60, 50), shape(self.p, 80, 50)
+        b["asset"]["w"] = {"keys": [[0, 80.0, 0, 0, 0, 0], [S, 280.0, 0, 0, 0, 0]]}
+        self.lay(a, b)
+        for f in (0, 7, 15, 30, 40):
+            got = self.at(f)
+            self.assertAlmostEqual(got[a["id"]][0], got[b["id"]][2] + 10, delta=0.1)
+
+    def test_the_offset_is_from_where_it_is_by_now(self):
+        a, _b = self.come_and_go()
+        self.do(lambda root: edit.set_param(root, a, "transform", "lay_x", 0.1))
+        self.assertEqual(self.lefts(a, (30, 35, 40)), [196.0, 241.0, 286.0])
+
+    def busy(self):
+        """A group where everything happens, one change on top of another."""
+        back, tx, a, b, c = shape(self.p, 50, 50), words(self.p, "{T}"), shape(self.p, 60, 50), \
+            shape(self.p, 80, 70, start=S, long=S), shape(self.p, 90, 40, start=S + S // 5, long=S // 2)
+        back["layout"] = {"absolute": True, "w": "fill", "h": "fill"}
+        tx["text"]["vars"] = [{"name": "T", "kind": "time", "source": "elapsed", "value": 598.0, "format": "m:ss.S"}]
+        tx["text"]["nodes"] = textnodes.new("e1")
+        a["asset"]["h"] = {"keys": [[0, 50.0, 0, 0, 0, 0], [2 * S, 150.0, 0, 0, 0, 0]]}
+        self.lay(back, tx, a, b, c, early=True, align=["center", "center"], pad=[5, 6, 7, 8], frames=12, curve=[0.42, 0.0, 0.58, 1.0])
+
+    def test_a_frame_alone_is_as_in_playing_to_it(self):
+        self.busy()
+        view = dict(self.p, fps=FPS, shared_copy=True)
+        frames = list(range(0, 90))
+
+        def seen(order, one):
+            """{frame: where every layer is}: one: with one store of targets, as a renderer that goes through them; else each afresh."""
+            store, out = layoutslide.Kept(), {}
+            for f in order:
+                with layoutrun.drawing(view, store if one else layoutslide.Kept()):
+                    out[f] = self.at(f)
+            return out
+        alone = {f: seen([f], False)[f] for f in frames}
+        self.assertEqual(seen(frames, True), alone)                        # (from the first to the last)
+        self.assertEqual(seen(frames[::-1], True), alone)
+        self.assertEqual(seen([45, 30, 45, 33, 60, 31, 45, 0, 89, 45], True)[45], alone[45])
+        self.assertGreater(len({v[next(iter(v))] for v in alone.values()}), 30)      # (and it does move)
+
+    def test_a_frame_played_needs_one_new_target(self):
+        self.busy()
+        with mock.patch.object(layoutslide.Run, "rects", autospec=True, side_effect=layoutslide.Run.rects) as made:
+            store = layoutslide.Kept()
+            view = dict(self.p, fps=FPS, shared_copy=True)
+            for f in range(50, 80):
+                with layoutrun.drawing(view, store):
+                    render.group_content(self.g, W, H, round(f / FPS * S), FPS)
+                if f == 50:
+                    first = made.call_count
+        self.assertLessEqual(made.call_count - first, 29 * 3)               # (a target, and what it is without the one that comes / as tall as now)
+
+    def test_the_same_layout_is_the_same_layers(self):
+        """While nothing is on its way a frame gives the very layers the one before gave: nothing is copied again."""
+        self.come_and_go()
+        store, got = layoutslide.Kept(), {}
+        for f in (45, 46, 50, 35, 36):
+            with layoutrun.drawing(dict(self.p, fps=FPS), store):
+                got[f] = render.group_content(self.g, W, H, round(f / FPS * S), FPS)["tracks"]
+        self.assertIs(got[45], got[46])
+        self.assertIs(got[45], got[50])
+        self.assertIsNot(got[35], got[36])
+
+    def test_the_targets_kept_have_a_limit(self):
+        self.come_and_go()
+        store = layoutslide.Kept()
+        with mock.patch.object(layoutslide, "KEPT", 50):
+            for f in range(110):
+                with layoutrun.drawing(dict(self.p, fps=FPS), store):
+                    self.at(f)
+                self.assertLess(store.size, 50 + 40)
+
+    def test_exports_and_the_preview_of_other_rates(self):
+        """The project's frames say when things change, whatever a view counts: the same moment is the same picture."""
+        a, _b = self.come_and_go()
+        for fps in (30.0, 60.0, 120.0, 24.0):
+            with layoutrun.drawing(dict(self.p, fps=fps, play_fps=FPS)):
+                t = S + S // 6                                              # (5 frames of 30 after it came)
+                tracks = render.group_content(self.g, W, H, t, fps)["tracks"]
+                c = next(k for tr in tracks for k in tr["clips"] if k["id"] == a)
+                self.assertAlmostEqual(self.box(c, t)[0], 145.0, delta=0.1)
+
+    def test_the_pictures_are_the_same(self):
+        """Rendered: a frame of the middle of a slide, drawn first, drawn after all before it, and in an export."""
+        self.busy()
+        view = dict(self.p, fps=FPS)
+        pic = lambda r, f: r.render(view, f, 480, 270)
+        one = render.Renderer()
+        played = {f: pic(one, f) for f in range(18, 42)}
+        for f in (20, 30, 33, 41):
+            self.assertEqual(pic(render.Renderer(), f), played[f], f)
+        if renderexport.find_ffmpeg() is None:                       # (what is drawn needs none, a file does)
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            out = {}
+            renderexport.export(json.loads(json.dumps(self.p)), os.path.join(tmp, "a.mp4"), (480, 270), FPS, 28, 34, {}, cache_dir=tmp,
+                                on_picture=lambda i, im: out.__setitem__(28 + i, im.copy()))
+            alone = glrender.make(None) if gpu.enabled else render.Renderer()          # (as the export's own)
+            for f in (30, 33):
+                want = alone.render(view, f, 480, 270).convertToFormat(out[f].format())
+                self.assertEqual(want, out[f], f)
+
+    def test_it_is_no_still_picture_while_it_slides(self):
+        a, b = shape(self.p, 100, 50), shape(self.p, 80, 50, start=S, long=S)
+        self.lay(a, b)
+        still = lambda: stillspans.frame_spans(dict(self.p, fps=FPS), 120)
+        self.assertEqual(still(), [(0, 30), (42, 60), (72, 120)])
+        self.g["compound"]["auto_layout"]["early"] = True
+        self.assertEqual(still()[0], (0, 19))
+
+    def test_the_halves_of_a_group_cut_in_a_slide(self):
+        a, _b = self.come_and_go()
+        want = self.lefts(a, range(30, 45))
+        right = dict(self.g, start_us=0, source_start_us=round(33 / FPS * S), duration_us=S)
+        self.assertEqual([self.at(f, right)[a][0] for f in range(12)], want[3:])
+
+
 class ComponentTests(Case):
     """A live component whose words run: its canvas, and with it its background, follows them in every instance."""
 
@@ -346,6 +556,17 @@ class ComponentTests(Case):
             self.assertAlmostEqual(size + 40, got["width"], delta=1.1)
         self.assertEqual(canvasgeo.base_size(c, W, H, 59 / FPS * S)[0] < canvasgeo.base_size(c, W, H, 60 / FPS * S + 1)[0], True)
         self.assertTrue(renderexport.needs_renderer(self.p))
+
+    def test_it_slides_to_its_new_size(self):
+        c, back, tx = self.make()
+        c["compound"]["auto_layout"].update(slide_us=10 / FPS * S, slide_curve=SlideTests.LINE)
+        wide = lambda f: components.content(c, f / FPS * S + 1)["width"]
+        a, b = wide(59), wide(75)
+        self.assertEqual((wide(60), wide(70)), (a, b))
+        self.assertAlmostEqual(wide(65), (a + b) / 2, delta=1.1)
+        got = components.content(c, 65 / FPS * S + 1)
+        k = next(k for tr in got["tracks"] for k in tr["clips"] if k["id"] == back)
+        self.assertEqual(k["asset"]["w"], got["width"])
 
     def test_an_edit_makes_its_canvas_as_big_as_its_layers(self):
         c, back, tx = self.make()

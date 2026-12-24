@@ -48,7 +48,7 @@ from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QImageReader, QPainter, QPainterPath, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
-from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, layoutrun, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
+from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, layoutrun, layoutslide, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
 from .i18n import tr
 
 US = 1_000_000
@@ -463,6 +463,7 @@ class Renderer:
         self._tints = {}            # id(an asset's parameters) -> (them, tint_of's (parameters at 0, them migrated) or None); id(parameters at 0) -> (them, (its fill's SVG, its outline's))
         self._tint_colours = {}     # #rrggbb[aa] -> tint_colour's answer
         self._asset_at = {}         # id(an asset's parameters) -> (them, what they are at every time or None); id(that) -> (it, (its SVG, its fade), ("svg", editing))
+        self.layouts = layoutslide.Kept()       # what the 自動排版 of the groups drawn lately are at each frame (layoutrun.drawing)
         self.texts = {}             # (spec json, scale, ..., part) -> (QImage, the whole picture's size, where the QImage lies in it)
         self.text_bytes = 0         # what they hold: an animated text makes a new picture every frame
         self.texts_now = set()      # the keys of the texts the frame being drawn has used (begin): kept past TEXT_CACHE_BYTES

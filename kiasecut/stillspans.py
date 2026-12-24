@@ -18,7 +18,7 @@ import json
 import math
 import re
 
-from . import components, curves, fx, livepicture, project, rack, textnodes, textvars, transitions
+from . import components, curves, fx, layoutslide, livepicture, project, rack, textnodes, textvars, transitions
 
 US = 1_000_000
 INF = float("inf")
@@ -305,7 +305,7 @@ def _clip_parts(c, s, e, fps, seen):
         if components.swings(comp):
             return [(s, e, False)]
         tracks = components._stretch(tracks, int(project.source_time(c, e - s)) + 2 * US)
-    inner = pieces(tracks, fps, seen + (id(comp),))
+    inner = _with_moves(pieces(tracks, fps, seen + (id(comp),)), layoutslide.moving(comp))
     f = project.frozen(c)
     if f is not None:
         return [(s, e, _still_at(inner, f))]
@@ -325,6 +325,18 @@ def _clip_parts(c, s, e, fps, seen):
         if a < b:
             out.append((a, b, still))
     return out or [(s, e, True)]
+
+
+def _with_moves(inner, moves):
+    """The pieces inner with the stretches moves [(from, to)] not still (補位動畫: a layer of an 自動排版 that came or went)."""
+    if not moves:
+        return inner
+    out = []
+    for lo, hi, still in inner:
+        cuts = sorted({lo, hi} | {x for m in moves for x in m if lo < x < hi}) if still else [lo, hi]
+        for a, b in zip(cuts, cuts[1:]):
+            out.append((a, b, still and not any(m[0] < b and m[1] > a for m in moves)))
+    return out
 
 
 def _still_at(inner, u):

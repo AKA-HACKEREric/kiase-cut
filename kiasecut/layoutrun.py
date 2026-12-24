@@ -26,7 +26,7 @@ import math
 import threading
 from contextlib import contextmanager
 
-from . import curves, project
+from . import curves, layoutslide, project
 from .i18n import tr
 
 OWN = "own"
@@ -50,6 +50,14 @@ def on(comp):
 
 def used(p):
     return any(on(comp) for comp in (p.get("compounds") or {}).values())
+
+
+@contextmanager
+def drawing(view, kept=None):
+    """A renderer draws view: every layout afresh when it says "laying" (forcing), the frames things change at the project's own
+    (an export and the editor's preview may count others), the targets kept in `kept` when its clips are never written into."""
+    with forcing(view.get("laying")), layoutslide.keeping(kept, float(view.get("play_fps") or view["fps"])):
+        yield
 
 
 @contextmanager
@@ -153,7 +161,7 @@ def content_box(g, W, H, t_us, fps, names=None, depth=0):
     if depth > 12:
         return None
     if on(g.get("compound")):
-        x, y, w, h = solve(g["tracks"], settings(g["compound"]), W, H, t_us, fps, names, g.get("matte"), depth=depth)[1]
+        x, y, w, h = rects(g["tracks"], settings(g["compound"]), W, H, t_us, fps, names, g.get("matte"), depth=depth)[1]
         return x, y, x + w, y + h
     from PySide6.QtCore import QPointF
 
@@ -202,18 +210,23 @@ def rescale(s, old, new, k):
             s["pad"] = [round(float(v) * k, 4) for v in s["pad"]]
 
 
-def solve(tracks, s, W, H, t_us, fps, names=None, matte=None, level=False, depth=0):
-    """({clip id: (x or None, y or None, w or None, h or None)}, the frame (x, y, w, h)) at t_us: the transform's x / y of each layer
-    the layout s places, and the size it gives those that fill (before their own scale), px. level: the frame is the
-    canvas's top left on (a component's own layout)."""
+def rects(tracks, s, W, H, t_us, fps, names=None, matte=None, level=False, depth=0, without=(), sizes=None):
+    """({clip id: (centre x, centre y, w, h)} px of the canvas - None: not the layout's to say -, the frame (x, y, w, h), {clip id in the
+    flow: own_size}, {id: the layer it changes over to}) at t_us: where the layout s puts what its layers are. level: the frame
+    begins at the canvas's top left (a component's own layout). without: as if these layers were not there; sizes: how big they are,
+    when that is known."""
     from . import autolayout
     flow, absolute, pairs = _now(tracks, matte, t_us, fps)
-    sizes = {c["id"]: own_size(c, W, H, t_us - c["start_us"], fps, names, depth) for c in flow}
+    if without:
+        flow = [c for c in flow if c["id"] not in without]
+    known, sizes = sizes, {}
+    for c in flow:
+        sizes[c["id"]] = known[c["id"]] if known is not None else own_size(c, W, H, t_us - c["start_us"], fps, names, depth)
     (px, py), (kx, ky) = point_of(s), sides(s)
     s = dict(s, x=0.0, y=0.0)
     out, frame = autolayout.arrange(flow, absolute, sizes, s)
     taller = False
-    for c in flow:                                      # (words that fill the width break into lines: how high they are then)
+    for c in flow if known is None else ():              # (words that fill the width break into lines: how high they are then)
         nw = out[c["id"]][2]
         if nw is not None and c.get("text") is not None and abs(nw - sizes[c["id"]][0]) > EPS:
             sizes[c["id"]] = own_size(sized(c, nw, None, H), W, H, t_us - c["start_us"], fps, names, depth)
@@ -221,17 +234,31 @@ def solve(tracks, s, W, H, t_us, fps, names=None, matte=None, level=False, depth
     if taller:
         out, frame = autolayout.arrange(flow, absolute, sizes, s)
     fx, fy = (0.0, 0.0) if level else (px - kx * frame[2], py - ky * frame[3])
-    placed = {}
-    for c in flow + absolute:
-        if c["id"] in out:
-            cx, cy, nw, nh = out[c["id"]]
-            placed[c["id"]] = place(c, None if cx is None else cx + fx, None if cy is None else cy + fy, nw, nh, W, H, t_us, sizes.get(c["id"]))
-    by = {c["id"]: c for _tr, c in _layers(tracks, matte)} if pairs else {}
+    out = {cid: (None if x is None else x + fx, None if y is None else y + fy, w, h) for cid, (x, y, w, h) in out.items()}
+    return out, (fx, fy, frame[2], frame[3]), sizes, pairs
+
+
+def placing(tracks, got, W, H, t_us, fps, names=None, matte=None):
+    """{clip id: (x or None, y or None, w or None, h or None)}: the transform's x / y that put the layers where rects() has them (got),
+    and the size of those that fill (before their own scale), px."""
+    out, _frame, sizes, pairs = got
+    by = {c["id"]: c for _tr, c in _layers(tracks, matte)}
+    placed = {cid: place(by[cid], cx, cy, nw, nh, W, H, t_us, sizes.get(cid)) for cid, (cx, cy, nw, nh) in out.items()}
     for cid, to in pairs.items():
-        cx, cy, _w, _h = out[to["id"]]
-        c = by[cid]
-        placed[cid] = place(c, cx + fx, cy + fy, None, None, W, H, t_us, own_size(c, W, H, t_us - c["start_us"], fps, names, depth))
-    return placed, (fx, fy, frame[2], frame[3])
+        if to["id"] in out:
+            c = by[cid]
+            cx, cy, _w, _h = out[to["id"]]
+            placed[cid] = place(c, cx, cy, None, None, W, H, t_us, own_size(c, W, H, t_us - c["start_us"], fps, names))
+    return placed
+
+
+def solve(tracks, s, W, H, t_us, fps, names=None, matte=None, level=False, slide=False):
+    """(placing(), the frame (x, y, w, h)) at t_us. slide: with what changed lately still on its way (補位動畫, layoutslide.py)."""
+    if slide and layoutslide.length(s):
+        got = layoutslide.rects(tracks, s, W, H, t_us, fps, names, matte, level)
+    else:
+        got = rects(tracks, s, W, H, t_us, fps, names, matte, level)
+    return placing(tracks, got, W, H, t_us, fps, names, matte), got[1]
 
 
 def place(c, cx, cy, nw, nh, W, H, t_us, size):
@@ -361,10 +388,12 @@ def shown(g, W, H, t_us, fps, names=None):
     comp = g.get("compound")
     if not on(comp):
         return g["tracks"]
-    placed = {}
-    if getattr(_here, "force", False) or g["tracks"] is not comp["tracks"] or group_varies(g):
-        placed = solve(g["tracks"], settings(comp), W, H, t_us, fps, names, g.get("matte"))[0]
-    return _with(g["tracks"], placed, H, t_us, names)
+    placed, moves = {}, group_varies(g)
+    if moves or getattr(_here, "force", False) or g["tracks"] is not comp["tracks"]:
+        placed = solve(g["tracks"], settings(comp), W, H, t_us, fps, names, g.get("matte"), slide=moves)[0]
+    if any(p.startswith("transform.lay_") for _tr, c in _layers(g["tracks"]) for p in c.get("expr") or ()):
+        return _with(g["tracks"], placed, H, t_us, names)
+    return layoutslide.same_as_last(g["tracks"], placed, lambda: _with(g["tracks"], placed, H, t_us, names))
 
 
 def component_runs(c):
@@ -387,11 +416,32 @@ def wanted(tracks, s, W, H, t_us, fps, names=None):
     return tuple(max(1, math.ceil(v - 0.01)) if k else z for v, k, z in zip(f[2:], hug, (W, H)))
 
 
-def component(comp, tracks, t_us, fps, names=None):
+def _component_sliding(comp, tracks, s, W, H, t_us, fps, names):
+    """component() with what changed lately still on its way: its canvas as big as the frame is by now."""
+    got = layoutslide.rects(tracks, dict(s, w=W, h=H), W, H, t_us, fps, names, None, True)
+    w, h = (max(1, math.ceil(v - 0.01)) if k else z for v, k, z in zip(got[1][2:], _hug(s), (W, H)))
+    if (w, h) != (W, H):
+        from . import autolayout, edit
+        tracks = autolayout._copy(tracks)
+        edit.rescale_tracks(tracks, {}, (W, H), (w, h), 1.0, laid=True)
+    fills = {c["id"]: c.get("layout") or {} for _tr, c in _layers(tracks) if (c.get("layout") or {}).get("absolute")}
+    out = {}                                              # (a background: all of the canvas, which is whole px)
+    for cid, (x, y, rw, rh) in got[0].items():
+        if cid in fills:
+            x, rw = (w / 2, float(w)) if rw is not None else (x, rw)
+            y, rh = (h / 2, float(h)) if rh is not None else (y, rh)
+        out[cid] = (x, y, rw, rh)
+    placed = placing(tracks, (out, *got[1:]), w, h, t_us, fps, names)
+    return _with(tracks, placed, h, t_us, names), ((w, h) if (w, h) != (W, H) else None)
+
+
+def component(comp, tracks, t_us, fps, names=None, slide=False):
     """(tracks, size) of component comp's tracks (its values put in) laid out at t_us; size: the canvas they are on when it is
     another than comp's (every layer as big in px as on that), else None."""
     s = settings(comp)
     W, H = comp.get("width") or 1920, comp.get("height") or 1080
+    if slide and layoutslide.length(s):
+        return _component_sliding(comp, tracks, s, W, H, t_us, fps, names)
     w, h = wanted(tracks, s, W, H, t_us, fps, names)
     if (w, h) != (W, H):
         from . import autolayout, edit
@@ -424,11 +474,13 @@ class Home:
             self.t = 0 if self.comp.get("static") else project.source_time(g, at)
         self.fps = float(root.get("fps") or 30.0)
 
-    def solve(self, s=None):
-        s = s or settings(self.comp)
+    def solve(self, slide=False):
+        """solve() at the playhead (slide: as it is seen, on its way)."""
+        s = settings(self.comp)
         if self.level:
             s = dict(s, w=self.W, h=self.H, size=["fixed", "fixed"])
-        return solve(self.tracks, s, self.W, self.H, self.t, self.fps, matte=self.matte, level=self.level)
+        return solve(self.tracks, s, self.W, self.H, self.t, self.fps, matte=self.matte, level=self.level,
+                     slide=slide and varies(self.tracks, self.comp.get("duration_us") or 0, self.matte))
 
     def time_of(self, c):
         """The time of layer c the playhead is at (the nearest it has)."""
@@ -483,7 +535,7 @@ def places(root, level, gid):
     from . import edit
     if not on(edit.find(level, gid)[1].get("compound")):
         return {}
-    return Home(root, level, gid, getattr(_here, "at", 0), own=True).solve()[0]
+    return Home(root, level, gid, getattr(_here, "at", 0), own=True).solve(slide=True)[0]
 
 
 @contextmanager
@@ -546,6 +598,7 @@ def add(root, level, cid, t_us):
         pad = [round(max(0.0, v), 3) for v in (t - T, R - r, B - b, l - L)]
         back["layout"].update(absolute=True, w="fill", h="fill")
     comp["auto_layout"] = dict(autolayout.DEFAULT, basis=OWN, pad=pad, align=["start", "start"], size=["hug", "hug"],
+                               slide_us=layoutslide.DEFAULT_US, early=True,
                                at=[round(l - pad[3], 3), round(t - pad[0], 3)])
     if home.level:                                            # (its canvas becomes the frame: what shows it stays where it is seen)
         x, y = comp["auto_layout"].pop("at")
@@ -611,7 +664,7 @@ def change(root, level, cid, key, v, t_us):
 def remove(root, level, cid, t_us):
     """移除自動排版: the layers stay where they are at the playhead."""
     home = Home(root, level, cid, t_us, own=True)
-    placed = home.solve()[0] if on(home.comp) else {}
+    placed = home.solve(slide=True)[0] if on(home.comp) else {}
     home.comp.pop("auto_layout", None)
     for tr in home.tracks:
         for c in tr["clips"]:
@@ -632,7 +685,7 @@ def change_layer(root, level, cid, key, v, t_us):
     own = c.setdefault("layout", {})
     if key == "absolute":
         if v:
-            release(c, home.solve()[0].get(cid), home.H)
+            release(c, home.solve(slide=True)[0].get(cid), home.H)
             c["layout"] = dict(own, absolute=True)
         else:
             own.pop("absolute", None)

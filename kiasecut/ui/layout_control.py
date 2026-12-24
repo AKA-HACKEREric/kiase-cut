@@ -4,10 +4,11 @@ layoutfields.py's, KiaseDesign's too."""
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from .. import edit, layoutrun, project
+from .. import edit, layoutrun, layoutslide, project
 from ..i18n import N_, tr
 from .layoutfields import LayerFields, LayoutFields
 
+US = 1_000_000
 ADD, REMOVE, CHANGE = N_("加入自動排版"), N_("移除自動排版"), N_("自動排版")
 
 
@@ -16,6 +17,7 @@ class LayoutControl(QObject):
         super().__init__(win)
         self.win, self.inspector = win, inspector
         self.own = self.layer = None           # the fields of the form that is shown (LayoutFields, LayerFields), or None
+        self.slide = {}                        # the 補位動畫 rows: "slide_us", "slide_curve", "early"
         self.room = {}                         # "w" / "h": how big the layer counts (not a shape's: its own size is above)
         self.cid = None
         inspector.layout_control = self
@@ -65,7 +67,7 @@ class LayoutControl(QObject):
         """The rows of what is picked, into the inspector's form. section(title): a heading."""
         from .inspector import ComboBox
         self.own = self.layer = None
-        self.room = {}
+        self.room, self.slide = {}, {}
         got = self.shape(self.win.timeline.selected_clips())
         if got is None:
             return
@@ -78,6 +80,7 @@ class LayoutControl(QObject):
                 self.own = LayoutFields(self._spin(self.change), combo=ComboBox)
                 self.own.changed.connect(self.change)
                 form.addRow(self.own)
+                self._build_slide(form, ComboBox)
             form.addRow("", b)
             self.inspector.widgets["layout_button"] = b
         if child:
@@ -95,6 +98,24 @@ class LayoutControl(QObject):
                     lay.addWidget(box, 1)
                 form.addRow(tr("佔的大小"), row)
 
+    def _build_slide(self, form, combo):
+        """補位動畫: how long what moves takes to its new place, along which curve, and when the others make room for a layer that comes."""
+        from .curvefield import CurveField
+        box, sp = self._spin(lambda key, v: self.change(key, round(v * US)))("slide_us", "", 0.0, 10.0, tr(" 秒"))
+        sp.setDecimals(2)
+        sp.setSingleStep(0.05)
+        form.addRow(tr("動畫長度"), box)
+        curve = CurveField(compact=True)
+        curve.changed.connect(lambda keys: self.change("slide_curve", keys))
+        form.addRow(QLabel(tr("緩動曲線")))
+        form.addRow(curve)
+        early = combo()
+        early.addItem(tr("提早讓位"), True)
+        early.addItem(tr("出現時才讓"), False)
+        early.activated.connect(lambda i: self.change("early", early.itemData(i)))
+        form.addRow(tr("新圖層進場"), early)
+        self.slide = {"slide_us": sp, "slide_curve": curve, "early": early}
+
     def show(self, clips):
         """Fill the rows in from the selected clip."""
         self.cid = clips[0]["id"] if len(clips) == 1 else None
@@ -103,7 +124,12 @@ class LayoutControl(QObject):
         c = clips[0]
         if self.own is not None:
             comp = c.get("compound") or {}
-            self.own.fill(comp.get("auto_layout") or {}, project.is_group(c))
+            s = comp.get("auto_layout") or {}
+            self.own.fill(s, project.is_group(c))
+            if not self.slide["slide_us"].hasFocus():
+                self.slide["slide_us"].show_value(layoutslide.length(s) / US)
+            self.slide["slide_curve"].set_value(s.get("slide_curve") or layoutslide.EASE)
+            self.slide["early"].setCurrentIndex(0 if s.get("early") else 1)
         if self.layer is not None:
             own = c.get("layout") or {}
             self.layer.fill(own)

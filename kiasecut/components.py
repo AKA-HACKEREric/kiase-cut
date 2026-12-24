@@ -588,7 +588,7 @@ def _content(c, t, names=None):
         if comp.get("static") and at:
             tracks = _stretch(tracks, int(at) + curves.US)
         if layoutrun.on(comp):
-            tracks, size = layoutrun.component(comp, tracks, at, textvars.rate(), names)
+            tracks, size = layoutrun.component(comp, tracks, at, textvars.rate(), names, slide=runs)
         else:
             tracks, size = autolayout.laid_out(comp, tracks, at, textvars.rate())
     if size is not None:                             # (bigger or smaller, at the scale it has: fit_as - render.draw_clip)

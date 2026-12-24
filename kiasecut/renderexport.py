@@ -205,7 +205,8 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
         raise RuntimeError(tr("找不到 ffmpeg"))
     spec = dict({"format": formats.DEFAULT, "audio": True}, **(spec or {}))
     fmt = formats.get(spec["format"])
-    view = dict(proj, fps=float(fps), width=proj["width"], height=proj["height"])
+    # (play_fps: the project's own frames; unwritten: nothing writes into the clips meanwhile, what is worked out of them is kept)
+    view = dict(proj, fps=float(fps), play_fps=proj.get("play_fps") or proj.get("fps"), unwritten=True, width=proj["width"], height=proj["height"])
     if (fmt.audio and (spec["audio"] or not fmt.has_video) or spec.get("stems")) and soundfx.used(view) and dsp.error():
         raise RuntimeError(tr("這個專案用了聲音效果，但聲音效果函式庫無法使用，匯出的聲音會不對。\n{v}").format(v=dsp.error()))
     cache = cache_dir or os.path.dirname(out)

@@ -136,7 +136,7 @@ from PySide6.QtGui import (QFontMetricsF, QColor, QCursor, QFontMetrics, QGuiApp
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QFrame, QInputDialog, QLineEdit,
                                QPlainTextEdit, QTextEdit, QWidget)
 
-from .. import assets, camera, components, curves, edit, fonts, gizmos, layoutrun, masks, mesh3d, nodegraph, project, render, shortcuts, sharedgl, textlayout, textvars
+from .. import assets, camera, components, curves, edit, fonts, gizmos, layoutrun, layoutslide, masks, mesh3d, nodegraph, project, render, shortcuts, sharedgl, textlayout, textvars
 from ..i18n import N_, tr
 from .. import theme
 from . import escapekey
@@ -424,6 +424,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self._snap_memo = {}               # kind -> (the others, what else they were made from, the snap targets): _snap_targets
         self._track_boxes = {}             # (boxes_stamp given) id(track) -> (the track, what its boxes were made from, its boxes)
         self._kids = ((None, None), {}, {})  # (boxes_stamp given) ((stamp, time), {group's key: (its tracks, its boxes)}, {id(tracks): (tracks, the ids in them)})
+        self._laid = (None, layoutslide.Kept())      # (... the stamp, what the 自動排版 are at each frame)
         self._digests = (None, {})         # (... the stamp, {id(track): (the track, its content's digest)} while it stays)
         self.track_digest = None           # (boxes_stamp given) track_digest(track) -> its digest (layerpictures.digest) while the
         #                                    document stays the same, or None (not told): a canvas that keeps them shares them
@@ -1886,6 +1887,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             stamp = self.boxes_stamp()
             if self._digests[0] != stamp or len(self._digests[1]) > 50000:
                 self._digests = (stamp, {})
+            if self._laid[0] != stamp:
+                self._laid = (stamp, layoutslide.Kept())
             if self._kids[0] != (stamp, self.t_us):       # (a group's boxes: kept for this state and time only)
                 self._kids = ((stamp, self.t_us), {}, self._kids[2] if self._kids[0][0] == stamp else {})
         kids_kept, inside = (self._kids[1], self._kids[2]) if kept is not None else (None, None)
@@ -1933,7 +1936,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                         if got is not None and got[0] is c["tracks"]:
                             kids = got[1]
                         else:
-                            with textvars.viewing_as(True):         # (自動排版: where it has them at this moment)
+                            with textvars.viewing_as(True), layoutslide.keeping(self._laid[1] if kept is not None else None, fps):         # (自動排版: where it has them at this moment)
                                 laid = layoutrun.shown(c, self.W, self.H, inner_t, fps)
                             kids = boxes(laid, inner_t, lock, gxf * xf if xf is not None else gxf, c)
                             if memo is not None:

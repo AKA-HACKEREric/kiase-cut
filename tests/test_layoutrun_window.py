@@ -2,6 +2,7 @@
 layers are drawn at the playhead."""
 import os
 import sys
+import tempfile
 import time
 import unittest
 
@@ -192,6 +193,30 @@ class SectionTests(WindowTests):
         self.assertEqual(round(was[1][0] - self.ext(ids[0])[0]), 90)
         self.rows.layer.changed.emit("absolute", False)
         self.assertEqual((self.ext(ids[1]), self.ext(ids[0])), was)
+
+    def test_the_slide(self):
+        gid, _ids = self.three()
+        self.rows.add([gid])
+        self.pick(gid)
+        s = lambda: self.clip(gid)["compound"]["auto_layout"]
+        f = self.rows.slide
+        self.assertEqual((f["slide_us"].value(), f["early"].currentData()), (0.3, True))
+        f["slide_us"].edited.emit(0.5)
+        f["early"].activated.emit(1)
+        keys = [[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0, 0.0, 0.0]]
+        n = len(self.win.history.undo_stack)
+        f["slide_curve"].changed.emit(keys)
+        f["slide_curve"].changed.emit([keys[0], [0.5, 0.9, 0.0, 0.0, 0.0, 0.0], keys[1]])
+        self.assertEqual(len(self.win.history.undo_stack), n + 1)                # (a drag of it: one step)
+        self.assertEqual((s()["slide_us"], s()["early"], len(s()["slide_curve"])), (500_000, False, 3))
+        path = os.path.join(tempfile.mkdtemp(), "a.kiasecut.json")
+        project.save(self.win.proj, path)
+        self.assertEqual(edit.find(project.load(path), gid)[1]["compound"]["auto_layout"], s())
+        self.win.timeline.set_selection({gid}, gid)
+        self.win.do_copy()
+        self.win.do_paste()
+        copies = [c for t in self.win.container()["tracks"] for c in t["clips"] if project.is_group(c)]
+        self.assertEqual([c["compound"]["auto_layout"] for c in copies], [s(), s()])
 
     def test_its_position_is_shown_from_its_place(self):
         gid, ids = self.three()
