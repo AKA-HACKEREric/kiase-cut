@@ -3570,6 +3570,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
 
     def on_preview_moves(self, moves):
         """Several clips dragged together on the canvas ({clip id: {x, y}}): one edit."""
+        self.sync.cancel("preview", but=moves)              # (dragged with them, but an 自動排版 places them: back to where it has them)
         times = self.clip_times(moves)
         if self.take_commit(self.move_items(moves), "preview"):
             return

@@ -125,9 +125,10 @@ class LiveSync(QObject):
     def release(self, names):
         self.holds.release(names)
 
-    def cancel(self, source):
-        """A source gave its change up: its values are the project's again, and nothing of them is recorded."""
-        gone = set(self.holds.release_source(source))
+    def cancel(self, source, but=()):
+        """A source gave its change up: its values are the project's again, and nothing of them is recorded. but: the ids of
+        clips whose values it goes on with."""
+        gone = set(self.holds.release_source(source, but))
         if gone & self.session:
             self.session -= gone
             for n in gone:

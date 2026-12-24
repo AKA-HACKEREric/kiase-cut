@@ -242,6 +242,36 @@ class SectionTests(WindowTests):
         self.assertEqual(len(self.win.history.undo_stack), n)
         self.assertFalse(self.win.sync.holds.values)
 
+    def test_dragged_together_with_a_layer_outside(self):
+        """Let go, the one the layout places is drawn in its place again, not where it was dragged to."""
+        ids = self.plain(*[lambda p, w=w: shape(p, w, 50, x=w / 200) for w in (100, 80, 60)], lambda p: shape(p, 90, 50, x=-0.4, y=-0.5))
+        free = ids.pop()
+        self.win.make_group(ids)
+        gid = edit.layer_parent(self.win.container(), ids[0])
+        self.pick(gid)
+        self.rows.add([gid])
+        was, other = self.ext(ids[1]), self.ext_of_level(free)
+        pv = self.win.preview
+        self.pick(ids[1], free)
+        r = pv._rect()
+        at = lambda q: QPointF(r.x() + q.x() / W * r.width(), r.y() + q.y() / H * r.height())
+        send = lambda kind, q, held: QApplication.sendEvent(pv, QMouseEvent(kind, at(q), pv.mapToGlobal(at(q)), Qt.LeftButton, held, Qt.NoModifier))
+        a = QPointF((was[0] + was[1]) / 2, (was[2] + was[3]) / 2)
+        send(QEvent.MouseButtonPress, a, Qt.LeftButton)
+        for dx in (60, 140, 200):
+            send(QEvent.MouseMove, a + QPointF(dx, 0), Qt.LeftButton)
+        self.assertAlmostEqual(self.boxes_of(ids[1]).cx, a.x() + 200, delta=1.5)            # (it goes along while it is dragged)
+        send(QEvent.MouseButtonRelease, a + QPointF(200, 0), Qt.NoButton)
+        wait()
+        self.assertFalse(self.win.sync.holds.values)
+        self.assertFalse(self.win.snapshot(shared=True).get("laying"))
+        self.assertEqual(self.ext(ids[1]), was)
+        self.assertAlmostEqual(self.boxes_of(ids[1]).cx, a.x(), delta=0.1)
+        self.assertAlmostEqual(self.ext_of_level(free)[0], other[0] + 200, delta=1.5)       # (the one outside stays where it was put)
+        n = len(self.win.history.undo_stack)
+        self.win.do_undo()                                                                  # (one step)
+        self.assertEqual((self.ext_of_level(free), len(self.win.history.undo_stack)), (other, n - 1))
+
     def test_turned_into_something_else_it_is_taken_away(self):
         """畫布：自己的大小, 轉回複合片段, a group put back from the Library: each says so, and its layers can be moved again."""
         said = "自動排版已移除，圖層留在原來的位置（可以復原）"

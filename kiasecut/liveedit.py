@@ -86,8 +86,9 @@ class Holds:
     def release(self, names):
         return [n for n in names if self.values.pop(n, None) is not None]
 
-    def release_source(self, source):
-        return self.release([n for n, h in self.values.items() if h.source == source])
+    def release_source(self, source, but=()):
+        """but: the ids of clips whose values stay held."""
+        return self.release([n for n, h in self.values.items() if h.source == source and n[0] not in but])
 
     def clear(self):
         self.values.clear()
