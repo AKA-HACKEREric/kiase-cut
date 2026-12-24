@@ -184,15 +184,18 @@ class LayoutControl(QObject):
 
     def add(self, ids):
         """加入自動排版: to the one group or component picked, else to a new group of the clips picked."""
-        ids = list(ids)
+        ids, told = list(ids), {}
 
         def fn(root, level, t):
             picked = [edit.find(level, cid)[1] for cid in ids]
             if len(picked) == 1 and layoutrun.can_have(picked[0]):
                 return layoutrun.add(root, level, picked[0]["id"], t)
-            c = layoutrun.add(root, level, edit.make_group(root, level, ids)["id"], t)
+            c = layoutrun.add(root, level, edit.make_group(root, level, ids, told=told)["id"], t)
             return grouppivot.place(root, level, c["id"], t)         # (its layers have gone to their places in the layout)
-        return self._apply(ADD, fn, select=lambda c: c["id"])
+        got = self._apply(ADD, fn, select=lambda c: c["id"])
+        if got is not None:
+            self.win.group_sound.say(told)
+        return got
 
     def remove(self):
         cid = self.cid
