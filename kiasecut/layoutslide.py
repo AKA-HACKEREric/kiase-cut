@@ -302,11 +302,16 @@ def rects(tracks, s, W, H, u, fps, names=None, matte=None, level=False):
     return run_of(tracks, s, W, H, u, fps, names, matte, level).rects_at(u, fps)
 
 
+def slides(comp):
+    """Whether what the layout of compound comp places slides to its place."""
+    return layoutrun.on(comp) and length(comp["auto_layout"]) > 0
+
+
 def moving(comp):
     """[(from, to)] us of compound comp's own time in which its layers may be sliding because one came or went."""
-    s = comp.get("auto_layout") or {}
-    if not layoutrun.on(comp) or not length(s):
+    if not slides(comp):
         return []
+    s = comp["auto_layout"]
     long, out = length(s) + curves.US / 24, []             # (a frame more: the slide ends between two)
     for _tr, c in layoutrun._layers(comp.get("tracks") or (), comp.get("matte")):
         if layoutrun.in_flow(c):

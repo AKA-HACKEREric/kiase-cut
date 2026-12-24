@@ -301,6 +301,8 @@ def _clip_parts(c, s, e, fps, seen):
     if components.is_component(comp) or c.get("params"):
         return [(s, e, False)]                       # (a component's own values: worked into its layers as it is drawn)
     tracks = comp.get("tracks") or []
+    if _ctx["apart"] and layoutslide.slides(comp) and any(k.get("id") in _ctx["apart"] for k in project.walk_clips(tracks)):
+        return [(s, e, False)]                       # (補位動畫: what is beside those words goes on moving after they have changed)
     if comp.get("static"):                           # (讀取時間: drawn afresh at its own time, its layers lasting as long as it plays)
         if components.swings(comp):
             return [(s, e, False)]
