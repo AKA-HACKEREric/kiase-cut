@@ -1,13 +1,14 @@
 # KiaseLive（原型）
 
 在 OBS 裡做動態畫面：加一個 KiaseLive 來源，就會打開它的編輯器（精簡版的 KiaseCut），改完約半秒後直接出現在 OBS。畫面是透明的，
-疊在其他來源上。目前只有 Windows，只有畫面，沒有聲音。
+疊在其他來源上。Windows 和 Linux（含 Flatpak 的 OBS），只有畫面，沒有聲音。
 
 - `plugin/`：OBS 插件（C）。只負責顯示，不畫任何東西。
 - `helper.py`、`show.py`：隱藏的程式，用 KiaseCut 的核心畫畫面。每個來源一個，由插件啟動，OBS 關了它就關。
 - `editor.py`、`window.py`：編輯器，另一個程式：KiaseCut 的「製圖」頁（圖層、屬性、節點），沒有時間線、匯出和開別的專案。每個專案只會開一個。
 - `scenes.py`：專案裡的場景。`pack.py`：場景的匯出和匯入。`texts.py`：只有 KiaseLive 有的字的英文。
 - `wire.py`、`plugin/wire.h`：兩邊之間的共享記憶體。兩個檔案要一起改，並把 `VERSION` 加一。
+- `plugin/plat.h`：Windows 和 Linux 不一樣的地方（共享記憶體、啟動 helper 和編輯器、叫醒 helper）。
 - `feeds.py`、`share.py`、`plugin/feeds.c`、`plugin/feeds.h`：反方向，OBS 自己的來源給場景用（OBS 物件）。`feeds.py` 和 `feeds.h` 也要一起改。
 
 ## 怎麼運作
@@ -43,11 +44,14 @@
 - 比 OBS 直接顯示它慢 6 格（60 fps 時 0.1 秒）：OBS 畫好、下一格交出來、helper 再提前 4 格畫。要對嘴的鏡頭，把麥克風在 OBS「進階音訊
   屬性」的同步偏移加 100 ms。
 - 畫面放在顯示卡的共用貼圖裡，不經過電腦的記憶體。打不開時（OBS 用另一張顯示卡、沒有 OpenGL）才經記憶體傳，helper.log 會寫原因。
+  Linux 還沒有共用貼圖，一律經記憶體傳。
 - 靠 OBS 的識別碼找來源，找不到再用名稱找，所以 `.klive` 帶到別台電腦後，有同名的來源就會接上。
 - 找不到來源時，在 OBS 裡那一塊是透明的；在編輯器和 KiaseCut 裡是一塊寫著名稱的深色面板，匯出影片也是。
 - 比 OBS 畫布大的來源縮到畫布大小。一個場景最多 8 個不同來源，全部加起來最多 16 個。KiaseLive 自己的來源不能選。
 
 ## 編譯和安裝
+
+### Windows
 
 需要 Visual Studio 2022（C++），和跟你的 OBS 同版本的 OBS 原始碼（只用到標頭檔）：
 
@@ -57,6 +61,20 @@
 
 裝好後在 OBS 的「來源」加入 KiaseLive，編輯器會自己打開；之後要改，按來源設定裡的「用 KiaseLive 編輯」。
 移除：`install-to-obs.bat remove`。
+
+### Linux
+
+需要 gcc 或 clang，和 OBS 的標頭檔：Flatpak 的 OBS 自己帶著；系統套件的 OBS 要另外裝 `simde`。
+
+    kiaselive/plugin/build.sh
+    kiaselive/plugin/install-to-obs.sh
+
+裝到使用者自己的插件資料夾（Flatpak 的 OBS 是 `~/.var/app/com.obsproject.Studio/config/obs-studio/plugins/kiaselive`，系統的是
+`~/.config/obs-studio/plugins/kiaselive`），兩種都有就都裝。移除：`install-to-obs.sh remove`。
+
+Flatpak 的 OBS 關在沙盒裡，看不到 KiaseCut 的 Python，所以 helper 和編輯器是用 `flatpak-spawn --host` 在沙盒外面啟動的（Flathub 的
+OBS 本來就有這個權限），共享記憶體放在兩邊都看得到的 `$XDG_RUNTIME_DIR/app/com.obsproject.Studio`；不是 Flatpak 時放在 `/dev/shm`。
+OBS 當掉會把這些檔留下（一個 1080p 的來源約 50 MB），下次開 OBS 時插件會清掉。
 
 記錄：OBS 的記錄檔（`[KiaseLive]` 開頭，每 600 格一行統計），和 OBS 設定資料夾的 `plugin_config\kiaselive\helper.log`。
 

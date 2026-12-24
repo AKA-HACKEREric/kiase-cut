@@ -2,15 +2,16 @@
  * editor asks for is drawn into a texture that other programs can open, however many ask; the readers are told a frame later, when the
  * graphics card is done with it. Nothing goes through the computer's memory: on a slow bus a 1080p picture takes 4 ms each way. Only for a
  * reader that cannot open the textures (another graphics card, no OpenGL) it is read back into shared memory (feeds.h). Nobody asks:
- * nothing is drawn, and the source is not kept awake.
+ * nothing is drawn, and the source is not kept awake. Without Direct3D 11 (Linux) there are no such textures yet: always through memory.
  *
  * All of it runs on OBS's graphics thread, in its tick. Readers are never waited for.
  *
  * Copyright (C) 2026 KIASENOLO. GPL-3.0 (LICENSE); built against OBS Studio's libobs (GPL-2.0-or-later). */
-#include <stdio.h>
 #define COBJMACROS
-#include <windows.h>
+#include "plat.h"
+#ifdef _WIN32
 #include <d3d11.h>
+#endif
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <util/platform.h>
@@ -29,14 +30,14 @@ struct feed {
 	uint64_t wanted; /* when it was asked for last */
 	uint64_t looked;
 	obs_weak_source_t *source;
-	HANDLE map;
+	struct plat_mem map;
 	struct klo_pictures *out;
 	uint32_t serial, max_w, max_h;
 	gs_texrender_t *render;
 	gs_texture_t *tex[KLO_SLOTS]; /* what the slots of out are in */
 	gs_stagesurf_t *stage[KLO_SLOTS];
 	uint32_t width, height, ring;
-	ID3D11Query *done;
+	void *done; /* Direct3D 11: asked whether the graphics card has drawn it (ID3D11Query) */
 	bool under_way, staged, pixels;
 	uint64_t frame; /* the one told last */
 	bool empty; /* told that it shows nothing */
@@ -62,7 +63,7 @@ static const char *TO_SRGB_ALPHA =
 
 static gs_effect_t *to_srgb;
 static bool no_effect;
-static HANDLE board_map;
+static struct plat_mem board_map;
 static struct klo_board *board;
 static struct feed feeds[KLO_FEEDS];
 static uint32_t beats[KLO_CLIENTS], serial, rings;
@@ -114,10 +115,10 @@ static void write_list(void)
 	const char *json = obs_data_get_json(all);
 	const size_t n = json ? strlen(json) : 0;
 	if (n && n < KLO_LIST && (board->list_bytes != n || memcmp(board->list, json, n) != 0)) {
-		InterlockedIncrement((volatile LONG *)&board->list_seq);
+		bump32(&board->list_seq);
 		memcpy(board->list, json, n + 1);
 		board->list_bytes = (uint32_t)n;
-		InterlockedIncrement((volatile LONG *)&board->list_seq);
+		bump32(&board->list_seq);
 	}
 	obs_data_array_release(sources);
 	obs_data_release(all);
@@ -128,13 +129,13 @@ static void write_list(void)
 static void tell_entry(int i)
 {
 	struct klo_feed *e = &board->feed[i];
-	InterlockedIncrement((volatile LONG *)&e->seq);
+	bump32(&e->seq);
 	e->serial = feeds[i].used ? feeds[i].serial : 0;
 	if (feeds[i].used)
 		e->what = feeds[i].what;
 	else
 		memset(&e->what, 0, sizeof(e->what));
-	InterlockedIncrement((volatile LONG *)&e->seq);
+	bump32(&e->seq);
 }
 
 static void let_go(struct feed *f)
@@ -151,6 +152,101 @@ static void let_go(struct feed *f)
 	f->source = NULL;
 }
 
+/* ---- Direct3D 11: textures other programs can open, and whether the graphics card is done with one ------------------------ */
+
+#ifdef _WIN32
+#define SHARED GS_SHARED_TEX
+
+static ID3D11DeviceContext *d3d_context(void)
+{
+	ID3D11DeviceContext *context = NULL;
+	if (gs_get_device_type() == GS_DEVICE_DIRECT3D_11)
+		ID3D11Device_GetImmediateContext((ID3D11Device *)gs_get_device_obj(), &context);
+	return context;
+}
+
+static void d3d_release(ID3D11DeviceContext *d3d)
+{
+	if (d3d)
+		ID3D11DeviceContext_Release(d3d);
+}
+
+static void query_make(struct feed *f)
+{
+	if (gs_get_device_type() == GS_DEVICE_DIRECT3D_11) {
+		const D3D11_QUERY_DESC query = {.Query = D3D11_QUERY_EVENT};
+		ID3D11Device_CreateQuery((ID3D11Device *)gs_get_device_obj(), &query, (ID3D11Query **)&f->done);
+	}
+}
+
+static void query_drop(struct feed *f)
+{
+	if (f->done)
+		ID3D11Query_Release((ID3D11Query *)f->done);
+	f->done = NULL;
+}
+
+/* The picture under way is not drawn yet. */
+static bool query_behind(struct feed *f, ID3D11DeviceContext *d3d)
+{
+	return f->done && d3d && ID3D11DeviceContext_GetData(d3d, (ID3D11Asynchronous *)f->done, NULL, 0, 0) == S_FALSE;
+}
+
+static void query_end(struct feed *f, ID3D11DeviceContext *d3d)
+{
+	if (f->done && d3d)
+		ID3D11DeviceContext_End(d3d, (ID3D11Asynchronous *)f->done);
+}
+
+static uint64_t shared_handle(struct feed *f, int n)
+{
+	return f->done ? gs_texture_get_shared_handle(f->tex[n]) : 0; /* (without Direct3D 11: only in memory) */
+}
+#else
+#define SHARED 0
+typedef void ID3D11DeviceContext;
+
+static ID3D11DeviceContext *d3d_context(void)
+{
+	return NULL;
+}
+
+static void d3d_release(ID3D11DeviceContext *d3d)
+{
+	UNUSED_PARAMETER(d3d);
+}
+
+static void query_make(struct feed *f)
+{
+	UNUSED_PARAMETER(f);
+}
+
+static void query_drop(struct feed *f)
+{
+	UNUSED_PARAMETER(f);
+}
+
+static bool query_behind(struct feed *f, ID3D11DeviceContext *d3d)
+{
+	UNUSED_PARAMETER(f);
+	UNUSED_PARAMETER(d3d);
+	return false;
+}
+
+static void query_end(struct feed *f, ID3D11DeviceContext *d3d)
+{
+	UNUSED_PARAMETER(f);
+	UNUSED_PARAMETER(d3d);
+}
+
+static uint64_t shared_handle(struct feed *f, int n)
+{
+	UNUSED_PARAMETER(f);
+	UNUSED_PARAMETER(n);
+	return 0;
+}
+#endif
+
 /* (in the graphics context) */
 static void drop_graphics(struct feed *f)
 {
@@ -160,9 +256,7 @@ static void drop_graphics(struct feed *f)
 		gs_texture_destroy(f->tex[i]); /* (a reader that has it open keeps it) */
 		f->tex[i] = NULL;
 	}
-	if (f->done)
-		ID3D11Query_Release(f->done);
-	f->done = NULL;
+	query_drop(f);
 	f->under_way = false;
 	f->width = f->height = 0;
 }
@@ -176,10 +270,7 @@ static void end_feed(int i)
 	let_go(f);
 	drop_graphics(f);
 	gs_texrender_destroy(f->render);
-	if (f->out)
-		UnmapViewOfFile(f->out);
-	if (f->map)
-		CloseHandle(f->map);
+	plat_mem_end(&f->map);
 	memset(f, 0, sizeof(*f));
 	tell_entry(i);
 }
@@ -188,16 +279,13 @@ static bool begin_feed(int i, const struct klo_want *what, uint64_t now, uint32_
 {
 	struct feed *f = &feeds[i];
 	const uint64_t bytes = (uint64_t)width * height * 4, size = KLO_PIXELS + KLO_SLOTS * bytes;
-	wchar_t name[96];
+	char name[PLAT_NAME];
 	memset(f, 0, sizeof(*f));
 	f->serial = ++serial;
-	swprintf(name, 96, L"KiaseLive-%lu-feed-%u", GetCurrentProcessId(), f->serial);
-	f->map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, (DWORD)(size >> 32), (DWORD)size, name);
-	f->out = f->map ? MapViewOfFile(f->map, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
+	snprintf(name, PLAT_NAME, "KiaseLive-%lu-feed-%u", plat_id(), f->serial);
+	f->out = plat_mem_make(&f->map, name, size);
 	if (!f->out) {
-		say(LOG_ERROR, "no shared memory of %llu bytes for '%s' (error %lu)", size, what->name, GetLastError());
-		if (f->map)
-			CloseHandle(f->map);
+		say(LOG_ERROR, "no shared memory of %llu bytes for '%s' (error %lu)", (unsigned long long)size, what->name, plat_error());
 		memset(f, 0, sizeof(*f));
 		return false;
 	}
@@ -224,7 +312,7 @@ static void hand_over(struct feed *f, uint32_t width, uint32_t height)
 	uint8_t *to = (uint8_t *)f->out + KLO_PIXELS + n * (size_t)f->out->slot_bytes, *pixels;
 	const uint32_t row = width * 4;
 	uint32_t line;
-	InterlockedIncrement64((volatile LONG64 *)&s->seq);
+	bump64(&s->seq);
 	s->pixels = 0;
 	if (width && f->staged && gs_stagesurface_map(f->stage[n], &pixels, &line)) {
 		for (uint32_t y = 0; y < height; y++)
@@ -234,10 +322,10 @@ static void hand_over(struct feed *f, uint32_t width, uint32_t height)
 	}
 	s->width = width;
 	s->height = height;
-	s->handle = width && f->done ? gs_texture_get_shared_handle(f->tex[n]) : 0; /* (without Direct3D 11: only in memory) */
+	s->handle = width ? shared_handle(f, n) : 0;
 	s->ring = f->ring;
 	s->frame = f->frame;
-	InterlockedIncrement64((volatile LONG64 *)&s->seq);
+	bump64(&s->seq);
 	f->empty = !width;
 	f->under_way = false;
 }
@@ -311,14 +399,6 @@ static bool with_srgb_alpha(struct feed *f, gs_texture_t *to)
 	return true;
 }
 
-static ID3D11DeviceContext *d3d_context(void)
-{
-	ID3D11DeviceContext *context = NULL;
-	if (gs_get_device_type() == GS_DEVICE_DIRECT3D_11)
-		ID3D11Device_GetImmediateContext((ID3D11Device *)gs_get_device_obj(), &context);
-	return context;
-}
-
 static bool make_textures(struct feed *f, uint32_t width, uint32_t height)
 {
 	drop_graphics(f);
@@ -326,14 +406,11 @@ static bool make_textures(struct feed *f, uint32_t width, uint32_t height)
 	f->height = height;
 	f->ring = ++rings;
 	for (int i = 0; i < KLO_SLOTS; i++) { /* (GS_RGBA has no type of its own: OpenGL would not open it) */
-		f->tex[i] = gs_texture_create(width, height, GS_RGBA_UNORM, 1, NULL, GS_RENDER_TARGET | GS_SHARED_TEX);
+		f->tex[i] = gs_texture_create(width, height, GS_RGBA_UNORM, 1, NULL, GS_RENDER_TARGET | SHARED);
 		if (!f->tex[i])
 			return false;
 	}
-	if (gs_get_device_type() == GS_DEVICE_DIRECT3D_11) {
-		const D3D11_QUERY_DESC query = {.Query = D3D11_QUERY_EVENT};
-		ID3D11Device_CreateQuery((ID3D11Device *)gs_get_device_obj(), &query, &f->done);
-	}
+	query_make(f);
 	return true;
 }
 
@@ -350,7 +427,7 @@ static void draw_feed(struct feed *f, uint64_t now, ID3D11DeviceContext *d3d)
 		obs_source_release(source);
 		return;
 	}
-	if (f->under_way && f->done && d3d && ID3D11DeviceContext_GetData(d3d, (ID3D11Asynchronous *)f->done, NULL, 0, 0) == S_FALSE) {
+	if (f->under_way && query_behind(f, d3d)) {
 		obs_source_release(source); /* the graphics card is behind: this frame is left out */
 		return;
 	}
@@ -386,8 +463,8 @@ static void draw_feed(struct feed *f, uint64_t now, ID3D11DeviceContext *d3d)
 	f->staged = f->staged && f->stage[n];
 	if (f->staged)
 		gs_stage_texture(f->stage[n], f->tex[n]);
-	if (f->under_way && f->done && d3d)
-		ID3D11DeviceContext_End(d3d, (ID3D11Asynchronous *)f->done);
+	if (f->under_way)
+		query_end(f, d3d);
 	obs_source_release(source);
 
 	const uint32_t us = (uint32_t)((os_gettime_ns() - t) / 1000);
@@ -395,7 +472,7 @@ static void draw_feed(struct feed *f, uint64_t now, ID3D11DeviceContext *d3d)
 	f->longest = max(f->longest, us);
 	if (++f->n == STAT_FRAMES) {
 		say(LOG_INFO, "'%s' (%ux%u) for KiaseLive scenes: %u frames, %llu us each, longest %u us%s", f->what.name, cx, cy, f->n,
-		    f->total / f->n, f->longest, f->staged ? ", through memory" : "");
+		    (unsigned long long)(f->total / f->n), f->longest, f->staged ? ", through memory" : "");
 		f->n = f->longest = 0;
 		f->total = 0;
 	}
@@ -480,21 +557,20 @@ static void on_tick(void *unused, float seconds)
 			draw_feed(f, now, d3d);
 	}
 	gs_flush();
-	if (d3d)
-		ID3D11DeviceContext_Release(d3d);
+	d3d_release(d3d);
 	obs_leave_graphics();
 }
 
 void feeds_start(void)
 {
-	wchar_t name[96];
-	swprintf(name, 96, L"KiaseLive-%lu-obs", GetCurrentProcessId());
-	board_map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(struct klo_board), name);
-	board = board_map ? MapViewOfFile(board_map, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
+	char name[PLAT_NAME];
+	snprintf(name, PLAT_NAME, "KiaseLive-%lu-obs", plat_id());
+	board = plat_mem_make(&board_map, name, sizeof(struct klo_board));
 	if (!board) {
-		say(LOG_ERROR, "no shared memory for OBS's sources (error %lu)", GetLastError());
+		say(LOG_ERROR, "no shared memory for OBS's sources (error %lu)", plat_error());
 		return;
 	}
+	memset(board, 0, sizeof(*board)); /* (Windows gives it empty) */
 	board->version = KLO_VERSION;
 	board->magic = KLO_MAGIC;
 	obs_add_tick_callback(on_tick, NULL);
@@ -511,7 +587,6 @@ void feeds_stop(void)
 	gs_effect_destroy(to_srgb);
 	to_srgb = NULL;
 	obs_leave_graphics();
-	UnmapViewOfFile(board);
-	CloseHandle(board_map);
 	board = NULL;
+	plat_mem_end(&board_map);
 }

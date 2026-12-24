@@ -2,6 +2,8 @@
 
     python -m kiaselive.helper --map NAME --event NAME --parent PID [--log FILE]
 
+(--parent: what the plugin's memories are named by. Windows: OBS's process, which is watched. Elsewhere --event is not looked at.)
+
 It ends when OBS does, or when the plugin ends it. When it fails it says why in the memory's `message`, then leaves with code 3
 (starting it again as it is would not help); the plugin starts it again after anything else.
 """
@@ -21,11 +23,12 @@ FRAME, GONE, IDLE = range(3)
 
 
 class Waiter:
-    """Waits until the plugin wants another frame (FRAME), OBS is gone (GONE), or the time is up (IDLE). Windows only so far."""
+    """Waits until the plugin wants another frame (FRAME), OBS is gone (GONE), or the time is up (IDLE)."""
 
     def __init__(self, event, parent):
         if sys.platform != "win32":
-            raise RuntimeError("KiaseLive 目前只有 Windows 版")
+            self.k = self.handles = None
+            return
         k = self.k = C.WinDLL("kernel32", use_last_error=True)
         k.OpenEventW.restype = k.OpenProcess.restype = C.c_void_p
         k.OpenEventW.argtypes = [C.c_uint32, C.c_int, C.c_wchar_p]
@@ -37,8 +40,22 @@ class Waiter:
             raise RuntimeError("OBS 已經關了")
 
     def wait(self, ms):
+        if self.k is None:
+            return self._wait_pipe(ms)
         got = self.k.WaitForMultipleObjects(2, self.handles, 0, ms)
         return {0: GONE, 1: FRAME, 0x102: IDLE}.get(got, GONE)
+
+    @staticmethod
+    def _wait_pipe(ms):
+        """Not Windows: this program's input is a pipe from the plugin, which writes a byte for a frame; its end is OBS's (an OBS
+        from Flatpak has process numbers of its own, so its process cannot be watched from here)."""
+        import select
+        try:
+            if not select.select([0], [], [], ms / 1000)[0]:
+                return IDLE
+            return FRAME if os.read(0, 4096) else GONE
+        except (OSError, ValueError):
+            return GONE
 
 
 def tell(w, text):

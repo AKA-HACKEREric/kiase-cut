@@ -5,8 +5,14 @@ The plugin makes the memory and says which frame it will want (`want`); the help
 written, so a reader that finds it odd or changed simply keeps the picture it has. Pictures are RGBA8, premultiplied, top row first.
 
 The numbers are plain aligned 32 / 64 bit stores in the order written, which is all x86-64 needs. (ARM would need barriers.)
+
+Where the memory is: on Windows a mapping with a name. Elsewhere a file of that name in a folder that is kept in memory, /dev/shm, or
+the one the plugin names in KIASELIVE_SHM (an OBS from Flatpak sees another /dev/shm than the programs it starts: plugin/plat.h).
 """
 import ctypes as C
+import mmap
+import os
+import sys
 from multiprocessing import shared_memory
 
 MAGIC = 0x31564C4B                         # "KLV1"
@@ -46,6 +52,26 @@ def size(width, height):
     return PIXELS + SLOTS * width * height * 4
 
 
+class _File:
+    """A file in memory, as much like a SharedMemory as is used here."""
+
+    def __init__(self, path):
+        with open(path, "r+b") as f:
+            self.buf = mmap.mmap(f.fileno(), 0)
+        self.size = len(self.buf)
+
+    def close(self):
+        self.buf.close()
+
+
+def attach(name):
+    """The memory of that name, which another program made and takes away again. (Not SharedMemory outside Windows: Python would
+    delete the file when this program ends.)"""
+    if sys.platform == "win32":
+        return shared_memory.SharedMemory(name=name)
+    return _File(os.path.join(os.environ.get("KIASELIVE_SHM") or "/dev/shm", name))
+
+
 class Wire:
     """One side's view of the memory. name: it exists already (the plugin made it)."""
 
@@ -54,7 +80,7 @@ class Wire:
             w, h, fps_num, fps_den = create
             self.mem = shared_memory.SharedMemory(create=True, size=size(w, h))
         else:
-            self.mem = shared_memory.SharedMemory(name=name)
+            self.mem = attach(name)
         self.head = Header.from_buffer(self.mem.buf)
         h_ = self.head
         if create:

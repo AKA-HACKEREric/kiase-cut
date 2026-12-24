@@ -1,5 +1,5 @@
 @echo off
-rem Build kiaselive.dll (Windows, Visual Studio 2022 with C++).
+rem Build kiaselive.dll (Windows, Visual Studio 2022 with C++). Linux: build.sh.
 rem   build.bat OBS_SOURCE OBS_PROGRAM OUT
 rem OBS_SOURCE: OBS Studio's source of the version installed (its libobs headers), OBS_PROGRAM: the installed OBS's folder (its obs.dll
 rem is what the plugin links to), OUT: the folder everything is made in.

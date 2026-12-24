@@ -16,11 +16,12 @@ import os
 import sys
 import threading
 import time
-from multiprocessing import shared_memory
+import tempfile
 
 from PySide6.QtGui import QImage
 
 from .share import Opener
+from .wire import attach
 
 MAGIC, VERSION = 0x314F4C4B, 1             # "KLO1"
 CLIENTS, WANTS, FEEDS, SLOTS = 16, 8, 16, 3
@@ -88,19 +89,30 @@ class _Lock:
     """Only one reader at a time takes a place on the board."""
 
     def __init__(self, name):
-        self.k = C.WinDLL("kernel32") if sys.platform == "win32" else None
-        if self.k:
+        self.k = self.h = self.file = None
+        if sys.platform == "win32":
+            self.k = C.WinDLL("kernel32")
             self.k.CreateMutexW.restype = C.c_void_p
             self.h = C.c_void_p(self.k.CreateMutexW(None, 0, name))
+        else:
+            try:
+                self.file = open(os.path.join(tempfile.gettempdir(), "KiaseLive-board.lock"), "a+b")   # (one file for them all)
+            except OSError:                          # (then without: two that start in the same instant are rare)
+                pass
 
     def __enter__(self):
         if self.k:
             self.k.WaitForSingleObject(self.h, 2000)
+        elif self.file:
+            import fcntl
+            fcntl.flock(self.file, fcntl.LOCK_EX)
 
     def __exit__(self, *_):
         if self.k:
             self.k.ReleaseMutex(self.h)
             self.k.CloseHandle(self.h)
+        elif self.file:
+            self.file.close()                        # (which lets it go)
 
 
 class Shared:
@@ -135,7 +147,7 @@ class _Source:
     """The pictures of one source: its memory, and the newest one read."""
 
     def __init__(self, name):
-        self.mem = shared_memory.SharedMemory(name=name)
+        self.mem = attach(name)
         self.head = Pictures.from_buffer(self.mem.buf)
         if self.head.magic != MAGIC or self.head.version != VERSION:
             self.close()
@@ -212,7 +224,7 @@ class Reader:
         self.pixels_at = None                        # when a picture was last needed in memory
         self._stop = threading.Event()
         try:
-            self.mem = shared_memory.SharedMemory(name=f"KiaseLive-{self.pid}-obs")
+            self.mem = attach(f"KiaseLive-{self.pid}-obs")
         except OSError:
             return
         board = Board.from_buffer(self.mem.buf)
