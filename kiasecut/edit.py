@@ -16,7 +16,7 @@ import re
 import time
 import uuid
 
-from . import vfxtree, assets, clipstore, lengths, camera, components, curves, expr, fonts, fx, lfo, mapping, masks, nodegraph, project, rack, racklinks, soundfx, soundmeter, textanim, textlayout, textvars, transitions, viz
+from . import vfxtree, assets, clipstore, lengths, camera, components, curves, expr, fonts, fx, lfo, mapping, masks, nodegraph, project, rack, racklinks, soundfx, soundmeter, textanim, textlayout, textnodes, textvars, transitions, viz
 from .i18n import N_, tr
 
 MIN_US = 1_000_000 // 60          # a clip never gets shorter than one 60 fps frame
@@ -1389,6 +1389,7 @@ def remove_text_var(proj, clip_id, name):
         c["text"]["vars"] = vs
     else:
         (c.get("text") or {}).pop("vars", None)
+    textnodes.removed(c.get("text"), name)
     return c
 
 
@@ -1442,6 +1443,7 @@ def set_text_var(proj, clip_id, name, new_name=None, kind=None, decimals=None, f
                                                                                  else "") + "}",
             c["text"].get("content", ""))
         v["name"] = new_name
+        textnodes.renamed(c["text"], name, new_name)
     return v
 
 
@@ -1684,6 +1686,9 @@ def _effect(c, effect_id):
             if e.get("vfx") or e.get("graph"):
                 TOUCHED.append(e)
             return e
+    own = textnodes.of(c.get("text"))             # (文字節點: a text's own graph)
+    if own is not None and own["id"] == effect_id:
+        return own
     raise EditError("effect not found")
 
 
@@ -2928,7 +2933,7 @@ def _beat_lfos(level, clips):
     for c, s in clips:
         for x in of(c.get("expr")) + chain(c):
             yield x, s
-        for e in c.get("effects") or ():
+        for e in [*(c.get("effects") or ()), textnodes.of(c.get("text")) or {}]:
             if e.get("graph") and not e.get("vfx"):       # (a VFX Node's graph is shared by clips that start anywhere)
                 for node in e["graph"]["nodes"].values():
                     if node.get("type") == nodegraph.LFO and (node.get("lfo") or {}).get("beat_of"):
@@ -4368,9 +4373,36 @@ def add_effect(proj, clip_id, ref):
 # -- node graph effects (nodegraph.py) ---------------------------------------------------------------
 def _graph(c, effect_id):
     e = _effect(c, effect_id)
-    if e.get("filter") not in fx.GRAPHS:
+    if e.get("filter") not in fx.EDITED:
         raise EditError(tr("這不是節點效果"))
+    if e["filter"] == fx.TEXTFX:                         # (its parameters are the text's variables, as they are now)
+        e["graph"]["exposed"] = textnodes.exposed_of(c["text"])
     return e, e["graph"]
+
+
+def _of_text(e):
+    """Whether e is a text's own nodes: what an effect alone can have is refused there."""
+    return e["filter"] == fx.TEXTFX
+
+
+def _link_made(c, e, g, dst, socket):
+    """A link was just made into `socket` of node dst: what the node is set to follows what it brings."""
+    nodegraph.adapt_mix(g, e["params"], dst, socket)
+    if _of_text(e):
+        textnodes.link_made(c["text"], dst, socket)
+
+
+def set_text_nodes(proj, clip_id, on):
+    """文字節點 on or off; on for the first time: the words straight through. Off, the graph stays. Returns the nodes (None: it has none)."""
+    _, c = find(proj, clip_id)
+    if c["type"] != "text":
+        raise EditError("not a text clip")
+    if on and textnodes.of(c["text"]) is None:
+        c["text"]["nodes"] = textnodes.new(new_effect_id())
+    e = textnodes.of(c["text"])
+    if e is not None:
+        e["on"] = bool(on)
+    return e
 
 
 def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
@@ -4380,6 +4412,8 @@ def add_graph_node(proj, clip_id, effect_id, node, x=0.0, y=0.0):
     _, c = find(proj, clip_id)
     e, g = _graph(c, effect_id)
     inside = node.get("group")                           # (added while looking inside a group: it is a member)
+    if _of_text(e) and not textnodes.allows(node):
+        raise EditError(tr("文字節點裡不能新增這種節點"))
     if node["type"] == nodegraph.GROUP and node.get("vfx"):          # (a use of a VFX Node)
         return add_vfx_group(proj, clip_id, effect_id, node["vfx"], x, y, inside)
     if node["type"] == nodegraph.FILTER:
@@ -4520,6 +4554,8 @@ def group_graph_nodes(proj, clip_id, effect_id, ids, label=None):
     _, c = find(proj, clip_id)
     _, g = _graph(c, effect_id)
     e = _effect(c, effect_id)
+    if _of_text(e):
+        raise EditError(tr("文字節點裡還不能用群組"))
     try:
         gid = nodegraph.make_group(g, ids, label)
     except nodegraph.GraphError as exc:
@@ -4687,7 +4723,7 @@ def connect_graph(proj, clip_id, effect_id, src, dst, socket, out=None):
         nodegraph.connect(g, src, dst, socket, out or None)
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
-    nodegraph.adapt_mix(g, e["params"], dst, socket)
+    _link_made(c, e, g, dst, socket)
 
 
 def relink_graph(proj, clip_id, effect_id, src, dst, socket, out, old_dst, old_socket):
@@ -4699,7 +4735,7 @@ def relink_graph(proj, clip_id, effect_id, src, dst, socket, out, old_dst, old_s
         nodegraph.connect(g, src, dst, socket, out or None)
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
-    nodegraph.adapt_mix(g, e["params"], dst, socket)
+    _link_made(c, e, g, dst, socket)
 
 
 def set_effect_overscan(proj, clip_id, effect_id, value):
@@ -4761,6 +4797,8 @@ def expose_graph_param(proj, clip_id, effect_id, src, dst, socket):
     panel shows it) and is bound to that one. Returns its name."""
     _, c = find(proj, clip_id)
     e, g = _graph(c, effect_id)
+    if _of_text(e):
+        raise EditError(tr("變數在屬性面板的內容下面新增"))
     try:
         return nodegraph.expose(g, e["params"], src, dst, socket, e.get("sources"))
     except nodegraph.GraphError as exc:
@@ -4771,6 +4809,8 @@ def add_exposed_param(proj, clip_id, effect_id, kind, label=None):
     """The 參數 panel's 新增參數: a parameter of the effect made by hand, of type kind. Returns its name."""
     _, c = find(proj, clip_id)
     e, g = _graph(c, effect_id)
+    if _of_text(e):
+        raise EditError(tr("變數在屬性面板的內容下面新增"))
     try:
         return nodegraph.add_exposed(g, e["params"], kind, label)
     except nodegraph.GraphError as exc:
@@ -5035,7 +5075,7 @@ def insert_graph_node(proj, clip_id, effect_id, nid, src, dst, socket, out=None)
     except nodegraph.GraphError as exc:
         raise EditError(str(exc)) from exc
     for l in [l for l in g["links"] if l["to"] == nid]:
-        nodegraph.adapt_mix(g, e["params"], nid, l["socket"])
+        _link_made(c, e, g, nid, l["socket"])
 
 
 def add_graph_reroutes(proj, clip_id, effect_id, spots):
@@ -5107,14 +5147,16 @@ def paste_graph_nodes(proj, clip_id, effect_id, data, x=0.0, y=0.0, group=None):
     for n in data["nodes"].values():
         if n["type"] == nodegraph.FILTER:
             fx.get(n["ref"])
+        if _of_text(e) and not textnodes.allows(n):
+            raise EditError(tr("複製的節點裡有文字節點不能用的：{name}").format(name=textnodes.name_of(n)))
     here = group if (g["nodes"].get(group) or {}).get("type") == nodegraph.GROUP else None
     data = _adopt_trees(_root(proj), e, g, data, here)
     made = nodegraph.paste(g, data, x, y, here)
     nodegraph.repair_pairs(g, made)
     for old, new in made.items():
         for k, v in data["params"].items():
-            if k.startswith(old + "."):
-                e["params"][new + k[len(old):]] = copy.deepcopy(v)
+            if k.startswith(old + "."):                      # (a text's nodes have no keyframes: their first value)
+                e["params"][new + k[len(old):]] = copy.deepcopy(curves.value(v, 0) if _of_text(e) else v)
         if old in data["sources"]:
             e.setdefault("sources", {})[new] = copy.deepcopy(data["sources"][old])
     _fill_instances(_root(proj), e, made, data.get("values") or {})
@@ -5285,7 +5327,9 @@ def set_graph_viewer(proj, clip_id, effect_id, nid, out=""):
     there is none, beside the node) takes its picture from there. nid None: the preview node lets go. Exports
     never use it."""
     _, c = find(proj, clip_id)
-    g = _graph(c, effect_id)[1]
+    e, g = _graph(c, effect_id)
+    if _of_text(e):
+        raise EditError(tr("這個節點沒有圖可以預覽"))
     viewers = [i for i, n in g["nodes"].items() if n["type"] == nodegraph.VIEWER]
     if nid is None:
         g["links"] = [l for l in g["links"] if l["to"] not in viewers]

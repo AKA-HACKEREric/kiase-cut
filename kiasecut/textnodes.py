@@ -10,8 +10,6 @@ is made from text["vars"] (exposed_of) whenever it is asked for.
 A graph that cannot be worked out (a red link, nothing on the output) leaves the words as they are, and result() says why.
 Nothing here asks the computer's clock but a variable that does so itself (系統時間): it comes through as it is, its moment as
 seconds since 1970."""
-import copy
-
 from . import curves, fx, nodegraph as ng, nodemenu, textvars
 from .i18n import N_, tr
 from .nodegraph import kinds as K, validate, values
@@ -21,6 +19,7 @@ TYPES = {"number": "int", "float": "float", "color": "color", "time": "float", "
 FREE = (ng.INPUT, ng.PARAMS, ng.OUTPUT, ng.REROUTE, ng.FRAME, ng.STRING, ng.LFO)
 FILTERS = frozenset(nodemenu.placed(nodemenu.TEXT_ROOT)) | {ng.LOOP_IN, ng.LOOP_OUT}
 TIMED = frozenset("builtin:nodes/" + n for n in ("time", "str_date"))      # (what they give moves with the clip's time)
+TIME_FORMAT = "builtin:nodes/str_time"
 _made = {}                                   # id(a graph's nodes) -> (its nodes, links, what its variables are, the graph with them)
 
 
@@ -43,6 +42,10 @@ def allows(node):
     """Whether a text's graph may hold node: only what is worked out from the clip alone, the same each time."""
     t = node.get("type")
     return node.get("ref") in FILTERS if t == ng.FILTER else t in FREE
+
+
+def name_of(node):
+    return node.get("label") or tr(NAMES.get(node["type"]) or ng.nodetypes.of(node).title(node))
 
 
 # -- the variables ---------------------------------------------------------------------------------------------------------
@@ -116,8 +119,7 @@ def _broken(graph):
     """Why graph cannot be worked out, "" when it can."""
     for n in graph["nodes"].values():
         if not allows(n):
-            name = tr(ng.short_name(fx.for_node(n).name)) if n["type"] == ng.FILTER else n.get("label") or n["type"]
-            return tr("文字節點裡不能用「{name}」").format(name=name)
+            return tr("文字節點裡不能用「{name}」").format(name=name_of(n))
     got = validate.errors(graph)
     return got[0].message if got else ""
 
@@ -168,5 +170,12 @@ def removed(tx, name):
         e["graph"]["links"] = [l for l in e["graph"]["links"] if l not in gone]
 
 
-def copied(e, effect_id):
-    return dict(copy.deepcopy(e), id=effect_id)
+def link_made(tx, nid, socket):
+    """A link was just made into `socket` of node nid: a 時間格式 that a 系統時間 variable now feeds writes it as a date and time."""
+    e = of(tx)
+    g = e["graph"]
+    if g["nodes"][nid].get("ref") != TIME_FORMAT or ng.canonical(g, nid, socket) != ng.PARAM + "seconds":
+        return
+    got = validate.reader(g).source(*next(((l["from"], l.get("out") or "") for l in g["links"] if l["to"] == nid and l["socket"] == ng.PARAM + "seconds"), ("", "")))
+    if got is not None and g["nodes"][got[0]]["type"] == ng.PARAMS and is_clock(tx, got[1].name):
+        e["params"][ng.param_key(nid, "reads")] = ng.valuenodes.TIME_READS[1]

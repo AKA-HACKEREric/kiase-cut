@@ -758,7 +758,7 @@ def for_node(node):
 
 def def_of(e):
     """FilterDef of effect e: its filter's, or for a node graph one whose parameters are those of its nodes."""
-    if e["filter"] == GRAPH and "graph" in e:
+    if e["filter"] in (GRAPH, TEXTFX) and "graph" in e:
         from . import nodegraph
         return nodegraph.virtual_def(e)
     return get(e["filter"])

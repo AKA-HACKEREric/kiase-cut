@@ -141,7 +141,7 @@ from kiasecut.i18n import tr
 
 FORMAT = "kiasecut"
 OLD_FORMATS = ("tesetoa",)        # the program's earlier name: those projects still open
-VERSION = 19                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window); 18: 滾動的捲動範圍、文字變數的時間來源 (source); 19: 路徑的線條端點 (stroke_line_cap)
+VERSION = 20                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window); 18: 滾動的捲動範圍、文字變數的時間來源 (source); 19: 路徑的線條端點 (stroke_line_cap); 20: 文字節點 (textnodes.py)
 # The rule for the two numbers every saved project carries ("version", "min_reader"):
 #   adding optional data (a new key an older program can leave alone) bumps only VERSION;
 #   changing the meaning of existing data (an older program would misread it) also bumps MIN_READER to the new VERSION.
@@ -152,6 +152,7 @@ MIN_READER = 11                  # 11: 靜態片段的 LFO 的意思改了 (an o
 TRANSITION_READER = 12           # ... but a project that uses a transition needs 12: an older program would show a plain cut and,
                                  # saving, keep transitions its edits had parted from their clips (stamp_version)
 WINDOW_READER = 17               # ... and one with a cut or trimmed 曲線變速 needs 17: an older program would play the whole curve in it
+TEXT_NODES_READER = 20           # ... and one with 文字節點 on needs 20: an older program would show the words before the nodes
 APP_NAME = "KiaseCut"
 
 
@@ -407,12 +408,21 @@ def original_copy(path, version):
     return dest
 
 
-def _cut_curves(p):
-    """Whether any clip of project p (in memory or as stored) plays only a part of its 曲線變速 (curve_window)."""
+def _any_clip(p, test):
+    """Whether test(clip) holds for any clip of project p (in memory or as stored)."""
     def inside(tracks):
-        return any("window" in (c.get("speed_curve") or ()) or ("tracks" in c and "compound_id" not in c and inside(c["tracks"]))
-                   for t in tracks for c in t.get("clips") or ())
+        return any(test(c) or ("tracks" in c and "compound_id" not in c and inside(c["tracks"])) for t in tracks for c in t.get("clips") or ())
     return any(inside(comp.get("tracks") or ()) for comp in (p.get("compounds") or {}).values())
+
+
+def _cut_curves(p):
+    """Whether any clip of project p plays only a part of its 曲線變速 (curve_window)."""
+    return _any_clip(p, lambda c: "window" in (c.get("speed_curve") or ()))
+
+
+def _text_nodes(p):
+    """Whether any text of project p is drawn through its nodes (textnodes.py)."""
+    return _any_clip(p, lambda c: bool(((c.get("text") or {}).get("nodes") or {}).get("on")))
 
 
 def stamp_version(data, who=True, rule=None):
@@ -430,6 +440,8 @@ def stamp_version(data, who=True, rule=None):
             data["min_reader"] = max(data["min_reader"], TRANSITION_READER)
         if _cut_curves(data):
             data["min_reader"] = max(data["min_reader"], WINDOW_READER)
+        if _text_nodes(data):
+            data["min_reader"] = max(data["min_reader"], TEXT_NODES_READER)
     if who:
         data["written_by"] = written_by() if rule is None else rule.written_by
     return data

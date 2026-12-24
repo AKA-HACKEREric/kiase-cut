@@ -230,5 +230,105 @@ class DrawingTests(Case):
         self.assertEqual(subprocess.run([sys.executable, "-c", code], timeout=60, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).returncode, 0)
 
 
+
+class EditTests(unittest.TestCase):
+    """The node editor's commands on a text's graph, and what else happens to a clip."""
+
+    def setUp(self):
+        self.p = project.new(640, 360, fps=30.0)
+        self.c = edit.add_text(self.p, 0, "{a}")
+        self.id = self.c["id"]
+        edit.add_text_var(self.p, self.id, "time")
+        edit.set_text_var(self.p, self.id, "value", new_name="a")
+        self.e = edit.set_text_nodes(self.p, self.id, True)
+
+    def do(self, fn, *a, **k):
+        return fn(self.p, self.id, self.e["id"], *a, **k)
+
+    def shown(self, c=None, t=0):
+        return textvars.clip_spec(c or self.c, t, ())["content"]
+
+    def linked_var(self):
+        nid = self.do(edit.add_graph_node, {"type": ng.PARAMS})
+        self.do(edit.connect_graph, nid, "output", "src", "a")
+        return nid
+
+    def test_off_and_on_again(self):
+        self.linked_var()
+        self.assertEqual(self.shown(), "0")
+        edit.set_text_nodes(self.p, self.id, False)
+        self.assertEqual(self.shown(), "00:00")
+        self.assertIs(edit.set_text_nodes(self.p, self.id, True), self.e)
+        self.assertEqual(self.shown(), "0")
+
+    def test_a_variables_links_follow_it(self):
+        self.linked_var()
+        edit.set_text_var(self.p, self.id, "a", new_name="b")
+        edit.set_param(self.p, self.id, "tvar:b", "value", 7.0)
+        self.assertEqual((self.shown(), self.c["text"]["content"]), ("7", "{b}"))
+        self.do(edit.connect_graph, "input", "output", "src")
+        self.linked_b = self.do(edit.connect_graph, next(i for i, n in self.e["graph"]["nodes"].items() if n["type"] == ng.PARAMS), "output", "src", "b")
+        edit.remove_text_var(self.p, self.id, "b")
+        self.assertEqual(self.e["graph"]["links"], [])
+        self.assertEqual(self.shown(), "{b}")
+
+    def test_the_clock_into_a_time_format(self):
+        edit.set_text_var(self.p, self.id, "a", source="clock")
+        nid, f = self.do(edit.add_graph_node, {"type": ng.PARAMS}), self.do(edit.add_graph_node, {"type": ng.FILTER, "ref": N + "str_time"})
+        key = ng.param_key(f, "reads")
+        self.do(edit.connect_graph, nid, f, "param:seconds", "a")
+        self.assertEqual(self.e["params"][key], "當成日期時間")
+        edit.set_param(self.p, self.id, "fx:" + self.e["id"], key, "當成長度")
+        self.do(edit.connect_graph, f, "output", "src")                         # (another link leaves what was picked by hand)
+        self.assertEqual(self.e["params"][key], "當成長度")
+
+    def test_what_has_no_place_here(self):
+        for node in ({"type": ng.FILTER, "ref": "builtin:blur"}, {"type": ng.FILTER, "ref": N + "time_now"}, {"type": ng.SOURCE, "kind": "image"}):
+            self.assertRaises(edit.EditError, self.do, edit.add_graph_node, node)
+        self.assertRaises(edit.EditError, self.do, edit.group_graph_nodes, ["input"])
+        self.assertRaises(edit.EditError, self.do, edit.set_graph_viewer, "input")
+        self.assertRaises(edit.EditError, self.do, edit.add_exposed_param, "float")
+
+    def test_nodes_pasted_from_an_effect(self):
+        other = edit.add_effect(self.p, self.id, fx.GRAPH)
+        a = edit.add_graph_node(self.p, self.id, other["id"], {"type": ng.FILTER, "ref": N + "str_pad"})
+        other["params"][ng.param_key(a, "count")] = {"keys": [[0, 4, 0, 0, 0, 0], [S, 9, 0, 0, 0, 0]]}
+        b = edit.add_graph_node(self.p, self.id, other["id"], {"type": ng.FILTER, "ref": "builtin:blur"})
+        pack = lambda *ids: edit.pack_graph_nodes(self.p, self.id, other["id"], list(ids))
+        got = self.do(edit.paste_graph_nodes, pack(a))
+        self.assertEqual(self.e["params"][ng.param_key(got[0], "count")], 4)
+        before = json.dumps(self.e)
+        self.assertRaises(edit.EditError, self.do, edit.paste_graph_nodes, pack(a, b))
+        self.assertEqual(json.dumps(self.e), before)
+
+    def test_split_and_copies_have_graphs_of_their_own(self):
+        t = self.do(edit.add_graph_node, {"type": ng.FILTER, "ref": N + "time"})
+        self.do(edit.connect_graph, t, "output", "src", "frame")
+        self.c["duration_us"] = 4 * S
+        right = edit.split(self.p, self.id, S)
+        self.assertEqual((self.shown(right, 0), self.shown(right, S)), ("0", "30"))
+        edit.set_text_nodes(self.p, right["id"], False)
+        self.assertTrue(textnodes.is_on(self.c["text"]))
+
+    def test_saved_and_undone(self):
+        self.linked_var()
+        stored = project.stamp_version(json.loads(project.dumps(self.p)))
+        self.assertEqual((stored["version"], stored["min_reader"]), (project.VERSION, project.TEXT_NODES_READER))
+        back = project.link(stored)
+        c = next(c for c in project.all_clips(back) if c["id"] == self.id)
+        self.assertEqual((c["text"], self.shown(c)), (self.c["text"], "0"))
+        edit.set_text_nodes(self.p, self.id, False)
+        self.assertLess(project.stamp_version(json.loads(project.dumps(self.p)))["min_reader"], project.TEXT_NODES_READER)
+
+        h = edit.History(self.p, 10)
+        h.do("x", lambda lvl: edit.set_text_nodes(lvl, self.id, True))
+        now = lambda: next(c for c in project.all_clips(h.proj) if c["id"] == self.id)
+        self.assertEqual(self.shown(now()), "0")
+        h.undo()
+        self.assertEqual(self.shown(now()), "00:00")
+        h.redo()
+        self.assertEqual(self.shown(now()), "0")
+
+
 if __name__ == "__main__":
     unittest.main()
