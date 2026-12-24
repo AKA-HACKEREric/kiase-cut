@@ -4315,7 +4315,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
         _refit(c, spaces[id(c)], _space(level, dst, starts[c["id"]] + shift), _canvas(level))
         out.append(c)
     for t, _c in loud:
-        if t is not gt and not _heard(t["clips"]) and not _fed(level, t):
+        if t is not gt and _free(level, t):
             if any(x is t for x in level["tracks"]):
                 t.pop("solo", None)
             if _channel(t) and not any(t is x for x in stay):

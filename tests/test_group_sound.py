@@ -398,6 +398,20 @@ class GroupSound(unittest.TestCase):
         edit.ungroup(p, p, g["id"])
         return p
 
+    def test_a_picture_left_on_the_track_keeps_its_settings(self):
+        """v2's track has a still picture later on, which stays: its settings do too, and v2 goes back there."""
+        for how in ("grouped", "moved in"):
+            p = self.late(self.scene(v2=self.full("e1")), "tv2")
+            edit.find(p, "late")[1]["type"] = "image"
+            was, tracks = self.each(p), self.listed(p)
+            g = edit.make_group(p, p, ["a1", "v1"] + (["v2"] if how == "grouped" else []))
+            if how != "grouped":
+                edit.move_into_group(p, p, ["v2"], g["id"])
+            self.assertEqual(edit._channel(edit.track_by_id(p, "tv2")), edit._channel(tracks[1]), how)
+            self.each_same(self.each(p), was, how)
+            edit.ungroup(p, p, g["id"])
+            self.assertEqual(self.listed(p), tracks, how)
+
     def test_moved_in_from_a_soloed_track(self):
         """It was silent all over, in the group and out of it again."""
         for more in (False, True):
