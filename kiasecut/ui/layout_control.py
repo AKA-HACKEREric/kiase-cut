@@ -196,6 +196,31 @@ class LayoutControl(QObject):
         cid = self.cid
         self._apply(REMOVE, lambda root, level, t: layoutrun.remove(root, level, cid, t))
 
+    def convert(self, label, kids, fn):
+        """apply_root(label, fn), an edit that makes compounds kids something no layout goes with: theirs are taken away first, the
+        layers staying where they are seen."""
+        win, t = self.win, self.win.playhead_us()
+        laid = lambda: any(layoutrun.on(win.proj["compounds"].get(k)) for k in kids)
+        had = laid()
+
+        def do(root):
+            for k in kids:
+                layoutrun.leave(root, k, win.container(root), t)
+            return fn(root)
+        got = win.apply_root(label, do)
+        if had and not laid():
+            self.say_removed()
+        return got
+
+    def from_library(self, pack, placed):
+        """A compound of the Library was put in (placed; None: it was not). A group comes as a compound clip, its layout taken away."""
+        comp = pack["compounds"][pack["root"]]
+        if placed is not None and layoutrun.on(comp) and not comp.get("component"):
+            self.say_removed()
+
+    def say_removed(self):
+        self.win.statusBar().showMessage(tr("自動排版已移除，圖層留在原來的位置（可以復原）"), 6000)
+
     def change(self, key, v):
         cid = self.cid
         self._apply(CHANGE, lambda root, level, t: layoutrun.change(root, level, cid, key, v, t), merge=f"layout:{cid}:{key}")

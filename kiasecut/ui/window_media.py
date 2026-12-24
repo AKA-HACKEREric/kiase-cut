@@ -723,7 +723,7 @@ class MediaWindow:
         selected clip that can take it does (批量替換), in one undo step."""
         if not self.proj:
             return
-        picture = True
+        picture, pack = True, None
         if ident.startswith(("viz:", textpresets.PREFIX)):
             self.statusBar().showMessage(tr("Audio Visualizer 和文字不能用來替換素材"), 4000)
             return
@@ -772,9 +772,11 @@ class MediaWindow:
             level = self.container(root)
             return [one(root, level, k) for k in targets]
         if len(targets) == 1:
-            self.apply_root("替換素材", fn, select=lambda cs: cs[0]["id"])
+            done = self.apply_root("替換素材", fn, select=lambda cs: cs[0]["id"])
         else:                                            # (the selection stays as it was)
-            self.apply_root(tr("替換素材（{n} 個）").format(n=len(targets)), fn)
+            done = self.apply_root(tr("替換素材（{n} 個）").format(n=len(targets)), fn)
+        if pack is not None:
+            self.layout_control.from_library(pack, done)
 
     def replace_targets(self, cid, picture):
         """The clips a source dropped on clip cid replaces: cid, and when it is selected, the

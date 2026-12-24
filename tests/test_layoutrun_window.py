@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
-from kiasecut import canvasgeo, edit, project, render  # noqa: E402
+from kiasecut import canvasgeo, edit, layoutrun, project, render, userlib  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 from tests.test_layoutrun import FPS, S, H, W, shape, words  # noqa: E402
 
@@ -241,6 +241,56 @@ class SectionTests(WindowTests):
         self.assertEqual([self.ext(cid) for cid in ids], was)
         self.assertEqual(len(self.win.history.undo_stack), n)
         self.assertFalse(self.win.sync.holds.values)
+
+    def test_turned_into_something_else_it_is_taken_away(self):
+        """畫布：自己的大小, 轉回複合片段, a group put back from the Library: each says so, and its layers can be moved again."""
+        said = "自動排版已移除，圖層留在原來的位置（可以復原）"
+        bar = self.win.statusBar()
+
+        def moves(cid):
+            self.win.enter_compound(cid)
+            k = [c["id"] for tr in self.win.container()["tracks"] for c in tr["clips"]][0]
+            self.pick(k)
+            self.assertIn(("transform", "x"), self.win.inspector.widgets)
+            self.assertNotIn(("transform", "lay_x"), self.win.inspector.widgets)
+        gid, ids = self.three()
+        self.rows.add([gid])
+        self.win.apply("x", lambda lvl: edit.set_param(lvl, ids[1], "transform", "lay_x", 0.1))
+        kid = self.clip(gid)["compound_id"]
+        with tempfile.TemporaryDirectory() as d:
+            path = userlib.save_compound(d, os.path.join(d, "compounds"), "g", self.win.proj, kid)
+            bar.clearMessage()
+            self.win.place_library_compound(path, "", 0)
+            self.assertEqual(bar.currentMessage(), said)
+            self.assertTrue(layoutrun.on(self.clip(gid)["compound"]))
+            self.win.do_undo()
+            bar.clearMessage()
+            self.win.on_canvas([gid], True)
+            self.assertEqual(bar.currentMessage(), said)
+            self.assertFalse(layoutrun.on(self.clip(gid)["compound"]))
+            n = len(self.win.history.undo_stack)
+            self.win.do_undo()                                   # (one step)
+            self.assertEqual(len(self.win.history.undo_stack), n - 1)
+            self.assertTrue(layoutrun.on(self.clip(gid)["compound"]) and project.is_group(self.clip(gid)))
+            self.win.do_redo()
+            moves(gid)
+
+        self.three()
+        ids = [c["id"] for tr in self.win.container()["tracks"] for c in tr["clips"]]
+        c = self.win.apply_root("x", lambda root: edit.make_compound(root, self.win.container(root), ids, component=True))
+        self.pick(c["id"])
+        self.rows.add([c["id"]])
+        bar.clearMessage()
+        self.win.component_kind(c["compound_id"], False)
+        self.assertEqual(bar.currentMessage(), said)
+        self.assertFalse(layoutrun.on(self.clip(c["id"])["compound"]))
+        moves(c["id"])
+
+        ids = self.plain(lambda p: shape(p, 80, 50), lambda p: shape(p, 60, 50))      # (none that is laid out: nothing to say)
+        self.win.make_group(ids)
+        bar.clearMessage()
+        self.win.on_canvas([edit.layer_parent(self.win.container(), ids[0])], True)
+        self.assertNotEqual(bar.currentMessage(), said)
 
     def test_opened_where_the_words_are_another_size(self):
         """Stored on a computer with another font: laid out by the words as they are here."""

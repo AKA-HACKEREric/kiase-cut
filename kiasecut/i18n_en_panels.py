@@ -1139,6 +1139,7 @@ TEXTS = {
     "自動排版": "Auto layout",
     "加入自動排版": "Add auto layout",
     "移除自動排版": "Remove auto layout",
+    "自動排版已移除，圖層留在原來的位置（可以復原）": "Auto layout removed; the layers stay where they were (can be undone)",
     "在自動排版裡": "In the auto layout",
     "自動排版：先選圖層、群組或元件": "Auto layout: select layers, a group or a component first",
     "自動排版決定了圖層的位置，不能再跟隨最下層物件": "Auto layout says where the layers are: they cannot also follow the bottom object",
