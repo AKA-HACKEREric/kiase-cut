@@ -76,7 +76,6 @@ class Dropdown(QFrame):
     def __init__(self, anchor):
         host = host_for(anchor) if anchor is not None else None
         super().__init__(host if host is not None else (anchor.window() if anchor is not None else None))
-        self.host = self.parentWidget()
         self.fx, self.anim, self.closing = None, None, False
         self.setFocusPolicy(Qt.NoFocus)
 
@@ -87,6 +86,11 @@ class Dropdown(QFrame):
         p.drawRect(self.rect().adjusted(0, 0, -1, -1))
         p.end()
         super().paintEvent(e)
+
+    @property
+    def host(self):
+        """The window it is in: asked of Qt, not kept (winmenu.MenuPanel.host says why)."""
+        return self.parentWidget()
 
     def bounds(self):
         """The window, in global coordinates."""

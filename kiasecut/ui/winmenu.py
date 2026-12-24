@@ -115,7 +115,7 @@ class MenuPanel(QFrame):
 
     def __init__(self, host, menu, level, parent_panel=None):
         super().__init__(host)
-        self.host, self.menu, self.level, self.parent_panel = host, menu, level, parent_panel
+        self.menu, self.level, self.parent_panel = menu, level, parent_panel
         self.setObjectName("winmenu")
         self.setAttribute(Qt.WA_StyledBackground, False)
         self.setMouseTracking(True)
@@ -141,6 +141,12 @@ class MenuPanel(QFrame):
         self.rebuild_queued = False
         self.build()
         menu.installEventFilter(self)                 # (actions shown, hidden, added or changed while it is up: a search box showing its matches)
+
+    @property
+    def host(self):
+        """The window it is in. Asked of Qt, not kept: a panel that was the last to hold a closed dialog took it along when it was
+        deleted, and the dialog deleted the panel again - the program ended there."""
+        return self.parentWidget()
 
     # -- what it is made of ----------------------------------------------------------------------------------------
     def build(self):
