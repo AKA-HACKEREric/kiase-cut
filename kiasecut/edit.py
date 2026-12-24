@@ -16,7 +16,7 @@ import re
 import time
 import uuid
 
-from . import vfxtree, assets, clipstore, lengths, camera, components, curves, expr, fonts, fx, lfo, mapping, masks, nodegraph, project, rack, racklinks, soundfx, soundmeter, textanim, textlayout, textnodes, textvars, transitions, viz
+from . import vfxtree, assets, clipstore, lengths, camera, components, curves, expr, fonts, fx, layoutrun, lfo, mapping, masks, nodegraph, project, rack, racklinks, soundfx, soundmeter, textanim, textlayout, textnodes, textvars, transitions, viz
 from .i18n import N_, tr
 
 MIN_US = 1_000_000 // 60          # a clip never gets shorter than one 60 fps frame
@@ -70,6 +70,7 @@ class History:
             project.sync_vfx(self.proj, TOUCHED)
             sync_beats(self.proj)
             transitions.settle(self.proj)      # (轉場: one whose two clips no longer meet goes with the edit that parted them)
+            layoutrun.settle(self.proj)        # (自動排版: its layers stored where the layout has them)
         except Exception:
             self._restore(before)              # never leave a half-applied edit behind
             raise
@@ -1031,7 +1032,7 @@ TEXT_DASH_CHOICES = {"stroke_dash": ("solid", "dash", "dot", "dashdot"), "stroke
                      **{f"{pre}_type": ("solid", "gradient") for pre in ("fill", "stroke")}, **{f"{pre}_gtype": ("linear", "radial", "angular", "diamond") for pre in ("fill", "stroke")},
                      **textanim.CHOICE_KEYS}
 TEXT_BOX_MODES = ("auto", "auto_h", "fixed")             # 自動寬度 / 自動高度 / 固定大小 (Lunacy's)
-TRANSFORM_FIELDS = ("x", "y", "scale", "scale_y", "rotation", "opacity", "pivot_x", "pivot_y",
+TRANSFORM_FIELDS = ("x", "y", "lay_x", "lay_y", "scale", "scale_y", "rotation", "opacity", "pivot_x", "pivot_y",
                     "anchor_x", "anchor_y", "path_progress", "path_shift", "z", "rot_x", "rot_y") + project.CORNERS   # (pivot: 中心點, anchor: 錨點; 圓角)
 
 
@@ -3302,6 +3303,7 @@ def make_group(root, level, clip_ids):
     holder = outer["tracks"] if outer is not None else level["tracks"]
     ids = {c["id"] for _, c in picked}
     _sever(level, ids)
+    layoutrun.let_go(root, level, ids)
     s0 = min(c["start_us"] for _, c in picked)
     span = max(end(c) for _, c in picked) - s0
     used = [t for t in holder if any(t is tt for tt, _ in picked)]           # bottom first
@@ -3345,6 +3347,7 @@ def ungroup(root, level, group_id):
     for inside in [k for ct in g["tracks"] for k in ct["clips"] if k.get("parent")]:     # (the group's place is folded into each: unbound first)
         parenting.bind(g["tracks"], inside["id"], None, inside["start_us"], *_canvas(level))
     _sever(level, [group_id])
+    laid = layoutrun.places(root, level, group_id)               # (自動排版: where its layers are seen now)
     kid = g.get("compound_id")
     if kid:
         ss, shown = g.get("source_start_us", 0), g["duration_us"]
@@ -3354,13 +3357,16 @@ def ungroup(root, level, group_id):
         tracks = []
         for ct in g["tracks"]:                                   # (what it shows of its content)
             clips = [k for k in ct["clips"] if k["start_us"] < ss + shown and end(k) > ss]
+            was = [k["id"] for k in clips]
             if others:                                           # (the compound stays for them: copies come out)
                 clips = [dict(copy.deepcopy(project.unlinked(k)), id=new_clip_id()) for k in clips]
                 for k in clips:
                     _reid(k)
                     if "compound_id" in k:                       # (a copied group shows its compound at once: the
                         project.link_clip(root["compounds"], k)  # level is walked below, group_of wants its tracks)
-            for k in clips:
+            for k, old in zip(clips, was):
+                if "base" in (k.get("layout") or {}):
+                    layoutrun.release(k, laid.get(old), _canvas(level)[1])
                 k["start_us"] -= ss
             tracks.append(dict(ct, clips=clips))
         g = dict(g, tracks=tracks)
@@ -3426,6 +3432,7 @@ def move_out_of_group(root, level, clip_ids):
     if not picked:
         raise EditError(tr("片段已經在最上層"))
     _sever(level, [c["id"] for _, c in picked])
+    layoutrun.let_go(root, level, [c["id"] for _, c in picked])
     every = abs_starts(level)
     spaces = {id(c): _space(level, t, every[c["id"]]) for t, c in picked}    # (refused before anything changes)
     out = []
@@ -3944,6 +3951,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
     for x in into:
         _flat_group(x)                                             # (refused before anything changes)
     _sever(level, [c["id"] for _, c in picked])
+    layoutrun.let_go(root, level, [c["id"] for _, c in picked])
     every = abs_starts(level)
     starts = {c["id"]: every[c["id"]] for _, c in picked}
     shift = 0 if start_us is None else int(start_us) - min(starts.values())
@@ -4152,11 +4160,11 @@ def _scale_camera(cam, ax, ay):
             cam["fov"] = _map_value(cam["fov"], lens)
 
 
-def rescale_tracks(tracks, comps, old, new, s, effects=True):
+def rescale_tracks(tracks, comps, old, new, s, effects=True, laid=False):
     """(resize_compound's work) The clips of tracks - on a canvas old (w, h) that becomes new - set so that each comes out s
     times its old size in px, its place from the middle s times as far (positions, 中心點 and 錨點, a text's size, a picture's
     fit, shapes, corners, shadows, 3D depths, cameras inside; effects: their px numbers too); in place. comps: the compounds
-    compound clips show (theirs: c["compound"] when not there)."""
+    compound clips show (theirs: c["compound"] when not there). laid: they are laid out (自動排版, layoutrun.py)."""
     W0, H0 = old
     W1, H1 = new
     ax, ay = s * W0 / W1, s * H0 / H1                      # half-canvas units: x, y and the pivots; ay: also z (half-heights) and
@@ -4178,10 +4186,12 @@ def rescale_tracks(tracks, comps, old, new, s, effects=True):
             return 1.0                                     # (its picture is the canvas; its clips are changed themselves)
         return s                                           # shapes, Audio Visualizers: their size is in canvas px
 
-    def level(tracks):
+    def level(tracks, laid=False):
         clips = [c for t in tracks for c in t["clips"] if c.get("type") not in ("audio", "filter")]
         r = {c["id"]: grows(c) for c in clips}
         for c in clips:
+            if laid and abs(r[c["id"]] - 1) > 1e-12:       # (how big it counts in its layout goes with its scale)
+                c["layout"] = dict(c.get("layout") or {}, base=[k * r[c["id"]] for k in layoutrun.base_of(c)])
             tf = c.get("transform")
             if tf is not None:
                 rp = r.get(c.get("parent"), 1.0)           # 父子綁定: its place and size are in its parent's space
@@ -4189,7 +4199,7 @@ def rescale_tracks(tracks, comps, old, new, s, effects=True):
                 piv, anc, held = _pivot(was), _anchor(was), c.get("parent") in r
                 rel = c["type"] == "text" and tf.get("pivot_rel")         # (a text's can be in its box's widths / heights)
                 unit = project.pivot_size(c, 0, W0, H0) if rel else (1.0, 1.0)
-                for k, a in (("x", ax / rp), ("y", ay / rp), ("scale", r[c["id"]] / rp), ("scale_y", r[c["id"]] / rp)):
+                for k, a in (("x", ax / rp), ("y", ay / rp), ("scale", r[c["id"]] / rp), ("scale_y", r[c["id"]] / rp), ("lay_x", ax), ("lay_y", ay)):
                     if k in tf or (k == "scale" and abs(a - 1) > 1e-12):
                         tf[k] = _times(tf.get(k, 1.0), a)
                 for i, (k, a) in enumerate((("x", ax), ("y", ay))):
@@ -4224,12 +4234,14 @@ def rescale_tracks(tracks, comps, old, new, s, effects=True):
                 for e in c.get("effects") or ():
                     scale_effect_px(e, s, ay)
             if project.is_group(c) and "tracks" in c:
-                level(c["tracks"])
+                level(c["tracks"], layoutrun.on(c.get("compound")))
+                if layoutrun.on(c.get("compound")):
+                    layoutrun.rescale(c["compound"]["auto_layout"], old, new, s)
         if effects:                                        # filter clips: no transform, their effects work on the canvas
             for c in (c for t in tracks for c in t["clips"] if c.get("type") == "filter"):
                 for e in c.get("effects") or ():
                     scale_effect_px(e, s, ay)
-    level(tracks)
+    level(tracks, laid)
 
 
 def resize_compound(root, kid, size, effects=True, scale=None):
@@ -4256,7 +4268,10 @@ def resize_compound(root, kid, size, effects=True, scale=None):
     s = min(W1 / W0, H1 / H0) if scale is None else float(scale)
     ax, ay = s * W0 / W1, s * H0 / H1
     comps = root["compounds"]
-    rescale_tracks(comp["tracks"], comps, (W0, H0), (W1, H1), s, effects)
+    laid = layoutrun.on(comp)
+    rescale_tracks(comp["tracks"], comps, (W0, H0), (W1, H1), s, effects, laid)
+    if laid:
+        layoutrun.rescale(comp["auto_layout"], (W0, H0), (W1, H1), s)
     if isinstance(comp.get("camera"), dict):
         _scale_camera(comp["camera"], ax, ay)
     comp["width"], comp["height"] = W1, H1
@@ -4311,6 +4326,8 @@ def set_group_anchor(proj, clip_id, on):
     holder = g.get("compound") or g                      # (its compound keeps it: every clip showing it alike)
     if project.group_anchor(g) == bool(on):
         return g
+    if on and layoutrun.on(holder):
+        raise EditError(tr("自動排版決定了圖層的位置，不能再跟隨最下層物件"))
     holder["anchor"] = True                              # (anchored() reads the moves with it on)
     moves = [(k, project.anchored(g, t, k["start_us"])) for t in g["tracks"] for k in t["clips"]]
     sign = -1 if on else 1

@@ -341,8 +341,8 @@ class _Writer:
 
     # -- groups and compounds -------------------------------------------------------------------------------------------
     def _group(self, c, t, W, H, xf):
-        content = render.group_content(c, W, H)
         at = project.source_time(c, t)
+        content = render.group_content(c, W, H, at, self.fps, self.names)
         matte = project.group_matte(c, t)
         if matte.get("boolean"):
             got = render.boolean_path(content, at, W, H, self.fps, scale=max(1.0, self.scale))

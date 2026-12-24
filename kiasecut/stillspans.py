@@ -18,7 +18,7 @@ import json
 import math
 import re
 
-from . import components, curves, fx, livepicture, project, rack, textnodes, textvars, transitions
+from . import components, curves, fx, layoutslide, livepicture, project, rack, textnodes, textvars, transitions
 
 US = 1_000_000
 INF = float("inf")
@@ -301,11 +301,13 @@ def _clip_parts(c, s, e, fps, seen):
     if components.is_component(comp) or c.get("params"):
         return [(s, e, False)]                       # (a component's own values: worked into its layers as it is drawn)
     tracks = comp.get("tracks") or []
+    if _ctx["apart"] and layoutslide.slides(comp) and any(k.get("id") in _ctx["apart"] for k in project.walk_clips(tracks)):
+        return [(s, e, False)]                       # (補位動畫: what is beside those words goes on moving after they have changed)
     if comp.get("static"):                           # (讀取時間: drawn afresh at its own time, its layers lasting as long as it plays)
         if components.swings(comp):
             return [(s, e, False)]
         tracks = components._stretch(tracks, int(project.source_time(c, e - s)) + 2 * US)
-    inner = pieces(tracks, fps, seen + (id(comp),))
+    inner = _with_moves(pieces(tracks, fps, seen + (id(comp),)), layoutslide.moving(comp))
     f = project.frozen(c)
     if f is not None:
         return [(s, e, _still_at(inner, f))]
@@ -325,6 +327,18 @@ def _clip_parts(c, s, e, fps, seen):
         if a < b:
             out.append((a, b, still))
     return out or [(s, e, True)]
+
+
+def _with_moves(inner, moves):
+    """The pieces inner with the stretches moves [(from, to)] not still (補位動畫: a layer of an 自動排版 that came or went)."""
+    if not moves:
+        return inner
+    out = []
+    for lo, hi, still in inner:
+        cuts = sorted({lo, hi} | {x for m in moves for x in m if lo < x < hi}) if still else [lo, hi]
+        for a, b in zip(cuts, cuts[1:]):
+            out.append((a, b, still and not any(m[0] < b and m[1] > a for m in moves)))
+    return out
 
 
 def _still_at(inner, u):

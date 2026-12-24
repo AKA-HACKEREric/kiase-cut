@@ -81,6 +81,12 @@ class NumbersTests(unittest.TestCase):
                 if group == "text" and c is self.c:
                     continue
                 for r in numberinfo.PARAMS[group]:
+                    if r[0] in ("lay_x", "lay_y"):                         # (相對位置: in an 自動排版, in place of x / y)
+                        self.assertNotIn(f"{group}.{r[0]}", can)
+                        laid = components.number_props_of(dict(c, layout={"base": [1.0, 1.0]}))
+                        self.assertIn(f"{group}.{r[0]}", laid)
+                        self.assertNotIn(f"{group}.{r[0][-1]}", laid)
+                        continue
                     n = numberinfo.animator(f"{group}.{r[0]}")
                     if n is None or n[0] <= 2:
                         self.assertIn(f"{group}.{r[0]}", can)

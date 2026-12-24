@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (QCheckBox, QFormLayout, QGridLayout, QHBoxLayout,
                                QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
 from .. import shortcuts, theme
-from .. import assets, components, curves, edit, fx, project, soundfx, textanim, textvars
+from .. import assets, components, curves, edit, fx, layoutrun, project, soundfx, textanim, textvars
 from ..i18n import N_, tr
 from . import mousebind, touch, viewglide, wheel
 from .inspector import PARAMS, PLACE_ROWS, SpinBox
@@ -166,8 +166,9 @@ def param_rows(c, choices=False):
 def _number_rows(c):
     out = []
     if c.get("transform") is not None:
+        other = ("x", "y") if layoutrun.relative(c) else ("lay_x", "lay_y")
         out += [("transform", r[0], tr(r[1], "inspector"), r[6], r[7]) for r in PARAMS["transform"]
-                if r[0] != "scale_y" or "scale_y" in c["transform"]]       # (absent: Y follows X)
+                if r[0] not in other and (r[0] != "scale_y" or "scale_y" in c["transform"])]       # (absent: Y follows X)
     if c.get("asset"):                                  # a built-in asset's numbers (assets.py)
         out += [("asset", f, tr("素材{name}").format(name=tr(assets.FIELD_INFO[f][0], "node")), 1, assets.clean(f, None))
                 for f in assets.fields_of(c["asset"].get("family")) if assets.FIELD_INFO[f][1] == "number"]

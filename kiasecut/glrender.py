@@ -1610,7 +1610,7 @@ class GLRenderer(render.Renderer):
             rect = render.placed(rect, c.get("place"), bw, bh)
         elif kind in ("compound", "group"):
             dur = self.clip_dur or c.get("duration_us")        # (the outermost clip: its LFOs fade out at its end)
-            comp = components.content(c, t, dur, names=self.names) if kind == "compound" else render.group_content(c, W, H)
+            comp = components.content(c, t, dur, names=self.names) if kind == "compound" else render.group_content(c, W, H, project.source_time(c, t), fps, self.names)
             if kind == "compound" and camera.on(c.get("camera"), project.source_time(c, t)):          # 攝影機 (camera.py): the clip's own
                 comp = dict(comp, camera=c["camera"])
             cw, ch = comp["width"], comp["height"]
