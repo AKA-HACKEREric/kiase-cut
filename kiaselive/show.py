@@ -12,7 +12,7 @@ import time
 import numpy as np
 from PySide6.QtGui import QTransform
 
-from kiasecut import edit, glrender, gpu, gpusync, livepicture, pathfollow, project, rack, render, renderexport, soundmeter, stillspans, textnodes, textvars, thumbnail
+from kiasecut import edit, glrender, gpu, gpusync, layoutrun, livepicture, pathfollow, project, rack, render, renderexport, soundmeter, stillspans, textnodes, textvars, thumbnail
 from kiasecut.cli import load
 
 from . import follow, wire
@@ -199,6 +199,7 @@ class Show:
         proj = pickle.loads(self._read)
         follow.put_over(proj, over)
         made = Content(proj, self.request, *self.size, self.fps, self.cache)
+        made.view["laying"] = bool(over)   # (自動排版 follows what is being changed, as in the editor: layoutrun.forcing)
         if self.feeds is not None:         # (asked for already, so that they are there when it is drawn)
             self.feeds.want(made.obs)
         editing = self._overlay(said)
@@ -277,7 +278,7 @@ class Show:
             return c, r.render(view, frame, c.w, c.h, alpha=True), said, over
         gl = r.gl                          # (GLRenderer.render with alpha, but for how the picture is read back)
         r.root = view
-        with gl.ctx:
+        with layoutrun.drawing(view), gl.ctx:
             gl.new_frame()
             r.drop_frame_mattes()
             r.graph_cache.frame()

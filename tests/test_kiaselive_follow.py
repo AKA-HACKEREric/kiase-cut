@@ -236,6 +236,47 @@ class FollowTests(unittest.TestCase):
         self.assertIn(b"0.5", two.write.call_args[0][0])
         self.assertEqual(one.write.call_args, two.write.call_args)
 
+    def laid_out(self, component):
+        """The text and a rectangle behind it, laid out by 自動排版: as wide while the words are changed as they are afterwards."""
+        from test_layoutrun import shape                     # (here: it makes an application of its own when there is none)
+        w = self.win
+
+        def framed(root):
+            level = w.container(root)
+            back = shape(level, 50, 50, long=edit.find(level, self.cid)[1]["duration_us"])
+            back["layout"] = {"absolute": True, "w": "fill", "h": "fill"}
+            ids = [back["id"], self.cid]
+            c = edit.make_compound(root, level, ids, static=True, component=True) if component else edit.make_group(root, level, ids)
+            c["compound"]["auto_layout"] = {"basis": "own", "dir": "row", "gap": 10.0, "at": [100.0, 100.0], "pad": [10, 20, 10, 20],
+                                            "size": ["hug", "hug"]}
+            return c["compound_id"]
+
+        def wide():
+            return int(self.s.draw(0)[..., 3].any(axis=0).sum())
+        kid = w.apply_root("群組", framed)
+        if component:
+            w.open_in_tab(kid)
+        self.steady()
+        before = wide()
+        size = edit.find(w.container(), self.cid)[1]["text"].get("size") or 6.0
+        w.on_live_edit([self.cid], "text", "size", size * 2)
+        self.pump(lambda: self.s.over)
+        live = wide()
+        w.on_param_edited([self.cid], "text", "size", size * 2)
+        self.steady()
+        after = wide()
+        w.open_in_tab("live1")
+        w.do_undo()
+        w.do_undo()
+        self.assertGreater(after, before * 1.3)
+        self.assertLessEqual(abs(after - live), 2)
+
+    def test_a_group_laid_out_follows_its_words(self):
+        self.laid_out(False)
+
+    def test_a_component_laid_out_follows_its_words(self):
+        self.laid_out(True)
+
     def test_the_editor_closing_in_a_drag(self):
         w = self.win
         w.live_params(self.cid, "transform", {"x": 0.5})
