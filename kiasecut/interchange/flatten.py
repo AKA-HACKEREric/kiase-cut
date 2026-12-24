@@ -4,7 +4,7 @@ What other editors have no use for is left out and named in the warnings: effect
 assets, shapes and the like. Compound clips and groups are taken apart (攤平): the clips inside go onto tracks of their
 own next to the track they were on, at the times they show, with the compound's speed and opacity worked in.
 """
-from .. import curves, project
+from .. import curves, layoutrun, project
 from ..i18n import N_
 from . import timeline as T
 
@@ -42,7 +42,7 @@ class Flattener:
 
     def _look(self, c, out):
         """What of a picture clip other editors cannot have: warned of."""
-        tf = c.get("transform") or {}
+        tf = layoutrun.plain(c).get("transform") or {}
         if c.get("effects"):
             self.warn(N_("效果、調色和節點效果"))
         if (c.get("mask") or {}).get("kind") and (c.get("mask") or {}).get("enabled", True):
@@ -178,6 +178,8 @@ class Flattener:
             self.warn(N_("複合片段和群組本身的位置、縮放、旋轉"))
         if c.get("effects") or (c.get("mask") or {}).get("kind"):
             self.warn(N_("效果、調色和節點效果"))
+        if layoutrun.on(comp) and (layoutrun.group_varies(c) if c.get("type") == "group" else layoutrun.component_varies(c)):
+            self.warn(N_("會隨時間變的自動排版（照圖層一開始的位置）"))
         if (comp.get("width"), comp.get("height")) not in ((None, None), (self.W, self.H)) \
                 and c.get("type") == "compound":
             self.warn(N_("畫布大小和時間線不同的複合片段（裡面的位置照原本的數字）"))

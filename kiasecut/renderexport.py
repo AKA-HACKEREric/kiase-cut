@@ -24,7 +24,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, videoreader, workspace
+from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -60,6 +60,7 @@ def needs_renderer(proj):
     return any(c["type"] == "filter" or c.get("effects") or c.get("matte_only") or project.is_static(c) or _blend_or_mask_keys(c)
                or ((c.get("params") or c.get("places") or components.has_exprs(c.get("compound")))
                    and components.of_clip(c) is not None)
+               or layoutrun.component_runs(c)               # (自動排版 that moves by itself)
                or project.speed(c) != 1.0 or c.get("speed_curve") or c.get("frame_interp") or project.frozen(c) is not None or project.is_group(c)
                or project.has_corners(c) or c.get("expr") or c.get("links") or c.get("viz") or c.get("obs")
                or (c["type"] == "text" and (project.active_mask(c) or textnodes.is_on(c["text"])))     # (文字節點: every frame the preview's own)
@@ -204,7 +205,8 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
         raise RuntimeError(tr("找不到 ffmpeg"))
     spec = dict({"format": formats.DEFAULT, "audio": True}, **(spec or {}))
     fmt = formats.get(spec["format"])
-    view = dict(proj, fps=float(fps), width=proj["width"], height=proj["height"])
+    # (play_fps: the project's own frames; unwritten: nothing writes into the clips meanwhile, what is worked out of them is kept)
+    view = dict(proj, fps=float(fps), play_fps=proj.get("play_fps") or proj.get("fps"), unwritten=True, width=proj["width"], height=proj["height"])
     if (fmt.audio and (spec["audio"] or not fmt.has_video) or spec.get("stems")) and soundfx.used(view) and dsp.error():
         raise RuntimeError(tr("這個專案用了聲音效果，但聲音效果函式庫無法使用，匯出的聲音會不對。\n{v}").format(v=dsp.error()))
     cache = cache_dir or os.path.dirname(out)

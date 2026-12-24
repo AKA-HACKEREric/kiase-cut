@@ -15,7 +15,7 @@ import math
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QPainterPath, QTransform
 
-from . import autolayout, camera, components, curves, edit, fonts, masks, nodegraph, project, render, textlayout, textvars
+from . import autolayout, camera, components, curves, edit, fonts, layoutrun, masks, nodegraph, project, render, textlayout, textvars
 
 ROT_PX = 34                   # rotation handle distance from the outline
 ANGLE_SNAP = 3.0              # degrees within which rotation settles on a right angle
@@ -41,7 +41,7 @@ def base_size(c, W, H, t):
         comp = c["compound"]
         w, h = comp["width"], comp["height"]
         own = c.get("params") or {}
-        if components.VARIANT in own or own and (comp.get("auto_layout") or autolayout.has(comp["tracks"])):
+        if components.VARIANT in own or layoutrun.component_runs(c) or own and (comp.get("auto_layout") or autolayout.has(comp["tracks"])):
             got = components.content(c, t)               # (the variant it shows, 自動排版 making it bigger: as it is drawn)
             if got is not None:
                 fw0, fh0 = got.get("fit_as") or (got["width"], got["height"])
@@ -285,7 +285,7 @@ class LayerFrame:
                     if k["id"] == cid:
                         return Box(k, cw, ch, lt), xf
                     if project.is_group(k):
-                        hit = find(k["tracks"], project.source_time(k, lt), group_xf(k, cw, ch, lt) * xf)
+                        hit = find(layoutrun.shown(k, cw, ch, project.source_time(k, lt), textvars.rate()), project.source_time(k, lt), group_xf(k, cw, ch, lt) * xf)
                         if hit:
                             return hit
             return None
@@ -398,6 +398,20 @@ class GroupBox(Box):
         x, y = self.lmap(x, y)
         l, r, t, b = self._box
         return l <= x <= r and t <= y <= b
+
+
+def layer_box(c, W, H, t, fps, shift=(0.0, 0.0)):
+    """The Box of layer c at its time t: a group's round the layers of it that show then (GroupBox)."""
+    if not project.is_group(c):
+        return Box(c, W, H, t, shift)
+    kids, at = [], project.source_time(c, t)
+    for tr in reversed(layoutrun.shown(c, W, H, at, fps)):
+        if tr["kind"] == "audio" or tr.get("hidden"):
+            continue
+        ax, ay = project.anchored(c, tr, at)
+        kids += [layer_box(k, W, H, at - k["start_us"], fps, (ax * W / 2, -ay * H / 2)) for k in tr["clips"]
+                 if k["type"] != "filter" and k.get("transform") is not None and render.on_frame(k, at, fps)]
+    return GroupBox(c, W, H, t, kids, shift)
 
 
 def snap_others(boxes, moving, xf=None):

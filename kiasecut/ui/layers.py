@@ -650,6 +650,7 @@ class LayerPanel(QWidget):
     # the menu's items a key does too (shortcuts.hint). 上移 / 下移 and 複製 have none: Ctrl+↑ / ↓ and 建立副本 do something else here
     menu_keys = {"rename": "edit.rename", "group": "edit.group", "delete": "edit.delete", "hidden": "play.hide_track",
                  "locked": "play.lock_track"}
+    lays_out = False                             # 加入自動排版 is in the menu (the window does it: "auto_layout")
     expands_svg = False                          # 展開 SVG is in the menu (the window does it: "expand_svg")
     inner_flags = False                          # the keys of hidden / locked work on a layer inside a group too (else: on the group's row)
 
@@ -667,6 +668,9 @@ class LayerPanel(QWidget):
             shortcuts.hint(menu.addAction(text, lambda a=action: self.actionRequested.emit(a)), keys.get(action))
         level = self._shown[0] if self._shown else None
         picked = [edit.find(level, it.data(ROLE))[1] for it in items] if level is not None else []
+        if self.lays_out and picked and all(c["type"] not in ("audio", "filter") for c in picked) \
+                and not (len(picked) == 1 and (picked[0].get("compound") or {}).get("auto_layout")):
+            menu.addAction(tr("加入自動排版"), lambda: self.actionRequested.emit("auto_layout"))
         booleans = [c for c in picked if project.is_group(c) and (c.get("matte") or {}).get("boolean")]
         if booleans or sum(1 for c in picked if project.boolean_operand(c)) >= 2:     # 路徑運算 (非破壞性): a boolean group of them
             sub = menu.addMenu(tr("路徑運算"))

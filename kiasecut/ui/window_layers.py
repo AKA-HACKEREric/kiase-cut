@@ -220,6 +220,8 @@ class LayersWindow:
             self.do_delete()
         elif action == "group":
             self.make_group(ids)
+        elif action == "auto_layout":
+            self.layout_control.add(ids)
         elif action == "group_matte":
             self.toggle_group_matte(ids)
         elif action == "group_invert":

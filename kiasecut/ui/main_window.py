@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpin
                                QProgressDialog, QSpinBox, QMenu, QToolButton, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QStackedWidget,
                                QTabBar, QTextEdit, QToolBar, QVBoxLayout, QWidget)
 
-from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gpu, i18n, layouts, library, parenting, prewarm, project,
+from .. import (androidfs, assets, build, soundmeter, camera, components, curves, edit, fonts, fx, gpu, i18n, layoutrun, layouts, library, parenting, prewarm, project,
                 recovery, mapping, nodegraph, rack, relink, render, textlayout, textvars, thumbnail, toolsdata, userlib, viz, waveform, workspace)
 from .. import features, keysets, liveedit, mousemap, shortcuts, theme, transitions
 from ..session import OPEN_PREFIX, Session, container_of, is_static_level, level_view, open_kid_of, walk_path  # noqa: F401  (re-exported)
@@ -63,6 +63,7 @@ from .curve_editor import CurveEditor
 from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
 from .. import scopes
+from .layout_control import LayoutControl
 from .text_nodes import TextNodes
 from .track_control import TrackControl
 from .recorder import RecordControl, inputs as recorder_inputs
@@ -301,7 +302,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     MATTE_UNDO = {("on", True): N_("群組遮罩"), ("on", False): N_("取消群組遮罩"),
                   ("invert", True): N_("反轉遮罩"), ("invert", False): N_("取消反轉遮罩")}
     GLOBAL_KEYS = ("儲存專案", "復原", "重做", "全螢幕預覽", "離線維基")     # menu items whose keys work everywhere in the program
-    PARAM_LABELS = {("transform", "x"): N_("位置"), ("transform", "y"): N_("位置"), ("transform", "scale"): N_("縮放"),
+    PARAM_LABELS = {("transform", "x"): N_("位置"), ("transform", "y"): N_("位置"), ("transform", "lay_x"): N_("相對位置"), ("transform", "lay_y"): N_("相對位置"),
+                    ("transform", "scale"): N_("縮放"),
                     ("transform", "scale_y"): N_("縮放"), ("transform", "scale_link"): N_("縮放連動"), ("mask", "size_link"): N_("遮罩大小連動"), ("transform", "radius_link"): N_("圓角關聯"), ("transform", "shadow_on"): N_("陰影"), ("transform", "shadow_color"): N_("陰影顏色"),
                     ("transform", "shadow_opacity"): N_("陰影"), ("transform", "shadow_x"): N_("陰影"), ("transform", "shadow_y"): N_("陰影"), ("transform", "shadow_blur"): N_("陰影"), ("transform", "shadow_spread"): N_("陰影"), ("transform", "flip_h"): N_("水平翻轉"), ("transform", "flip_v"): N_("垂直翻轉"),
                     ("transform", "rotation"): N_("旋轉"), ("transform", "opacity"): N_("不透明度"),
@@ -1170,7 +1172,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lp.replaceDropped.connect(self.replace_source)
         lp.renameRequested.connect(lambda cid: self.on_clip_action("rename", cid))
         lp.actionRequested.connect(self.layer_action)
-        lp.expands_svg = True
+        lp.expands_svg = lp.lays_out = True
         lp.paramBind.connect(self.layer_param_bind)
         lp.paramUnbind.connect(self.unbind_params)
         lp.paramAction.connect(self.layer_param_action)
@@ -1239,6 +1241,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
         self.track_control = TrackControl(self, self.track_panel, self.preview)
         self.text_nodes = TextNodes(self, self.inspector)
+        self.layout_control = LayoutControl(self, self.inspector)
         self.record = RecordControl(self)
         self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
@@ -2561,6 +2564,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             panel.pending.clear()
         self.proj = proj
         fonts.use_map(self.font_map_here())          # before anything draws its texts
+        layoutrun.settle(proj)                          # (自動排版: words may be another size here - a font this computer has not got)
         self.history = edit.History(proj, habits.state["undo_limit"])
         self.sound_meter.forget()
         self.dirty = False
@@ -2726,7 +2730,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         # (nothing has touched the project since rebuild() last looked through it: the history need not read every clip again)
         self.history.vouched = self._looked is not None and self._looked == self.content_stamp()
         try:                                             # (a static level is flattened; a compound may grow: session.run)
-            result = self.session.run(label, fn, args, merge)
+            with layoutrun.playhead(self.playhead_us()):
+                result = self.session.run(label, fn, args, merge)
         except edit.EditError as exc:
             self.statusBar().showMessage(tr("{label}：{exc}").format(label=tr(label, "undo"), exc=exc), 4000)
             self._show_as_it_is()
@@ -3521,6 +3526,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """What to set on clip cid for it to be seen with `vals` (what was dragged on the canvas): the same, unless it is bound to a
         parent, whose space its own numbers are in."""
         c = edit.find(level, cid)[1]
+        if layoutrun.relative(c):                        # (自動排版: from where it has the clip)
+            return self.layout_control.own_numbers(level, cid, vals)
         if not c.get("parent"):
             return vals
         W, H = level.get("width") or self.proj["width"], level.get("height") or self.proj["height"]
@@ -3662,7 +3669,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             for k, x in v.items())}
         if moves:
             self.apply(label, lambda level: [edit.set_param(level, cid, "transform", k, x, times[cid])
-                                            for cid, vals in moves.items() for k, x in vals.items()])
+                                            for cid, vals in moves.items() for k, x in (
+                                                self.own_numbers(level, cid, times[cid], vals) if layoutrun.relative(clips[cid]) else vals).items()])
 
     def on_preview_dup(self, moves):
         """Alt+drag on the canvas: copies of the clips, put where they were dragged (one edit)."""
@@ -3974,6 +3982,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if action == "to_static":
             self.compound_to_static(edit.find(self.container(), cid)[1]["compound_id"])
             return
+        if action == "auto_layout":
+            sel = self.timeline.selected_ids
+            self.layout_control.add(sorted(sel) if cid in sel else [cid])
+            return
         if action == "group":
             sel = self.timeline.selected_ids
             self.make_group(sorted(sel) if cid in sel else [cid])
@@ -4247,6 +4259,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if self.gone:                                    # (the preview says so where such a picture would be)
             v["missing"] = sorted(self.gone)
         self.sync.holds.apply(v)                        # (what is being changed: every view has it)
+        v["laying"] = bool(self.sync.holds.values) or words is not None       # (自動排版 follows what is being changed: layoutrun.forcing)
         if self.sync.holds.dups:
             self._add_dups(v, self.sync.holds.dups)
         v["meter_generation"] = soundmeter.generation()       # (new numbers: the RAM preview's frames are old)
@@ -4463,7 +4476,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         for cid, vals in sorted(moves.items(), key=lambda kv: len(parenting.chain(by[kv[0]], by)) if kv[0] in by else 0):
             if cid not in by:
                 continue
-            if by[cid].get("parent"):
+            if by[cid].get("parent") or layoutrun.relative(by[cid]):
                 shown = dict(level, tracks=holds.tracks(level["tracks"], self.clip_time))
                 vals = self.own_numbers(shown, cid, times[cid], vals)
             for k, v in vals.items():

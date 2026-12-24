@@ -17,7 +17,7 @@ import math
 
 import numpy as np
 
-from . import camera, components, curves, project, propexpr
+from . import camera, components, curves, layoutrun, project, propexpr
 from .i18n import tr
 
 PLACE = ("x", "y", "z")
@@ -175,6 +175,8 @@ def _at(c, by, T, W, H, names):
         t = T - one["start_us"]
         tf = propexpr.at(one, t, names).get("transform") or {}
         own = read(tf, t)
+        for k, off in layoutrun.OFFSET:                      # (自動排版: its 相對位置)
+            own[k] += float(curves.value(tf.get(off, 0.0), t))
         if up is not None:
             own = compose(up, own, W, H)
         placed = dict(tf, **own)
@@ -343,7 +345,7 @@ def sever(tracks, moving, W, H, names=None):
 # -- drawing -----------------------------------------------------------------------------------------------------------------------
 def _moving(c):
     tf = c.get("transform") or {}
-    return any(curves.is_animated(tf.get(k)) for k in MOVES) or any(p.startswith("transform.") for p in propexpr.exprs_of(c))
+    return any(curves.is_animated(tf.get(k)) for k in MOVES + ("lay_x", "lay_y")) or any(p.startswith("transform.") for p in propexpr.exprs_of(c))
 
 
 def _held(samples):
@@ -396,4 +398,5 @@ def bake(root, names_at=None):
         if c.get("expr"):                               # (worked in already)
             c["expr"] = {p: e for p, e in c["expr"].items() if not (p.startswith("transform.") and p.split(".")[1] in KEYS)}
         c.pop("parent", None)
+        c["_bound"] = True                              # (its place is worked out from another's: 自動排版 leaves it there)
     return bool(done)

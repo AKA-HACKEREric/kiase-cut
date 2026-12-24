@@ -141,7 +141,7 @@ from kiasecut.i18n import tr
 
 FORMAT = "kiasecut"
 OLD_FORMATS = ("tesetoa",)        # the program's earlier name: those projects still open
-VERSION = 20                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window); 18: 滾動的捲動範圍、文字變數的時間來源 (source); 19: 路徑的線條端點 (stroke_line_cap); 20: 文字節點 (textnodes.py)
+VERSION = 21                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window); 18: 滾動的捲動範圍、文字變數的時間來源 (source); 19: 路徑的線條端點 (stroke_line_cap); 20: 文字節點 (textnodes.py); 21: KiaseCut 的自動排版 (layoutrun.py)
 # The rule for the two numbers every saved project carries ("version", "min_reader"):
 #   adding optional data (a new key an older program can leave alone) bumps only VERSION;
 #   changing the meaning of existing data (an older program would misread it) also bumps MIN_READER to the new VERSION.
@@ -153,6 +153,7 @@ TRANSITION_READER = 12           # ... but a project that uses a transition need
                                  # saving, keep transitions its edits had parted from their clips (stamp_version)
 WINDOW_READER = 17               # ... and one with a cut or trimmed 曲線變速 needs 17: an older program would play the whole curve in it
 TEXT_NODES_READER = 20           # ... and one with 文字節點 on needs 20: an older program would show the words before the nodes
+LAYOUT_READER = 21               # ... and one with 自動排版 made here needs 21: an older program would show the layers where they were last put
 APP_NAME = "KiaseCut"
 
 
@@ -435,13 +436,15 @@ def stamp_version(data, who=True, rule=None):
     else:
         data["version"], data["min_reader"] = mine, need
     if rule is None:                            # (KiaseCut's own projects: another format's rule has its own numbers)
-        from . import transitions
+        from . import layoutrun, transitions
         if transitions.used(data):
             data["min_reader"] = max(data["min_reader"], TRANSITION_READER)
         if _cut_curves(data):
             data["min_reader"] = max(data["min_reader"], WINDOW_READER)
         if _text_nodes(data):
             data["min_reader"] = max(data["min_reader"], TEXT_NODES_READER)
+        if layoutrun.used(data):
+            data["min_reader"] = max(data["min_reader"], LAYOUT_READER)
     if who:
         data["written_by"] = written_by() if rule is None else rule.written_by
     return data
@@ -643,8 +646,9 @@ def link_clip(comps, c):
 
 
 def group_anchor(g):
-    """中心點跟隨最下層物件 of group g (kept by its compound)."""
-    return bool((g.get("compound") or g).get("anchor"))
+    """中心點跟隨最下層物件 of group g (kept by its compound). Not of one laid out (自動排版, layoutrun.py): that says where each is."""
+    comp = g.get("compound") or g
+    return bool(comp.get("anchor")) and (comp.get("auto_layout") or {}).get("basis") != "own"
 
 
 def adopt_groups(p, tracks):

@@ -136,7 +136,7 @@ from PySide6.QtGui import (QFontMetricsF, QColor, QCursor, QFontMetrics, QGuiApp
 from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QFrame, QInputDialog, QLineEdit,
                                QPlainTextEdit, QTextEdit, QWidget)
 
-from .. import assets, camera, components, curves, edit, fonts, gizmos, masks, mesh3d, nodegraph, project, render, shortcuts, sharedgl, textlayout, textvars
+from .. import assets, camera, components, curves, edit, fonts, gizmos, layoutrun, layoutslide, masks, mesh3d, nodegraph, project, render, shortcuts, sharedgl, textlayout, textvars
 from ..i18n import N_, tr
 from .. import theme
 from . import escapekey
@@ -385,6 +385,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
     penFinishedIn = Signal(list, str)           # the same drawn in an entered group: the parts in that group's canvas (px), its id
     maskPathDrawn = Signal(str, list)           # clip id, the parts of a new 路徑 mask drawn on it, across the clip (0 - 1, y down)
     guidesCommitted = Signal(dict)              # {"x": [canvas px], "y": [canvas px]}: the reference lines after one was made, moved or taken away
+    layoutDropped = Signal(str, object)         # a layer of an 自動排版 was dragged: its id, where the pointer let go (QPointF, px of its group's canvas)
     grabCancelled = Signal()                    # a G / R / S grab was put back (Esc / right button): draw the clips as they were
     trackPointsMoved = Signal(list)             # 動態追蹤: the points dragged to [[u, v]] (trackgizmo.py)
     selectToolRequested = Signal()              # V (快速鍵 preview.select): back to the select tool, as the tool strip's 選取
@@ -424,6 +425,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self._snap_memo = {}               # kind -> (the others, what else they were made from, the snap targets): _snap_targets
         self._track_boxes = {}             # (boxes_stamp given) id(track) -> (the track, what its boxes were made from, its boxes)
         self._kids = ((None, None), {}, {})  # (boxes_stamp given) ((stamp, time), {group's key: (its tracks, its boxes)}, {id(tracks): (tracks, the ids in them)})
+        self._laid = (None, layoutslide.Kept())      # (... the stamp, what the 自動排版 are at each frame)
         self._digests = (None, {})         # (... the stamp, {id(track): (the track, its content's digest)} while it stays)
         self.track_digest = None           # (boxes_stamp given) track_digest(track) -> its digest (layerpictures.digest) while the
         #                                    document stays the same, or None (not told): a canvas that keeps them shares them
@@ -1886,6 +1888,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             stamp = self.boxes_stamp()
             if self._digests[0] != stamp or len(self._digests[1]) > 50000:
                 self._digests = (stamp, {})
+            if self._laid[0] != stamp:
+                self._laid = (stamp, layoutslide.Kept())
             if self._kids[0] != (stamp, self.t_us):       # (a group's boxes: kept for this state and time only)
                 self._kids = ((stamp, self.t_us), {}, self._kids[2] if self._kids[0][0] == stamp else {})
         kids_kept, inside = (self._kids[1], self._kids[2]) if kept is not None else (None, None)
@@ -1933,7 +1937,9 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                         if got is not None and got[0] is c["tracks"]:
                             kids = got[1]
                         else:
-                            kids = boxes(c["tracks"], inner_t, lock, gxf * xf if xf is not None else gxf, c)
+                            with textvars.viewing_as(True), layoutslide.keeping(self._laid[1] if kept is not None else None, fps):         # (自動排版: where it has them at this moment)
+                                laid = layoutrun.shown(c, self.W, self.H, inner_t, fps)
+                            kids = boxes(laid, inner_t, lock, gxf * xf if xf is not None else gxf, c)
                             if memo is not None:
                                 if len(kids_kept) > 200:      # (a view that is a new copy each time never finds its own again)
                                     kids_kept.clear()
@@ -3601,6 +3607,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             d["hits"] = self._marquee_hits(d["rect"])
             self.update()
             return
+        d["at"] = m
         group, vals = self._values(e, m)
         self._live(d, group, vals)
 
@@ -3676,9 +3683,28 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self.update()
         self.setCursor(cur)
 
+    def _drop_laid(self, d, live):
+        """A drag of layers an 自動排版 places ends: they go back to their places - one alone to the place of the one it was let go on
+        (layoutDropped) - and the others dragged with them stay where they were put. False: none of them is."""
+        boxes = d.get("boxes") or [d["box"]]
+        laid = [b for b in boxes if layoutrun.relative(b.clip)]
+        if not laid:
+            return False
+        rest = {cid: v for cid, v in live[1].items() if all(b.clip["id"] != cid for b in laid)} if live[0] == "moves" else {}
+        if rest:
+            self.movesCommitted.emit(rest)
+        elif len(laid) == 1:
+            b, m = laid[0], d.get("at")
+            self.layoutDropped.emit(b.clip["id"], QPointF(*b.lmap(m.x(), m.y())) if m is not None else QPointF(b.cx, b.cy))
+        else:
+            self.grabCancelled.emit()
+        return True
+
     def _commit(self, d, live):
         if live[0] == "moves" and d.get("dup"):
             self.dupCommitted.emit(live[1])
+        elif d["kind"] == "move" and self._drop_laid(d, live):
+            return
         elif live[0] == "moves":
             self.movesCommitted.emit(live[1])
         else:

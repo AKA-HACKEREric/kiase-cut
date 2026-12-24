@@ -8,6 +8,8 @@ Settings - on the group's compound (shared by its copies) or on the level itself
      "align": [main, cross] ("start" | "center" | "end"), "size": [w mode, h mode] ("hug" | "fixed"),
      "x", "y": the frame's top left (px of its canvas), "w", "h": the frame's size (worked out when it hugs)}
 A layer's own: clip["layout"] {"w": "fixed" | "fill", "h": ..., "absolute": bool}.
+(One made in KiaseCut says so - "basis": "own" - and has rules of its own, worked out for the moment drawn: layoutrun.py.
+Nothing here touches those but arrange(), which both use.)
 
 The layers go in the order the layer list shows them, top first (left to right, top to bottom). A group's frame is in the
 canvas its layers are in (a group's canvas is its level's); a level's frame is the level (its "size" is fixed).
@@ -19,7 +21,7 @@ at every frame drawn. A project that uses no auto layout pays nothing: has() loo
 """
 import copy
 
-from . import curves, project
+from . import curves, layoutrun, project
 
 DEFAULT = {"dir": "row", "gap": 10.0, "spread": False, "pad": [0.0, 0.0, 0.0, 0.0], "align": ["start", "start"],
            "size": ["hug", "hug"]}
@@ -37,6 +39,29 @@ def settings(holder):
     out = copy.deepcopy(DEFAULT)
     out.update(copy.deepcopy(s))
     return out
+
+
+def change(s, key, v):
+    """A setting of the stored settings s made v: dir, gap, spread, w, h, "pad:i", "align:i", "size:i"."""
+    if key.startswith(("pad:", "align:", "size:")):
+        name, i = key.split(":")
+        base = {"pad": [0.0, 0.0, 0.0, 0.0], "align": ["start", "start"], "size": ["hug", "hug"]}[name]
+        arr = list(s.get(name) or base)
+        arr[int(i)] = v
+        s[name] = arr
+    else:
+        s[key] = v
+    if key.startswith("size:") and v == "fixed":
+        s.setdefault("w", 100.0)
+        s.setdefault("h", 100.0)
+
+
+def change_layer(c, key, v):
+    """Layer c's own way in its layout: w / h ("fixed" / "fill"), absolute."""
+    own = c.setdefault("layout", {})
+    own[key] = v
+    if not any(own.values()) or own == {"w": "fixed", "h": "fixed"}:
+        c.pop("layout", None)
 
 
 def has(tracks, _depth=0):
@@ -68,10 +93,10 @@ def _flow(tracks, t_us, fps):
     return flow, absolute
 
 
-def _measure(c, W, H, t):
-    """(w, h, box) of layer c at its time t: its upright extents on its canvas."""
-    from .canvasgeo import Box
-    b = Box(c, W, H, t)
+def _measure(c, W, H, t, fps=30.0):
+    """(w, h, box) of layer c at its time t: its upright extents on its canvas (a group's: round its layers)."""
+    from .canvasgeo import layer_box
+    b = layer_box(c, W, H, t, fps)
     l, r, top, bot = b.extents()
     return r - l, bot - top, b
 
@@ -83,7 +108,19 @@ def plan(tracks, s, W, H, t_us, fps=30.0):
     sizes = {}
     for c in flow + absolute:
         t = t_us - c["start_us"]
-        sizes[c["id"]] = _measure(c, W, H, t)
+        sizes[c["id"]] = _measure(c, W, H, t, fps)
+    out, frame = arrange(flow, absolute, sizes, s)
+    for c in absolute:                                       # (the way it does not fill it stays where it is)
+        if c["id"] in out:
+            x, y, w, h = out[c["id"]]
+            b = sizes[c["id"]][2]
+            out[c["id"]] = (b.cx if w is None else x, b.cy if h is None else y, w, h)
+    return out, frame, sizes
+
+
+def arrange(flow, absolute, sizes, s):
+    """({clip id: (centre x, centre y, w or None, h or None)}, the frame (x, y, w, h)) of layers as big as sizes says ({clip
+    id: (w, h, ...)}) laid out by the settings s. An absolute layer is there when it fills: None, the way it does not."""
     top, right, bottom, left = (float(v) for v in (list(s["pad"]) + [0, 0, 0, 0])[:4])
     gap = float(s["gap"])
     row = s["dir"] != "column"
@@ -148,11 +185,10 @@ def plan(tracks, s, W, H, t_us, fps=30.0):
         across += line_cross + gap
     for c in absolute:                                        # (as big as the frame when it fills: a background)
         if fills(c, "w") or fills(c, "h"):
-            w0, h0, b = sizes[c["id"]]
             nw = fw2 if fills(c, "w") else None
             nh = fh2 if fills(c, "h") else None
-            out[c["id"]] = (fx + fw2 / 2 if nw is not None else b.cx, fy + fh2 / 2 if nh is not None else b.cy, nw, nh)
-    return out, (fx, fy, fw2, fh2), sizes
+            out[c["id"]] = (fx + fw2 / 2 if nw is not None else None, fy + fh2 / 2 if nh is not None else None, nw, nh)
+    return out, (fx, fy, fw2, fh2)
 
 
 def _resize(c, w, h, W, H, t):
@@ -198,8 +234,7 @@ def _apply(tracks, s, W, H, t_us, fps, store=None):
             if (nw is not None and abs(nw - w0) > EPS) or (nh is not None and abs(nh - h0) > EPS):
                 _resize(c, nw, nh, W, H, t)
                 changed = True
-        from .canvasgeo import Box
-        changed |= _place(c, cx, cy, W, H, t, Box(c, W, H, t))
+        changed |= _place(c, cx, cy, W, H, t, _measure(c, W, H, t, fps)[2])
     if store is not None:
         for k, v in zip(("x", "y", "w", "h"), frame):
             if abs(float(store.get(k, 0.0) or 0.0) - v) > EPS:
@@ -223,12 +258,12 @@ def relayout(level, t_us=0, fps=30.0, _depth=0):
                 if project.is_group(c):
                     walk(c["tracks"], depth + 1)
                     comp = c.get("compound") or {}
-                    if isinstance(comp.get("auto_layout"), dict):
+                    if isinstance(comp.get("auto_layout"), dict) and not layoutrun.is_own(comp["auto_layout"]):
                         t = project.source_time(c, t_us - c["start_us"])
                         changed |= _apply(c["tracks"], settings(c), W, H, t, fps, comp["auto_layout"])
     walk(level["tracks"], 0)
     own = level.get("auto_layout")
-    if isinstance(own, dict):
+    if isinstance(own, dict) and not layoutrun.is_own(own):
         s = settings(level)
         hug = [m == "hug" for m in (list(s["size"]) + ["fixed", "fixed"])[:2]] if level.get("component") else [False, False]
         s.update(x=0.0, y=0.0, w=W, h=H, size=["hug" if h else "fixed" for h in hug])
@@ -243,7 +278,7 @@ def relayout(level, t_us=0, fps=30.0, _depth=0):
 def frame_of(level):
     """(w, h) a component level with an auto layout that hugs wants to be (relayout found it), or None."""
     own = level.get("auto_layout") if level.get("component") else None
-    if not isinstance(own, dict) or "w" not in own or not any(m == "hug" for m in (own.get("size") or ())):
+    if not isinstance(own, dict) or layoutrun.is_own(own) or "w" not in own or not any(m == "hug" for m in (own.get("size") or ())):
         return None
     w = own["w"] if own["size"][0] == "hug" else level["width"]
     h = own["h"] if (list(own["size"]) + ["fixed"])[1] == "hug" else level["height"]
