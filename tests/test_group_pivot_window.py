@@ -224,6 +224,27 @@ class PivotTests(unittest.TestCase):
         at = {(x, y): q for x, y, q in pv.selected_box().handles()}
         self.close_to(at[(-1, -1)].toTuple(), a.toTuple(), 0.5)
 
+    def test_a_group_in_a_layout_is_scaled_where_it_is(self):
+        """As any layer of one: the layout goes by how big it counts, so the ones beside it stay."""
+        gid, (other,) = self.made((lambda p: shape(p, 50, 50, x=0.2),))
+        self.win.layout_control.add([gid, other])
+        self.pick(gid)
+        pv = self.win.preview
+        beside = lambda: canvasgeo.Box(self.clip(other), W, H, 0).extents()     # noqa: E731
+        lifted = pv.selected_box()
+        ring = lambda: (lambda b: b.cmap(canvasgeo.unlift(b).pivot_pt()).toTuple())(pv.selected_box())     # noqa: E731
+        was, there = beside(), ring()
+        at = {(x, y): lifted.cmap(q) for x, y, q in canvasgeo.unlift(lifted).handles()}
+        a, c = at[(-1, -1)], at[(1, 1)]
+        mouse(pv, "press", c)
+        for i in (1.2, 1.5):
+            mouse(pv, "move", a + (c - a) * i, Qt.ControlModifier)
+        mouse(pv, "release", a + (c - a) * 1.5, Qt.ControlModifier)
+        wait()
+        self.assertAlmostEqual(self.clip(gid)["transform"]["scale"], 1.5, 2)
+        self.close_to(beside(), was, 0.01)
+        self.close_to(ring(), there, 0.1)
+
     def menu(self, gid):
         """The words of the timeline's right-click menu of clip gid."""
         from PySide6.QtCore import QPoint
