@@ -2,7 +2,8 @@
 proxy pictures and videos, rendered text) is made again when it is needed, so the least recently used goes when the caches
 are over the limit - or when the disk has no room for what is about to be written.
 
-Only whole files of the folders named in KINDS are ever removed, never one that is being written or was used a moment ago
+Only whole files of the folders named in KINDS are ever removed, and only of those in a project's cache folder (緩存位置 can be a
+folder with the user's own files in it, which may have an "audio" of their own), never one that is being written or was used a moment ago
 (unless the disk is full)."""
 import os
 import re
@@ -18,6 +19,8 @@ DEFAULT_GB = 10
 RECENT_S = 600                                      # not removed for the limit when used in the last ten minutes (the project being worked on)
 EVERY_S = 60                                        # the limit is looked at no more often than this
 MARGIN = 1 << 30                                    # a disk is "full" when a write would leave less than this
+_PROJECT = re.compile(r"[0-9a-f]{16}")              # a project's folder in a cache base (workspace.cache_id)
+_UNSAVED = re.compile(r"[0-9a-f]{10}")              # an unsaved project's, in unsaved/ (MainWindow.cache_dir)
 _FAMILY = re.compile(r"^(video-[0-9a-f]+)")         # a proxy video, its parts and its notes are one thing
 
 limit_bytes = DEFAULT_GB << 30                      # 0: no limit (set from 設定 by the window)
@@ -38,13 +41,32 @@ def top_of(cache_dir):
     return parent
 
 
-def _units(top, busy=()):
+def _is_own(cache_dir):
+    """Whether cache_dir is a project's own Cache/ (its top_of: the kinds are right in it), not a folder in a cache base."""
+    return top_of(cache_dir) == os.path.abspath(cache_dir)
+
+
+def _named(folder, pattern):
+    """The folders in folder whose whole name is as pattern."""
+    try:
+        with os.scandir(folder) as it:
+            return [e.path for e in it if pattern.fullmatch(e.name) and e.is_dir(follow_symlinks=False)]
+    except OSError:                                  # (not there, or not to be read: nothing of it can go)
+        return []
+
+
+def _kind_dirs(top, own):
+    """The folders of KINDS under top, only where the program makes them: in top itself when it is a project's own Cache/, else
+    in <project>/ and unsaved/<key>/. Nothing else in top is looked through (it can be a whole disk of the user's)."""
+    homes = [top] if own else _named(top, _PROJECT) + _named(os.path.join(top, "unsaved"), _UNSAVED)
+    dirs = [os.path.join(home, kind) for home in homes for kind in KINDS]
+    return [d for d in dirs if not os.path.islink(d)]
+
+
+def _units(top, busy=(), own=False):
     """[(last used, size, [files])] of what can go: each file of KINDS (a proxy video with its parts and notes as one)."""
     units = {}
-    for dirpath, dirs, files in os.walk(top):
-        rel = os.path.relpath(dirpath, top).replace("\\", "/").split("/")
-        if not any(p in KINDS for p in rel):
-            continue
+    for dirpath, _dirs, files in (step for d in _kind_dirs(top, own) for step in os.walk(d)):
         for name in files:
             path = os.path.join(dirpath, name)
             if name.endswith(".part") or path in busy:
@@ -69,16 +91,16 @@ def _unfinished(path):
     return not audiomix._samples_in(path)
 
 
-def total(top):
-    return sum(u[1] for u in _units(top))
+def total(top, own=False):
+    return sum(u[1] for u in _units(top, own=own))
 
 
-def free_up(top, need, busy=(), spare_recent=True):
+def free_up(top, need, busy=(), spare_recent=True, own=False):
     """Remove least recently used files until the caches under top take at most need bytes less than they do (or, with
-    spare_recent, until that much is gone or only what was used lately is left). The bytes freed."""
+    spare_recent, until that much is gone or only what was used lately is left). own: top is a project's own Cache/. The bytes freed."""
     now = time.time()
     freed = 0
-    for used, size, files in sorted(_units(top, busy)):
+    for used, size, files in sorted(_units(top, busy, own)):
         if freed >= need:
             break
         if spare_recent and now - used < RECENT_S:
@@ -97,13 +119,13 @@ def free_up(top, need, busy=(), spare_recent=True):
     return freed
 
 
-def trim(top, limit=None):
+def trim(top, limit=None, own=False):
     """Bring the caches under top down to the limit. The bytes freed."""
     limit = limit_bytes if limit is None else limit
     if limit <= 0 or not os.path.isdir(top):
         return 0
-    over = total(top) - limit
-    return free_up(top, over) if over > 0 else 0
+    over = total(top, own) - limit
+    return free_up(top, over, own=own) if over > 0 else 0
 
 
 def maybe_trim(cache_dir, force=False):
@@ -116,8 +138,8 @@ def maybe_trim(cache_dir, force=False):
         if not force and now - _last < EVERY_S:
             return
         _last = now
-    top = top_of(cache_dir)
-    threading.Thread(target=lambda: trim(top), daemon=True, name="cachelimit").start()
+    top, own = top_of(cache_dir), _is_own(cache_dir)
+    threading.Thread(target=lambda: trim(top, own=own), daemon=True, name="cachelimit").start()
 
 
 def make_room(cache_dir, need, warn=True):
@@ -130,7 +152,7 @@ def make_room(cache_dir, need, warn=True):
         return True                                  # (cannot tell: let the write find out)
     short = need + MARGIN - free
     if short > 0:
-        free_up(top_of(cache_dir), short, spare_recent=False)
+        free_up(top_of(cache_dir), short, spare_recent=False, own=_is_own(cache_dir))
         free = shutil.disk_usage(cache_dir).free
     if free >= need + (MARGIN >> 4):
         return True
