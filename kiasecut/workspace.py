@@ -262,6 +262,8 @@ def in_program_folder(path, root):
     return len(rel) > 1 and rel[0] in PROGRAM + (AUTOSAVES,)
 
 
+MADE_DIRS = SPECIAL + ("RAW", "Fonts")               # the folders the programs make in a project: raw.FOLDER, kiaselive/pack.py's FONTS too
+MADE_FILES = ("scenes.json",)                       # (kiaselive/scenes.py's INDEX, beside the project file)
 LEFT_BY_SYSTEM = ("thumbs.db", "desktop.ini")       # (what a file manager leaves in a folder it showed, with the dot files)
 
 
@@ -275,7 +277,7 @@ def owns_folder(path):
         if other_projects(root) != [os.path.basename(path)] or os.path.basename(os.path.abspath(root)) != project_name(path):
             return False
         with os.scandir(root) as entries:
-            return all(e.name in mine or (e.name in SPECIAL and e.is_dir())
+            return all(e.name in mine or (e.name in MADE_DIRS and e.is_dir()) or (e.name in MADE_FILES and e.is_file())
                        or (e.is_file() and (e.name.startswith(".") or e.name.lower() in LEFT_BY_SYSTEM)) for e in entries)
     except OSError:
         return False

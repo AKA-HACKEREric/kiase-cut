@@ -319,6 +319,40 @@ class FolderTests(Base):
         open(os.path.join(root, "notes.txt"), "w").close()
         self.assertFalse(workspace.owns_folder(a))
 
+    def test_the_folders_the_programs_make_in_a_project_are_its_own(self):
+        """RAW/ (developed photos), KiaseLive's Fonts/ and scenes.json: with them the folder is the project's still."""
+        from kiasecut import raw
+        from kiaselive import pack, scenes
+        for name, made in (("P", raw.FOLDER), ("Q", pack.FONTS), ("R", scenes.INDEX)):
+            with self.subTest(made=made):
+                _, a = self.make(name)
+                root = workspace.root_of(a)
+                inside = os.path.join(root, made)
+                if made == scenes.INDEX:
+                    open(inside, "w").close()
+                else:
+                    os.makedirs(inside)
+                    open(os.path.join(inside, "x"), "w").close()
+                self.assertTrue(workspace.owns_folder(a))
+                group = workspace.new_folder(self.home, "分類")
+                a = workspace.move_project(a, group)
+                self.assertTrue(os.path.exists(os.path.join(group, name, made)))
+                gone = []
+                workspace.remove_project(a, lambda p: (gone.append(p), shutil.rmtree(p)))
+                self.assertEqual(gone, [os.path.join(group, name).replace("\\", "/")])     # (nothing of it stays on the disk)
+
+    def test_a_file_named_as_such_a_folder_is_something_else(self):
+        for name, folder in (("RAW", False), ("Fonts", False), ("scenes.json", True), ("Raw photos", True)):
+            with self.subTest(name=name):
+                _, a = self.make("P")
+                inside = os.path.join(workspace.root_of(a), name)
+                if folder:
+                    os.makedirs(inside)
+                else:
+                    open(inside, "w").close()
+                self.assertFalse(workspace.owns_folder(a))
+                shutil.rmtree(workspace.root_of(a))
+
     def test_deleting_a_whole_folder_names_it_and_is_always_asked(self):
         from unittest import mock
         from kiasecut.ui import ask
