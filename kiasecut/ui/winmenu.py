@@ -615,6 +615,7 @@ class Session(QObject):
         self.chosen = None
         self.loop = None
         self.done = False
+        self.passing = False                           # a key is being handed to the search box: it comes by here once more
 
     def start(self, pos, animate=True):
         menu = self.menu
@@ -806,6 +807,8 @@ class Session(QObject):
         return False
 
     def key(self, e):
+        if self.passing:
+            return False
         panels = [p for p in self.panels if shiboken6.isValid(p) and not p.closing]
         if not panels:
             return False
@@ -826,7 +829,11 @@ class Session(QObject):
             if len(panels) > 1:                            # a menu with a search box: what is typed is a search wherever the focus went
                 panels[0].close_sub()                      #  (not the letters that choose items), and the box has the focus again
             search.setFocus(Qt.OtherFocusReason)
-            QApplication.sendEvent(search, e)
+            self.passing = True                            # (a box that did not get the focus: the key would be handed to it again and again)
+            try:
+                QApplication.sendEvent(search, e)
+            finally:
+                self.passing = False
             return True
         if k == Qt.Key_Escape:
             if len(panels) > 1:
