@@ -752,7 +752,7 @@ class Session(QObject):
             return False
         if t == QEvent.KeyPress:
             return self.key(e)
-        if t == QEvent.ApplicationDeactivate:
+        if t == QEvent.ApplicationDeactivate or t == QEvent.Hide and obj is self.host:       # (its window closed by the title bar's X: no click of ours told)
             self.close(False)
         return False
 

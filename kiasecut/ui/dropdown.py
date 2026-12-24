@@ -163,6 +163,6 @@ class Dropdown(QFrame):
         elif t == QEvent.KeyPress and e.key() == Qt.Key_Escape:
             self.close()
             return True
-        elif t == QEvent.ApplicationDeactivate:
+        elif t == QEvent.ApplicationDeactivate or t == QEvent.Hide and obj is self.host:     # (its window closed by the title bar's X)
             self.close()
         return False
