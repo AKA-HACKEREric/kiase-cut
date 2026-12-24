@@ -13,11 +13,11 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtGui import QGuiApplication, QImage  # noqa: E402
 
 APP = QGuiApplication.instance() or QGuiApplication([])
 
-from kiasecut import assets, canvasgeo, components, edit, glrender, gpu, layoutrun, layoutslide, library, project, render, renderexport, stillspans, textnodes, textvars, userlib  # noqa: E402
+from kiasecut import assets, canvasgeo, components, edit, framecache, glrender, gpu, layoutrun, layoutslide, library, project, render, renderexport, stillspans, textnodes, textvars, userlib  # noqa: E402
 
 S = 1_000_000
 W, H, FPS = 1920, 1080, 30.0
@@ -571,6 +571,138 @@ class SlideTests(Case):
         want = self.lefts(a, range(30, 45))
         right = dict(self.g, start_us=0, source_start_us=round(33 / FPS * S), duration_us=S)
         self.assertEqual([self.at(f, right)[a][0] for f in range(12)], want[3:])
+
+
+class NestedStillTests(Case):
+    """The stretches said to be one still picture (stillspans.frame_spans: the RAM preview shows all of one by one of its frames), where
+    a layer of a group in the layout comes or goes: the layout slides then, though none of its own layers does."""
+
+    @staticmethod
+    def picture(p, frame, fps=FPS):
+        """Where every layer is drawn at a frame, groups' too, each on the canvas it is on."""
+        def level(tracks, t):
+            out = []
+            for tr in tracks:
+                for c in tr["clips"]:
+                    if not render.on_frame(c, t, fps):
+                        continue
+                    at = t - c["start_us"]
+                    if project.is_group(c):
+                        u = project.source_time(c, at)
+                        out.append((c["id"], c["transform"]["x"], c["transform"]["y"], level(render.group_content(c, W, H, u, fps)["tracks"], u)))
+                    else:
+                        out.append((c["id"], [round(v, 2) for v in canvasgeo.layer_box(c, W, H, at, fps).extents()]))
+            return out
+        return level(p["tracks"], frame / fps * S)
+
+    def wrong(self, p, frames, fps=FPS):
+        """[(first, end, the first frame that is another picture)] of the still stretches that are not."""
+        out = []
+        for a, b in stillspans.frame_spans(dict(p, fps=fps), frames):
+            first = self.picture(p, a, fps)
+            bad = next((f for f in range(a + 1, b) if self.picture(p, f, fps) != first), None)
+            if bad is not None:
+                out.append((a, b, bad))
+        return out
+
+    def nest(self, slide, inner, start=0, long=LONG, early=False):
+        """[a group of a layer and one from start on, long], c in a row; inner: that group's own layout or None. c's left edge by frame."""
+        c = shape(self.p, 60, 50)
+        a, b = shape(self.p, 80, 50), shape(self.p, 80, 50, x=0.2, start=start, long=long)
+
+        def fn(root):
+            g = edit.make_group(root, root, [a["id"], b["id"]])
+            if inner is not None:
+                g["compound"]["auto_layout"] = {"basis": "own", "dir": "row", "gap": 10.0, "at": [100.0, 200.0], **inner}
+            return g["id"]
+        g = edit.find(self.p, self.do(fn))[1]
+        self.lay(c, g, slide_us=round(slide / FPS * S), early=early)
+        return lambda f: self.at(f)[c["id"]][0]
+
+    def test_a_layer_in_a_plain_group_comes_or_goes(self):
+        for start, long in ((S, LONG - S), (0, S)):
+            self.setUp()
+            left = self.nest(10, None, start, long)
+            self.assertNotEqual(left(30), left(35))                       # (it slides from frame 30 on, for 10)
+            self.assertEqual(left(41), left(100))
+            self.assertEqual(stillspans.frame_spans(dict(self.p, fps=FPS), 120), [(0, 30), (42, 120)])
+            self.assertEqual(self.wrong(self.p, 120), [])
+
+    def test_a_layer_in_a_layout_that_makes_room_early(self):
+        """Both as 加入自動排版 sets them (提早讓位, 0.3 s): the one in it has done sliding when the outer one begins to."""
+        nine = layoutslide.DEFAULT_US
+        self.assertEqual(round(nine / S * FPS), 9)
+        left = self.nest(9, {"slide_us": nine, "early": True}, S, LONG - S, early=True)
+        self.assertNotEqual(left(30), left(35))
+        spans = stillspans.frame_spans(dict(self.p, fps=FPS), 120)
+        self.assertEqual((spans[0], spans[-1]), ((0, 20), (41, 120)))
+        self.assertEqual(self.wrong(self.p, 120), [])
+
+    def test_the_preview_keeps_what_an_export_draws(self):
+        """The frames the RAM preview gives (framecache.FrameCache) are the ones drawn afresh."""
+        left, kept, made = self.nest(10, None, S, LONG - S), framecache.FrameCache(1 << 20), {}
+        kept.set_view(dict(project.link(copy.deepcopy(self.p)), fps=FPS, frames=120))
+        for f in (30, 60):
+            img = QImage(8, 8, QImage.Format_RGB32)
+            made[id(img)] = (img, left(f))
+            kept.put(f, 0, img)
+        self.assertIsNotNone(kept.get(100, 0))                            # (one frame for all of what stands still)
+        for f in range(30, 100):
+            got = kept.get(f, 0)
+            if got is not None:
+                self.assertEqual(made[id(got)][1], left(f), f)
+
+    def test_a_slide_that_ends_between_two_frames(self):
+        """Room made early for a layer that starts between two frames: it is done at the frame the layer shows at, not at its start."""
+        a, b = shape(self.p, 300, 50), shape(self.p, 280, 50, start=round(9.7 / FPS * S))
+        self.lay(a, b, slide_us=round(9 / FPS * S), early=True)
+        self.do(lambda root: edit.find(root, self.gid)[1].update(start_us=round(0.3 / FPS * S)))
+        self.assertEqual(self.wrong(self.p, 60), [])
+
+    def test_random_groups_in_groups(self):
+        """Layouts and plain groups in one another, layers that come and go, cut and moved groups: every still stretch is one picture."""
+        import random
+        frames, still, slid = 60, 0, 0
+        for seed in range(120):
+            r = random.Random(seed)
+            fps = r.choice((24.0, 30.0, 60.0))
+            self.p = p = project.new(W, H, fps=fps)
+            self.h = edit.History(p)
+            us = lambda f: round((f + r.choice((0, 0, 0.3))) / fps * S)
+
+            def layer():
+                a = r.choice((0, 0, r.randrange(2, 40)))
+                b = r.choice((frames, frames, r.randrange(a + 1, frames)))
+                return shape(p, r.randrange(20, 200), r.randrange(20, 90), x=r.uniform(-0.5, 0.5), y=r.uniform(-0.5, 0.5),
+                             start=us(a), long=us(b) - us(a) if b > a + 1 else us(2))["id"]
+
+            def group(depth, laid):
+                ids = [layer() for _ in range(r.randrange(1, 4))]
+                if depth:
+                    ids.append(group(depth - 1, r.random() < 0.5))
+                r.shuffle(ids)
+
+                def fn(root):
+                    g = edit.make_group(root, root, ids)
+                    if laid:
+                        g["compound"]["auto_layout"] = {
+                            "basis": "own", "dir": r.choice(("row", "column")), "gap": 10.0, "at": [500.0, 300.0], "early": r.random() < 0.5,
+                            "slide_us": round(r.choice((0, 4, 9, 14)) / fps * S), "align": [r.choice(("start", "center", "end")), "start"]}
+                    if r.random() < 0.3 and g["duration_us"] > 12 / fps * S:                # (its beginning cut off, moved)
+                        cut = us(r.randrange(1, 8))
+                        g["source_start_us"] = g.get("source_start_us", 0) + cut
+                        g["duration_us"] -= cut
+                        g["start_us"] += r.choice((0, cut))
+                    return g["id"]
+                return self.do(fn)
+            top = group(r.choice((1, 2)), True)
+            with self.subTest(seed=seed):
+                self.assertEqual(self.wrong(p, frames, fps), [])
+            spans = stillspans.frame_spans(dict(p, fps=fps), frames)
+            still += sum(b - a for a, b in spans)
+            slid += bool(layoutslide.slides(edit.find(p, top)[1]["compound"]))
+        self.assertGreater(still, 120 * frames * 0.4)                   # (not all of it said to move)
+        self.assertGreater(slid, 60)
 
 
 class ComponentTests(Case):
