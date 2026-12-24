@@ -14,7 +14,7 @@ from kiasecut.session import OPEN_PREFIX
 from kiasecut.ui.main_window import MainWindow
 from kiasecut.ui.window_common import too_new_box
 
-from . import feeds, pack, scenes, show, texts
+from . import feeds, follow, pack, scenes, show, texts
 from .editor import server_name
 
 WRITE_MS = 250                             # an edit is written this long after the last one
@@ -70,6 +70,10 @@ class LiveWindow(MainWindow):
     _writer = None
     feeds = None                           # OBS's sources (reach_obs)
     _sizer = None
+
+    def __init__(self, *args, **more):
+        self.teller = follow.Teller(self)  # (what is being changed, to OBS at once; before the window is made: it may ask for a picture)
+        super().__init__(*args, **more)
 
     def settings(self):
         return LiveSettings(super().settings(), QSettings("KiaseCut", "KiaseLive"))
@@ -244,6 +248,20 @@ class LiveWindow(MainWindow):
                     v["live_fps"] = show.clock_fps(clocks)
         return v
 
+    def push_view(self):
+        super().push_view()
+        self.teller.tell()
+
+    def rebuild(self, changed=True):
+        super().rebuild(changed)
+        self.teller.tell()
+
+    def take_commit(self, items, source):
+        if super().take_commit(items, source):
+            return True
+        self.teller.committed(items)
+        return False
+
     def changeEvent(self, e):
         super().changeEvent(e)
         if e.type() == QEvent.WindowStateChange and getattr(self, "player", None) is not None:
@@ -389,6 +407,7 @@ class LiveWindow(MainWindow):
             self._writer and self._writer.start(2000)    # (once more: another program may have had the file)
             return False
         self._dirty = False
+        self.teller.wrote(self.path)
         return True
 
     def save_project(self, save_as=False):
@@ -427,6 +446,10 @@ class LiveWindow(MainWindow):
             if not s.canReadLine():
                 return
             ask = json.loads(bytes(s.readLine().data()).decode("utf-8"))
+            if ask.get("watch"):           # (a source's helper: it stays, and is told what is being changed)
+                s.readyRead.disconnect(read)
+                self.teller.add(s)
+                return
             s.write(b"ok\n")
             s.flush()
             s.disconnectFromServer()

@@ -2,6 +2,7 @@
 and read again on a thread of its own each time the project's file changes (the editor writes it after every edit)."""
 import json
 import os
+import pickle
 import shutil
 import re
 import tempfile
@@ -14,7 +15,7 @@ from PySide6.QtGui import QTransform
 from kiasecut import edit, glrender, gpu, gpusync, livepicture, pathfollow, project, rack, render, renderexport, soundmeter, stillspans, textnodes, textvars, thumbnail
 from kiasecut.cli import load
 
-from . import wire
+from . import follow, wire
 
 US = 1_000_000
 
@@ -46,6 +47,7 @@ def view_of(proj, name, fps):
         w, h = comp.get("width") or proj["width"], comp.get("height") or proj["height"]
         level = {"tracks": [], "width": w, "height": h}
         clip = edit.place_compound(proj, level, kid, None, 0)
+        clip["id"] = "live"                # (the same at every reading: what is kept by clip stays)
         if comp.get("static"):             # 讀取時間: what is in it that reads the time (LFOs, effects) moves, and goes on without an end
             clip.update(static_live=True, duration_us=ENDLESS_US)
         comp = level
@@ -116,8 +118,8 @@ POLL_S = 0.1                               # how often the project's file is loo
 class Content:
     """One reading of the project: the view drawn, how long it is, where it goes in the picture (fitted into it, whole)."""
 
-    def __init__(self, request, width, height, fps, cache):
-        self.view = view_of(load(request["project"]), request.get("compound") or "", fps)
+    def __init__(self, proj, request, width, height, fps, cache):
+        self.view = view_of(proj, request.get("compound") or "", fps)
         self.endless = self.view["duration_us"] >= ENDLESS_US
         self.obs = livepicture.asked(self.view["tracks"], self.view.get("compounds"))        # (the sources of OBS it shows)
         self.frames = max(1, round(self.view["duration_us"] / US * fps))
@@ -147,9 +149,14 @@ class Show:
         self.renderer = glrender.make(self.video) if gpu.enabled else render.Renderer(self.video)
         self.renderer.cache_dir = self.cache
         self.content = self.waiting = None               # drawn now; read, and drawn from the next frame on
+        self.swap = threading.Lock()                     # (waiting: put there by one thread, taken by another)
         self.trouble = ""                                # why the newest reading failed (what was there before stays)
         self.readings = 0
         self._seen = None
+        self._read = None                                # the project as it was read (pickled: each change is put over a copy)
+        self.said, self.over = [], []                    # what the editor is changing (follow.py); that of it which is put over the reading
+        self._news = threading.Event()
+        self._listener = None
         self._stop = threading.Event()
         self.look()
 
@@ -170,24 +177,55 @@ class Show:
         try:
             if stamp is None:
                 raise ShowError(f"還沒有這個專案檔：{self.request.get('project')}")
-            self.waiting = Content(self.request, *self.size, self.fps, self.cache)
-            self.trouble = ""
-            if self.feeds is not None:     # (asked for already, so that they are there when it is drawn)
-                self.feeds.want(self.waiting.obs)
+            self._read = pickle.dumps(load(self.request["project"]), pickle.HIGHEST_PROTOCOL)
+            self._make(follow.fresh(self.said, stamp[0]))
         except Exception as exc:
             self.trouble = str(exc) or type(exc).__name__
         self.readings += 1
         return True
+
+    def _make(self, over):
+        """The content of the last reading with `over` put over it, to be drawn from the next frame on."""
+        proj = pickle.loads(self._read)
+        follow.put_over(proj, over)
+        made = Content(proj, self.request, *self.size, self.fps, self.cache)
+        if self.feeds is not None:         # (asked for already, so that they are there when it is drawn)
+            self.feeds.want(made.obs)
+        with self.swap:
+            self.waiting = made
+        self.over, self.trouble = over, ""
+
+    def relay(self):
+        """Show what the editor says is being changed, when it is something else than what shows. Whether it was."""
+        if self._read is None or not self._seen:
+            return False
+        over = follow.fresh(self.said, self._seen[0])
+        if over == self.over:
+            return False
+        try:
+            self._make(over)
+        except Exception as exc:
+            self.over = over               # (not again for the same)
+            self.trouble = str(exc) or type(exc).__name__
+        return True
+
+    def hear(self, batches):
+        self.said = batches
+        self._news.set()
 
     def ask(self, request):
         """Show something else: what is there stays until it has been read (by the next look)."""
         self.request, self._seen = request, ()
 
     def follow(self):
-        """Keep looking, on a thread of its own, until close()."""
+        """Keep looking, and listening to the editor, on threads of their own, until close()."""
         def run():
-            while not self._stop.wait(POLL_S):
-                self.look()
+            while not self._stop.is_set():
+                self._news.wait(POLL_S)
+                self._news.clear()
+                if not self.look():
+                    self.relay()
+        self._listener = follow.Listener(lambda: self.request.get("project"), self.hear)
         threading.Thread(target=run, name="project", daemon=True).start()
 
     # -- drawing -------------------------------------------------------------------------------------------
@@ -208,8 +246,9 @@ class Show:
             return self._start(n)
 
     def _start(self, n):
-        if self.waiting is not None:
-            self.content, self.waiting = self.waiting, None
+        with self.swap:
+            if self.waiting is not None:
+                self.content, self.waiting = self.waiting, None
         c = self.content
         if c is None:
             return None, None, None
@@ -292,6 +331,9 @@ class Show:
 
     def close(self):
         self._stop.set()
+        self._news.set()
+        if self._listener is not None:
+            self._listener.close()
         self.video.close()
         self.renderer.close()
         shutil.rmtree(self.cache, ignore_errors=True)
