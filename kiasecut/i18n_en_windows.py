@@ -780,6 +780,7 @@ TEXTS = {
     "另存新檔": "Save As",
     "專案檔名稱": "Project file name",
     "「{name}」已經存在，要覆蓋嗎？": "\"{name}\" already exists. Overwrite it?",
+    "這次的格數比較少，另外 {n} 張舊的圖會留在資料夾裡。": "This export has fewer frames. Old pictures that stay in the folder: {n}.",
     "「{name}」是這個專案用到的檔案，不能匯出成它。": "\"{name}\" is a file this project uses. The export cannot take its place.",
     "覆蓋": "Overwrite",
     "儲存失敗": "Save failed",

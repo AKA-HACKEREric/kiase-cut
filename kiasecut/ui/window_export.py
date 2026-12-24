@@ -122,14 +122,26 @@ class ExportWindow:
         first, last = dlg.frames()                      # frames of the export's own rate
         if not out:
             return
-        same = os.path.normcase(os.path.abspath(out))
-        if any(os.path.normcase(os.path.abspath(p)) == same for p in relink.paths(self.proj)):
-            QMessageBox.warning(self, tr("匯出"), tr("「{name}」是這個專案用到的檔案，不能匯出成它。").format(name=os.path.basename(out)))
-            return
-        staged = dlg.format().kind != "sequence"         # (a sequence is a folder of pictures: written where it goes)
-        if staged and os.path.exists(out) and QMessageBox.question(
-                self, tr("匯出"), tr("「{name}」已經存在，要覆蓋嗎？").format(name=os.path.basename(out)),
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+        sequence = dlg.format().kind == "sequence"       # (a folder of pictures: each of them is a file it writes)
+        where, names = ((renderexport.sequence_dir(out), renderexport.sequence_names(out, last - first + 1)) if sequence
+                        else (os.path.dirname(out), [os.path.basename(out)]))
+        same, writes = os.path.normcase(os.path.abspath(where)), set(map(os.path.normcase, names))
+        for p in relink.paths(self.proj):
+            folder, name = os.path.split(os.path.abspath(p))
+            if os.path.normcase(folder) == same and os.path.normcase(name) in writes:
+                QMessageBox.warning(self, tr("匯出"), tr("「{name}」是這個專案用到的檔案，不能匯出成它。").format(name=name))
+                return
+        text = None
+        if sequence:
+            there = [n for n in os.listdir(where) if renderexport.is_sequence_name(out, n)] if os.path.isdir(where) else []
+            n = sum(os.path.normcase(name) in writes for name in there)
+            if n:
+                text = tr("資料夾裡已經有 {n} 個同名的檔案，要覆寫嗎？").format(n=n)
+                if len(there) > n:                       # (a longer one made before: its end would follow the new one's)
+                    text += "\n" + tr("這次的格數比較少，另外 {n} 張舊的圖會留在資料夾裡。").format(n=len(there) - n)
+        elif os.path.exists(out):
+            text = tr("「{name}」已經存在，要覆蓋嗎？").format(name=os.path.basename(out))
+        if text and QMessageBox.question(self, tr("匯出"), text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self.player.worker.set_playing(False)
         snapshot = json.loads(json.dumps(self.proj))
@@ -206,33 +218,38 @@ class ExportWindow:
             nothing, and 匯出完成 was shown with no file made."""
             made = r.get("done", target[0])
             if not (os.path.isdir(made) or (os.path.isfile(made) and os.path.getsize(made) > 0)):
-                raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=made if target[0] == out else out))
+                raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=out))
             return placed(r)
 
         def placed(r):
-            """r, the whole file moved from where it was written to out (and its stem files to out's stems folder)."""
-            if target[0] == out:
-                return r
-            os.replace(target[0], out)
+            """r, the whole file (a sequence: every picture) moved from where it was written to out (and its stem files to
+            out's stems folder)."""
+            if sequence:
+                os.makedirs(where, exist_ok=True)
+                for name in os.listdir(r["done"]):
+                    os.replace(os.path.join(r["done"], name), os.path.join(where, name))
+            else:
+                os.replace(target[0], out)
             stems = renderexport.stems_dir(target[0])
             if os.path.isdir(stems):
                 os.makedirs(renderexport.stems_dir(out), exist_ok=True)
                 for name in os.listdir(stems):
                     os.replace(os.path.join(stems, name), os.path.join(renderexport.stems_dir(out), name))
                 r = dict(r, stems=[os.path.join(renderexport.stems_dir(out), os.path.basename(s)) for s in r.get("stems") or []])
-            return dict(r, done=out)
+            return dict(r, done=where if sequence else out)
 
         target = [out]                                    # where the export is written
 
         def work(progress):
             os.makedirs(cache, exist_ok=True)
             os.makedirs(os.path.dirname(out), exist_ok=True)
-            if not staged:
-                return export_to(progress)
-            new = not os.path.exists(out)                 # the file can be written (not open in a player, not a folder, a name the
-            open(out, "ab").close()                       # system takes): said now, not after the whole film was drawn
+            new = not os.path.exists(where if sequence else out)
+            if sequence:                                  # the file can be written (not open in a player, not a folder, a name the
+                os.makedirs(where, exist_ok=True)         # system takes): said now, not after the whole film was drawn
+            else:
+                open(out, "ab").close()
             if new:
-                os.remove(out)
+                (os.rmdir if sequence else os.remove)(where if sequence else out)
             # written beside out, under its name in a folder of its own, and put in out's place when whole: a file that was
             # there is not lost to an export that stops, fails or is ended half way (as cli.py does)
             folder = tempfile.mkdtemp(prefix=".kiasecut-render-", dir=os.path.dirname(out))
