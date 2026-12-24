@@ -14,14 +14,16 @@ import contextlib
 import json
 import os
 import queue
+import shutil
 import subprocess
 import threading
 import time
+import traceback
 import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, curves, dsp, formats, glrender, gpu, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, videoreader, workspace
+from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -145,6 +147,28 @@ def _remove(paths):
             os.remove(p)
         except OSError:
             pass
+
+
+STAGE_WAIT_S = 2.0         # how long a file somebody still has open (a virus scanner, say) is waited for
+
+
+def remove_stage(folder):
+    """Remove folder, the one an export made to write its file in. What cannot be removed does not fail the export, but is
+    told: on stderr and in a crash report (crashreport.py). True: it is gone."""
+    end = time.monotonic() + STAGE_WAIT_S
+    while True:
+        try:
+            shutil.rmtree(folder)
+            return True
+        except OSError as exc:
+            if not os.path.exists(folder):
+                return True
+            if time.monotonic() >= end:
+                traceback.print_exception(exc)
+                crashreport.write_exception("an export's folder that could not be removed", type(exc), exc, exc.__traceback__,
+                                            folder)
+                return False
+        time.sleep(0.05)
 
 
 def stems(proj, out, fps, first, last, ext, cache_dir=None, cancelled=lambda: False):
@@ -504,6 +528,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
             broke.append(None)              # (it lets go of what is left)
             frames.put(None)
             writer.join()
+        proc.wait()                         # (kill only asks: until it has ended, Windows lets nobody remove the file it writes)
         raise
     finally:
         proc.stderr.close()

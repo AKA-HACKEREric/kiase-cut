@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -15,8 +16,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import shiboken6  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from kiasecut import gpu, project, renderexport, sysmem  # noqa: E402
+from kiasecut import crashreport, gpu, project, renderexport, sysmem  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
+from kiasecut.client import EngineClient  # noqa: E402
 from kiasecut.ui.export_dialog import ExportDialog, ExportProgress  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -69,9 +71,71 @@ class CancelTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "已取消"):
             self.run_export("stopped.mp4", cancelled, {"format": "mp4_h265"})
 
+    def test_ffmpeg_has_ended_when_a_cancelled_export_returns(self):
+        """Killed but not waited for, it still had the file open: on Windows the export's folder could not be removed."""
+        procs, real, asked = [], subprocess.Popen, []
+
+        def popen(*a, **kw):
+            procs.append(real(*a, **kw))
+            return procs[-1]
+
+        def cancelled():
+            asked.append(1)
+            return len(asked) > 3
+        with mock.patch.object(renderexport.subprocess, "Popen", popen), self.assertRaisesRegex(RuntimeError, "已取消"):
+            self.run_export("ended.mp4", cancelled, {"format": "mp4_h265"})
+        self.assertTrue(procs)
+        self.assertNotIn(None, [p.returncode for p in procs])        # (returncode: set only once it was waited for)
+
     def test_cancel_while_mixing(self):
         with self.assertRaisesRegex(RuntimeError, "已取消"):
             self.run_export("stopped.wav", lambda: True, {"format": "wav"})
+
+
+class StageFolderTests(unittest.TestCase):
+    """The folder an export writes in is gone afterwards, or it is told that it is not."""
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.folder = os.path.join(self.dir, ".kiasecut-render-x")
+        os.mkdir(self.folder)
+        with open(os.path.join(self.folder, "a.mp4"), "wb") as fh:
+            fh.write(b"half a film")
+        self.real, self.tries = shutil.rmtree, 0
+
+    def held(self, times):
+        """rmtree that fails as for a file another program has open, the first `times` times."""
+        def rmtree(path, *a, **kw):
+            self.tries += 1
+            if self.tries <= times:
+                raise PermissionError(13, "in use", os.path.join(path, "a.mp4"))
+            return self.real(path, *a, **kw)
+        return mock.patch.object(renderexport.shutil, "rmtree", rmtree)
+
+    def test_a_file_let_go_of_soon_is_waited_for(self):
+        with self.held(2), mock.patch.object(crashreport, "write_exception") as report:
+            self.assertTrue(renderexport.remove_stage(self.folder))
+        self.assertEqual(os.listdir(self.dir), [])
+        report.assert_not_called()
+
+    def test_a_folder_that_stays_is_reported(self):
+        with (self.held(10 ** 9), mock.patch.object(renderexport, "STAGE_WAIT_S", 0.1),
+              mock.patch.object(renderexport.traceback, "print_exception") as said,
+              mock.patch.object(crashreport, "write_exception") as report):
+            self.assertFalse(renderexport.remove_stage(self.folder))
+        said.assert_called_once()
+        self.assertIs(report.call_args.args[1], PermissionError)
+        self.assertEqual(report.call_args.args[4], self.folder)
+
+    def test_the_engine_has_ended_when_closed_after_a_kill(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.kill)
+        proc.stdin.close()                                 # (nothing can be told to it, as when 取消 killed it)
+        eng = EngineClient.__new__(EngineClient)
+        eng.proc, eng.shm = proc, mock.Mock()
+        eng.close()
+        self.assertIsNotNone(proc.returncode)
 
 
 class DialogTests(unittest.TestCase):

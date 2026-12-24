@@ -3,7 +3,6 @@ has no state of its own."""
 import json
 import os
 import re
-import shutil
 import tempfile
 import threading
 import time
@@ -241,7 +240,7 @@ class ExportWindow:
             try:
                 return export_to(progress)
             finally:
-                shutil.rmtree(folder, ignore_errors=True)
+                renderexport.remove_stage(folder)
 
         def export_to(progress):
             if heard:
