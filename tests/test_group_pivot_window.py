@@ -1,9 +1,10 @@
 """群組的中心點 in the windows: Ctrl+G and 加入自動排版 give a new group its pivot in the same undo step, the inspector's
-中心點移到內容中央 (groups only) is one step too."""
+中心點移到內容中央 (groups only) is one step too, and the right-click menu ticks 中心點跟隨最下層物件."""
 import copy
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -106,6 +107,33 @@ class PivotTests(unittest.TestCase):
         self.win.apply("x", lambda lvl: edit.find(lvl, gid)[1]["transform"].update(pivot_x=0.25, pivot_y=0.0))
         self.win.layout_control.add([gid])
         self.assertEqual(self.clip(gid)["transform"]["pivot_x"], 0.25)
+
+    def menu(self, gid):
+        """The words of the timeline's right-click menu of clip gid."""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QMenu
+        from kiasecut.ui import timeline
+        tl, seen = self.win.timeline, []
+        row = next(i for i, r in enumerate(tl.rows) if any(c["id"] == gid for c in r["clips"]))
+        at = QPoint(int(tl.header_w + 12), int(tl.tops[row] + 8))
+
+        class Quiet(QMenu):
+            def exec(self, *_a):
+                seen.extend(x.text() for x in self.actions())
+        with mock.patch.object(timeline, "Menu", Quiet):
+            tl._menu(at, QPoint(5, 5))
+        return seen
+
+    def test_the_menu_ticks_what_is_on(self):
+        ids = self.corner()
+        self.win.make_group(ids)
+        gid = edit.layer_parent(self.win.container(), ids[0])
+        self.assertIn("中心點跟隨最下層物件", self.menu(gid))
+        self.win.toggle_group_anchor([gid])
+        self.assertTrue(project.group_anchor(self.clip(gid)))
+        self.assertIn("✓ 中心點跟隨最下層物件", self.menu(gid))
+        self.win.toggle_group_anchor([gid])
+        self.assertIn("中心點跟隨最下層物件", self.menu(gid))
 
 
 if __name__ == "__main__":
