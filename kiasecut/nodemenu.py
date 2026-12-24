@@ -205,6 +205,7 @@ TEXT_ROOT = [
     menu("數學", UTILITIES[0][2]),
     menu("工具", ["nodes/switch", "nodes/index_switch", "nodes/menu_switch", SEP, node("LFO", type=ng.LFO), "nodes/index", "nodes/random_value",
                   node("迴圈區域（中間的節點做好幾輪）", type=ng.FILTER, ref="builtin:nodes/loop_input")]),
+    menu("輸出", OUTPUT),
     menu("佈局", [node("繞線點", type=ng.REROUTE), node("框架／註解", type=ng.FRAME)]),
 ]
 AFTER = [menu("字串", STRINGS), menu("時間", TIMES), menu("列表", LISTS), menu("聲音", SOUND), menu("佈局", LAYOUT)]            # (after KiaseCut's own: Blender's Group and Layout come last)

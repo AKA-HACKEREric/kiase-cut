@@ -5337,17 +5337,15 @@ def set_graph_viewer(proj, clip_id, effect_id, nid, out=""):
     never use it."""
     _, c = find(proj, clip_id)
     e, g = _graph(c, effect_id)
-    if _of_text(e):
-        raise EditError(tr("這個節點沒有圖可以預覽"))
     viewers = [i for i, n in g["nodes"].items() if n["type"] == nodegraph.VIEWER]
     if nid is None:
         g["links"] = [l for l in g["links"] if l["to"] not in viewers]
         return
     node = g["nodes"].get(nid)
-    if node is None or node["type"] in (nodegraph.PARAMS, nodegraph.FRAME, nodegraph.OUTPUT, nodegraph.GROUP, nodegraph.VIEWER,
-                                        nodegraph.SOUND_SOURCE):
+    if node is None or node["type"] in (nodegraph.FRAME, nodegraph.OUTPUT, nodegraph.GROUP, nodegraph.VIEWER, nodegraph.SOUND_SOURCE) \
+            or node["type"] == nodegraph.PARAMS and not _of_text(e):             # (a text's variables are words to look at)
         raise EditError(tr("這個節點沒有圖可以預覽"))
-    if out not in [o for o, _ in nodegraph.outputs(node)]:
+    if out not in [s.name for s in nodegraph.nodetypes.outputs(g, nid)]:
         raise EditError(tr("這個節點沒有這個輸出"))
     if viewers:
         vid = viewers[-1]

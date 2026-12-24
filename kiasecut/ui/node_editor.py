@@ -1881,9 +1881,11 @@ class NodeEditor(QWidget):
     def view_node(self, nid):
         """Ctrl + Shift + click on node nid: step the preview along nid's outputs (then off)."""
         node = self.graph["nodes"][nid]
-        if node["type"] in (ng.PARAMS, ng.OUTPUT, ng.VIEWER, ng.SOUND_SOURCE) or not self.eid:
+        if node["type"] in (ng.OUTPUT, ng.VIEWER, ng.SOUND_SOURCE) or node["type"] == ng.PARAMS and not ng.is_words_graph(self.graph) or not self.eid:
             return
-        names = [o for o, _ in ng.outputs(node)]
+        names = [s.name for s in ng.nodetypes.outputs(self.graph, nid)]
+        if not names:                                       # (a 變數 node of a text that has none)
+            return
         now = ng.viewed(self.graph)
         if now and now[0] == nid:
             k = names.index(now[1]) + 1 if now[1] in names else 0

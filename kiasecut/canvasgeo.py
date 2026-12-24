@@ -96,6 +96,9 @@ class Box:
     kf = 1.0                            # (how many preview px one px of its group's canvas is, about)
 
     def __init__(self, c, W, H, t, shift=(0.0, 0.0)):
+        if c["type"] == "text" and textvars.viewing() is None:       # (made for the editor: round the words its preview shows)
+            with textvars.viewing_as(True):
+                return self.__init__(c, W, H, t, shift)
         tf = project.placed_tf(c, t, W, H)                  # (中心點 / 錨點 in half-canvas units)
         v = lambda k, d: curves.value(tf.get(k, d), t)
         self.bw, self.bh = base_size(c, W, H, t)

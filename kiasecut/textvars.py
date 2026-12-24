@@ -239,11 +239,28 @@ def rate_at(fps):
         _here.fps = was
 
 
+def viewing():
+    """Whether a text's nodes show what their 預覽 node takes, here: True while the editor's preview is drawn (never an export), None
+    where nothing is being drawn."""
+    return getattr(_here, "viewing", None)
+
+
+@contextmanager
+def viewing_as(on):
+    was = viewing()
+    _here.viewing = on
+    try:
+        yield
+    finally:
+        _here.viewing = was
+
+
 def at_view_rate(draw):
-    """Decorator of a renderer's draw(self, view, …): meanwhile rate() is the view's (an export may have another than the project)."""
+    """Decorator of a renderer's draw(self, view, …): meanwhile rate() is the view's (an export may have another than the project), and
+    viewing() whether it is the editor's."""
     @functools.wraps(draw)
     def drawn(self, view, *a, **k):
-        with rate_at(view["fps"]):
+        with rate_at(view["fps"]), viewing_as(bool(view.get("editing"))):
             return draw(self, view, *a, **k)
     return drawn
 
@@ -266,5 +283,5 @@ def spec_at(tx, t, fields, fps=None, length=None):
         spec["content"] = expand(tx, t, fps)
         spec.pop("vars", None)
     if own is not None:
-        spec["content"] = own.result(tx, spec["content"], t, fps, length)[0]
+        spec["content"] = own.result(tx, spec["content"], t, fps, length, bool(viewing()))[0]
     return spec

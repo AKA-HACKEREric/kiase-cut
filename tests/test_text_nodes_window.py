@@ -162,6 +162,28 @@ class WindowTests(unittest.TestCase):
         wait()
         self.assertFalse(self.row.line.isVisibleTo(self.win.inspector))
 
+    def test_a_node_in_the_preview(self):
+        """Ctrl + Shift + click: the node's own words, the next output, then the text's again."""
+        self.row.button.click()
+        wait()
+        nd = self.win.nodes
+        t = self.add(type=ng.FILTER, ref=N + "time")
+        self.win.seek(30)
+        wait(0.3)
+        for want in ("30", "1"):
+            nd.view_node(t)
+            wait()
+            self.assertEqual(self.row.line.words, want)
+        self.assertEqual(self.shown(S), "REC ")
+        v = self.add(type=ng.PARAMS)
+        nd.view_node(v)
+        wait()
+        self.assertEqual(self.row.line.words, "0")
+        self.assertFalse(nd.grab().isNull())                                     # (the mark on the node is drawn)
+        nd.view_node(v)
+        wait()
+        self.assertEqual(self.row.line.words, "REC ")
+
     def test_the_line_with_words_from_a_global_parameter(self):
         self.row.button.click()
         self.win.apply("x", lambda lvl: edit.find(lvl, self.id)[1].update(expr={"tvar:value.value": "7"}))

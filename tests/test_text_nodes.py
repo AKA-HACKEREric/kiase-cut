@@ -138,7 +138,7 @@ class BrokenTests(Case):
     def test_what_asks_the_clock_is_not_let_in(self):
         for name in ("time_now", "time_split", "names", "timeline_time", "rack_value"):
             self.assertFalse(textnodes.allows({"type": ng.FILTER, "ref": N + name}), name)
-        for t in (ng.SOURCE, ng.GROUP, ng.SOUND_SOURCE, ng.SOUND_LEVEL, ng.VIEWER):
+        for t in (ng.SOURCE, ng.GROUP, ng.SOUND_SOURCE, ng.SOUND_LEVEL):
             self.assertFalse(textnodes.allows({"type": t}), t)
 
     def test_all_that_is_offered_works_without_a_picture(self):
@@ -318,7 +318,6 @@ class EditTests(unittest.TestCase):
         for node in ({"type": ng.FILTER, "ref": "builtin:blur"}, {"type": ng.FILTER, "ref": N + "time_now"}, {"type": ng.SOURCE, "kind": "image"}):
             self.assertRaises(edit.EditError, self.do, edit.add_graph_node, node)
         self.assertRaises(edit.EditError, self.do, edit.group_graph_nodes, ["input"])
-        self.assertRaises(edit.EditError, self.do, edit.set_graph_viewer, "input")
         self.assertRaises(edit.EditError, self.do, edit.add_exposed_param, "float")
 
     def test_nodes_pasted_from_an_effect(self):
@@ -341,6 +340,38 @@ class EditTests(unittest.TestCase):
         self.assertEqual(self.shown(), "0")
         self.do(edit.dissolve_graph_node, cut)
         self.assertEqual((self.shown(), len(self.e["graph"]["links"])), ("00:00", 1))
+
+    def test_the_preview_node_is_the_editors_alone(self):
+        up = self.do(edit.add_graph_node, {"type": ng.FILTER, "ref": N + "str_repeat"})
+        self.do(edit.connect_graph, "input", up, "param:text")
+        self.do(edit.connect_graph, up, "output", "src")
+        self.assertEqual(self.shown(), "00:0000:00")
+        self.do(edit.set_graph_viewer, "input")
+        self.assertEqual(self.shown(), "00:0000:00")                             # (what an export draws)
+        with textvars.viewing_as(True):
+            self.assertEqual(self.shown(), "00:00")
+        var = self.do(edit.add_graph_node, {"type": ng.PARAMS})
+        self.do(edit.set_graph_viewer, var, "a")
+        with textvars.viewing_as(True):
+            self.assertEqual(self.shown(), "0")
+        word = self.do(edit.add_graph_node, {"type": ng.STRING, "value": "常數"})
+        self.do(edit.set_graph_viewer, word)
+        with textvars.viewing_as(True):
+            self.assertEqual(self.shown(), "常數")
+        self.do(edit.set_graph_viewer, "input")
+        view = project.link(json.loads(project.dumps(self.p)))
+        r = render.Renderer()
+        out, seen = r.render(view, 0, 640, 360), r.render(dict(view, editing=True), 0, 640, 360)
+        self.assertNotEqual(out, seen)
+        from kiasecut import canvasgeo
+        with textvars.viewing_as(True):
+            want = canvasgeo.base_size(self.c, 640, 360, 0)
+        box = canvasgeo.Box(self.c, 640, 360, 0)
+        self.assertEqual((box.bw, box.bh), want)                                 # (the box in the preview is round what it shows)
+        self.assertIsNone(textvars.viewing())
+        self.do(edit.set_graph_viewer, None)
+        with textvars.viewing_as(True):
+            self.assertEqual(self.shown(), "00:0000:00")
 
     def test_split_and_copies_have_graphs_of_their_own(self):
         t = self.do(edit.add_graph_node, {"type": ng.FILTER, "ref": N + "time"})

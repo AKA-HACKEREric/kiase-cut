@@ -198,7 +198,7 @@ class NodeItem(QGraphicsItem):
         if node["type"] == ng.OUTPUT:
             add("image", N_("路徑輪廓") if ng.is_path_graph(self.editor.graph) else N_("結果"), "src")
         elif node["type"] == ng.VIEWER:
-            add("image", N_("圖像"), "src")
+            add("image", N_("字串") if words else N_("圖像"), "src")
         elif node["type"] == ng.SOUND_SOURCE:                            # (its output above, what it hears here)
             if ng.SOUND_PICK not in self.linked:                         # (an effect parameter's: each clip chooses in the 效果 panel)
                 add("sndlevel", N_("時間線"))
@@ -629,7 +629,7 @@ class NodeItem(QGraphicsItem):
             return SOCKET_COLORS["float"]
         if self.node["type"] in SOUND_NODES or (sock == ng.SOUND_SOCKET and ng.is_soundpic(self.node)):
             return SOCKET_COLORS["sound"]
-        if self.node["type"] == ng.OUTPUT and ng.is_words_graph(self.editor.graph):
+        if self.node["type"] in (ng.OUTPUT, ng.VIEWER) and ng.is_words_graph(self.editor.graph):
             return SOCKET_COLORS["string"]
         if self.node["type"] == ng.OUTPUT and ng.is_path_graph(self.editor.graph):
             return SOCKET_COLORS["outline"]
@@ -875,8 +875,8 @@ class NodeItem(QGraphicsItem):
         viewed = ng.viewed(self.editor.graph)
         if viewed and viewed[0] == self.nid:                # the node a 預覽 node shows (Ctrl + Shift + click)
             p.setPen(QColor("#ffe27a"))
-            tag = tr("◉ 預覽") + (tr("：{name}").format(name=self.say_output(viewed[1], dict(ng.outputs(self.node)).get(viewed[1], "")))
-                                  if len(ng.outputs(self.node)) > 1 else "")
+            outs = {s.name: s.label for s in ng.nodetypes.outputs(self.editor.graph, self.nid)} if self.node["type"] == ng.PARAMS else dict(ng.outputs(self.node))
+            tag = tr("◉ 預覽") + (tr("：{name}").format(name=self.say_output(viewed[1], outs.get(viewed[1], ""))) if len(outs) > 1 else "")
             p.drawText(QRectF(8, 0, self.w - 16, HEAD), Qt.AlignVCenter | Qt.AlignRight, tag)
         f.setBold(False)
         p.setFont(f)

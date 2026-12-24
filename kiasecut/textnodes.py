@@ -16,7 +16,7 @@ from .nodegraph import kinds as K, validate, values
 
 NAMES = {ng.INPUT: N_("原始內容"), ng.PARAMS: N_("變數"), ng.OUTPUT: N_("輸出")}
 TYPES = {"number": "int", "float": "float", "color": "color", "time": "float", "text": "string"}      # a variable's kind -> its socket's type
-FREE = (ng.INPUT, ng.PARAMS, ng.OUTPUT, ng.REROUTE, ng.FRAME, ng.STRING, ng.LFO)
+FREE = (ng.INPUT, ng.PARAMS, ng.OUTPUT, ng.VIEWER, ng.REROUTE, ng.FRAME, ng.STRING, ng.LFO)
 FILTERS = frozenset(nodemenu.placed(nodemenu.TEXT_ROOT)) | {ng.LOOP_IN, ng.LOOP_OUT}
 TIMED = frozenset("builtin:nodes/" + n for n in ("time", "str_date"))      # (what they give moves with the clip's time)
 TIME_FORMAT = "builtin:nodes/str_time"
@@ -124,9 +124,10 @@ def _broken(graph):
     return got[0].message if got else ""
 
 
-def result(tx, words, t, fps, length=None):
+def result(tx, words, t, fps, length=None, viewing=False):
     """(what tx shows, why not) at clip time t: words (the content with its variables) through tx's nodes; words themselves, with the
-    reason, when the graph does not give any. length: how long the clip is, us (片段進度)."""
+    reason, when the graph does not give any. length: how long the clip is, us (片段進度). viewing: what a 預覽 node takes, when
+    there is one, in the output's place."""
     e = effect_of(tx, t)
     g = e["graph"]
     why = _broken(g)
@@ -134,7 +135,7 @@ def result(tx, words, t, fps, length=None):
         return words, why
     out = next(i for i, n in g["nodes"].items() if n["type"] == ng.OUTPUT)
     v = _Words(words, e, g, t, fps=fps, length=length)
-    link = v.feed(out, "src")
+    link = viewing and ng.viewed(g) or v.feed(out, "src")
     if link is None:
         return words, tr("輸出沒有接東西")
     got = v.out(*link)

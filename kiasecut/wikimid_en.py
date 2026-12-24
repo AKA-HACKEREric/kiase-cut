@@ -92,7 +92,7 @@ GUIDES_MID = {
 <li>REC 00:01: the seconds of Scene Time → [[node:nodes/str_time|Format Time]] (style Custom, format <code>mm:ss</code>) → [[node:nodes/str_join|Join Strings]], with Original Text linked in before it.</li>
 <li>A typewriter: Original Text → [[node:nodes/str_slice|Slice String]], its length from the frame of Scene Time.</li>
 </ul>
-<p>The line under the button is the result at this frame; when the graph is linked up wrongly the picture keeps the original text and the line says why.</p>
+<p>The line under the button is the result at this frame; when the graph is linked up wrongly the picture keeps the original text and the line says why. Ctrl + Shift + click on a node shows its own result in the preview; again: its next output, and at last the whole text. Exports are not changed by it.</p>
 <p>[[guide:text_anim|Text animators]], which move every letter on its own (flying in by letter, waves), are in Advanced.</p>"""),
 
     "guide:curves": ("Keyframe curves and the Keyframes panel", """<h1>Keyframe curves and the Keyframes panel</h1>

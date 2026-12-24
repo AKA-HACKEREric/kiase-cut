@@ -89,7 +89,7 @@ class TextNodes(QObject):
         self.refresh()
 
     def refresh(self):
-        """The line as the text is at the playhead (every frame played)."""
+        """The line as the text is at the playhead in the preview (every frame played)."""
         if self.cid is None or "nodes_result" not in self.inspector.widgets or not self.line.isVisibleTo(self.inspector):
             return
         win = self.win
@@ -103,7 +103,7 @@ class TextNodes(QObject):
         if c.get("links") or c.get("expr"):    # (as it is drawn: words or a variable that follow a global parameter)
             c = propexpr.at(c, t, rack.values(win.view(), win.playhead_us()))
         t, fps = project.stepped(c, t), win.proj["fps"]
-        said, why = textnodes.result(c["text"], textvars.expand(c["text"], t, fps), t, fps, c.get("duration_us"))
+        said, why = textnodes.result(c["text"], textvars.expand(c["text"], t, fps), t, fps, c.get("duration_us"), viewing=True)
         self.line.say(why or said, bool(why))
 
     def _nodes(self):
