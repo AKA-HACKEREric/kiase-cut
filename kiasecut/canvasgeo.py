@@ -89,7 +89,12 @@ class Box:
     A clip inside groups is measured in its group's canvas (cx, cy, w, h, rot, xf(), handles()...: what its values are
     in). A lifted box (lift(): a selected clip of a group, the preview's own copy) also knows pxf, the groups' transforms
     from that canvas to the preview's: its corners(), extents() and contains() are on the preview's canvas, so it is
-    picked, snapped and outlined where it shows; cmap() takes one of its own points there."""
+    picked, snapped and outlined where it shows; cmap() takes one of its own points there.
+
+    Its frame - outline(), handles(), rot_handle() - is its picture's: fw x fh px, its middle (mx, my) px from (cx, cy), along its own
+    axes as it is turned. A group's picture is the whole canvas: its frame is round what is in it (GroupBox)."""
+    mx = my = 0.0
+    empty = False                       # (a group that shows nothing now: it has no frame)
     locked = followed = False           # (set by the preview's boxes(); a Box made elsewhere - moved(), a nested find - is neither)
     lifted = False                      # (a copy of a box inside groups, on the preview's canvas: lift())
     pxf = None                          # (its group's canvas -> the preview's: the groups' transforms; None: the same)
@@ -118,6 +123,7 @@ class Box:
         self.cx = W / 2 + v("x", 0.0) * W / 2 + self.ox + self.pdx
         self.cy = H / 2 - v("y", 0.0) * H / 2 + self.oy + self.pdy
         self.w, self.h = self.bw * abs(self.s), self.bh * abs(self.sy)
+        self.fw, self.fh = self.w, self.h
         self.deg = v("rotation", 0.0)
         self.rot = math.radians(self.deg)
         self.flip = (-1 if curves.on(tf.get("flip_h"), t) else 1, -1 if curves.on(tf.get("flip_v"), t) else 1)
@@ -165,6 +171,39 @@ class Box:
             out.append(QPointF(self.cx + dx + x * c - y * s, self.cy + dy + x * s + y * c))
         return [self.cmap(q) for q in out] if self.pxf is not None else out
 
+    def outline(self):
+        """The corners of its frame, turned as it is, on the preview's canvas."""
+        return self.corners()
+
+    def frame_middle(self, kx=1.0, ky=1.0):
+        """The middle of its frame - scaled kx x ky more about (cx, cy) - in the canvas its values are in."""
+        c, s, x, y = math.cos(self.rot), math.sin(self.rot), self.mx * kx, self.my * ky
+        return QPointF(self.cx + x * c - y * s, self.cy + x * s + y * c)
+
+    def frame(self):
+        """(left, top, width, height) of its frame there, turned back upright about its middle."""
+        m = self.frame_middle()
+        return m.x() - self.fw / 2, m.y() - self.fh / 2, self.fw, self.fh
+
+    def sized(self, kx, ky):
+        """{x, y} that leave the middle of its frame where it is when it is scaled kx x ky more."""
+        d = self.frame_middle() - self.frame_middle(kx, ky)
+        dx, dy = project.pivot_shift(project.placed_tf(self.clip, self.t, self.W, self.H), self.t, self.W, self.H,
+                                     scale=self.s * kx, scale_y=self.sy * ky)
+        return {"x": self.x_at(self.cx + d.x(), dx), "y": self.y_at(self.cy + d.y(), dy)}
+
+    def spot(self, gx, gy):
+        """The corner / edge middle / middle (gx, gy: -1 / 0 / 1) of what is framed, in its own frame (centre origin, unscaled, y down)."""
+        return QPointF(gx * self.bw / 2, gy * self.bh / 2)
+
+    def pivot_moved(self):
+        """Whether its pivot is anywhere else than where one begins, the middle."""
+        return any(abs(v) > 1e-9 for v in self.pivot)
+
+    def scales_about(self):
+        """The point an Alt scale is measured from, px from (cx, cy) along its own axes as it is turned."""
+        return 0.0, 0.0
+
     def cmap(self, pt):
         """A point of its group's canvas on the preview's (itself when it is in no moved, scaled or turned group)."""
         return self.pxf.map(pt) if self.pxf is not None else pt
@@ -210,7 +249,7 @@ class Box:
         c, s = math.cos(self.rot), math.sin(self.rot)
         out = []
         for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1), (0, -1), (1, 0), (0, 1), (-1, 0)):
-            x, y = sx * self.w / 2, sy * self.h / 2
+            x, y = self.mx + sx * self.fw / 2, self.my + sy * self.fh / 2
             out.append((sx, sy, QPointF(self.cx + x * c - y * s, self.cy + x * s + y * c)))
         return out
 
@@ -242,7 +281,7 @@ class Box:
     def rot_handle(self, k):
         """Canvas point of the rotation handle (above the top edge; k = canvas px per screen px)."""
         up = QPointF(math.sin(self.rot), -math.cos(self.rot))
-        return QPointF(self.cx, self.cy) + up * (self.h / 2 + ROT_PX * k)
+        return self.frame_middle() + up * (self.fh / 2 + ROT_PX * k)
 
 
 class CanvasFrame:
@@ -352,16 +391,23 @@ def inner_xf(g, xf):
 class GroupBox(Box):
     """A group on the canvas: the box around its clips' outlines (kids: their Boxes, in the
     group's canvas) mapped through its transform; cx / cy stay its position, so dragging it
-    moves the group."""
+    moves the group. corners() / extents() are the upright box round them, its frame (outline(), handles()) is
+    turned with it: inner, (left, right, top, bottom) of its clips in its own canvas."""
     group = True
 
     def __init__(self, c, W, H, t, kids, shift=(0.0, 0.0)):
         super().__init__(c, W, H, t, shift)
         self.kids = kids
         self.gxf = group_xf(c, W, H, t) * QTransform.fromTranslate(*shift)
-        pts = [self.gxf.map(q) for b in kids for q in b.corners()] or [QPointF(self.cx, self.cy)]
+        own = [q for b in kids if not b.empty for q in b.corners()]        # (a group of sounds in it takes no room)
+        self.empty = not own
+        pts = [self.gxf.map(q) for q in own] or [QPointF(self.cx, self.cy)]
         xs, ys = [q.x() for q in pts], [q.y() for q in pts]
         self._box = (min(xs), max(xs), min(ys), max(ys))
+        xs, ys = [q.x() for q in own] or [W / 2], [q.y() for q in own] or [H / 2]
+        self.inner = l, r, top, bot = min(xs), max(xs), min(ys), max(ys)
+        self.mx, self.my = ((l + r) / 2 - W / 2) * self.s * self.flip[0], ((top + bot) / 2 - H / 2) * self.sy * self.flip[1]
+        self.fw, self.fh = (r - l) * abs(self.s), (bot - top) * abs(self.sy)
 
     def moved(self, c):
         """(Its clips stay where they are in it: only the group's own transform changes.)"""
@@ -382,6 +428,22 @@ class GroupBox(Box):
         xs, ys = [p.x() for p in pts], [p.y() for p in pts]
         return min(xs), max(xs), min(ys), max(ys)
 
+    def outline(self):
+        by = {(sx, sy): q for sx, sy, q in self.handles()}
+        return [self.cmap(by[k]) for k in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
+    def spot(self, gx, gy):
+        l, r, t, b = self.inner
+        return QPointF((l + r + gx * (r - l)) / 2 - self.W / 2, (t + b + gy * (b - t)) / 2 - self.H / 2)
+
+    def pivot_moved(self):
+        d = self.pivot_local() - self.spot(0, 0)
+        return math.hypot(d.x() * self.s, d.y() * self.sy) > 0.5
+
+    def scales_about(self):
+        q = self.pivot_local()
+        return q.x() * self.s * self.flip[0], q.y() * self.sy * self.flip[1]
+
     def kid_at(self, x, y):
         """The topmost of its clips at canvas point (x, y), or None."""
         inv, ok = self.gxf.inverted()
@@ -394,14 +456,14 @@ class GroupBox(Box):
         return self.kid_at(*self.lmap(x, y)) is not None
 
     def grabs(self, x, y):
-        """Whether a press at (x, y) takes hold of it once it is selected: anywhere in its box."""
-        x, y = self.lmap(x, y)
-        l, r, t, b = self._box
-        return l <= x <= r and t <= y <= b
+        """Whether a press at (x, y) takes hold of it once it is selected: anywhere in its frame."""
+        x, y = self.to_local(QPointF(*self.lmap(x, y)))
+        return abs(x - self.mx) <= self.fw / 2 and abs(y - self.my) <= self.fh / 2
 
 
-def layer_box(c, W, H, t, fps, shift=(0.0, 0.0)):
-    """The Box of layer c at its time t: a group's round the layers of it that show then (GroupBox)."""
+def layer_box(c, W, H, t, fps, shift=(0.0, 0.0), near=False):
+    """The Box of layer c at its time t: a group's round the layers of it that show then (GroupBox). near: round all of them, each
+    at its moment nearest to t."""
     if not project.is_group(c):
         return Box(c, W, H, t, shift)
     kids, at = [], project.source_time(c, t)
@@ -409,8 +471,9 @@ def layer_box(c, W, H, t, fps, shift=(0.0, 0.0)):
         if tr["kind"] == "audio" or tr.get("hidden"):
             continue
         ax, ay = project.anchored(c, tr, at)
-        kids += [layer_box(k, W, H, at - k["start_us"], fps, (ax * W / 2, -ay * H / 2)) for k in tr["clips"]
-                 if k["type"] != "filter" and k.get("transform") is not None and render.on_frame(k, at, fps)]
+        when = (lambda k: min(max(at - k["start_us"], 0), max(0, k["duration_us"] - 1))) if near else (lambda k: at - k["start_us"])
+        kids += [layer_box(k, W, H, when(k), fps, (ax * W / 2, -ay * H / 2), near) for k in tr["clips"]
+                 if k["type"] != "filter" and k.get("transform") is not None and (near or render.on_frame(k, at, fps))]
     return GroupBox(c, W, H, t, kids, shift)
 
 

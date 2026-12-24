@@ -63,6 +63,7 @@ from .curve_editor import CurveEditor
 from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
 from .. import scopes
+from .group_pivot_control import GroupPivotControl
 from .layout_control import LayoutControl
 from .text_nodes import TextNodes
 from .track_control import TrackControl
@@ -1242,6 +1243,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.track_control = TrackControl(self, self.track_panel, self.preview)
         self.text_nodes = TextNodes(self, self.inspector)
         self.layout_control = LayoutControl(self, self.inspector)
+        self.group_pivot_control = GroupPivotControl(self, self.inspector)
         self.record = RecordControl(self)
         self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
@@ -3482,6 +3484,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """A drag of the clip or its mask on the canvas: one edit (keyframed values get or
         edit their keyframe at the playhead)."""
         try:
+            if self.group_pivot_control.takes(cid, group, values):
+                self.group_pivot_control.dropped(cid, values)
+                return
             t = self.clip_time(cid)
             items = self.canvas_items(cid, group, values)
         except edit.EditError:                           # (the clip is gone - undone, deleted by a key - while it was dragged)
@@ -4459,7 +4464,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         level, t, out = self.container(), self.clip_time(cid), []
         c = self.sync.holds.clip(edit.find(level, cid)[1], t)
         for g, vals in (values.items() if group == "multi" else [(group, values)]):
-            if g == "transform":
+            if self.group_pivot_control.takes(cid, g, vals):
+                vals = self.group_pivot_control.numbers(cid, vals)
+            elif g == "transform":
                 vals = self.own_numbers(level, cid, t, vals)
                 holder = c.get("transform") or {}
                 vals = edit.with_linked_radius(holder, edit.with_linked_scale(holder, vals, t))

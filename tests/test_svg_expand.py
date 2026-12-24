@@ -15,7 +15,7 @@ from PySide6.QtCore import QPoint  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
-from kiasecut import edit, library, project, svgimage, svgout  # noqa: E402
+from kiasecut import canvasgeo, edit, library, project, svgimage, svgout  # noqa: E402
 from kiasecut.importers import svg  # noqa: E402
 from test_svg_out import H, SEC, W, apart, drawn, ready, shape, words  # noqa: E402
 
@@ -65,6 +65,20 @@ class ExpandSvg(Base):
         ids = [k["id"] for k in project.walk_clips(self.p["tracks"])]
         self.assertEqual(len(ids), len(set(ids)))
         return g, tree(g["tracks"]), [why for _n, why in kept], left
+
+    def test_a_group_in_it_turns_about_its_own_middle(self):
+        """The groups of the file: about the middle of what is in each; the clip itself goes on turning about the picture's."""
+        g, _tree, _kept, _left = self.same('<g id="a"><rect x="10" y="10" width="40" height="20"/><g id="b"><rect x="150" y="90" width="20" height="20"/><rect x="160" y="60" width="10" height="10"/>'
+                                           '</g></g><rect x="90" y="5" width="10" height="10"/>')
+        self.assertFalse(g["transform"].get("pivot_x") or g["transform"].get("pivot_y"))
+        inside = [c for c in project.walk_clips(g["tracks"]) if project.is_group(c)]
+        self.assertEqual(len(inside), 2)
+        mids = {c["name"]: canvasgeo.layer_box(c, W, H, 0, 30.0) for c in inside}
+        for b in mids.values():
+            l, r, t, bot = b.extents()
+            self.assertAlmostEqual(b.pivot_pt().x(), (l + r) / 2, delta=0.02)
+            self.assertAlmostEqual(b.pivot_pt().y(), (t + bot) / 2, delta=0.02)
+        self.assertGreater(abs(mids["a"].pivot_pt().x() - mids["b"].pivot_pt().x()), 20)
 
     def test_shapes_and_groups(self):
         g, got, kept, left = self.same(

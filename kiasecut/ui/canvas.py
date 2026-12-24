@@ -29,7 +29,7 @@ import time
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QImage, QPainter
 
-from .. import camera, edit, fonts, fx, gpu, lights, project, render
+from .. import camera, edit, fonts, fx, gpu, grouppivot, lights, project, render
 
 MARGIN = 0.25            # how much of what lies round the canvas a StaticFrameSource draws (a fraction of it on every side)
 WHOLE_PX = 4096          # the widest the whole canvas is drawn; a sharp source draws only what the screen shows past it
@@ -597,9 +597,13 @@ class SessionCanvas(QObject):
 
     def on_params(self, cid, group, values):
         t = self.t_us()
-        label = "調整大小" if group == "multi" else "旋轉" if "rotation" in values else "縮放" if "scale" in values else "移動位置"
+        label = "調整大小" if group == "multi" else "旋轉" if "rotation" in values else "縮放" if "scale" in values else \
+            "中心點" if "pivot_x" in values else "移動位置"
 
         def set_all(level):
+            if group == "transform" and "pivot_x" in values and project.is_group(edit.find(level, cid)[1]):
+                grouppivot.move(edit._root(level), level, cid, (values["pivot_x"], values["pivot_y"]), t)
+                return                                     # (its picture stays where it is)
             for g, vals in (values.items() if group == "multi" else [(group, values)]):
                 for key, v in vals.items():
                     edit.set_param(level, cid, g, key, edit.pivot_value(level, cid, g, key, v, t), t)

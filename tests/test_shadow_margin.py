@@ -47,7 +47,8 @@ class Margin(unittest.TestCase):
                 g = edit.make_group(p, p, ids) if how == "group" else edit.make_compound(p, p, ids, 0, how == "still")
                 if how == "live":
                     g["compound"]["duration_us"] = SEC
-                g["transform"].update(scale=scale, rotation=rotation, x=.2)
+                # (about the canvas's middle, as a compound: where it lands between the px decides how many the two ways differ by)
+                g["transform"].update(scale=scale, rotation=rotation, x=.2, pivot_x=0.0, pivot_y=0.0)
                 yield f"{how} {scale}", p
                 yield f"{how} {scale}, with one of its own", (shaded(g, shadow_x=-20), p)[1]
 

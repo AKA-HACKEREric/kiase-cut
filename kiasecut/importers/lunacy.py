@@ -48,7 +48,7 @@ import struct
 import uuid
 import zipfile
 
-from .. import assets, edit, fonts, fx, masks, project, textlayout
+from .. import assets, edit, fonts, fx, grouppivot, masks, project, textlayout
 from ..i18n import N_, tr
 
 US = 1_000_000
@@ -1311,6 +1311,7 @@ def add_component(root, doc, frame, media_dir=None, k=None):
     if any(project.is_group(c) for t in tracks for c in t["clips"]):
         project.adopt_groups(root, comp["tracks"])       # (the groups' contents: compounds of their own)
         project.link(root)
+        grouppivot.place_made(root, comp["tracks"], b.cw, b.ch)
     return kid, b.warnings
 
 
