@@ -769,10 +769,12 @@ def reverse_rows(proj, clip_ids):
     return [c for c, _, _ in plan]
 
 
-def copy_clips(level, clip_ids):
+def copy_clips(level, clip_ids, root=None):
     """What paste_clips needs to make copies of these clips (any selection of one level). Self-contained: it keeps a copy of
     every compound the clips show (a group's content, the groups inside it ...), so that what was copied can still be pasted
-    when that content is gone from the project (the group ungrouped, deleted, undone) or was changed since."""
+    when that content is gone from the project (the group ungrouped, deleted, undone) or was changed since. "from": the project
+    itself and which of its levels they are on (root: that project, outside of an edit) - when that is known, and not of a
+    KiaseDesign document (its groups do not say where their clips came from: make_group)."""
     items, compounds, live = [], {}, {}
     for cid in clip_ids:
         t, c = find(level, cid)
@@ -782,7 +784,10 @@ def copy_clips(level, clip_ids):
     if not items:
         raise EditError("nothing is selected")
     items.sort(key=lambda i: i["clip"]["start_us"])
-    return {"anchor_us": items[0]["clip"]["start_us"], "items": items, "compounds": compounds, "live": live}
+    root = root or _root(level)
+    kid = _container_id(root, level) if "compounds" in root and "pages" not in root else None
+    return {"anchor_us": items[0]["clip"]["start_us"], "items": items, "compounds": compounds, "live": live,
+            **({"from": (root, kid)} if kid is not None else {})}
 
 
 def _stored(comp):
@@ -809,11 +814,61 @@ def _same_compound(now, kept):
     return bool(a & b) or not (a or b)
 
 
-def _pasted_compound(root, payload, kid, made):
+def _shown(root, clips, but=()):
+    """{the id of each compound these clips show, at any depth: [the ids of the ones that show it, None for one of the clips]}. but: not
+    what is shown by these."""
+    out, todo, skip = {}, [(None, c) for c in clips], {id(c) for c in but}
+    while todo:
+        by, c = todo.pop()
+        kid = project.ref_of(c)
+        if kid not in root["compounds"] or id(c) in skip:
+            continue
+        if kid not in out:
+            out[kid] = []
+            todo += [(kid, k) for t in project.all_tracks(root["compounds"][kid]["tracks"], inline=False) for k in t["clips"]]
+        out[kid].append(by)
+    return out
+
+
+def _shown_by_others(root, new):
+    """The ids of the compounds that are shown without the clips `new`: on a timeline, or in a compound of its own. (One that is only in
+    the content of a group that was deleted, or cut, is not: nothing shows that.)"""
+    own = [comp for comp in root["compounds"].values() if comp.get("canvas") != "parent"]
+    return set(_shown(root, [c for comp in own for t in project.all_tracks(comp["tracks"], inline=False) for c in t["clips"]], new))
+
+
+def _settle_homes(root, new, others, was, elsewhere):
+    """Where the tracks in the pasted groups `new` came from ("home": make_group). A track of a group round theirs that was copied along has
+    another id now (was: {id: the one it had}), and they say that one. elsewhere: they are on another level than they were copied from, and
+    came from none of its tracks, whatever the ids of those are. others: contents other clips show too, which stay as they are."""
+    comps, shown = root["compounds"], _shown(root, new)
+
+    def within(home, around):
+        seen = set()
+        for kid in around:                               # (from the innermost out: it grows)
+            if kid is not None and kid not in seen:
+                seen.add(kid)
+                for t in comps[kid]["tracks"]:
+                    if home in (t["id"], was.get(t["id"])):
+                        return t["id"]
+                around += shown[kid]
+        return None
+    for kid, by in shown.items():
+        for t in comps[kid]["tracks"] if kid not in others else ():
+            if "home" in t:
+                home = within(t["home"], list(by))
+                if home is not None:
+                    t["home"] = home
+                elif elsewhere:
+                    t.pop("home")
+
+
+def _pasted_compound(root, payload, kid, made, was):
     """The id of the compound a pasted copy shows where the copied clip showed kid: kid itself while the project has that
     compound (the copy shares the original's content as it is now; whether it had changed since the copy used to depend
     on an undo in between); gone, or its id now another compound's - the copy kept by copy_clips, as a compound of its
-    own (new ids for its clips and tracks, and the same for the compounds it shows in turn). made: {kid: id} of this paste."""
+    own (new ids for its clips and tracks, and the same for the compounds it shows in turn). made: {kid: id} of this paste; was:
+    {new id: old one} of the clips and tracks of such copies."""
     if kid in made:
         return made[kid]
     comps = root.setdefault("compounds", {})
@@ -832,12 +887,13 @@ def _pasted_compound(root, payload, kid, made):
             renamed[k["id"]] = k["id"] = new_clip_id()
             _reid(k)
     _repoint(comp["tracks"], renamed)
+    was.update((new, old) for old, new in renamed.items())
     made[kid] = new = project.new_compound_id(root)
     comps[new] = comp
     for t in project.all_tracks(comp["tracks"], inline=False):
         for k in t["clips"]:
             if project.ref_of(k):
-                k["compound_id"] = _pasted_compound(root, payload, k["compound_id"], made)
+                k["compound_id"] = _pasted_compound(root, payload, k["compound_id"], made, was)
     return new
 
 
@@ -848,12 +904,14 @@ def paste_clips(root, level, payload, at_us, own=False):
     original (關聯) while the project still has it, else a copy of what was copied (_pasted_compound);
     own (a copy in the static compound editor): content of its own. Returns the new clips."""
     at_us, anchor = max(0, int(at_us)), payload["anchor_us"]
-    inside = _container_id(root, level)
-    new, shown = [], {}
+    inside = _container_id(root, level)                  # (None: a group of the level they are on, duplicate_moved)
+    source = payload.get("from")
+    elsewhere = source is not None and inside is not None and not (source[0] is root and source[1] == inside)
+    new, shown, was = [], {}, {}
     for item in payload["items"]:
         c = copy.deepcopy(item["clip"])
         if project.ref_of(c):
-            c["compound_id"] = _pasted_compound(root, payload, c["compound_id"], shown)
+            c["compound_id"] = _pasted_compound(root, payload, c["compound_id"], shown, was)
         ref = project.ref_of(c)
         if ref and inside is not None and project.contains(root, ref, inside):
             raise EditError("a timeline or compound cannot show itself")
@@ -879,19 +937,25 @@ def paste_clips(root, level, payload, at_us, own=False):
         elif up is not None and up not in here:
             c.pop("parent")
     project.link(root)
-    for item, c in zip(payload["items"], new):
-        _take_back(level, c, item["clip"]["start_us"])
+    lent = any("home" in t for kid in _shown(root, new) for t in root["compounds"][kid]["tracks"])
+    others = _shown_by_others(root, new) if lent else set()
+    if lent:
+        _settle_homes(root, new, others, was, elsewhere)
+        for item, c in zip(payload["items"], new):
+            _take_back(level, c, item["clip"]["start_us"], others)
     if own:
         for c in new:
             if project.is_group(c) and c.get("compound_id"):
                 _own_group(root, c)
         project.link(root)
+        if lent and elsewhere:                           # (the copies of what others show, too)
+            _settle_homes(root, new, others, {}, True)
     return new
 
 
 def duplicate_clips(root, level, clip_ids, own=False):
     """Copies of the clips right after the last of them (on the same tracks when free). own: see paste_clips."""
-    payload = copy_clips(level, clip_ids)
+    payload = copy_clips(level, clip_ids, root)
     return paste_clips(root, level, payload,
                        max(i["clip"]["start_us"] + i["clip"]["duration_us"] for i in payload["items"]), own)
 
@@ -903,7 +967,7 @@ def duplicate_moved(root, level, clip_ids, d_us=0, d_rows=0, moves=None, t_of=No
     (d_us 0) each copy goes just above its original (the free row above, else a new one) and
     gets moves[original id] ({x, y}) at clip time t_of(original id). own: see paste_clips.
     Returns the new clips."""
-    payload = copy_clips(level, clip_ids)
+    payload = copy_clips(level, clip_ids, root)
     held = {}                                            # a group's clips are copied inside it, among its tracks
     for item in payload["items"]:
         g = group_of(level, track_by_id(level, item["track"]))
@@ -1021,8 +1085,19 @@ def add_subtitles(proj, items, track_id=None):
 
 
 def new_track_id(proj):
+    """An id for a new track of the level: none of its tracks has it, and it is not that of a deleted one that is still spoken of (that a
+    track in a group came from, or its group stood on: make_group, _off_its_track; or that a track or bus sends into) - it is not that one."""
     ids = {t["id"] for t in proj["tracks"]}
-    n = len(ids)
+    n, root = len(ids), _root(proj)
+    if "pages" not in root:                              # (a KiaseDesign document has none of these)
+        from . import soundedit
+        for tracks in (proj["tracks"], *(comp["tracks"] for comp in (root.get("compounds") or {}).values())):
+            for t in tracks:
+                if "home" in t:
+                    ids.add(t["home"])
+                if "stood" in t:
+                    ids.add(t["stood"]["on"])
+        ids.update(r.get("to") for x in soundedit.channels(proj).values() for r in soundfx.routes_of(x))
     while f"t{n}" in ids:
         n += 1
     return f"t{n}"
@@ -3414,13 +3489,14 @@ def _homeward(ct, path):
     return out
 
 
-def _take_back(level, g, was_us):
+def _take_back(level, g, was_us, others):
     """Group g was pasted, copied when it began at was_us: what _given_back() gave the tracks its clips came from as it was deleted since is
-    in the group again - they let go of it, or the group would go through it twice."""
+    in the group again - they let go of it, or the group would go through it twice. Nothing was given back for what other clips show
+    (others: the ids of the compounds): a track that does the same does it of its own."""
     t = find(level, g["id"])[0]
     for ct, path in _in_groups(level):
         k, home = next(iter(_homeward(ct, path)[-1:]), (1, None))
-        if path[0][2] is not g or k or any(c is not g for c in home["clips"]) or _fed(level, home):
+        if path[0][2] is not g or project.ref_of(path[-1][2]) in others or k or any(c is not g for c in home["clips"]) or _fed(level, home):
             continue
         for at in {g["start_us"], was_us}:
             own = _through(ct, path, 0, at, False)

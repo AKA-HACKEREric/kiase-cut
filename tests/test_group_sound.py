@@ -580,6 +580,181 @@ class GroupSound(unittest.TestCase):
                     got = self.heard(p, 1.5)[at * 48000 // S:]
                     self.same(got[:48000], want[:len(got[:48000])], "pasted")
 
+    # -- pasted somewhere else, and tracks that get the id of one that is gone ------------------------------------------------
+    ON = {"gain": 0.5, "muted": True}
+
+    def pair(self, on=None, start=0.0):
+        """v on the video track t0, a on the audio track t1, which does `on`; in a group. (the project, the group)"""
+        p = project.new(1920, 1080, 30.0)
+        p["tracks"] = [{"id": "t0", "kind": "video", "name": "video 1", "clips": [self.clip("v", self.low, "video", start)]},
+                       {"id": "t1", "kind": "audio", "name": "audio 1", "clips": [self.clip("a", self.high, "audio", start)],
+                        **copy.deepcopy(self.ON if on is None else on)}]
+        project.refresh_duration(p)
+        project.link(p)
+        return p, edit.make_group(p, p, ["v", "a"])
+
+    def does(self, p):
+        """[what each track does], of the open timeline."""
+        return [{k: v for k, v in t.items() if k not in ("id", "kind", "name", "clips", "made_for")} for t in p["tracks"]]
+
+    def cut(self, p, g):
+        held = edit.copy_clips(p, [g["id"]])
+        edit.delete_many(p, [g["id"]], kept=True)
+        return held
+
+    def other(self, on=None):
+        """Another project: a video of its own on t0, t1 empty."""
+        q = project.new(1920, 1080, 30.0)
+        q["tracks"] = [{"id": "t0", "kind": "video", "name": "video 1", "clips": [self.clip("w", self.low, "video")]},
+                       {"id": "t1", "kind": "audio", "name": "audio 1", "clips": [], **copy.deepcopy(on or {})}]
+        project.refresh_duration(q)
+        return project.link(q)
+
+    def test_cut_and_pasted_on_another_timeline(self):
+        """The t1 there is not the one its sound came from."""
+        for apart in (lambda p, i: edit.delete_many(p, [i]), lambda p, i: edit.ripple_delete(p, [i]), lambda p, i: edit.delete_tracks(p, ["t0"])):
+            p, g = self.pair()
+            held = self.cut(p, g)
+            edit.add_timeline(p)
+            new = edit.paste_clips(p, p, held, 0)[0]
+            self.assertEqual(self.does(p), [{}, {}], "pasted")
+            apart(p, new["id"])
+            self.assertFalse(any(self.does(p)), "deleted")
+
+    def test_pasted_on_another_timeline_while_the_group_is_on_the_first(self):
+        """They show the same: the one that stays gives its track the settings back, when it is deleted."""
+        p, g = self.pair()
+        held, first = edit.copy_clips(p, [g["id"]]), p["active_timeline"]
+        edit.add_timeline(p)
+        new = edit.paste_clips(p, p, held, 0)[0]
+        edit.delete_many(p, [new["id"]])
+        self.assertEqual(self.does(p), [{}, {}])
+        edit.open_timeline(p, first)
+        edit.delete_many(p, [g["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+
+    def test_cut_in_a_compound_and_pasted_there_or_on_the_timeline(self):
+        """The open level is a compound's content: its t1 is the one, the timeline's is not."""
+        for there in (True, False):
+            with self.subTest(there):
+                p, _ = self.pair()
+                level = p["compounds"][edit.add_compound(p)]
+                level["tracks"] = [{"id": "t0", "kind": "video", "name": "video 1", "clips": [self.clip("w", self.low, "video")]},
+                                   {"id": "t1", "kind": "audio", "name": "audio 1", "clips": [self.clip("b", self.high)], **self.ON}]
+                project.link(p)
+                g = edit.make_group(p, level, ["w", "b"])
+                held = edit.copy_clips(level, [g["id"]], p)
+                edit.delete_many(level, [g["id"]], kept=True)
+                to = level if there else p
+                new = edit.paste_clips(p, to, held, 2 * S)[0]
+                edit.delete_many(to, [new["id"]])
+                self.assertEqual((self.does(level), self.does(p)), ([{}, self.ON if there else {}], [{}, {}]))
+
+    def test_a_group_in_a_group_pasted_elsewhere(self):
+        """It came from a track of the outer one, that was copied along: deleted, that one has the settings - and no track there."""
+        p, g = self.pair()
+        h = edit.make_group(p, p, [g["id"]])
+        held, q = edit.copy_clips(p, [h["id"]]), self.other()
+        new = edit.paste_clips(q, q, held, 2 * S)[0]
+        inner = new["tracks"][0]["clips"][0]
+        outside = [t["id"] for t in new["tracks"]]
+        self.assertEqual([t.get("home") for t in new["tracks"]], [None] * len(outside))
+        self.assertLessEqual({t["home"] for t in inner["tracks"] if "home" in t}, set(outside))
+        edit.delete_many(q, [new["id"]])
+        self.assertEqual(self.does(q), [{}, {}])
+
+    def test_a_group_whose_outer_group_was_copied_with_it_gives_its_settings_back(self):
+        """Made in the outer one, deleted and pasted where it was: the tracks have other ids, and still say which came from which."""
+        p, h = self.pair()
+        g = edit.make_group(p, p, ["v", "a"])                    # (in h: its tracks came from h's, and those from t0 and t1)
+        self.assertLessEqual({t["home"] for t in g["tracks"]}, {t["id"] for t in h["tracks"]})
+        held = edit.copy_clips(p, [h["id"]])
+        edit.delete_many(p, [h["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+        p["compounds"] = {i: c for i, c in p["compounds"].items() if c.get("fit")}      # (undone, the content is gone too: a copy is made)
+        new = edit.paste_clips(p, project.link(p), held, 0)[0]
+        self.assertEqual(self.does(p), [{}, {}])
+        edit.delete_many(p, [new["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+
+    def test_a_new_track_is_not_the_one_that_was_deleted(self):
+        p, g = self.pair()
+        held = self.cut(p, g)
+        edit.delete_track(p, "t1")
+        track = edit.add_track(p, "audio")
+        self.assertNotEqual(track["id"], "t1")
+        new = edit.paste_clips(p, p, held, 0)[0]
+        edit.delete_many(p, [new["id"]])
+        self.assertEqual(self.does(p), [{}, {}])
+
+    def test_what_was_sent_into_a_deleted_track_does_not_go_into_a_new_one(self):
+        for on in ({"routes": [{"to": "t2"}]}, {"output": "t2"}, {"sends": [{"bus": "t2"}]}):
+            for bus in (False, True):
+                with self.subTest((on, bus)):
+                    p, g = self.pair()
+                    self.assertEqual(edit.add_track(p, "audio")["id"], "t2")
+                    if bus:
+                        project.timeline(p)["buses"] = [dict({"id": "b1", "name": "B"}, **on)]
+                    else:
+                        edit.track_by_id(p, "t1").update(on)
+                    edit.delete_track(p, "t2")
+                    self.assertNotEqual(edit.add_track(p, "audio")["id"], "t2")
+
+    def test_with_nothing_said_of_it_the_id_is_as_ever(self):
+        p, g = self.pair({})
+        edit.ungroup(p, p, g["id"])
+        edit.delete_track(p, "t0")
+        self.assertEqual([edit.add_track(p, "audio")["id"] for _ in range(3)], ["t2", "t3", "t4"])
+
+    def test_pasted_into_another_project_and_deleted_or_ungrouped(self):
+        for on in ({}, {"solo": True}, self.ON):
+            for start in (0.0, 0.3):
+                with self.subTest((on, start)):
+                    p, g = self.pair(start=start)
+                    held, q = edit.copy_clips(p, [g["id"]]), self.other(on)
+                    was = self.listed(q)
+                    new = edit.paste_clips(q, q, held, 2 * S)[0]
+                    edit.delete_many(q, [new["id"]])
+                    self.assertEqual(self.listed(q), was, "deleted")
+                    new = edit.paste_clips(q, q, held, 2 * S)[0]
+                    sound = next(c["id"] for t in new["tracks"] for c in t["clips"] if c["name"] == "a")
+                    edit.ungroup(q, q, new["id"])
+                    self.assertEqual({t["id"]: d for t, d in zip(q["tracks"], self.does(q))},
+                                     {"t0": {}, "t1": on, **({edit.find(q, sound)[0]["id"]: self.ON} if on != self.ON else {t["id"]: self.ON for t in q["tracks"][2:]})})
+
+    def test_a_copy_takes_nothing_from_a_track_that_does_the_same(self):
+        """Ctrl+D, Alt and dragged, pasted: the group was never deleted, what its sound's track does now is its own."""
+        for on in (self.ON, {"gain": 0.5, "solo": True}):
+            for how in (lambda p, g: edit.duplicate_clips(p, p, [g["id"]]), lambda p, g: edit.duplicate_moved(p, p, [g["id"]], 2 * S),
+                        lambda p, g: edit.paste_clips(p, p, edit.copy_clips(p, [g["id"]]), 3 * S)):
+                p, g = self.pair({"gain": 0.5})
+                edit.track_by_id(p, "t1").update(on)
+                was = self.does(p)
+                how(p, g)
+                self.assertEqual(self.does(p), was)
+
+    def test_copied_inside_a_group(self):
+        """Alt and dragged there: the copies go into that group, whatever level that is of."""
+        p, g = self.pair()
+        h = edit.make_group(p, p, [g["id"]])
+        edit.duplicate_moved(p, p, [g["id"]])
+        self.assertEqual(sum(len(t["clips"]) for t in h["tracks"]), 2)
+        self.assertEqual(self.does(p), [{}, {}])
+        edit.delete_many(p, [h["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+
+    def test_a_payload_that_does_not_say_where_it_is_from(self):
+        """One made before, or read from the system clipboard: pasted, as on its own level."""
+        p, g = self.pair()
+        held = edit.copy_clips(p, [g["id"]])
+        held.pop("from")
+        edit.delete_many(p, [g["id"]])
+        new = edit.paste_clips(p, p, held, 0)[0]
+        self.assertEqual(self.does(p), [{}, {}])
+        edit.delete_many(p, [new["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+        self.assertNotIn("from", edit.copy_clips({"tracks": p["tracks"]}, [edit.add_text(p, 0)["id"]]))      # (a level of no project it knows)
+
     # -- what is told, and 取消群組裡的靜音 ------------------------------------------------------------------------------------
     def test_what_is_told(self):
         lfo = {"expr": {"gain": "value - 30"}}
