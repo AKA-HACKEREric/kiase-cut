@@ -199,12 +199,19 @@ def track_by_id(proj, track_id):
 
 
 def group_of(proj, track):
-    """The group clip whose track `track` is, or None (a track of the level itself)."""
-    for t in project.all_tracks(proj["tracks"]):
-        for c in t["clips"]:
-            if project.is_group(c) and any(x is track for x in c["tracks"]):
-                return c
-    return None
+    """The group clip whose track `track` is, or None (a track of the level itself). Of a group that is shown more than once, the first
+    as _level_starts() goes: from the first clip on, down into each group at once."""
+    def look(tracks):
+        for t in tracks:
+            for c in t["clips"]:
+                if project.is_group(c):
+                    if any(x is track for x in c["tracks"]):
+                        return c
+                    inside = look(c["tracks"])
+                    if inside is not None:
+                        return inside
+        return None
+    return look(proj["tracks"])
 
 
 def _level_starts(tracks, off=0):
@@ -3446,13 +3453,14 @@ def _hand_over(level, home, own, alone):
         home["solo"] = True
 
 
-def _out_of(g, t, at_us):
+def _out_of(g, t, at_us, sounds=True):
     """[(how what is heard on track ct goes through it and the group's own track t, soloed or not)] for each track ct of group g, in the
-    time of t's level, where the group starts at at_us; None for one without a sound."""
+    time of t's level, where the group starts at at_us; None for one without a sound. sounds: whether the level has any (without, a group
+    of pictures counts as one, as ever)."""
     host, inside, out = _channel(t), any(ct.get("solo") for ct in g["tracks"]), []
     for ct in g["tracks"]:
         own = None
-        if _heard(ct["clips"]):
+        if _heard(ct["clips"]) and (_sounds_in([ct]) or not sounds):
             own = _channel(ct)
             _retime_channel(own, g.get("source_start_us", 0) if g.get("compound_id") else 0, 1.0, at_us)
             own = _channels_joined(own, host), bool(t.get("solo")) and bool(ct.get("solo") or not inside)
@@ -3559,10 +3567,7 @@ def _given_back(level, root=None, apart=False):
     shown = {project.ref_of(c) for c in here} | {kid for kid, uses in project.compound_uses(root or _root(level)).items() if uses}
     gone = [] if apart else [(holder, t, g) for holder, t, g in groups.values()
                              if project.ref_of(g) not in shown and not any(c["id"] == g["id"] for c in t["clips"])]
-    for _, t, g in gone:
-        if t.get("solo") and not _heard(t["clips"]) and not _fed(level, t):
-            t.pop("solo")
-    given = []
+    given, soloed = [], []                                       # (soloed: (the groups it was in, the track that is soloed for it))
     for path, clips, homes, wait in lent:
         if project.ref_of(path[-1][2]) in shown or any(i in ids for i in clips):          # (it is there; its clips are, with what it did)
             continue
@@ -3576,6 +3581,8 @@ def _given_back(level, root=None, apart=False):
         if back:                                                 # (the outermost one: there they are to be seen)
             _hand_over(level, *back[-1])
             given.append(back[-1][0])
+            if back[-1][2]:
+                soloed.append(([g for _, _, g in path], back[-1][0]))
         elif homes and any(any(c is g for c in homes[-1][1]["clips"]) for _, _, g in path):       # (the group round it is on that one: till that goes)
             for n, t, own in wait:
                 if project.ref_of(path[n - 1][2]) in shown and _free(level, t) and _takes(level, t, own, False, t):
@@ -3583,12 +3590,15 @@ def _given_back(level, root=None, apart=False):
                     t["home"] = homes[-1][1]["id"]
                     break
     for holder, t, g in gone:
+        if t.get("solo") and not _heard(t["clips"]) and not _fed(level, t) and not any(home is t for _, home in soloed) \
+                and any(x is g for groups, _ in soloed for x in groups):         # (獨奏 went back: else it stays, as when a clip is deleted)
+            t.pop("solo")
         if t.get("made_for") == g["id"] and _free(level, t) and not _channel(t) and any(x is t for x in holder):
             holder.remove(t)
     for t, had in before if not apart else ():
         if _does(t) != had and any(x is t for x in level["tracks"]):
-            _noted(level).setdefault("given_back", {})[t["id"]] = {"for": sorted({g["id"] for path, _, homes, _ in lent for _, _, g in path
-                                                     if path[0][1] is t or any(home is t for _, home, *_ in homes)}), "was": had, "now": _does(t)}
+            _noted(level).setdefault("given_back", {})[t["id"]] = {"for": sorted({g["id"] for path, _, homes, _ in lent for _, _, g in path if g["id"] not in ids
+                                                     and (path[0][1] is t or any(home is t for _, home, *_ in homes))}), "was": had, "now": _does(t)}
 
 
 def _channels_joined(inner, outer):
@@ -3860,7 +3870,7 @@ def _ungroup(root, level, group_id):
     moves = {id(k): project.anchored(g, ct, k["start_us"]) for ct in g["tracks"] for k in ct["clips"]}
     t["clips"].remove(g)
     at, low = holder.index(t), 0                                 # (low: none of the next goes under this)
-    homes, ways = _homes(holder, g), _out_of(g, t, g["start_us"])         # (what is heard: through its track in it, then the group's own)
+    homes, ways = _homes(holder, g), _out_of(g, t, g["start_us"], _sounds_in(level["tracks"]) or _sounds_in(g["tracks"]))         # (what is heard: through its track in it, then the group's own)
     out = []
     for i, ct in enumerate(g["tracks"]):                         # bottom first: each goes above the last
         for k in ct["clips"]:
@@ -4522,7 +4532,8 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
                 for k in ct["clips"]:
                     k["start_us"] += more
             g["compound"]["duration_us"] = (g["compound"].get("duration_us") or 0) + more
-            for _tl, _path, u in project.compound_uses(root).get(g["compound_id"], []):
+            uses = project.compound_uses(root).get(g["compound_id"], [])
+            for u in {id(u): u for _tl, _path, u in uses}.values():               # (one in a copied group is listed for each copy)
                 u["source_start_us"] = u.get("source_start_us", 0) + more
             ss += more
         g["start_us"] -= d
@@ -4580,7 +4591,8 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
         cands = ([want] if want else []) + [x for x in g["tracks"] if x["kind"] == kind
                                             and (kind == "audio" or bool(x.get("hidden")) == dark)
                                             and (id(c) not in sound or _channel(x) == sound[id(c)]
-                                                 and way(x.get("home")) == way(from_track[id(c)]))]
+                                                 and way(x.get("home")) == way(from_track[id(c)])
+                                                 and (kind != "audio" or x.get("home") == from_track[id(c)]))]     # (each back to its own)
         dst = next((x for x in cands if free_range(x, c["start_us"], end(c)) is not None), None)
         if dst is None:
             n = sum(1 for x in g["tracks"] if x["kind"] == kind) + 1

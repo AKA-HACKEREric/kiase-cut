@@ -608,18 +608,71 @@ class GroupSound(unittest.TestCase):
                     self.same(self.heard(project.link(p)), was, "pasted")
                     self.assertEqual(self.does(p), tracks)
 
-    def test_pasted_back_beside_a_picture_it_is_soloed_again(self):
-        """獨奏 left the track with the group, as nothing on it was heard any more."""
+    def test_beside_a_picture_the_track_stays_soloed(self):
+        """Deleted, as a clip would be that was not in a group: the track's 獨奏 stays; and pasted back it is heard as before."""
         p = self.scene(v2={"solo": True})
         edit.track_by_id(p, "tv2")["clips"].append({"id": "s", "type": "shape", "name": "s", "start_us": 5 * S, "duration_us": S,
                                                     "shape": {"kind": "rect", "w": 0.5, "h": 0.5}, "transform": {}})
         g = edit.make_group(p, p, ["v2"])
         was, held = self.heard(p), edit.copy_clips(p, [g["id"]])
         edit.delete_many(p, [g["id"]])
-        self.assertNotIn("solo", edit.track_by_id(p, "tv2"))
+        self.assertTrue(edit.track_by_id(p, "tv2").get("solo"))
         edit.paste_clips(p, p, held, 0)
         self.assertTrue(edit.track_by_id(p, "tv2").get("solo"))
         self.same(self.heard(project.link(p)), was, "pasted")
+
+    def test_a_group_deleted_leaves_a_track_its_own_solo(self):
+        """獨奏 goes back with the settings, or stays: what was silent is not heard all of a sudden."""
+        p = self.scene(v2={"solo": True})
+        edit.delete_many(p, ["v1"])
+        g = edit.make_group(p, p, ["a1"])                             # (on a track of its own, moved onto the soloed one's place)
+        edit.delete_many(p, ["v2"])
+        host = next(t for t in p["tracks"] if any(c is g for c in t["clips"]))
+        host["clips"].remove(g)
+        edit.track_by_id(p, "tv2")["clips"].append(g)
+        edit.track_by_id(p, "ta1")["clips"].append(self.clip("b", self.low, "audio", 2.0))
+        project.link(p)
+        edit.delete_many(p, [g["id"]])
+        self.assertEqual([t["id"] for t in p["tracks"] if t.get("solo")], ["tv2"])
+
+    def test_moved_in_and_out_there_is_no_track_more(self):
+        """Two sounds of tracks that do the same, one of them in a group: the other, moved in and out, is on its own track again."""
+        p = self.scene(a1={"gain": 0.5}, a2={"gain": 0.5})
+        edit.find(p, "a2")[1]["start_us"] = 2 * S
+        edit.track_by_id(p, "ta1")["clips"].append(self.clip("b", self.low, "audio", 2.0))
+        project.link(p)
+        g = edit.make_group(p, p, ["a1"])
+        tracks, was = self.listed(p), self.heard(p)
+        edit.move_into_group(p, p, ["a2"], g["id"])
+        self.assertEqual([ct.get("home") for ct in g["tracks"]], ["ta1", "ta2"])
+        edit.move_out_of_group(p, p, ["a2"])
+        self.assertEqual(self.listed(p), tracks)
+        self.same(self.heard(p), was, "in and out")
+
+    def test_moved_in_earlier_the_copy_of_a_copy_stays(self):
+        """The group is shown by a group that is there twice: that clip's content moves on once, not once for each of the two."""
+        p = self.scene()
+        edit.delete_many(p, ["v1", "v2"])
+        edit.find(p, "a1")[1]["start_us"] = S
+        project.link(p)
+        g = edit.make_group(p, p, ["a1"])
+        copy_ = edit.duplicate_clips(p, p, [g["id"]])[0]
+        around = edit.make_group(p, p, [copy_["id"]])
+        edit.duplicate_clips(p, p, [around["id"]])
+        edit.move_into_group(p, p, ["a2"], g["id"])
+        copy_ = edit.find(p, copy_["id"])[1]
+        self.assertEqual((g["source_start_us"], copy_["source_start_us"]), (0, S))
+
+    def test_moved_into_the_group_round_it_from_one_shown_twice(self):
+        """The time and the settings are those of one and the same place."""
+        p = self.scene(a1={"gain": keys((0.0, 0.2), (1.0, 1.0))})
+        edit.delete_many(p, ["v1", "v2"])
+        g = edit.make_group(p, p, ["a1"])
+        edit.duplicate_clips(p, p, [g["id"]])
+        around = edit.make_group(p, p, [g["id"]])
+        edit.move_into_group(p, p, ["a1"], around["id"])
+        t, c = edit.find(p, "a1")
+        self.assertEqual((edit.abs_starts(p)["a1"] - c["start_us"], [k[0] for k in t["gain"]["keys"]]), (0, [0, S]))
 
     def test_what_was_given_back_is_not_taken_twice_nor_when_it_was_changed(self):
         p = self.scene(a1={"gain": 0.4})
@@ -639,6 +692,16 @@ class GroupSound(unittest.TestCase):
         edit.track_by_id(q, "ta1")["gain"] = 0.4                      # (once more, by hand)
         edit.paste_clips(q, q, held, 3 * S)
         self.assertEqual(edit.track_by_id(q, "ta1")["gain"], 0.4)
+
+    def test_a_copy_of_the_group_it_was_deleted_from_takes_nothing(self):
+        """The group round it is there still: copied, it is not the one that was deleted."""
+        p = self.scene(a1={"gain": 0.4})
+        g = edit.make_group(p, p, ["a1", "v2"])
+        around = edit.make_group(p, p, [g["id"]])
+        edit.delete_many(p, [g["id"]])
+        self.assertEqual(edit.track_by_id(p, "ta1")["gain"], 0.4)
+        edit.duplicate_moved(p, p, [around["id"]], 0, 1)
+        self.assertEqual(edit.track_by_id(p, "ta1")["gain"], 0.4)
 
     def test_what_was_given_back_is_not_in_a_file(self):
         p = self.scene(a1={"gain": 0.4})
