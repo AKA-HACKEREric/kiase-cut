@@ -198,13 +198,17 @@ def track_by_id(proj, track_id):
     raise EditError(f"track {track_id} not found")
 
 
-def group_of(proj, track):
-    """The group clip whose track `track` is, or None (a track of the level itself)."""
+def group_of(proj, track, inside=()):
+    """The group clip whose track `track` is, or None (a track of the level itself). Of several that show the same (copies) the first, or
+    the one that is among inside (ids)."""
+    first = None
     for t in project.all_tracks(proj["tracks"]):
         for c in t["clips"]:
             if project.is_group(c) and any(x is track for x in c["tracks"]):
-                return c
-    return None
+                if not inside or c["id"] in inside:
+                    return c
+                first = first or c
+    return first
 
 
 def _level_starts(tracks, off=0):
@@ -3583,14 +3587,14 @@ def _channels_joined(inner, outer):
     return out
 
 
-def _channel_out(level, track, but=()):
-    """What is done to the sound of a clip on `track` by it and the tracks the groups round it are on, in the level's time; but: not
-    by these (tracks)."""
+def _channel_out(level, track, but=(), inside=()):
+    """What is done to the sound of a clip on `track` by it and the tracks the groups round it (inside: group_of) are on, in the level's
+    time; but: not by these (tracks)."""
     out = {}
     while True:
         if not any(track is x for x in but):
             out = _channels_joined(out, _channel(track))
-        g = group_of(level, track)
+        g = group_of(level, track, inside)
         if g is None:
             return out
         _retime_channel(out, g.get("source_start_us", 0), 1.0, g["start_us"])
@@ -3896,9 +3900,9 @@ def _ungroup(root, level, group_id):
     return out
 
 
-def _outermost(level, track):
-    """The track of the level itself that `track` is, or that the groups round it are on."""
-    while (g := group_of(level, track)) is not None:
+def _outermost(level, track, inside=()):
+    """The track of the level itself that `track` is, or that the groups round it (inside: group_of) are on."""
+    while (g := group_of(level, track, inside)) is not None:
         track = find(level, g["id"])[0]
     return track
 
@@ -4381,29 +4385,33 @@ def _placed(tf, gs, gsy):
     return float(tf.get("x", 0.0)) - ax + (1 - gs) * px, float(tf.get("y", 0.0)) - ay + (1 - gsy) * py
 
 
-def _groups_around(level, track):
-    """The groups a track is inside, innermost first."""
-    out, g = [], group_of(level, track)
+def _groups_around(level, track, inside=()):
+    """The groups a track is inside, innermost first (inside: group_of)."""
+    out, g = [], group_of(level, track, inside)
     while g is not None:
         out.append(g)
-        g = group_of(level, find(level, g["id"])[0])
+        g = group_of(level, find(level, g["id"])[0], inside)
     return out
 
 
-def _unseen(level, track):
+def _unseen(level, track, inside=()):
     """Whether what is on a track is hidden: by its own switch, or by that of a track a group round it is on."""
-    return any(t.get("hidden") for t in [track] + [find(level, g["id"])[0] for g in _groups_around(level, track)])
+    return any(t.get("hidden") for t in [track] + [find(level, g["id"])[0] for g in _groups_around(level, track, inside)])
 
 
-def _space(level, track, t_us):
-    """[(group (x, y, scale x, scale y), its anchored() move)] of the groups track is inside,
+def _space(level, track, t_us, inside=()):
+    """[(group (x, y, scale x, scale y), its anchored() move)] of the groups track is inside (inside: group_of),
     innermost first: how a clip on it at level time t_us is placed on the level's canvas."""
-    out, g = [], group_of(level, track)
-    while g is not None:
-        out.append((_flat_group(g), project.anchored(g, track, t_us - abs_start(level, g["id"]))))
+    out, around = [], _groups_around(level, track, inside)
+    for n, g in enumerate(around):
+        out.append((_flat_group(g), project.anchored(g, track, t_us - _start_in(g, around[n + 1:]))))
         track = find(level, g["id"])[0]
-        g = group_of(level, track)
     return out
+
+
+def _start_in(c, around):
+    """Where clip c starts on the level, in these groups (_groups_around)."""
+    return c["start_us"] + sum(g["start_us"] - g.get("source_start_us", 0) for g in around)
 
 
 def _refit(c, out_of, into, canvas):
@@ -4443,14 +4451,15 @@ def _refit(c, out_of, into, canvas):
     ktf["scale"] = _map_value(sx, lambda v: size(v, 0))
 
 
-def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=None, told=None):
+def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=None, told=None, inside=()):
     """移入群組: put clips of the open level (on it or in another group of it; sounds too) into a
     group, the same on the canvas (the groups' places and sizes folded out of theirs and into
     the new one's) and in time; the group grows to take them in. track_id: a track of the group
     to put them on when there is room (else each goes on a track of its kind in the group with
     room, going up, or on a new one on top - one as hidden, and that does as much to its sound, as the one it was on); start_us: where the first of them starts, in the
-    level's time (else they keep their times). What was done to their sound goes along (see _channel); told: as make_group's. Returns
-    the clips."""
+    level's time (else they keep their times). What was done to their sound goes along (see _channel); told: as make_group's. inside: the
+    ids of the groups they were picked in - a clip of one that is shown more than once has the time, place and sound it has there (none:
+    in the first of them). Returns the clips."""
     gt, g = find(level, group_id)
     if not project.is_group(g):
         raise EditError(tr("這不是群組"))
@@ -4472,7 +4481,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
         _flat_group(x)                                             # (refused before anything changes)
     _sever(level, [c["id"] for _, c in picked])
     layoutrun.let_go(root, level, [c["id"] for _, c in picked])
-    every = _first_starts(level)
+    every = _first_starts(level) if not inside else {c["id"]: _start_in(c, _groups_around(level, t, inside)) for t, c in picked}
     starts = {c["id"]: every[c["id"]] for _, c in picked}
     shift = 0 if start_us is None else int(start_us) - min(starts.values())
     lo = min(starts.values()) + shift
@@ -4511,13 +4520,13 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
             raise EditError(tr("群組後面沒有空間放這些片段"))
         g["duration_us"] = hi - g0
         g["compound"]["duration_us"] = max(g["compound"].get("duration_us") or 0, ss + hi - g0)
-    spaces = {id(c): _space(level, t, starts[c["id"]]) for t, c in picked}
-    unseen = {id(c) for t, c in picked if t["kind"] != "audio" and _unseen(level, t)}
+    spaces = {id(c): _space(level, t, starts[c["id"]], inside) for t, c in picked}
+    unseen = {id(c) for t, c in picked if t["kind"] != "audio" and _unseen(level, t, inside)}
     over = [gt] + [find(level, x["id"])[0] for x in _groups_around(level, gt)]
     loud = [(t, c) for t, c in picked if _heard([c])]
-    paths = [[t] + [find(level, x["id"])[0] for x in _groups_around(level, t)] for t, _ in loud]
+    paths = [[t] + [find(level, x["id"])[0] for x in _groups_around(level, t, inside)] for t, _ in loud]
     fresh = [x for x in over if not all(any(x is y for y in path) for path in paths)]     # (what these do is not done to all of them yet)
-    sound = {id(c): _channel_out(level, t, over[len(fresh):]) for t, c in loud}            # (the others go on doing it)
+    sound = {id(c): _channel_out(level, t, over[len(fresh):], inside) for t, c in loud}            # (the others go on doing it)
     for own in sound.values():
         _retime_channel(own, g0, 1.0, ss)
     held = False
@@ -4526,7 +4535,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
         held = _off_its_track(root, level, x_in["tracks"] if x_in is not None else level["tracks"], x, leaving, "pages" not in root) or held
     over = [find(level, x["id"])[0] for x in into]
     gt = over[0]
-    top, came = over[-1], {id(c): _outermost(level, t) for t, c in loud}
+    top, came = over[-1], {id(c): _outermost(level, t, inside) for t, c in loud}
     others = [x for x in came.values() if x is not top]
     solo = [bool(x.get("solo")) for x in others]
     if told is not None and others:

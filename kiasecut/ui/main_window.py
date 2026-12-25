@@ -3909,7 +3909,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def on_clip_action(self, action, cid):
         if action.startswith("into:"):                       # 移入群組 (the selection, or the clip)
             sel = [c["id"] for c in self.timeline.selected_clips() if c["type"] != "audio"]
-            self.move_into_group(sel if cid in sel else [cid], action[5:])
+            gid, *inside = action[5:].split("<")             # (the groups it was picked in, on their lanes: timeline._menu)
+            self.move_into_group(sel if cid in sel else [cid], gid, inside=inside)
             return
         if action.startswith("audio_stream:"):              # 音軌 (the selection's sound clips, or the clip)
             sel = [c["id"] for c in self.timeline.selected_clips() if c["type"] in ("audio", "video")]

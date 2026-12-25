@@ -1,18 +1,22 @@
 """A group that is shown more than once (Ctrl+D, Alt and dragged, cut in two): what is in it is the same clip, by the same id, in each of
-them. Which one is meant with keyframes and values: the one the playhead is on (places.py)."""
+them. Which one is meant: with keyframes and values the one the playhead is on (places.py), with 移入群組 the one it was picked in."""
 import copy
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("KIASECUT_NO_WIKI_DEMOS", "1")
 
+from PySide6.QtCore import QPoint, QPointF  # noqa: E402
+
 import test_group_sound as gs  # noqa: E402
 from kiasecut import edit, project  # noqa: E402
 from kiasecut.places import Places  # noqa: E402
+from kiasecut.ui import timeline as tl  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 S = gs.S
@@ -81,6 +85,29 @@ class Where(unittest.TestCase):
         self.assertEqual({c["id"]: Places(p).at(c["id"], 0, 30.0) for c in project.walk_clips(p["tracks"])}, edit.abs_starts(p))
 
 
+class MovedFromTheOnePicked(unittest.TestCase):
+    """edit.move_into_group's inside."""
+    def moved(self, pick, nested=False):
+        p, g, k = scene()
+        h = edit.make_group(p, p, ["w"])
+        around = []
+        if nested:
+            around = [edit.make_group(p, p, [c["id"]])["id"] for c in (g, k)]
+        inside = {None: (), 0: (g["id"], *around[:1]), 1: (k["id"], *around[1:])}[pick]
+        edit.move_into_group(p, p, ["v"], h["id"], inside=inside)
+        t, c = edit.find(p, "v")
+        return edit.abs_start(p, "v") / S, t.get("gain"), round(c["transform"]["x"], 3)
+
+    def test_its_time_sound_and_place(self):
+        for nested in (False, True):
+            with self.subTest(nested):
+                self.assertEqual(self.moved(0, nested), (0.0, 0.5, 0.0))
+                self.assertEqual(self.moved(1, nested), (2.0, 0.8, 0.5))
+
+    def test_not_said_it_is_the_first(self):
+        self.assertEqual(self.moved(None), (0.0, 0.5, 0.0))
+
+
 class Window(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -138,6 +165,27 @@ class Window(unittest.TestCase):
             finally:
                 self.win.seek = was
             self.assertEqual(seen, [round(want * self.win.fps)])
+
+    def test_into_a_group_from_the_lane_it_was_picked_on(self):
+        for n, want in ((0, (0.0, 0.5)), (1, (2.0, 0.8))):
+            with self.subTest(n):
+                pair = self.open()
+                win, line = self.win, self.win.timeline
+                h = win.apply_root("g", lambda root: edit.make_group(root, root, ["w"]))["id"]
+                line.open_groups = set(pair)
+                line._layout()
+                lane = next(ln for i in range(len(line.rows)) for ln in line.lanes(i) if ln["group"]["id"] == pair[n])
+                pos = QPointF(line._x((lane["abs0"] + S // 2) / tl.US), lane["y"] + lane["h"] / 2)
+                self.assertEqual(line._lane_hit(pos)[1]["id"], "v")
+                got = []
+                with mock.patch.object(tl, "Menu"), \
+                        mock.patch.object(tl, "group_menu", lambda menu, level, skip, pick, span=None, when=None: got.append((pick, span))):
+                    line._menu(pos.toPoint(), QPoint(0, 0))
+                pick, span = got[0]
+                self.assertEqual(span, (int(want[0] * S), int(want[0] * S) + S))      # (同時間: the groups at the time of that one)
+                pick(h)
+                level = win.container()
+                self.assertEqual((edit.abs_start(level, "v") / S, edit.find(level, "v")[0].get("gain")), want)
 
 
 if __name__ == "__main__":
