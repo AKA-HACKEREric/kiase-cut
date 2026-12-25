@@ -4341,22 +4341,19 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
         g["compound"]["duration_us"] = max(g["compound"].get("duration_us") or 0, ss + hi - g0)
     spaces = {id(c): _space(level, t, starts[c["id"]]) for t, c in picked}
     unseen = {id(c) for t, c in picked if t["kind"] != "audio" and _unseen(level, t)}
+    over = [gt] + [find(level, x["id"])[0] for x in _groups_around(level, gt)]
     loud = [(t, c) for t, c in picked if _heard([c])]
-    if _sounds_in([{"clips": [c for t, c in picked if t is not gt]}]) and not _sounds_in(g["tracks"]):      # (pictures: what their track does is not for it)
-        _off_its_track(level, outer["tracks"] if outer is not None else level["tracks"], g, leaving, "pages" not in root)
-        gt = find(level, group_id)[0]
-    over = [gt] + [find(level, x["id"])[0] for x in _groups_around(level, gt)]       # (these go on doing what they do to its sound)
-    lone = [ct for ct in g["tracks"] if _heard(ct["clips"])]
-    lone = lone[0] if loud and len(lone) == 1 and lone[0].get("home") == gt["id"] and not _channel(lone[0]) \
-        and all(k is g or id(k) in leaving for k in gt["clips"]) and not _fed(level, gt) else None
-    held = _channel(gt) if lone is not None else {}                # (the one sound in it so far, on its own track: what that does goes in)
-    sound = {id(c): _channel_out(level, t, over[1:] if held else over) for t, c in loud}
+    paths = [[t] + [find(level, x["id"])[0] for x in _groups_around(level, t)] for t, _ in loud]
+    fresh = [x for x in over if not all(any(x is y for y in path) for path in paths)]     # (what these do is not done to all of them yet)
+    sound = {id(c): _channel_out(level, t, over[len(fresh):]) for t, c in loud}            # (the others go on doing it)
     for own in sound.values():
         _retime_channel(own, g0, 1.0, ss)
-    if held:
-        _clear_channel(gt)
-        _retime_channel(held, g["start_us"], 1.0, ss)
-        lone.update(held)
+    held = False
+    for x in reversed(into[:len(fresh)]) if _sounds_in([{"clips": [c for _, c in picked]}]) else ():          # (outermost first)
+        x_in = group_of(level, find(level, x["id"])[0])
+        held = _off_its_track(level, x_in["tracks"] if x_in is not None else level["tracks"], x, leaving, "pages" not in root) or held
+    over = [find(level, x["id"])[0] for x in into]
+    gt = over[0]
     top, came = over[-1], {id(c): _outermost(level, t) for t, c in loud}
     others = [x for x in came.values() if x is not top]
     solo = [bool(x.get("solo")) for x in others]
