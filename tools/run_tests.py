@@ -11,7 +11,8 @@ whose process then crashed is told apart ("ok, crashed at exit") from one that f
   -t SECONDS     a file that has not ended after this long is stopped and counted as hung (default 300)
   -j JOBS        how many files run at once (default 1)
   --shard K/N    run only the K-th of N about equally long parts (1-based; the times in tests/test_durations.json share them out,
-                 `--durations` on a full run brings them up to date - not needed for a new test, which counts as 60 s)
+                 `tools/test_report.py --durations` brings them up to date from CI's reports - not needed for a new test, which
+                 counts as 60 s)
   --ci           leave out the files tests/ci_skip.txt names (what a machine without a GPU, Blender, ... cannot run)
   --json OUT     write every file's result to OUT (tools/test_report.py puts several of them together)
   --summary FILE add a Markdown summary to FILE (on GitHub Actions: $GITHUB_STEP_SUMMARY)
@@ -138,13 +139,29 @@ def apply_known(res, known):
     return res
 
 
-def shard(names, k, n):
-    """The k-th (1-based) of n parts of names, about equally long by the times in test_durations.json (60 s for a file not in it)."""
+def read_durations():
+    """{test file: seconds} of tests/test_durations.json ({} when it is not there or not readable)."""
     try:
         with open(DURATIONS, encoding="utf-8") as f:
-            times = json.load(f)
+            return json.load(f)
     except (OSError, ValueError):
-        times = {}
+        return {}
+
+
+def save_durations(new):
+    """Bring tests/test_durations.json up to date with new ({test file: seconds}): a file not in new keeps its time, one that is no
+    longer in tests/ is left out."""
+    times = {n: s for n, s in {**read_durations(), **new}.items() if os.path.exists(os.path.join(TESTS, n + ".py"))}
+    tmp = DURATIONS + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(dict(sorted(times.items())), f, indent=0)
+        f.write("\n")
+    os.replace(tmp, DURATIONS)
+
+
+def shard(names, k, n):
+    """The k-th (1-based) of n parts of names, about equally long by the times in test_durations.json (60 s for a file not in it)."""
+    times = read_durations()
     parts = [[0.0, []] for _ in range(n)]
     for name in sorted(names, key=lambda x: (-times.get(x, 60), x)):
         part = min(parts, key=lambda p: p[0])
@@ -259,15 +276,7 @@ def main(argv):
         with open(summary, "a", encoding="utf-8") as f:
             f.write(summary_markdown(results, skipped, f"測試結果（第 {part} 份）" if part else "測試結果") + "\n")
     if durations:
-        try:
-            with open(DURATIONS, encoding="utf-8") as f:
-                times = json.load(f)
-        except (OSError, ValueError):
-            times = {}
-        times.update({r["name"]: round(r["secs"], 1) for r in results})
-        with open(DURATIONS, "w", encoding="utf-8") as f:
-            json.dump(dict(sorted(times.items())), f, indent=0)
-            f.write("\n")
+        save_durations({r["name"]: round(r["secs"], 1) for r in results})
     return 1 if bad else 0
 
 
