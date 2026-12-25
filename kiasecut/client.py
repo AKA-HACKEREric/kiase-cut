@@ -10,6 +10,7 @@ from . import mltlib
 
 class EngineClient:
     def __init__(self, max_w=1920, max_h=1080):
+        mltlib.require()
         env = mltlib.env()
         pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         env["PYTHONPATH"] = pkg_root + os.pathsep + env.get("PYTHONPATH", "")
