@@ -43,6 +43,9 @@ KNOWN = {
     "out of a copy": "moved out of a group that is shown more than once, a clip goes where it is in the first of them: the program is not told which one "
                      "is meant. The timeline has no 移出群組 (only the layer list of a 靜態複合片段 has it, where all is one frame): random_step() does "
                      "not do it - to be mended together, when the timeline gets 移出群組 (Checks.test_out_of_a_copy fails until then)",
+    "copies apart": "a sound moved into a group whose copy is on a track that does something else (or in another group): what the group's track does cannot "
+                    "go into the group, that would change the copy, so the sound goes through it, too (note F3: the copy stays as it is). "
+                    "random_step() does not do it (Checks.test_into_one_of_copies_apart fails as long as it is so)",
 }
 MEET = ("a picture's track with settings", "more on the track", "three deep", "a group cut in two", "a copy on another track", "keyframes", "dragged, then changed",
         "moved in earlier", "moved in later", "moved in where it is shown twice", "a track in a group changed", "its track changed")
@@ -1090,12 +1093,39 @@ def out_of_a_copy(w, step):
     return any(w.shown(g) > 1 for t, g in around + w.chain(around[0][0] if around else w.find(step[1])[0]))
 
 
+def into_copies_apart(w, step):
+    """Whether a step moves a sound into a group (or one in it) with a sound in it, on a track that does something the sound does not go
+    through yet, while a copy of that group is on a track that does something else, or in another group (KNOWN)."""
+    if step is None or step[0] not in ("in", "in_and_out"):
+        return False
+    t, c = w.find(step[1])
+    loud = lambda c: c["type"] in ("audio", "video", "compound") or any(loud(k) for x in c.get("tracks", ()) for k in x["clips"])
+    if not loud(c):
+        return False
+    gt, g = w.group(step[2])
+    already = [t] + [x for x, _ in w.chain(t)]
+
+    def what(x, k):                                      # what track x does to what is in group k on it: when, too, if it changes
+        return does(x), any(curves.is_animated(v) for v in does(x).values()) and k["start_us"] - k.get("source_start_us", 0)
+    into = False                                         # (what the track of a group round it does is put into that one, on this track)
+    for x, k in reversed([(gt, g)] + w.chain(gt)):
+        if not (does(x) or into) or any(x is y for y in already) or not any(loud(n) for y in k["tracks"] for n in y["clips"]):
+            continue
+        into = True
+        holder = next((h["tracks"] for _, h in w.chain(x)[:1]), w.p["tracks"])
+        beside = [(y, n) for y in holder for n in y["clips"] if n.get("compound_id") == k["compound_id"]]
+        if len({id(n) for _, n in beside}) < len({id(n) for n in w.places(k)}) or any(what(y, n) != what(x, k) for y, n in beside):
+            return True
+    return False
+
+
 def random_step(r, w):
-    """any_step(), but not one that is known not to come out right (KNOWN) and that nobody can do on a timeline."""
+    """any_step(), but not one that is known not to come out right (KNOWN)."""
     step = any_step(r, w)
-    if out_of_a_copy(w, step):
-        w.known["out of a copy"] += 1
-        return None
+    for name, met in (("out of a copy", out_of_a_copy), ("copies apart", into_copies_apart)):
+        if met(w, step):
+            w.known[name] += 1
+            return None
     return step
 
 
