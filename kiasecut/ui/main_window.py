@@ -2996,7 +2996,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if not self.proj or not ids:
             self.statusBar().showMessage(tr("先在時間軸上選取片段"), 3000)
             return
-        self.clipboard = edit.copy_clips(self.container(), ids)
+        self.clipboard = edit.copy_clips(self.container(), ids, self.proj)
         systempaste.mark_clips(self._layers_for_design(self.clipboard) if features.has_design() else None)
         self.statusBar().showMessage((tr("已剪下 {n} 個片段") if cut else tr("已複製 {n} 個片段")).format(n=len(ids)), 3000)
         if cut:

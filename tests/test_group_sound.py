@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 import numpy as np
@@ -521,6 +522,32 @@ class GroupSound(unittest.TestCase):
         edit.delete_many(p, [half["id"]])
         self.assertEqual([edit.track_by_id(p, t)["gain"] for t in ("tv2", "ta1")], [0.5, 0.4])
 
+    def test_deleted_with_groups_in_groups(self):
+        """However deep it was, and whatever became of the groups between: the settings are back where they came from."""
+        def apart_inside(p, g, h):                               # (its clips are the outer group's then)
+            edit.ungroup(p, p, g["id"])
+            edit.delete_many(p, [h["id"]])
+
+        def outer_apart(p, g, h):                                # (ta1's way back is through the track the outer group is on)
+            edit.delete_many(p, [g["id"]])
+            edit.ungroup(p, p, h["id"])
+
+        def compound(p, g, h):
+            edit.delete_compound(p, h["compound_id"], force=True)
+
+        def inner_compound(p, g, h):
+            edit.delete_compound(p, g["compound_id"], force=True)
+            edit.delete_many(p, [h["id"]])
+        for how in (apart_inside, outer_apart, compound, inner_compound):
+            for picked in (["a1", "v2"], ["v2"]):
+                with self.subTest((how.__name__, picked)):
+                    p = self.scene(v2={"gain": 0.5}, a1={"gain": 0.4})
+                    tracks = self.tracks_only(p)
+                    g = edit.make_group(p, p, picked)
+                    h = edit.make_group(p, p, [g["id"]])
+                    how(p, g, h)
+                    self.assertEqual(self.tracks_only(p), tracks)
+
     def test_cut_it_keeps_them(self):
         """Cut out and pasted, each clip goes through its settings once."""
         p = self.scene(v2={"gain": 0.5}, a1={"gain": 0.4})
@@ -553,6 +580,584 @@ class GroupSound(unittest.TestCase):
                                 c["start_us"] += at
                     got = self.heard(p, 1.5)[at * 48000 // S:]
                     self.same(got[:48000], want[:len(got[:48000])], "pasted")
+
+    def test_pasted_back_what_a_track_does_of_its_own_stays(self):
+        """Nothing is guessed from what a track does now: cut, no track had anything given back; copied and deleted, only what was given is
+        taken again. (the tracks before the group, what is picked, then done by hand, moved a row down)"""
+        solo, half = {"solo": True}, {"gain": 0.5}
+        for what, on, picked, then, row in (
+                ("soloed by hand after the group was made", {}, ["a1"], ("ta1", solo), 0),
+                ("the picture's track is soloed, not the sound's", {"v2": solo}, ["v2", "a1"], None, 0),
+                ("a fader moved by hand to where it was before", {"a1": half}, ["a1"], ("ta1", half), 0),
+                ("the soloed group was moved to another track", {"v2": solo}, ["v2"], None, 1),
+                ("a setting in the group and one on the track it is on", {"v2": {"muted": True}}, ["v2"], (None, half), 0)):
+            for kept in (True, False):
+                with self.subTest(what, kept=kept):
+                    p = self.scene(**on)
+                    g = edit.make_group(p, p, picked)
+                    if then:
+                        (edit.track_by_id(p, then[0]) if then[0] else g["tracks"][0]).update(then[1])
+                    if row:
+                        edit.delete_many(p, ["v1"])
+                        edit.move_many(p, [g["id"]], 0, row)
+                    project.link(p)
+                    was, tracks = self.heard(p), self.does(p)
+                    held = edit.copy_clips(p, [g["id"]])
+                    edit.delete_many(p, [g["id"]], kept=kept)
+                    edit.paste_clips(p, p, held, g["start_us"])
+                    self.same(self.heard(project.link(p)), was, "pasted")
+                    self.assertEqual(self.does(p), tracks)
+
+    def test_beside_a_picture_the_track_stays_soloed(self):
+        """Deleted, as a clip would be that was not in a group: the track's 獨奏 stays; and pasted back it is heard as before."""
+        p = self.scene(v2={"solo": True})
+        edit.track_by_id(p, "tv2")["clips"].append({"id": "s", "type": "shape", "name": "s", "start_us": 5 * S, "duration_us": S,
+                                                    "shape": {"kind": "rect", "w": 0.5, "h": 0.5}, "transform": {}})
+        g = edit.make_group(p, p, ["v2"])
+        was, held = self.heard(p), edit.copy_clips(p, [g["id"]])
+        edit.delete_many(p, [g["id"]])
+        self.assertTrue(edit.track_by_id(p, "tv2").get("solo"))
+        edit.paste_clips(p, p, held, 0)
+        self.assertTrue(edit.track_by_id(p, "tv2").get("solo"))
+        self.same(self.heard(project.link(p)), was, "pasted")
+
+    def test_a_group_deleted_leaves_a_track_its_own_solo(self):
+        """獨奏 goes back with the settings, or stays: what was silent is not heard all of a sudden."""
+        p = self.scene(v2={"solo": True})
+        edit.delete_many(p, ["v1"])
+        g = edit.make_group(p, p, ["a1"])                             # (on a track of its own, moved onto the soloed one's place)
+        edit.delete_many(p, ["v2"])
+        host = next(t for t in p["tracks"] if any(c is g for c in t["clips"]))
+        host["clips"].remove(g)
+        edit.track_by_id(p, "tv2")["clips"].append(g)
+        edit.track_by_id(p, "ta1")["clips"].append(self.clip("b", self.low, "audio", 2.0))
+        project.link(p)
+        edit.delete_many(p, [g["id"]])
+        self.assertEqual([t["id"] for t in p["tracks"] if t.get("solo")], ["tv2"])
+
+    def test_moved_in_and_out_there_is_no_track_more(self):
+        """Two sounds of tracks that do the same, one of them in a group: the other, moved in and out, is on its own track again."""
+        p = self.scene(a1={"gain": 0.5}, a2={"gain": 0.5})
+        edit.find(p, "a2")[1]["start_us"] = 2 * S
+        edit.track_by_id(p, "ta1")["clips"].append(self.clip("b", self.low, "audio", 2.0))
+        project.link(p)
+        g = edit.make_group(p, p, ["a1"])
+        tracks, was = self.listed(p), self.heard(p)
+        edit.move_into_group(p, p, ["a2"], g["id"])
+        self.assertEqual([ct.get("home") for ct in g["tracks"]], ["ta1", "ta2"])
+        edit.move_out_of_group(p, p, ["a2"])
+        self.assertEqual(self.listed(p), tracks)
+        self.same(self.heard(p), was, "in and out")
+
+    def test_moved_in_earlier_the_copy_of_a_copy_stays(self):
+        """The group is shown by a group that is there twice: that clip's content moves on once, not once for each of the two."""
+        p = self.scene()
+        edit.delete_many(p, ["v1", "v2"])
+        edit.find(p, "a1")[1]["start_us"] = S
+        project.link(p)
+        g = edit.make_group(p, p, ["a1"])
+        copy_ = edit.duplicate_clips(p, p, [g["id"]])[0]
+        around = edit.make_group(p, p, [copy_["id"]])
+        edit.duplicate_clips(p, p, [around["id"]])
+        edit.move_into_group(p, p, ["a2"], g["id"])
+        copy_ = edit.find(p, copy_["id"])[1]
+        self.assertEqual((g["source_start_us"], copy_["source_start_us"]), (0, S))
+
+    def test_moved_into_the_group_round_it_from_one_shown_twice(self):
+        """The time and the settings are those of one and the same place."""
+        p = self.scene(a1={"gain": keys((0.0, 0.2), (1.0, 1.0))})
+        edit.delete_many(p, ["v1", "v2"])
+        g = edit.make_group(p, p, ["a1"])
+        edit.duplicate_clips(p, p, [g["id"]])
+        around = edit.make_group(p, p, [g["id"]])
+        edit.move_into_group(p, p, ["a1"], around["id"])
+        t, c = edit.find(p, "a1")
+        self.assertEqual((edit.abs_starts(p)["a1"] - c["start_us"], [k[0] for k in t["gain"]["keys"]]), (0, [0, S]))
+
+    def test_pasted_back_it_is_soloed_though_its_tracks_are_gone(self):
+        """The track its sound came from was deleted, and the one made for the group went with it: 獨奏 comes back with the group."""
+        p = self.scene(a1={"solo": True})
+        g = edit.make_group(p, p, ["a1"])
+        edit.delete_track(p, "ta1")
+        project.link(p)
+        was, held = self.heard(p), edit.copy_clips(p, [g["id"]])
+        edit.delete_many(p, [g["id"]])
+        self.assertFalse([t for t in p["tracks"] if t.get("solo")])
+        edit.delete_many(p, ["v2"])                                   # (room for it on a track)
+        edit.paste_clips(p, p, held, 0)
+        self.same(self.heard(project.link(p)), was, "pasted")
+
+    def test_what_was_given_back_is_not_taken_twice_nor_when_it_was_changed(self):
+        p = self.scene(a1={"gain": 0.4})
+        g = edit.make_group(p, p, ["a1", "v2"])
+        held = edit.copy_clips(p, [g["id"]])
+        edit.delete_many(p, [g["id"]])
+        edit.track_by_id(p, "ta1")["gain"] = 0.9                      # (by hand: it is the user's)
+        edit.paste_clips(p, p, held, 0)
+        self.assertEqual(edit.track_by_id(p, "ta1")["gain"], 0.9)
+        edit.track_by_id(p, "ta1")["gain"] = 0.4
+        q = self.scene(a1={"gain": 0.4})
+        g = edit.make_group(q, q, ["a1", "v2"])
+        held = edit.copy_clips(q, [g["id"]])
+        edit.delete_many(q, [g["id"]])
+        edit.paste_clips(q, q, held, 0)
+        self.plain(edit.track_by_id(q, "ta1"))
+        edit.track_by_id(q, "ta1")["gain"] = 0.4                      # (once more, by hand)
+        edit.paste_clips(q, q, held, 3 * S)
+        self.assertEqual(edit.track_by_id(q, "ta1")["gain"], 0.4)
+
+    # -- a setting in the group and the same one on the track it is on: one track does both when the clip is out of it ------------------
+    LINE = {"keys": [[int(0.1 * S), 0.2, 0.0, 0.0, 0.0, 0.0], [int(0.9 * S), 1.0, 0.0, 0.0, 0.0, 0.0]]}
+    DOWN = {"keys": [[int(0.4 * S), 1.0, 0.0, 0.0, 0.0, 0.0], [int(0.7 * S), 0.3, 0.0, 0.0, 0.0, 0.0]]}
+    EASED = {"keys": [[int(0.1 * S), 0.2, 0.0, 0.0, 0.4 * S, 0.0], [int(0.6 * S), 1.0, -0.1 * S, 0.0, 0.0, 0.0]]}
+    LATER = {"keys": [[int(0.6 * S), 1.0, 0.0, 0.0, 0.1 * S, 0.0], [int(0.9 * S), 0.1, -0.2 * S, 0.0, 0.0, 0.0]]}
+    ACROSS = {"keys": [[int(0.1 * S), -0.8, 0.0, 0.0, 0.0, 0.0], [int(0.9 * S), 0.8, 0.0, 0.0, 0.0, 0.0]]}
+    BOTH = (("two 聲像", {"pan": 0.6}, {"pan": -0.5}), ("the same 聲像", {"pan": 0.6}, {"pan": 0.6}), ("one of them moves", {"pan": ACROSS}, {"pan": 0.6}),
+            ("both move", {"pan": ACROSS}, {"pan": EASED}), ("two faders", {"gain": LINE}, {"gain": DOWN}),
+            ("two eased ones, one after the other", {"gain": EASED}, {"gain": LATER}),
+            ("an effect of one id in both", {"sound_effects": [sg.fx("gain", "e1", gain=-3.0)], "pan": 0.2}, {"sound_effects": [sg.fx("gain", "e1", gain=-4.0)], "pan": 0.2}),
+            ("all at once", {"gain": LINE, "pan": ACROSS, "sound_effects": [sg.fx("gain", "e1", gain=-3.0)]}, {"gain": DOWN, "pan": -0.5}))
+
+    def on_a_track_that_does(self, inner, outer):
+        """a1 (inner) in a group that was put on a track of its own that does `outer`. (the project, the group)"""
+        p = self.scene(a1=copy.deepcopy(inner))
+        edit.delete_many(p, ["v1", "v2", "a2"])
+        g = edit.make_group(p, p, ["a1"])
+        edit.find(p, g["id"])[0].update(copy.deepcopy(outer))
+        return project.link(p), g
+
+    def test_out_of_the_group_one_track_does_what_two_did(self):
+        def other_project(p, g):
+            q = self.other()
+            q["tracks"][0]["clips"].clear()
+            q["tracks"][0].update({k: copy.deepcopy(v) for k, v in edit.find(p, g["id"])[0].items() if k in ("gain", "pan", "muted", "sound_effects")})
+            new = edit.paste_clips(q, q, edit.copy_clips(p, [g["id"]], p), 0)[0]
+            edit.ungroup(q, q, new["id"])
+            return q
+
+        def deleted(p, g):                                         # (its track has them: a sound put on it is heard as the one in the group)
+            clip = json.loads(json.dumps(edit.find(p, "a1")[1]))
+            edit.delete_many(p, [g["id"]])
+            edit.track_by_id(p, "ta1")["clips"].append(clip)
+            return p
+        for name, inner, outer in self.BOTH:
+            for how in (lambda p, g: edit.ungroup(p, p, g["id"]) and p, lambda p, g: edit.move_out_of_group(p, p, ["a1"]) and p, other_project, deleted):
+                with self.subTest(name):
+                    p, g = self.on_a_track_that_does(inner, outer)
+                    was = self.heard(p)
+                    p = project.link(how(p, g))
+                    self.assertFalse([c for t in p["tracks"] for c in t["clips"] if project.is_group(c) and any(ct["clips"] for ct in c["tracks"])])
+                    self.same(self.heard(p), was, name)
+                    for t in p["tracks"]:
+                        ids = [e["id"] for e in t.get("sound_effects", ())]
+                        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_a_sound_moved_in_does_not_go_through_what_moves_there(self):
+        for name, inner, outer in self.BOTH:
+            with self.subTest(name):
+                p, g = self.on_a_track_that_does(inner, outer)
+                edit.add_track(p, "audio")["clips"].append(self.clip("b", self.high, "audio"))
+                project.link(p)
+                was = self.heard(p)
+                edit.move_into_group(p, p, ["b"], g["id"])
+                self.assertEqual(sum(len(ct["clips"]) for ct in g["tracks"]), 2)
+                self.same(self.heard(p), was, name)
+
+    def test_two_faders_that_no_curve_can_be(self):
+        """Both move at a time, one of them eased: refused, and nothing is changed; deleted, the track has what it did itself."""
+        for inner, outer in ((self.EASED, self.LINE), (self.LINE, self.EASED), (dict(self.LINE, extrap="loop"), self.DOWN)):
+            for how in (lambda p, g: edit.ungroup(p, p, g["id"]), lambda p, g: edit.move_out_of_group(p, p, ["a1"]),
+                        lambda p, g: edit.move_into_group(p, p, ["b"], g["id"])):
+                p, g = self.on_a_track_that_does({"gain": inner}, {"gain": outer})
+                edit.add_track(p, "audio")["clips"].append(self.clip("b", self.high, "audio"))
+                project.link(p)
+                h, was = edit.History(p), project.dumps(p)
+                with self.assertRaisesRegex(edit.EditError, "推桿都有動畫"):
+                    h.do("x", lambda q: how(q, edit.find(q, g["id"])[1]))
+                self.assertEqual(json.loads(project.dumps(p)), json.loads(was))
+            p, g = self.on_a_track_that_does({"gain": inner}, {"gain": outer})
+            edit.delete_many(p, [g["id"]])
+            self.assertEqual(edit.track_by_id(p, "ta1")["gain"], inner)
+
+    def test_without_a_sound_nothing_is_joined_another_way(self):
+        """Pictures in groups on tracks with settings: what comes out is as ever, and nothing is refused."""
+        for on, want in (({"pan": 0.6}, {"pan": 0.6}), ({"gain": self.EASED}, None)):
+            p = project.new(1920, 1080, 30.0)
+            shape = {"type": "shape", "shape": {"kind": "rect", "w": 0.5, "h": 0.5}, "transform": {}, "duration_us": S}
+            p["tracks"] = [{"id": f"t{i}", "kind": "video", "name": str(i), "clips": [dict(copy.deepcopy(shape), id=f"s{i}", name=f"s{i}", start_us=0)],
+                            **copy.deepcopy(on)} for i in range(2)]
+            project.link(p)
+            inner = [edit.make_group(p, p, [f"s{i}"]) for i in range(2)]
+            g = edit.make_group(p, p, [c["id"] for c in inner])
+            edit.find(p, g["id"])[0].update(copy.deepcopy(on))
+            edit.ungroup(p, p, g["id"])
+            self.assertFalse([t for t in p["tracks"] if "sound_effects" in t])
+            if want:
+                self.assertTrue(all(t.get("pan", 0.6) == 0.6 for t in p["tracks"]))
+
+    def test_a_sounds_track_among_the_pictures_is_not_in_their_way(self):
+        """A picture goes back to its track, whatever sound is on one between."""
+        p = self.scene()
+        edit.delete_many(p, ["a2"])
+        order = {t["id"]: t for t in p["tracks"]}
+        p["tracks"][:] = [order[i] for i in ("tv1", "ta1", "tv2", "ta2")]
+        edit.find(p, "v2")[1]["start_us"] = 2 * S
+        project.link(p)
+        tracks = self.listed(p)
+        g = edit.make_group(p, p, ["v1", "v2"])
+        edit.ungroup(p, p, g["id"])
+        self.assertEqual(self.listed(p), tracks)
+
+    def test_deleted_in_two_places_the_track_has_what_it_did_on_its_own(self):
+        """The group and a copy on a track that does more: the settings are back as they were in the first of the two."""
+        p = self.scene(v1={"pan": 0.6}, a1={"gain": 0.4})
+        edit.delete_many(p, ["v1"])
+        g = edit.make_group(p, p, ["v2", "a1"])
+        around = edit.make_group(p, p, [g["id"]])
+        new = edit.duplicate_clips(p, p, [around["id"]])[0]
+        edit.find(p, new["id"])[0]["clips"].remove(new)
+        edit.track_by_id(p, "tv1")["clips"].append(new)
+        project.link(p)
+        edit.delete_many(p, [g["id"]])
+        self.assertEqual({k: v for k, v in edit.track_by_id(p, "ta1").items() if k in ("gain", "pan")}, {"gain": 0.4})
+
+    def test_deleted_from_a_group_in_a_group_on_another_track(self):
+        """The track in the outer group that the sound was on is empty: the settings are those that go with the sound."""
+        p = self.scene(a1={"pan": -0.5}, v1={"muted": True})
+        edit.delete_many(p, ["v1"])
+        g = edit.make_group(p, p, ["a1"])
+        edit.make_group(p, p, ["a1"])
+        edit.find(p, g["id"])[0]["clips"].remove(g)
+        edit.track_by_id(p, "tv1")["clips"].append(g)
+        project.link(p)
+        edit.delete_many(p, [g["id"]])
+        self.assertEqual({k: v for k, v in edit.track_by_id(p, "ta1").items() if k in ("pan", "muted")}, {"pan": -0.5, "muted": True})
+
+    def test_a_copy_of_the_group_it_was_deleted_from_takes_nothing(self):
+        """The group round it is there still: copied, it is not the one that was deleted."""
+        p = self.scene(a1={"gain": 0.4})
+        g = edit.make_group(p, p, ["a1", "v2"])
+        around = edit.make_group(p, p, [g["id"]])
+        edit.delete_many(p, [g["id"]])
+        self.assertEqual(edit.track_by_id(p, "ta1")["gain"], 0.4)
+        edit.duplicate_moved(p, p, [around["id"]], 0, 1)
+        self.assertEqual(edit.track_by_id(p, "ta1")["gain"], 0.4)
+
+    def test_what_was_given_back_is_not_in_a_file(self):
+        p = self.scene(a1={"gain": 0.4})
+        g = edit.make_group(p, p, ["a1", "v2"])
+        edit.delete_many(p, [g["id"]])
+        self.assertIn("given_back", project.dumps(p))                 # (an undo has it)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "p.kiasecut.json")
+            project.save(p, path)
+            with open(path, encoding="utf-8") as fh:
+                self.assertNotIn("given_back", fh.read())
+
+    # -- pasted somewhere else, and tracks that get the id of one that is gone ------------------------------------------------
+    ON = {"gain": 0.5, "muted": True}
+
+    def pair(self, on=None, start=0.0):
+        """v on the video track t0, a on the audio track t1, which does `on`; in a group. (the project, the group)"""
+        p = project.new(1920, 1080, 30.0)
+        p["tracks"] = [{"id": "t0", "kind": "video", "name": "video 1", "clips": [self.clip("v", self.low, "video", start)]},
+                       {"id": "t1", "kind": "audio", "name": "audio 1", "clips": [self.clip("a", self.high, "audio", start)],
+                        **copy.deepcopy(self.ON if on is None else on)}]
+        project.refresh_duration(p)
+        project.link(p)
+        return p, edit.make_group(p, p, ["v", "a"])
+
+    def does(self, p):
+        """[what each track does], of the open timeline."""
+        return [{k: v for k, v in t.items() if k not in ("id", "kind", "name", "clips", "made_for")} for t in p["tracks"]]
+
+    def cut(self, p, g):
+        held = edit.copy_clips(p, [g["id"]])
+        edit.delete_many(p, [g["id"]], kept=True)
+        return held
+
+    def other(self, on=None):
+        """Another project: a video of its own on t0, t1 empty."""
+        q = project.new(1920, 1080, 30.0)
+        q["tracks"] = [{"id": "t0", "kind": "video", "name": "video 1", "clips": [self.clip("w", self.low, "video")]},
+                       {"id": "t1", "kind": "audio", "name": "audio 1", "clips": [], **copy.deepcopy(on or {})}]
+        project.refresh_duration(q)
+        return project.link(q)
+
+    def test_cut_and_pasted_on_another_timeline(self):
+        """The t1 there is not the one its sound came from."""
+        for apart in (lambda p, i: edit.delete_many(p, [i]), lambda p, i: edit.ripple_delete(p, [i]), lambda p, i: edit.delete_tracks(p, ["t0"])):
+            p, g = self.pair()
+            held = self.cut(p, g)
+            edit.add_timeline(p)
+            new = edit.paste_clips(p, p, held, 0)[0]
+            self.assertEqual(self.does(p), [{}, {}], "pasted")
+            apart(p, new["id"])
+            self.assertFalse(any(self.does(p)), "deleted")
+
+    def test_pasted_on_another_timeline_while_the_group_is_on_the_first(self):
+        """They show the same: the one that stays gives its track the settings back, when it is deleted."""
+        p, g = self.pair()
+        held, first = edit.copy_clips(p, [g["id"]]), p["active_timeline"]
+        edit.add_timeline(p)
+        new = edit.paste_clips(p, p, held, 0)[0]
+        edit.delete_many(p, [new["id"]])
+        self.assertEqual(self.does(p), [{}, {}])
+        edit.open_timeline(p, first)
+        edit.delete_many(p, [g["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+
+    def test_cut_in_a_compound_and_pasted_there_or_on_the_timeline(self):
+        """The open level is a compound's content: its t1 is the one, the timeline's is not."""
+        for there in (True, False):
+            with self.subTest(there):
+                p, _ = self.pair()
+                level = p["compounds"][edit.add_compound(p)]
+                level["tracks"] = [{"id": "t0", "kind": "video", "name": "video 1", "clips": [self.clip("w", self.low, "video")]},
+                                   {"id": "t1", "kind": "audio", "name": "audio 1", "clips": [self.clip("b", self.high)], **self.ON}]
+                project.link(p)
+                g = edit.make_group(p, level, ["w", "b"])
+                held = edit.copy_clips(level, [g["id"]], p)
+                edit.delete_many(level, [g["id"]], kept=True)
+                to = level if there else p
+                new = edit.paste_clips(p, to, held, 2 * S)[0]
+                edit.delete_many(to, [new["id"]])
+                self.assertEqual((self.does(level), self.does(p)), ([{}, self.ON if there else {}], [{}, {}]))
+
+    def test_a_group_in_a_group_pasted_elsewhere(self):
+        """It came from a track of the outer one, that was copied along: deleted, that one has the settings - and no track there."""
+        p, g = self.pair()
+        h = edit.make_group(p, p, [g["id"]])
+        held, q = edit.copy_clips(p, [h["id"]]), self.other()
+        new = edit.paste_clips(q, q, held, 2 * S)[0]
+        inner = new["tracks"][0]["clips"][0]
+        outside = [t["id"] for t in new["tracks"]]
+        self.assertEqual([t.get("home") for t in new["tracks"]], [None] * len(outside))
+        self.assertLessEqual({t["home"] for t in inner["tracks"] if "home" in t}, set(outside))
+        edit.delete_many(q, [new["id"]])
+        self.assertEqual(self.does(q), [{}, {}])
+
+    def test_a_group_whose_outer_group_was_copied_with_it_gives_its_settings_back(self):
+        """Made in the outer one, deleted and pasted where it was: the tracks have other ids, and still say which came from which."""
+        p, h = self.pair()
+        g = edit.make_group(p, p, ["v", "a"])                    # (in h: its tracks came from h's, and those from t0 and t1)
+        self.assertLessEqual({t["home"] for t in g["tracks"]}, {t["id"] for t in h["tracks"]})
+        held = edit.copy_clips(p, [h["id"]])
+        edit.delete_many(p, [h["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+        p["compounds"] = {i: c for i, c in p["compounds"].items() if c.get("fit")}      # (undone, the content is gone too: a copy is made)
+        new = edit.paste_clips(p, project.link(p), held, 0)[0]
+        self.assertEqual(self.does(p), [{}, {}])
+        edit.delete_many(p, [new["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+
+    def test_a_new_track_is_not_the_one_that_was_deleted(self):
+        p, g = self.pair()
+        held = self.cut(p, g)
+        edit.delete_track(p, "t1")
+        track = edit.add_track(p, "audio")
+        self.assertNotEqual(track["id"], "t1")
+        new = edit.paste_clips(p, p, held, 0)[0]
+        edit.delete_many(p, [new["id"]])
+        self.assertEqual(self.does(p), [{}, {}])
+
+    def test_what_was_sent_into_a_deleted_track_does_not_go_into_a_new_one(self):
+        for on in ({"routes": [{"to": "t2"}]}, {"output": "t2"}, {"sends": [{"bus": "t2"}]}):
+            for bus in (False, True):
+                with self.subTest((on, bus)):
+                    p, g = self.pair()
+                    self.assertEqual(edit.add_track(p, "audio")["id"], "t2")
+                    if bus:
+                        project.timeline(p)["buses"] = [dict({"id": "b1", "name": "B"}, **on)]
+                    else:
+                        edit.track_by_id(p, "t1").update(on)
+                    edit.delete_track(p, "t2")
+                    self.assertNotEqual(edit.add_track(p, "audio")["id"], "t2")
+
+    def test_with_nothing_said_of_it_the_id_is_as_ever(self):
+        p, g = self.pair({})
+        edit.ungroup(p, p, g["id"])
+        edit.delete_track(p, "t0")
+        self.assertEqual([edit.add_track(p, "audio")["id"] for _ in range(3)], ["t2", "t3", "t4"])
+
+    def test_pasted_into_another_project_and_deleted_or_ungrouped(self):
+        for on in ({}, {"solo": True}, self.ON):
+            for start in (0.0, 0.3):
+                with self.subTest((on, start)):
+                    p, g = self.pair(start=start)
+                    held, q = edit.copy_clips(p, [g["id"]]), self.other(on)
+                    was = self.listed(q)
+                    new = edit.paste_clips(q, q, held, 2 * S)[0]
+                    edit.delete_many(q, [new["id"]])
+                    self.assertEqual(self.listed(q), was, "deleted")
+                    new = edit.paste_clips(q, q, held, 2 * S)[0]
+                    sound = next(c["id"] for t in new["tracks"] for c in t["clips"] if c["name"] == "a")
+                    edit.ungroup(q, q, new["id"])
+                    self.assertEqual({t["id"]: d for t, d in zip(q["tracks"], self.does(q))},
+                                     {"t0": {}, "t1": on, **({edit.find(q, sound)[0]["id"]: self.ON} if on != self.ON else {t["id"]: self.ON for t in q["tracks"][2:]})})
+
+    def test_a_copy_takes_nothing_from_a_track_that_does_the_same(self):
+        """Ctrl+D, Alt and dragged, pasted: the group was never deleted, what its sound's track does now is its own."""
+        for on in (self.ON, {"gain": 0.5, "solo": True}):
+            for how in (lambda p, g: edit.duplicate_clips(p, p, [g["id"]]), lambda p, g: edit.duplicate_moved(p, p, [g["id"]], 2 * S),
+                        lambda p, g: edit.paste_clips(p, p, edit.copy_clips(p, [g["id"]]), 3 * S)):
+                p, g = self.pair({"gain": 0.5})
+                edit.track_by_id(p, "t1").update(on)
+                was = self.does(p)
+                how(p, g)
+                self.assertEqual(self.does(p), was)
+
+    def test_copied_deleted_and_pasted_with_a_compound_in_it(self):
+        """A group made a compound clip, in a group: that one's content is a compound of its own, but nothing shows it any more once the
+        group is deleted - the settings were given back, and are taken again."""
+        p, _ = self.pair()
+        for _ in range(2):
+            g = edit.make_group(p, p, [next(c["id"] for t in p["tracks"] for c in t["clips"])])
+        edit.set_canvas(p, g["compound_id"], True)
+        project.link(p)
+        h = edit.make_group(p, p, [g["id"]])
+        held = edit.copy_clips(p, [h["id"]])
+        edit.delete_many(p, [h["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+        new = edit.paste_clips(p, p, held, 0)[0]
+        self.assertFalse(any(self.does(p)), "pasted")
+        edit.delete_many(p, [new["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+
+    def test_in_a_compound_that_is_on_no_timeline(self):
+        """The open level counts, wherever it is: copied, deleted and pasted there the settings are taken again, copied only they are not."""
+        p, _ = self.pair()
+        level = p["compounds"][edit.add_compound(p)]
+        level["tracks"] = [{"id": "t0", "kind": "video", "name": "video 1", "clips": [self.clip("w", self.low, "video")]},
+                           {"id": "t1", "kind": "audio", "name": "audio 1", "clips": [self.clip("b", self.high)], **self.ON}]
+        project.link(p)
+        g = edit.make_group(p, level, ["w", "b"])
+        edit.track_by_id(level, "t1").update(self.ON)                 # (its own again, by hand)
+        for how in (lambda: edit.duplicate_clips(p, level, [g["id"]]), lambda: edit.duplicate_moved(p, level, [g["id"]], 3 * S),
+                    lambda: edit.paste_clips(p, level, edit.copy_clips(level, [g["id"]], p), 5 * S)):
+            new = how()
+            self.assertEqual(self.does(level), [{}, self.ON])
+            edit.delete_many(level, [c["id"] for c in new])
+        edit.track_by_id(level, "t1").pop("gain")
+        edit.track_by_id(level, "t1").pop("muted")
+        held = edit.copy_clips(level, [g["id"]], p)
+        edit.delete_many(level, [g["id"]])
+        self.assertEqual(self.does(level), [{}, self.ON])
+        edit.paste_clips(p, level, held, 0)
+        self.assertEqual(self.does(level), [{}, {}])
+
+    def test_copied_inside_a_group(self):
+        """Alt and dragged there: the copies go into that group, whatever level that is of."""
+        p, g = self.pair()
+        h = edit.make_group(p, p, [g["id"]])
+        edit.duplicate_moved(p, p, [g["id"]])
+        self.assertEqual(sum(len(t["clips"]) for t in h["tracks"]), 2)
+        self.assertEqual(self.does(p), [{}, {}])
+        edit.delete_many(p, [h["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+
+    def test_a_payload_that_does_not_say_where_it_is_from(self):
+        """One made before, or read from the system clipboard: pasted, as on its own level."""
+        p, g = self.pair()
+        held = edit.copy_clips(p, [g["id"]])
+        held.pop("from")
+        edit.delete_many(p, [g["id"]])
+        new = edit.paste_clips(p, p, held, 0)[0]
+        self.assertEqual(self.does(p), [{}, {}])
+        edit.delete_many(p, [new["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+        self.assertNotIn("from", edit.copy_clips({"tracks": p["tracks"]}, [edit.add_text(p, 0)["id"]]))      # (a level of no project it knows)
+
+    # -- the settings of two tracks as those of one ---------------------------------------------------------------------------------
+    PANS = (-0.5, 0.6, -1.0, 1.0, keys((0.1, -0.8), (0.9, 0.8)), keys((0.3, 1.0), (0.6, -0.4)))
+    FADERS = (0.5, keys((0.1, 0.1), (0.9, 1.0)), {"keys": [[S // 10, 1.0, 0.0, 0.0, 300_000, 0.0], [9 * S // 10, 0.2, -300_000, 0.0, 0.0, 0.0]]})
+
+    def two(self, inner, outer):
+        """a in a group (its track did `inner`), on a video track that does `outer`. (the project, the group)"""
+        p, g = self.pair(inner)
+        edit.find(p, g["id"])[0].update(copy.deepcopy(outer))
+        return project.link(p), g
+
+    def test_through_two_tracks_and_ungrouped(self):
+        """Two pans, two faders with keyframes: one track cannot have both, but it can do the same - or it is refused: two faders that move at
+        a time, one of them eased."""
+        pairs = [({"pan": a}, {"pan": b}) for a in self.PANS for b in self.PANS] + [({"gain": a}, {"gain": b}) for a in self.FADERS for b in self.FADERS] \
+            + [({"pan": a, "gain": self.FADERS[1]}, {"pan": b, "gain": self.FADERS[2]}) for a in self.PANS[1:5:3] for b in self.PANS[::4]]
+        for inner, outer in pairs:
+            with self.subTest((inner, outer)):
+                p, g = self.two(inner, outer)
+                was = self.heard(p, 1.0)
+                faders = inner.get("gain"), outer.get("gain")
+                if self.FADERS[2] in faders and self.FADERS[0] not in faders and None not in faders:
+                    self.assertRaises(edit.EditError, edit.ungroup, p, p, g["id"])
+                    continue
+                edit.ungroup(p, p, g["id"])
+                self.same(self.heard(p, 1.0), was, "ungrouped")
+                t = next(t for t in p["tracks"] if any(c["name"] == "a" for c in t["clips"]))
+                for k in ("gain", "pan"):                                    # (no keyframes but those there were)
+                    self.assertLessEqual(len(t[k]["keys"]) if isinstance(t.get(k), dict) else 0, 4, k)
+
+    def test_with_no_sound_at_all_what_is_stored_stays_as_it_was(self):
+        """Pictures only (KiaseDesign's documents too): ungrouped, their track has what it always had - the inner pan, the faders' keyframes."""
+        for pages in (False, True):
+            with self.subTest(pages):
+                p = project.new(1920, 1080, 30.0)
+                p["tracks"] = [{"id": "t0", "kind": "video", "name": "v", "clips": [dict(self.clip("i", self.low, "video"), type="image")]}]
+                if pages:
+                    p["pages"] = []
+                project.link(p)
+                g = edit.make_group(p, p, ["i"])
+                h = edit.make_group(p, p, [g["id"]])
+                edit.track_by_id(p, "t0").update(pan=-0.5, gain=keys((0, 0.5), (1, 1.0)))
+                h["tracks"][0].update(pan=0.6, gain=keys((0, 1.0), (0.5, 0.2)))
+                edit.ungroup(p, p, h["id"])
+                t = edit.find(p, g["id"])[0]
+                self.assertEqual((t["pan"], [k[:2] for k in t["gain"]["keys"]]), (0.6, [[0, 0.5], [S // 2, 0.75 * 0.2], [S, 1.0 * 0.2]]))
+
+    def test_a_sound_moved_into_a_group_on_a_panned_track(self):
+        """What the group's track does goes into the group, to a sound that is panned there already; the other one does not go through it."""
+        p = self.scene(a1={"pan": 0.6}, a2={"gain": self.FADERS[1]})
+        g = edit.make_group(p, p, ["a1", "v1"])
+        edit.find(p, g["id"])[0]["pan"] = -0.5
+        was = self.each(p)
+        edit.move_into_group(p, p, ["a2"], g["id"])
+        self.each_same(self.each(p), was, "in")
+        edit.ungroup(p, p, g["id"])
+        self.each_same(self.each(p), was, "ungrouped")
+
+    # -- a group shown twice: its clips have one id, and it is the first one they are moved from -----------------------------------
+    def twice(self, first, second):
+        """a1 in a group that is shown at `first` on track low, and at `second` (seconds) on the one over it, each with a fader of its own."""
+        p = self.scene()
+        p["tracks"] = [{"id": "low", "kind": "video", "name": "low", "clips": [], "gain": 0.5}, {"id": "top", "kind": "video", "name": "top", "clips": [], "gain": 0.8}] \
+            + [t for t in p["tracks"] if t["id"] in ("ta1", "ta2")]
+        project.link(p)
+        g = edit.make_group(p, p, ["a1"])
+        copy_ = edit.duplicate_clips(p, p, [g["id"]])[0]
+        made = edit.find(p, g["id"])[0]
+        made["clips"] = []
+        for c, tid, start in ((g, "low", first), (copy_, "top", second)):
+            c["start_us"] = int(start * S)
+            edit.track_by_id(p, tid)["clips"].append(c)
+        p["tracks"].remove(made)
+        project.refresh_duration(p)
+        return project.link(p), g
+
+    def test_moved_out_it_is_at_the_time_of_the_one_whose_sound_it_has(self):
+        for first, second in ((0.5, 2.0), (2.0, 0.5)):
+            with self.subTest((first, second)):
+                p, _ = self.twice(first, second)
+                c = edit.move_out_of_group(p, p, ["a1"])[0]
+                self.assertEqual((c["start_us"], edit.find(p, "a1")[0]["gain"]), (int(first * S), 0.5))
+
+    def test_moved_into_another_group_from_one_shown_twice(self):
+        for first, second in ((0.5, 2.0), (2.0, 0.5)):
+            with self.subTest((first, second)):
+                p, _ = self.twice(first, second)
+                h = edit.make_group(p, p, ["a2"])
+                edit.move_into_group(p, p, ["a1"], h["id"])
+                t, c = edit.find(p, "a1")
+                self.assertEqual((edit.abs_start(p, "a1"), t["gain"]), (int(first * S), 0.5))
 
     # -- what is told, and 取消群組裡的靜音 ------------------------------------------------------------------------------------
     def test_what_is_told(self):

@@ -114,6 +114,40 @@ class GroupSoundWindow(unittest.TestCase):
             self.win.ungroup(g["id"])
             self.assertEqual(self.tracks(), was)
 
+    def test_cut_and_pasted_on_another_level(self):
+        """What is copied says which timeline or compound it is from: pasted on another one and deleted, its tracks are left alone (they
+        have the same ids)."""
+        def level(tid):
+            self.win.apply_root("x", lambda root: root["compounds"][tid].update(tracks=copy.deepcopy(empty)))
+            self.win.open_in_tab(tid)
+        for back in (False, True):
+            with self.subTest(back):
+                self.open(v2={"gain": 0.5}, a1={"gain": 0.4})
+                was, first = self.tracks(), self.win.proj["active_timeline"]
+                empty = [dict({k: v for k, v in t.items() if k in ("id", "kind", "name")}, clips=[]) for t in self.level()["tracks"]]
+                kids = [self.win.apply_root("x", lambda root: edit.add_compound(root)) for _ in range(2)]
+                gid = self.group("a1", "v2")
+                self.pick(gid)
+                self.win.do_copy(cut=True)
+                self.assertIs(self.win.clipboard["from"][0], self.win.proj)
+                self.assertEqual(self.win.clipboard["from"][1], first)
+                if not back:
+                    level(kids[0])
+                    self.win.seek(0)
+                self.win.do_paste()
+                plain = self.tracks()
+                g = next(c for t in self.level()["tracks"] for c in t["clips"] if project.is_group(c))
+                self.pick(g["id"])
+                if not back:                                     # (and from the compound it is in now to another)
+                    self.win.do_copy(cut=True)
+                    self.assertEqual(self.win.clipboard["from"][1], kids[0])
+                    level(kids[1])
+                    self.win.do_paste()
+                    self.pick(next(c for t in self.level()["tracks"] for c in t["clips"] if project.is_group(c))["id"])
+                self.win._delete(False)
+                self.assertEqual(self.tracks(), was if back else plain)
+                self.assertEqual(any("gain" in t for t in self.tracks()), back)
+
 
 if __name__ == "__main__":
     unittest.main()
