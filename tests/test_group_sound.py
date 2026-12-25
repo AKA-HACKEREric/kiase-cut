@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 import numpy as np
@@ -579,6 +580,76 @@ class GroupSound(unittest.TestCase):
                                 c["start_us"] += at
                     got = self.heard(p, 1.5)[at * 48000 // S:]
                     self.same(got[:48000], want[:len(got[:48000])], "pasted")
+
+    def test_pasted_back_what_a_track_does_of_its_own_stays(self):
+        """Nothing is guessed from what a track does now: cut, no track had anything given back; copied and deleted, only what was given is
+        taken again. (the tracks before the group, what is picked, then done by hand, moved a row down)"""
+        solo, half = {"solo": True}, {"gain": 0.5}
+        for what, on, picked, then, row in (
+                ("soloed by hand after the group was made", {}, ["a1"], ("ta1", solo), 0),
+                ("the picture's track is soloed, not the sound's", {"v2": solo}, ["v2", "a1"], None, 0),
+                ("a fader moved by hand to where it was before", {"a1": half}, ["a1"], ("ta1", half), 0),
+                ("the soloed group was moved to another track", {"v2": solo}, ["v2"], None, 1),
+                ("a setting in the group and one on the track it is on", {"v2": {"muted": True}}, ["v2"], (None, half), 0)):
+            for kept in (True, False):
+                with self.subTest(what, kept=kept):
+                    p = self.scene(**on)
+                    g = edit.make_group(p, p, picked)
+                    if then:
+                        (edit.track_by_id(p, then[0]) if then[0] else g["tracks"][0]).update(then[1])
+                    if row:
+                        edit.delete_many(p, ["v1"])
+                        edit.move_many(p, [g["id"]], 0, row)
+                    project.link(p)
+                    was, tracks = self.heard(p), self.does(p)
+                    held = edit.copy_clips(p, [g["id"]])
+                    edit.delete_many(p, [g["id"]], kept=kept)
+                    edit.paste_clips(p, p, held, g["start_us"])
+                    self.same(self.heard(project.link(p)), was, "pasted")
+                    self.assertEqual(self.does(p), tracks)
+
+    def test_pasted_back_beside_a_picture_it_is_soloed_again(self):
+        """獨奏 left the track with the group, as nothing on it was heard any more."""
+        p = self.scene(v2={"solo": True})
+        edit.track_by_id(p, "tv2")["clips"].append({"id": "s", "type": "shape", "name": "s", "start_us": 5 * S, "duration_us": S,
+                                                    "shape": {"kind": "rect", "w": 0.5, "h": 0.5}, "transform": {}})
+        g = edit.make_group(p, p, ["v2"])
+        was, held = self.heard(p), edit.copy_clips(p, [g["id"]])
+        edit.delete_many(p, [g["id"]])
+        self.assertNotIn("solo", edit.track_by_id(p, "tv2"))
+        edit.paste_clips(p, p, held, 0)
+        self.assertTrue(edit.track_by_id(p, "tv2").get("solo"))
+        self.same(self.heard(project.link(p)), was, "pasted")
+
+    def test_what_was_given_back_is_not_taken_twice_nor_when_it_was_changed(self):
+        p = self.scene(a1={"gain": 0.4})
+        g = edit.make_group(p, p, ["a1", "v2"])
+        held = edit.copy_clips(p, [g["id"]])
+        edit.delete_many(p, [g["id"]])
+        edit.track_by_id(p, "ta1")["gain"] = 0.9                      # (by hand: it is the user's)
+        edit.paste_clips(p, p, held, 0)
+        self.assertEqual(edit.track_by_id(p, "ta1")["gain"], 0.9)
+        edit.track_by_id(p, "ta1")["gain"] = 0.4
+        q = self.scene(a1={"gain": 0.4})
+        g = edit.make_group(q, q, ["a1", "v2"])
+        held = edit.copy_clips(q, [g["id"]])
+        edit.delete_many(q, [g["id"]])
+        edit.paste_clips(q, q, held, 0)
+        self.plain(edit.track_by_id(q, "ta1"))
+        edit.track_by_id(q, "ta1")["gain"] = 0.4                      # (once more, by hand)
+        edit.paste_clips(q, q, held, 3 * S)
+        self.assertEqual(edit.track_by_id(q, "ta1")["gain"], 0.4)
+
+    def test_what_was_given_back_is_not_in_a_file(self):
+        p = self.scene(a1={"gain": 0.4})
+        g = edit.make_group(p, p, ["a1", "v2"])
+        edit.delete_many(p, [g["id"]])
+        self.assertIn("given_back", project.dumps(p))                 # (an undo has it)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "p.kiasecut.json")
+            project.save(p, path)
+            with open(path, encoding="utf-8") as fh:
+                self.assertNotIn("given_back", fh.read())
 
     # -- pasted somewhere else, and tracks that get the id of one that is gone ------------------------------------------------
     ON = {"gain": 0.5, "muted": True}

@@ -952,7 +952,7 @@ def paste_clips(root, level, payload, at_us, own=False):
         _settle_homes(root, new, others, was, elsewhere)
         there = _shown_by_others(root, new, [level, *(tl for _, tl in project.timelines(root))])     # (as _given_back sees it)
         for item, c in zip(payload["items"], new):
-            _take_back(level, c, item["clip"]["start_us"], there)
+            _take_back(level, c, item["clip"]["id"], was, there)
     if own:
         for c in new:
             if project.is_group(c) and c.get("compound_id"):
@@ -1096,7 +1096,7 @@ def add_subtitles(proj, items, track_id=None):
 
 def new_track_id(proj):
     """An id for a new track of the level: none of its tracks has it, and it is not that of a deleted one that is still spoken of (that a
-    track in a group came from, or its group stood on: make_group, _off_its_track; or that a track or bus sends into) - it is not that one."""
+    track in a group came from, or its group stood on: make_group, _off_its_track; that a track or bus sends into; or in _noted()) - it is not that one."""
     ids = {t["id"] for t in proj["tracks"]}
     n, root = len(ids), _root(proj)
     if "pages" not in root:                              # (a KiaseDesign document has none of these)
@@ -1108,6 +1108,7 @@ def new_track_id(proj):
                 if "stood" in t:
                     ids.add(t["stood"]["on"])
         ids.update(r.get("to") for x in soundedit.channels(proj).values() for r in soundfx.routes_of(x))
+        ids.update(_noted(proj).get("given_back", ()))
     while f"t{n}" in ids:
         n += 1
     return f"t{n}"
@@ -3499,22 +3500,40 @@ def _homeward(ct, path):
     return out
 
 
-def _take_back(level, g, was_us, others):
-    """Group g was pasted, copied when it began at was_us: what _given_back() gave the tracks its clips came from as it was deleted since is
-    in the group again - they let go of it, or the group would go through it twice. Nothing was given back for what other clips
-    show, on the level or a timeline (others: the ids of the compounds): a track that does the same does it of its own."""
-    t = find(level, g["id"])[0]
+def _does(t):
+    """What _given_back() may change of track t, a copy."""
+    return dict(_channel(t), **({"solo": True} if t.get("solo") else {}))
+
+
+def _noted(level):
+    """The dict with "given_back": {track id: what _given_back() changed of that track of the level}, for _take_back(): {"for": [the ids of
+    the groups that were deleted], "was": _does() before, "now": and after}. The compound that holds the tracks, so an undo takes it along;
+    not in a file (project.save): what is on the clipboard is not from there."""
+    return (level.get("compounds") or {}).get(level.get("active_timeline"), level)
+
+
+def _take_back(level, g, copied, was, others):
+    """Group g was pasted, a copy of the one with the id copied (was: {new id: old one} of what is in it). What _given_back() did to the
+    tracks as that one was deleted since is undone: what it gave to those its clips came from is in the group again, or the group would
+    go through it twice; the one it is on is soloed as it was. Only that (_noted), and not of a track that was changed since. Nothing was
+    given back for what other clips show, on the level or a timeline (others: the ids of the compounds)."""
+    notes, t = _noted(level).get("given_back"), find(level, g["id"])[0]
+    if not notes:
+        return
+    ids, tracks = {copied}, [t]
     for ct, path in _in_groups(level):
-        k, home = next(iter(_homeward(ct, path)[-1:]), (1, None))
-        if path[0][2] is not g or project.ref_of(path[-1][2]) in others or k or any(c is not g for c in home["clips"]) or _fed(level, home):
-            continue
-        for at in {g["start_us"], was_us}:
-            own = _through(ct, path, 0, at, False)
-            if own and _channel(home) == own:
-                _clear_channel(home)
-        if home.get("solo") and home is not t:
-            home.pop("solo")
-            t["solo"] = True
+        if path[0][2] is g and project.ref_of(path[-1][2]) not in others:
+            ids |= {was.get(x["id"], x["id"]) for _, _, x in path[1:]}
+            tracks += [home for k, home in _homeward(ct, path)[-1:] if not k]
+    for x in tracks:
+        note = notes.get(x["id"])
+        if note and ids & set(note["for"]) and _does(x) == note["now"] and not _heard(c for c in x["clips"] if c is not g) and not _fed(level, x):
+            _clear_channel(x)
+            alone = x.pop("solo", False) and not note["was"].get("solo")
+            x.update(copy.deepcopy(note["was"]))
+            if alone:
+                t["solo"] = True
+            del notes[x["id"]]
 
 
 @contextmanager
@@ -3534,6 +3553,7 @@ def _given_back(level, root=None, apart=False):
     yield
     if not lent:
         return
+    before = [(t, _does(t)) for t in level["tracks"]]
     here = list(project.walk_clips(level["tracks"]))
     ids = {c["id"] for c in here}
     shown = {project.ref_of(c) for c in here} | {kid for kid, uses in project.compound_uses(root or _root(level)).items() if uses}
@@ -3565,6 +3585,10 @@ def _given_back(level, root=None, apart=False):
     for holder, t, g in gone:
         if t.get("made_for") == g["id"] and _free(level, t) and not _channel(t) and any(x is t for x in holder):
             holder.remove(t)
+    for t, had in before if not apart else ():
+        if _does(t) != had and any(x is t for x in level["tracks"]):
+            _noted(level).setdefault("given_back", {})[t["id"]] = {"for": sorted({g["id"] for path, _, homes, _ in lent for _, _, g in path
+                                                     if path[0][1] is t or any(home is t for _, home, *_ in homes)}), "was": had, "now": _does(t)}
 
 
 def _channels_joined(inner, outer):
