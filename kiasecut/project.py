@@ -19,7 +19,8 @@ track    {id, kind: video | audio, name, clips: [clip],      (video: any picture
                      only while its level is edited, in the editor's preview - not in an
                      export, nor where its timeline or compound is used (level_tracks())
                      home: in a group, the id of the track its clips came from; made_for: the id of the group the track
-                     was made for (edit.make_group, for edit.ungroup)
+                     was made for (edit.make_group, for edit.ungroup); stood: which one that group was on before, and what the tracks
+                     in it did then (edit._off_its_track, for edit._on_its_track)
 clip     {id, type: image | video | audio | text | compound, name,
           start_us, duration_us, source_start_us,
           media: {path, width, height, duration_us}         image / video / audio
