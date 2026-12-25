@@ -459,6 +459,8 @@ def save(p, path):
     root = os.path.dirname(os.path.abspath(path))
     _note_name(path)
     data = stamp_version(json.loads(dumps(p)))            # a private copy to rewrite
+    for comp in (data.get("compounds") or {}).values():
+        comp.pop("given_back", None)                      # (edit._noted: only for what is on the clipboard now)
     _map_paths(data, lambda s: to_rel(s, root))
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:

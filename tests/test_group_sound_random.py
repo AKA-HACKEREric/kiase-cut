@@ -249,6 +249,38 @@ class Checks(unittest.TestCase):
                 self.assertFalse(kit.out_of_a_copy(kit.play(scene, steps[:-1], other), steps[-1]), what)
         self.assertIn("out of a copy", kit.KNOWN)
 
+    APART = (
+        ("a fader", [("t0", "video", {"gain": 0.5}, [("v0", "video", 0.2, 0.4)]), ("t3", "audio", {}, [("a2", "audio", 0.0, 0.6)])],
+         [("group", ["v0"]), ("alt_drag", "G1", -2, 3), ("in", "a2", "G1")]),
+        ("靜音", [("t1", "video", {}, [("v1", "video", 0.0, 0.9)]), ("t2", "audio", {}, [("a0", "audio", 0.0, 0.9)])],
+         [("group", ["a0"]), ("set", "N1", "muted", True), ("alt_drag", "G1", 2, 3), ("in", "v1", "G1")]),
+        ("the copy is outside of the group round it", [("t1", "video", {"muted": True}, [("x4", "text", 0.0, 0.4)]), ("t3", "audio", {}, [("a0", "audio", 0.0, 0.4)]),
+                                                       ("t4", "audio", {}, [("a3", "audio", 0.9, 0.9)])],
+         [("group", ["a3"]), ("group", ["x4", "G1"]), ("alt_drag", "G2", 1, 0), ("ungroup", "G2"), ("in", "a0", "G1")]))
+
+    @unittest.expectedFailure
+    def test_into_one_of_copies_apart(self):
+        """KNOWN "copies apart". An unexpected success: take the name out of groupsoundkit.KNOWN and random_step() (and this mark away)."""
+        wrong = []
+        for what, scene, steps in self.APART:
+            try:
+                kit.play(scene, steps)
+            except kit.Failed as exc:
+                wrong.append(f"{what}: {exc}")
+        self.assertEqual(wrong, [])
+
+    def test_into_one_of_copies_apart_is_not_done_at_random(self):
+        """Only that: into a group whose copy is on a track that does the same it is, and into the one that is on a track that does nothing."""
+        for what, scene, steps in self.APART:
+            self.assertTrue(kit.into_copies_apart(kit.play(scene, steps[:-1]), steps[-1]), what)
+        scene = self.APART[0][1]
+        for steps in ([("group", ["v0"]), ("in", "a2", "G1")], [("group", ["v0"]), ("duplicate", "G1"), ("in", "a2", "G1")],
+                      [("group", ["v0"]), ("alt_drag", "G1", -2, 3), ("in", "a2", "G2")]):
+            w = kit.play(scene, steps)
+            self.assertEqual(len(w.steps), len(steps), steps)
+            self.assertFalse(kit.into_copies_apart(kit.play(scene, steps[:-1]), steps[-1]), steps)
+        self.assertIn("copies apart", kit.KNOWN)
+
     def broken(self, name, spoil, scene, steps, other=()):
         """What the checks say when edit.<name> does spoil(its result, the project) as well."""
         real = getattr(edit, name)
