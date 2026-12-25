@@ -231,6 +231,15 @@ def abs_starts(proj):
     return {c["id"]: s for c, s in _level_starts(proj["tracks"])}
 
 
+def _first_starts(proj):
+    """abs_starts, with a clip of a group that is shown more than once (Ctrl+D: the same clip, by the same id) where it is in the first of
+    them: that is the one find() and group_of() give, by which it is worked out what is done to its sound and picture."""
+    out = {}
+    for c, s in _level_starts(proj["tracks"]):
+        out.setdefault(c["id"], s)
+    return out
+
+
 def new_clip_id(_proj=None):
     """Clip ids are unique across the whole project, compound clips included, because
     edits address clips by id from whichever level is open."""
@@ -3914,7 +3923,7 @@ def move_out_of_group(root, level, clip_ids):
         raise EditError(tr("片段已經在最上層"))
     _sever(level, [c["id"] for _, c in picked])
     layoutrun.let_go(root, level, [c["id"] for _, c in picked])
-    every = abs_starts(level)
+    every = _first_starts(level)
     spaces = {id(c): _space(level, t, every[c["id"]]) for t, c in picked}    # (refused before anything changes)
     left = [g for t, c in picked if _heard([c]) for g in _groups_around(level, t)]
     dark = {id(c) for t, c in picked if t["kind"] != "audio" and _unseen(level, t)}
@@ -4462,7 +4471,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
         _flat_group(x)                                             # (refused before anything changes)
     _sever(level, [c["id"] for _, c in picked])
     layoutrun.let_go(root, level, [c["id"] for _, c in picked])
-    every = abs_starts(level)
+    every = _first_starts(level)
     starts = {c["id"]: every[c["id"]] for _, c in picked}
     shift = 0 if start_us is None else int(start_us) - min(starts.values())
     lo = min(starts.values()) + shift

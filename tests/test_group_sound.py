@@ -755,6 +755,40 @@ class GroupSound(unittest.TestCase):
         self.assertEqual(self.does(p), [{}, self.ON])
         self.assertNotIn("from", edit.copy_clips({"tracks": p["tracks"]}, [edit.add_text(p, 0)["id"]]))      # (a level of no project it knows)
 
+    # -- a group shown twice: its clips have one id, and it is the first one they are moved from -----------------------------------
+    def twice(self, first, second):
+        """a1 in a group that is shown at `first` on track low, and at `second` (seconds) on the one over it, each with a fader of its own."""
+        p = self.scene()
+        p["tracks"] = [{"id": "low", "kind": "video", "name": "low", "clips": [], "gain": 0.5}, {"id": "top", "kind": "video", "name": "top", "clips": [], "gain": 0.8}] \
+            + [t for t in p["tracks"] if t["id"] in ("ta1", "ta2")]
+        project.link(p)
+        g = edit.make_group(p, p, ["a1"])
+        copy_ = edit.duplicate_clips(p, p, [g["id"]])[0]
+        made = edit.find(p, g["id"])[0]
+        made["clips"] = []
+        for c, tid, start in ((g, "low", first), (copy_, "top", second)):
+            c["start_us"] = int(start * S)
+            edit.track_by_id(p, tid)["clips"].append(c)
+        p["tracks"].remove(made)
+        project.refresh_duration(p)
+        return project.link(p), g
+
+    def test_moved_out_it_is_at_the_time_of_the_one_whose_sound_it_has(self):
+        for first, second in ((0.5, 2.0), (2.0, 0.5)):
+            with self.subTest((first, second)):
+                p, _ = self.twice(first, second)
+                c = edit.move_out_of_group(p, p, ["a1"])[0]
+                self.assertEqual((c["start_us"], edit.find(p, "a1")[0]["gain"]), (int(first * S), 0.5))
+
+    def test_moved_into_another_group_from_one_shown_twice(self):
+        for first, second in ((0.5, 2.0), (2.0, 0.5)):
+            with self.subTest((first, second)):
+                p, _ = self.twice(first, second)
+                h = edit.make_group(p, p, ["a2"])
+                edit.move_into_group(p, p, ["a1"], h["id"])
+                t, c = edit.find(p, "a1")
+                self.assertEqual((edit.abs_start(p, "a1"), t["gain"]), (int(first * S), 0.5))
+
     # -- what is told, and 取消群組裡的靜音 ------------------------------------------------------------------------------------
     def test_what_is_told(self):
         lfo = {"expr": {"gain": "value - 30"}}
