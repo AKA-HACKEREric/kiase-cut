@@ -46,6 +46,9 @@ KNOWN = {
     "copies apart": "a sound moved into a group whose copy is on a track that does something else (or in another group): what the group's track does cannot "
                     "go into the group, that would change the copy, so the sound goes through it, too (note F3: the copy stays as it is). "
                     "random_step() does not do it (Checks.test_into_one_of_copies_apart fails as long as it is so)",
+    "changed in a group": "a setting of a track in a group was changed by hand and its one sound moved into another group: deleted there, the setting is gone. "
+                          "The track is empty, nobody hears it; the one of the level both came from has its own still. random_step() does not do it "
+                          "(Checks.test_changed_in_a_group_and_moved_on fails as long as it is so)",
 }
 MEET = ("a picture's track with settings", "more on the track", "three deep", "a group cut in two", "a copy on another track", "keyframes", "dragged, then changed",
         "moved in earlier", "moved in later", "moved in where it is shown twice", "a track in a group changed", "its track changed")
@@ -77,10 +80,14 @@ def at(v, times, default):
 def strip(t, times):
     """(gain of left and right [n, 2], heard or muted [n]) that track or bus t makes of a sound at these times of its own level."""
     gain, pan = at(t.get("gain"), times, 1.0), at(t.get("pan"), times, 0.0)
-    for e in t.get("sound_effects") or ():
-        assert e["effect"] == "gain", e              # (the only one the scenes have: it can be worked out)
-        gain = gain * 10 ** (e["params"]["gain"] / 20)
     both = np.stack([gain * np.minimum(1.0, 1.0 - pan), gain * np.minimum(1.0, 1.0 + pan)], 1)
+    for e in t.get("sound_effects") or ():
+        if e["effect"] == "balance":                 # (what a 聲像 in a group is on the track of the clip that came out of it)
+            bal = at(e["params"]["bal"], times, 0.0) / 100
+            both = both * np.stack([np.minimum(1.0, 1.0 - bal), np.minimum(1.0, 1.0 + bal)], 1)
+            continue
+        assert e["effect"] == "gain", e              # (the only one the scenes have besides: it can be worked out)
+        both = both * 10 ** (e["params"]["gain"] / 20)
     return both, at(t.get("muted"), times, 0.0) == 0.0
 
 
@@ -327,7 +334,7 @@ class World:
         return out
 
     def find(self, name):
-        for t, c in self.clips():
+        for t, c in sorted(self.clips(), key=lambda tc: tc[1]["id"] != self.meant):
             if c["name"] == name:
                 return t, c
         raise NoStep(name)
@@ -432,7 +439,8 @@ class World:
             astray = lambda i: min(float(np.abs(i.way - w).max(initial=0)) for w in want) > TOL
             want_solo = solo if solo is not None and mine(b) else b.solo
             other_solo = lambda i: i.solo != want_solo and not (mine(b) and i.solo and self.left_soloed(i.top))
-            a = min(there, key=lambda i: (self.apart(b, i) > TOL, other_solo(i), astray(i), i.id != b.id, i.win != b.win, float(np.abs(i.total - b.total).max(initial=0))))
+            a = min(there, key=lambda i: (self.apart(b, i) > TOL, other_solo(i), astray(i), i.path[0][2]["id"] != b.path[0][2]["id"], i.id != b.id, i.win != b.win,
+                                          float(np.abs(i.total - b.total).max(initial=0))))
             if mine(b) and shared and (self.apart(b, a) > TOL or other_solo(a) or astray(a)):
                 continue                                 # (one of the places it was at is the one that counts)
             left.remove(a)
@@ -473,7 +481,9 @@ class World:
     # when what else is on that may be soloed with it; and whether what is left alone is heard as before (not when a soloed track was
     # deleted, 獨奏 went with it - nor with 獨奏 where tracks are sent into tracks: what a soloed one goes through is heard with it, and
     # that is other tracks once its clip is somewhere else). hosts: more tracks as host - the one its group is on after the step. passed: the
-    # tracks in the same group that what the group's track did may go to, and come back from
+    # tracks in the same group that what the group's track did may go to, and come back from (and the ones its copies are on: it leaves
+    # those, too). meant: the id of the clip meant, when more have its name
+    meant = None
     whole, copies, host, hosts, passed, gates, dragged = (), 1, None, (), (), True, False
 
     def beside(self, a, b):
@@ -572,6 +582,10 @@ class World:
         walk(self.p["tracks"])
         return out
 
+    def holding(self, g):
+        """The tracks of the level that show the content of group g, at any depth."""
+        return [t for t in self.p["tracks"] if any(k is c for k in self.places(g) for c in project.walk_clips([t]))]
+
     def do_group(self, names):
         picked = [self.find(n) for n in names]
         ids = [c["id"] for _, c in picked]
@@ -597,8 +611,9 @@ class World:
         return partial
 
     def not_shown(self, c):
-        """The name of clip c when it was in the part of its group that was cut away: moved, it is heard."""
-        return () if any(any(x is c for _, _, x in i.path) for i in self.before) else {c["name"]}
+        """The name of clip c (and of those in it) when it was in the part of its group that was cut away: moved, it is heard."""
+        inside = [k["name"] for t in (c.get("compound") or {}).get("tracks", ()) for k in project.walk_clips([t])]
+        return () if any(any(x is c for _, _, x in i.path) for i in self.before) else {c["name"], *inside}
 
     def cut_names(self, g):
         return {c["name"] for t in self.inside(g) for c in t["clips"]} if self.met["a group cut in two"] else ()
@@ -615,9 +630,9 @@ class World:
         edit.ungroup(self.p, self.p, g["id"])
         self.look()
         self.moved(whose, False)
-        for x, c in self.clips():                        # (into the group round it: they came from where they came from)
-            old = self.on.get(c["id"])
-            if c["id"] in whose and old is not None and x is not old and len(reached(self.p)[id(x)]) > 1:
+        for x, c in self.clips():                        # (into the group round it: they came from where they came from - a copy, too)
+            old = self.on.get(c["id"]) or next((ct for ct in g["tracks"] if any(k["name"] == c["name"] for k in ct["clips"])), None)
+            if (c["id"] in whose or c["id"] not in self.on) and old is not None and x is not old and len(reached(self.p)[id(x)]) > 1:
                 here = self.origin.setdefault(id(x), [])
                 here += [h for h in self.origin.get(id(old), ()) if h is not x and not any(h is y for y in here)]
         self.finish([t, host] + homes + self.inside(g), [g["id"]], solo, ways)
@@ -640,7 +655,7 @@ class World:
         self.met["moved in where it is shown twice"] += self.shown(g) > 1
         self.whole = self.not_shown(c)
         on = [(gt, g)] + self.chain(gt)
-        self.passed = self.sounding(self.inside(on[-1][1]))
+        self.passed = self.sounding(self.inside(on[-1][1])) + [x for x, k in self.clips() if any(k is y for _, h in on for y in self.places(h))]
         edit.move_into_group(self.p, self.p, [c["id"]], g["id"])
         self.look()
         self.moved([c["id"]], True)
@@ -655,7 +670,7 @@ class World:
         if host is t:
             raise NoStep(name)
         on = self.chain(t)
-        self.passed, put = self.sounding(self.inside(on[-1][1])), [o for o in self.off if any(o[2] is x for x, _ in on)]
+        self.passed, put = [x for x in self.inside(on[-1][1]) if x["clips"]], [o for o in self.off if any(o[2] is x for x, _ in on)]
         self.copies, self.host, self.whole = 1, None, self.not_shown(c)
         edit.move_out_of_group(self.p, self.p, [c["id"]])
         self.look()
@@ -692,7 +707,7 @@ class World:
                 touched += self.inside(c) + self.from_tracks(self.inside(c)) if c.get("compound") else []
             edit.delete_tracks(self.p, [t["id"]])
         elif how == "ripple":
-            ripple = [host]
+            ripple = [host] + [x for _, h in self.chain(t) for x in self.holding(h)]
             edit.ripple_delete(self.p, ids)
         else:
             edit.delete_many(self.p, ids, kept)
@@ -954,6 +969,7 @@ class World:
         if self.outermost(t) is not t or c.get("compound"):
             raise NoStep(name)
         w = self.clone()
+        w.meant = c["id"]
         partial = w.step("in", name, group)
         w.step("out", name)
         self.back(self.now, w, partial, "F8" if t["kind"] == "video" else None)
@@ -1119,10 +1135,20 @@ def into_copies_apart(w, step):
     return False
 
 
+def changed_in_a_group(w, step):
+    """Whether a step moves the one clip of a track in a group into another group, while that track does something else than the track of
+    the level its clip came from, and that one something still (KNOWN)."""
+    if step is None or step[0] != "in":
+        return False
+    t, c = w.find(step[1])
+    return bool(w.outermost(t) is not t and len(t["clips"]) == 1 and does(t)
+                and any(does(h) and does(h) != does(t) for h in w.from_tracks([t]) if any(h is x for x in w.p["tracks"])))
+
+
 def random_step(r, w):
     """any_step(), but not one that is known not to come out right (KNOWN)."""
     step = any_step(r, w)
-    for name, met in (("out of a copy", out_of_a_copy), ("copies apart", into_copies_apart)):
+    for name, met in (("out of a copy", out_of_a_copy), ("copies apart", into_copies_apart), ("changed in a group", changed_in_a_group)):
         if met(w, step):
             w.known[name] += 1
             return None

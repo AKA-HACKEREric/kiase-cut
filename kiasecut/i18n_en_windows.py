@@ -87,6 +87,7 @@ TEXTS = {
     "複合片段的位置、縮放或不透明度會動（關鍵幀、運算式或路徑跟隨）：先把它們拿掉再展開": "The compound clip's position, scale or opacity moves (keyframes, an expression or a path it follows): remove that before expanding",
     "複合片段的縮放是 0": "The compound clip's scale is 0",
     "群組有旋轉或關鍵幀動畫：先把它們歸零再解散": "The group is rotated or has keyframe animation: reset them before ungrouping",
+    "群組裡外的推桿都有動畫，沒辦法合成一樣的：先拿掉其中一邊的關鍵幀": "The faders inside the group and on its track both move, and one curve cannot do the same: remove the keyframes of one of them first",
     "片段已經在最上層": "The clip is already at the top level",
     "「{v}」有旋轉或關鍵幀動畫：片段沒辦法不移動地放進去": "\"{v}\" is rotated or has keyframe animation: the clip cannot be put in without moving",
     "群組的縮放是 0": "The group's scale is 0",

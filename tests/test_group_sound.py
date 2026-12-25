@@ -674,6 +674,19 @@ class GroupSound(unittest.TestCase):
         t, c = edit.find(p, "a1")
         self.assertEqual((edit.abs_starts(p)["a1"] - c["start_us"], [k[0] for k in t["gain"]["keys"]]), (0, [0, S]))
 
+    def test_pasted_back_it_is_soloed_though_its_tracks_are_gone(self):
+        """The track its sound came from was deleted, and the one made for the group went with it: 獨奏 comes back with the group."""
+        p = self.scene(a1={"solo": True})
+        g = edit.make_group(p, p, ["a1"])
+        edit.delete_track(p, "ta1")
+        project.link(p)
+        was, held = self.heard(p), edit.copy_clips(p, [g["id"]])
+        edit.delete_many(p, [g["id"]])
+        self.assertFalse([t for t in p["tracks"] if t.get("solo")])
+        edit.delete_many(p, ["v2"])                                   # (room for it on a track)
+        edit.paste_clips(p, p, held, 0)
+        self.same(self.heard(project.link(p)), was, "pasted")
+
     def test_what_was_given_back_is_not_taken_twice_nor_when_it_was_changed(self):
         p = self.scene(a1={"gain": 0.4})
         g = edit.make_group(p, p, ["a1", "v2"])
@@ -692,6 +705,133 @@ class GroupSound(unittest.TestCase):
         edit.track_by_id(q, "ta1")["gain"] = 0.4                      # (once more, by hand)
         edit.paste_clips(q, q, held, 3 * S)
         self.assertEqual(edit.track_by_id(q, "ta1")["gain"], 0.4)
+
+    # -- a setting in the group and the same one on the track it is on: one track does both when the clip is out of it ------------------
+    LINE = {"keys": [[int(0.1 * S), 0.2, 0.0, 0.0, 0.0, 0.0], [int(0.9 * S), 1.0, 0.0, 0.0, 0.0, 0.0]]}
+    DOWN = {"keys": [[int(0.4 * S), 1.0, 0.0, 0.0, 0.0, 0.0], [int(0.7 * S), 0.3, 0.0, 0.0, 0.0, 0.0]]}
+    EASED = {"keys": [[int(0.1 * S), 0.2, 0.0, 0.0, 0.4 * S, 0.0], [int(0.6 * S), 1.0, -0.1 * S, 0.0, 0.0, 0.0]]}
+    LATER = {"keys": [[int(0.6 * S), 1.0, 0.0, 0.0, 0.1 * S, 0.0], [int(0.9 * S), 0.1, -0.2 * S, 0.0, 0.0, 0.0]]}
+    ACROSS = {"keys": [[int(0.1 * S), -0.8, 0.0, 0.0, 0.0, 0.0], [int(0.9 * S), 0.8, 0.0, 0.0, 0.0, 0.0]]}
+    BOTH = (("two 聲像", {"pan": 0.6}, {"pan": -0.5}), ("the same 聲像", {"pan": 0.6}, {"pan": 0.6}), ("one of them moves", {"pan": ACROSS}, {"pan": 0.6}),
+            ("both move", {"pan": ACROSS}, {"pan": EASED}), ("two faders", {"gain": LINE}, {"gain": DOWN}),
+            ("two eased ones, one after the other", {"gain": EASED}, {"gain": LATER}),
+            ("an effect of one id in both", {"sound_effects": [sg.fx("gain", "e1", gain=-3.0)], "pan": 0.2}, {"sound_effects": [sg.fx("gain", "e1", gain=-4.0)], "pan": 0.2}),
+            ("all at once", {"gain": LINE, "pan": ACROSS, "sound_effects": [sg.fx("gain", "e1", gain=-3.0)]}, {"gain": DOWN, "pan": -0.5}))
+
+    def on_a_track_that_does(self, inner, outer):
+        """a1 (inner) in a group that was put on a track of its own that does `outer`. (the project, the group)"""
+        p = self.scene(a1=copy.deepcopy(inner))
+        edit.delete_many(p, ["v1", "v2", "a2"])
+        g = edit.make_group(p, p, ["a1"])
+        edit.find(p, g["id"])[0].update(copy.deepcopy(outer))
+        return project.link(p), g
+
+    def test_out_of_the_group_one_track_does_what_two_did(self):
+        def other_project(p, g):
+            q = self.other()
+            q["tracks"][0]["clips"].clear()
+            q["tracks"][0].update({k: copy.deepcopy(v) for k, v in edit.find(p, g["id"])[0].items() if k in ("gain", "pan", "muted", "sound_effects")})
+            new = edit.paste_clips(q, q, edit.copy_clips(p, [g["id"]], p), 0)[0]
+            edit.ungroup(q, q, new["id"])
+            return q
+
+        def deleted(p, g):                                         # (its track has them: a sound put on it is heard as the one in the group)
+            clip = json.loads(json.dumps(edit.find(p, "a1")[1]))
+            edit.delete_many(p, [g["id"]])
+            edit.track_by_id(p, "ta1")["clips"].append(clip)
+            return p
+        for name, inner, outer in self.BOTH:
+            for how in (lambda p, g: edit.ungroup(p, p, g["id"]) and p, lambda p, g: edit.move_out_of_group(p, p, ["a1"]) and p, other_project, deleted):
+                with self.subTest(name):
+                    p, g = self.on_a_track_that_does(inner, outer)
+                    was = self.heard(p)
+                    p = project.link(how(p, g))
+                    self.assertFalse([c for t in p["tracks"] for c in t["clips"] if project.is_group(c) and any(ct["clips"] for ct in c["tracks"])])
+                    self.same(self.heard(p), was, name)
+                    for t in p["tracks"]:
+                        ids = [e["id"] for e in t.get("sound_effects", ())]
+                        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_a_sound_moved_in_does_not_go_through_what_moves_there(self):
+        for name, inner, outer in self.BOTH:
+            with self.subTest(name):
+                p, g = self.on_a_track_that_does(inner, outer)
+                edit.add_track(p, "audio")["clips"].append(self.clip("b", self.high, "audio"))
+                project.link(p)
+                was = self.heard(p)
+                edit.move_into_group(p, p, ["b"], g["id"])
+                self.assertEqual(sum(len(ct["clips"]) for ct in g["tracks"]), 2)
+                self.same(self.heard(p), was, name)
+
+    def test_two_faders_that_no_curve_can_be(self):
+        """Both move at a time, one of them eased: refused, and nothing is changed; deleted, the track has what it did itself."""
+        for inner, outer in ((self.EASED, self.LINE), (self.LINE, self.EASED), (dict(self.LINE, extrap="loop"), self.DOWN)):
+            for how in (lambda p, g: edit.ungroup(p, p, g["id"]), lambda p, g: edit.move_out_of_group(p, p, ["a1"]),
+                        lambda p, g: edit.move_into_group(p, p, ["b"], g["id"])):
+                p, g = self.on_a_track_that_does({"gain": inner}, {"gain": outer})
+                edit.add_track(p, "audio")["clips"].append(self.clip("b", self.high, "audio"))
+                project.link(p)
+                h, was = edit.History(p), project.dumps(p)
+                with self.assertRaisesRegex(edit.EditError, "推桿都有動畫"):
+                    h.do("x", lambda q: how(q, edit.find(q, g["id"])[1]))
+                self.assertEqual(json.loads(project.dumps(p)), json.loads(was))
+            p, g = self.on_a_track_that_does({"gain": inner}, {"gain": outer})
+            edit.delete_many(p, [g["id"]])
+            self.assertEqual(edit.track_by_id(p, "ta1")["gain"], inner)
+
+    def test_without_a_sound_nothing_is_joined_another_way(self):
+        """Pictures in groups on tracks with settings: what comes out is as ever, and nothing is refused."""
+        for on, want in (({"pan": 0.6}, {"pan": 0.6}), ({"gain": self.EASED}, None)):
+            p = project.new(1920, 1080, 30.0)
+            shape = {"type": "shape", "shape": {"kind": "rect", "w": 0.5, "h": 0.5}, "transform": {}, "duration_us": S}
+            p["tracks"] = [{"id": f"t{i}", "kind": "video", "name": str(i), "clips": [dict(copy.deepcopy(shape), id=f"s{i}", name=f"s{i}", start_us=0)],
+                            **copy.deepcopy(on)} for i in range(2)]
+            project.link(p)
+            inner = [edit.make_group(p, p, [f"s{i}"]) for i in range(2)]
+            g = edit.make_group(p, p, [c["id"] for c in inner])
+            edit.find(p, g["id"])[0].update(copy.deepcopy(on))
+            edit.ungroup(p, p, g["id"])
+            self.assertFalse([t for t in p["tracks"] if "sound_effects" in t])
+            if want:
+                self.assertTrue(all(t.get("pan", 0.6) == 0.6 for t in p["tracks"]))
+
+    def test_a_sounds_track_among_the_pictures_is_not_in_their_way(self):
+        """A picture goes back to its track, whatever sound is on one between."""
+        p = self.scene()
+        edit.delete_many(p, ["a2"])
+        order = {t["id"]: t for t in p["tracks"]}
+        p["tracks"][:] = [order[i] for i in ("tv1", "ta1", "tv2", "ta2")]
+        edit.find(p, "v2")[1]["start_us"] = 2 * S
+        project.link(p)
+        tracks = self.listed(p)
+        g = edit.make_group(p, p, ["v1", "v2"])
+        edit.ungroup(p, p, g["id"])
+        self.assertEqual(self.listed(p), tracks)
+
+    def test_deleted_in_two_places_the_track_has_what_it_did_on_its_own(self):
+        """The group and a copy on a track that does more: the settings are back as they were in the first of the two."""
+        p = self.scene(v1={"pan": 0.6}, a1={"gain": 0.4})
+        edit.delete_many(p, ["v1"])
+        g = edit.make_group(p, p, ["v2", "a1"])
+        around = edit.make_group(p, p, [g["id"]])
+        new = edit.duplicate_clips(p, p, [around["id"]])[0]
+        edit.find(p, new["id"])[0]["clips"].remove(new)
+        edit.track_by_id(p, "tv1")["clips"].append(new)
+        project.link(p)
+        edit.delete_many(p, [g["id"]])
+        self.assertEqual({k: v for k, v in edit.track_by_id(p, "ta1").items() if k in ("gain", "pan")}, {"gain": 0.4})
+
+    def test_deleted_from_a_group_in_a_group_on_another_track(self):
+        """The track in the outer group that the sound was on is empty: the settings are those that go with the sound."""
+        p = self.scene(a1={"pan": -0.5}, v1={"muted": True})
+        edit.delete_many(p, ["v1"])
+        g = edit.make_group(p, p, ["a1"])
+        edit.make_group(p, p, ["a1"])
+        edit.find(p, g["id"])[0]["clips"].remove(g)
+        edit.track_by_id(p, "tv1")["clips"].append(g)
+        project.link(p)
+        edit.delete_many(p, [g["id"]])
+        self.assertEqual({k: v for k, v in edit.track_by_id(p, "ta1").items() if k in ("pan", "muted")}, {"pan": -0.5, "muted": True})
 
     def test_a_copy_of_the_group_it_was_deleted_from_takes_nothing(self):
         """The group round it is there still: copied, it is not the one that was deleted."""
@@ -939,24 +1079,23 @@ class GroupSound(unittest.TestCase):
         return project.link(p), g
 
     def test_through_two_tracks_and_ungrouped(self):
-        """Two pans, two faders with keyframes: one track cannot have both, but it can do the same."""
+        """Two pans, two faders with keyframes: one track cannot have both, but it can do the same - or it is refused: two faders that move at
+        a time, one of them eased."""
         pairs = [({"pan": a}, {"pan": b}) for a in self.PANS for b in self.PANS] + [({"gain": a}, {"gain": b}) for a in self.FADERS for b in self.FADERS] \
             + [({"pan": a, "gain": self.FADERS[1]}, {"pan": b, "gain": self.FADERS[2]}) for a in self.PANS[1:5:3] for b in self.PANS[::4]]
         for inner, outer in pairs:
             with self.subTest((inner, outer)):
                 p, g = self.two(inner, outer)
                 was = self.heard(p, 1.0)
+                faders = inner.get("gain"), outer.get("gain")
+                if self.FADERS[2] in faders and self.FADERS[0] not in faders and None not in faders:
+                    self.assertRaises(edit.EditError, edit.ungroup, p, p, g["id"])
+                    continue
                 edit.ungroup(p, p, g["id"])
-                self.assertLess(float(np.abs(self.heard(p, 1.0) - was).max()), 4e-3)
+                self.same(self.heard(p, 1.0), was, "ungrouped")
                 t = next(t for t in p["tracks"] if any(c["name"] == "a" for c in t["clips"]))
-                for k in ("gain", "pan"):                                    # (no more keyframes than it takes)
-                    self.assertLess(len(t[k]["keys"]) if isinstance(t.get(k), dict) else 0, 60, k)
-
-    def test_two_still_pans_are_a_pan_and_a_fader(self):
-        for a, b, want in ((0.6, 0.6, {"pan": 0.84}), (-0.5, -0.5, {"pan": -0.75}), (0.6, -0.5, {"pan": 0.2, "gain": 0.5}), (0.5, -0.5, {"gain": 0.5}),
-                           (1.0, -1.0, {"gain": 0.0})):
-            self.assertEqual(edit._channels_joined({"pan": a}, {"pan": b}), want)
-            self.assertEqual(edit._channels_joined({"pan": b}, {"pan": a}), want)
+                for k in ("gain", "pan"):                                    # (no keyframes but those there were)
+                    self.assertLessEqual(len(t[k]["keys"]) if isinstance(t.get(k), dict) else 0, 4, k)
 
     def test_with_no_sound_at_all_what_is_stored_stays_as_it_was(self):
         """Pictures only (KiaseDesign's documents too): ungrouped, their track has what it always had - the inner pan, the faders' keyframes."""
