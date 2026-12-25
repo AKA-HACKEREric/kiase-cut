@@ -5,6 +5,7 @@ The switch is read when kiasecut is imported, so it is on for this whole file (e
 these places swallow an error (a layer without its picture), so nothing here relies on one being raised: every process started is
 looked at, and mltlib.refused, where whoever tried to start the engine is written down."""
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -267,6 +268,16 @@ class GuardTests(unittest.TestCase):
     def test_the_library_is_not_loaded(self):
         with mock.patch.object(mltlib, "locate", side_effect=AssertionError("looked for")), self.assertRaises(mltlib.Disabled):
             mltlib.Mlt()
+
+    def test_android_has_none(self):
+        """The same switch: a plain MP4 export and the layers' small pictures went to an engine Android does not have."""
+        spec = importlib.util.spec_from_file_location("mltlib_on_android", mltlib.__file__)
+        for platform, want in (("android", False), ("linux", True)):
+            there = importlib.util.module_from_spec(spec)
+            with mock.patch.dict(os.environ), mock.patch.object(sys, "platform", platform):
+                os.environ.pop("KIASECUT_NO_MLT")
+                spec.loader.exec_module(there)
+            self.assertEqual(there.ENABLED, want, platform)
 
     def test_the_switch(self):
         code = "from kiasecut import mltlib, renderexport as r, videoreader as v; print(mltlib.ENABLED, v.ENGINE, r.uses_mlt({}))"
