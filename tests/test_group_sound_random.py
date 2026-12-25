@@ -197,7 +197,30 @@ class Checks(unittest.TestCase):
     LESS = {"sound_effects": [sg.fx("gain", "e0", gain=-4.0)]}
     ELSEWHERE = [("t0", "video", {}, [("x1", "text", 1.1, 0.6)]), ("t1", "video", {}, [("v3", "video", 1.1, 0.4)])]
     BESIDE = [("t0", "video", {"gain": 0.5}, [("v2", "video", 0.0, 0.6), ("v3", "video", 0.6, 0.4)]), ("t4", "audio", {}, [("a5", "audio", 1.0, 0.6)])]
+    PANNED = [("t0", "video", {"pan": 0.5}, []), ("t1", "audio", {"pan": kit.keys((0.1, -0.8), (0.9, 0.8))}, [("a0", "audio", 0.0, 0.9)])]
+    ROUND = [("t1", "audio", {"pan": 0.6}, [("a0", "audio", 0.2, 0.4)])]
+    MUTED = [("t0", "video", {"muted": True}, [("i0", "image", 0.0, 0.9)]), ("t1", "video", {}, []), ("t2", "video", {}, [("v1", "video", 0.0, 0.9)]),
+             ("t3", "video", {"muted": True}, []), ("t4", "audio", {}, [("a2", "audio", 0.2, 0.6)])]
+    RIPPLE = [("t0", "video", {}, [("v0", "video", 0.0, 0.9)]), ("t2", "video", {}, [("v2", "video", 0.2, 0.4), ("v3", "video", 1.1, 0.4)])]
+    STILL = [("t0", "video", LESS, [("i3", "image", 0.0, 0.6), ("s4", "shape", 1.1, 0.6)]), ("t2", "audio", {}, [("a2", "audio", 1.1, 0.4)])]
+    OUT_OF_TWO = [("group", ["a0"]), ("duplicate", "G1"), ("group", ["G2"]), ("ungroup", "G2"), ("ungroup", "G3")]
+    IN_BESIDE = [("group", ["i0", "v1"]), ("drag", "G1", 2, 3), ("alt_drag", "G1", -3, 0), ("in", "a2", "G2")]
+    CLOSED_UP = [("group", ["v0", "v3"]), ("split", "G1", 6), ("group", ["G1", "G2"]), ("duplicate", "G3"), ("drag", "G4", 2, 3), ("delete", "G1", "ripple")]
     FINE = (
+        ("two 聲像 one after the other: one is 左右平衡 now", PANNED, [("group", ["a0"]), ("drag", "G1", 1, 0), ("ungroup", "G1")], ()),
+        ("a copy that came out into the group round it goes back to the clip's track", ROUND, OUT_OF_TWO, ()),
+        ("two clips of one name: in and out is the same one", [("t0", "video", {"routes": [{"to": "b1"}]}, [("v0", "video", 0.0, 0.4)]),
+                                                             ("t2", "audio", {}, [("a3", "audio", 0.0, 0.4)])],
+         [("group", ["a3"]), ("group", ["v0"]), ("alt_drag", "G2", -1, 0), ("ungroup", "G3"), ("drag", "G2", -3, 3), ("in_and_out", "v0", "G2")], ()),
+        ("a copy is held against itself, not against another that is soloed now", [("t0", "video", {}, [("v4", "video", 0.5, 0.4), ("v5", "video", 1.1, 0.9)]),
+                                                                                  ("t1", "video", {}, []), ("t2", "audio", {"solo": True}, [("a0", "audio", 0.0, 0.9), ("a1", "audio", 1.1, 0.6)])],
+         [("group", ["v5"]), ("ungroup", "G1"), ("group", ["v5", "a0"]), ("alt_drag", "G2", 1, 0), ("alt_drag", "G2", 1, 0), ("in", "a1", "G4")], ()),
+        ("what the tracks of the copies do goes into the group with it", MUTED, IN_BESIDE, ()),
+        ("a compound clip moved out of the part that was cut away: what is in it is heard", [("t0", "video", {}, [("v0", "video", 0.0, 0.6)])],
+         [("group", ["v0"]), ("split", "G1", 2), ("compound", "G2"), ("group", ["G1", "G2"]), ("split", "G3", 5), ("delete", "G3"), ("out", "G1")], ()),
+        ("波紋刪除 in a group closes up its copies, too", RIPPLE, CLOSED_UP, ()),
+        ("a compound of pictures: its track in the group has its settings, and has them not", STILL,
+         [("group", ["s4"]), ("compound", "G1"), ("group", ["G1"]), ("in_and_out", "a2", "G2")], ()),
         ("獨奏 goes along with the clips in another project too", ELSEWHERE, [("group", ["v3", "x1"]), ("other", "G1", "ungroup")], [("t1", "video", {"solo": True}, [])]),
         ("what the group's track did went into the group, and back", BESIDE, [("group", ["v3"]), ("in_and_out", "a5", "G1")], ()),
         ("the track it was taken off has its 獨奏 again", [("t0", "video", {**LESS, "solo": True}, [("s0", "shape", 0.0, 0.6)]), ("t1", "video", {}, [("v1", "video", 0.5, 0.6)])],
@@ -281,6 +304,23 @@ class Checks(unittest.TestCase):
             self.assertFalse(kit.into_copies_apart(kit.play(scene, steps[:-1]), steps[-1]), steps)
         self.assertIn("copies apart", kit.KNOWN)
 
+    CHANGED = [("t0", "video", {"muted": True, **LESS}, [("s0", "shape", 0.5, 0.4), ("v1", "video", 0.9, 0.4)]), ("t2", "audio", {}, [("a3", "audio", 0.2, 0.9)])]
+    MOVED_ON = [("group", ["a3"]), ("group", ["G1", "v1"]), ("group", ["s0"]), ("set", "N3", "muted", None), ("in", "v1", "G3"), ("delete", "G3", "track")]
+
+    @unittest.expectedFailure
+    def test_changed_in_a_group_and_moved_on(self):
+        """KNOWN "changed in a group". An unexpected success: take the name out of groupsoundkit.KNOWN and random_step() (and this mark away)."""
+        kit.play(self.CHANGED, self.MOVED_ON)
+
+    def test_changed_in_a_group_and_moved_on_is_not_done_at_random(self):
+        """Only that: not changed by hand, it is; and so is a clip that is on the level."""
+        self.assertTrue(kit.changed_in_a_group(kit.play(self.CHANGED, self.MOVED_ON[:4]), self.MOVED_ON[4]))
+        self.assertFalse(kit.changed_in_a_group(kit.play(self.CHANGED, self.MOVED_ON[:3]), self.MOVED_ON[4]))
+        self.assertFalse(kit.changed_in_a_group(kit.play(self.CHANGED, self.MOVED_ON[2:3]), ("in", "v1", "G1")))
+        w = kit.play(self.CHANGED, [s for s in self.MOVED_ON if s[0] != "set"])
+        self.assertEqual(len(w.steps), len(self.MOVED_ON) - 1)
+        self.assertIn("changed in a group", kit.KNOWN)
+
     def broken(self, name, spoil, scene, steps, other=()):
         """What the checks say when edit.<name> does spoil(its result, the project) as well."""
         real = getattr(edit, name)
@@ -304,6 +344,27 @@ class Checks(unittest.TestCase):
         for on, more in (({"solo": True, "gain": 0.5}, "gain"), ({"solo": True, "routes": [{"to": "b1"}]}, "routes")):
             self.assertEqual(self.broken("ungroup", lambda q, k=more: edit.track_by_id(q, "t1").pop(k), self.ELSEWHERE, fine, [("t1", "video", on, [])]),
                              ("E", "other", "a track of another project changed"))
+
+    def test_what_is_not_beside_what_else_is_fine(self):
+        """The same steps as in FINE, with a fault next to what is let through."""
+        on = lambda p, tid: edit.track_by_id(p, tid)      # noqa: E731
+        real = edit._balance
+        with mock.patch.object(edit, "_balance", lambda pan: real(pan) | {"params": {"bal": 30.0}}), self.assertRaises(kit.Failed) as got:
+            kit.play(self.PANNED, [("group", ["a0"]), ("drag", "G1", 1, 0), ("ungroup", "G1")])
+        self.assertEqual(got.exception.kind(), ("A", "ungroup", "a clip's volume changed"))
+        groups_ = lambda p: groups(p["tracks"])      # noqa: E731
+        times = iter((False, True))                                # (the second time one is taken apart)
+        self.assertEqual(self.broken("ungroup", lambda p: next(times) and on(p, "t1").update(pan=0.2), self.ROUND, self.OUT_OF_TWO),
+                         ("A", "ungroup", "a clip's volume changed"))
+        self.assertEqual(self.broken("move_into_group", lambda p: [ct.pop("muted", None) for g in groups_(p) for ct in g["tracks"]], self.MUTED, self.IN_BESIDE)[1:],
+                         ("in", "a clip's volume changed"))
+        self.assertEqual(self.broken("move_into_group", lambda p: on(p, "t2").update(gain=0.5), self.MUTED, self.IN_BESIDE), ("E", "in", "another track's settings changed"))
+        self.assertEqual(self.broken("move_out_of_group", lambda p: [ct.update(hidden=True) for g in groups_(p) for ct in g["tracks"] if ct["clips"]], self.STILL,
+                                     [("group", ["s4"]), ("compound", "G1"), ("group", ["G1"]), ("in_and_out", "a2", "G2")]), ("E", "in_and_out", "another track's settings changed"))
+        gone = edit.ripple_delete
+        with mock.patch.object(edit, "ripple_delete", lambda p, ids: (gone(p, ids), edit.find(p, "v2")[1].update(start_us=0))), self.assertRaises(kit.Failed) as got:
+            kit.play(self.RIPPLE, self.CLOSED_UP)
+        self.assertEqual(got.exception.kind(), ("E", "delete", "a clip is gone"))
 
 
 class ReviewNotes(kit.Tones):
