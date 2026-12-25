@@ -228,7 +228,13 @@ class SelfCrossing(unittest.TestCase):
     """路徑運算 of a path that crosses itself everywhere: with Qt's booleans 200 points took ~0.4 s, 400 ~4 s, 800 ~30 s,
     1500 minutes - and the whole program stood still. pathops (Clipper) must keep them quick."""
 
-    def test_800_points_every_op_under_a_second(self):
+    # What LIMIT_800 is there to catch: a boolean that is worked out the slow way again (Qt's took ~30 s for these 800 points,
+    # and the program stood still for as long). It is not a measure of speed: about three times what CI usually takes for the
+    # slowest operation (xor), as a whole number. CI's machines differ by a factor of two, so 1 s was too close: on 2026-12-25
+    # a slow one took 1.0048 s. The ten runs up to then, by their seeds and each machine's speed: about 0.64 - 1.05 s, median 0.74.
+    LIMIT_800 = 2.0
+
+    def test_800_points_every_op_is_quick(self):
         rng, seed = sk.seeded("self-crossing 800")
         for op in sk.OPS:
             with self.subTest(op=op, seed=seed):
@@ -237,7 +243,8 @@ class SelfCrossing(unittest.TestCase):
                 with sk.Timer() as t:
                     img, errors = cpu(p, 320, 180)
                 self.assertEqual(errors, [])
-                self.assertLess(t.secs, 1.0, f"{op} of an 800-point self-crossing path took {t.secs:.2f} s")
+                print(f"[stress] self-crossing 800, {op}: {t.secs:.2f} s", file=sys.stderr)    # (kept in CI's report)
+                self.assertLess(t.secs, self.LIMIT_800, f"{op} of an 800-point self-crossing path took {t.secs:.2f} s")
                 self.assertTrue(lit(img).any())
 
     def nest_1500(self, rng):
