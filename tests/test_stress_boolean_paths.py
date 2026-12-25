@@ -230,8 +230,9 @@ class SelfCrossing(unittest.TestCase):
 
     # What LIMIT_800 is there to catch: a boolean that is worked out the slow way again (Qt's took ~30 s for these 800 points,
     # and the program stood still for as long). It is not a measure of speed: about three times what CI usually takes for the
-    # slowest operation (xor), as a whole number. CI's machines differ by a factor of two, so 1 s was too close: on 2026-12-25
-    # a slow one took 1.0048 s. The ten runs up to then, by their seeds and each machine's speed: about 0.64 - 1.05 s, median 0.74.
+    # slowest operation (xor), as a whole number. Measured on CI on 2026-12-25: 1.0048 s on a slow machine (over the 1 s that was
+    # the limit), 0.45 s on a quick one. The runs before kept no time; from their seeds and how fast each machine was, the usual
+    # is estimated at 0.55 - 0.75 s. (Every run's report has the times now: "[stress] self-crossing 800, xor".)
     LIMIT_800 = 2.0
 
     def test_800_points_every_op_is_quick(self):
