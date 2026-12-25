@@ -521,6 +521,32 @@ class GroupSound(unittest.TestCase):
         edit.delete_many(p, [half["id"]])
         self.assertEqual([edit.track_by_id(p, t)["gain"] for t in ("tv2", "ta1")], [0.5, 0.4])
 
+    def test_deleted_with_groups_in_groups(self):
+        """However deep it was, and whatever became of the groups between: the settings are back where they came from."""
+        def apart_inside(p, g, h):                               # (its clips are the outer group's then)
+            edit.ungroup(p, p, g["id"])
+            edit.delete_many(p, [h["id"]])
+
+        def outer_apart(p, g, h):                                # (ta1's way back is through the track the outer group is on)
+            edit.delete_many(p, [g["id"]])
+            edit.ungroup(p, p, h["id"])
+
+        def compound(p, g, h):
+            edit.delete_compound(p, h["compound_id"], force=True)
+
+        def inner_compound(p, g, h):
+            edit.delete_compound(p, g["compound_id"], force=True)
+            edit.delete_many(p, [h["id"]])
+        for how in (apart_inside, outer_apart, compound, inner_compound):
+            for picked in (["a1", "v2"], ["v2"]):
+                with self.subTest((how.__name__, picked)):
+                    p = self.scene(v2={"gain": 0.5}, a1={"gain": 0.4})
+                    tracks = self.tracks_only(p)
+                    g = edit.make_group(p, p, picked)
+                    h = edit.make_group(p, p, [g["id"]])
+                    how(p, g, h)
+                    self.assertEqual(self.tracks_only(p), tracks)
+
     def test_cut_it_keeps_them(self):
         """Cut out and pasted, each clip goes through its settings once."""
         p = self.scene(v2={"gain": 0.5}, a1={"gain": 0.4})
