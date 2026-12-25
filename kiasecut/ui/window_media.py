@@ -55,6 +55,7 @@ class MediaWindow:
             if library.apply_scan(self.proj, root, res):
                 self.refresh_library()
                 self.rebuild()
+                self.uprights.found()
             else:
                 self.recheck_missing()
             self.watch_media()
@@ -222,6 +223,7 @@ class MediaWindow:
             self.history.rewrite(lambda text: relink.apply_text(text, found, infos))
         self.fs_epoch += 1
         self.after_edit(tr("已重新連結 {fixed} 個素材").format(fixed=len(found)))
+        self.uprights.found()
         self.request_sync(300)
         if copy:
             self.copy_into_media(library.plan_for(self.proj, self.root, found.values()), "已重新連結素材")
@@ -240,6 +242,7 @@ class MediaWindow:
             return
         self.refresh_library()
         self.rebuild()
+        self.uprights.found()
 
     # -- media library ----------------------------------------------------------------------------
     def import_media(self, folder):

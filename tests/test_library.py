@@ -125,4 +125,4 @@ class GifTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             r = library.probe(self.make(d, "s.gif", 1))
-            self.assertEqual(r, {"kind": "image", "width": 64, "height": 48})
+            self.assertEqual(r, {"kind": "image", "width": 64, "height": 48, "turn": 0})

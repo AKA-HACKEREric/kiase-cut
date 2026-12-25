@@ -83,7 +83,14 @@ def info(path):
     values use the whole range (0-255) instead of video levels (16-235).
     matrix is the YUV -> RGB matrix: the file's own, or for an untagged file BT.709 from 720
     lines up and BT.601 below, as MLT (the engine and the export) decides. alpha: a WebM
-    stream carries transparency (its alpha_mode tag)."""
+    stream carries transparency (its alpha_mode tag). A name with upright.AS_STORED: w, h are the size as it is stored, which its
+    pictures are squeezed into."""
+    if path.endswith(upright.AS_STORED):
+        inf = info(upright.path_of(path))
+        if not inf or not inf.get("turn"):
+            return inf
+        w, h = upright.size(inf["w"], inf["h"], inf["turn"])
+        return dict(inf, w=w, h=h)
     with _info_lock:
         if path in _info:
             return _info[path]
@@ -293,7 +300,7 @@ class Stream:
             cmd += gpu.hw_input(hw, codec)
         if decoder:
             cmd += ["-c:v", decoder]
-        cmd += ["-ss", f"{max(0, start_us) / US:.6f}", "-i", path, "-an", "-sn", "-dn"]
+        cmd += ["-ss", f"{max(0, start_us) / US:.6f}", "-i", upright.path_of(path), "-an", "-sn", "-dn"]
         if yuv:
             rng = "pc" if yuv["full"] else "tv"
             vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) if hw == "cuda"
@@ -543,7 +550,7 @@ class Readers:
         """(the file to read, whether it is a proxy, the source time in microseconds its first frame is at): the preview proxy of
         `path` - the whole one, or while it is being made the part source time us is in - if that is made and the picture asked
         for fits in it."""
-        if not self.proxy_dir:
+        if not self.proxy_dir or path.endswith(upright.AS_STORED):         # (a proxy is upright)
             return path, False, 0
         got = self.proxied.get(path)
         if got is None:
@@ -656,7 +663,7 @@ class Readers:
                     s.used = self.clock
                     self.kept.put(group, frame, img)
                     return img, True
-        key_us = scrub.before(path, us, self.proxy_dir)
+        key_us = scrub.before(upright.path_of(path), us, self.proxy_dir)
         if key_us is None:                                   # (the file's key frames are being read: a moment later)
             return None
         first = self._frame(inf, key_us)
@@ -689,7 +696,7 @@ class Readers:
         the file (it is quick), or when that key frame did not come."""
         if alpha_decoder(inf) or self._card(path, inf, w):
             return None
-        times = scrub.times(path, self.proxy_dir)
+        times = scrub.times(upright.path_of(path), self.proxy_dir)
         if not times:
             return None
         i = min(bisect.bisect_left(times, us), len(times) - 1)

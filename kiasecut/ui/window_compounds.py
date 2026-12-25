@@ -297,6 +297,7 @@ class CompoundsWindow:
         def fn(root):
             return edit.place_library_compound(root, self.container(root), pack, track_id or None, start_us, self.asset_media_dir())
         self.layout_control.from_library(pack, self.apply_root("加入複合片段", fn, select=lambda c: c["id"]))
+        self.uprights.pasted(pack["turned"])
 
     def save_compound_to_library(self, kid, folder=None, clip=None):
         """存到 Library: compound kid (with what it shows) as a file in the Library's 複合片段,

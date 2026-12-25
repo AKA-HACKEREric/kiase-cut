@@ -1557,7 +1557,7 @@ class Renderer:
                     if c["type"] == "image" and not c.get("asset") and not c.get("viz") and not c.get("obs"):
                         path = (c.get("media") or {}).get("path")
                         if path and path not in self.missing and not svgimage.is_svg(path):
-                            found.append((c["start_us"], c["start_us"] + c["duration_us"], path, c))
+                            found.append((c["start_us"], c["start_us"] + c["duration_us"], upright.picture(c["media"], path), c))
                     elif c["type"] == "group" and c.get("tracks") and depth < AHEAD_DEPTH and not c.get("speed_curve") \
                             and project.speed(c) == 1 and project.frozen(c) is None:
                         found.append((c["start_us"], c["start_us"] + c["duration_us"], None, c))
@@ -1883,10 +1883,10 @@ class Renderer:
                     "feather": max(0.0, curves.value(mask.get("feather", 0.0), t))} if paths else None
         if kind == "image":
             path, w, h = mask.get("image"), mask.get("img_w"), mask.get("img_h")
-            return {"image": path, "width": w, "height": h} if path and w and h else None
+            return {"image": upright.picture(mask, path), "width": w, "height": h} if path and w and h else None
         if kind == "video":
             path, w, h = mask.get("video"), mask.get("vid_w"), mask.get("vid_h")
-            return ({"video": path, "width": w, "height": h, "duration_us": mask.get("vid_dur") or 0}
+            return ({"video": upright.picture(mask, path), "width": w, "height": h, "duration_us": mask.get("vid_dur") or 0}
                     if path and w and h else None)
         if kind == "track":                              # 軌道: that track of this level, at this moment
             tracks, W, H, t_us = self.track_ctx or ((), 0, 0, 0)
@@ -2620,7 +2620,7 @@ class Renderer:
                 if self.sharp and svgimage.is_svg(m["path"]) and self.svg_renderer(m["path"]) is not None:
                     pic = SvgDraw(self.svg_renderer(m["path"]))
                 else:
-                    pic = self.image(m["path"], tw * pl.get("w", 1.0), th * pl.get("h", 1.0))
+                    pic = self.image(upright.picture(m, m["path"]), tw * pl.get("w", 1.0), th * pl.get("h", 1.0))
                     if (self.sharp or self.square) and pic.width() < tw * pl.get("w", 1.0) - 0.5:
                         pic = Square(pic)                # (past its own size: its pixels as squares, as design apps show them)
                 if svgimage.is_svg(m["path"]):
@@ -2628,7 +2628,7 @@ class Renderer:
                     if got:
                         pic, rect = got
             else:
-                pic = self.clip_video(c, m["path"], t, max(1, round(tw)), max(1, round(th)))
+                pic = self.clip_video(c, upright.picture(m, m["path"]), t, max(1, round(tw)), max(1, round(th)))
                 pic = pic.toImage() if hasattr(pic, "toImage") else pic
                 if pic is None:
                     return

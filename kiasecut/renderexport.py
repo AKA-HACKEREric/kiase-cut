@@ -24,7 +24,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, mltlib, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, videoreader, workspace
+from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, mltlib, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, upright, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -63,6 +63,7 @@ def needs_renderer(proj):
                or layoutrun.component_runs(c)               # (自動排版 that moves by itself)
                or project.speed(c) != 1.0 or c.get("speed_curve") or c.get("frame_interp") or project.frozen(c) is not None or project.is_group(c)
                or project.has_corners(c) or c.get("expr") or c.get("links") or c.get("viz") or c.get("obs")
+               or (c["type"] == "image" and upright.as_stored(c.get("media") or {}))       # (MLT turns a photo itself)
                or (c["type"] == "text" and (project.active_mask(c) or textnodes.is_on(c["text"])))     # (文字節點: every frame the preview's own)
                or (c.get("asset") and 0 in assets.size_at(c["asset"], 0))
                or assets.animated(c.get("asset")) or (c.get("asset") and (assets.overflow(assets.at(c["asset"], 0)) or assets.fade_distance(assets.at(c["asset"], 0))))
@@ -393,7 +394,7 @@ class _Video:
         if img is not None:
             return img
         if not mltlib.ENABLED:
-            raise RuntimeError(tr("讀不到影片畫面：{v}").format(v=os.path.basename(path)))
+            raise RuntimeError(tr("讀不到影片畫面：{v}").format(v=os.path.basename(upright.path_of(path))))
         if self.engine is None:
             from .client import EngineClient
             self.engine = EngineClient(self.cap_w, self.cap_h)

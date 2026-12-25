@@ -425,7 +425,7 @@ class Files(unittest.TestCase):
 
     def test_an_old_project_comes_back_as_it_was(self):
         """A file of the version before (11, no transitions): loaded and saved again it is the same but for the version
-        number, and loading it changes nothing in what is stored."""
+        number - and that a file's turn is written down now (upright.py) - and loading it changes nothing in what is stored."""
         p = plain_proj()
         project.save(p, self.path)
         d = self.read()
@@ -440,6 +440,8 @@ class Files(unittest.TestCase):
         with open(other, encoding="utf-8") as fh:
             after = json.load(fh)
         self.assertEqual(after["version"], project.VERSION)
+        for c in project.all_clips(after):
+            (c.get("media") or {}).pop("turn", None)
         self.assertEqual({k: v for k, v in after.items() if k != "version"}, {k: v for k, v in before.items() if k != "version"})
         again = os.path.join(self.dir, "再.kiasecut.json")            # and byte for byte the same file when saved again
         project.save(project.load(other, keep_original=False), again)

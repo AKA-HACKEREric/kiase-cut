@@ -2,6 +2,7 @@
 read the way up they are meant: their size when they are imported, and their pixels in the preview, the exports, the proxies, the
 thumbnails. Every check looks at drawn pictures: a red left half, a blue right half and a white bar on top say which way up it is."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -19,7 +20,7 @@ from PIL import Image  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from kiasecut import gpu, library, project, proxies, render, renderexport, tracking, videoreader  # noqa: E402
+from kiasecut import edit, gpu, layoutrun, library, mltlib, project, proxies, render, renderexport, tracking, upright, videoreader, workspace  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -45,7 +46,7 @@ def look(a):
     return {"top": at(0.5, 0.06), "left": at(0.1, 0.6), "right": at(0.9, 0.6)}
 
 
-def upright():
+def the_picture():
     a = np.zeros((UP[1], UP[0], 3), np.uint8)
     a[:, :UP[0] // 2] = (230, 0, 0)
     a[:, UP[0] // 2:] = (0, 0, 230)
@@ -54,8 +55,8 @@ def upright():
 
 
 def photo(folder, orientation, ext=".jpg"):
-    """A picture file that is upright() once it is turned as its EXIF orientation says."""
-    im = Image.fromarray(upright())
+    """A picture file that is the_picture() once it is turned as its EXIF orientation says."""
+    im = Image.fromarray(the_picture())
     undo = {2: Image.Transpose.FLIP_LEFT_RIGHT, 3: Image.Transpose.ROTATE_180, 4: Image.Transpose.FLIP_TOP_BOTTOM, 5: Image.Transpose.TRANSPOSE,
             6: Image.Transpose.ROTATE_90, 7: Image.Transpose.TRANSVERSE, 8: Image.Transpose.ROTATE_270}.get(orientation)
     if undo is not None:
@@ -69,10 +70,10 @@ def photo(folder, orientation, ext=".jpg"):
 
 
 def video(folder, turn, codec="libx264"):
-    """A 3 s video that is upright() once it is turned `turn` degrees clockwise, as its display matrix says."""
+    """A 3 s video that is the_picture() once it is turned `turn` degrees clockwise, as its display matrix says."""
     path = os.path.join(folder, f"{codec}{turn}.mp4").replace("\\", "/")
     png, flat = os.path.join(folder, f"v{turn}.png"), os.path.join(folder, f"flat-{codec}{turn}.mp4")
-    im = Image.fromarray(upright())
+    im = Image.fromarray(the_picture())
     if turn:
         im = im.transpose({90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_270}[turn])
     im.save(png)
@@ -188,7 +189,6 @@ class Reading(Files):
             out = os.path.join(self.tmp, "own.mp4")
             renderexport.export(view, out, (180, 320), 10, 0, 5, {"crf": 10, "preset": "veryfast"}, cache_dir=self.tmp)
             self.assertEqual(look(self.first(out)), LOOK, "its own")
-            from kiasecut import mltlib
             if not mltlib.ENABLED:
                 continue
             from kiasecut import build
@@ -214,6 +214,375 @@ class Reading(Files):
             im = thumb_image(path)
             self.assertGreater(im.height(), im.width())
             self.assertEqual(look(rgb(im)), LOOK, f"orientation {o}")
+
+
+S_KEYS = lambda a, b: {"keys": [[0, a, 0, 0, 0, 0], [1 * S, b, 0, 0, 0, 0]]}
+RECT = {"kind": "rectangle", "invert": False, "cx": 0.2, "cy": 0.1, "w": 0.5, "h": 0.6, "rotation": 20.0, "feather": 0.1}
+
+
+def bare(path, folder):
+    """The same photo without a word of how it is turned: what a program that did not look at turns showed."""
+    out = os.path.join(folder, "bare-" + os.path.basename(path)).replace("\\", "/")
+    with open(path, "rb") as fh:
+        data = fh.read()
+    at = data.index(b"\xff\xe1")
+    with open(out, "wb") as fh:
+        fh.write(data[:at] + data[at + 2 + int.from_bytes(data[at + 2:at + 4], "big"):])
+    return out
+
+
+def squeezed(path, folder):
+    """The video with its pictures upright but squeezed into the size they are stored in: how such a program showed it."""
+    out = os.path.join(folder, "squeezed-" + os.path.basename(path) + ".mkv").replace("\\", "/")
+    subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-i", path, "-vf", f"scale={UP[1]}:{UP[0]}:flags=bicubic:in_color_matrix=auto,format=bgra", "-c:v", "ffv1", out], check=True, timeout=60)
+    return out
+
+
+def old_file(p, folder, name="old", version=21):
+    """Project p saved as a program that did not look at turns saved it. The path of the file."""
+    data = json.loads(project.dumps(p))
+
+    def strip(v):
+        if isinstance(v, dict):
+            v.pop("turn", None)
+            v.pop("as_stored", None)
+            for x in v.values():
+                strip(x)
+        elif isinstance(v, list):
+            for x in v:
+                strip(x)
+    strip(data)
+    data.update(version=version, min_reader=11)
+    data.setdefault("info", workspace.new_info(name))
+    os.makedirs(os.path.join(folder, name), exist_ok=True)
+    path = os.path.join(folder, name, name + ".kiasecut.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False)
+    return path
+
+
+W, H = 320, 180
+
+
+def level_with(path, kind, stored=(UP[1], UP[0])):
+    """(project, its clip) as an old program put the file in: the size it is stored in. Under it something to see through to."""
+    p = project.new(W, H, 10)
+    c = library.place_item(p, {"kind": kind, "name": "phone", "path": path, "width": stored[0], "height": stored[1], "turn": 0, "duration_us": 3 * S}, None, 0)
+    c["duration_us"] = 2 * S
+    project.refresh_duration(p)
+    return project.link(p), c
+
+
+def other(p, name="other"):
+    """A second clip: a shape of the program's own."""
+    from kiasecut import assets
+    a = assets.normalize({"family": "rect", "w": 60, "h": 40, "color": "#22cc44"})
+    c = library.clip_from(assets.item(a, ""), 0)
+    c.update(asset=a, id=edit.new_clip_id(), duration_us=2 * S, name=name)
+    edit.add_track(p, "video")["clips"].append(c)
+    return c
+
+
+# what makes a clip one that was adjusted: {name: fn(project, clip)}
+def _turned(p, c):
+    c["transform"].update(rotation=90.0, scale=1.6)
+
+
+def _keys(p, c):
+    c["transform"].update(rotation=S_KEYS(0.0, 80.0), scale=S_KEYS(0.4, 1.3), x=S_KEYS(-0.3, 0.2))
+
+
+def _stretched(p, c):
+    c["transform"].update(scale=0.4, scale_y=1.2, x=0.25)
+
+
+def _masked(p, c):
+    c["mask"] = dict(RECT)
+
+
+def _masked_keys(p, c):
+    c["mask"] = dict(RECT, cx=S_KEYS(-0.3, 0.3), rotation=S_KEYS(0.0, 90.0))
+
+
+def _effects(p, c):
+    edit.add_effect(p, c["id"], "builtin:vignette")
+    edit.add_effect(p, c["id"], "builtin:glow")
+
+
+def _corners(p, c):
+    c["transform"].update(radius_tl=60.0, radius_br=30.0)
+
+
+def _bound(p, c):
+    up = other(p)
+    up["transform"].update(rotation=30.0, x=0.2)
+    c["parent"] = up["id"]
+
+
+def _binds(p, c):
+    other(p)["parent"] = c["id"]
+    c["transform"]["rotation"] = 0.0
+
+
+def _grouped(p, c):
+    k = other(p)
+    g = edit.make_group(p, p, [c["id"], k["id"]])
+    g["transform"].update(rotation=-25.0, scale=0.8)
+
+
+def _laid_out(p, c):
+    k = other(p)
+    g = edit.make_group(p, p, [c["id"], k["id"]])
+    g["compound"]["auto_layout"] = {"basis": "own", "dir": "row", "gap": 10.0, "at": [100.0, 90.0]}
+    layoutrun.settle(p)
+
+
+def _in_turned_compound(p, c):
+    k = edit.make_compound(p, p, [c["id"]])
+    k["transform"].update(rotation=90.0, scale=0.7)
+
+
+ADJUSTED = {"turned by hand": _turned, "keyframes": _keys, "stretched": _stretched, "a mask": _masked, "a mask with keyframes": _masked_keys, "effects": _effects,
+            "corners": _corners, "bound to another": _bound, "another bound to it": _binds, "in a group": _grouped, "laid out": _laid_out,
+            "in a compound that is turned": _in_turned_compound}
+
+
+class OldProjects(Files):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.sources = [("image", cls.photos[6], bare(cls.photos[6], cls.tmp), 0), ("image", cls.photos[5], bare(cls.photos[5], cls.tmp), 0),
+                       ("video", cls.videos[90], squeezed(cls.videos[90], cls.tmp), 1.0)]
+
+    def both(self, kind, path, plain, change):
+        """(the old project with the turned file, loaded now; the same project with a file that says nothing)."""
+        out = []
+        for i, f in enumerate((path, plain)):
+            p, c = level_with(f, kind)
+            change(p, c)
+            project.refresh_duration(p)
+            out.append(project.load(old_file(project.link(p), self.tmp, f"old{i}"), keep_original=False))
+            if i == 0:
+                self.report = project.turned
+        return out
+
+    def test_adjusted_clips_look_as_before(self):
+        """Pixel for pixel, on both renderers, at two moments. (The video through the program's own readers: what MLT gives of the file
+        that stands for how it was is scaled in another place.)"""
+        for owner, name in ((mltlib, "ENABLED"), (videoreader, "ENGINE")):
+            held = mock.patch.object(owner, name, False)
+            held.start()
+            self.addCleanup(held.stop)
+        for name, change in ADJUSTED.items():
+            for kind, path, plain, near in self.sources:
+                now, was = self.both(kind, path, plain, change)
+                self.assertEqual((len(self.report.up), len(self.report.kept)), (0, 1), f"{name}, {kind}")
+                for on in (True, False):
+                    for t in (0, 600_000):
+                        with mock.patch.object(gpu, "enabled", on):
+                            a, b = self.drawn(now, (W, H), t).astype(int), self.drawn(was, (W, H), t).astype(int)
+                        self.assertGreater(b.max(), 100, f"{name}: something is to be seen")
+                        apart = np.abs(a - b)
+                        self.assertLessEqual(apart.mean() if near else apart.max(), near, f"{name}, {os.path.basename(path)}, {'GPU' if on else 'CPU'}, {t}")
+
+    def test_a_kept_video_is_read_as_before(self):
+        """Upright pictures, which ffmpeg squeezes into the size they are stored in - then there is nothing left to differ. (The file that
+        stands for it above is scaled once more where it is shown small, so its edges are a little softer.)"""
+        name = upright.named(self.videos[90], True)
+        inf = videoreader.info(name)
+        self.assertEqual((inf["w"], inf["h"]), (UP[1], UP[0]))
+        cmd = videoreader.Stream.command(name, 0, UP[1], UP[0], 10.0)
+        self.assertIn(self.videos[90], cmd)
+        self.assertNotIn("-noautorotate", cmd)
+        self.assertTrue(cmd[cmd.index("-vf") + 1].startswith(f"scale={UP[1]}:{UP[0]}:flags=bicubic"))
+
+    def test_untouched_clips_are_put_upright(self):
+        def nothing(p, c):
+            pass
+
+        def times_and_sound(p, c):
+            c["transform"]["opacity"] = 0.99
+            c.update(start_us=0, source_start_us=0, volume=0.5, name="another name", named=True)
+
+        def in_a_compound(p, c):
+            edit.make_compound(p, p, [c["id"]])
+        for change in (nothing, times_and_sound, in_a_compound):
+            for kind, path, plain, _near in self.sources:
+                now, _was = self.both(kind, path, plain, change)
+                self.assertEqual((len(self.report.up), len(self.report.kept)), (1, 0), f"{change.__name__}, {kind}")
+                a = self.drawn(now, (W, H))
+                self.assertEqual(name_of(a[H // 2, 10]), "k", "as high as the canvas, empty at its sides")
+                x0, x1 = round(W / 2 - H * UP[0] / UP[1] / 2), round(W / 2 + H * UP[0] / UP[1] / 2)
+                self.assertEqual(look(a[:, x0 + 1:x1 - 1]), LOOK, change.__name__)
+
+    def test_what_cannot_be_told_is_left_alone(self):
+        def words(text):
+            def fn(p, c):
+                other(p)["expr"] = {"transform.x": text}
+            return fn
+        cases = {"moved": lambda p, c: c["transform"].update(x=0.1), "only smaller": lambda p, c: c["transform"].update(scale=0.5),
+                 "flipped": lambda p, c: c["transform"].update(flip_h=True), "a key nobody knows": lambda p, c: c.update(from_the_future={"a": 1}),
+                 "a transform nobody knows": lambda p, c: c["transform"].update(from_the_future=2), "a mask switched off": lambda p, c: c.update(mask=dict(RECT, enabled=False)),
+                 "named by an expression": words('layer("phone").x'), "counted by an expression": words("layer(1).x"),
+                 "a size that is neither": lambda p, c: c["media"].update(width=640, height=200)}
+        for name, change in cases.items():
+            self.both("image", self.photos[6], self.photos[1], change)
+            self.assertEqual((len(self.report.up), len(self.report.kept)), (0, 1), name)
+
+    def test_a_picture_that_is_a_mask_or_a_source(self):
+        def mask(p, c):
+            k = other(p)
+            c["media"].update(path=self.photos[1])
+            k["mask"] = {"kind": "image", "image": self.now, "img_w": UP[1], "img_h": UP[0], "cx": 0.0, "cy": 0.0, "w": 1.0, "h": 1.0, "rotation": 0.0,
+                         "feather": 0.0, "invert": False, "matte": "luma"}
+        seen = []
+        for path in (self.photos[6], bare(self.photos[6], self.tmp)):
+            self.now = path
+            now, _was = self.both("image", self.photos[1], self.photos[1], mask)
+            seen.append(self.drawn(now, (W, H)).astype(int))
+        self.assertEqual(np.abs(seen[0] - seen[1]).max(), 0)
+
+    def test_half_turned_photos(self):
+        """One that is upside down has the same size either way: it is the file's age that tells."""
+        for touched in (False, True):
+            change = _turned if touched else lambda p, c: None
+            now, was = self.half(change)
+            self.assertEqual((len(self.report.up), len(self.report.kept)), (0, 1) if touched else (1, 0))
+            a, b = self.drawn(now, (W, H)).astype(int), self.drawn(was, (W, H)).astype(int)
+            self.assertEqual(np.abs(a - b).max() == 0, touched)
+
+    def half(self, change):
+        out = []
+        for i, f in enumerate((self.photos[3], bare(self.photos[3], self.tmp))):
+            p, c = level_with(f, "image", UP)
+            change(p, c)
+            out.append(project.load(old_file(project.link(p), self.tmp, f"half{i}"), keep_original=False))
+            if i == 0:
+                self.report = project.turned
+        return out
+
+    def test_projects_without_any(self):
+        p, _c = level_with(self.photos[1], "image", UP)
+        project.load(old_file(p, self.tmp, "none"))
+        self.assertEqual((project.turned.up, project.turned.kept, project.turned.no_copy), ([], [], False))
+
+    def test_saved_and_opened_again(self):
+        """What was decided stays decided; and nothing is said a second time."""
+        for change, n in ((_turned, (0, 1)), (lambda p, c: None, (1, 0))):
+            now, _was = self.both("image", self.photos[6], self.photos[1], change)
+            self.assertEqual((len(self.report.up), len(self.report.kept)), n)
+            path = os.path.join(self.tmp, "again", "again.kiasecut.json")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            project.save(now, path)
+            with open(path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertEqual(saved["min_reader"], project.UPRIGHT_READER if n[0] else project.MIN_READER, "one that is upright is not for an older program")
+            back = project.load(path)
+            self.assertEqual((project.turned.up, project.turned.kept), ([], []))
+            self.assertEqual(np.abs(self.drawn(now, (W, H)).astype(int) - self.drawn(back, (W, H))).max(), 0)
+
+    def test_put_in_by_an_older_program_since(self):
+        """An older program can open and save a project that has no turned file, and put one in: its size tells."""
+        p, c = level_with(self.photos[6], "image")
+        path = old_file(p, self.tmp, "since", version=project.VERSION)
+        project.load(path, keep_original=False)
+        self.assertEqual(project.turned.up, [c["id"]])
+
+    def test_file_that_is_not_there(self):
+        """Nothing is decided until it is; then as if it had been there."""
+        gone = os.path.join(self.tmp, "later.jpg").replace("\\", "/")
+        for change, n in ((_turned, (0, 1)), (lambda p, c: None, (1, 0))):
+            p, c = level_with(gone, "image")
+            change(p, c)
+            back = project.load(old_file(p, self.tmp, "gone"))
+            self.assertEqual((project.turned.up, project.turned.kept), ([], []))
+            shutil.copy(self.photos[6], gone)
+            got = upright.plan(back)
+            self.assertEqual((len(got.up), len(got.kept)), n)
+            os.remove(gone)
+
+
+class Fixing(Files):
+    """照原檔方向修正."""
+
+    def kept_clip(self, change, kind="image"):
+        path = self.photos[6] if kind == "image" else self.videos[90]
+        p, c = level_with(path, kind)
+        change(p, c)
+        back = project.load(old_file(project.link(p), self.tmp, "fix"), keep_original=False)
+        (_kid, c), = upright.kept(back)
+        return back, c
+
+    def fixed(self, p, c):
+        h = edit.History(p)
+        before = json.loads(project.dumps(p))
+        h.do("照原檔方向修正", lambda root: edit.fix_upright(root, [c["id"]]))
+        self.assertEqual(upright.kept(p), [])
+        a = self.drawn(p, (W, H))
+        h.undo()
+        self.assertEqual(json.loads(project.dumps(p))["compounds"], before["compounds"], "undone")
+        return a
+
+    def test_a_photo_turned_by_hand(self):
+        """(turned as far as it lay: it comes out as big and in the same place, and stands at 0)"""
+        p, c = self.kept_clip(lambda p, c: c["transform"].update(rotation=90.0, scale=0.5, x=0.25))
+        before = self.drawn(p, (W, H)).astype(int)
+        self.assertLess(np.abs(self.fixed(p, c).astype(int) - before).mean(), 1.5)
+        edit.fix_upright(p, [c["id"]])
+        c = edit.find(p, c["id"])[1]
+        self.assertEqual((c["transform"]["rotation"], c["transform"]["x"]), (0.0, 0.25))
+
+    def test_a_video_stretched_back(self):
+        k = (UP[0] / UP[1]) ** 2
+        p, c = self.kept_clip(lambda p, c: c["transform"].update(scale=k, scale_y=1.0), "video")
+        before = self.drawn(p, (W, H)).astype(int)
+        self.assertLess(np.abs(self.fixed(p, c).astype(int) - before).mean(), 1.5)
+        edit.fix_upright(p, [c["id"]])
+        self.assertNotIn("scale_y", edit.find(p, c["id"])[1]["transform"])
+
+    def test_the_rest_stays(self):
+        p, c = self.kept_clip(lambda p, c: (_masked(p, c), c["transform"].update(x=0.3, scale=0.8)))
+        edit.fix_upright(p, [c["id"]])
+        c = edit.find(p, c["id"])[1]
+        self.assertEqual((c["transform"]["x"], c["transform"]["scale"], c["mask"]["w"]), (0.3, 0.8, 0.5))
+        self.assertEqual((c["media"]["width"], c["media"]["height"]), UP)
+
+
+class Backups(Files):
+    def test_copies(self):
+        p, _c = level_with(self.photos[6], "image")
+        path = old_file(p, self.tmp, "mine")
+        folder = os.path.join(os.path.dirname(path), "Backup")
+        with open(path, "rb") as fh:
+            first = fh.read()
+        project.load(path)
+        project.load(path)                                       # (opened, not saved, opened again: the one copy does)
+        self.assertEqual(os.listdir(folder), ["mine.v21.kiasecut.json"])
+        with open(path, "ab") as fh:                             # an older program went on with it
+            fh.write(b" ")
+        project.load(path)
+        project.load(path)
+        names = sorted(os.listdir(folder), key=len)
+        self.assertEqual(len(names), 2)
+        self.assertRegex(names[1], r"^mine\.v21 \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\.kiasecut\.json$")
+        for name, want in zip(names, (first, first + b" ")):
+            with open(os.path.join(folder, name), "rb") as fh:
+                self.assertEqual(fh.read(), want)
+        with mock.patch.object(workspace, "BACKUPS_KEPT", 1):    # ... and the ordinary backups' limit does not count them
+            for i in range(3):
+                shutil.copy(path, os.path.join(folder, f"mine 2026-01-0{i + 1} 10-00-00.kiasecut.json"))
+            workspace.make_backup(path, "test")
+        self.assertEqual([n for n in names if not os.path.exists(os.path.join(folder, n))], [])
+
+    def test_no_copy_no_change(self):
+        p, _c = level_with(self.photos[6], "image")
+        path = old_file(p, self.tmp, "full")
+        before = self.drawn(project.link(level_with(bare(self.photos[6], self.tmp), "image")[0]), (W, H))
+        with mock.patch("shutil.copy2", side_effect=OSError(28, "No space left on device")):
+            now = project.load(path)
+        self.assertTrue(project.turned.no_copy)
+        self.assertEqual((project.turned.up, project.turned.kept), ([], []))
+        self.assertEqual(np.abs(self.drawn(now, (W, H)).astype(int) - before).max(), 0)
 
 
 if __name__ == "__main__":

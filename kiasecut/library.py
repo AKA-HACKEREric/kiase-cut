@@ -232,7 +232,7 @@ def add_from_project(proj):
         kind = "audio" if c["type"] == "audio" else ("image" if c["type"] == "image" else "video")
         lib(proj)["items"].append({"id": _id("m"), "name": os.path.basename(m["path"]), "path": m["path"],
                                    "folder": None, "kind": kind, "width": m.get("width"),
-                                   "height": m.get("height"), "duration_us": m.get("duration_us")})
+                                   "height": m.get("height"), "duration_us": m.get("duration_us"), **upright.library_says(m)})
 
 
 def clip_from(it, start_us):
@@ -240,7 +240,7 @@ def clip_from(it, start_us):
     c = {"id": edit.new_clip_id(), "type": it["kind"], "name": it["name"], "start_us": int(start_us),
          "source_start_us": 0, "media": {"path": it["path"]}}
     if it["kind"] in ("image", "video"):
-        c["media"].update(width=it["width"], height=it["height"], turn=it.get("turn", 0))
+        c["media"].update(width=it["width"], height=it["height"], **upright.of_item(it))
         c["transform"] = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}
     if it.get("raw"):                                    # (a RAW photo: the picture developed from it, and how - raw.py)
         c["media"]["raw"] = json.loads(json.dumps(it["raw"]))
