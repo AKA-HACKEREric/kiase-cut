@@ -40,6 +40,9 @@ KNOWN = {
     "whole again": "a group cut in two shows a part of its clips: made longer or ungrouped, it has all of them again (the note's 範圍外, 0.3493 -> 0.4808)",
     "F9": "a soloed group dragged to another track leaves 獨奏 on the empty one, and a clip ungrouped goes back on that (note F9, low: not in this round)",
     "F10": "cut and not pasted, the settings are on the clipboard with the group (note F10, low: to be decided)",
+    "out of a copy": "moved out of a group that is shown more than once, a clip goes where it is in the first of them: the program is not told which one "
+                     "is meant. The timeline has no 移出群組 (only the layer list of a 靜態複合片段 has it, where all is one frame): random_step() does "
+                     "not do it - to be mended together, when the timeline gets 移出群組 (Checks.test_out_of_a_copy fails until then)",
 }
 MEET = ("a picture's track with settings", "more on the track", "three deep", "a group cut in two", "a copy on another track", "keyframes", "dragged, then changed",
         "moved in earlier", "moved in later", "moved in where it is shown twice", "a track in a group changed", "its track changed")
@@ -1079,7 +1082,24 @@ STEPS = (("group", 4), ("ungroup", 2), ("in", 8), ("out", 2), ("delete", 3), ("d
          ("there_and_back", 3), ("in_and_out", 5), ("undone", 1))
 
 
+def out_of_a_copy(w, step):
+    """Whether a step moves a clip out of a group that is shown more than once (KNOWN)."""
+    if step is None or step[0] not in ("out", "in_and_out"):
+        return False
+    around = [w.group(step[2])] if step[0] == "in_and_out" else []
+    return any(w.shown(g) > 1 for t, g in around + w.chain(around[0][0] if around else w.find(step[1])[0]))
+
+
 def random_step(r, w):
+    """any_step(), but not one that is known not to come out right (KNOWN) and that nobody can do on a timeline."""
+    step = any_step(r, w)
+    if out_of_a_copy(w, step):
+        w.known["out of a copy"] += 1
+        return None
+    return step
+
+
+def any_step(r, w):
     """Something to do to World w, with what is in it: None when that is not there."""
     what = r.choices([s for s, _ in STEPS], [n for _, n in STEPS])[0]
     clips = w.clips()

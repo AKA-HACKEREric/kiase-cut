@@ -220,6 +220,35 @@ class Checks(unittest.TestCase):
             with self.subTest(what):
                 self.assertEqual(len(kit.play(scene, steps, other).steps), len(steps))
 
+    COPIES = (
+        ("the later one is where it was put in", [("t2", "audio", {}, [("a1", "audio", 0.0, 0.6), ("a2", "audio", 1.1, 0.4)])],
+         [("group", ["a1"]), ("duplicate", "G1"), ("in_and_out", "a2", "G2")]),
+        ("in the first one it is before 0", [("t0", "video", {}, [("v0", "video", 0.0, 0.6)]), ("t2", "video", {}, [("x4", "text", 0.2, 0.6)])],
+         [("group", ["x4"]), ("alt_drag", "G1", -1, 0), ("drag", "G1", -1, 3), ("in_and_out", "v0", "G1")]),
+        ("the first one shows another part", [("t1", "video", {}, [("v6", "video", 0.0, 0.4)]), ("t2", "video", {}, []), ("t4", "audio", {}, [("a3", "audio", 1.3, 0.9)])],
+         [("group", ["v6"]), ("split", "G1", 2), ("drag", "G2", -1, 3), ("in", "a3", "G2"), ("out", "a3")]))
+
+    @unittest.expectedFailure
+    def test_out_of_a_copy(self):
+        """KNOWN "out of a copy". An unexpected success: it is mended - take the name out of groupsoundkit.KNOWN and random_step() (and this
+        mark away)."""
+        wrong = []
+        for what, scene, steps in self.COPIES:
+            try:
+                kit.play(scene, steps)
+            except kit.Failed as exc:
+                wrong.append(f"{what}: {exc}")
+        self.assertEqual(wrong, [])
+
+    def test_out_of_a_copy_is_not_done_at_random(self):
+        """Only that: out of a group that is shown once it is."""
+        for _, scene, steps in self.COPIES:
+            self.assertTrue(kit.out_of_a_copy(kit.play(scene, steps[:-1]), steps[-1]), steps)
+        for what, scene, steps, other in self.FINE:
+            if steps[-1][0] == "in_and_out":
+                self.assertFalse(kit.out_of_a_copy(kit.play(scene, steps[:-1], other), steps[-1]), what)
+        self.assertIn("out of a copy", kit.KNOWN)
+
     def broken(self, name, spoil, scene, steps, other=()):
         """What the checks say when edit.<name> does spoil(its result, the project) as well."""
         real = getattr(edit, name)
