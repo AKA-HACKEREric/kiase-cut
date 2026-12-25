@@ -7,7 +7,9 @@ a copy with a constant frame rate. They and everything exported go to --work, wh
 
 Every measurement is made by a process of its own, with the switch and without, taking turns:
   jump     the stopped playhead goes to a random place, 0.7 s after the last picture came (so it is no drag): ms from asking for
-           the frame until the preview has it. The first one, which starts the engine, is told apart.
+           the frame until the preview has it. Never a place one of the last jumps' streams, still open, would soon come to: that
+           is quick with and without the engine, and in a short video it was half of them. The first one, which starts the engine,
+           is left out. Also with everything decoded by the CPU, as on a computer whose graphics card is not used for it.
   drag     a place every 30 ms for 6 s, over 20 s of the video and back: pictures shown a second, how many of them were the very
            frame, and ms from letting go until the frame itself is there
   export   匯出 in the window, MP4 / H.264, a project of cuts only: seconds, and the most memory the program and all it started held
@@ -52,11 +54,12 @@ def make(path, args, timeout=1800):
 
 def media(video, work):
     """{name: path} of the videos measured; the key frames of those made are as far apart as a phone's (~1.5 s)."""
+    # (no notes of x265's own in the HEVC file, info=0: ffmpeg tells them at length, which stops scrub's KeyRun for 20 s on the CPU)
     up = ["-i", video, "-vf", "scale=3840:2160:flags=bicubic", "-fps_mode", "passthrough", "-c:a", "copy", "-preset", "veryfast", "-g", "60"]
     return {"1080p H.264": video,
-            "4K H.264": make(os.path.join(work, "4k-h264.mp4"), [*up, "-c:v", "libx264", "-crf", "20", "-maxrate", "80M", "-bufsize", "160M"]),
-            "4K HEVC": make(os.path.join(work, "4k-hevc.mp4"), [*up, "-c:v", "libx265", "-crf", "22", "-x265-params", "log-level=error", "-tag:v", "hvc1"], 3600),
-            "cfr": make(os.path.join(work, "cfr30.mp4"), ["-i", video, "-r", "30", "-c:v", "libx264", "-crf", "16", "-preset", "veryfast", "-g", "45",
+            "4K H.264": make(f"{work}/4k-h264.mp4", [*up, "-c:v", "libx264", "-crf", "20", "-maxrate", "80M", "-bufsize", "160M"]),
+            "4K HEVC": make(f"{work}/4k-hevc.mp4", [*up, "-c:v", "libx265", "-crf", "22", "-x265-params", "log-level=error:info=0", "-tag:v", "hvc1"], 3600),
+            "cfr": make(f"{work}/cfr30.mp4", ["-i", video, "-r", "30", "-c:v", "libx264", "-crf", "16", "-preset", "veryfast", "-g", "45",
                                                           "-c:a", "copy"])}
 
 
@@ -132,6 +135,17 @@ def player(view, cache, quality, proxies_on):
     return qt, pl, shown, errors
 
 
+def places(total, n):
+    """n random frames of `total`, none of them where a stream of the jumps before it (MAX_STREAMS of them) reads on to (AHEAD_S)."""
+    from kiasecut import videoreader
+    r, out = random.Random(11), []
+    while len(out) < n:
+        f = r.randrange(total)
+        if all(not -2 <= f - g <= (videoreader.AHEAD_S + 1) * FPS for g in out[-videoreader.MAX_STREAMS - 1:]):
+            out.append(f)
+    return out
+
+
 def one_clip(path):
     from kiasecut import library
     return cut_project(path, math.floor(library.probe(path)["duration_us"] / US) - 1, math.floor(library.probe(path)["duration_us"] / US) - 1)
@@ -155,12 +169,12 @@ def child_jump(a):
         app()
         if not ready_proxy(a["path"], a["cache"]):
             return {"error": "no proxy is made of this file"}
-    began = time.perf_counter()
+    began, mem = time.perf_counter(), Memory()
     qt, pl, shown, errors = player(p, a["cache"], a["quality"], a["proxy"])
     first = (time.perf_counter() - began) * 1000
-    total, r, times = round(p["duration_us"] / US * FPS), random.Random(11), []
+    total, times = round(p["duration_us"] / US * FPS), []
     time.sleep(3)                                        # (the file's key frames are read in the background)
-    for pos in r.sample(range(total), a["n"]):
+    for pos in places(total, a["n"]):
         del shown[:]
         t0 = time.perf_counter()
         pl.worker.request_seek(pos)
@@ -169,7 +183,7 @@ def child_jump(a):
         times.append((next(s[0] for s in shown if s[1] == pos and s[2]) - t0) * 1000)
         pump(qt, lambda: False, 0.7)
     pl.shutdown()
-    return {"first": first, "times": times[1:], "errors": errors[:3]}
+    return {"first": first, "times": times[1:], "peak": mem.peak, "errors": errors[:3]}
 
 
 def child_drag(a):
@@ -186,14 +200,15 @@ def child_drag(a):
     for i in range(n):
         f = i / (n - 1)
         pos = 30 + round(span * (2 * f if f < 0.5 else 2 - 2 * f))
+        asked = time.perf_counter()
         pl.worker.request_seek(pos)
         while time.perf_counter() < t0 + (i + 1) * 0.03:
             qt.processEvents()
             time.sleep(0.001)
     t1 = time.perf_counter()
     during = [s for s in shown if s[0] <= t1]
-    pump(qt, lambda: any(s[1] == pos and s[2] and s[0] >= t1 - 0.03 for s in shown), 30)
-    last = next((s[0] for s in shown if s[1] == pos and s[2] and s[0] >= t1 - 0.03), None)
+    pump(qt, lambda: any(s[1] == pos and s[2] and s[0] >= asked for s in shown), 30)
+    last = next((s[0] for s in shown if s[1] == pos and s[2] and s[0] >= asked), None)
     pl.shutdown()
     gaps = [b[0] - x[0] for x, b in zip(during, during[1:])]
     return {"fps": len(during) / (t1 - t0), "exact": sum(s[2] for s in during) / max(1, len(during)),
@@ -201,7 +216,7 @@ def child_drag(a):
 
 
 def child_play(a):
-    p = cut_project(a["path"], a["seconds"], a["piece"])
+    p, mem = cut_project(a["path"], a["seconds"], a["piece"]), Memory()
     qt, pl, shown, errors = player(p, a["cache"], a["quality"], False)
     pump(qt, lambda: False, 2)
     total = round(p["duration_us"] / US * FPS)
@@ -222,7 +237,7 @@ def child_play(a):
             waits.append((at[after] - at[before]) * 1000)
     cuts = {f // each for f in missing if f % each < 10 and f >= each}
     return {"frames": total, "missing": len(missing), "missing_by_cuts": sum(f % each < 10 and f >= each for f in missing),
-            "cuts": total // each - 1, "cuts_hit": len(cuts), "waits": waits, "took": shown[-1][0] - shown[0][0], "errors": errors[:3]}
+            "cuts": total // each - 1, "cuts_hit": len(cuts), "peak": mem.peak, "waits": waits, "took": shown[-1][0] - shown[0][0], "errors": errors[:3]}
 
 
 def child_export(a):
@@ -495,7 +510,8 @@ def main():
     ap.add_argument("--json")
     a = ap.parse_args()
     os.makedirs(a.work, exist_ok=True)
-    files, res = media(os.path.abspath(a.video), a.work), {"machine": machine()}
+    a.video, a.work = (os.path.abspath(p).replace("\\", "/") for p in (a.video, a.work))      # (as a project writes them: proxies are kept by it)
+    files, res = media(a.video, a.work), {"machine": machine()}
     say = lambda *x: print(*x, flush=True)
     say(json.dumps(res["machine"], ensure_ascii=False, indent=1))
     both = (("MLT", False), ("own", True))
@@ -506,25 +522,25 @@ def main():
             with open(a.json, "w", encoding="utf-8") as fh:
                 json.dump(res, fh, ensure_ascii=False, indent=1)
 
-    sizes = [("1x", 1.0, False), ("1/2x", 0.5, False), ("1/2x + proxy", 0.5, True)]
+    sizes = [("1x", 1.0, False, False), ("1x, CPU", 1.0, False, True), ("1/2x", 0.5, False, False), ("1/2x + proxy", 0.5, True, False)]
     for part in ("jump", "drag"):
         if part not in a.only:
             continue
         for name in ("1080p H.264", "4K H.264", "4K HEVC"):
-            for label, q, proxy in sizes:
+            for label, q, proxy, cpu in sizes:
                 for run in range(a.runs):
                     for side, off in (both if run % 2 == 0 else both[::-1]):
-                        got = child(part, off, work=a.work, path=files[name], quality=q, proxy=proxy, n=a.jumps)
+                        got = child(part, off, work=a.work, path=files[name], quality=q, proxy=proxy, cpu=cpu, n=a.jumps)
                         keep(part, f"{name} {label}", side, got)
                 for side, _ in both:
                     runs = res[part][f"{name} {label}"][side]
                     bad = next((r["error"] for r in runs if r.get("error")), None) or next((r["errors"] for r in runs if r["errors"]), None)
                     if part == "jump":
                         t = [x for r in runs for x in r.get("times", ())]
-                        say(f"jump  {name:12} {label:13} {side}: " + (f"median {statistics.median(t):6.0f} ms   95% {p95(t):6.0f}   slowest {max(t):6.0f}" if t else "-"), bad or "")
+                        say(f"jump  {name:12} {label:13} {side}: " + (f"median {statistics.median(t):6.0f} ms   95% {p95(t):6.0f}   slowest {max(t):6.0f}   peak {max(r.get('peak', 0) for r in runs) / 2 ** 30:.2f} GB" if t else "-"), bad or "")
                     else:
                         ok = [r for r in runs if "fps" in r]
-                        say(f"drag  {name:12} {label:13} {side}: " + (" ".join(f"{k} {statistics.median(r[k] for r in ok if r[k] is not None):.2f}" for k in ("fps", "exact", "longest_gap", "rest")) if ok else "-"), bad or "")
+                        say(f"drag  {name:12} {label:13} {side}: " + (" ".join(f"{k} {statistics.median(r[k] for r in ok if r[k] is not None):.2f}" for k in ("fps", "exact", "longest_gap", "rest") if any(r[k] is not None for r in ok)) if ok else "-"), bad or "")
 
     def export(part, name, path, seconds, piece, nvenc=True, opts=None, runs=1, keep_file=False):
         outs = {}
@@ -580,7 +596,12 @@ def main():
 
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "--child":
-        result = CHILDREN[sys.argv[2]](json.loads(sys.argv[3]))
+        from kiasecut import gpu, winjob
+        winjob.kill_children_on_exit()                   # (as the program: no ffmpeg is left to slow down the next one measured)
+        asked_for = json.loads(sys.argv[3])
+        if asked_for.get("cpu"):
+            gpu.cuda = gpu.hwdecode = lambda: None
+        result = CHILDREN[sys.argv[2]](asked_for)
         print("\n" + json.dumps(result, ensure_ascii=False), flush=True)
         os._exit(0)
     main()
