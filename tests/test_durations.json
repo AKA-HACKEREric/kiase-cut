@@ -307,6 +307,7 @@
 "test_resize_compound": 4.8,
 "test_resolution_nodes": 0.6,
 "test_rgb_curves": 0.5,
+"test_run_tests_times": 0.8,
 "test_sashtouch": 4.9,
 "test_save_load_all": 68.1,
 "test_scopes": 0.5,
