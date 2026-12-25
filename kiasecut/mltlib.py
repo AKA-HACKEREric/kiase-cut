@@ -7,17 +7,39 @@ Two Windows quirks found while wiring this up:
   * MLT ignores MLT_REPOSITORY there, so the plugin folder is passed to mlt_factory_init.
   * MLT and Qt read the environment through their own C runtime, so PATH / QT_* / MLT_DATA
     must be in place before the process starts; engine.py is always spawned with env().
+
+KIASECUT_NO_MLT=1 (ENABLED) does without MLT: a jump is read by videoreader.py, every export is drawn by renderexport.py, and the
+engine is never started - whoever still tries is refused (require) and written down in `refused`.
 """
+import collections
 import ctypes as C
 import glob
 import os
 import sys
+import traceback
 
 P = C.c_void_p
 # MLT modules the engine never uses and does not load: the LADSPA module looks through every LADSPA, LV2 and VST2 plug-in on
 # the system when it registers (1.6 s of the engine's 1.8 s start here, and 6 s with the CPU busy, the first time a jump
 # needs a picture from it - the preview waited that long). Its file name without the extension, as MLT_REPOSITORY_DENY wants
 DENY = ("libmltladspa",)
+ENABLED = os.environ.get("KIASECUT_NO_MLT") != "1"      # whether there is an MLT engine to ask
+refused = collections.deque(maxlen=50)                   # with MLT off: the stack of everyone who tried to start it all the same
+
+
+class Disabled(RuntimeError):
+    pass
+
+
+def require():
+    """Before MLT is started or loaded: with it off (ENABLED) that is a mistake of the caller's, which should have asked. Some callers
+    swallow errors (a layer without its picture), so it is printed and kept too."""
+    if ENABLED:
+        return
+    where = "".join(traceback.format_stack(limit=12)[:-1])
+    refused.append(where)
+    print(f"kiasecut: MLT is off (KIASECUT_NO_MLT=1), yet this tried to start it:\n{where}", file=sys.stderr)
+    raise Disabled("MLT is off (KIASECUT_NO_MLT=1), yet something tried to start it")
 
 
 def locate():
@@ -113,6 +135,7 @@ AUDIO_S16 = 1           # mlt_audio_s16
 
 class Mlt:
     def __init__(self):
+        require()
         loc = locate()
         if loc["bin"]:
             os.add_dll_directory(loc["bin"])

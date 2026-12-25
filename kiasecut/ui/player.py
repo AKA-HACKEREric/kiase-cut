@@ -46,7 +46,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QThread, Signa
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
-from .. import framecache, fx, glrender, gpu, gpuinfo, project, proxies, render, sharedgl, stillspans, stretch, sysmem, videoreader
+from .. import framecache, fx, glrender, gpu, gpuinfo, mltlib, project, proxies, render, sharedgl, stillspans, stretch, sysmem, videoreader
 from ..i18n import tr
 from . import habits
 from ..audiomix import CHANNELS, RATE, Mixer
@@ -469,6 +469,9 @@ class Worker(QObject):
                     return img
         img = self.readers.get(path, us, w, h)
         if img is None:
+            if not mltlib.ENABLED:
+                self.failed.emit(tr("讀不到影片畫面：{v}").format(v=os.path.basename(path)))
+                return None
             try:
                 if self.engine is None:
                     from ..client import EngineClient

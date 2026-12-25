@@ -1294,6 +1294,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
 
         splash.step(68, "Starting the player")
         self.player = Player(self)
+        self._thumb_engine = None                          # reads the videos of the layers' small pictures (_thumb_video), once one is needed
         self.sound_meter = MeterWorker(lambda: self.proj, self.cache_dir, self)     # (聲音轉數值, measured behind the editing)
         self.sound_meter.changed.connect(self.on_sound_measured)
         self.thumb_waiting = {}                          # project file -> hand its thumbnail over to be drawn (draw_thumbnail)
@@ -4792,7 +4793,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.status.close()
         self.preview_lock.stop()
         self.player.shutdown()
-        if getattr(self, "_thumb_engine", None) is not None:
+        if self._thumb_engine is not None:
             self._thumb_engine.close()
         for th, _task in list(self.tasks):               # background work still running: let it end
             th.quit()
