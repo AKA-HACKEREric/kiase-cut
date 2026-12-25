@@ -928,6 +928,64 @@ class GroupSound(unittest.TestCase):
         self.assertEqual(self.does(p), [{}, self.ON])
         self.assertNotIn("from", edit.copy_clips({"tracks": p["tracks"]}, [edit.add_text(p, 0)["id"]]))      # (a level of no project it knows)
 
+    # -- the settings of two tracks as those of one ---------------------------------------------------------------------------------
+    PANS = (-0.5, 0.6, -1.0, 1.0, keys((0.1, -0.8), (0.9, 0.8)), keys((0.3, 1.0), (0.6, -0.4)))
+    FADERS = (0.5, keys((0.1, 0.1), (0.9, 1.0)), {"keys": [[S // 10, 1.0, 0.0, 0.0, 300_000, 0.0], [9 * S // 10, 0.2, -300_000, 0.0, 0.0, 0.0]]})
+
+    def two(self, inner, outer):
+        """a in a group (its track did `inner`), on a video track that does `outer`. (the project, the group)"""
+        p, g = self.pair(inner)
+        edit.find(p, g["id"])[0].update(copy.deepcopy(outer))
+        return project.link(p), g
+
+    def test_through_two_tracks_and_ungrouped(self):
+        """Two pans, two faders with keyframes: one track cannot have both, but it can do the same."""
+        pairs = [({"pan": a}, {"pan": b}) for a in self.PANS for b in self.PANS] + [({"gain": a}, {"gain": b}) for a in self.FADERS for b in self.FADERS] \
+            + [({"pan": a, "gain": self.FADERS[1]}, {"pan": b, "gain": self.FADERS[2]}) for a in self.PANS[1:5:3] for b in self.PANS[::4]]
+        for inner, outer in pairs:
+            with self.subTest((inner, outer)):
+                p, g = self.two(inner, outer)
+                was = self.heard(p, 1.0)
+                edit.ungroup(p, p, g["id"])
+                self.assertLess(float(np.abs(self.heard(p, 1.0) - was).max()), 4e-3)
+                t = next(t for t in p["tracks"] if any(c["name"] == "a" for c in t["clips"]))
+                for k in ("gain", "pan"):                                    # (no more keyframes than it takes)
+                    self.assertLess(len(t[k]["keys"]) if isinstance(t.get(k), dict) else 0, 60, k)
+
+    def test_two_still_pans_are_a_pan_and_a_fader(self):
+        for a, b, want in ((0.6, 0.6, {"pan": 0.84}), (-0.5, -0.5, {"pan": -0.75}), (0.6, -0.5, {"pan": 0.2, "gain": 0.5}), (0.5, -0.5, {"gain": 0.5}),
+                           (1.0, -1.0, {"gain": 0.0})):
+            self.assertEqual(edit._channels_joined({"pan": a}, {"pan": b}), want)
+            self.assertEqual(edit._channels_joined({"pan": b}, {"pan": a}), want)
+
+    def test_with_no_sound_at_all_what_is_stored_stays_as_it_was(self):
+        """Pictures only (KiaseDesign's documents too): ungrouped, their track has what it always had - the inner pan, the faders' keyframes."""
+        for pages in (False, True):
+            with self.subTest(pages):
+                p = project.new(1920, 1080, 30.0)
+                p["tracks"] = [{"id": "t0", "kind": "video", "name": "v", "clips": [dict(self.clip("i", self.low, "video"), type="image")]}]
+                if pages:
+                    p["pages"] = []
+                project.link(p)
+                g = edit.make_group(p, p, ["i"])
+                h = edit.make_group(p, p, [g["id"]])
+                edit.track_by_id(p, "t0").update(pan=-0.5, gain=keys((0, 0.5), (1, 1.0)))
+                h["tracks"][0].update(pan=0.6, gain=keys((0, 1.0), (0.5, 0.2)))
+                edit.ungroup(p, p, h["id"])
+                t = edit.find(p, g["id"])[0]
+                self.assertEqual((t["pan"], [k[:2] for k in t["gain"]["keys"]]), (0.6, [[0, 0.5], [S // 2, 0.75 * 0.2], [S, 1.0 * 0.2]]))
+
+    def test_a_sound_moved_into_a_group_on_a_panned_track(self):
+        """What the group's track does goes into the group, to a sound that is panned there already; the other one does not go through it."""
+        p = self.scene(a1={"pan": 0.6}, a2={"gain": self.FADERS[1]})
+        g = edit.make_group(p, p, ["a1", "v1"])
+        edit.find(p, g["id"])[0]["pan"] = -0.5
+        was = self.each(p)
+        edit.move_into_group(p, p, ["a2"], g["id"])
+        self.each_same(self.each(p), was, "in")
+        edit.ungroup(p, p, g["id"])
+        self.each_same(self.each(p), was, "ungrouped")
+
     # -- a group shown twice: its clips have one id, and it is the first one they are moved from -----------------------------------
     def twice(self, first, second):
         """a1 in a group that is shown at `first` on track low, and at `second` (seconds) on the one over it, each with a fader of its own."""

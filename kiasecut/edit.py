@@ -7,6 +7,7 @@ be trimmed past their source; images and texts can be stretched freely.
 """
 import bisect
 import copy
+import functools
 import json
 import math
 import os
@@ -3463,7 +3464,7 @@ def _out_of(g, t, at_us, sounds=True):
         if _heard(ct["clips"]) and (_sounds_in([ct]) or not sounds):
             own = _channel(ct)
             _retime_channel(own, g.get("source_start_us", 0) if g.get("compound_id") else 0, 1.0, at_us)
-            own = _channels_joined(own, host), bool(t.get("solo")) and bool(ct.get("solo") or not inside)
+            own = _channels_joined(own, host, sounds), bool(t.get("solo")) and bool(ct.get("solo") or not inside)
         out.append(own)
     return out
 
@@ -3601,11 +3602,19 @@ def _given_back(level, root=None, apart=False):
                                                      and (path[0][1] is t or any(home is t for _, home, *_ in homes))}), "was": had, "now": _does(t)}
 
 
-def _channels_joined(inner, outer):
-    """Two tracks' _channel() one after the other, as one: the sound goes through inner's, then through outer's."""
+def _channels_joined(inner, outer, sounds=True):
+    """Two tracks' _channel() one after the other, as one: the sound goes through inner's, then through outer's. sounds False: there is none
+    to go through them, and what is stored stays what it was (two pans: inner's; two faders: right at their keyframes)."""
     out = dict(outer, **inner)
-    if "gain" in inner and "gain" in outer:
-        out["gain"] = _gains_product(inner["gain"], outer["gain"])
+    gains = [x["gain"] for x in (inner, outer) if "gain" in x]
+    if sounds and "pan" in inner and "pan" in outer:
+        gain, out["pan"] = _pans_joined(inner["pan"], outer["pan"])
+        gains.append(gain)
+    if gains:
+        out["gain"] = functools.reduce(lambda a, b: _gains_product(a, b, JOIN_ERROR if sounds else math.inf), gains)
+    for k, plain in (("gain", 1.0), ("pan", 0.0)) if sounds else ():               # (left out, as _channel() does)
+        if out.get(k, plain) == plain:
+            out.pop(k, None)
     if "sound_effects" in inner and "sound_effects" in outer:
         out["sound_effects"] = inner["sound_effects"] + outer["sound_effects"]
     if "muted" in inner and "muted" in outer:
@@ -3739,11 +3748,6 @@ def _shown_beside(root, tracks, g):
     return any(id(u) not in here for _tl, _path, u in project.compound_uses(root).get(g["compound_id"], ()))
 
 
-def _joins(inner, outer):
-    """Whether _channels_joined() is just what the two do one after the other (not of two pans, nor of two faders that both move)."""
-    return not ("pan" in inner and "pan" in outer or all(curves.is_animated(x.get("gain")) for x in (inner, outer)))
-
-
 def _off_its_track(root, level, holder, g, leaving=(), back=True):
     """A sound is about to come into group g from elsewhere: what the track g is on does (_channel) is not for it. It goes to the tracks in
     g that have a sound, and leaves that track; one that has to keep it - for other clips (leaving: not these), for what is sent into it,
@@ -3758,8 +3762,7 @@ def _off_its_track(root, level, holder, g, leaving=(), back=True):
     if inner:
         own = _in_content(_channel(t), g)
         tracks = [x for x in holder if any(project.ref_of(k) == kid for k in x["clips"])]
-        if _shown_beside(root, tracks, g) or not all(_joins(x, own) for x in was.values()) \
-                or any(_in_content(_channel(x), k) != own for x in tracks for k in x["clips"] if project.ref_of(k) == kid):
+        if _shown_beside(root, tracks, g) or any(_in_content(_channel(x), k) != own for x in tracks for k in x["clips"] if project.ref_of(k) == kid):
             return False
     for x in tracks:
         mine = [k for k in x["clips"] if project.ref_of(k) == kid]
@@ -4028,16 +4031,54 @@ def _retime_channel(h, from_us, rate, to_us):
             k[2], k[4] = k[2] / rate, k[4] / rate
 
 
-def _gains_product(a, b):
-    """Two gains as one, either with keyframes (both: straight lines between the points of the two)."""
+JOIN_ERROR = 0.002                # how far the sound of two moving faders or pans, made one, may be from what it was (1: as loud as the clip)
+
+
+def _gains_product(a, b, error=JOIN_ERROR):
+    """Two gains as one, either with keyframes (both: see _keyed)."""
     if not curves.is_animated(a):
         a, b = b, a
     if not curves.is_animated(a):
         return float(a) * float(b)
     if not curves.is_animated(b):
         return {"keys": [[k[0], k[1] * b, k[2], k[3] * b, k[4], k[5] * b] for k in a["keys"]]}
-    return {"keys": [[t, curves.value(a, t) * curves.value(b, t), 0.0, 0.0, 0.0, 0.0]
-                     for t in sorted({k[0] for p in (a, b) for k in p["keys"]})]}
+    return _keyed(lambda t: (curves.value(a, t) * curves.value(b, t),), (a, b), error=error)[0]
+
+
+def _keyed(at, params, heard=tuple, error=JOIN_ERROR):
+    """at(t) (some numbers), which goes by the parameters params, as as many curves: straight lines between their keyframes, and more
+    where heard(those numbers) would be further than error from what it is at that time."""
+    times = sorted({k[0] for p in params if curves.is_animated(p) for k in p["keys"]})
+    points = {t: at(t) for t in times}
+    todo = list(zip(times, times[1:]))
+    while todo:
+        a, b = todo.pop()
+        if b - a < 2000:                                 # (2 ms: a jump)
+            continue
+        for n in range(1, 8):
+            t = a + (b - a) * n // 8
+            line = [x + (y - x) * (t - a) / (b - a) for x, y in zip(points[a], points[b])]
+            if max(abs(x - y) for x, y in zip(heard(line), heard(at(t)))) > error:
+                m = (a + b) // 2
+                points[m] = at(m)
+                todo += [(a, m), (m, b)]
+                break
+    return [{"keys": [[t, row[i], 0.0, 0.0, 0.0, 0.0] for t, row in sorted(points.items())]} for i in range(len(points[times[0]]))]
+
+
+def _pans_joined(a, b):
+    """Two pans one after the other: (gain, pan) of the one track that does the same. (A pan turns one side down and leaves the other: two
+    of them turn down one side twice, or both - that is a fader, and a pan for the rest.)"""
+    def at(t):
+        left = right = 1.0
+        for p in (a, b):
+            v = min(1.0, max(-1.0, curves.value(p, t)))
+            left, right = left * min(1.0, 1.0 - v), right * min(1.0, 1.0 + v)
+        gain = max(left, right)
+        return round(gain, 6), round((right - left) / gain, 6) if gain else 0.0
+    if curves.is_animated(a) or curves.is_animated(b):
+        return _keyed(at, (a, b), lambda x: (x[0] * min(1.0, 1.0 - x[1]), x[0] * min(1.0, 1.0 + x[1])))
+    return at(0)
 
 
 def _named(obj, kid):
