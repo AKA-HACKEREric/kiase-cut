@@ -6713,7 +6713,7 @@ def replace_media(proj, clip_id, it, asset=None):
     c["type"] = kind
     c["media"] = {"path": it["path"]}
     if kind in ("image", "video"):
-        c["media"].update(width=it["width"], height=it["height"])
+        c["media"].update(width=it["width"], height=it["height"], turn=it.get("turn", 0))
     if kind == "image":
         c["source_start_us"] = 0
         for k in ("volume", "fade_in_us", "fade_out_us"):

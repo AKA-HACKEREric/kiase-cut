@@ -45,10 +45,10 @@ import threading
 import numpy as np
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QImageReader, QPainter, QPainterPath, QTransform
+from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QPainter, QPainterPath, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
-from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, layoutrun, layoutslide, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, vector, viz
+from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, layoutrun, layoutslide, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, upright, vector, viz
 from .i18n import tr
 
 US = 1_000_000
@@ -80,14 +80,14 @@ class Mips:
     """A picture file's mip levels: its size halved n times (level n), while both sides are
     over 64 px. Each is decoded when it is first needed: a JPEG straight at that level's size
     (about twice as quick as the whole, which a small preview never needs), others halved from
-    the whole picture. A file that cannot be read is one magenta pixel."""
+    the whole picture. A file that cannot be read is one magenta pixel. path: the picture's name (upright.named)."""
 
     def __init__(self, path):
         self.path = path
         self.levels = {}            # n -> QImage (premultiplied)
-        r = QImageReader(path)
+        r = upright.reader(path)
         s = r.size()
-        self.turned = r.autoTransform() and bool(r.transformation() & QImageIOHandler.TransformationRotate90)
+        self.turned = upright.on_its_side(upright.reader_turn(r))
         self.partial = r.supportsOption(QImageIOHandler.ScaledSize)
         w, h = (s.height(), s.width()) if self.turned else (s.width(), s.height())
         self.sizes = [(w, h)] if s.isValid() else [(1, 1)]
@@ -157,14 +157,14 @@ class Mips:
         bigger = [m for m in self.levels if m < n]
         had_whole = 0 in self.levels
         if not bigger and n and self.partial:
-            r = QImageReader(self.path)
+            r = upright.reader(self.path)
             w, h = self.sizes[n]
             r.setScaledSize(QSize(h, w) if self.turned else QSize(w, h))
             im = r.read()
             if not im.isNull():
                 return to_srgb(im).convertToFormat(QImage.Format_ARGB32_Premultiplied)
         if not bigger:
-            src = QImage(self.path)
+            src = upright.load(self.path)
             if src.isNull():
                 self.levels[0] = self._missing()
                 return self.levels[0]

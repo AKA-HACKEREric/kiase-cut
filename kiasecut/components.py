@@ -35,7 +35,7 @@ frame). It reaches the layer as layer["place"] (the renderers draw the picture t
 """
 import os
 
-from . import assets, autolayout, camera, curves, expr, fx, layoutrun, lfo, lights, mapping, numberinfo, project, svgimage, textanim, textvars
+from . import assets, autolayout, camera, curves, expr, fx, layoutrun, lfo, lights, mapping, numberinfo, project, svgimage, textanim, textvars, upright
 from .i18n import tr
 
 ICON = "❖"
@@ -715,6 +715,12 @@ def _put(c, prop, v):
 _sizes = {}
 
 
+def _stored_size(path):
+    from PIL import Image
+    with Image.open(path) as im:
+        return upright.size(*im.size, upright.picture_turn(path))
+
+
 def media_size(path):
     """(width, height) of a picture file, or None when it cannot be read."""
     try:
@@ -726,9 +732,7 @@ def media_size(path):
             if svgimage.is_svg(path):
                 w, h = svgimage.size(path)
             else:
-                from PIL import Image
-                with Image.open(path) as im:
-                    w, h = im.size
+                w, h = _stored_size(path)
             _sizes[key] = (int(round(w)), int(round(h)))
         except Exception:
             _sizes[key] = None

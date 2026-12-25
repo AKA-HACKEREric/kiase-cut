@@ -722,9 +722,8 @@ _image_sizes = {}
 def _image_size(path):
     got = _image_sizes.get(path)
     if got is None:
-        from PySide6.QtGui import QImageReader
-        sz = QImageReader(path).size()
-        got = _image_sizes[path] = (sz.width(), sz.height()) if sz.isValid() else (0, 0)
+        from . import upright
+        got = _image_sizes[path] = upright.picture_size(path) or (0, 0)
         if len(_image_sizes) > 256:
             _image_sizes.clear()
     return got
@@ -876,8 +875,9 @@ def _picture(path):
             except ValueError:
                 im = QImage()
         else:
+            from . import upright
             from .srgb import to_srgb
-            im = to_srgb(QImage(path))
+            im = to_srgb(upright.load(path))
         if not im.isNull() and max(im.width(), im.height()) > PICTURE_PX:
             im = im.scaled(PICTURE_PX, PICTURE_PX, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         uri = ""

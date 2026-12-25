@@ -864,11 +864,10 @@ class Builder:
         """A layer filled with a picture: the picture as an image clip - covering the layer (pattern 1, Lunacy's default),
         fitted into it (3), stretched over it (2) - cut to the layer's outline with a 路徑 mask; a plain fill or border over the
         picture, a shape on top."""
-        from PySide6.QtGui import QImageReader
+        from kiasecut import upright
         f = picture_fill(l)
         path = self.picture(f["image"])
-        size = QImageReader(path).size()
-        iw, ih = size.width(), size.height()
+        iw, ih = upright.picture_size(path) or (0, 0)
         if iw <= 0 or ih <= 0:
             raise Unsupported("picture")
         w, h = (float(v) for v in l.get("size") or (0, 0))
@@ -1176,11 +1175,10 @@ class SvgWriter:
 
     def picture(self, l, tf, op, defs):
         """A layer filled with a picture: the picture (covering, fitted or stretched) cut to the layer's outline."""
-        from PySide6.QtGui import QImageReader
+        from kiasecut import upright
         f = picture_fill(l)
         path = self.b.picture(f["image"])
-        size = QImageReader(path).size()
-        iw, ih = max(size.width(), 1), max(size.height(), 1)
+        iw, ih = (max(v, 1) for v in upright.picture_size(path) or (1, 1))
         w, h = (float(v) for v in l.get("size") or (0, 0))
         mode = f["mode"]
         kx, ky = (w / iw, h / ih) if mode == 2 else ((min if mode == 3 else max)(w / iw, h / ih),) * 2
@@ -1351,10 +1349,9 @@ def _picture_size(c):
     if m.get("width") and m.get("height"):
         return m["width"], m["height"]
     try:
-        from PIL import Image
-        with Image.open(m["path"]) as im:
-            return im.size
-    except (OSError, KeyError, ValueError):
+        from kiasecut import upright
+        return upright.picture_size(m["path"])
+    except KeyError:
         return None
 
 

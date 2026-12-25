@@ -55,7 +55,7 @@ import time
 
 from PySide6.QtGui import QImage
 
-from . import gpu, mltlib, proxies, scrub
+from . import gpu, mltlib, proxies, scrub, upright
 from .build import find_ffmpeg, find_ffprobe
 
 US = 1_000_000
@@ -77,7 +77,8 @@ _info_lock = threading.Lock()
 
 
 def info(path):
-    """{w, h, fps, codec, pix, matrix, space, full, alpha} of a video file's first picture stream (cached), or None. pix: ffmpeg's
+    """{w, h, turn, fps, codec, pix, matrix, space, full, alpha} of a video file's first picture stream (cached), or None. w, h: the
+    right way up; turn: how its pictures are turned for that (upright.py; ffmpeg does it, a card's decoder does not). pix: ffmpeg's
     name of its pixel format ("yuv420p", "yuv420p10le", ...); space: the file's own colour matrix tag ("" without one); full: its
     values use the whole range (0-255) instead of video levels (16-235).
     matrix is the YUV -> RGB matrix: the file's own, or for an untagged file BT.709 from 720
@@ -90,7 +91,8 @@ def info(path):
     res = None
     try:
         r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range:stream_tags=alpha_mode",
+                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range:"
+                            "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix",
                             "-of", "json", path],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
         s = json.loads(r.stdout)["streams"][0]
@@ -102,7 +104,9 @@ def info(path):
         fps = rate(s.get("avg_frame_rate")) or rate(s.get("r_frame_rate")) or 30.0
         tagged = s.get("color_space") not in (None, "", "unknown", "reserved")
         matrix = "auto" if tagged else ("bt709" if int(s["height"]) >= 720 else "bt601")
-        res = {"w": int(s["width"]), "h": int(s["height"]), "fps": fps, "codec": s.get("codec_name", ""),
+        turn = upright.video_turn(s)
+        w, h = upright.size(int(s["width"]), int(s["height"]), turn)
+        res = {"w": w, "h": h, "turn": turn, "fps": fps, "codec": s.get("codec_name", ""),
                "pix": s.get("pix_fmt", ""), "space": s.get("color_space") if tagged else "",
                "full": s.get("color_range") == "pc" or str(s.get("pix_fmt", "")).startswith("yuvj"), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1"}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
@@ -117,7 +121,7 @@ def note_proxy(path, inf, size):
     without asking ffprobe (30-60 ms, for every part of a proxy being made)."""
     with _info_lock:
         if path not in _info:
-            _info[path] = {"w": size[0], "h": size[1], "fps": inf["fps"], "codec": "h264", "pix": "yuv420p", "space": "bt709",
+            _info[path] = {"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "codec": "h264", "pix": "yuv420p", "space": "bt709",
                            "full": False, "matrix": "auto", "alpha": False}
 
 
@@ -279,6 +283,10 @@ class Stream:
         squeezed a whole-range picture into video levels on its own)."""
         hw = "cuda" if hw is True else (hw or None)
         cmd = [find_ffmpeg(), "-v", "error", "-nostdin"]
+        turn = (info(path) or {}).get("turn", 0) if hw else 0          # (the CPU's pictures ffmpeg turns itself)
+        cw, ch = upright.size(w, h, turn)
+        if hw:
+            cmd.append("-noautorotate")
         if hw == "cuda":
             cmd += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
         elif hw:
@@ -288,13 +296,13 @@ class Stream:
         cmd += ["-ss", f"{max(0, start_us) / US:.6f}", "-i", path, "-an", "-sn", "-dn"]
         if yuv:
             rng = "pc" if yuv["full"] else "tv"
-            vf = (f"scale_cuda=w={w}:h={h}:format=nv12,hwdownload,format=nv12" if hw == "cuda"
-                  else gpu.hw_scale(hw, w, h) if hw
+            vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) if hw == "cuda"
+                  else upright.after_card(gpu.hw_scale(hw, cw, ch), turn) if hw
                   else f"scale={w}:{h}:flags=bicubic:in_range={rng}:out_range={rng},format=nv12")
             return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "nv12", "-"]
         to_rgb = f"in_color_matrix={matrix},format=rgba"
-        vf = (f"scale_cuda=w={w}:h={h}:format=nv12,hwdownload,format=nv12,scale={to_rgb}" if hw == "cuda"
-              else f"{gpu.hw_scale(hw, w, h)},scale={to_rgb}" if hw
+        vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) + f",scale={to_rgb}" if hw == "cuda"
+              else f"{upright.after_card(gpu.hw_scale(hw, cw, ch), turn)},scale={to_rgb}" if hw
               else f"scale={w}:{h}:flags=bicubic:{to_rgb}")
         return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
 
@@ -671,10 +679,15 @@ class Readers:
             for us, img in run.take():
                 self.kept.put((run.path, run.w, run.h, bool(run.yuv), "key"), self._frame(run.inf, us), img)
 
+    def _card(self, path, inf, w):
+        """How the card decodes the file at width w (gpu.decode_on_gpu); None or False: the CPU does."""
+        return (path not in self.no_gpu and upright.on_card(inf.get("turn", 0))
+                and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
+
     def _key(self, path, us, w, h, inf, yuv):
         """The picture of the key frame at source time us, and those round it in the background (KeyRun): None where the card decodes
         the file (it is quick), or when that key frame did not come."""
-        if alpha_decoder(inf) or (path not in self.no_gpu and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"])):
+        if alpha_decoder(inf) or self._card(path, inf, w):
             return None
         times = scrub.times(path, self.proxy_dir)
         if not times:
@@ -702,8 +715,7 @@ class Readers:
         """The picture of the key frame at source time us (scrub.before's), from an ffmpeg that decodes only it; None when it
         cannot."""
         decoder = alpha_decoder(inf)
-        hw = (not decoder and path not in self.no_gpu
-              and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
+        hw = not decoder and self._card(path, inf, w)
         cmd = Stream.command(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"], yuv)
         cmd[cmd.index("-f"):cmd.index("-f")] = ["-frames:v", "1"]
         if not hw:                                           # (decoding on many threads, ffmpeg gives its first picture only once each has one:
@@ -767,8 +779,7 @@ class Readers:
 
     def _start(self, path, us, w, h, inf, yuv=None):
         decoder = alpha_decoder(inf)
-        hw = (not decoder and path not in self.no_gpu
-              and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
+        hw = not decoder and self._card(path, inf, w)
         self._room()
         s = Stream(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"], yuv)
         img = s.read_to(0)

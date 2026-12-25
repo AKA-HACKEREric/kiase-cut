@@ -1988,8 +1988,9 @@ def paint_of(q, pre, w, h):
             except ValueError:
                 img = None
         else:
+            from . import upright
             from .srgb import to_srgb
-            img = QImage(path)
+            img = upright.load(path)
             img = None if img.isNull() else to_srgb(img).convertToFormat(QImage.Format_ARGB32_Premultiplied)
     if img is None or img.isNull():
         return plain
