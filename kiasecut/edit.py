@@ -3553,44 +3553,62 @@ def _in_content(own, g):
     return own
 
 
-def _off_its_track(level, holder, g, leaving=(), back=True):
+def _shown_beside(root, tracks, g):
+    """Whether the content of group g is shown anywhere but on these tracks."""
+    here = {id(k) for t in tracks for k in t["clips"]}
+    return any(id(u) not in here for _tl, _path, u in project.compound_uses(root).get(g["compound_id"], ()))
+
+
+def _joins(inner, outer):
+    """Whether _channels_joined() is just what the two do one after the other (not of two pans, nor of two faders that both move)."""
+    return not ("pan" in inner and "pan" in outer or all(curves.is_animated(x.get("gain")) for x in (inner, outer)))
+
+
+def _off_its_track(root, level, holder, g, leaving=(), back=True):
     """A sound is about to come into group g from elsewhere: what the track g is on does (_channel) is not for it. It goes to the tracks in
     g that have a sound, and leaves that track; one that has to keep it - for other clips (leaving: not these), for what is sent into it,
     or as g has no sound that could take it along - stays as it is, and g gets a new track over it, which remembers that ("stood":
-    _on_its_track)."""
+    _on_its_track). What is in g is in its copies too: they leave their tracks as g does, and when one is on a track that does something
+    else, nothing is changed - the sound that comes in then goes through the track, or the others would be heard differently."""
     t = find(level, g["id"])[0]
-    own = _channel(t)
-    if not own:
+    if not _channel(t):
         return False
     kid, inner = g["compound_id"], [ct for ct in g["tracks"] if _sounds_in([ct])]
-    mine = [k for k in t["clips"] if project.ref_of(k) == kid]                   # (g, and what was cut from it)
-    was = {ct["id"]: _channel(ct) for ct in inner}
-    if inner and not _fed(level, t) and all(any(k is x for x in mine) or id(k) in leaving for k in t["clips"]):
-        _clear_channel(t)
-    else:
-        nested = not any(x is t for x in level["tracks"])
+    was, tracks = {ct["id"]: _channel(ct) for ct in inner}, [t]
+    if inner:
+        own = _in_content(_channel(t), g)
+        tracks = [x for x in holder if any(project.ref_of(k) == kid for k in x["clips"])]
+        if _shown_beside(root, tracks, g) or not all(_joins(x, own) for x in was.values()) \
+                or any(_in_content(_channel(x), k) != own for x in tracks for k in x["clips"] if project.ref_of(k) == kid):
+            return False
+    for x in tracks:
+        mine = [k for k in x["clips"] if project.ref_of(k) == kid]
+        if inner and not _fed(level, x) and all(any(k is m for m in mine) or id(k) in leaving for k in x["clips"]):
+            _clear_channel(x)
+            continue
+        nested = not any(x is y for y in level["tracks"])
         new = {"id": "g" + uuid.uuid4().hex[:8] if nested else new_track_id(level), "kind": "video",
-               "name": f"video {sum(1 for x in holder if x['kind'] == 'video') + 1}", "clips": mine, **_way_out(t),
-               **{k: True for k in ("hidden", "solo") if t.get(k)},
-               **({"made_for": g["id"], "stood": {"on": t["id"], "solo": bool(t.get("solo")), "was": was}} if back else {})}
-        t["clips"] = [k for k in t["clips"] if not any(k is x for x in mine)]
-        holder.insert(next(i for i, x in enumerate(holder) if x is t) + 1, new)
-        if _free(level, t):
-            t.pop("solo", None)
+               "name": f"video {sum(1 for y in holder if y['kind'] == 'video') + 1}", "clips": mine, **_way_out(x),
+               **{k: True for k in ("hidden", "solo") if x.get(k)},
+               **({"made_for": (g if x is t else mine[0])["id"], "stood": {"on": x["id"], "solo": bool(x.get("solo")), "was": was}} if back else {})}
+        x["clips"] = [k for k in x["clips"] if not any(k is m for m in mine)]
+        holder.insert(next(i for i, y in enumerate(holder) if y is x) + 1, new)
+        if _free(level, x):
+            x.pop("solo", None)
     for ct in inner:
         _clear_channel(ct)
-        ct.update(_channels_joined(was[ct["id"]], _in_content(own, g)))
+        ct.update(_channels_joined(was[ct["id"]], own))
     return bool(inner)
 
 
-def _on_its_track(level, holder, g):
+def _on_its_track(root, level, holder, g):
     """A sound was taken out of group g: when g was put on a track of its own for one (_off_its_track) and nothing else needs that now, it
     is on the one it stood on again, and that does to its sound what it did."""
     t = find(level, g["id"])[0]
     stood, inner = t.get("stood") or {}, [ct for ct in g["tracks"] if _sounds_in([ct])]
     old = next((x for x in holder if x["id"] == stood.get("on")), None)
     if old is None or t.get("made_for") != g["id"] or _channel(t) or _fed(level, t) or inner and bool(t.get("solo")) != stood["solo"] \
-            or not _free(level, old) and bool(old.get("solo")) != stood["solo"]:
+            or not _free(level, old) and bool(old.get("solo")) != stood["solo"] or inner and _shown_beside(root, [t], g):
         return
     own = _in_content(_channel(old), g)
     if any(ct["id"] not in stood["was"] or _channels_joined(stood["was"][ct["id"]], own) != _channel(ct) for ct in inner) \
@@ -3785,7 +3803,7 @@ def move_out_of_group(root, level, clip_ids):
     for g in left:                                                # (innermost first)
         if any(k is g for k in project.walk_clips(level["tracks"])):
             around = group_of(level, find(level, g["id"])[0])
-            _on_its_track(level, around["tracks"] if around is not None else level["tracks"], g)
+            _on_its_track(root, level, around["tracks"] if around is not None else level["tracks"], g)
     project.link(root)
     return out
 
@@ -4351,7 +4369,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
     held = False
     for x in reversed(into[:len(fresh)]) if _sounds_in([{"clips": [c for _, c in picked]}]) else ():          # (outermost first)
         x_in = group_of(level, find(level, x["id"])[0])
-        held = _off_its_track(level, x_in["tracks"] if x_in is not None else level["tracks"], x, leaving, "pages" not in root) or held
+        held = _off_its_track(root, level, x_in["tracks"] if x_in is not None else level["tracks"], x, leaving, "pages" not in root) or held
     over = [find(level, x["id"])[0] for x in into]
     gt = over[0]
     top, came = over[-1], {id(c): _outermost(level, t) for t, c in loud}
