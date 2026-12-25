@@ -2866,8 +2866,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return
         t = self.edge_us()
         sel = self.timeline.selected_clips()
-        starts = edit.abs_starts(self.container())
-        targets = [k for k in (sel and [self.placed(k, starts) for k in sel] or [k for track in self.container()["tracks"]
+        targets = [k for k in (sel and [self.placed(k) for k in sel] or [k for track in self.container()["tracks"]
                                                                        for k in track["clips"]])
                    if k["start_us"] < t < k["start_us"] + k["duration_us"]]
         if not targets:
@@ -3343,10 +3342,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.inspector.set_path_choices(self.kept("paths", lambda: pathfollow.candidates(self.container()["tracks"])))
             self.inspector.set_look_choices(self.kept("looks", lambda: pathfollow.look_candidates(self.container()["tracks"])))
             self.inspector.set_parent_choices(self.parent_choices(self.timeline.selected_ids, self.timeline.selected_id))
-        starts = self.kept("starts", lambda: edit.abs_starts(self.container())) if self.proj else {}
         picked, t = self.timeline.selected_clips_primary_first(), self.playhead_us()
         times = self.key_times([c["id"] for c in picked])
-        clips = [self.placed(self.sync.holds.clip(c, times[c["id"]]), starts) for c in picked]
+        clips = [self.placed(self.sync.holds.clip(c, times[c["id"]])) for c in picked]
         if self.proj is not None:                            # (the lists the panels choose from, made once for all of them)
             images, videos, comps, tracks = self.mask_images(), self.mask_videos(), self.mask_compounds(), self.mask_tracks()
         if self.proj is not None and any(c.get("viz") for c in clips):       # (what an Audio Visualizer can listen to)
@@ -3911,7 +3909,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def on_clip_action(self, action, cid):
         if action.startswith("into:"):                       # 移入群組 (the selection, or the clip)
             sel = [c["id"] for c in self.timeline.selected_clips() if c["type"] != "audio"]
-            self.move_into_group(sel if cid in sel else [cid], action[5:])
+            gid, *inside = action[5:].split("<")             # (the groups it was picked in, on their lanes: timeline._menu)
+            self.move_into_group(sel if cid in sel else [cid], gid, inside=inside)
             return
         if action.startswith("audio_stream:"):              # 音軌 (the selection's sound clips, or the clip)
             sel = [c["id"] for c in self.timeline.selected_clips() if c["type"] in ("audio", "video")]

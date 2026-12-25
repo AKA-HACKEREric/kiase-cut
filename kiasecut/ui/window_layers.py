@@ -406,14 +406,14 @@ class LayersWindow:
             self.timeline.open_groups.add(gid)
         self._update_layers()                            # (refused: the list as it was)
 
-    def move_into_group(self, ids, gid, track_id=None, start_us=None):
-        """移入群組: clips of the open level into one of its groups, one undo step."""
+    def move_into_group(self, ids, gid, track_id=None, start_us=None, inside=()):
+        """移入群組: clips of the open level into one of its groups, one undo step. inside: see edit.move_into_group."""
         ids = [i for i in ids if i != gid]
         if not self.proj or not ids:
             return
         told = {}
         if self.apply_root("移入群組", lambda root: edit.move_into_group(
-                root, self.container(root), ids, gid, track_id or None, start_us, told=told)) is not None:
+                root, self.container(root), ids, gid, track_id or None, start_us, told=told, inside=inside)) is not None:
             if told:
                 self.group_sound.say(told, moved_in=True)
             self.timeline.open_groups.add(gid)
