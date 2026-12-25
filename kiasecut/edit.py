@@ -4341,6 +4341,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
         if d > ss:                                                 # (before its content's start: the content moves on,
             more = d - ss                                          # and every clip showing it shows it as before)
             for ct in g["tracks"]:
+                _retime_channel(ct, 0, 1.0, more)
                 for k in ct["clips"]:
                     k["start_us"] += more
             g["compound"]["duration_us"] = (g["compound"].get("duration_us") or 0) + more
