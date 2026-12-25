@@ -14,10 +14,11 @@ Every measurement is made by a process of its own, with the switch and without, 
            frame, and ms from letting go until the frame itself is there
   export   匯出 in the window, MP4 / H.264, a project of cuts only: seconds, and the most memory the program and all it started held
   cuts     200 pieces of about a second: the export's time, and played once: pictures left out, and how many cuts lost any
-  same     the same project exported both ways without loss (x264, crf 0), compared frame by frame: pictures, colours, sound, length
+  same     the same project exported both ways, 20 s without loss (x264, crf 0: big files) and 1 min as usual, compared frame by frame: pictures, colours, sound, length
   formats  odd files, one picture each: read by the program's own reader and by the engine, and how far the two are apart
 """
 import argparse
+import atexit
 import json
 import math
 import os
@@ -64,17 +65,19 @@ def media(video, work):
 
 
 # -- projects --------------------------------------------------------------------------------------
-def cut_project(path, seconds, piece):
-    """A project of nothing but cuts: pieces of `piece` seconds from all over the video, `seconds` long."""
+def cut_project(path, seconds, piece, aligned=False):
+    """A project of nothing but cuts: pieces of `piece` seconds from all over the video, `seconds` long. aligned: each begins at a
+    whole frame of the project (MLT begins a piece at the nearest one, the program's own renderer where it says)."""
     from kiasecut import library, project, videoreader
     inf, dur = videoreader.info(path), library.probe(path)["duration_us"] / US
     p = project.new(W, H, FPS)
     r, clips, n = random.Random(7), [], round(seconds / piece)
     for i in range(n):
-        frames = round(piece * FPS)
+        frames, at = round(piece * FPS), r.uniform(0, dur - piece - 0.5)
+        at = round(at * FPS) / FPS if aligned else at
         clips.append({"id": f"c{i}", "type": "video", "name": f"c{i}", "start_us": round(i * frames * US / FPS),
                       "duration_us": round((i + 1) * frames * US / FPS) - round(i * frames * US / FPS),
-                      "source_start_us": round(r.uniform(0, dur - piece - 0.5) * US), "volume": 1.0,
+                      "source_start_us": round(at * US), "volume": 1.0,
                       "media": {"path": path.replace("\\", "/"), "width": inf["w"], "height": inf["h"], "duration_us": round(dur * US), "has_audio": True},
                       "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}})
     p["tracks"] = [{"id": "t1", "kind": "video", "name": "v", "clips": clips}]
@@ -254,7 +257,7 @@ def child_export(a):
     cls.show_project_manager = lambda self, *x, **k: None
     if not a["nvenc"]:
         gpu.nvenc_for = lambda size, codec="h264": False
-    p = cut_project(a["path"], a["seconds"], a["piece"])
+    p = cut_project(a["path"], a["seconds"], a["piece"], a.get("aligned", False))
     total = round(p["duration_us"] / US * FPS)
     win = cls()
     win.relink = lambda pr: True
@@ -365,18 +368,19 @@ def compare(a, b):
            "mean_y_worst": max(means), "bias_yuv": np.mean(bias, axis=0).round(3).tolist(), "another_frame": shifted}
     snd = [np.frombuffer(subprocess.run([ffmpeg(), "-v", "error", "-i", f, "-f", "s16le", "-ac", "2", "-ar", "48000", "-"], stdout=subprocess.PIPE).stdout,
                          np.int16).reshape(-1, 2).astype(np.float32) / 32768 for f in (a, b)]
-    m = min(len(s) for s in snd)
-    x, y = snd[0][:m].mean(1), snd[1][:m].mean(1)
-    size = 1 << (min(m, 48000 * 30) * 2 - 1).bit_length()
-    c = np.fft.irfft(np.fft.rfft(x[:size // 2], size) * np.conj(np.fft.rfft(y[:size // 2], size)))
-    lags = np.r_[c[:4800], c[-4800:]]
-    lag = int(np.argmax(lags))
-    lag = lag if lag < 4800 else lag - 9600                                          # (samples b is early)
-    s0, s1 = (snd[0][lag:], snd[1]) if lag >= 0 else (snd[0], snd[1][-lag:])
-    k = min(len(s0), len(s1))
-    rms = lambda v: float(np.sqrt(np.mean(v ** 2)))
-    db = lambda v: round(20 * math.log10(max(v, 1e-9)), 1)
-    out["sound"] = {"samples": [len(s) for s in snd], "b_early_samples": lag, "level_db": [db(rms(s0[:k])), db(rms(s1[:k]))], "difference_db": db(rms(s0[:k] - s1[:k]))}
+    rms, db = lambda v: float(np.sqrt(np.mean(v ** 2))), lambda v: round(20 * math.log10(max(v, 1e-9)), 1)
+    lags, rest, each = [], [], 5 * 48000                 # (piece by piece: each may begin a little earlier or later)
+    for at in range(0, min(len(s) for s in snd) - each + 1, each):
+        x, y = (s[at + 4800:at + each - 4800] for s in snd)
+        size = 1 << (2 * len(x) - 1).bit_length()
+        c = np.fft.irfft(np.fft.rfft(x.mean(1), size) * np.conj(np.fft.rfft(y.mean(1), size)))
+        c = np.r_[c[:2400], c[-2400:]]
+        lag = int(np.argmax(c))
+        lag = lag if lag < 2400 else lag - 4800          # (samples b is early)
+        x, y = (x[lag:], y[:len(y) - lag]) if lag >= 0 else (x[:lag], y[-lag:])
+        lags.append(lag)
+        rest.append(rms(x - y))
+    out["sound"] = {"samples": [len(s) for s in snd], "b_early_samples": lags, "level_db": [db(rms(s)) for s in snd], "difference_db": [db(v) for v in rest]}
     out["files"] = [probe(a), probe(b)]
     return out
 
@@ -542,12 +546,12 @@ def main():
                         ok = [r for r in runs if "fps" in r]
                         say(f"drag  {name:12} {label:13} {side}: " + (" ".join(f"{k} {statistics.median(r[k] for r in ok if r[k] is not None):.2f}" for k in ("fps", "exact", "longest_gap", "rest") if any(r[k] is not None for r in ok)) if ok else "-"), bad or "")
 
-    def export(part, name, path, seconds, piece, nvenc=True, opts=None, runs=1, keep_file=False):
+    def export(part, name, path, seconds, piece, nvenc=True, opts=None, runs=1, keep_file=False, aligned=False):
         outs = {}
         for run in range(runs):
             for side, off in (both if run % 2 == 0 else both[::-1]):
                 out = os.path.join(a.work, f"out-{side}.mp4")
-                got = child("export", off, work=a.work, path=path, seconds=seconds, piece=piece, nvenc=nvenc, opts=opts or {"crf": 18, "preset": "medium"}, out=out)
+                got = child("export", off, work=a.work, path=path, seconds=seconds, piece=piece, nvenc=nvenc, opts=opts or {"crf": 18, "preset": "medium"}, out=out, aligned=aligned)
                 keep(part, name, side, got)
                 outs[side] = out
                 say(f"{part}  {name:22} {side}: {got.get('took', 0):7.1f} s   peak {got.get('peak', 0) / 2 ** 30:.2f} GB   {got.get('size', 0) / 2 ** 20:.0f} MB   {got.get('error') or ''}")
@@ -570,9 +574,12 @@ def main():
                 say(f"cuts  played {side}: {got.get('missing')} of {got.get('frames')} pictures left out, {got.get('missing_by_cuts')} of them just after a cut; "
                     f"{got.get('cuts_hit')} of {got.get('cuts')} cuts; the picture before a cut stood {statistics.median(w):.0f} ms, 95% {p95(w):.0f}, at most {max(w):.0f}", got.get("error") or got.get("errors") or "")
     if "same" in a.only:
-        for name, path in (("constant rate", files["cfr"]), ("the recording (variable rate)", files["1080p H.264"])):
+        for name, path, aligned in (("constant rate, pieces at whole frames", files["cfr"], True), ("constant rate", files["cfr"], False),
+                                    ("the recording (variable rate)", files["1080p H.264"], False)):
             for label, opts in (("lossless", {"crf": 0, "preset": "ultrafast"}), ("as exported", {"crf": 18, "preset": "medium"})):
-                outs = export("same", f"{name}, {label}", path, 60, 5, label == "as exported", opts, keep_file=True)
+                outs = export("same", f"{name}, {label}", path, 20 if label == "lossless" else 60, 5, label == "as exported", opts, keep_file=True, aligned=aligned)
+                if not all(os.path.exists(f) for f in outs.values()):
+                    continue
                 got = compare(outs["MLT"], outs["own"])
                 keep("same", f"{name}, {label}", "compared", got)
                 say(json.dumps({k: v for k, v in got.items() if k != "files"}, ensure_ascii=False))
@@ -603,5 +610,6 @@ if __name__ == "__main__":
             gpu.cuda = gpu.hwdecode = lambda: None
         result = CHILDREN[sys.argv[2]](asked_for)
         print("\n" + json.dumps(result, ensure_ascii=False), flush=True)
+        atexit._run_exitfuncs()                          # (tests/__init__.py's folders go)
         os._exit(0)
     main()
