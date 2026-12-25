@@ -13,6 +13,7 @@ import random
 import sys
 import unittest
 from collections import Counter
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -189,6 +190,59 @@ class EveryStep(kit.Tones):
             if failed is None:
                 again = kit.play(world.scene, world.steps, world.other)
                 self.assertEqual([(i.name, i.start, i.total.tolist()) for i in again.now], [(i.name, i.start, i.total.tolist()) for i in world.now])
+
+
+class Checks(unittest.TestCase):
+    """The checks themselves (groupsoundkit): what is as it has to be is not taken for a fault, and what is next to it still is one."""
+    LESS = {"sound_effects": [sg.fx("gain", "e0", gain=-4.0)]}
+    ELSEWHERE = [("t0", "video", {}, [("x1", "text", 1.1, 0.6)]), ("t1", "video", {}, [("v3", "video", 1.1, 0.4)])]
+    BESIDE = [("t0", "video", {"gain": 0.5}, [("v2", "video", 0.0, 0.6), ("v3", "video", 0.6, 0.4)]), ("t4", "audio", {}, [("a5", "audio", 1.0, 0.6)])]
+    FINE = (
+        ("獨奏 goes along with the clips in another project too", ELSEWHERE, [("group", ["v3", "x1"]), ("other", "G1", "ungroup")], [("t1", "video", {"solo": True}, [])]),
+        ("what the group's track did went into the group, and back", BESIDE, [("group", ["v3"]), ("in_and_out", "a5", "G1")], ()),
+        ("the track it was taken off has its 獨奏 again", [("t0", "video", {**LESS, "solo": True}, [("s0", "shape", 0.0, 0.6)]), ("t1", "video", {}, [("v1", "video", 0.5, 0.6)])],
+         [("group", ["s0"]), ("in_and_out", "v1", "G1")], ()),
+        ("the track made for it is gone again", [("t0", "video", {}, [("v1", "video", 0.0, 0.4)]), ("t2", "video", {}, [("x3", "text", 0.0, 0.4)]),
+                                               ("t3", "video", {"gain": 0.5}, [("i4", "image", 0.0, 0.9), ("i5", "image", 0.9, 0.4)])],
+         [("group", ["i5"]), ("group", ["x3", "G1"]), ("in_and_out", "v1", "G1")], ()),
+        ("the settings are on the outermost track they came from", [("t4", "audio", {"gain": 0.5}, [("a4", "audio", 0.0, 0.4)])],
+         [("group", ["a4"]), ("group", ["a4"]), ("delete", "G2", "delete")], ()),
+        ("a soloed group is deleted, and its track with it", [("t1", "audio", {"solo": True}, [("a0", "audio", 0.5, 0.4)]), ("t2", "audio", {}, [("a2", "audio", 1.0, 0.6)])],
+         [("group", ["a0"]), ("new_track", "t1", "audio"), ("delete", "G1", "delete")], ()),
+        ("a part that was cut away is there in the copy", [("t2", "audio", {}, [("a2", "audio", 0.0, 0.6), ("a3", "audio", 0.8, 0.4)])],
+         [("group", ["a3", "a2"]), ("group", ["G1"]), ("split", "G2", 2), ("delete", "G3", "delete"), ("other", "G1", "delete")], [("t3", "video", {}, [])]),
+        ("soloed with the clip moved in, on the track made for the group", [("t3", "video", {"solo": True}, [("v5", "video", 1.6, 0.4)]),
+                                                                          ("t4", "video", LESS, [("v6", "video", 0.2, 0.4), ("v7", "video", 0.8, 0.4)])],
+         [("group", ["v7"]), ("in", "v5", "G1")], ()))
+
+    def test_what_is_fine(self):
+        for what, scene, steps, other in self.FINE:
+            with self.subTest(what):
+                self.assertEqual(len(kit.play(scene, steps, other).steps), len(steps))
+
+    def broken(self, name, spoil, scene, steps, other=()):
+        """What the checks say when edit.<name> does spoil(its result, the project) as well."""
+        real = getattr(edit, name)
+
+        def also(root, level, *args, **kw):
+            out = real(root, level, *args, **kw)
+            spoil(root)
+            return project.link(root) and out
+        with mock.patch.object(edit, name, also), self.assertRaises(kit.Failed) as got:
+            kit.play(scene, steps, other)
+        return got.exception.kind()
+
+    def test_what_is_not(self):
+        inside = lambda p: next(c for t in p["tracks"] for c in t["clips"] if project.is_group(c))["tracks"]      # noqa: E731
+        beside = lambda **on: lambda p: next(t for t in inside(p) if any(c["name"] == "v3" for c in t["clips"])).update(on)      # noqa: E731
+        first = [("group", ["v3"])]
+        self.assertEqual(self.broken("move_into_group", beside(gain=0.7), self.BESIDE, first + [("in", "a5", "G1")]), ("E", "in", "a clip's volume changed"))
+        for on, why in (({"gain": 0.7}, "a clip's volume changed"), ({"hidden": True}, "another track's settings changed")):
+            self.assertEqual(self.broken("move_out_of_group", beside(**on), self.BESIDE, first + [("in_and_out", "a5", "G1")]), ("E", "in_and_out", why))
+        fine = [("group", ["v3", "x1"]), ("other", "G1", "ungroup")]
+        for on, more in (({"solo": True, "gain": 0.5}, "gain"), ({"solo": True, "routes": [{"to": "b1"}]}, "routes")):
+            self.assertEqual(self.broken("ungroup", lambda q, k=more: edit.track_by_id(q, "t1").pop(k), self.ELSEWHERE, fine, [("t1", "video", on, [])]),
+                             ("E", "other", "a track of another project changed"))
 
 
 class ReviewNotes(kit.Tones):

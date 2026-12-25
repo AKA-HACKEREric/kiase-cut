@@ -43,6 +43,7 @@ KNOWN = {
 }
 MEET = ("a picture's track with settings", "more on the track", "three deep", "a group cut in two", "a copy on another track", "keyframes", "dragged, then changed",
         "moved in earlier", "moved in later", "moved in where it is shown twice", "a track in a group changed", "its track changed")
+DOES = ("muted", "gain", "pan", "sound_effects")
 SETTINGS = ("muted", "gain", "pan", "sound_effects", "solo", "routes")
 
 
@@ -269,11 +270,12 @@ def build(scene):
 
 def does(t):
     """What a track does to its sound, 獨奏 and buses not counted: empty when nothing."""
-    return {k: t[k] for k in ("muted", "gain", "pan", "sound_effects") if t.get(k) not in (None, False, []) and t[k] != {"gain": 1.0, "pan": 0.0}.get(k)}
+    return {k: t[k] for k in DOES if t.get(k) not in (None, False, []) and t[k] != {"gain": 1.0, "pan": 0.0}.get(k)}
 
 
-def settings(t):
-    return json.dumps({k: v for k, v in t.items() if k != "clips"}, sort_keys=True, ensure_ascii=False)
+def settings(t, but=()):
+    """Everything of track t but its clips (and these keys), to compare."""
+    return json.dumps({k: v for k, v in t.items() if k != "clips" and k not in but}, sort_keys=True, ensure_ascii=False)
 
 
 # -- the steps ----------------------------------------------------------------------------------------------------------------
@@ -286,6 +288,7 @@ class World:
         self.names = {}                                  # {id(track): (the track, its name)}
         self.origin = {}                                 # {id(a track in a group): [the tracks its clips came from]}
         self.away = []                                   # [Away]
+        self.off = []                                    # [(the track a group was on, what that did, the new one it was put on)]
         self.known, self.made, self.done, self.met = Counter(), Counter(), Counter(), Counter()        # (met: MEET)
         for t in self.p["tracks"]:
             self.names[id(t)] = t, t["name"]
@@ -363,6 +366,7 @@ class World:
         w.origin = {id(same[i]): [dead(h) for h in hs] for i, hs in self.origin.items() if i in same}
         w.keep = list(same.values())
         w.away = [a.moved_to(dead) for a in self.away]
+        w.off = [(dead(a), was, dead(b)) for a, was, b in self.off]
         w.known, w.made = self.known, Counter(self.made)
         w.now = hear(w.p)
         return w
@@ -375,7 +379,7 @@ class World:
         self.desk = Desk(self.p["tracks"], self.p.get("buses") or project.mix_of(self.p).get("buses") or ())
         self.was = {id(t): (t, settings(t), does(t), [c["id"] for c in t["clips"]]) for t in self.tracks()}
         self.on = {c["id"]: t for t, c in self.clips()}
-        self.whole = ()
+        self.whole = self.hosts = self.passed = ()
         self.gates = not (any(t.get("solo") for t in self.p["tracks"]) and any(self.fed(t) for t in self.p["tracks"]))
         try:
             getattr(self, "do_" + name)(*args)
@@ -435,7 +439,7 @@ class World:
                 self.known["F9"] += a.solo != want_solo
                 if astray(a):
                     raise Broken(check, "a clip goes out another way", f"{b.name}: {b.way[0].round(3)} -> {a.way[0].round(3)}, wanted {[w[0].round(3).tolist() for w in want]}")
-            elif a.solo and not b.solo and self.host is not None and (a.top is self.host):
+            elif a.solo and not b.solo and self.host is not None and any(a.top is x for x in (self.host, *self.hosts)):
                 self.known["solo beside"] += 1
             elif self.beside(a, b):
                 self.known["whole again"] += 1
@@ -462,8 +466,9 @@ class World:
     # the step's own: the names of the clips in a group cut in two that is taken apart; how many clips show the group; the track it is on,
     # when what else is on that may be soloed with it; and whether what is left alone is heard as before (not when a soloed track was
     # deleted, 獨奏 went with it - nor with 獨奏 where tracks are sent into tracks: what a soloed one goes through is heard with it, and
-    # that is other tracks once its clip is somewhere else)
-    whole, copies, host, gates, dragged = (), 1, None, True, False
+    # that is other tracks once its clip is somewhere else). hosts: more tracks as host - the one its group is on after the step. passed: the
+    # tracks in the same group that what the group's track did may go to, and come back from
+    whole, copies, host, hosts, passed, gates, dragged = (), 1, None, (), (), True, False
 
     def beside(self, a, b):
         """Whether a (b before) shows more than before of the same: its group was made longer, or taken apart."""
@@ -491,8 +496,15 @@ class World:
                 if clips:
                     raise Broken("E", "another track is gone", self.names[i][1])
                 raise Broken("E", "another, empty track is gone", self.names[i][1])
+            if any(t is x for x in self.passed) and settings(t, DOES) == settings(json.loads(was), DOES):
+                continue                                 # (what it does to its sound: match() has heard each clip of it)
             if settings(t) != was:
                 raise Broken("E", "another track's settings changed", f"{self.names[i][1]}: {was} -> {settings(t)}")
+
+    def sounding(self, tracks):
+        """Those of these tracks with a clip that hear() has: what changes on them is looked at clip by clip."""
+        on = {id(t) for i in self.now for t, *_ in i.path}
+        return [t for t in tracks if id(t) in on]
 
     def fed(self, t):
         return any(r["to"] == t["id"] for x in self.p["tracks"] if x is not t for r in x.get("routes", ()))
@@ -621,9 +633,13 @@ class World:
             self.met["moved in later"] += edit.end(c) > edit.end(g)
         self.met["moved in where it is shown twice"] += self.shown(g) > 1
         self.whole = self.not_shown(c)
+        on = [(gt, g)] + self.chain(gt)
+        self.passed = self.sounding(self.inside(on[-1][1]))
         edit.move_into_group(self.p, self.p, [c["id"]], g["id"])
         self.look()
         self.moved([c["id"]], True)
+        self.off += [(x, self.was[id(x)][1], self.find(k["name"])[0]) for x, k in on if self.find(k["name"])[0] is not x]
+        self.hosts = [self.outermost(self.find(g["name"])[0])]
         self.finish(touched, [c["id"]], solo, [host["id"]])
         return partial
 
@@ -632,11 +648,25 @@ class World:
         host, homes = self.outermost(t), self.from_tracks([t])
         if host is t:
             raise NoStep(name)
+        on = self.chain(t)
+        self.passed, put = self.sounding(self.inside(on[-1][1])), [o for o in self.off if any(o[2] is x for x, _ in on)]
         self.copies, self.host, self.whole = 1, None, self.not_shown(c)
         edit.move_out_of_group(self.p, self.p, [c["id"]])
         self.look()
-        self.finish([t, host] + homes, [c["id"]], bool(host.get("solo")) if c["type"] in ("audio", "video", "group", "compound") else None,
+        back = [y for a, was, b in put if not any(x is b for x in self.tracks())        # (the group is on the one it was put off again: as it was)
+                for y in (b, *([a] if settings(a) == was else []))]
+        self.finish([t, host] + homes + back, [c["id"]], bool(host.get("solo")) if c["type"] in ("audio", "video", "group", "compound") else None,
                     [host["id"]] + [h["id"] for h in homes if any(h is x for x in self.p["tracks"])])
+
+    def chain(self, t):
+        """The groups round track t, and the track each is on: [(track, group)], the innermost first."""
+        out = []
+        while True:
+            at = next(((x, c) for x, c in self.clips() if project.is_group(c) and any(y is t for y in c["tracks"])), None)
+            if at is None:
+                return out
+            out.append(at)
+            t = at[0]
 
     def without(self, ids):
         """The clips heard before, less these (and what is in them)."""
@@ -662,6 +692,8 @@ class World:
             edit.delete_many(self.p, ids, kept)
         self.without(ids)
         self.look()
+        if json.loads(self.was[id(host)][1]).get("solo") and not any(host is x for x in self.p["tracks"]):
+            self.gates = False                           # (獨奏 went with it, as with a track deleted)
         self.copies, self.host = 1, None
         self.finish(touched + (self.inside(g) if g.get("compound") else []), cut=kept, ripple=ripple)
 
@@ -716,9 +748,9 @@ class World:
         self.met["a copy on another track"] += self.find(new["name"])[0] is not t
         self.copied(new, [i for i in self.before if any(c is g for _, _, c in i.path)], g)
 
-    def copied(self, new, sources, g, touched=(), host=None):
+    def copied(self, new, sources, g, touched=(), host=None, elsewhere=False):
         """`new` is a copy of g (whose clips were heard as sources): each of its clips goes through what is in the group and its new track
-        (host: which is soloed as the group was)."""
+        (host: which is soloed as the group was). elsewhere: in another project, where a part of it that was cut away here is there."""
         mine = [i for i in self.now if any(c is new for _, _, c in i.path)]
         self.now, now = [i for i in self.now if i not in mine], self.now
         self.copies, self.host = 1, host
@@ -726,7 +758,11 @@ class World:
         self.untouched(touched)
         self.now = now
         was = [(i.name, *i.within(g)) for i in sources]
+        hidden = {c["name"] for t in self.inside(new) for c in t["clips"]} - {b[0] for b in was}
         for a in mine:
+            if elsewhere and a.name in hidden:
+                self.known["whole again"] += 1
+                continue
             start, gain, on = a.within(new)
             if not any(b[:2] == (a.name, start) and np.abs(gain - b[2]).max(initial=0) <= TOL and (on == b[3]).all() for b in was):
                 raise Broken("A", "a clip in the copy is not as loud as in the group", a.name)
@@ -806,7 +842,7 @@ class World:
     def do_reopen(self):
         """Stored and read again."""
         w = self.clone()
-        self.p, self.names, self.origin, self.away, self.now, self.keep = w.p, w.names, w.origin, w.away, w.now, w.keep
+        self.p, self.names, self.origin, self.away, self.off, self.now, self.keep = w.p, w.names, w.origin, w.away, w.off, w.now, w.keep
         self.copies, self.host = 1, None
         self.match((), None, None)
 
@@ -833,7 +869,7 @@ class World:
         q.on = {}
         new = edit.paste_clips(q.p, q.p, held, start)[0]
         q.look()
-        q.copied(new, inner, g)
+        q.copied(new, inner, g, elsewhere=True)
         if then is None:
             return
         clear = {i: settings(x) for i, (x, *_) in q.was.items()}
@@ -851,7 +887,11 @@ class World:
             q.look()
             q.match((), None, None)
         for i, was in clear.items():
-            if settings(q.was[i][0]) != was:
+            t = q.was[i][0]
+            if then == "ungroup" and t is landed and not any(x.top is t for x in q.now) and \
+                    settings(t) == settings(json.loads(was), ("solo",)):
+                continue                                 # (獨奏 goes along with the clips, as in the project itself: match())
+            if settings(t) != was:
                 raise Broken("E", "a track of another project changed", f"{q.names[i][1]}: {was} -> {settings(q.was[i][0])}")
 
     # D: there and back, in a copy of the project
@@ -983,6 +1023,11 @@ class Away:
             return False
         if any(c["name"] in self.names and does(path[0][0]) for path in paths.values() if len(path) == 1 for c in path[0][0]["clips"]):
             return False                                 # (of a group cut in two: with a copy of the clip, on the track that one is on)
+        for t in world.from_tracks([self.home]) if len(paths[id(self.home)]) > 1 else ():     # (they are further out: where those of that track came from)
+            if any(t is x for x in world.p["tracks"]):
+                got = through([(t, 0)], self.TIMES)
+                if np.abs(got[0] - self.gain[0]).max() <= TOL and (got[1] == self.gain[1]).all():
+                    return False
         raise Broken("A", "a track's settings are gone for good", world.names[id(self.home)][1])
 
 
