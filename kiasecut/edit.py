@@ -7,6 +7,7 @@ be trimmed past their source; images and texts can be stretched freely.
 """
 import bisect
 import copy
+import hashlib
 import json
 import math
 import os
@@ -3463,7 +3464,7 @@ def _out_of(g, t, at_us, sounds=True):
         if _heard(ct["clips"]) and (_sounds_in([ct]) or not sounds):
             own = _channel(ct)
             _retime_channel(own, g.get("source_start_us", 0) if g.get("compound_id") else 0, 1.0, at_us)
-            own = _channels_joined(own, host), bool(t.get("solo")) and bool(ct.get("solo") or not inside)
+            own = _channels_joined(own, host, _sounds_in([ct])), bool(t.get("solo")) and bool(ct.get("solo") or not inside)
         out.append(own)
     return out
 
@@ -3488,12 +3489,12 @@ def _in_groups(level):
 def _through(ct, path, k, start_us=None, host=True):
     """What is done to the sound of track ct in a group (path: _in_groups()) up to the level of path[k], in that one's time. start_us: as if
     that level's group began then; host: with what the track that one is on does."""
-    own = _channel(ct)
+    own, sounds = _channel(ct), not ct["clips"] or _sounds_in([ct])
     for n in reversed(range(k, len(path))):
         _, t, g = path[n]
         _retime_channel(own, g.get("source_start_us", 0), project.speed(g), g["start_us"] if n > k or start_us is None else start_us)
-        if n > k or host:
-            own = _channels_joined(own, _channel(t))
+        if (n > k or host) and (not sounds or _joins(own, _channel(t))):          # (two that cannot be one: it keeps what it did itself)
+            own = _channels_joined(own, _channel(t), sounds)
     return own
 
 
@@ -3515,8 +3516,8 @@ def _does(t):
 
 def _noted(level):
     """The dict with "given_back": {track id: what _given_back() changed of that track of the level}, for _take_back(): {"for": [the ids of
-    the groups that were deleted], "was": _does() before, "now": and after}. The compound that holds the tracks, so an undo takes it along;
-    not in a file (project.save): what is on the clipboard is not from there."""
+    the groups that were deleted], "was": _does() before, "now": and after, None when it was the group's own and went with it, 獨奏 too}. The compound
+    that holds the tracks, so an undo takes it along; not in a file (project.save): what is on the clipboard is not from there."""
     return (level.get("compounds") or {}).get(level.get("active_timeline"), level)
 
 
@@ -3542,6 +3543,10 @@ def _take_back(level, g, copied, was, others):
             if alone:
                 t["solo"] = True
             del notes[x["id"]]
+    for tid in [tid for tid, note in notes.items() if note["now"] is None and copied in note["for"]]:
+        del notes[tid]
+        if not _heard(c for c in t["clips"] if c is not g):
+            t["solo"] = True
 
 
 @contextmanager
@@ -3568,7 +3573,10 @@ def _given_back(level, root=None, apart=False):
     gone = [] if apart else [(holder, t, g) for holder, t, g in groups.values()
                              if project.ref_of(g) not in shown and not any(c["id"] == g["id"] for c in t["clips"])]
     given, soloed = [], []                                       # (soloed: (the groups it was in, the track that is soloed for it))
-    for path, clips, homes, wait in lent:
+    def later(one):                                              # (after one a sound was on; a group shown more than once: as on the track it was made on)
+        _, t, g = one[0][0]
+        return not one[1], t.get("made_for") != g["id"] and not any(ct.get("home") == t["id"] for ct in (g.get("compound") or g)["tracks"])
+    for path, clips, homes, wait in sorted(lent, key=later):
         if project.ref_of(path[-1][2]) in shown or any(i in ids for i in clips):          # (it is there; its clips are, with what it did)
             continue
         back = []
@@ -3596,18 +3604,44 @@ def _given_back(level, root=None, apart=False):
         if t.get("made_for") == g["id"] and _free(level, t) and not _channel(t) and any(x is t for x in holder):
             holder.remove(t)
     for t, had in before if not apart else ():
-        if _does(t) != had and any(x is t for x in level["tracks"]):
-            _noted(level).setdefault("given_back", {})[t["id"]] = {"for": sorted({g["id"] for path, _, homes, _ in lent for _, _, g in path if g["id"] not in ids
-                                                     and (path[0][1] is t or any(home is t for _, home, *_ in homes))}), "was": had, "now": _does(t)}
+        there, back = any(x is t for x in level["tracks"]), [g for groups, _ in soloed for g in groups]
+        of = {g["id"] for path, _, homes, _ in lent for _, _, g in path if g["id"] not in ids
+              and (path[0][1] is t or any(home is t for _, home, *_ in homes))}
+        if _does(t) != had if there else had.get("solo") and not any(path[0][1] is t and any(path[0][2] is g for g in back) for path, *_ in lent):
+            _noted(level).setdefault("given_back", {})[t["id"]] = {"for": sorted(of), "was": had, "now": _does(t) if there else None}
 
 
-def _channels_joined(inner, outer):
-    """Two tracks' _channel() one after the other, as one: the sound goes through inner's, then through outer's."""
+def _balance(pan):
+    """A 聲像 as an effect, 左右平衡: that does just the same to the sound, keyframes too. (Its id says what it does: made twice of the same
+    it is the same.)"""
+    keyed = curves.is_animated(pan)
+    of = json.dumps([k[1:] for k in pan["keys"]] if keyed else pan)
+    e = soundfx.new_effect("balance", "e" + hashlib.md5(of.encode()).hexdigest()[:8])
+    e["params"]["bal"] = dict(pan, keys=[[k[0], k[1] * 100, k[2], k[3] * 100, k[4], k[5] * 100] for k in pan["keys"]]) if keyed else pan * 100
+    return e
+
+
+def _channels_joined(inner, outer, sounds=True):
+    """Two tracks' _channel() one after the other, as one: the sound goes through inner's, then through outer's. Of two 聲像 inner's is an
+    effect then (_balance). Refused when it cannot be just the same (_joins). sounds: whether there is one that goes through them (a group of
+    pictures: none is changed, and nothing refused, for it)."""
+    if sounds and not _joins(inner, outer):
+        raise EditError(tr("群組裡外的推桿都有動畫，沒辦法合成一樣的：先拿掉其中一邊的關鍵幀"))
     out = dict(outer, **inner)
     if "gain" in inner and "gain" in outer:
-        out["gain"] = _gains_product(inner["gain"], outer["gain"])
-    if "sound_effects" in inner and "sound_effects" in outer:
-        out["sound_effects"] = inner["sound_effects"] + outer["sound_effects"]
+        out["gain"] = _gains_product(inner["gain"], outer["gain"], sounds)
+    chain = list(inner.get("sound_effects", ()))
+    if sounds and "pan" in inner and "pan" in outer:
+        out["pan"] = outer["pan"]
+        chain.append(_balance(inner["pan"]))
+    chain += outer.get("sound_effects", ())
+    if chain:
+        ids = set()
+        for n, e in enumerate(chain):                              # (each has an id of its own in a chain: the engine goes by it)
+            if e["id"] in ids:
+                chain[n] = e = dict(e, id=e["id"] + next(x for x in map(str, range(2, 99)) if e["id"] + x not in ids))
+            ids.add(e["id"])
+        out["sound_effects"] = chain
     if "muted" in inner and "muted" in outer:
         a, b = inner["muted"], outer["muted"]
         if curves.is_animated(a) and curves.is_animated(b):
@@ -3617,13 +3651,13 @@ def _channels_joined(inner, outer):
     return out
 
 
-def _channel_out(level, track, but=()):
-    """What is done to the sound of a clip on `track` by it and the tracks the groups round it are on, in the level's time; but: not
+def _channel_out(level, track, c, but=()):
+    """What is done to the sound of clip c on `track` by it and the tracks the groups round it are on, in the level's time; but: not
     by these (tracks)."""
-    out = {}
+    out, sounds = {}, _sounds_in([{"clips": [c]}])
     while True:
         if not any(track is x for x in but):
-            out = _channels_joined(out, _channel(track))
+            out = _channels_joined(out, _channel(track), sounds)
         g = group_of(level, track)
         if g is None:
             return out
@@ -3740,8 +3774,13 @@ def _shown_beside(root, tracks, g):
 
 
 def _joins(inner, outer):
-    """Whether _channels_joined() is just what the two do one after the other (not of two pans, nor of two faders that both move)."""
-    return not ("pan" in inner and "pan" in outer or all(curves.is_animated(x.get("gain")) for x in (inner, outer)))
+    """Whether _channels_joined() can be just what the two do one after the other: not of two faders that both move at a time, one of them
+    not in a straight line (_product), nor of two 靜音 with keyframes that go on by themselves."""
+    a, b = inner.get("gain"), outer.get("gain")
+    if curves.is_animated(a) and curves.is_animated(b) and _product(a, b) is None:
+        return False
+    a, b = inner.get("muted"), outer.get("muted")
+    return not (curves.is_animated(a) and curves.is_animated(b) and (a.get("extrap") or b.get("extrap")))
 
 
 def _off_its_track(root, level, holder, g, leaving=(), back=True):
@@ -3758,9 +3797,9 @@ def _off_its_track(root, level, holder, g, leaving=(), back=True):
     if inner:
         own = _in_content(_channel(t), g)
         tracks = [x for x in holder if any(project.ref_of(k) == kid for k in x["clips"])]
-        if _shown_beside(root, tracks, g) or not all(_joins(x, own) for x in was.values()) \
-                or any(_in_content(_channel(x), k) != own for x in tracks for k in x["clips"] if project.ref_of(k) == kid):
+        if _shown_beside(root, tracks, g) or any(_in_content(_channel(x), k) != own for x in tracks for k in x["clips"] if project.ref_of(k) == kid):
             return False
+        was_joined = {i: _channels_joined(x, own) for i, x in was.items()}                      # (refused before anything changes)
     for x in tracks:
         mine = [k for k in x["clips"] if project.ref_of(k) == kid]
         if inner and not _fed(level, x) and all(any(k is m for m in mine) or id(k) in leaving for k in x["clips"]):
@@ -3777,7 +3816,7 @@ def _off_its_track(root, level, holder, g, leaving=(), back=True):
             x.pop("solo", None)
     for ct in inner:
         _clear_channel(ct)
-        ct.update(_channels_joined(was[ct["id"]], own))
+        ct.update(was_joined[ct["id"]])
     return bool(inner)
 
 
@@ -3791,7 +3830,8 @@ def _on_its_track(root, level, holder, g):
             or not _free(level, old) and bool(old.get("solo")) != stood["solo"] or inner and _shown_beside(root, [t], g):
         return
     own = _in_content(_channel(old), g)
-    if any(ct["id"] not in stood["was"] or _channels_joined(stood["was"][ct["id"]], own) != _channel(ct) for ct in inner) \
+    if any(ct["id"] not in stood["was"] or not _joins(stood["was"][ct["id"]], own)
+           or _channels_joined(stood["was"][ct["id"]], own) != _channel(ct) for ct in inner) \
             or any(project.ref_of(k) != g["compound_id"] or free_range(old, k["start_us"], end(k)) is None for k in t["clips"]):
         return
     for ct in inner:
@@ -3899,7 +3939,7 @@ def _ungroup(root, level, group_id):
         if home is not None and room(home) and (not loud or _takes(level, home, own, alone, t)):
             a, b = sorted((holder.index(home), holder.index(t)))
             if ct["kind"] == "audio" or holder.index(home) >= low and all(free_range(x, k["start_us"], end(k)) is not None for x in
-                                                                          holder[a:b + 1] if x is not home for k in ct["clips"]):
+                                                                          holder[a:b + 1] if x is not home and x["kind"] != "audio" for k in ct["clips"]):
                 dst = home                                       # (nothing it was over is over it there)
                 if loud:
                     _hand_over(level, home, own, alone)
@@ -3962,7 +4002,7 @@ def move_out_of_group(root, level, clip_ids):
     spaces = {id(c): _space(level, t, every[c["id"]]) for t, c in picked}    # (refused before anything changes)
     left = [g for t, c in picked if _heard([c]) for g in _groups_around(level, t)]
     dark = {id(c) for t, c in picked if t["kind"] != "audio" and _unseen(level, t)}
-    own = {id(c): _channel_out(level, t) if _heard([c]) else {} for t, c in picked}
+    own = {id(c): _channel_out(level, t, c) if _heard([c]) else {} for t, c in picked}
     host = {id(c): _outermost(level, t) for t, c in picked}
     out = []
     for t, c in picked:
@@ -4028,16 +4068,76 @@ def _retime_channel(h, from_us, rate, to_us):
             k[2], k[4] = k[2] / rate, k[4] / rate
 
 
-def _gains_product(a, b):
-    """Two gains as one, either with keyframes (both: straight lines between the points of the two)."""
+def _gains_product(a, b, exact=True):
+    """Two gains as one, either with keyframes. Both: just their product when that can be a curve (_product; exact), else straight lines
+    between the points of the two."""
     if not curves.is_animated(a):
         a, b = b, a
     if not curves.is_animated(a):
         return float(a) * float(b)
     if not curves.is_animated(b):
-        return {"keys": [[k[0], k[1] * b, k[2], k[3] * b, k[4], k[5] * b] for k in a["keys"]]}
-    return {"keys": [[t, curves.value(a, t) * curves.value(b, t), 0.0, 0.0, 0.0, 0.0]
-                     for t in sorted({k[0] for p in (a, b) for k in p["keys"]})]}
+        return dict(a, keys=[[k[0], k[1] * b, k[2], k[3] * b, k[4], k[5] * b] for k in a["keys"]])
+    return exact and _product(a, b) or {"keys": [[t, curves.value(a, t) * curves.value(b, t), 0.0, 0.0, 0.0, 0.0]
+                                       for t in sorted({k[0] for p in (a, b) for k in p["keys"]})]}
+
+
+def _piece(p, t0, t1):
+    """What gain p (with keyframes) is from t0 to t1, no key between them: the four points [(t, value)] of its curve there."""
+    keys = p["keys"]
+    if t1 <= keys[0][0] or t0 >= keys[-1][0]:
+        return [(t0 + (t1 - t0) * i / 3, float(curves.value(p, t0))) for i in range(4)]
+    a, b = next((a, b) for a, b in zip(keys, keys[1:]) if a[0] <= t0 and t1 <= b[0])
+    pts = [(a[0], a[1]), (a[0] + a[4], a[1] + a[5]), (b[0] + b[2], b[1] + b[3]), (b[0], b[1])]
+    if not any((a[4], a[5], b[2], b[3])):                          # (a straight line)
+        pts = [(a[0] + (b[0] - a[0]) * i / 3, a[1] + (b[1] - a[1]) * i / 3) for i in range(4)]
+    mix = lambda u, v, s: (u[0] + (v[0] - u[0]) * s, u[1] + (v[1] - u[1]) * s)
+
+    def cut(pts, s):                                               # (de Casteljau: the part before s, the part after it)
+        first, last = [pts[0]], [pts[-1]]
+        while len(pts) > 1:
+            pts = [mix(u, v, s) for u, v in zip(pts, pts[1:])]
+            first.append(pts[0])
+            last.append(pts[-1])
+        return first, last[::-1]
+    if t1 < b[0]:
+        pts = cut(pts, curves._solve(*(x for x, _ in pts), t1))[0]
+    if t0 > a[0]:
+        pts = cut(pts, curves._solve(*(x for x, _ in pts), t0))[1]
+    return pts
+
+
+def _product(a, b):
+    """Two gains with keyframes as one that is just their product, at any time, or None when no curve is. Where one of them stays as it is
+    the other's curve is only made higher or lower. Two that move in straight lines, or as such a product does, are a polynomial of the time:
+    a curve with its handles at a third of the way is one of the third degree."""
+    if any(p.get("extrap") or any(x[0] >= y[0] for x, y in zip(p["keys"], p["keys"][1:])) for p in (a, b)):
+        return None                                                # (it goes on by itself, or jumps)
+    times = sorted({k[0] for p in (a, b) for k in p["keys"]})
+    keys = [[t, curves.value(a, t) * curves.value(b, t), 0.0, 0.0, 0.0, 0.0] for t in times]
+    for k, n in zip(keys, keys[1:]):
+        t0, w = k[0], n[0] - k[0]
+        x, y = _piece(a, t0, n[0]), _piece(b, t0, n[0])
+        still = lambda pts: all(abs(v - pts[0][1]) < 1e-9 for _, v in pts)
+        even = lambda pts: all(abs(t - t0 - w * i / 3) < 1.0 for i, (t, _) in enumerate(pts))
+        if still(x) or still(y):
+            pts, by = (y, x[0][1]) if still(x) else (x, y[0][1])
+            pts = [(t, v * by) for t, v in pts]
+        elif even(x) and even(y):
+            c = [0.0] * 7
+            powers = [(p0, 3 * (p1 - p0), 3 * (p0 - 2 * p1 + p2), p3 - p0 + 3 * (p1 - p2)) for p0, p1, p2, p3 in ([v for _, v in pts] for pts in (x, y))]
+            for i, u in enumerate(powers[0]):
+                for j, v in enumerate(powers[1]):
+                    c[i + j] += u * v
+            if any(abs(v) > 1e-9 for v in c[4:]):
+                return None
+            pts = list(zip((t0 + w * i / 3 for i in range(4)), (c[0], c[0] + c[1] / 3, c[0] + 2 * c[1] / 3 + c[2] / 3, sum(c[:4]))))
+        else:
+            return None
+        rise = pts[3][1] - pts[0][1]
+        if even(pts) and all(abs(v - pts[0][1] - rise * i / 3) < 1e-9 for i, (_, v) in enumerate(pts)):
+            continue                                               # (a straight line, as keys without handles are)
+        k[4:6], n[2:4] = [pts[1][0] - t0, pts[1][1] - pts[0][1]], [pts[2][0] - n[0], pts[2][1] - pts[3][1]]
+    return {"keys": keys}
 
 
 def _named(obj, kid):
@@ -4552,7 +4652,7 @@ def move_into_group(root, level, clip_ids, group_id, track_id=None, start_us=Non
     loud = [(t, c) for t, c in picked if _heard([c])]
     paths = [[t] + [find(level, x["id"])[0] for x in _groups_around(level, t)] for t, _ in loud]
     fresh = [x for x in over if not all(any(x is y for y in path) for path in paths)]     # (what these do is not done to all of them yet)
-    sound = {id(c): _channel_out(level, t, over[len(fresh):]) for t, c in loud}            # (the others go on doing it)
+    sound = {id(c): _channel_out(level, t, c, over[len(fresh):]) for t, c in loud}            # (the others go on doing it)
     for own in sound.values():
         _retime_channel(own, g0, 1.0, ss)
     held = False
