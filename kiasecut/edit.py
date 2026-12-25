@@ -839,11 +839,10 @@ def _shown(root, clips, but=()):
     return out
 
 
-def _shown_by_others(root, new):
-    """The ids of the compounds that are shown without the clips `new`: on a timeline, or in a compound of its own. (One that is only in
-    the content of a group that was deleted, or cut, is not: nothing shows that.)"""
-    own = [comp for comp in root["compounds"].values() if comp.get("canvas") != "parent"]
-    return set(_shown(root, [c for comp in own for t in project.all_tracks(comp["tracks"], inline=False) for c in t["clips"]], new))
+def _shown_by_others(root, new, levels):
+    """The ids of the compounds that are shown on these levels (timelines, compounds: what holds their tracks), at any depth, without the
+    clips `new`."""
+    return set(_shown(root, [c for lvl in levels for t in project.all_tracks(lvl["tracks"], inline=False) for c in t["clips"]], new))
 
 
 def _settle_homes(root, new, others, was, elsewhere):
@@ -947,11 +946,13 @@ def paste_clips(root, level, payload, at_us, own=False):
             c.pop("parent")
     project.link(root)
     lent = any("home" in t for kid in _shown(root, new) for t in root["compounds"][kid]["tracks"])
-    others = _shown_by_others(root, new) if lent else set()
-    if lent:
+    others = set()
+    if lent:                                             # (in a compound of its own it may be put on a timeline yet: that one has it too)
+        others = _shown_by_others(root, new, [comp for comp in root["compounds"].values() if comp.get("canvas") != "parent"])
         _settle_homes(root, new, others, was, elsewhere)
+        there = _shown_by_others(root, new, [level, *(tl for _, tl in project.timelines(root))])     # (as _given_back sees it)
         for item, c in zip(payload["items"], new):
-            _take_back(level, c, item["clip"]["start_us"], others)
+            _take_back(level, c, item["clip"]["start_us"], there)
     if own:
         for c in new:
             if project.is_group(c) and c.get("compound_id"):
@@ -3500,8 +3501,8 @@ def _homeward(ct, path):
 
 def _take_back(level, g, was_us, others):
     """Group g was pasted, copied when it began at was_us: what _given_back() gave the tracks its clips came from as it was deleted since is
-    in the group again - they let go of it, or the group would go through it twice. Nothing was given back for what other clips show
-    (others: the ids of the compounds): a track that does the same does it of its own."""
+    in the group again - they let go of it, or the group would go through it twice. Nothing was given back for what other clips
+    show, on the level or a timeline (others: the ids of the compounds): a track that does the same does it of its own."""
     t = find(level, g["id"])[0]
     for ct, path in _in_groups(level):
         k, home = next(iter(_homeward(ct, path)[-1:]), (1, None))

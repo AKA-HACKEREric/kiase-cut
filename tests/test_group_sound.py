@@ -733,6 +733,45 @@ class GroupSound(unittest.TestCase):
                 how(p, g)
                 self.assertEqual(self.does(p), was)
 
+    def test_copied_deleted_and_pasted_with_a_compound_in_it(self):
+        """A group made a compound clip, in a group: that one's content is a compound of its own, but nothing shows it any more once the
+        group is deleted - the settings were given back, and are taken again."""
+        p, _ = self.pair()
+        for _ in range(2):
+            g = edit.make_group(p, p, [next(c["id"] for t in p["tracks"] for c in t["clips"])])
+        edit.set_canvas(p, g["compound_id"], True)
+        project.link(p)
+        h = edit.make_group(p, p, [g["id"]])
+        held = edit.copy_clips(p, [h["id"]])
+        edit.delete_many(p, [h["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+        new = edit.paste_clips(p, p, held, 0)[0]
+        self.assertFalse(any(self.does(p)), "pasted")
+        edit.delete_many(p, [new["id"]])
+        self.assertEqual(self.does(p), [{}, self.ON])
+
+    def test_in_a_compound_that_is_on_no_timeline(self):
+        """The open level counts, wherever it is: copied, deleted and pasted there the settings are taken again, copied only they are not."""
+        p, _ = self.pair()
+        level = p["compounds"][edit.add_compound(p)]
+        level["tracks"] = [{"id": "t0", "kind": "video", "name": "video 1", "clips": [self.clip("w", self.low, "video")]},
+                           {"id": "t1", "kind": "audio", "name": "audio 1", "clips": [self.clip("b", self.high)], **self.ON}]
+        project.link(p)
+        g = edit.make_group(p, level, ["w", "b"])
+        edit.track_by_id(level, "t1").update(self.ON)                 # (its own again, by hand)
+        for how in (lambda: edit.duplicate_clips(p, level, [g["id"]]), lambda: edit.duplicate_moved(p, level, [g["id"]], 3 * S),
+                    lambda: edit.paste_clips(p, level, edit.copy_clips(level, [g["id"]], p), 5 * S)):
+            new = how()
+            self.assertEqual(self.does(level), [{}, self.ON])
+            edit.delete_many(level, [c["id"] for c in new])
+        edit.track_by_id(level, "t1").pop("gain")
+        edit.track_by_id(level, "t1").pop("muted")
+        held = edit.copy_clips(level, [g["id"]], p)
+        edit.delete_many(level, [g["id"]])
+        self.assertEqual(self.does(level), [{}, self.ON])
+        edit.paste_clips(p, level, held, 0)
+        self.assertEqual(self.does(level), [{}, {}])
+
     def test_copied_inside_a_group(self):
         """Alt and dragged there: the copies go into that group, whatever level that is of."""
         p, g = self.pair()
