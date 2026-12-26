@@ -18,6 +18,9 @@ track    {id, kind: video | audio, name, clips: [clip],      (video: any picture
                      multiplies the track's sound; a reference (參考) track shows and sounds
                      only while its level is edited, in the editor's preview - not in an
                      export, nor where its timeline or compound is used (level_tracks())
+                     home: in a group, the id of the track its clips came from; made_for: the id of the group the track
+                     was made for (edit.make_group, for edit.ungroup); stood: which one that group was on before, and what the tracks
+                     in it did then (edit._off_its_track, for edit._on_its_track)
 clip     {id, type: image | video | audio | text | compound, name,
           start_us, duration_us, source_start_us,
           media: {path, width, height, duration_us}         image / video / audio
@@ -456,6 +459,8 @@ def save(p, path):
     root = os.path.dirname(os.path.abspath(path))
     _note_name(path)
     data = stamp_version(json.loads(dumps(p)))            # a private copy to rewrite
+    for comp in (data.get("compounds") or {}).values():
+        comp.pop("given_back", None)                      # (edit._noted: only for what is on the clipboard now)
     _map_paths(data, lambda s: to_rel(s, root))
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:

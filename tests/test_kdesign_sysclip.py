@@ -230,6 +230,18 @@ class KeptTests(Base):
         self.assertEqual([it["clip"]["name"] for it in got["clips"]["items"]], ["上", "下"])     # (the top track's first)
         self.assertEqual([it["clip"]["name"] for it in p["items"]], ["下", "上"])               # (KiaseCut's own: as it was)
 
+    def test_only_what_was_copied_goes_out(self):
+        clip = lambda n, t: {"id": n, "type": "text", "name": n, "start_us": t, "duration_us": 1, "text": {"content": n}}  # noqa: E731
+        p = project.new(640, 360, 30.0)
+        p["tracks"] = [{"id": "t0", "kind": "video", "name": "v", "clips": [clip("copied", 0), clip("left", 5)]}]
+        project.link(p)
+        held = edit.copy_clips(p, ["copied"])
+        self.assertIs(held["from"][0], p)                                       # (KiaseCut's own paste asks which project it was)
+        data = sysclip.from_kiasecut(held, (640, 360))
+        self.assertIn(b"copied", data)
+        self.assertNotIn(b"left", data)
+        self.assertEqual(sorted(sysclip.from_json(data)["clips"]), ["anchor_us", "compounds", "items", "live"])
+
     def test_sounds_and_videos_inside_kiasecut_s_groups_are_left_out(self):
         clip = lambda n, kind: {"id": n, "type": kind, "name": n, "start_us": 0, "duration_us": 1}  # noqa: E731
         p = {"kind": "layers", "source": sysclip.KIASECUT, "clips": {

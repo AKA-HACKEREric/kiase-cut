@@ -929,22 +929,23 @@ class Timeline(_Surface):
         return sum(1 + self.extra_lanes(ct) for ct in g["tracks"])
 
     def lanes(self, i):
-        """[{group, track, y, h, abs0, lo, hi}] of row i's open groups (nested ones too): each group's
+        """[{group, track, y, h, abs0, lo, hi, inside}] of row i's open groups (nested ones too; inside: the ids of the group and of those round it): each group's
         tracks, top one first, each followed by the lanes of the open groups on it; abs0 is
         where the group's content time 0 is on the timeline, lo - hi the part of it the group shows."""
         out, lh = [], self.lane_h()
         if not self.open_groups:
             return out
 
-        def walk(g, y, at):                              # at: where g starts on the timeline
+        def walk(g, y, at, inside=()):                   # at: where g starts on the timeline
+            inside = (g["id"], *inside)
             abs0 = at - g.get("source_start_us", 0)
             for ct in reversed(g["tracks"]):
-                out.append({"group": g, "track": ct, "y": y, "h": lh, "abs0": abs0, "lo": at, "hi": at + g["duration_us"]})
+                out.append({"group": g, "track": ct, "y": y, "h": lh, "abs0": abs0, "lo": at, "hi": at + g["duration_us"], "inside": inside})
                 y += lh
                 sub = 0
                 for k in ct["clips"]:
                     if self.is_open(k):
-                        walk(k, y, abs0 + k["start_us"])
+                        walk(k, y, abs0 + k["start_us"], inside)
                         sub = max(sub, self.group_lanes(k))
                 y += sub * lh
         for c in self.rows[i]["clips"]:
@@ -3759,8 +3760,9 @@ class Timeline(_Surface):
             menu.addAction(tr("新增音訊軌道"), lambda: self.trackAction.emit("add:audio", ""))
             menu.exec(global_pos)
             return
+        lane = None
         if c is None:                                    # (a clip on an open group's lane)
-            c = self._lane_hit(QPointF(pos))[1]
+            lane, c, _ = self._lane_hit(QPointF(pos))
         menu = Menu(self)
         if pos.x() < self.header_w:
             track = self.rows[row]
@@ -3834,7 +3836,9 @@ class Timeline(_Surface):
                 head = [(tr("摺疊群組") if self.is_open(c) else tr("展開群組"), "fold"), (tr("解散群組"), "ungroup"),
                         (tr("設為獨立（不再共用）"), "unique"),
                         (tr("✓ 最下面的物件當遮罩") if m.get("on") else tr("最下面的物件當遮罩"), "group_matte"),
-                        (tr("✓ 中心點跟隨最下層物件") if c.get("anchor") else tr("中心點跟隨最下層物件"), "group_anchor")]
+                        (tr("✓ 中心點跟隨最下層物件") if project.group_anchor(c) else tr("中心點跟隨最下層物件"), "group_anchor")]
+                if edit.muted_inside(self.proj, [c["id"]]):
+                    head.append((tr("取消群組裡的靜音"), "group_unmute"))
                 if m.get("on"):
                     head.append((tr("✓ 反轉遮罩") if m.get("invert") else tr("反轉遮罩"), "group_invert"))
                 items = head + [None] + items
@@ -3890,9 +3894,12 @@ class Timeline(_Surface):
             if sel or c:                                         # 移入群組: one of the level's groups
                 skip = {k["id"] for g in sel for k in [g] + list(project.walk_clips(g.get("tracks") or []))}
                 every = edit.abs_starts(self.proj)
+                if c is not None and lane is not None:       # (the one it was picked on, when the group is shown more than once)
+                    every[c["id"]] = int(lane["abs0"] + c["start_us"])
+                inside = "".join("<" + i for i in lane["inside"]) if lane is not None else ""
                 starts = [every[k["id"]] for k in sel or [c]]
                 span = (min(starts), max(s + k["duration_us"] for s, k in zip(starts, sel or [c])))
-                group_menu(menu, self.proj, skip, lambda g: self.clipAction.emit("into:" + g, c["id"]),
+                group_menu(menu, self.proj, skip, lambda g: self.clipAction.emit("into:" + g + inside, c["id"]),
                            span, lambda us: time_text(us, self.fps, self.timebase))
         else:                                          # a free spot on a track
             shortcuts.hint(menu.addAction(tr("貼上到播放頭"), lambda: self.clipAction.emit("paste", "")), "edit.paste")

@@ -11,9 +11,11 @@ whose process then crashed is told apart ("ok, crashed at exit") from one that f
   -t SECONDS     a file that has not ended after this long is stopped and counted as hung (default 300)
   -j JOBS        how many files run at once (default 1)
   --shard K/N    run only the K-th of N about equally long parts (1-based; the times in tests/test_durations.json share them out,
-                 `--durations` on a full run brings them up to date - not needed for a new test, which counts as 60 s)
+                 `tools/test_report.py --durations` brings them up to date from CI's reports - not needed for a new test, which
+                 counts as 60 s)
   --ci           leave out the files tests/ci_skip.txt names (what a machine without a GPU, Blender, ... cannot run)
-  --json OUT     write every file's result to OUT (tools/test_report.py puts several of them together)
+  --json OUT     write every file's result to OUT (tools/test_report.py puts several of them together); "times" of a file has the
+                 seconds of each of its tests, setUp and tearDown with them (needs Python 3.12; none for a file that hung or crashed half way)
   --summary FILE add a Markdown summary to FILE (on GitHub Actions: $GITHUB_STEP_SUMMARY)
   --durations    rewrite tests/test_durations.json from this run's times
 
@@ -68,6 +70,22 @@ def skipped_tests(text):
     return [(m.group(1), m.group(2)) for m in re.finditer(r"^(\w+) \([\w.]+\)[^\n]*?\.\.\. skipped '(.*)'$", text, re.M)]
 
 
+def take_times(text):
+    """(text without the table of durations, {"Class.test_name": seconds}): what unittest --durations and pytest --durations added.
+    (Taken out: it stands between a failure and the end of the output, which is what tail() shows.)"""
+    times = {}
+    block = re.search(r"^Slowest test durations\n-+\n(.*?)(?=^-{70}\nRan )", text, re.M | re.S)
+    if block:
+        for secs, name in re.findall(r"^([\d.]+)s +\w+ \(([\w.]+)\)", block.group(1), re.M):
+            times[".".join(name.split(".")[-2:])] = float(secs)
+        return text[:block.start()] + text[block.end():], times
+    line = r"^([\d.]+)s (?:setup|call|teardown) +\S+?\.py::(\S+)\n"
+    for secs, name in re.findall(line, text, re.M):           # (pytest: its three parts apart)
+        name = name.replace("::", ".")
+        times[name] = round(times.get(name, 0.0) + float(secs), 3)
+    return re.sub(r"^=+ slowest durations =+\n", "", re.sub(line, "", text, flags=re.M), flags=re.M), times
+
+
 def uses_pytest(name):
     """A file written for pytest (plain `def test_...` functions, no unittest) is run by pytest."""
     with open(os.path.join(TESTS, name + ".py"), encoding="utf-8") as f:
@@ -81,8 +99,9 @@ def run_one(name, timeout):
                PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""),
                PYTHONFAULTHANDLER="1")       # (a crash says where: "exit -11" alone gave nothing to go on)
     pytest = uses_pytest(name)
-    cmd = [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", f"tests/{name}.py"] if pytest else \
-        [sys.executable, "-m", "unittest", "-v", f"tests.{name}"]
+    cmd = [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", "--durations=0", "--durations-min=0",
+           f"tests/{name}.py"] if pytest else \
+        [sys.executable, "-m", "unittest", "-v", *(["--durations", "0"] if sys.version_info >= (3, 12) else []), f"tests.{name}"]
     start = time.time()
     try:
         proc = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True,
@@ -91,13 +110,13 @@ def run_one(name, timeout):
         out = exc.stderr or b""
         out = out.decode("utf-8", "replace") if isinstance(out, bytes) else out
         return dict(name=name, status="hang", note=f"no end after {timeout} s", secs=time.time() - start, text=out, failed=[], skipped=[])
-    text = proc.stderr + proc.stdout
+    text, times = take_times(proc.stderr + proc.stdout)
     if pytest:
-        return run_pytest_result(name, proc, text, time.time() - start)
+        return dict(run_pytest_result(name, proc, text, time.time() - start), times=times)
     ran = re.search(r"^Ran (\d+) tests?", text, re.M)
     # (unittest's own last line, and no FAILED: a line of a test's output starting with "OK" made a failed file "ok, crashed at exit")
     passed = bool(re.search(r"^OK( \(.*\))?$", text, re.M)) and not re.search(r"^FAILED \(", text, re.M)
-    res = dict(name=name, secs=time.time() - start, text=text, failed=failed_tests(text), skipped=skipped_tests(text),
+    res = dict(name=name, secs=time.time() - start, text=text, failed=failed_tests(text), skipped=skipped_tests(text), times=times,
                tests=int(ran.group(1)) if ran else 0)
     if proc.returncode == 0:
         return dict(res, status="ok", note=ran.group(0) if ran else "")
@@ -138,13 +157,29 @@ def apply_known(res, known):
     return res
 
 
-def shard(names, k, n):
-    """The k-th (1-based) of n parts of names, about equally long by the times in test_durations.json (60 s for a file not in it)."""
+def read_durations():
+    """{test file: seconds} of tests/test_durations.json ({} when it is not there or not readable)."""
     try:
         with open(DURATIONS, encoding="utf-8") as f:
-            times = json.load(f)
+            return json.load(f)
     except (OSError, ValueError):
-        times = {}
+        return {}
+
+
+def save_durations(new):
+    """Bring tests/test_durations.json up to date with new ({test file: seconds}): a file not in new keeps its time, one that is no
+    longer in tests/ is left out."""
+    times = {n: s for n, s in {**read_durations(), **new}.items() if os.path.exists(os.path.join(TESTS, n + ".py"))}
+    tmp = DURATIONS + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(dict(sorted(times.items())), f, indent=0)
+        f.write("\n")
+    os.replace(tmp, DURATIONS)
+
+
+def shard(names, k, n):
+    """The k-th (1-based) of n parts of names, about equally long by the times in test_durations.json (60 s for a file not in it)."""
+    times = read_durations()
     parts = [[0.0, []] for _ in range(n)]
     for name in sorted(names, key=lambda x: (-times.get(x, 60), x)):
         part = min(parts, key=lambda p: p[0])
@@ -259,15 +294,7 @@ def main(argv):
         with open(summary, "a", encoding="utf-8") as f:
             f.write(summary_markdown(results, skipped, f"測試結果（第 {part} 份）" if part else "測試結果") + "\n")
     if durations:
-        try:
-            with open(DURATIONS, encoding="utf-8") as f:
-                times = json.load(f)
-        except (OSError, ValueError):
-            times = {}
-        times.update({r["name"]: round(r["secs"], 1) for r in results})
-        with open(DURATIONS, "w", encoding="utf-8") as f:
-            json.dump(dict(sorted(times.items())), f, indent=0)
-            f.write("\n")
+        save_durations({r["name"]: round(r["secs"], 1) for r in results})
     return 1 if bad else 0
 
 

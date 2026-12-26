@@ -63,6 +63,8 @@ from .curve_editor import CurveEditor
 from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
 from .. import scopes
+from .group_pivot_control import GroupPivotControl
+from .group_sound_control import GroupSoundControl
 from .layout_control import LayoutControl
 from .text_nodes import TextNodes
 from .track_control import TrackControl
@@ -1242,6 +1244,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.track_control = TrackControl(self, self.track_panel, self.preview)
         self.text_nodes = TextNodes(self, self.inspector)
         self.layout_control = LayoutControl(self, self.inspector)
+        self.group_pivot_control = GroupPivotControl(self, self.inspector)
+        self.group_sound = GroupSoundControl(self)
         self.record = RecordControl(self)
         self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
@@ -1290,6 +1294,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
 
         splash.step(68, "Starting the player")
         self.player = Player(self)
+        self._thumb_engine = None                          # reads the videos of the layers' small pictures (_thumb_video), once one is needed
         self.sound_meter = MeterWorker(lambda: self.proj, self.cache_dir, self)     # (聲音轉數值, measured behind the editing)
         self.sound_meter.changed.connect(self.on_sound_measured)
         self.thumb_waiting = {}                          # project file -> hand its thumbnail over to be drawn (draw_thumbnail)
@@ -2862,8 +2867,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return
         t = self.edge_us()
         sel = self.timeline.selected_clips()
-        starts = edit.abs_starts(self.container())
-        targets = [k for k in (sel and [self.placed(k, starts) for k in sel] or [k for track in self.container()["tracks"]
+        targets = [k for k in (sel and [self.placed(k) for k in sel] or [k for track in self.container()["tracks"]
                                                                        for k in track["clips"]])
                    if k["start_us"] < t < k["start_us"] + k["duration_us"]]
         if not targets:
@@ -2934,7 +2938,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         for a, text in zip(getattr(self, "_delete_actions", ()), texts):
             a.setText(tr(text))
 
-    def _delete(self, ripple):
+    def _delete(self, ripple, kept=False):
+        """kept: they are on the clipboard (edit.delete_many)."""
         if self.timeline.auto.delete_selected():             # 自動化線: the points picked
             return
         if self.timeline.picked_transition:                  # 轉場: its block is picked - it goes, the clips stay
@@ -2943,7 +2948,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if ripple and self.timeline.selected_clips():
             ids = [c["id"] for c in self.timeline.selected_clips()]
             self.timeline.selected_id = None
-            self.apply("波紋刪除", edit.ripple_delete, ids)
+            self.apply("波紋刪除", edit.ripple_delete, ids, kept)
             return
         if self.timeline.selected_tracks and not self.editing_static():     # tracks picked by their headers
             self.delete_tracks([t["id"] for t in self.timeline.rows if t["id"] in self.timeline.selected_tracks])
@@ -2951,7 +2956,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         ids = [c["id"] for c in self.timeline.selected_clips()]
         if ids:
             self.timeline.selected_id = None
-            self.apply("刪除" if len(ids) == 1 else tr("刪除 {n} 個片段").format(n=len(ids)), edit.delete_many, ids)
+            self.apply("刪除" if len(ids) == 1 else tr("刪除 {n} 個片段").format(n=len(ids)), edit.delete_many, ids, kept)
 
     def do_move_rows(self, d_rows):
         """Ctrl+Up / Ctrl+Down: the selected clips one track up (-1) or down (+1) the screen, at
@@ -2991,11 +2996,11 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if not self.proj or not ids:
             self.statusBar().showMessage(tr("先在時間軸上選取片段"), 3000)
             return
-        self.clipboard = edit.copy_clips(self.container(), ids)
+        self.clipboard = edit.copy_clips(self.container(), ids, self.proj)
         systempaste.mark_clips(self._layers_for_design(self.clipboard) if features.has_design() else None)
         self.statusBar().showMessage((tr("已剪下 {n} 個片段") if cut else tr("已複製 {n} 個片段")).format(n=len(ids)), 3000)
         if cut:
-            self.do_delete()
+            self._delete(habits.state["delete"] == "close", kept=True)
 
     def _layers_for_design(self, payload):
         """What KiaseDesign pastes of the clips just copied (payload: edit.copy_clips), as a function that makes it when
@@ -3338,10 +3343,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.inspector.set_path_choices(self.kept("paths", lambda: pathfollow.candidates(self.container()["tracks"])))
             self.inspector.set_look_choices(self.kept("looks", lambda: pathfollow.look_candidates(self.container()["tracks"])))
             self.inspector.set_parent_choices(self.parent_choices(self.timeline.selected_ids, self.timeline.selected_id))
-        starts = self.kept("starts", lambda: edit.abs_starts(self.container())) if self.proj else {}
         picked, t = self.timeline.selected_clips_primary_first(), self.playhead_us()
         times = self.key_times([c["id"] for c in picked])
-        clips = [self.placed(self.sync.holds.clip(c, times[c["id"]]), starts) for c in picked]
+        clips = [self.placed(self.sync.holds.clip(c, times[c["id"]])) for c in picked]
         if self.proj is not None:                            # (the lists the panels choose from, made once for all of them)
             images, videos, comps, tracks = self.mask_images(), self.mask_videos(), self.mask_compounds(), self.mask_tracks()
         if self.proj is not None and any(c.get("viz") for c in clips):       # (what an Audio Visualizer can listen to)
@@ -3482,6 +3486,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """A drag of the clip or its mask on the canvas: one edit (keyframed values get or
         edit their keyframe at the playhead)."""
         try:
+            if self.group_pivot_control.takes(cid, group, values):
+                self.group_pivot_control.dropped(cid, values)
+                return
             t = self.clip_time(cid)
             items = self.canvas_items(cid, group, values)
         except edit.EditError:                           # (the clip is gone - undone, deleted by a key - while it was dragged)
@@ -3565,6 +3572,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
 
     def on_preview_moves(self, moves):
         """Several clips dragged together on the canvas ({clip id: {x, y}}): one edit."""
+        self.sync.cancel("preview", but=moves)              # (dragged with them, but an 自動排版 places them: back to where it has them)
         times = self.clip_times(moves)
         if self.take_commit(self.move_items(moves), "preview"):
             return
@@ -3902,7 +3910,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def on_clip_action(self, action, cid):
         if action.startswith("into:"):                       # 移入群組 (the selection, or the clip)
             sel = [c["id"] for c in self.timeline.selected_clips() if c["type"] != "audio"]
-            self.move_into_group(sel if cid in sel else [cid], action[5:])
+            gid, *inside = action[5:].split("<")             # (the groups it was picked in, on their lanes: timeline._menu)
+            self.move_into_group(sel if cid in sel else [cid], gid, inside=inside)
             return
         if action.startswith("audio_stream:"):              # 音軌 (the selection's sound clips, or the clip)
             sel = [c["id"] for c in self.timeline.selected_clips() if c["type"] in ("audio", "video")]
@@ -4003,6 +4012,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.toggle_group_matte([cid])
         elif action == "group_anchor":
             self.toggle_group_anchor([cid])
+        elif action == "group_unmute":
+            self.group_sound.unmute(cid)
         elif action == "group_invert":
             self.toggle_group_matte([cid], "invert")
         elif action == "enter":
@@ -4459,7 +4470,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         level, t, out = self.container(), self.clip_time(cid), []
         c = self.sync.holds.clip(edit.find(level, cid)[1], t)
         for g, vals in (values.items() if group == "multi" else [(group, values)]):
-            if g == "transform":
+            if self.group_pivot_control.takes(cid, g, vals):
+                vals = self.group_pivot_control.numbers(cid, vals)
+            elif g == "transform":
                 vals = self.own_numbers(level, cid, t, vals)
                 holder = c.get("transform") or {}
                 vals = edit.with_linked_radius(holder, edit.with_linked_scale(holder, vals, t))
@@ -4603,8 +4616,11 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if not kids:
             return
         size = self.level_size()
-        self.apply_root("畫布：自己的大小" if own else "畫布：跟外層同一個",
-                        lambda root: [edit.set_canvas(root, k, own, size) for k in kids])
+        fn = lambda root: [edit.set_canvas(root, k, own, size) for k in kids]
+        if own:
+            self.layout_control.convert(N_("畫布：自己的大小"), kids, fn)
+        else:
+            self.layout_control.convert(N_("畫布：跟外層同一個"), kids, fn, leave=False)
 
     def do_deselect(self):
         """Ctrl+D: the clips (and tracks) picked on the timeline let go; with nothing picked, the in / out range (入出點) goes."""
@@ -4777,7 +4793,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.status.close()
         self.preview_lock.stop()
         self.player.shutdown()
-        if getattr(self, "_thumb_engine", None) is not None:
+        if self._thumb_engine is not None:
             self._thumb_engine.close()
         for th, _task in list(self.tasks):               # background work still running: let it end
             th.quit()

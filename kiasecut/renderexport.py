@@ -24,7 +24,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, videoreader, workspace
+from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, mltlib, project, render, soundfx, soundmeter, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -71,9 +71,9 @@ def needs_renderer(proj):
 
 def uses_mlt(spec):
     """Whether an export with these advanced settings (export()'s spec) can go through MLT:
-    MP4 / H.264 with the mixed sound, no transparency, no extra sound streams. Stem files
-    are written next to it by stems()."""
-    return (spec.get("format", formats.DEFAULT) == "mp4_h264" and spec.get("audio", True)
+    MP4 / H.264 with the mixed sound, no transparency, no extra sound streams - and there is
+    MLT (mltlib.ENABLED). Stem files are written next to it by stems()."""
+    return (mltlib.ENABLED and spec.get("format", formats.DEFAULT) == "mp4_h264" and spec.get("audio", True)
             and not spec.get("alpha") and not spec.get("multitrack"))
 
 
@@ -380,7 +380,7 @@ PROFILE_EVERY = 250
 
 class _Video:
     """The video pictures of a renderer of its own: video(path, us, w, h), streamed (videoreader.py), else one by one
-    from an engine of its own. fps: the view's; W, H: the size drawn at."""
+    from an engine of its own (where there is one: mltlib.ENABLED). fps: the view's; W, H: the size drawn at."""
 
     def __init__(self, fps, W, H):
         self.fps = fps
@@ -392,6 +392,8 @@ class _Video:
         img = self.readers.get(path, us, w, h)
         if img is not None:
             return img
+        if not mltlib.ENABLED:
+            raise RuntimeError(tr("讀不到影片畫面：{v}").format(v=os.path.basename(path)))
         if self.engine is None:
             from .client import EngineClient
             self.engine = EngineClient(self.cap_w, self.cap_h)

@@ -518,6 +518,7 @@ class Inspector(QWidget):
     liveCancelled = Signal()                        # a live preview (a colour being picked) was given up
     pathFollowChosen = Signal(object)               # id of the shape / path clip the clips follow, or None
     lookAtChosen = Signal(object)                   # id of the clip a 相機 object looks at, or None
+    pivotMiddleRequested = Signal(list)             # group ids: 中心點移到內容中央
     anchorGridRequested = Signal(int, int)          # the 錨點 9-grid: -1 / 0 / 1 along the clip's x, y (y down)
     alignRequested = Signal(str)                    # left / hcenter / right / top / vcenter / bottom
     speedChosen = Signal(list, float)               # clip ids, speed
@@ -564,6 +565,7 @@ class Inspector(QWidget):
         self.tracks = []                  # [(id, name)] tracks of the open level a 軌道 mask can use
         self.picture_of = lambda md: None  # the picture a drag carries (dropped on an image picker)
         self.layout_control = None         # the 自動排版 sections (layout_control.py; set by the window)
+        self.pivot_control = None          # 中心點移到內容中央 (group_pivot_control.py; set by the window)
         self.text_nodes = None             # the 文字節點 row (text_nodes.py; set by the window)
         self.component_of = lambda: None   # the component being edited (its content), or None
         self.expr_texts = {}              # {number prop: its expression} of the primary clip (表達式)
@@ -952,6 +954,8 @@ class Inspector(QWidget):
                            (("x", "y", N_("位置")), ("lay_x", "lay_y", N_("相對位置")), ("scale", "scale_y", N_("縮放")), ("anchor_x", "anchor_y", N_("錨點")),
                             ("pivot_x", "pivot_y", N_("中心點"))))
                 self._build_anchor_grid(form)
+                if c["type"] == "group":
+                    self._build_pivot_middle(form)
                 self._build_flip(form)
                 if parenting.can_bind(c):
                     form.addRow(section(tr("父子關係")))
@@ -2072,6 +2076,15 @@ class Inspector(QWidget):
                 grid.addWidget(b, gy + 1, gx + 1)
         grid.setColumnStretch(3, 1)
         form.addRow(tr("錨點位置"), box)
+
+    def _build_pivot_middle(self, form):
+        """中心點移到內容中央 (groups): what it turns and scales about goes to the middle of what is in it (grouppivot.py)."""
+        b = QPushButton(tr("中心點移到內容中央"))
+        if self.pivot_control is not None:                # (its tooltip)
+            b.installEventFilter(self.pivot_control)
+        b.clicked.connect(lambda: self._emit_now(self.pivotMiddleRequested))
+        self.widgets["pivot_middle"] = b
+        form.addRow("", b)
 
     def _build_light(self, form, c):
         """燈光: how strong and what colour; where it is (點光源) or the way it shines (平行光) are its 位置 / 旋轉."""

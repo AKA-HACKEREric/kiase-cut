@@ -137,6 +137,25 @@ class FreeTests(unittest.TestCase):
         b = document.picture(back, document.first_artboard(back), 640)
         self.assertLess(diff(a, b), 2.0)
 
+    def test_a_group_turns_about_the_middle_of_its_layers(self):
+        """... and its fingerprint has that in it: what is left alone is still written as the file had it."""
+        from kiasecut import canvasgeo
+        root, kid = document.demo()
+        path = self.out("a.free")
+        freefile.write(path, root, None)
+        root, src = freefile.read(path)
+        lvl = root["compounds"][document.artboard_ids(root)[0]]
+        groups = [c for c in project.walk_clips(lvl["tracks"]) if project.is_group(c)]
+        self.assertEqual(len(groups), 2)
+        for g in groups:
+            b = canvasgeo.layer_box(g, lvl["width"], lvl["height"], 0, 30.0)
+            l, r, t, bot = b.extents()
+            self.assertAlmostEqual(b.pivot_pt().x(), (l + r) / 2, delta=0.02)
+            self.assertAlmostEqual(b.pivot_pt().y(), (t + bot) / 2, delta=0.02)
+        again = self.out("b.free")
+        self.assertEqual(freefile.write(again, root, src), {})
+        self.assertEqual(list(pages(path).values()), list(pages(again).values()))
+
     def test_a_boolean_group_comes_back_as_one(self):
         root, kid = document.demo()
         got = self.out("bool.free")

@@ -36,7 +36,7 @@ import zipfile
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF
 from PySide6.QtGui import QImage, QTransform
 
-from kiasecut import assets, curves, edit, fonts, project, render, textlayout, textvars, vector
+from kiasecut import assets, curves, edit, fonts, grouppivot, project, render, textlayout, textvars, vector
 from kiasecut.i18n import tr
 from kiasecut.importers import lunacy
 
@@ -146,6 +146,9 @@ def read(path):
         edit.ROOTS.pop()
     project.link(root)
     assets.restore_project(root, document.media_dir())
+    for comp in root["compounds"].values():
+        if comp.get("canvas") != "parent":                   # (a group's content: reached through it)
+            grouppivot.place_made(root, comp["tracks"], comp["width"], comp["height"])
     _lock(root, src)
     _remember(root, src)
     return root, src

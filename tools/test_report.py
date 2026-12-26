@@ -1,18 +1,41 @@
 """Put the JSON results of several tools/run_tests.py runs (the CI shards) together into one summary.
 
     python tools/test_report.py results-*.json [--expect N] [--summary FILE]
+    python tools/test_report.py --durations RESULTS.json ...
 
 Exit code 1 when a file failed or hung (and is not in tests/known_failing.txt), or when fewer than N results came
-(a shard that was cancelled or timed out wrote none)."""
+(a shard that was cancelled or timed out wrote none).
+
+--durations makes no summary but brings tests/test_durations.json (what shares the files out over the shards) up to date: each
+file's time is the median over the results given, so give it those of a few CI runs (one machine can be a third slower than the
+next). `gh run download RUN -p "test-results-*" -D DIR` gets a run's. A failed or hung file's time says nothing and is not used."""
 import json
 import os
+import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_tests  # noqa: E402
 
 
+def durations(paths):
+    """{test file: seconds}, the median over the results in paths."""
+    secs = {}
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            for r in json.load(f)["results"]:
+                if r["status"] in ("ok", "ok-crash", "known"):
+                    secs.setdefault(r["name"], []).append(r["secs"])
+    return {name: round(statistics.median(s), 1) for name, s in secs.items()}
+
+
 def main(argv):
+    argv, update = run_tests.take(argv, "--durations", False)
+    if update:
+        times = durations(argv)
+        run_tests.save_durations(times)
+        print(f"{len(times)} files' times from {len(argv)} results")
+        return 0
     argv, expect = run_tests.take(argv, "--expect")
     argv, summary = run_tests.take(argv, "--summary")
     results, walls = [], []

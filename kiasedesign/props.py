@@ -28,7 +28,7 @@ from kiasecut.i18n import N_, tr
 from kiasecut.ui.effects_panel import EffectsPanel
 from kiasecut.ui.inspector import SpinBox
 from kiasecut.ui.layoutfields import LayerFields, LayoutFields
-from kiasecut.canvasgeo import Box
+from kiasecut.canvasgeo import layer_box
 
 from . import boardpaint, document, fontlist, options
 from .cards import GAP, Card, drawn_icon
@@ -1088,7 +1088,7 @@ class DesignPanel(QWidget):
         b = next((b for b in pv.visible_boxes() if b.clip["id"] == c["id"]), None)
         if b is None:
             lvl = self.win.session.level()
-            b = Box(c, lvl["width"], lvl["height"], 0)
+            b = layer_box(c, lvl["width"], lvl["height"], 0, float(self.win.session.root.get("fps") or document.FPS))
         return b
 
     def colours_used(self, clips):
@@ -1157,7 +1157,8 @@ class DesignPanel(QWidget):
                 self._fill_text(clips, lvl)
             b = self.box_of(c)
             tf = c.get("transform") or {}
-            vals = {"X": b.cx - b.w / 2, "Y": b.cy - b.h / 2, "W": b.w, "H": b.h, "rotation": tf.get("rotation", 0.0),
+            x, y, wide, high = b.frame()                    # (a group's: round what is in it)
+            vals = {"X": x, "Y": y, "W": wide, "H": high, "rotation": tf.get("rotation", 0.0),
                     "radius": (c.get("asset") or {}).get("radius", 0), "opacity": 100 * tf.get("opacity", 1.0)}
             paint = c.get("asset") or c.get("text") or {}
             f["blend"].setCurrentIndex(max(0, f["blend"].findData(c.get("blend", "normal"))))
@@ -1225,7 +1226,7 @@ class DesignPanel(QWidget):
         f = self.fields
         if clips:
             b = self.box_of(clips[0])
-            w, h, x, y = b.w, b.h, b.cx - b.w / 2, b.cy - b.h / 2
+            x, y, w, h = b.frame()
             paint = clips[0].get("asset") or clips[0].get("text") or {}
             col = hexof(paint.get("color", "#ffffff"))
             radius = (clips[0].get("asset") or {}).get("radius", 0)
@@ -1249,7 +1250,7 @@ class DesignPanel(QWidget):
         """The CSS of layer c (None: of the artboard the 匯出 tab shows) - what the CSS card says."""
         if c is not None:
             b = self.box_of(c)
-            w, h, x, y = b.w, b.h, b.cx - b.w / 2, b.cy - b.h / 2
+            x, y, w, h = b.frame()
             paint = c.get("asset") or c.get("text") or {}
             col = hexof(paint.get("color", "#ffffff"))
             radius = (c.get("asset") or {}).get("radius", 0)
@@ -1317,12 +1318,22 @@ class DesignPanel(QWidget):
         b = self.box_of(c)
         a = c.get("asset") or {}
         changes = []                                     # [(group, key, value)]
+        x, y, wide, high = b.frame()
         if key == "X":
-            changes.append(("transform", "x", b.x_at(v + b.w / 2)))
+            changes.append(("transform", "x", b.x_at(b.cx + v - x)))
         elif key == "Y":
-            changes.append(("transform", "y", b.y_at(v + b.h / 2)))
+            changes.append(("transform", "y", b.y_at(b.cy + v - y)))
+        elif key in ("W", "H") and project.is_group(c):
+            now = wide if key == "W" else high
+            if now < 1e-6 or v <= 0:                     # (nothing shows in it; a group cannot be nothing wide)
+                return
+            tf, k = c.get("transform") or {}, v / now
+            kx, ky = (k, k) if edit.linked(tf) else (k, 1.0) if key == "W" else (1.0, k)
+            changes += [("transform", n, tf.get(n, tf.get("scale", 1.0)) * f) for n, f in (("scale", kx), ("scale_y", ky))
+                        if n in tf or f != kx]
+            changes += [("transform", n, p) for n, p in b.sized(kx, ky).items()]
         elif key in ("W", "H"):
-            k = v / max(1e-6, b.w if key == "W" else b.h)
+            k = v / max(1e-6, wide if key == "W" else high)
             if a and "w" in a:
                 sc = (c.get("transform") or {}).get("scale", 1.0) or 1.0
                 changes.append(("asset", key.lower(), v / sc))

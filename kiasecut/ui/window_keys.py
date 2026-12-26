@@ -1,6 +1,6 @@
 """The main window's part for keyframes: added, moved, eased and baked, of one clip or of several at once. One of
 MainWindow's bases (main_window.py); it has no state of its own."""
-from .. import curves, edit, keybatch, parenting, project, rack
+from .. import curves, edit, keybatch, parenting, places, project, rack
 from ..i18n import N_, tr
 from .curve_editor import param_rows as curve_param_rows
 from .params import clip_name
@@ -23,27 +23,23 @@ class KeysWindow:
         times = self.key_times(ids)
         return self.apply_each(label, lambda lvl, cid, *a: fn(lvl, cid, *a, times[cid]), ids, *args)
 
-    def clip_time(self, cid, starts=None):
+    def clip_time(self, cid):
         """Playhead time relative to the start of clip cid (a group's clip: counted from where
-        it is on the timeline). starts: edit.abs_starts of the open level, when at hand."""
-        if starts is None and self.proj is not None:
-            starts = self.kept("starts", lambda: edit.abs_starts(self.container()))
-        s = starts.get(cid) if starts is not None else None
-        return edit.time_in(self.playhead_us(), s if s is not None else edit.abs_start(self.container(), cid), self.fps)
+        it is on the timeline - in the copy of the group the playhead is on, when it has some: places.py)."""
+        at = self.playhead_us()
+        s = self.kept("places", lambda: places.Places(self.container())).at(cid, at, self.fps) if self.proj is not None else None
+        return edit.time_in(at, s if s is not None else edit.abs_start(self.container(), cid), self.fps)
 
     def clip_times(self, ids):
         """{clip id: clip_time} for several clips (one pass over the level)."""
-        starts = self.kept("starts", lambda: edit.abs_starts(self.container()))
-        return {cid: self.clip_time(cid, starts) for cid in ids}
+        return {cid: self.clip_time(cid) for cid in ids}
 
-    def placed(self, c, starts=None):
+    def placed(self, c):
         """Clip c as the panels see it: a group's clip with its start on the timeline (a
-        shallow copy; its parameters are its own)."""
+        shallow copy; its parameters are its own), in the copy of the group the playhead is on."""
         if c is None:
             return None
-        if starts is None:
-            starts = self.kept("starts", lambda: edit.abs_starts(self.container()))
-        s = starts.get(c["id"])
+        s = self.kept("places", lambda: places.Places(self.container())).at(c["id"], self.playhead_us(), self.fps)
         return c if s is None or s == c["start_us"] else dict(c, start_us=s)
 
     def on_param_edited(self, ids, group, key, value):
@@ -144,17 +140,16 @@ class KeysWindow:
         if not ids:
             return {}
         level = self.container()
-        starts = self.kept("starts", lambda: edit.abs_starts(level))
         durs = self.kept("durations", lambda: {c["id"]: c["duration_us"] for t in project.all_tracks(level["tracks"]) for c in t["clips"]})
         ref = None
         for c in self.timeline.selected_clips_primary_first():
-            own = self.clip_time(c["id"], starts)
+            own = self.clip_time(c["id"])
             if 0 <= own <= c["duration_us"]:
                 ref = own
                 break
         out = {}
         for cid in ids:
-            own = self.clip_time(cid, starts)
+            own = self.clip_time(cid)
             dur = durs.get(cid)
             if dur is None:
                 out[cid] = own

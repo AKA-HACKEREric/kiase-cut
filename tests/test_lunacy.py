@@ -483,6 +483,21 @@ class StressTest(unittest.TestCase):
         self.assertAlmostEqual(c["transform"]["x"], (75 - 100) / 100)
 
 
+    def test_a_group_turns_about_the_middle_of_what_is_in_it(self):
+        from kiasecut import canvasgeo
+        box = lambda i, x, y, w, h: {"_t": "RECT", "id": i, "pos": [x, y], "size": [w, h], "fill": "FF0000"}      # noqa: E731
+        inner = {"_t": "GROUP", "id": "h", "name": "inner", "size": [20, 20], "pos": [40, 10], "layers": [box("c", 0, 0, 20, 20)]}
+        outer = {"_t": "GROUP", "id": "g", "name": "outer", "size": [60, 30], "layers": [box("a", 0, 0, 30, 30), inner]}
+        root, kid = self.build([outer])
+        comp = root["compounds"][kid]
+        W, H = comp["width"], comp["height"]
+        got = {c["name"]: canvasgeo.layer_box(c, W, H, 0, 30.0) for c in project.walk_clips(comp["tracks"]) if project.is_group(c)}
+        self.assertEqual(set(got), {"outer", "inner"})
+        k = W / 200
+        for name, (x, y) in (("outer", (30, 15)), ("inner", (50, 20))):
+            self.assertAlmostEqual(got[name].pivot_pt().x() / k, x, delta=0.05, msg=name)
+            self.assertAlmostEqual(got[name].pivot_pt().y() / k, y, delta=0.05, msg=name)
+
     def test_groups_kept_and_blur_sees_through(self):
         """Lunacy's groups stay groups (by name, nested as they were); a background blur in one still blurs what is under it."""
         red = {"_t": "RECT", "id": "a", "size": [100, 100], "fill": "F00"}

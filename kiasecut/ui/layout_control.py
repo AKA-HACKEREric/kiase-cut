@@ -1,10 +1,12 @@
 """自動排版 in the main window: the section of a group (or a component) in the inspector - add it, its settings, take it away - the
 one of a layer in a layout, and 加入自動排版 of the right-click menus. The layout itself is layoutrun.py's; the fields are
 layoutfields.py's, KiaseDesign's too."""
+import math
+
 from PySide6.QtCore import QObject
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
 
-from .. import edit, layoutrun, layoutslide, project
+from .. import edit, grouppivot, layoutrun, layoutslide, project
 from ..i18n import N_, tr
 from .layoutfields import LayerFields, LayoutFields
 
@@ -182,17 +184,69 @@ class LayoutControl(QObject):
 
     def add(self, ids):
         """加入自動排版: to the one group or component picked, else to a new group of the clips picked."""
-        ids = list(ids)
+        ids, told = list(ids), {}
 
         def fn(root, level, t):
             picked = [edit.find(level, cid)[1] for cid in ids]
-            c = picked[0] if len(picked) == 1 and layoutrun.can_have(picked[0]) else edit.make_group(root, level, ids)
-            return layoutrun.add(root, level, c["id"], t)
-        return self._apply(ADD, fn, select=lambda c: c["id"])
+            if len(picked) == 1 and layoutrun.can_have(picked[0]):
+                return layoutrun.add(root, level, picked[0]["id"], t)
+            c = layoutrun.add(root, level, edit.make_group(root, level, ids, told=told)["id"], t)
+            return grouppivot.place(root, level, c["id"], t)         # (its layers have gone to their places in the layout)
+        got = self._apply(ADD, fn, select=lambda c: c["id"])
+        if got is not None:
+            self.win.group_sound.say(told)
+        return got
 
     def remove(self):
         cid = self.cid
         self._apply(REMOVE, lambda root, level, t: layoutrun.remove(root, level, cid, t))
+
+    def convert(self, label, kids, fn, leave=True):
+        """apply_root(label, fn), an edit that makes compounds kids something no layout goes with: theirs are taken away first (leave),
+        the layers staying where they are seen. In the layout they are in themselves they take the room they took."""
+        win, t = self.win, self.win.playhead_us()
+        had = [k for k in kids if layoutrun.on(win.proj["compounds"].get(k))]
+        seen = lambda: layoutrun.spots(win.proj, win.container(), t)
+        was = seen() if had else {}
+        there = [c for tr in project.all_tracks(win.container()["tracks"]) for c in tr["clips"] if c.get("compound_id") in had]
+        runs = any(self._runs(win.proj["compounds"][k]) for k in had) or any(layoutrun.component_varies(c) for c in there)
+
+        def do(root):
+            level = win.container(root)
+            held = layoutrun.rooms(root, kids, level, t)
+            for k in kids if leave else ():
+                layoutrun.leave(root, k, level, t)
+            got = fn(root)
+            layoutrun.keep_rooms(root, held)
+            return got
+        got = win.apply_root(label, do)
+        if had and not any(layoutrun.on(win.proj["compounds"].get(k)) for k in had):
+            now = seen()
+            if set(now) != set(was) or any(math.dist(a, b) > 0.5 for k in was for a, b in zip(was[k], now[k])):
+                self.say_removed("moved")
+            else:
+                self.say_removed("" if not runs else "playhead" if there else "begins")
+        return got
+
+    @staticmethod
+    def _runs(comp):
+        """Whether the layout of compound comp is not the same all along."""
+        return not comp.get("static") and layoutrun.varies(comp["tracks"], comp.get("duration_us") or 0, comp.get("matte"))
+
+    def from_library(self, pack, placed):
+        """A compound of the Library was put in (placed; None: it was not). A group comes as a compound clip, its layout taken away."""
+        comp = pack["compounds"][pack["root"]]
+        if placed is not None and layoutrun.on(comp) and not comp.get("component"):
+            self.say_removed("begins" if self._runs(comp) else "")
+
+    def say_removed(self, how=""):
+        """how: "" - nothing moved; "playhead" / "begins" - its layers are as they were at the playhead, or as each first shows, all along
+        now; "moved"."""
+        self.win.statusBar().showMessage({
+            "": tr("自動排版已移除，圖層留在原來的位置（可以復原）"),
+            "playhead": tr("自動排版已移除，圖層留在播放頭這一格的位置（可以復原）"),
+            "begins": tr("自動排版已移除，圖層留在剛出現時的位置（可以復原）"),
+            "moved": tr("自動排版已移除，圖層的位置有改變（可以復原）")}[how], 6000)
 
     def change(self, key, v):
         cid = self.cid

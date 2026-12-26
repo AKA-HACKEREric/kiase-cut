@@ -132,6 +132,20 @@ class AnchorOnPreviewTests(unittest.TestCase):
         self.pv.set_scene(self.p, S // 2, "c1")
         self.pv.set_mask_mode(True, self.group)
 
+    def test_a_corner_the_anchor_is_on_has_nothing_to_size_by(self):
+        g = self.geo()
+        for off in (0.0, 0.6, 3.0):
+            self.e["sources"][self.nid].update(w=0.5, h=0.5, anchor_x=0.5 - off / (2 * g.hw), anchor_y=-0.5 + off / (2 * g.hh))
+            self.pv.set_scene(self.p, S // 2, "c1")
+            g = self.geo()
+            q = QPointF(g.hw, g.hh)
+            for kind, i in (("w", 0), ("h", 0), ("wh", 1)):
+                q1, along = g.about_anchor(kind, q, q + QPointF(30, 16), 18.0)
+                self.assertEqual((round(q1.x(), 6), round(q1.y(), 6), along), (round(g.hw, 6), round(g.hh, 6), 1.0), (off, kind))
+        _group, vals = self.drag(self.px(g.xf.map(q)), self.px(g.xf.map(q)) + QPoint(30, 16))
+        self.assertLess(max(vals.get("w", 0.5), vals.get("h", 0.5)), 0.6)
+        self.assertGreater(min(vals.get("w", 0.5), vals.get("h", 0.5)), 0.4)
+
     def test_alt_drag_moves_the_anchor_and_not_the_object(self):
         g = self.geo()
         before, left = g.centre(), g.xf.map(QPointF(-g.hw, 0))

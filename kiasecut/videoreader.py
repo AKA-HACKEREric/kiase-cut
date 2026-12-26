@@ -18,8 +18,8 @@ The card's decoder halves it (160 ms; inside a 5 s GOP 510 -> 395 ms, HEVC 4K 19
 Starting a stream takes 100-250 ms, more than the engine needs for one picture, so a
 stream is only started for a request that follows on from a recent one (playing, exporting,
 dragging forward); get() returns None for a jump, and when ffmpeg cannot read the file, and
-the caller then asks the engine for that one picture (where there is no engine - Android -
-a jump starts a stream as well).
+the caller then asks the engine for that one picture (where there is no engine - Android,
+KIASECUT_NO_MLT=1 - a jump starts a stream as well).
 
 Seek prefetch (Readers.prefetch): when the playhead stops after a jump, the player starts the
 streams it will need right there and decodes the next half second into memory, so pressing
@@ -55,7 +55,7 @@ import time
 
 from PySide6.QtGui import QImage
 
-from . import gpu, proxies, scrub
+from . import gpu, mltlib, proxies, scrub
 from .build import find_ffmpeg, find_ffprobe
 
 US = 1_000_000
@@ -63,7 +63,7 @@ STALL_S = 20.0                # ffmpeg sending no picture this long is taken as 
 AHEAD_S = 2.0                 # a request this far after the stream's position reads on to it
 FOLLOW_S = 0.5                # a request this soon after an earlier one (same file) starts a stream
 MAX_STREAMS = 6
-ENGINE = sys.platform != "android"      # (Android has no MLT engine: a jump starts a stream too)
+ENGINE = mltlib.ENABLED                 # (without the MLT engine a jump starts a stream too)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PIPE_SIZE = 1031 if sys.platform.startswith(("linux", "android")) else 0          # (fcntl's F_SETPIPE_SZ)
 WIN_PIPE_MAX = 36 << 20       # the largest pipe asked of Windows (a 4K RGBA picture is 32 MB)

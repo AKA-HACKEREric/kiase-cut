@@ -18,6 +18,14 @@ TEXTS = {
     "沒有這個聲音效果：": "There is no such sound effect: ",
     "無法建立聲音效果：": "Could not create the sound effect: ",
     "那條軌道已鎖定": "That track is locked",
+    "群組裡沒有畫面": "There is no picture in the group",
+    "3D 場景裡的圖層沒有中心點": "Layers of a 3D scene have no pivot",
+    "中心點由表達式、LFO 或元件參數決定，不能移動": "An expression, an LFO or a component parameter sets the pivot, so it cannot be moved",
+    "位置由表達式、LFO 或元件參數決定：移動中心點會讓畫面跳動":
+        "An expression, an LFO or a component parameter sets the position: moving the pivot would make the picture jump",
+    "有相機對準這個群組：移動中心點會讓相機轉向": "A camera looks at this group: moving the pivot would turn the camera",
+    "上面的物件跟隨這個群組的位置：移動中心點會讓它們跳動":
+        "The objects above follow this group's position: moving the pivot would make them jump",
     "片段只能在同一個群組裡的軌道之間移動": "A clip can only move between tracks of the same group",
     "播放頭下沒有片段": "No clip under the playhead",
     "群組裡的片段只能在群組的軌道之間移動": "Clips in a group can only move between the group's tracks",
@@ -79,6 +87,7 @@ TEXTS = {
     "複合片段的位置、縮放或不透明度會動（關鍵幀、運算式或路徑跟隨）：先把它們拿掉再展開": "The compound clip's position, scale or opacity moves (keyframes, an expression or a path it follows): remove that before expanding",
     "複合片段的縮放是 0": "The compound clip's scale is 0",
     "群組有旋轉或關鍵幀動畫：先把它們歸零再解散": "The group is rotated or has keyframe animation: reset them before ungrouping",
+    "群組裡外的推桿都有動畫，沒辦法合成一樣的：先拿掉其中一邊的關鍵幀": "The faders inside the group and on its track both move, and one curve cannot do the same: remove the keyframes of one of them first",
     "片段已經在最上層": "The clip is already at the top level",
     "「{v}」有旋轉或關鍵幀動畫：片段沒辦法不移動地放進去": "\"{v}\" is rotated or has keyframe animation: the clip cannot be put in without moving",
     "群組的縮放是 0": "The group's scale is 0",

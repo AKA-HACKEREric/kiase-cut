@@ -11,7 +11,7 @@ from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox
 
-from .. import (androidfs, edit, interchange, library, prewarm, project, recovery, renderexport, soundmeter, thumbnail,
+from .. import (androidfs, edit, interchange, library, mltlib, prewarm, project, recovery, renderexport, soundmeter, thumbnail,
                 workspace)
 from ..client import EngineClient
 from ..i18n import tr
@@ -334,9 +334,16 @@ class ProjectWindow:
             self.statusBar().showMessage(said, 4000)
 
     def _thumb_video(self, path, us, w, h):
-        """Video pictures for drawing a layer thumbnail (from the media engine)."""
+        """Video pictures for drawing a layer thumbnail (from the media engine; without one, from a stream ended again at once)."""
+        if not mltlib.ENABLED:
+            if self._thumb_engine is None:
+                self._thumb_engine = renderexport._Video(self.proj["fps"], 1920, 1080)
+            try:
+                return self._thumb_engine(path, us, w, h)
+            finally:
+                self._thumb_engine.readers.close()
         try:
-            if getattr(self, "_thumb_engine", None) is None:
+            if self._thumb_engine is None:
                 self._thumb_engine = EngineClient(1920, 1080)
             k = min(1.0, (1920 * 1080 / max(1, w * h)) ** 0.5)
             px, rw, rh = self._thumb_engine.media_frame(path, us, self.proj["fps"], max(1, int(w * k)), max(1, int(h * k)))

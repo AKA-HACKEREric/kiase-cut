@@ -339,10 +339,11 @@ class LayersWindow:
         """Layers dragged into a group in the layer list: moved in, then stacked as dropped."""
         if not self.proj:
             return
+        told = {}
 
         def fn(root):
             level = self.container(root)
-            out = edit.move_into_group(root, level, ids, gid)
+            out = edit.move_into_group(root, level, ids, gid, told=told)
             g = edit.find(level, gid)[1]
             have = [c["id"] for c in edit.layers(g)]
             want = [i for i in order if i in have]
@@ -350,6 +351,8 @@ class LayersWindow:
                 edit.set_layer_order(level, want, gid)
             return out
         if self.apply_root("移入群組", fn) is not None:
+            if told:
+                self.group_sound.say(told, moved_in=True)
             self.layers.opened.add(gid)
             self.timeline.open_groups.add(gid)
         self._update_layers()                            # (refused: the list as it was)
@@ -375,7 +378,7 @@ class LayersWindow:
         their own groups as they must to get there, then stacked as order (parent's layers, top first) - one undo step."""
         if not self.proj:
             return
-        gid = parent or None
+        gid, told = parent or None, {}
 
         def fn(root):
             level = self.container(root)
@@ -384,7 +387,7 @@ class LayersWindow:
                 edit.move_out_of_group(root, level, out)
             need = [cid for cid in ids if gid is not None and edit.layer_parent(level, cid) != gid]
             if need:
-                edit.move_into_group(root, level, need, gid)
+                edit.move_into_group(root, level, need, gid, told=told)
             holder = edit.find(level, gid)[1] if gid else level
             have = [c["id"] for c in edit.layers(holder)]
             want = [i for i in order if i in have]
@@ -397,17 +400,22 @@ class LayersWindow:
         label = ("移入群組" if gid and any(p != gid for p in was.values()) else
                  "移出群組" if any(p != gid for p in was.values()) else "圖層順序")
         if self.apply_root(label, fn) is not None and gid:
+            if told:
+                self.group_sound.say(told, moved_in=True)
             self.layers.opened.add(gid)
             self.timeline.open_groups.add(gid)
         self._update_layers()                            # (refused: the list as it was)
 
-    def move_into_group(self, ids, gid, track_id=None, start_us=None):
-        """移入群組: clips of the open level into one of its groups, one undo step."""
+    def move_into_group(self, ids, gid, track_id=None, start_us=None, inside=()):
+        """移入群組: clips of the open level into one of its groups, one undo step. inside: see edit.move_into_group."""
         ids = [i for i in ids if i != gid]
         if not self.proj or not ids:
             return
+        told = {}
         if self.apply_root("移入群組", lambda root: edit.move_into_group(
-                root, self.container(root), ids, gid, track_id or None, start_us)) is not None:
+                root, self.container(root), ids, gid, track_id or None, start_us, told=told, inside=inside)) is not None:
+            if told:
+                self.group_sound.say(told, moved_in=True)
             self.timeline.open_groups.add(gid)
             self.layers.opened.add(gid)
             self.timeline._layout()

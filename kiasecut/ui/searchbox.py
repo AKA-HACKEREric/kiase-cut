@@ -7,6 +7,7 @@ the categories (hundreds of menu actions made a menu taller than the screen and 
 pick(payload) hears a choice (click, Enter on the highlighted one); Up / Down in the box move along the matches."""
 import json
 import re
+import weakref
 
 import shiboken6
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
@@ -122,7 +123,7 @@ class Steer(QObject):
 
 class SearchBox:
     def __init__(self, menu, pick, placeholder=N_("搜尋…")):
-        self.menu, self.pick = menu, pick
+        self._menu, self.pick = weakref.ref(menu), pick        # (not the menu itself: its own search box would hold it for good - closedwindows.py)
         self.entries, self.groups, self.found = [], [], []
         self.also = {}                          # {entry: (path, name) it is found by as well}
         self.english = {}                       # {entry: (path, name) in English}: the Chinese interface finds the English names too
@@ -153,6 +154,10 @@ class SearchBox:
         self.search.installEventFilter(steer)
         menu.installEventFilter(steer)
         self._steer = steer
+
+    @property
+    def menu(self):
+        return self._menu()
 
     def add(self, path, name, payload, words=None, also=None):
         """words: what this entry alone is found by (its name's words in other languages); None: its name, its path and its payload's.

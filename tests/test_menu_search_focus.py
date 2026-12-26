@@ -5,6 +5,7 @@ empty the arrows and Enter go through the categories."""
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -95,6 +96,20 @@ class SearchMenuFocusTest(unittest.TestCase):
         typed("a ")
         self.assertEqual(self.menu.search.text(), "ma ")
         self.assertIsInstance(QApplication.focusWidget(), QLineEdit)
+
+    def test_a_key_is_typed_once_when_the_box_cannot_take_the_focus(self):
+        """(it went round and round between the menu and the box, until Python gave up)"""
+        s, seen, key = winmenu._session, [], winmenu.Session.key
+
+        def counted(session, e):
+            seen.append(1)
+            return True if len(seen) > 20 else key(session, e)
+        self.ed.view.setFocus()
+        with mock.patch.object(winmenu.Session, "key", counted), mock.patch.object(self.menu.search, "setFocus", lambda *_a: None):
+            QApplication.sendEvent(self.ed.view, QKeyEvent(QEvent.KeyPress, Qt.Key_M, Qt.NoModifier, "m"))
+        self.assertLess(len(seen), 5)
+        self.assertEqual(self.menu.search.text(), "m")
+        self.assertIs(winmenu._session, s)
 
     def test_with_the_box_empty_the_arrows_go_through_the_categories_and_letters_search_again(self):
         pressed(Qt.Key_Down)

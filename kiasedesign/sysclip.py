@@ -41,8 +41,8 @@ VERSION = 1
 
 # -- the payload as JSON -------------------------------------------------------------------------------------------------
 def _stored_clips(p):
-    """An edit.copy_clips payload without what only this program can use (the compounds themselves)."""
-    return dict(p, items=[dict(it, compound=None) for it in p["items"]], live={})
+    """An edit.copy_clips payload without what only this program can use (the compounds themselves, the project they are from)."""
+    return dict({k: v for k, v in p.items() if k != "from"}, items=[dict(it, compound=None) for it in p["items"]], live={})
 
 
 def to_json(payload, source=SOURCE):
