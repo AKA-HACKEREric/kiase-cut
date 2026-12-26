@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 from PySide6.QtGui import QGuiApplication, QImage  # noqa: E402
 
-from kiasecut import fx, glrender, gpu, render, videoreader  # noqa: E402
+from kiasecut import fx, glrender, gpu, mltlib, render, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
 
 APP = QGuiApplication.instance() or QGuiApplication([])
@@ -71,8 +71,8 @@ class FormatTests(unittest.TestCase):
 
 @unittest.skipUnless(find_ffmpeg(), "needs ffmpeg")
 class PictureTests(unittest.TestCase):
-    """The same frame read as YUV and as RGBA: at an 8-bit file's own size the two are within 3 of 255 everywhere (1 on average);
-    a 10-bit file's colour has half the detail (ffmpeg makes its RGBA another way), so only its average is held to."""
+    """The same frame read as YUV and as RGBA: at an 8-bit file's own size the two are the same but for a value that falls half way (1 of
+    255; a whole-range file's within 3, ffmpeg makes its RGBA in coarser steps); a 10-bit file is made 8-bit first or last."""
 
     FILES = {      # name -> (ffmpeg's arguments after the source, size)
         "bt709": (["-c:v", "libx264", "-pix_fmt", "yuv420p", "-colorspace", "bt709"], (640, 360)),
@@ -174,10 +174,29 @@ class PictureTests(unittest.TestCase):
         for name in ("bt709", "full601"):
             with self.subTest(name):
                 pic, rgba = self.both(name)
-                self.close(self.drawn(pic), rgba)
+                self.close(self.drawn(pic), rgba, *((0.02, 1) if name == "bt709" else (1.0, 3)))
         pic, rgba = self.both("ten")                 # 10 bits: made 8-bit where it is decoded
         self.assertEqual(len(pic.data), 640 * 360 * 3 // 2)
         self.close(self.drawn(pic), rgba, mean=3.0, most=255)
+
+    @unittest.skipUnless(HAVE_GL and mltlib.ENABLED, "needs OpenGL 3.3 and MLT")
+    def test_played_and_jumped_to_look_the_same(self):
+        """The picture of a jump is MLT's: the shader's, and ffmpeg's RGBA of a file the shader cannot take, are that to the value."""
+        from kiasecut.client import EngineClient
+        engine = EngineClient(1920, 1080)
+        try:
+            for name in ("bt709", "444"):
+                with self.subTest(name):
+                    pic, rgba = self.both(name)
+                    w, h = self.FILES[name][1]
+                    px, ew, eh = engine.media_frame(self.paths[name], round(5 * S / 30), 30.0, w, h)
+                    self.assertEqual((ew, eh), (w, h))
+                    want = np.frombuffer(px, np.uint8).reshape(h, w, 4).astype(np.int16)
+                    self.close(rgba, want, mean=0.02, most=1)
+                    if isinstance(pic, videoreader.YuvImage):
+                        self.close(self.drawn(pic), want, mean=0.02, most=1)
+        finally:
+            engine.close()
 
     @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
     def test_two_pictures_of_a_frame_and_what_is_drawn_into_stays(self):
