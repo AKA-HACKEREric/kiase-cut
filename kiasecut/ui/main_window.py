@@ -83,6 +83,7 @@ from .export_dialog import ExportDialog
 from .inspector import Inspector
 from .library import LibraryPanel
 from .layers import LayerPanel
+from .layervideos import LayerVideos
 from .toolstrip import ToolStrip
 from .params import ParamList
 from .player import PLAY_SCALES, RATES, Player
@@ -1160,6 +1161,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.layer_thumb_timer.setSingleShot(True)
         self.layer_thumb_timer.setInterval(LAYER_THUMB_WAIT_MS)
         self.layer_thumb_timer.timeout.connect(self.draw_due_layer_thumbs)
+        self._layer_thumbs_due = set()                       # the ids of those layers
+        self.layer_videos = LayerVideos(self)                # (without the MLT engine: the videos of those pictures, read in the background)
         lp.flagToggled.connect(lambda tid, flag, on: self.apply(
             self.LAYER_FLAG_UNDO[flag, bool(on)], edit.set_track_flag, tid, flag, on))
         lp.flagsToggled.connect(lambda tids, flag, on: self.apply(
@@ -2587,6 +2590,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.tl_views = {}
         self.level_zoom, self._level_key = {}, (self.proj["active_timeline"], ())
         self._thumb_renderer = None                    # (layer thumbnails: the last project's pictures go)
+        self._layer_thumbs_due = set()
+        self.layer_videos.forget()
         self.fps = edit_rate(proj)
         textvars.set_rate(proj["fps"])
         self.show_master()
@@ -4809,6 +4814,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.player.shutdown()
         if self._thumb_engine is not None:
             self._thumb_engine.close()
+        self.layer_videos.close()
         for th, _task in list(self.tasks):               # background work still running: let it end
             th.quit()
             th.wait(4000)

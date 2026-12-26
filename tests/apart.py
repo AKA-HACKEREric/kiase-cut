@@ -20,6 +20,7 @@ import tempfile
 
 HOME = "KIASECUT_TEST_HOME"                # the home the tests of this process, and of those it starts, live in
 PREFIX = "kiasecut-test-home-"
+USERS = "KIASECUT_TEST_USERS_FOLDERS"      # where the variables said the user's settings were, before any was changed (users_folders)
 
 
 class RealSettings(RuntimeError):
@@ -57,12 +58,26 @@ def real_profile():
 
 def real_folders():
     """The folders the user's settings files are in (Windows: none, they are in the registry)."""
-    return [] if os.name == "nt" else [os.path.join(real_home(), ".config"), os.path.join(real_home(), "Library", "Preferences")]
+    if os.name == "nt":
+        return []
+    ours = os.environ.get(HOME)
+    return [os.path.join(real_home(), ".config"), os.path.join(real_home(), "Library", "Preferences"),
+            *(d for d in users_folders() if not (ours and _within(d, ours)))]
 
 
 def _within(path, folder):
     path, folder = (os.path.normcase(os.path.realpath(p)) for p in (path, folder))
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def users_folders():
+    """The folders the user's settings are in by the variables as they were before the tests' home was put in place: noted there and given
+    along, since Qt goes on by those when it was asked for a setting earlier (XDG_CONFIG_HOME may lead anywhere)."""
+    noted = os.environ.get(USERS)
+    if noted:
+        return noted.split(os.pathsep)
+    home = os.environ.get("HOME") or real_home()
+    return [os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), os.path.join(home, "Library", "Preferences")]
 
 
 def is_real(settings):
@@ -76,6 +91,7 @@ def environment(home):
     """The variables of a process whose tests live in home."""
     return {
         HOME: home,
+        USERS: os.pathsep.join(users_folders()),
         "HOME": home,
         "XDG_CONFIG_HOME": os.path.join(home, ".config"),
         "XDG_CACHE_HOME": os.path.join(home, ".cache"),
@@ -100,12 +116,14 @@ def make_home():
 def isolate():
     """Put this process in a home of its own - the one it was given, else a new one that goes when the process ends."""
     home = os.environ.get(HOME)
+    if home and _within(real_home(), home):
+        raise RealSettings(f"{HOME} is the user's own home: {home}")
     if not home:
         home = make_home()
         atexit.register(shutil.rmtree, home, ignore_errors=True)
         os.environ.update(environment(home))
-    elif _within(real_home(), home):
-        raise RealSettings(f"{HOME} is the user's own home: {home}")
+    elif USERS not in os.environ:                  # (only told where it is: the other variables are the user's still)
+        os.environ.update(environment(home))
     else:
         for k, v in environment(home).items():
             os.environ.setdefault(k, v)            # (a test may give a process it starts folders of its own)

@@ -43,13 +43,15 @@ def _file(folder, path):
         return None
 
 
-def read(path):
-    """The times of the key frames of the file's picture stream, in order, as ffmpeg's -ss takes them: microseconds from the
-    file's start, each rounded up from the packet's own time - a time just under it would have ffmpeg start from the key frame
-    before, and decode a whole GOP for the same picture. None: ffprobe could not."""
+def _packets(path, span=None, idle=False):
+    """[(time, flags)] of the packets of the file's picture stream, in the order they are in the file, times as ffmpeg's -ss takes them:
+    microseconds from the file's start, each rounded up from the packet's own time - a time just under it would have ffmpeg start from
+    the key frame before, and decode a whole GOP for the same picture. flags: ffprobe's ("K..": a key frame, ".D.": not to be shown).
+    span: only from the key frame at or before one time (as far as the file can be searched) to another, in seconds as the file itself
+    counts them. idle: leave the processor to others. None: ffprobe could not."""
     cmd = [find_ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,flags:stream=time_base:format=start_time",
-           "-of", "csv=p=1", path]
-    if shutil.which("nice"):
+           "-of", "csv=p=1", *(["-read_intervals", "%.6f%%%.6f" % span] if span else []), path]
+    if idle and shutil.which("nice"):
         cmd = ["nice", "-n", "15"] + cmd
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, creationflags=NO_WINDOW)
@@ -61,8 +63,7 @@ def read(path):
         try:
             if kind == "packet":
                 pts, _, flags = rest.partition(",")
-                if flags.startswith("K"):
-                    ticks.append(int(pts))
+                ticks.append((int(pts), flags))
             elif kind == "stream":
                 n, _, d = rest.partition("/")
                 num, den = int(n), int(d)
@@ -70,9 +71,37 @@ def read(path):
                 start = round(float(rest) * US)
         except ValueError:
             pass
-    if not ticks or den <= 0:
+    if den <= 0:
         return None
-    return sorted({max(0, -((-t * num * US) // den) - start) for t in ticks})
+    return [(max(0, -((-t * num * US) // den) - start), flags) for t, flags in ticks]
+
+
+def read(path):
+    """The times of the key frames of the file's picture stream, in order (_packets). None: ffprobe could not."""
+    return sorted({us for us, flags in _packets(path, idle=True) or () if flags.startswith("K")}) or None
+
+
+LAST_S = 10.0                 # pictures this long after a place: it is not near the end of them
+
+
+def last(path, us, start=0):
+    """(the time of the file's last picture, the time of its last key frame), us being a time after or near it; None when the pictures go
+    on for LAST_S after us, or there are none. start: the time the file itself begins at (videoreader.info). Only the packets from the
+    key frame before us on are read (50 ms); in a file without a list of its key frames (MPEG-TS) the search may end among the sound
+    after the last picture: from further back then, twice as far each time."""
+    back = 0
+    while True:
+        since = max(0, us - back)
+        span = ((since + start) / US, (us + start) / US + LAST_S)
+        got = [(t, flags) for t, flags in _packets(path, span) or () if "D" not in flags]
+        if got and max(got)[0] >= us + (LAST_S - 1) * US:
+            return None
+        keys = [t for t, flags in got if flags.startswith("K")]
+        if keys:
+            return max(got)[0], max(keys)
+        if since <= 0:
+            return None
+        back = max(2 * US, back * 2)
 
 
 def _work():
