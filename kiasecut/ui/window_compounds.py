@@ -1,11 +1,11 @@
 """The main window's part for compounds, components and groups: making, opening, resizing, sorting and expanding them. One
 of MainWindow's bases (main_window.py); it has no state of its own."""
-from PySide6.QtWidgets import QDialog, QInputDialog, QMessageBox
+from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from .. import camera, components, edit, library, project, userlib
 from ..i18n import tr
 from ..session import OPEN_PREFIX
-from . import ask as questions, inplace
+from . import ask as questions, closedwindows, inplace
 from .project_dialogs import CompoundSizeDialog
 from .timeline import US
 from .window_common import _adds_clips, static_label
@@ -136,9 +136,10 @@ class CompoundsWindow:
         label = tr("新增{kind}").format(kind=tr(edit.kind_name(static, component)))
         dlg = CompoundSizeDialog(self, edit.new_name(self.proj.get("compounds", {}), static, component),
                                  self.proj["width"], self.proj["height"], static, label)
-        if dlg.exec() != QDialog.Accepted:
+        got = closedwindows.answer(dlg, lambda d: d.result())
+        if got is None:
             return
-        name, size = dlg.result()
+        name, size = got
 
         def make(root):
             kid = edit.add_compound(root, static, size, component)
@@ -157,9 +158,10 @@ class CompoundsWindow:
         dlg = CompoundSizeDialog(self, comp.get("name", ""), self.proj["width"], self.proj["height"],
                                  title=tr("解析度：{name}").format(name=comp.get("name", "")),
                                  current=(comp.get("width") or self.proj["width"], comp.get("height") or self.proj["height"]))
-        if dlg.exec() != QDialog.Accepted:
+        got = closedwindows.answer(dlg, lambda d: d.result())
+        if got is None:
             return
-        _name, size = dlg.result()
+        _name, size = got
         if tuple(size) != (comp.get("width"), comp.get("height")):
             self.apply_root("解析度", edit.resize_compound, kid, size, dlg.scale_fx.isChecked())
 

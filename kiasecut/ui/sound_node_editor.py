@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsPathItem, QGraphicsProxyW
 from .. import theme
 from .. import curves, edit, fx, i18n, lfo, project, rack, shortcuts, soundedit, soundfx, soundnodes, soundnumbers
 from ..i18n import N_, tr
-from . import mousebind, sound_follow, touch, viewglide, wheel
+from . import closedwindows, mousebind, sound_follow, touch, viewglide, wheel
 from .wheel import pinch as wheel_pinch
 from .zoomglide import ZoomGlide
 from . import inplace
@@ -1376,19 +1376,19 @@ class SoundNodeEditor(QWidget):
 
     def add_param(self):
         """新增參數: a parameter the effect gives (on its 參數輸入 node, made when there is none)."""
-        dlg = ParamDialog(self)
-        if dlg.exec() != QDialog.Accepted:
+        got = closedwindows.answer(ParamDialog(self), lambda d: (d.values(), d.start.value()))
+        if got is None:
             return
-        v = dlg.values()
-        self.edit("新增參數", soundedit.add_exposed, v["label"], v["lo"], v["hi"], dlg.start.value(), v["unit"])
+        v, start = got
+        self.edit("新增參數", soundedit.add_exposed, v["label"], v["lo"], v["hi"], start, v["unit"])
 
     def edit_param(self, nid, name):
         item = next((x for x in soundnumbers.exposed(self.graph()["nodes"][nid]) if x["name"] == name), None)
         if item is None:
             return
-        dlg = ParamDialog(self, item)
-        if dlg.exec() == QDialog.Accepted:
-            self.edit("編輯參數", soundedit.edit_exposed, nid, name, dlg.values())
+        values = closedwindows.answer(ParamDialog(self, item), lambda d: d.values())
+        if values is not None:
+            self.edit("編輯參數", soundedit.edit_exposed, nid, name, values)
 
     def row_menu(self, nid, row, at):
         menu = Menu(self)

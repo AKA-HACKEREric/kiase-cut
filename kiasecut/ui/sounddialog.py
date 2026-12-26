@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 from .. import theme
 from .. import soundmeter
 from ..i18n import tr
-from . import icons
+from . import closedwindows, icons
 from .sound_visuals import HI, LO, Since, freq_grid, hz_of, line_through, text, x_of
 
 US = 1_000_000
@@ -575,4 +575,4 @@ def ask_sound(parent, title, root, spec, level, cache_dir, t_us, transport=None)
     """The meter spec chosen, or None when cancelled."""
     d = SoundDialog(parent, title, root, spec, level, cache_dir, t_us, transport)
     d.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-    return d.spec() if d.exec() == QDialog.Accepted else None
+    return closedwindows.answer(d, lambda d: d.spec())

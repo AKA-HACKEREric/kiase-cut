@@ -193,6 +193,7 @@ def run_dialog(parent):
     was = [options.get(k) for k in AT_START]
     dlg.applied.connect(lambda v: applied(parent, dlg, v))
     ok = dlg.exec() == QDialog.Accepted
+    dlg.deleteLater()
     if [options.get(k) for k in AT_START] != was and hasattr(parent, "offer_restart"):
         parent.offer_restart()
     return ok

@@ -39,7 +39,7 @@ import weakref
 from PySide6.QtCore import (QEvent, QFileSystemWatcher, QMimeData, QObject, QPointF, QRect, QSettings, QSize, QStandardPaths, Qt, QProcess,
                             QProcessEnvironment, QThread, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QDrag, QGuiApplication, QIcon
-from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QGraphicsView,
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QFileDialog, QGraphicsView,
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenuBar, QPlainTextEdit, QMessageBox,
                                QProgressDialog, QSpinBox, QMenu, QToolButton, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QStackedWidget,
                                QTabBar, QTextEdit, QToolBar, QVBoxLayout, QWidget)
@@ -3217,9 +3217,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.statusBar().showMessage(tr("找不到原本的 RAW 檔：{path}").format(path=info["source"]), 8000)
             return
         dlg = RawDialog(info["source"], info.get("settings"), self)
-        if dlg.exec() != QDialog.Accepted:
+        settings = closedwindows.answer(dlg, lambda d: d.settings())
+        if settings is None:
             return
-        settings, folder = dlg.settings(), self.root or self.cache_dir()
+        folder = self.root or self.cache_dir()
         job = object()
         self.status.task(job, tr("沖洗 RAW"), 0.0)
 
@@ -3310,6 +3311,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         dlg.cutReady.connect(cut)
         dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
         dlg.exec()
+        if not dlg.behind:                                             # (在背景下載: it deletes itself once that is done)
+            dlg.deleteLater()
 
     def watch_downloads(self):
         """The status bar says when a download (downloads.py, 在背景下載 or 設定 ▸ 下載) ends."""
@@ -4666,6 +4669,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         rescale = []                                     # (界面縮放 changed: the offer to restart waits for the dialog to close)
         dlg.applied.connect(lambda v: rescale.append(self.apply_settings(v, offer_restart=False)))   # (確定, and 套用 with the dialog still open)
         dlg.exec()
+        dlg.deleteLater()
         if any(rescale):
             self.restart_for_scale()
 

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit,
 
 from .. import expr
 from ..i18n import N_, tr
+from . import closedwindows
 
 HELP = (N_("名稱：{names}\n"
         "運算：+ - * / % **　比較：< <= > >= == !=　邏輯：&& || !　條件：a ? b : c\n"
@@ -113,4 +114,4 @@ def ask_expression(parent, title, text, names, default="input", note=""):
     """The expression typed, or None when cancelled."""
     d = ExprDialog(parent, title, text, names, default, note)
     d.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-    return d.text() if d.exec() == QDialog.Accepted else None
+    return closedwindows.answer(d, lambda d: d.text())

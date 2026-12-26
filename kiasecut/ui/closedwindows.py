@@ -18,6 +18,9 @@ Such a one is not deleted. It is given back to Python (setParent(None)), as exec
 and with its last name when something has it after all. So a count that is wrong costs a window its parent, never the window: it used
 to be deleted, and the end of an export, which had the only reference to a dialog exec() had given back, crashed on it.
 
+One that exec() gave back goes with its last name only when it does not hold itself - and one that connects a lambda with itself in it
+does: PySide has the lambda, the lambda the dialog. So who runs a dialog of the program's own by exec() deletes it: answer().
+
 What goes on by itself behind a closed dialog says so with keep(): a signal connected to a method of the dialog does not hold it.
 Closing the project (or the program) ends that: stop() has each of them stop its threads and waits for them - Qt ends the program
 when a thread that still runs is let go of.
@@ -34,6 +37,14 @@ RAN = "kcRan"                   # the property of a menu that was run by exec()
 PROBE = "kcProbe"               # the name of the menu a sweep measures with
 STOP_MS = 15_000                # how long stop_behind() waits for a thread it told to stop (most look every few tenths of a second)
 _kept = {}                      # keep()'s: {id: the window}
+
+
+def answer(dlg, read):
+    """Run dlg by exec() for its answer: read(dlg) when it was accepted, None when not. The dialog is deleted after that."""
+    try:
+        return read(dlg) if dlg.exec() == QDialog.Accepted else None
+    finally:
+        dlg.deleteLater()
 
 
 def keep(w):

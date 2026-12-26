@@ -2984,10 +2984,12 @@ class DesignWindow(QMainWindow):
     def ask_rasters(self, rasters):
         """SVG / PDF with layers that cannot stay vectors: they are listed (a double-click picks one and stops), with the dpi
         they are drawn at. The dpi, or None (not exported)."""
+        from kiasecut.ui import closedwindows
+
         from .rasterdialog import RasterDialog
         dlg = RasterDialog(rasters, self)
         dlg.picked.connect(lambda cid: self.pick_layer(cid))
-        return dlg.dpi() if dlg.exec() else None
+        return closedwindows.answer(dlg, lambda d: d.dpi())
 
     def pick_layer(self, cid):
         """Select layer cid wherever it is on the page (its level opened)."""
