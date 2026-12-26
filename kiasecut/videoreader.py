@@ -70,6 +70,7 @@ PIPE_SIZE = 1031 if sys.platform.startswith(("linux", "android")) else 0        
 WIN_PIPE_MAX = 36 << 20       # the largest pipe asked of Windows (a 4K RGBA picture is 32 MB)
 PUMP_AHEAD = 3                # frames a stream's thread reads ahead of the renderer
 PART_AHEAD_S = 0.5            # this long before the end of a part of a proxy, the next part's stream is started
+IDLE_FRAMES = 15              # an export's stream not read for this many frames is closed (two clips taking turns keep theirs)
 # RGBA as MLT makes it, to the value: rounded (without the last two it is cut to whole values, half a step too dark), and a colour value
 # copied to the pixels it is for (bicubic goes gradually from one to the next). The place said is the middle of those pixels: H.264 files
 # say its left edge, as near to the next one, which ffmpeg 9.1 then took for every other pixel
@@ -561,6 +562,8 @@ class Readers:
         self.proxied = {}                    # path -> (proxy path, its size) once it is made
         self.streams = []
         self.clock = 0
+        self.lean = False                    # read front to back (an export): streams are open for the videos being shown, however many, and
+        #                                      closed soon after; else up to MAX_STREAMS stay, for a playhead that comes back
         self.no_gpu = set()                  # files the GPU could not decode: CPU from then on
         self.recent = {}                     # path -> the last few source times asked for
         self.frame = 0                       # counts the frames drawn (next_frame); 0: not counted
@@ -591,6 +594,9 @@ class Readers:
         of the same file (two clips of one video a second apart took turns pulling one stream forward and starting
         another - the first frames took 250 - 500 ms)."""
         self.frame += 1
+        if self.lean:
+            for s in [s for s in self.streams if self.frame - s.read_in > IDLE_FRAMES]:
+                self._drop(s)
 
     def get(self, path, us, w, h):
         """QImage of video `path` at source time us, at least w x h (or the source size)."""
@@ -803,11 +809,17 @@ class Readers:
         s.used = self.clock
         self.streams.append(s)
 
+    def _drop(self, s):
+        s.close()
+        self.streams.remove(s)
+
     def _room(self):
+        """Room for one more stream: those used longest ago go, but when lean none that this frame or the last one was made with."""
         while len(self.streams) >= MAX_STREAMS:
-            old = min(self.streams, key=lambda s: s.used)
-            old.close()
-            self.streams.remove(old)
+            idle = [s for s in self.streams if self.frame - s.read_in > 1] if self.lean else self.streams
+            if not idle:
+                return
+            self._drop(min(idle, key=lambda s: s.used))
 
     def _start(self, path, us, w, h, inf, yuv=None):
         decoder = alpha_decoder(inf)
