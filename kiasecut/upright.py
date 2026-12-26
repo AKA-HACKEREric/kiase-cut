@@ -11,9 +11,12 @@ becomes of the clips of such projects: the second half of this file.)
 A picture's name, as the renderers pass it round and keep what they made of it by, is its path - or named(path, True): its path
 with a mark, for the picture as it is stored."""
 import concurrent.futures
+import json
 import math
 import os
 import re
+import sys
+import threading
 
 MIRROR = 360
 AS_STORED = "\0as stored"
@@ -177,17 +180,77 @@ def look(path, video):
 def _look_at(files):
     """{(path, whether it is a video): look()}: several at a time - each video asks ffprobe - and no longer than LOOK_S altogether."""
     out = {f: look(*f) for f in files if not f[1]}
-    videos = [f for f in files if f[1]]
+    known = _known()
+    keys = {f: _key(f[0]) for f in files if f[1]}
+    out.update({f: known[k] for f, k in keys.items() if k in known})
+    videos = [f for f in keys if f not in out]
     if videos:
         pool = concurrent.futures.ThreadPoolExecutor(8, "which way up")
         jobs = {pool.submit(look, *f): f for f in videos}
         done, _late = concurrent.futures.wait(jobs, LOOK_S)
-        out.update({jobs[j]: j.result() for j in done})
+        new = {jobs[j]: j.result() for j in done}
         pool.shutdown(wait=False, cancel_futures=True)
+        out.update(new)
+        _remember({keys[f]: got for f, got in new.items() if got is not None and keys[f]})
     return out
 
 
 LOOK_S = 10.0
+
+# What was seen of videos, kept between runs: an old project that is opened and not saved asked ffprobe about every one of them each time
+SEEN_MAX = 20000                                            # (so many files: some 1.5 MB)
+_seen = None                                                # {_key: (turn, (w, h))}, the oldest first; None: not read yet
+_seen_lock = threading.Lock()
+
+
+def _seen_file():
+    base = os.environ.get("XDG_CACHE_HOME")
+    if not base:
+        from PySide6.QtCore import QStandardPaths
+        base = QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation) or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "KiaseCut", "video-turns-1.json")             # (another number when video_turn says something else of a file)
+
+
+def _key(path):
+    """The name what was seen of a file is kept by: another one once it is another file. None: it is not there."""
+    from . import proxies
+    try:
+        return proxies.key(path)
+    except OSError:
+        return None
+
+
+def _known():
+    global _seen
+    with _seen_lock:
+        if _seen is None:
+            _seen = {}
+            try:
+                with open(_seen_file(), encoding="utf-8") as fh:
+                    _seen = {k: (int(turn), (int(w), int(h))) for k, (turn, w, h) in json.load(fh).items()}
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                print(f"kiasecut: {_seen_file()} cannot be read and is made anew: {exc}", file=sys.stderr)
+        return dict(_seen)
+
+
+def _remember(new):
+    global _seen
+    if not new:
+        return
+    _known()
+    with _seen_lock:
+        _seen = dict(list({**_seen, **new}.items())[-SEEN_MAX:])
+        path = _seen_file()
+        tmp = f"{path}.{os.getpid()}.tmp"
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({k: [turn, w, h] for k, (turn, (w, h)) in _seen.items()}, fh)
+            os.replace(tmp, path)
+        except OSError as exc:                               # (asked again the next time, then)
+            print(f"kiasecut: {path} cannot be written: {exc}", file=sys.stderr)
 
 
 def has_media(c):

@@ -1,0 +1,112 @@
+"""What is known of how a project's files are turned, and when (kiasecut/upright.py): looked at once and written down, remembered between
+runs, files that come back later or cannot be read yet - and what the main window makes of it (ui/uprights.py)."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import Qt  # noqa: E402
+
+import test_upright as files  # noqa: E402
+import test_upright_window as windows  # noqa: E402
+from kiasecut import edit, library, project, relink, upright, userlib, videoreader  # noqa: E402
+from kiasecut.importers import jianying  # noqa: E402
+from kiasecut.interchange import build as interchange  # noqa: E402
+
+S, UP, OLD = files.S, files.UP, windows.OLD
+nothing, turned = windows.nothing, windows.turned
+
+
+class Case(windows.Case):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.video, cls.flat = files.video(cls.tmp, 90), files.video(cls.tmp, 0)
+
+    def setUp(self):
+        self.restarted()
+        if os.path.exists(upright._seen_file()):
+            os.remove(upright._seen_file())
+
+    def asked(self):
+        """A list that gets the path of every video ffprobe is asked about from now on."""
+        out, probe = [], videoreader._probe
+        held = mock.patch.object(videoreader, "_probe", lambda path: (out.append(path), probe(path))[1])
+        held.start()
+        self.addCleanup(held.stop)
+        return out
+
+    def restarted(self):
+        """The program was started again: what is only in memory is gone."""
+        videoreader._info.clear()
+        upright._seen = None
+
+    def with_items(self, *paths):
+        """An old project that has the files in its material library only."""
+        p = project.new(files.W, files.H, 10)
+        for i, path in enumerate(paths):
+            video = path.endswith(".mp4")
+            library.lib(p)["items"].append({"id": f"m{i}", "name": f"file {i}", "path": path, "folder": None, "kind": "video" if video else "image",
+                                            "width": OLD[0], "height": OLD[1], **({"duration_us": 3 * S} if video else {})})
+        return project.link(p)
+
+
+class Remembered(Case):
+    def old(self, name):
+        p = project.new(files.W, files.H, 10)
+        for i, path in enumerate((self.flat, self.video)):
+            library.place_item(p, {"kind": "video", "name": str(i), "path": path, "width": OLD[0], "height": OLD[1], "turn": 0, "duration_us": 3 * S}, None, i * 3 * S)
+        project.refresh_duration(p)
+        return files.old_file(project.link(p), self.tmp, name)
+
+    def test_between_runs(self):
+        """A project that is opened and not saved: ffprobe is asked the first time only - and again of a file that is another one now."""
+        path, asked = self.old("remembered"), self.asked()
+        project.load(path)
+        said = (len(project.turned.up), len(project.turned.kept))
+        self.assertEqual((len(asked), said), (2, (1, 0)))
+        self.restarted()
+        asked.clear()
+        project.load(path)
+        self.assertEqual((asked, (len(project.turned.up), len(project.turned.kept))), ([], said))
+        self.restarted()
+        st = os.stat(self.flat)
+        os.utime(self.flat, ns=(st.st_atime_ns, st.st_mtime_ns + 5 * 10 ** 9))
+        project.load(path)
+        self.assertEqual(asked, [self.flat])
+
+    def test_what_is_kept_is_damaged(self):
+        path = self.old("damaged")
+        for text in ("{", "[]", '{"a": 3}', json.dumps({upright._key(self.video): ["x", None]})):
+            os.makedirs(os.path.dirname(upright._seen_file()), exist_ok=True)
+            with open(upright._seen_file(), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            self.restarted()
+            project.load(path)
+            self.assertEqual(len(project.turned.up), 1, text)
+
+    def test_never_more_than_so_many(self):
+        with mock.patch.object(upright, "SEEN_MAX", 3):
+            for i in range(5):
+                upright._remember({f"file {i}": (0, (10, 10))})
+            with open(upright._seen_file(), encoding="utf-8") as fh:
+                self.assertEqual(sorted(json.load(fh)), ["file 2", "file 3", "file 4"])
+
+    def test_one_that_could_not_be_read_is_not_remembered(self):
+        bad = f"{self.tmp}/bad.mp4"
+        with open(bad, "wb") as fh:
+            fh.write(b"no video")
+        self.assertEqual(upright._look_at({(bad, True)}), {(bad, True): None})
+        self.restarted()
+        self.assertNotIn(upright._key(bad), upright._known())
+
+
+if __name__ == "__main__":
+    unittest.main()
