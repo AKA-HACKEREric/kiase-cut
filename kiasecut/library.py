@@ -240,7 +240,7 @@ def clip_from(it, start_us):
     c = {"id": edit.new_clip_id(), "type": it["kind"], "name": it["name"], "start_us": int(start_us),
          "source_start_us": 0, "media": {"path": it["path"]}}
     if it["kind"] in ("image", "video"):
-        c["media"].update(width=it["width"], height=it["height"], **upright.of_item(it))
+        c["media"].update({"width": it["width"], "height": it["height"], **upright.of_item(it)})
         c["transform"] = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}
     if it.get("raw"):                                    # (a RAW photo: the picture developed from it, and how - raw.py)
         c["media"]["raw"] = json.loads(json.dumps(it["raw"]))

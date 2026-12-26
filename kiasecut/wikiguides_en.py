@@ -243,6 +243,7 @@ GUIDES_EDIT = {
 <li>The Media panel on the left (This project) holds imported files ({{key:file.import_media|Ctrl+Shift+I}} imports); organize them with folders and move them by dragging.</li>
 <li>Drag media onto the timeline, or double-click it, to add it at the playhead.</li>
 <li>SVG pictures are used like any picture; they are drawn again at the size shown, so they stay sharp when enlarged.</li>
+<li>Videos filmed upright, and JPEG and TIFF photos taken upright, are turned the way the file says. What a PNG or WebP says of its orientation is not read: it is shown as it is stored; if it lies on its side, turn it with "Rotation".</li>
 </ul>
 <h3>Basic objects</h3>
 <p>The Basic objects panel (Built-in) has solid colors, gradients and basic shapes (rectangle, circle, triangle, star, heart, arrow and so on), as well as text styles, Audio Visualizers and particles (sparks, confetti / streamers, floating bokeh), with no files to import. Of the two colors at the top of the panel, the first is the fill and the second the outline.

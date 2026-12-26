@@ -39,6 +39,10 @@ Dragging (Readers.scrub, scrub.py): while the playhead is dragged the preview ta
 one picture decoded by an ffmpeg that goes on to the key frames round it in the background (KeyRun; where a card decodes, by one of
 its own) - and pictures it already has (Readers.kept); the frame itself comes when the drag rests.
 
+After the last picture (a recording whose sound is longer; a clip is as long as the file) the last one stays, as MLT shows it: where it is
+is found out once a stream started there gives nothing, or one that ended is asked for more than AHEAD_S after it (_picture_end, once a
+file), and from then on every place after it is that picture's (Readers._inside).
+
 Readers belong to one thread (the player's worker, or an export): each makes its own.
 """
 import bisect
@@ -70,21 +74,28 @@ PIPE_SIZE = 1031 if sys.platform.startswith(("linux", "android")) else 0        
 WIN_PIPE_MAX = 36 << 20       # the largest pipe asked of Windows (a 4K RGBA picture is 32 MB)
 PUMP_AHEAD = 3                # frames a stream's thread reads ahead of the renderer
 PART_AHEAD_S = 0.5            # this long before the end of a part of a proxy, the next part's stream is started
+IDLE_FRAMES = 15              # an export's stream not read for this many frames is closed (two clips taking turns keep theirs)
+# RGBA as MLT makes it, to the value: rounded (without the last two it is cut to whole values, half a step too dark), and a colour value
+# copied to the pixels it is for (bicubic goes gradually from one to the next). The place said is the middle of those pixels: H.264 files
+# say its left edge, as near to the next one, which ffmpeg 9.1 then took for every other pixel
+TO_RGB = "flags=neighbor+accurate_rnd+full_chroma_int:in_h_chr_pos=128:in_v_chr_pos=128"
 KEYS_ON = 12                  # a key frame decoded for a drag: this many from it on are decoded by the same ffmpeg, then as many before it
 SCRUB_READ_ON = 12            # while dragging, a stream this few frames before the one asked for reads on to it
+CHECK_S = 1.0                 # info() looks whether a file is still the one it knows no more often than this (it is asked for every frame)
 
-_info = {}
+_info = {}                    # path -> [what info() says, the file's size and time then, when that was looked at last]
 _info_lock = threading.Lock()
 
 
 def info(path):
-    """{w, h, turn, fps, codec, pix, matrix, space, full, alpha} of a video file's first picture stream (cached), or None. w, h: the
+    """{w, h, turn, fps, codec, pix, matrix, space, full, alpha, start} of a video file's first picture stream (cached), or None. w, h: the
     right way up; turn: how its pictures are turned for that (upright.py; ffmpeg does it, a card's decoder does not). pix: ffmpeg's
     name of its pixel format ("yuv420p", "yuv420p10le", ...); space: the file's own colour matrix tag ("" without one); full: its
     values use the whole range (0-255) instead of video levels (16-235).
     matrix is the YUV -> RGB matrix: the file's own, or for an untagged file BT.709 from 720
     lines up and BT.601 below, as MLT (the engine and the export) decides. alpha: a WebM
-    stream carries transparency (its alpha_mode tag). A name with upright.AS_STORED: w, h are the size as it is stored, which its
+    stream carries transparency (its alpha_mode tag). start: the time the file itself begins at, in microseconds (source times are from
+    there on). A name with upright.AS_STORED: w, h are the size as it is stored, which its
     pictures are squeezed into."""
     if path.endswith(upright.AS_STORED):
         inf = info(upright.path_of(path))
@@ -92,18 +103,42 @@ def info(path):
             return inf
         w, h = upright.size(inf["w"], inf["h"], inf["turn"])
         return dict(inf, w=w, h=h)
+    now = time.monotonic()
     with _info_lock:
-        if path in _info:
-            return _info[path]
+        known = _info.get(path)
+        if known is not None and now - known[2] < CHECK_S:
+            return known[0]
+    stamp = _stamp(path)
+    if known is not None and (known[1] == stamp or stamp is None):       # (gone for now, a drive unplugged: what is known of it still holds)
+        known[2] = now
+        return known[0]
+    res = None if stamp is None else _probe(path)
+    with _info_lock:
+        _info[path] = [res, stamp, now]
+    return res
+
+
+def _stamp(path):
+    """What tells that a file was replaced by another (None: it is not there)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def _probe(path):
+    """What info() says of a file, asked of ffprobe."""
     ffprobe = find_ffprobe()
     res = None
     try:
         r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
                             "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range:"
-                            "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix",
+                            "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix:format=start_time",
                             "-of", "json", path],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
-        s = json.loads(r.stdout)["streams"][0]
+        said = json.loads(r.stdout)
+        s = said["streams"][0]
 
         def rate(text):
             n, _, d = (text or "0/0").partition("/")
@@ -116,12 +151,44 @@ def info(path):
         w, h = upright.size(int(s["width"]), int(s["height"]), turn)
         res = {"w": w, "h": h, "turn": turn, "fps": fps, "codec": s.get("codec_name", ""),
                "pix": s.get("pix_fmt", ""), "space": s.get("color_space") if tagged else "",
-               "full": s.get("color_range") == "pc" or str(s.get("pix_fmt", "")).startswith("yuvj"), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1"}
+               "full": s.get("color_range") == "pc" or str(s.get("pix_fmt", "")).startswith("yuvj"), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1",
+               "start": round(float((said.get("format") or {}).get("start_time") or 0) * US)}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
         res = None
-    with _info_lock:
-        _info[path] = res
     return res
+
+
+def _stamp(path):
+    """What tells that a file was replaced by another (None: it is not there)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+_ends = {}                    # path -> (the file's size and date, the time of its last picture, of its last key frame): _picture_end
+
+
+def _picture_end(path, us, look):
+    """(the time of the file's last picture, of its last key frame) in microseconds, or None when us is before that key frame - or it is
+    not known: look: find it out then (scrub.last: 50 ms, once a file)."""
+    path = upright.path_of(path)
+    with _info_lock:
+        known = _ends.get(path)
+    if known is not None and us < known[2]:
+        return None
+    stamp = _stamp(path)
+    if stamp is None:
+        return None
+    if known is None or known[0] != stamp:                   # (another file has that name now)
+        end = scrub.last(path, us, (info(path) or {}).get("start", 0)) if look else None
+        if end is None:
+            return None
+        known = (stamp, *end)
+        with _info_lock:
+            _ends[path] = known
+    return known[1:] if us >= known[2] else None
 
 
 def note_proxy(path, inf, size):
@@ -129,8 +196,8 @@ def note_proxy(path, inf, size):
     without asking ffprobe (30-60 ms, for every part of a proxy being made)."""
     with _info_lock:
         if path not in _info:
-            _info[path] = {"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "codec": "h264", "pix": "yuv420p", "space": "bt709",
-                           "full": False, "matrix": "auto", "alpha": False}
+            _info[path] = [{"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "codec": "h264", "pix": "yuv420p", "space": "bt709",
+                            "full": False, "matrix": "auto", "alpha": False}, _stamp(path), time.monotonic()]
 
 
 def stream_size(src_w, src_h, w, h):
@@ -214,7 +281,7 @@ class YuvImage:
         rgb = (yuv + np.array(off, np.float32)) @ np.array(m, np.float32).reshape(3, 3).T
         img = QImage(w, h, QImage.Format_RGBA8888)
         out = np.frombuffer(img.bits(), np.uint8).reshape(h, w, 4)
-        out[..., :3] = np.clip(rgb * 255.0 + 0.001, 0, 255)
+        out[..., :3] = np.clip(rgb * 255.0 + 0.5, 0, 255)
         out[..., 3] = 255
         return img
 
@@ -308,10 +375,10 @@ class Stream:
                   else upright.after_card(gpu.hw_scale(hw, cw, ch), turn) if hw
                   else f"scale={w}:{h}:flags=bicubic:in_range={rng}:out_range={rng},format=nv12")
             return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "nv12", "-"]
-        to_rgb = f"in_color_matrix={matrix},format=rgba"
+        to_rgb = f"{TO_RGB}:in_color_matrix={matrix},format=rgba"
         vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) + f",scale={to_rgb}" if hw == "cuda"
               else f"{upright.after_card(gpu.hw_scale(hw, cw, ch), turn)},scale={to_rgb}" if hw
-              else f"scale={w}:{h}:flags=bicubic:{to_rgb}")
+              else f"scale={w}:{h}:flags=bicubic,scale={to_rgb}")
         return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
 
     def _read_picture(self):
@@ -385,6 +452,13 @@ class Stream:
             self.image = img
         return self.image
 
+    def read_last(self, us):
+        """The last picture there is, which is the one at source time us: read up to the end, not counted (from a place inside an MPEG-TS
+        ffmpeg 6.1 sends as many pictures too many first as the file's own start time is long); None when ffmpeg gave nothing at all."""
+        img = self.read_to(math.inf)
+        self.first += self.index_of(us) - self.index
+        return img
+
     def died(self):
         """Whether ffmpeg stopped before the end of the file: it hangs, or it ended with an error (a card's decoder that gives
         up part way)."""
@@ -395,6 +469,13 @@ class Stream:
                 return False
         code = self.proc.poll()
         return code is not None and code != 0
+
+    def over(self):
+        """Whether the file's pictures ended with the one last read."""
+        with self.cv:
+            if self.ahead or not self.ended:
+                return False
+        return self.index >= 0 and not self.died()
 
     def fill(self, n, stop=lambda: False):
         """Decode up to n frames past index into memory (stop(): give up between frames)."""
@@ -554,9 +635,11 @@ class Readers:
         self.yuv = False                     # the renderer draws YuvImages (the GL one; set by who makes it): 4:2:0 files are not turned into RGBA
         self.kept = scrub.Kept()             # source pictures of stopped and dragged playheads (nothing is kept until it gets a limit)
         self.proxy_dir = proxy_dir           # where preview proxies live (proxies.py); None: the files themselves (exports)
-        self.proxied = {}                    # path -> (proxy path, its size) once it is made
+        self.proxied = {}                    # path -> (proxy path, its size, 0, True, the file's info) once it is made
         self.streams = []
         self.clock = 0
+        self.lean = False                    # read front to back (an export): streams are open for the videos being shown, however many, and
+        #                                      closed soon after; else up to MAX_STREAMS stay, for a playhead that comes back
         self.no_gpu = set()                  # files the GPU could not decode: CPU from then on
         self.recent = {}                     # path -> the last few source times asked for
         self.frame = 0                       # counts the frames drawn (next_frame); 0: not counted
@@ -569,15 +652,16 @@ class Readers:
         for fits in it."""
         if not self.proxy_dir or path.endswith(upright.AS_STORED):         # (a proxy is upright)
             return path, False, 0
+        inf = info(path)
         got = self.proxied.get(path)
-        if got is None:
-            inf = info(path)
+        if got is None or got[4] is not inf:                 # (another file under that name has a proxy of its own)
+            got = None
             if inf is not None:
                 got = proxies.lookup(self.proxy_dir, path, inf, us)
                 if got is not None:
                     note_proxy(got[0], inf, got[1])
                     if got[3]:
-                        self.proxied[path] = got
+                        self.proxied[path] = (*got, inf)
         if got is not None and w <= got[1][0] and h <= got[1][1]:
             return got[0], True, got[2]
         return path, False, 0
@@ -587,12 +671,21 @@ class Readers:
         of the same file (two clips of one video a second apart took turns pulling one stream forward and starting
         another - the first frames took 250 - 500 ms)."""
         self.frame += 1
+        if self.lean:
+            for s in [s for s in self.streams if self.frame - s.read_in > IDLE_FRAMES]:
+                self._drop(s)
+
+    @staticmethod
+    def _inside(path, us, look=False):
+        """us, or for a time after the file's last picture that picture's (as far as it is known, or found out now: look)."""
+        end = _picture_end(path, us, look)
+        return us if end is None else min(us, end[0])
 
     def get(self, path, us, w, h):
         """QImage of video `path` at source time us, at least w x h (or the source size)."""
         src, src_us = path, us
         path, proxy, first = self.through_proxy(path, w, h, us)
-        us -= first
+        us = self._inside(path, us - first)
         inf = info(path)
         if inf is None or not find_ffmpeg():
             return None
@@ -604,14 +697,16 @@ class Readers:
         yuv = yuv_format(inf) if self.yuv else None
         self.clock += 1
         best = None
-        for s in self.streams:
-            if s.path == path and (s.w, s.h) == (sw, sh) and s.yuv == yuv:
-                i = s.index_of(us)
-                if self.frame and s.read_in == self.frame and i > s.index:
-                    continue                         # (another clip's, this frame)
-                if s.index <= i <= s.index + AHEAD_S * s.fps and (s.index >= 0 or i >= 0):
-                    if best is None or i - s.index < best[1] - best[0].index:
-                        best = (s, i)
+        mine = [s for s in self.streams if s.path == path and (s.w, s.h) == (sw, sh) and s.yuv == yuv]
+        if any(s.index_of(us) > s.index + AHEAD_S * s.fps and s.over() for s in mine):
+            us = self._inside(path, us, look=True)           # (it holds the last picture: no other is started for the same)
+        for s in mine:
+            i = s.index_of(us)
+            if self.frame and s.read_in == self.frame and i > s.index:
+                continue                             # (another clip's, this frame)
+            if s.index <= i <= s.index + AHEAD_S * s.fps and (s.index >= 0 or i >= 0):
+                if best is None or i - s.index < best[1] - best[0].index:
+                    best = (s, i)
         if best is not None:
             s, i = best
             img = s.read_to(i) if i > s.index else s.image
@@ -626,7 +721,8 @@ class Readers:
                 if proxy and path not in self.proxied.get(src, ()):
                     self._part_ahead(src, src_us, w, h, yuv)
                 return img
-        if not follows and ENGINE and not proxy:     # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
+        if not follows and ENGINE and not proxy and upright.mlt_can(path, inf.get("turn"), True):
+            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
             return None
         return self._start(path, us, sw, sh, inf, yuv)
 
@@ -645,14 +741,14 @@ class Readers:
         back over it."""
         inf = info(path)
         if inf is not None and img is not None and self.kept.limit:
-            self.kept.put(self._group(path, inf, w, h)[0], self._frame(inf, us), img)
+            self.kept.put(self._group(path, inf, w, h)[0], self._frame(inf, self._inside(path, us)), img)
 
     def kept_at(self, path, us, w, h):
         """The kept picture of exactly that frame, or None."""
         inf = info(path)
         if inf is None or not self.kept.limit:
             return None
-        return self.kept.get(self._group(path, inf, w, h)[0], self._frame(inf, us))
+        return self.kept.get(self._group(path, inf, w, h)[0], self._frame(inf, self._inside(path, us)))
 
     def scrub(self, path, us, w, h):
         """A picture to show at once while the playhead is dragged over source time us: (picture, whether it is that very frame),
@@ -667,6 +763,7 @@ class Readers:
         if inf is None or not find_ffmpeg():
             return None
         group, (sw, sh), yuv = self._group(path, inf, w, h)
+        us = self._inside(path, us)
         frame = self._frame(inf, us)
         self._take_keys()
         img = self.kept.get(group, frame)
@@ -767,7 +864,7 @@ class Readers:
         """Have a stream of path at source time us (started now unless one is there) with the
         next `seconds` decoded, so playing from us reads them at once (stop(): give up)."""
         path, _proxy, first = self.through_proxy(path, w, h, us)
-        us -= first
+        us = self._inside(path, us - first)
         inf = info(path)
         if inf is None or not find_ffmpeg() or stop():
             return
@@ -778,7 +875,7 @@ class Readers:
         if s is None:
             if self._start(path, us, sw, sh, inf, yuv) is None:
                 return
-            s = self.streams[-1]
+            s, us = self.streams[-1], self._inside(path, us)
         self.recent.setdefault(path, []).append(us)
         s.fill(math.ceil(seconds * s.fps) + 1, stop)
 
@@ -799,23 +896,47 @@ class Readers:
         s.used = self.clock
         self.streams.append(s)
 
+    def _drop(self, s):
+        s.close()
+        self.streams.remove(s)
+
     def _room(self):
+        """Room for one more stream: those used longest ago go, but when lean none that this frame or the last one was made with."""
         while len(self.streams) >= MAX_STREAMS:
-            old = min(self.streams, key=lambda s: s.used)
-            old.close()
-            self.streams.remove(old)
+            idle = [s for s in self.streams if self.frame - s.read_in > 1] if self.lean else self.streams
+            if not idle:
+                return
+            self._drop(min(idle, key=lambda s: s.used))
 
     def _start(self, path, us, w, h, inf, yuv=None):
+        """The picture at source time us from a stream started there; None when there is none to be had."""
+        img, end = None, _picture_end(path, us, look=False)
+        if end is None or us < end[0]:
+            img = self._stream(path, us, us, w, h, inf, yuv)
+            if img is None:
+                end = _picture_end(path, us, look=True)
+        if img is None and end is not None:
+            last, key = end
+            if us >= last:                       # nothing comes after the last picture: that one stays
+                img = self._stream(path, last, last, w, h, inf, yuv, True)
+            if img is None:                      # from the key frame before it: ffmpeg finds none after it in an MPEG-TS, and the end of a
+                img = self._stream(path, key, min(us, last), w, h, inf, yuv, us >= last)     # recording that was cut off cannot be decoded
+        if img is not None:                                                                  # (the last one that can)
+            return img
+        if not alpha_decoder(inf) and self._card(path, inf, w):
+            self.no_gpu.add(path)                # the card could not: the CPU does it from now on
+            return self._start(path, us, w, h, inf, yuv)
+        return None
+
+    def _stream(self, path, start_us, us, w, h, inf, yuv, last=False):
+        """The picture at source time us (last: the file's last one) from a stream started at start_us, which stays; None when nothing came."""
         decoder = alpha_decoder(inf)
         hw = not decoder and self._card(path, inf, w)
         self._room()
-        s = Stream(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"], yuv)
-        img = s.read_to(0)
-        if img is None:
+        s = Stream(path, start_us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"], yuv)
+        img = s.read_last(us) if last else s.read_to(max(0, s.index_of(us)))
+        if img is None or (last and s.hw and s.died()):            # (the card gave up before it got to the last one)
             s.close()
-            if hw:                               # the card could not: the CPU does it from now on
-                self.no_gpu.add(path)
-                return self._start(path, us, w, h, inf, yuv)
             return None
         s.used = self.clock
         s.read_in = self.frame

@@ -9,7 +9,7 @@ import re
 
 from PIL import Image
 
-from .. import assets, curves, edit, fx, project, textlayout
+from .. import assets, curves, edit, fx, project, textlayout, upright
 
 # 剪映 writes a file it made inside the draft's folder (a 定格 still, say) with this in front
 DRAFT_DIR = re.compile(r"^##_draftpath_placeholder_[^#]*_##")
@@ -340,4 +340,4 @@ def import_draft(path, remap=(), folder=None):
     with open(path, encoding="utf-8") as fh:
         draft = json.load(fh)
     imp = Importer(draft, remap, folder or os.path.dirname(os.path.abspath(path)))
-    return imp.run(), imp.warnings
+    return upright.imported(imp.run()), imp.warnings

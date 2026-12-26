@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -67,6 +68,9 @@ class NoMltCase(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
         cls.addClassCleanup(shutil.rmtree, cls.dir, ignore_errors=True)
+        cls.long = os.path.join(cls.dir, "long.mp4").replace("\\", "/")            # 3 s of pictures, all as bright, and 8 s of sound
+        subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "color=c=0x808080:s=320x180:r=10:d=3", "-f", "lavfi", "-i", "sine=440:d=8",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-g", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", cls.long], check=True, timeout=60)
         cls.video = os.path.join(cls.dir, "ramp.mp4").replace("\\", "/")
         subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i",
                         "color=c=black:s=64x36:r=10:d=4,geq=lum='16+5*N':cb=128:cr=128,scale=320:180:flags=neighbor",
@@ -102,6 +106,15 @@ class NoMltCase(unittest.TestCase):
         """Two pieces of the video with a cut between: 0 - 1 s of it, then 2 - 3 s. Nothing but cuts: what MLT exports."""
         p = project.new(W, H, FPS)
         p["tracks"] = [{"id": "t1", "kind": "video", "name": "v", "clips": [self.clip("a", 0, 0), self.clip("b", 1, 2)]}]
+        project.refresh_duration(p)
+        return project.link(p)
+
+    def longer(self):
+        """The whole of a file whose sound goes on after its last picture, as a recording is imported."""
+        p = project.new(W, H, FPS)
+        c = self.clip("a", 0, 0, 8)
+        c["media"] = dict(c["media"], path=self.long, duration_us=8 * S)
+        p["tracks"] = [{"id": "t1", "kind": "video", "name": "v", "clips": [c]}]
         project.refresh_duration(p)
         return project.link(p)
 
@@ -163,6 +176,20 @@ class WindowTests(NoMltCase):
             self.assertAlmostEqual(grey(got[0]), grey_of(second), delta=4)
         self.assertEqual(self.failures, [])
 
+    def test_the_preview_after_the_last_picture(self):
+        """The file is fine: no message, and the last picture stays."""
+        self.win.set_project(self.longer())
+        pump(lambda: False, 0.5)
+        for pos in (60, 30, 79, 12, 45):
+            del self.shown[:]
+            self.worker.request_seek(pos)
+            self.assertTrue(pump(lambda: any(p == pos for p, _ in self.shown)), pos)
+            got = []
+            self.worker.queue_side("look", lambda renderer: got.append(renderer.render(self.worker.view, pos, W, H)))
+            self.assertTrue(pump(lambda: got))
+            self.assertAlmostEqual(grey(got[0]), 128, delta=4, msg=pos)
+        self.assertEqual(self.failures, [])
+
     def test_a_plain_export_is_drawn_here(self):
         self.assertFalse(renderexport.needs_renderer(self.win.proj))       # (just cuts: MLT's, were it on)
         out = os.path.join(self.folder, "out.mp4")
@@ -182,9 +209,56 @@ class WindowTests(NoMltCase):
         self.assertAlmostEqual(grey(self.frame(out, 13)), grey_of(2.3), delta=6)
 
     def test_a_layers_small_picture_shows_the_video(self):
-        pix = self.win.layer_thumb(self.clip("x", 0, 3), {"width": W, "height": H, "tracks": []})
-        self.assertAlmostEqual(grey(pix.toImage()), grey_of(3.0), delta=6)
-        self.assertEqual(self.win._thumb_engine.readers.streams, [])       # (no ffmpeg is left waiting behind it)
+        level, c = {"width": W, "height": H, "tracks": []}, self.clip("x", 0, 3)
+        self.win.layer_thumb(c, level)
+        self.assertTrue(pump(lambda: self.win.layer_videos.pictures))
+        self.assertAlmostEqual(grey(self.win.layer_thumb(c, level).toImage()), grey_of(3.0), delta=6)
+
+    def layered(self, n):
+        """A project whose open level is a static compound of n layers, each the video at a time of its own."""
+        p = project.new(W, H, FPS)
+        clips = [self.clip(f"l{i}", 0, i * 0.3) for i in range(n)]
+        p["compounds"]["s"] = {"id": "s", "name": "s", "static": True, "width": W, "height": H, "duration_us": S,
+                               "tracks": [{"id": f"t{i}", "kind": "video", "name": "v", "clips": [c]} for i, c in enumerate(clips)]}
+        return project.link(p)
+
+    def small(self, cid):
+        """What the panel shows of a layer: the grey in the middle of its small picture."""
+        lst = self.win.layers.list
+        row = next(lst.itemWidget(lst.item(i)) for i in range(lst.count()) if self.win.layers._entries[i][0]["id"] == cid)
+        return grey(row.pic.pixmap().toImage())
+
+    def test_the_layers_pictures_are_not_waited_for(self):
+        """Reading them takes as long as it takes: the panel is there before, and each picture is put in when it has come."""
+        gate, on_ui, real = threading.Event(), [], renderexport._Video.__call__
+
+        def slow(video, *what):
+            on_ui.append(threading.current_thread() is threading.main_thread())
+            self.assertTrue(gate.wait(30))
+            return real(video, *what)
+        with mock.patch.object(renderexport._Video, "__call__", slow):
+            self.win.set_project(self.layered(6))
+            self.win.open_compound_entry("s")                                     # (it would wait for ever if it waited)
+            pump(lambda: self.win.layers.list.count() == 6 and on_ui, 10)
+            self.assertEqual(self.win.layers.list.count(), 6)
+            self.assertEqual(len(on_ui), 1)                                 # (one at a time)
+            gate.set()
+            done = lambda: all(abs(self.small(f"l{i}") - grey_of(i * 0.3)) <= 6 for i in range(6))
+            self.assertTrue(pump(done), [self.small(f"l{i}") for i in range(6)])
+        self.assertFalse(any(on_ui))
+        self.assertEqual(len(on_ui), 6)                                     # (each once)
+
+    def test_a_layer_whose_file_is_broken_is_asked_for_once(self):
+        bad = os.path.join(self.folder, "bad.mp4")
+        with open(bad, "wb") as f:
+            f.write(b"no video")
+        level, c = {"width": W, "height": H, "tracks": []}, self.clip("x", 0, 0)
+        c["media"] = dict(c["media"], path=bad)
+        self.win.layer_thumb(c, level)
+        self.assertTrue(pump(lambda: self.win.layer_videos.pictures))
+        pix = self.win.layer_thumb(c, level)
+        self.assertIs(self.win.layer_thumb(c, level), pix)                  # (kept: nothing more is to come)
+        self.assertFalse(self.win.layer_videos.asked)
 
     def test_project_thumbnail(self):
         path = self.win.path = self.saved()
@@ -223,6 +297,34 @@ class RenderTests(NoMltCase):
         out = os.path.join(self.folder, "cli.mp4")
         self.assertEqual(cli.main(["render", self.saved(), "-o", out]), 0)
         self.assertAlmostEqual(grey(self.frame(out, 13)), grey_of(2.3), delta=6)
+
+    def test_an_export_after_the_last_picture(self):
+        """The same picture, wherever the export begins: it was black from 2 s after the last one on, or from its first frame."""
+        for first, last in ((0, 79), (40, 60), (78, 79)):
+            seen = []
+            got = renderexport.export(self.longer(), os.path.join(self.folder, f"{first}.mp4"), (W, H), FPS, first, last, {"crf": 18, "preset": "ultrafast"},
+                                      cache_dir=self.folder, on_picture=lambda i, img: seen.append(grey(img)))
+            self.assertEqual(got["errors"], [])
+            self.assertEqual(len(seen), last - first + 1)
+            self.assertTrue(all(abs(v - 128) <= 4 for v in seen), seen)
+
+    def test_an_export_stopped_half_way(self):
+        """Among the pictures of a video: nothing goes on afterwards, and nothing keeps the file it was writing."""
+        started, drawn, out = [], [], os.path.join(self.folder, "half.mp4")
+        real = subprocess.Popen
+
+        def popen(*a, **kw):
+            started.append(real(*a, **kw))
+            return started[-1]
+        with mock.patch.object(subprocess, "Popen", popen), self.assertRaisesRegex(RuntimeError, "已取消"):
+            renderexport.export(self.longer(), out, (W, H), FPS, 0, 79, {"crf": 18, "preset": "ultrafast"}, cache_dir=self.folder,
+                                cancelled=lambda: len(drawn) >= 40, on_picture=lambda i, img: drawn.append(i))
+        self.assertEqual(len(drawn), 40)
+        self.assertTrue(started)
+        self.assertEqual([p.args for p in started if p.poll() is None], [])
+        if os.path.exists(out):
+            os.remove(out)
+        self.assertEqual([t.name for t in threading.enumerate() if t.name in ("export frames", "video-stream") and t.is_alive()], [])
 
     def test_still_and_svg(self):
         view = self.proj()
@@ -281,7 +383,8 @@ class GuardTests(unittest.TestCase):
 
     def test_the_switch(self):
         code = "from kiasecut import mltlib, renderexport as r, videoreader as v; print(mltlib.ENABLED, v.ENGINE, r.uses_mlt({}))"
-        for value, want in ((None, "True True True"), ("", "True True True"), ("0", "True True True"), ("1", "False False False")):
+        for value, want in ((None, "True True True"), ("", "True True True"), ("0", "True True True"),
+                            ("1", "False False False"), ("true", "False False False"), ("yes", "False False False")):
             env = {k: v for k, v in os.environ.items() if k != "KIASECUT_NO_MLT"}
             if value is not None:
                 env["KIASECUT_NO_MLT"] = value
