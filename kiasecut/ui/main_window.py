@@ -4750,7 +4750,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.panel_actions.append(a)
 
     def closeEvent(self, e):
-        self.track_control.shutdown()
         self.record.shutdown()
         if self.proj is not None:
             if not self.close_project():

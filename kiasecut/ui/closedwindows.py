@@ -27,6 +27,7 @@ Closing the project (or the program) ends that: stop() has each of them stop its
 What is IN a window (a button of a dialog, an action or a submenu of a menu) goes with it: hold the window, not that alone.
 """
 import sys
+import weakref
 
 import shiboken6
 from PySide6.QtCore import Qt, QTimer
@@ -39,6 +40,7 @@ RAN = "kcRan"                   # the property of a menu that was run by exec()
 PROBE = "kcProbe"               # the name of the menu a sweep measures with
 _kept = {}                      # keep()'s: {id: the window}
 _left = set()                   # the ids of those that were told to stop and not waited for
+_others = weakref.WeakSet()     # also()'s
 
 
 def answer(dlg, read):
@@ -59,15 +61,23 @@ def keep(w):
         w.destroyed.connect(lambda *_: _kept.pop(key, None))
 
 
+def also(o):
+    """Something of a window (its parent) that works behind it without a window of its own: its stop_behind() is asked as keep()'s are, and it
+    stays, for the next project."""
+    _others.add(o)
+
+
 def stop(win):
-    """The project of window win closes, or the program: what goes on behind win's dialogs was for that project."""
-    end(win, [w for w in _kept.values() if shiboken6.isValid(w) and w.parent() is win and id(w) not in _left])
+    """The project of window win closes, or the program: what goes on behind win was for that project. All of it is told first, then
+    waited for."""
+    end(win, [w for w in _kept.values() if shiboken6.isValid(w) and w.parent() is win and id(w) not in _left],
+        [o.stop_behind() for o in _others if shiboken6.isValid(o) and o.parent() is win])
 
 
-def end(win, windows, **more):
+def end(win, windows, others=(), **more):
     """windows (keep()'s) stop what they do - more: for their stop_behind() - and are deleted. One whose thread the user did not wait for is
-    hidden, and goes when that has ended."""
-    works = {}
+    hidden, and goes when that has ended. others: what else was told to stop (stop_behind()'s answers)."""
+    works = {work: None for work in others if work is not None}
     for w in windows:
         work = w.stop_behind(**more)
         if work is None:
@@ -76,6 +86,10 @@ def end(win, windows, **more):
             works[work] = w
     left = waitend.wait(win, works)
     for work, w in works.items():
+        if w is None:
+            if work in left:
+                waitend.park(work[1], lambda: None, work)
+            continue
         if work not in left:
             w.deleteLater()
             continue

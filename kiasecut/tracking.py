@@ -251,9 +251,10 @@ def clip_frame_times(clip, t0_us, t1_us, fps):
     return [round(k * step) for k in range(k0, k1 + d, d)]
 
 
-def track(clip, track_data, t0_us, t1_us, fps, progress=None, cancelled=None):
+def track(clip, track_data, t0_us, t1_us, fps, progress=None, cancelled=None, reading=None):
     """Follow the clip's points from clip time t0_us to t1_us (backwards when t1 < t0), one frame of the timeline at a time.
     The first frame's sample is where the points are there. progress(t_us, [[u, v, score]]) after each frame found; cancelled() -> True stops (what was found so far is kept).
+    reading(frames): given each thing that reads the file (Frames), whose abort() ends the wait for a frame from another thread: together with cancelled().
     -> (samples [(t_us, [[u, v, score]])], why it stopped: "end" / "lost" / "cancelled" / "no_frame")."""
     media = clip.get("media") or {}
     if clip.get("type") != "video" or not media.get("path") or clip.get("asset"):
@@ -284,6 +285,8 @@ def track(clip, track_data, t0_us, t1_us, fps, progress=None, cancelled=None):
         lo = min(srcs[a:b])
         fr = Frames(media["path"], (w, h), rate, lo - US / rate / 2)
         try:
+            if reading:
+                reading(fr)
             if forward:
                 frames = None
                 order = range(a, b)
@@ -301,7 +304,7 @@ def track(clip, track_data, t0_us, t1_us, fps, progress=None, cancelled=None):
                     return out, "cancelled"
                 img = fr.get(srcs[k]) if frames is None else frames.get(k)
                 if img is None:
-                    return out, "no_frame"
+                    return out, "cancelled" if cancelled and cancelled() else "no_frame"
                 if first:                          # the frame the points were put on: the patterns (and a sample: where they are there)
                     patterns = [_crop(img, int(round(x)), int(round(y)), half) for x, y in pts]
                     first = False
