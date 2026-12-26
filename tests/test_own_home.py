@@ -3,6 +3,7 @@ files (`python tests/test_x.py`) wrote into them: the list of recent projects wa
 import ast
 import glob
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,6 +74,21 @@ class HereTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {apart.HOME: apart.real_home()}), self.assertRaises(apart.RealSettings):
             apart.isolate()
 
+    def test_any_other_folder_is_refused_too(self):
+        """Only one with the name of the tests' homes: the user's settings may be anywhere - ~/.config itself, another drive."""
+        with tempfile.TemporaryDirectory() as other, tempfile.TemporaryDirectory(prefix=apart.PREFIX) as home:
+            for folder in (other, os.path.join(apart.real_home(), ".config"), os.path.join(home, "settings"), "."):
+                with self.subTest(folder), mock.patch.dict(os.environ, {apart.HOME: folder}), self.assertRaises(apart.RealSettings) as said:
+                    apart.isolate()
+                self.assertIn(folder, str(said.exception))
+            link = os.path.join(home, apart.PREFIX + "link")
+            try:
+                os.symlink(other, link, target_is_directory=True)
+            except OSError:                              # (Windows lets only some users)
+                return
+            self.assertFalse(apart.is_home(link))
+            self.assertTrue(apart.is_home(home))
+
 
 class StartedTests(unittest.TestCase):
     """Every way of starting a test file, from an environment that knows nothing of the tests' home."""
@@ -86,6 +102,12 @@ class StartedTests(unittest.TestCase):
         env.update(more)
         env = {k: v for k, v in env.items() if v is not None}
         return subprocess.run([sys.executable, *cmd], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+    @classmethod
+    def run_alone(cls, code):
+        """Python code run as a program that is no test (what it is told of the user's folders leads into an empty one)."""
+        with tempfile.TemporaryDirectory() as user:
+            return cls.start(["-c", code], ROOT, user)
 
     def places(self, *cmd, cwd=ROOT):
         """{what: where} the probe says, started with cmd."""
@@ -172,12 +194,100 @@ class ToolTests(unittest.TestCase):
 
     @staticmethod
     def held(tree):
-        """Whether it imports the tests' home, or benchhome, before anything of Qt or the program."""
-        for n in (n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))):
-            names = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or ""]
-            if any(x.split(".")[0] in ("tests", "benchhome", "mltbench") for x in names):
-                return True
-        return False
+        """Whether it imports the tests' home, or benchhome, before anything of Qt or the program: what is imported may open settings there
+        and then (`from kiasedesign.app import make_app; make_app([])` did, and only then came the tests' home)."""
+        inside = []                                          # (the functions: what one imports, it imports when it is called)
+
+        def names(node):
+            """What is imported there, in the order of the file."""
+            for n in ast.iter_child_nodes(node):
+                if isinstance(n, ast.Import):
+                    yield from (a.name.split(".")[0] for a in n.names)
+                elif isinstance(n, ast.ImportFrom):
+                    yield (n.module or "").split(".")[0]
+                elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                    inside.append(n)
+                else:
+                    yield from names(n)
+
+        def first(found):
+            """True: the home came first; False: Qt or the program; None: neither is imported."""
+            return next((name in ("tests", "benchhome", "mltbench") for name in found
+                         if name in ("tests", "benchhome", "mltbench", "PySide6", "kiasecut", "kiasedesign", "kiaselive")), None)
+        file = first(names(tree))
+        if file is not None:
+            return file
+        # (a program that imports nothing of it by itself: the functions that put it in a home do that before anything else)
+        homes = []
+        while inside:
+            found = list(names(inside.pop()))
+            if first(found) or {"tests", "benchhome", "mltbench"} & set(found):
+                homes.append(first(found))
+        return bool(homes) and all(homes)
+
+    def test_the_check_goes_by_the_order(self):
+        held = lambda source: self.held(ast.parse(source))
+        self.assertTrue(held("import os\nimport tests\nfrom kiasedesign.app import make_app\nmake_app([])\n"))
+        self.assertFalse(held("from kiasedesign.app import make_app\nAPP = make_app([])\nimport tests\n"))
+        self.assertFalse(held("import PySide6.QtCore\nimport tests\n"))
+        self.assertFalse(held("def child():\n    from PySide6.QtCore import QSettings\n    import tests\n"))
+        self.assertTrue(held("def child():\n    import tests\n    from PySide6.QtCore import QSettings\ndef part():\n    import kiasecut\n"))
+        self.assertFalse(held("import kiasecut\ndef child():\n    import tests\n"))
+        self.assertFalse(held("import os\n"))
+
+    def test_the_design_benches_start(self):
+        """Held from their first line on: they ended with RealSettings before they had measured anything."""
+        for name in ("copybench", "layerbench", "pagebench", "zoombench"):
+            with self.subTest(name), open(os.path.join(ROOT, "tools", f"design_{name}.py"), encoding="utf-8") as f:
+                head = ast.parse(f.read())
+                last = max(n.end_lineno for n in head.body if isinstance(n, (ast.Import, ast.ImportFrom)) and "kiasedesign" in ast.dump(n)
+                           and n.lineno < 60)
+                code = "\n".join(open(f.name, encoding="utf-8").read().splitlines()[:last])
+                run = StartedTests.run_alone(f"__file__ = {f.name!r}\n" + code + "\nfrom PySide6.QtCore import QSettings\nprint('PLACE', QSettings('KiaseCut', 'KiaseDesign').fileName())\n")
+                self.assertEqual(run.returncode, 0, run.stderr[-1500:])
+                self.assertIn(apart.PREFIX, run.stdout)
+
+    def test_a_timed_run_has_nothing_of_the_users(self):
+        """What uibench, nodeuibench and startbench start (benchhome.run_child): its settings, 文件 and caches are in the home it was given -
+        also where Windows says where those are -, and it is not the user's own program that is timed."""
+        probe = ("import json, os, sys\nsys.path.insert(0, {tools!r})\nimport benchhome\nbenchhome.source_path()\n"
+                 "from PySide6.QtCore import QSettings, QStandardPaths as Q\nimport kiasecut\n"
+                 "print(json.dumps(dict(places=[QSettings('KiaseCut', 'KiaseCut').fileName(), Q.writableLocation(Q.DocumentsLocation), Q.writableLocation(Q.CacheLocation), "
+                 "os.path.expanduser('~')], program=kiasecut.__file__)))\n").format(tools=os.path.join(ROOT, "tools"))
+        with tempfile.TemporaryDirectory(prefix=apart.PREFIX) as home, tempfile.TemporaryDirectory() as user:
+            script = os.path.join(user, "probe.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(probe)
+            run = StartedTests.run_alone(f"import sys\nsys.path.insert(0, {os.path.join(ROOT, 'tools')!r})\nimport benchhome\n"
+                                         f"print(benchhome.run_child({script!r}, [], {home!r}, {ROOT!r}))\n")
+            self.assertEqual(run.returncode, 0, run.stderr[-1500:])
+            said = ast.literal_eval(run.stdout.strip().splitlines()[-1])
+            self.assertIsNotNone(said, run.stderr[-1500:])
+            for place in said["places"]:
+                self.assertTrue(plain(place).startswith(plain(home)), place)
+            self.assertTrue(plain(said["program"]).startswith(plain(ROOT)), said["program"])
+
+    def test_the_wikis_pictures_are_taken_in_a_home_of_their_own(self):
+        """python -m kiasecut.ui.wikishots opens a window with a project: what its process is given holds it, on Windows too."""
+        from kiasecut.ui import wikishots
+        given = []
+        with mock.patch.object(wikishots.subprocess, "run", lambda cmd, **kw: given.append(kw["env"]) or mock.Mock(returncode=0)):
+            self.assertEqual(wikishots.main(["--lang", "zh"]), 0)
+        env, = given
+        self.assertTrue(apart.is_home(env[apart.HOME]))
+        os.makedirs(env[apart.HOME])
+        self.addCleanup(shutil.rmtree, env[apart.HOME], ignore_errors=True)
+        code = "import kiasecut; from PySide6.QtCore import QSettings; print(QSettings('KiaseCut', 'KiaseCut').fileName())"
+        user = {k: v for k, v in env.items() if k not in apart.environment("x") or k in ("HOME", "USERPROFILE", apart.HOME)}
+        run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=user, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertTrue(plain(run.stdout.strip()).startswith(plain(env[apart.HOME])), run.stdout + run.stderr)
+
+    def test_a_timed_run_only_in_a_home_of_the_tests(self):
+        with tempfile.TemporaryDirectory() as other:
+            run = StartedTests.run_alone(f"import sys\nsys.path.insert(0, {os.path.join(ROOT, 'tools')!r})\nimport benchhome\nbenchhome.prepare({other!r})\n")
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(apart.PREFIX, run.stderr)
+            self.assertEqual(os.listdir(other), [])
 
     def test_every_one(self):
         seen = 0

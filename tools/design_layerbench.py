@@ -16,14 +16,13 @@ action to the canvas at rest again (event loop idle, nothing left to draw):
 Run it under a memory cap:  systemd-run --user --scope -p MemoryMax=3500M -p MemorySwapMax=0 python tools/design_layerbench.py
 """
 import os
-import resource
 import sys
 import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import tests  # noqa: E402,F401  (a home of its own: never the user's settings, Library or caches; before anything of Qt: make_app opens them)
 from kiasedesign.app import make_app
 APP = make_app([])
-import tests  # noqa: E402,F401  (a home of its own: never the user's settings, Library or caches)
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
@@ -32,6 +31,21 @@ from kiasecut import edit, render
 from kiasecut.ui import inertia, preview as pvmod
 from kiasedesign import document, shots
 from kiasedesign.window import DesignWindow
+
+
+
+def peak_mb():
+    """The most memory this process has had, in MB."""
+    if os.name == "nt":
+        from ctypes import wintypes
+        import ctypes
+        got = (ctypes.c_size_t * 9)()                # (PROCESS_MEMORY_COUNTERS: two DWORDs, the peak, the size now, ...)
+        get = ctypes.WinDLL("kernel32").K32GetProcessMemoryInfo
+        get.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD)
+        return got[1] / 2 ** 20 if get(wintypes.HANDLE(-1), got, ctypes.sizeof(got)) else 0.0
+    import resource
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+
 
 stats = {"render": [], "paint": []}
 PAINTED = []                # when each paint of the canvas ended (never cleared)
@@ -206,7 +220,7 @@ def run(n):
     kind = (pv.drag or {}).get("kind")
     steps("move" if kind == "move" else f"[{kind}]", lambda i: QTest.mouseMove(pv, at + QPoint(3 * (i + 1), 2 * (i + 1))), 20)
     timed("let go", lambda: QTest.mouseRelease(pv, Qt.LeftButton, Qt.NoModifier, at + QPoint(60, 40)))
-    print(f"  memory  {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} MB peak", flush=True)
+    print(f"  memory  {peak_mb():.0f} MB peak", flush=True)
     w.shutdown()
     w.close()
     shots.settle()

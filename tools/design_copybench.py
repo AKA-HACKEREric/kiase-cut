@@ -13,13 +13,14 @@ in a window; each line is the call itself, then the time until the canvas is at 
 Run it under a memory cap:  systemd-run --user --scope -p MemoryMax=3500M -p MemorySwapMax=0 python tools/design_copybench.py
 """
 import os
-import resource
 import sys
 import time
 
 import types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import tests  # noqa: E402,F401  (a home of its own: never the user's settings, Library or caches)
 lb = types.SimpleNamespace()                # design_layerbench's document and rest() (the file runs when imported: its head only)
 with open(os.path.join(HERE, "design_layerbench.py"), encoding="utf-8") as f:
     _src = f.read()
@@ -27,7 +28,6 @@ _ns = {"__file__": os.path.join(HERE, "design_layerbench.py"), "__name__": "desi
 exec(compile(_src[:_src.index("\ndef timed(")], _ns["__file__"], "exec"), _ns)
 lb.artboard, lb.rest = _ns["artboard"], _ns["rest"]
 
-import tests  # noqa: E402,F401  (a home of its own: never the user's settings, Library or caches)
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 
 from kiasedesign import shots  # noqa: E402
@@ -74,7 +74,7 @@ def run(n):
     s.undo()
     lb.rest()
     timed("copy page", s.duplicate_page)
-    print(f"  memory peak      {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:8.0f} MB", flush=True)
+    print(f"  memory peak      {_ns['peak_mb']():8.0f} MB", flush=True)
     w.shutdown()
     w.close()
     w.deleteLater()

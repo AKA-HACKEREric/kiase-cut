@@ -4,7 +4,7 @@
     python -m kiasecut.ui.wikishots [--lang zh|en] [name ...]      (no names: all of them; both languages unless --lang)
 
 A tool for whoever changes the interface (run it again and commit the pictures), not something the program runs: each language is
-drawn in a process of its own, offscreen, with a HOME of its own (so the settings, the Library and the layouts are the defaults and
+drawn in a process of its own, offscreen, held in a home of its own as a test is (tests/apart.py; so the settings, the Library and the layouts are the defaults and
 nothing of the user's is touched), from a scratch project made of the built-in test pictures, a title and a short tune made here.
 SHOTS says what each picture is; marks (numbered dots) are drawn into the SVG itself."""
 import gzip
@@ -501,9 +501,9 @@ def main(argv):
         return 2
     code = 0
     for lang in langs:
-        home = tempfile.mkdtemp(prefix="wikishots-home-")
-        env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=os.path.join(home, ".config"), XDG_CACHE_HOME=os.path.join(home, ".cache"),
-                   XDG_DATA_HOME=os.path.join(home, ".local"), QT_QPA_PLATFORM="offscreen", KIASECUT_NO_MANAGER_ON_CLOSE="1",
+        home = tempfile.mkdtemp(prefix="kiasecut-test-home-wikishots-")
+        # (KIASECUT_TEST_HOME: kiasecut/__init__.py goes by it. On Windows no variable moves the settings, nor 文件)
+        env = dict(os.environ, HOME=home, KIASECUT_TEST_HOME=home, QT_QPA_PLATFORM="offscreen",
                    USERPROFILE=home, APPDATA=os.path.join(home, "AppData"), LOCALAPPDATA=os.path.join(home, "AppData", "Local"))
         try:
             code |= subprocess.run([sys.executable, "-m", "kiasecut.ui.wikishots", "--one", lang, *names],

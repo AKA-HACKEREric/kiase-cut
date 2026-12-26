@@ -109,6 +109,11 @@ def environment(home):
     }
 
 
+def is_home(folder):
+    """Whether it is a folder of the tests' by its name (where a link leads counts): one that is anything else may hold anything."""
+    return os.path.basename(os.path.realpath(folder)).startswith(PREFIX)
+
+
 def make_home():
     return tempfile.mkdtemp(prefix=PREFIX)
 
@@ -118,6 +123,8 @@ def isolate():
     home = os.environ.get(HOME)
     if home and _within(real_home(), home):
         raise RealSettings(f"{HOME} is the user's own home: {home}")
+    if home and not is_home(home):
+        raise RealSettings(f"{HOME} is not a folder of the tests' (its name has to begin with {PREFIX}): {home}")
     if not home:
         home = make_home()
         atexit.register(shutil.rmtree, home, ignore_errors=True)
