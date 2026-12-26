@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QApplication
 
-from .. import assets, curves, edit, fonts, gpu, library, project, render, textpresets, userlib
+from .. import assets, curves, edit, fonts, gpu, library, mltlib, project, render, textpresets, userlib
 from ..i18n import tr
 from . import habits, pentool
 from .compounds import PREFIX as COMPOUND_PREFIX
@@ -116,6 +116,8 @@ class LayersWindow:
         self.preview.accept_media = static              # (the layers of a static compound: groups take drops)
         if static:
             self.layers.set_layers(self.container(), self.timeline.selected_ids, self.timeline.selected_id)
+            if self._layer_thumbs_due and not self.layer_thumb_timer.isActive():         # (video pictures that came while another level was open)
+                self.layer_thumb_timer.start()
 
     def restack_layers(self, orders):
         """{group id or "": its layers' ids, top first}: restacked in one edit (those that changed)."""
@@ -128,7 +130,8 @@ class LayersWindow:
 
     def layer_thumb(self, c, level):
         """A layer's small picture: the clip alone at the picture's moment (its own start when it
-        is not there), on a checkerboard; kept until the clip (or what it shows) changes."""
+        is not there), on a checkerboard; kept until the clip (or what it shows) changes. Without the MLT engine a video's picture
+        is read in the background (layervideos.py): until it is there the layer has the picture it had, or one without it."""
         cache = self.__dict__.setdefault("_layer_thumbs", {})
         comps = self.proj.get("compounds", {})
         key = json.dumps([unplaced(c), level["width"], level["height"], fonts.map_key()],   # (a compound clip holds
@@ -154,13 +157,29 @@ class LayersWindow:
         view = {"width": level["width"], "height": level["height"], "fps": self.proj["fps"],
                 "duration_us": at + 1, "tracks": [{"id": "_", "kind": "video", "clips": [c]}],
                 "compounds": comps}
+        coming = []                                      # video pictures that are still to be read
+        if not mltlib.ENABLED:
+            self.layer_videos.begin(c["id"])
+
+        def video(*what):
+            img, whole = self.layer_videos.look(c["id"], *what)
+            if not whole:
+                coming.append(what)
+            return img
+
         def job():
             if getattr(self, "_thumb_renderer", None) is None:     # (one for all: its pictures are decoded once)
                 self._thumb_renderer = render.Renderer(self._thumb_video)
+            renderer = self._thumb_renderer
+            if not mltlib.ENABLED:
+                renderer.video_frame = video
             try:
-                return self._thumb_renderer.render(view, at / US * self.proj["fps"], w, h, alpha=True)
+                return renderer.render(view, at / US * self.proj["fps"], w, h, alpha=True)
             finally:
-                self._thumb_renderer.errors.clear()
+                renderer.video_frame = self._thumb_video
+                renderer.errors.clear()
+                if coming:
+                    renderer.stills.clear()                        # (static compounds drawn without them)
         if getattr(self, "_thumb_pool", None) is None:           # (a thread of its own: the filters' OpenGL context made on the UI
             from concurrent.futures.thread import ThreadPoolExecutor   # (the submodule: Python 3.15's package lazily imports it, and the name came out a 'lazy_import' object) thread, beside the preview's, crashed the card's driver when a project opened)
             self._thumb_pool = ThreadPoolExecutor(1, "layer thumbnails")
@@ -179,6 +198,8 @@ class LayersWindow:
         p.end()
         pix = QPixmap.fromImage(out)
         pix.setDevicePixelRatio(dpr)
+        if coming:
+            return last.get(c["id"]) or pix
         if len(cache) > 300:
             cache.clear()
         cache[key] = pix
@@ -189,8 +210,10 @@ class LayersWindow:
 
     def draw_due_layer_thumbs(self):
         """The small pictures of the layers that changed since they were drawn (layer_thumb put them off)."""
-        due, self._layer_thumbs_due = getattr(self, "_layer_thumbs_due", set()), set()
-        if not due or not self.proj or not self.editing_static():
+        if self.proj and not self.editing_static():              # (drawn when it is open again)
+            return
+        due, self._layer_thumbs_due = self._layer_thumbs_due, set()
+        if not due or not self.proj:
             return
         self._layer_thumbs_now = True
         try:

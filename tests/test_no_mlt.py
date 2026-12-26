@@ -209,9 +209,56 @@ class WindowTests(NoMltCase):
         self.assertAlmostEqual(grey(self.frame(out, 13)), grey_of(2.3), delta=6)
 
     def test_a_layers_small_picture_shows_the_video(self):
-        pix = self.win.layer_thumb(self.clip("x", 0, 3), {"width": W, "height": H, "tracks": []})
-        self.assertAlmostEqual(grey(pix.toImage()), grey_of(3.0), delta=6)
-        self.assertEqual(self.win._thumb_engine.readers.streams, [])       # (no ffmpeg is left waiting behind it)
+        level, c = {"width": W, "height": H, "tracks": []}, self.clip("x", 0, 3)
+        self.win.layer_thumb(c, level)
+        self.assertTrue(pump(lambda: self.win.layer_videos.pictures))
+        self.assertAlmostEqual(grey(self.win.layer_thumb(c, level).toImage()), grey_of(3.0), delta=6)
+
+    def layered(self, n):
+        """A project whose open level is a static compound of n layers, each the video at a time of its own."""
+        p = project.new(W, H, FPS)
+        clips = [self.clip(f"l{i}", 0, i * 0.3) for i in range(n)]
+        p["compounds"]["s"] = {"id": "s", "name": "s", "static": True, "width": W, "height": H, "duration_us": S,
+                               "tracks": [{"id": f"t{i}", "kind": "video", "name": "v", "clips": [c]} for i, c in enumerate(clips)]}
+        return project.link(p)
+
+    def small(self, cid):
+        """What the panel shows of a layer: the grey in the middle of its small picture."""
+        lst = self.win.layers.list
+        row = next(lst.itemWidget(lst.item(i)) for i in range(lst.count()) if self.win.layers._entries[i][0]["id"] == cid)
+        return grey(row.pic.pixmap().toImage())
+
+    def test_the_layers_pictures_are_not_waited_for(self):
+        """Reading them takes as long as it takes: the panel is there before, and each picture is put in when it has come."""
+        gate, on_ui, real = threading.Event(), [], renderexport._Video.__call__
+
+        def slow(video, *what):
+            on_ui.append(threading.current_thread() is threading.main_thread())
+            self.assertTrue(gate.wait(30))
+            return real(video, *what)
+        with mock.patch.object(renderexport._Video, "__call__", slow):
+            self.win.set_project(self.layered(6))
+            self.win.open_compound_entry("s")                                     # (it would wait for ever if it waited)
+            pump(lambda: self.win.layers.list.count() == 6 and on_ui, 10)
+            self.assertEqual(self.win.layers.list.count(), 6)
+            self.assertEqual(len(on_ui), 1)                                 # (one at a time)
+            gate.set()
+            done = lambda: all(abs(self.small(f"l{i}") - grey_of(i * 0.3)) <= 6 for i in range(6))
+            self.assertTrue(pump(done), [self.small(f"l{i}") for i in range(6)])
+        self.assertFalse(any(on_ui))
+        self.assertEqual(len(on_ui), 6)                                     # (each once)
+
+    def test_a_layer_whose_file_is_broken_is_asked_for_once(self):
+        bad = os.path.join(self.folder, "bad.mp4")
+        with open(bad, "wb") as f:
+            f.write(b"no video")
+        level, c = {"width": W, "height": H, "tracks": []}, self.clip("x", 0, 0)
+        c["media"] = dict(c["media"], path=bad)
+        self.win.layer_thumb(c, level)
+        self.assertTrue(pump(lambda: self.win.layer_videos.pictures))
+        pix = self.win.layer_thumb(c, level)
+        self.assertIs(self.win.layer_thumb(c, level), pix)                  # (kept: nothing more is to come)
+        self.assertFalse(self.win.layer_videos.asked)
 
     def test_project_thumbnail(self):
         path = self.win.path = self.saved()

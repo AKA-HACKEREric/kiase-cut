@@ -217,6 +217,8 @@ class ProjectWindow:
         self.blank_tab = None
         self.level_zoom, self._level_key, self.timebases, self.tb_key = {}, None, {}, None
         self._thumb_renderer = None
+        self._layer_thumbs_due = set()
+        self.layer_videos.forget()
         self.sound_meter.forget()
         self.pos = self.length = 0
         self.time_lbl.setText(timecode(0, 30))
