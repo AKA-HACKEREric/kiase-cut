@@ -377,10 +377,13 @@ def stamp():
 
 
 def current():
-    """True when the pictures in DIR were drawn from what is here now."""
+    """True when the pictures in DIR were drawn from what is here now, and are all there."""
     try:
         with open(os.path.join(DIR, "stamp.txt"), encoding="utf-8") as fh:
-            return fh.read() == stamp()
+            if fh.read() != stamp():
+                return False
+        named = index()
+        return bool(named) and all(set(os.listdir(os.path.join(DIR, slug))) >= {f"{i}.png" for i in range(len(tiles))} for slug, tiles in named.items())
     except OSError:
         return False
 

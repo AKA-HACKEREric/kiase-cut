@@ -4,20 +4,50 @@ a big filter's first compile can freeze a process for a while (see fxthumbs), so
     python -m kiasecut.wikibuild [--force] [filter ref ...]     (no refs: all of them; without --force it does nothing when the pictures are current)
     python -m kiasecut.wikibuild --sheet out.png ...            (also one picture of all that were drawn, to look them over)
 
-The pictures go to a folder beside DIR first and replace it only when all are drawn, so the wiki never sees half of them."""
+The pictures go to a folder beside DIR first and replace it only when all are drawn, so the wiki never sees half of them. One program at
+a time draws them (DIR.lock): two had shared that folder, and the set they left named pictures that were not there."""
 import json
 import os
 import shutil
 import sys
 
-from . import fx, wiki, wikidemo
+from . import fx, onlyone, wiki, wikidemo
+
+WAIT_S = 600                       # how long one waits for another that is drawing them
 
 
-def build(refs=None, log=print):
-    """Draws the demos of `refs` (all when None) into wikidemo.DIR; returns [(ref, [(caption, picture)])] of what was drawn."""
+def replace(work, final):
+    """The folder work becomes final, whole or not at all: what was there is moved aside first, and back if that is as far as it gets
+    (Windows moves no folder with an open file in it)."""
+    aside = final + ".old"
+    shutil.rmtree(aside, ignore_errors=True)
+    there = os.path.isdir(final)
+    if there:
+        os.replace(final, aside)
+    try:
+        os.replace(work, final)
+    except OSError:
+        if there:
+            os.replace(aside, final)
+        raise
+    shutil.rmtree(aside, ignore_errors=True)
+
+
+def build(refs=None, log=print, unless=lambda: False):
+    """Draws the demos of `refs` (all when None) into wikidemo.DIR; returns [(ref, [(caption, picture)])] of what was drawn. While
+    another program draws them it waits; unless(): asked then, whether there is nothing left to do."""
+    final = wikidemo.DIR.rstrip("/\\")
+    os.makedirs(os.path.dirname(os.path.abspath(final)), exist_ok=True)
+    lock = onlyone.wait(final + ".lock", WAIT_S)
+    if lock is None:
+        raise TimeoutError(f"another program has been drawing the wiki's pictures for {WAIT_S} s")
+    with lock:
+        return [] if unless() else _build(final, refs, log)
+
+
+def _build(final, refs, log):
     fx.BIG = 1 << 60                                      # (no precompile on a second context: in a program with no window it leaves the next compile failing)
-    final = wikidemo.DIR
-    work = final.rstrip("/\\") + ".new"
+    work = final + ".new"                                 # (one that was ended half way left it)
     shutil.rmtree(work, ignore_errors=True)
     if refs:                                              # (some only: start from what is there)
         if os.path.isdir(final):
@@ -57,8 +87,7 @@ def build(refs=None, log=print):
         json.dump(index, fh, ensure_ascii=False, indent=0, sort_keys=True)
     with open(os.path.join(work, "stamp.txt"), "w", encoding="utf-8") as fh:
         fh.write(stamp)
-    shutil.rmtree(final, ignore_errors=True)
-    os.replace(work, final)
+    replace(work, final)
     return rows
 
 
@@ -85,8 +114,8 @@ def main(argv):
     if not (force or refs or out) and wikidemo.current():
         return 0
     try:
-        rows = build(refs or None, lambda *a: print(*a, flush=True))
-    except fx.FilterError as exc:                         # (no OpenGL: the wiki is without demos)
+        rows = build(refs or None, lambda *a: print(*a, flush=True), lambda: not (force or refs or out) and wikidemo.current())
+    except (fx.FilterError, OSError) as exc:              # (no OpenGL, no room: the wiki has those it had, or none)
         print(exc, file=sys.stderr)
         return 1
     if out and rows:
