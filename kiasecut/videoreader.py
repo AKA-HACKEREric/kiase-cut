@@ -78,7 +78,6 @@ KEYS_ON = 12                  # a key frame decoded for a drag: this many from i
 SCRUB_READ_ON = 12            # while dragging, a stream this few frames before the one asked for reads on to it
 
 _info = {}
-_ends = {}                    # path -> (the file's size and date, the time of its last picture, of its last key frame): _picture_end
 _info_lock = threading.Lock()
 
 
@@ -133,8 +132,15 @@ def info(path):
 
 
 def _stamp(path):
-    st = os.stat(path)
+    """What tells that a file was replaced by another (None: it is not there)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
     return st.st_size, st.st_mtime_ns
+
+
+_ends = {}                    # path -> (the file's size and date, the time of its last picture, of its last key frame): _picture_end
 
 
 def _picture_end(path, us, look):
@@ -145,17 +151,16 @@ def _picture_end(path, us, look):
         known = _ends.get(path)
     if known is not None and us < known[2]:
         return None
-    try:
-        stamp = _stamp(path)
-        if known is None or known[0] != stamp:               # (another file has that name now)
-            end = scrub.last(path, us, (info(path) or {}).get("start", 0)) if look else None
-            if end is None:
-                return None
-            known = (stamp, *end)
-            with _info_lock:
-                _ends[path] = known
-    except OSError:
+    stamp = _stamp(path)
+    if stamp is None:
         return None
+    if known is None or known[0] != stamp:                   # (another file has that name now)
+        end = scrub.last(path, us, (info(path) or {}).get("start", 0)) if look else None
+        if end is None:
+            return None
+        known = (stamp, *end)
+        with _info_lock:
+            _ends[path] = known
     return known[1:] if us >= known[2] else None
 
 
@@ -165,7 +170,7 @@ def note_proxy(path, inf, size):
     with _info_lock:
         if path not in _info:
             _info[path] = {"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "codec": "h264", "pix": "yuv420p", "space": "bt709",
-                           "full": False, "matrix": "auto", "alpha": False, "start": 0}
+                           "full": False, "matrix": "auto", "alpha": False}
 
 
 def stream_size(src_w, src_h, w, h):
