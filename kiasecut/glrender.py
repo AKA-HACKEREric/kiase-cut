@@ -221,11 +221,11 @@ uniform mat3 to_rgb;         // videoreader.yuv_to_rgb
 uniform vec3 offsets;
 out vec4 frag;
 void main() {
-    // as ffmpeg makes RGBA of a 4:2:0 picture, which is what the same frame read as RGBA shows (an export, a jump's picture):
-    // a colour value for each of its 2 x 2 pixels, and the result cut to a whole value, not rounded - within 2 of 255 of it
+    // as MLT makes RGBA of a 4:2:0 picture, to the very value (a jump shows its picture), and ffmpeg asked for it (videoreader.TO_RGB): a colour value for each of its 2 x 2 pixels,
+    // and the result rounded (cut to a whole value it is half a step too dark, and an export's Y 1 lower in 4 of 10 places)
     ivec2 at = ivec2(gl_FragCoord.xy);
     vec3 yuv = vec3(texelFetch(y_tex, at, 0).r, texelFetch(c_tex, at / 2, 0).rg) + offsets;
-    frag = vec4(floor(clamp(to_rgb * yuv, 0.0, 1.0) * 255.0 + 0.001) / 255.0, 1.0);
+    frag = vec4(floor(clamp(to_rgb * yuv, 0.0, 1.0) * 255.0 + 0.5) / 255.0, 1.0);
 }
 """
 

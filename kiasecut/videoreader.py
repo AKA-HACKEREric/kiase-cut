@@ -70,6 +70,11 @@ PIPE_SIZE = 1031 if sys.platform.startswith(("linux", "android")) else 0        
 WIN_PIPE_MAX = 36 << 20       # the largest pipe asked of Windows (a 4K RGBA picture is 32 MB)
 PUMP_AHEAD = 3                # frames a stream's thread reads ahead of the renderer
 PART_AHEAD_S = 0.5            # this long before the end of a part of a proxy, the next part's stream is started
+IDLE_FRAMES = 15              # an export's stream not read for this many frames is closed (two clips taking turns keep theirs)
+# RGBA as MLT makes it, to the value: rounded (without the last two it is cut to whole values, half a step too dark), and a colour value
+# copied to the pixels it is for (bicubic goes gradually from one to the next). The place said is the middle of those pixels: H.264 files
+# say its left edge, as near to the next one, which ffmpeg 9.1 then took for every other pixel
+TO_RGB = "flags=neighbor+accurate_rnd+full_chroma_int:in_h_chr_pos=128:in_v_chr_pos=128"
 KEYS_ON = 12                  # a key frame decoded for a drag: this many from it on are decoded by the same ffmpeg, then as many before it
 SCRUB_READ_ON = 12            # while dragging, a stream this few frames before the one asked for reads on to it
 CHECK_S = 1.0                 # info() looks whether a file is still the one it knows no more often than this (it is asked for every frame)
@@ -236,7 +241,7 @@ class YuvImage:
         rgb = (yuv + np.array(off, np.float32)) @ np.array(m, np.float32).reshape(3, 3).T
         img = QImage(w, h, QImage.Format_RGBA8888)
         out = np.frombuffer(img.bits(), np.uint8).reshape(h, w, 4)
-        out[..., :3] = np.clip(rgb * 255.0 + 0.001, 0, 255)
+        out[..., :3] = np.clip(rgb * 255.0 + 0.5, 0, 255)
         out[..., 3] = 255
         return img
 
@@ -330,10 +335,10 @@ class Stream:
                   else upright.after_card(gpu.hw_scale(hw, cw, ch), turn) if hw
                   else f"scale={w}:{h}:flags=bicubic:in_range={rng}:out_range={rng},format=nv12")
             return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "nv12", "-"]
-        to_rgb = f"in_color_matrix={matrix},format=rgba"
+        to_rgb = f"{TO_RGB}:in_color_matrix={matrix},format=rgba"
         vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) + f",scale={to_rgb}" if hw == "cuda"
               else f"{upright.after_card(gpu.hw_scale(hw, cw, ch), turn)},scale={to_rgb}" if hw
-              else f"scale={w}:{h}:flags=bicubic:{to_rgb}")
+              else f"scale={w}:{h}:flags=bicubic,scale={to_rgb}")
         return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
 
     def _read_picture(self):
@@ -579,6 +584,8 @@ class Readers:
         self.proxied = {}                    # path -> (proxy path, its size, 0, True, the file's info) once it is made
         self.streams = []
         self.clock = 0
+        self.lean = False                    # read front to back (an export): streams are open for the videos being shown, however many, and
+        #                                      closed soon after; else up to MAX_STREAMS stay, for a playhead that comes back
         self.no_gpu = set()                  # files the GPU could not decode: CPU from then on
         self.recent = {}                     # path -> the last few source times asked for
         self.frame = 0                       # counts the frames drawn (next_frame); 0: not counted
@@ -610,6 +617,9 @@ class Readers:
         of the same file (two clips of one video a second apart took turns pulling one stream forward and starting
         another - the first frames took 250 - 500 ms)."""
         self.frame += 1
+        if self.lean:
+            for s in [s for s in self.streams if self.frame - s.read_in > IDLE_FRAMES]:
+                self._drop(s)
 
     def get(self, path, us, w, h):
         """QImage of video `path` at source time us, at least w x h (or the source size)."""
@@ -823,11 +833,17 @@ class Readers:
         s.used = self.clock
         self.streams.append(s)
 
+    def _drop(self, s):
+        s.close()
+        self.streams.remove(s)
+
     def _room(self):
+        """Room for one more stream: those used longest ago go, but when lean none that this frame or the last one was made with."""
         while len(self.streams) >= MAX_STREAMS:
-            old = min(self.streams, key=lambda s: s.used)
-            old.close()
-            self.streams.remove(old)
+            idle = [s for s in self.streams if self.frame - s.read_in > 1] if self.lean else self.streams
+            if not idle:
+                return
+            self._drop(min(idle, key=lambda s: s.used))
 
     def _start(self, path, us, w, h, inf, yuv=None):
         decoder = alpha_decoder(inf)
