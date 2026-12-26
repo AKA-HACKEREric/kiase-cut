@@ -3,7 +3,9 @@ back instead of building it. What must hold: the form put back is as a new one w
 import ast
 import inspect
 import os
+import re
 import sys
+import textwrap
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -12,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QPlainTextEdit  # noqa: E402
 
 from kiasecut import assets, edit, project, theme  # noqa: E402
-from kiasecut.ui import inspector  # noqa: E402
+from kiasecut.ui import inspector, layout_control, text_nodes  # noqa: E402
 from kiasecut.ui.inspector import Inspector, SpinBox  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -167,6 +169,21 @@ class KeptForms(unittest.TestCase):
                     if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store) and id(n) not in inner \
                             and isinstance(n.value, ast.Name) and n.value.id == "self":
                         self.assertIn(n.attr, Inspector.FORM_STATE, fn.name)
+
+    def test_who_else_builds_rows_keeps_none_of_them(self):
+        """Another object that builds rows into the form (inspector.text_nodes, .layout_control) finds them in inspector.widgets, which
+        goes with the form: one it had kept itself was that of a form that was gone, and using it crashed."""
+        for cls in (layout_control.LayoutControl, text_nodes.TextNodes):
+            tree = ast.parse(textwrap.dedent(inspect.getsource(cls)))
+            for fn in ast.walk(tree):
+                if isinstance(fn, ast.FunctionDef) and (fn.name == "build" or fn.name.startswith("_build")):
+                    kept = [n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)
+                            and isinstance(n.value, ast.Name) and n.value.id == "self"]
+                    kept += [ast.unparse(n) for n in ast.walk(fn) if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store)
+                             and ast.unparse(n.value).startswith("self.") and ast.unparse(n.value) != "self.inspector.widgets"]
+                    self.assertEqual(kept, [], f"{cls.__name__}.{fn.name}")
+        source = inspect.getsource(Inspector)
+        self.assertEqual(set(re.findall(r"self\.(\w+)\.build\(", source)), {"text_nodes", "layout_control"}, "a new one: name its class above")
 
 
 if __name__ == "__main__":

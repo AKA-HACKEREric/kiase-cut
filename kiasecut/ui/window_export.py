@@ -14,6 +14,7 @@ from .. import build, gpu, pathfollow, project, relink, renderexport, soundmeter
 from ..client import EngineClient
 from ..i18n import tr
 from ..session import OPEN_PREFIX
+from . import closedwindows
 from .export_dialog import ExportDialog, ExportProgress, InputLock, QUALITY
 from .still_dialog import StillDialog
 from .timeline import clock_code, US
@@ -122,7 +123,8 @@ class ExportWindow:
         first, last = dlg.frames()                      # frames of the export's own rate
         if not out:
             return
-        sequence = dlg.format().kind == "sequence"       # (a folder of pictures: each of them is a file it writes)
+        f = dlg.format()
+        sequence = f.kind == "sequence"                  # (a folder of pictures: each of them is a file it writes)
         where, names = ((renderexport.sequence_dir(out), renderexport.sequence_names(out, last - first + 1)) if sequence
                         else (os.path.dirname(out), [os.path.basename(out)]))
         same, writes = os.path.normcase(os.path.abspath(where)), set(map(os.path.normcase, names))
@@ -158,13 +160,13 @@ class ExportWindow:
         if not heard:
             pathfollow.resolve(snapshot)
         cache = self.cache_dir()
-        f = dlg.format()
         own = follows or renderexport.needs_renderer(snapshot) or not renderexport.uses_mlt(spec)
         desc = [tr(f.label)]
         if f.has_video:
             desc += [f"{fmt['width']}×{fmt['height']}", f"{fps:g} fps"]
         if f.quality:
             desc.append(tr(QUALITY[dlg.quality.currentIndex()][0]))
+        # (the last of the dialog: it may be gone before the export ends - closedwindows.py -, so nothing below uses it)
         desc.append(tr("KiaseCut 渲染器") if own else "MLT")
         cancel = threading.Event()
         running = {"engine": None, "why": None}   # the MLT engine process now exporting, killed on 取消;
@@ -332,7 +334,7 @@ class ExportWindow:
             self.end_export()
             extra = ("\n\n" + "\n".join(r["errors"])) if r.get("errors") else ""
             enc = tr("，{encoder}").format(encoder=r['encoder']) if r.get("encoder") else ""
-            what = (tr("{width}×{height}，{fps:g} fps{enc}").format(width=fmt['width'], height=fmt['height'], fps=fps, enc=enc) if dlg.format().has_video
+            what = (tr("{width}×{height}，{fps:g} fps{enc}").format(width=fmt['width'], height=fmt['height'], fps=fps, enc=enc) if f.has_video
                     else enc.lstrip(tr("，", "list")))
             stems = (tr("\n分軌音檔 {n} 個：{v}").format(n=len(r['stems']), v=renderexport.stems_dir(out)) if r.get("stems")
                      else tr("\n沒有可分軌的聲音") if spec.get("stems") else "")
@@ -370,14 +372,15 @@ class ExportWindow:
         names = renderexport.still_names([name for name, _comp, _clip in items])
         sizes = {(comp["width"], comp["height"]) for _name, comp, _clip in items}
         dlg = StillDialog(self, folder, *(next(iter(sizes)) if len(sizes) == 1 else (0, 0)), last, batch=names)
-        if dlg.exec() != QDialog.Accepted:
+        got = closedwindows.answer(dlg, lambda d: (d.title, *d.options()))
+        if got is None:
             return
-        out, _size, alpha, bg, quality, st = dlg.options()
+        title, out, _size, alpha, bg, quality, st = got
         if not out:
             return
         outs = [os.path.join(out, name + st["format"]) for name in names]
         there = sum(map(os.path.exists, outs))
-        if there and QMessageBox.question(self, dlg.title, tr("資料夾裡已經有 {n} 個同名的檔案，要覆寫嗎？").format(n=there),
+        if there and QMessageBox.question(self, title, tr("資料夾裡已經有 {n} 個同名的檔案，要覆寫嗎？").format(n=there),
                                           QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
         self.settings().setValue("still_spec", json.dumps(st))
@@ -415,10 +418,10 @@ class ExportWindow:
             said = tr("已匯出 {n} 張圖片：{out}").format(n=made, out=out)
             self.statusBar().showMessage(said, 6000)
             if problems:
-                QMessageBox.warning(self, dlg.title, said + "\n\n" + "\n".join(problems[:20]))
-            self.tell_pictures(dlg.title, said, pictures if len(jobs) > 1 else [p[1:] for p in pictures])
+                QMessageBox.warning(self, title, said + "\n\n" + "\n".join(problems[:20]))
+            self.tell_pictures(title, said, pictures if len(jobs) > 1 else [p[1:] for p in pictures])
 
-        self.run_task(work, done, lambda m: QMessageBox.warning(self, dlg.title, m), show_progress)
+        self.run_task(work, done, lambda m: QMessageBox.warning(self, title, m), show_progress)
 
     def tell_pictures(self, title, said, pictures):
         """After an SVG export (said: what was written): the layers that are pictures in it - [(names..., why)], the layer's own
@@ -446,16 +449,17 @@ class ExportWindow:
         except (TypeError, ValueError):
             last = {}
         dlg = NodeExportDialog(self, ed, os.path.join(folder, name), last)
-        if dlg.exec() != QDialog.Accepted:
+        got = closedwindows.answer(dlg, lambda d: (d.title, d.options(), d.remembered()))
+        if got is None:
             return
-        opts = dlg.options()
+        title, opts, spec = got
         out = opts.pop("path")
         if not out:
             return
-        if os.path.exists(out) and QMessageBox.question(self, dlg.title, tr("「{name}」已經存在，要覆蓋嗎？").format(name=os.path.basename(out)),
+        if os.path.exists(out) and QMessageBox.question(self, title, tr("「{name}」已經存在，要覆蓋嗎？").format(name=os.path.basename(out)),
                                                         QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        self.settings().setValue("node_export_spec", json.dumps(dlg.remembered()))
+        self.settings().setValue("node_export_spec", json.dumps(spec))
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -484,9 +488,10 @@ class ExportWindow:
         except (TypeError, ValueError):
             last = {}
         dlg = StillDialog(self, os.path.join(folder, f"{name} {stamp}.png"), view["width"], view["height"], last)
-        if dlg.exec() != QDialog.Accepted:
+        got = closedwindows.answer(dlg, lambda d: (d.title, *d.options()))
+        if got is None:
             return
-        out, size, alpha, bg, quality, st = dlg.options()
+        title, out, size, alpha, bg, quality, st = got
         if not out:
             return
         self.settings().setValue("still_spec", json.dumps(st))
@@ -505,6 +510,6 @@ class ExportWindow:
             errors, pictures = result
             said = tr("已匯出目前畫面：{out}").format(out=out) + (tr("（{n} 個片段畫不出來）").format(n=len(errors)) if errors else "")
             self.statusBar().showMessage(said, 6000)
-            self.tell_pictures(dlg.title, said, pictures)
+            self.tell_pictures(title, said, pictures)
 
         self.run_task(work, done, lambda m: QMessageBox.warning(self, tr("匯出目前畫面"), m))

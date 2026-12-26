@@ -20,7 +20,7 @@ import json
 import os
 import shutil
 
-from . import library, project, workspace
+from . import library, project, upright, workspace
 from .i18n import N_, tr
 
 APP_FOLDER = "KiaseCut"
@@ -117,7 +117,7 @@ class Prober:
         st = os.stat(path)
         key = [st.st_size, round(st.st_mtime, 2)]
         hit = self.cache.get(path)
-        if hit and hit["key"] == key:
+        if hit and hit["key"] == key and ("width" not in hit["info"] or "turn" in hit["info"]):       # (else: from before turns were looked at)
             return dict(hit["info"])
         ext = os.path.splitext(path)[1].lower()
         if ext == ".glsl":
@@ -434,6 +434,7 @@ def load_compound(path):
     if pack.get("version", 7) < 8:                       # (saved before 8: its packs did not say)
         _keep_old_glare([t for comp in pack["compounds"].values() for t in comp.get("tracks") or []])
     project._map_paths(pack, lambda p: project.to_abs(p, os.path.dirname(path)))
+    pack["turned"] = upright.plan(pack, old=pack.get("version", 7) < project.UPRIGHT_READER).apply()
     st = os.stat(path)
     pack["source"] = f"{library.norm(path)}|{st.st_size}|{round(st.st_mtime, 2)}"
     return pack
@@ -481,6 +482,8 @@ def load_preset(path):
         raise ValueError(tr("不是效果預設檔"))
     effects = pack["effects"]
     project._map_paths(_effect_holder(effects), lambda p: project.to_abs(p, os.path.dirname(path)))
+    if pack.get("version", 7) < project.UPRIGHT_READER:
+        upright.plan({"compounds": {"x": _effect_holder(effects)}}, old=True).apply()
     out = []
     for e in effects:
         if not e.get("filter"):

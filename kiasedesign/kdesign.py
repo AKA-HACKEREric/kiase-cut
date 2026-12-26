@@ -42,7 +42,7 @@ import tempfile
 import zipfile
 import zlib
 
-from kiasecut import __version__, library, project
+from kiasecut import __version__, library, project, upright
 
 from . import document
 
@@ -418,7 +418,9 @@ def read(path):
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(proj, fh, ensure_ascii=False)
         try:
-            root = project.load(tmp, keep_original=False)
+            # (a .kdesign is written over when it is saved, with no copy of how it was: its old photos stay as they are, 照原檔方向修正 turns them)
+            root = project.load(tmp, keep_original=False, put_upright=False)
+            project.turned = None                                   # (what there is to tell: upright.kept)
         except project.TooNew as exc:
             engine = project.Rule(project.VERSION, project.MIN_READER, RULE.app, RULE.written_by)
             raise TooNew(path, exc.version, exc.min_reader, exc.written_by or manifest.get("written_by"), engine) from exc
@@ -431,6 +433,7 @@ def read(path):
             pass
     back = lambda p, _role, _clip: _slash(os.path.join(cache, p)) if ASSET_NAME.match(p) else p      # noqa: E731
     library.map_paths(root, back)                                   # (a shape's own pictures)
+    upright.plan(root, keep_all=True).apply()                       # (... whose files were not found before)
     document.map_board_paths(root, back)
     project.shown_name = name_of(path)
     document.set_frame(root, frame if isinstance(frame, int) else 0)

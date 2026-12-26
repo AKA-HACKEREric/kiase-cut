@@ -522,7 +522,8 @@ def show_preview(layer, media=None):
         layer.update(type="image", media=plain["media"], asset=plain["asset"])
         return layer
     layer["type"] = media["kind"]
-    layer["media"] = {"path": media["path"], "width": int(media["width"]), "height": int(media["height"])}
+    layer["media"] = {"path": media["path"], "width": int(media["width"]), "height": int(media["height"]),
+                      **{k: media[k] for k in ("turn", "as_stored") if k in media}}
     if media["kind"] == "video":
         layer["media"]["duration_us"] = int(media.get("duration_us") or 0)
         layer["volume"] = 0.0                              # (heard nowhere: only to look at)

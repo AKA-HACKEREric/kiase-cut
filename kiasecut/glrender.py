@@ -24,7 +24,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QImage, QTransform
 
-from . import assets, camera, components, curves, fx, ghosts, gpusync, lights, livepicture, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, videoreader
+from . import assets, camera, components, curves, fx, ghosts, gpusync, lights, livepicture, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, upright, videoreader
 from .i18n import tr
 from .render import TEXT_FIELDS, US, quantize
 
@@ -221,11 +221,11 @@ uniform mat3 to_rgb;         // videoreader.yuv_to_rgb
 uniform vec3 offsets;
 out vec4 frag;
 void main() {
-    // as ffmpeg makes RGBA of a 4:2:0 picture, which is what the same frame read as RGBA shows (an export, a jump's picture):
-    // a colour value for each of its 2 x 2 pixels, and the result cut to a whole value, not rounded - within 2 of 255 of it
+    // as MLT makes RGBA of a 4:2:0 picture, to the very value (a jump shows its picture), and ffmpeg asked for it (videoreader.TO_RGB): a colour value for each of its 2 x 2 pixels,
+    // and the result rounded (cut to a whole value it is half a step too dark, and an export's Y 1 lower in 4 of 10 places)
     ivec2 at = ivec2(gl_FragCoord.xy);
     vec3 yuv = vec3(texelFetch(y_tex, at, 0).r, texelFetch(c_tex, at / 2, 0).rg) + offsets;
-    frag = vec4(floor(clamp(to_rgb * yuv, 0.0, 1.0) * 255.0 + 0.001) / 255.0, 1.0);
+    frag = vec4(floor(clamp(to_rgb * yuv, 0.0, 1.0) * 255.0 + 0.5) / 255.0, 1.0);
 }
 """
 
@@ -1318,7 +1318,7 @@ class GLRenderer(render.Renderer):
         size = (max(2, round(w * k)), max(2, round(h * k)))
         if info.get("kind") == "video":
             long_ = info.get("duration_us") or 0
-            pic = self.video_frame(path, int(t % long_) if long_ > 0 else int(t), *size) if self.video_frame else None
+            pic = self.video_frame(upright.picture(held, path), int(t % long_) if long_ > 0 else int(t), *size) if self.video_frame else None
             if pic is None or pic.isNull():
                 return None
             if isinstance(pic, videoreader.YuvImage):          # (its colours are made now: the solid asks for the texture in the middle of drawing)
@@ -1326,7 +1326,7 @@ class GLRenderer(render.Renderer):
                 return (lambda: held), pic.width() / max(pic.height(), 1)
             return (lambda: self.gl.frame_texture(pic)), pic.width() / max(pic.height(), 1)
         try:
-            pic = self.image(path, *size)
+            pic = self.image(upright.picture(held, path), *size)
         except Exception as exc:
             self.errors.append(tr("表面圖片：{exc}").format(exc=exc))
             return None
@@ -1595,7 +1595,7 @@ class GLRenderer(render.Renderer):
                 made_of = pic.cacheKey()
             elif kind == "image":
                 pl = c.get("place") or {}
-                pic = self.image(m["path"], tw * pl.get("w", 1.0), th * pl.get("h", 1.0))
+                pic = self.image(upright.picture(m, m["path"]), tw * pl.get("w", 1.0), th * pl.get("h", 1.0))
                 if render.svgimage.is_svg(m["path"]):
                     got = self.pathfx_svg(c, m["path"], bw, bh, tw, t, fps, (W, H, ppu))
                     if got:
@@ -1603,7 +1603,7 @@ class GLRenderer(render.Renderer):
                 tex, straight = gl.picture(pic, mipmap=True)
                 made_of = pic.cacheKey()
             else:
-                pic = self.clip_video(c, m["path"], t, max(1, round(tw)), max(1, round(th)))
+                pic = self.clip_video(c, upright.picture(m, m["path"]), t, max(1, round(tw)), max(1, round(th)))
                 if pic is None:
                     return
                 tex, straight = gl.frame_texture(pic)

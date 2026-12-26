@@ -1,13 +1,14 @@
 """自動字幕…: asks which sound of the selected clip to listen to, the language, the model and the track the words go to, then
 recognises it in the background (autosub.py) and hands the words back as resultReady([(start_us, end_us, words)], track id).
-A model not there yet is downloaded first by the download manager (downloads.py): 在背景下載 hides the dialog, and once the
-download is done the recognition starts by itself, its steps said through note(text) (the window's status bar)."""
+A model not there yet is downloaded first by the download manager (downloads.py): 在背景下載 hides the dialog (behind is then True), and
+once the download is done the recognition starts by itself, its steps said through note(text) (the window's status bar). The clips are
+looked up when it starts: meanwhile they may have been moved, and an undo makes new ones. (autosub_control.py opens it.)"""
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout
 
 from .. import autosub, build, edit
 from ..i18n import tr
-from . import ask, downloads
+from . import closedwindows, downloads
 from .inspector import ComboBox
 
 
@@ -34,17 +35,20 @@ class AutoSubDialog(QDialog):
     resultReady = Signal(list, object)
     note = Signal(str)                               # (behind: what it is doing, for the status bar)
 
-    def __init__(self, clips, tracks, parent=None):
+    def __init__(self, clips, tracks, now, parent=None):
         """clips: the selected sound clips (the first one is the primary); tracks: the level's tracks (the picture ones can
-        take the words, and the sound ones can be listened to whole)."""
+        take the words, and the sound ones can be listened to whole); now(clip ids): copies of those clips as they are by then,
+        without those that are gone."""
         super().__init__(parent)
         clip = clips[0]
         here = next((t["clips"] for t in tracks if any(c["id"] == clip["id"] for c in t["clips"])), clips)
-        self.track_clips = [c for c in here if edit.has_sound(c) and c.get("media")]
+        whole = [c["id"] for c in here if edit.has_sound(c) and c.get("media")]
         picked = {c["id"] for c in clips}
-        self.clips = [c for c in self.track_clips if c["id"] in picked] or clips      # (the sounds of one track: on two they would overlap)
+        some = [cid for cid in whole if cid in picked] or [c["id"] for c in clips]      # (the sounds of one track: on two they would overlap)
+        self.ids, self.now = {"track": whole, "selected": some}, now
         self.worker = None
         self.behind = False                              # (在背景下載 pressed: hidden, going on by itself)
+        self.stopped = False                             # (stop_behind: what the thread said before that may still be on its way here)
         self.waiting, self.own = [], []                  # download keys this dialog waits for, and those of them it started
         self.setWindowTitle(tr("自動字幕"))
         self.setModal(True)
@@ -58,10 +62,10 @@ class AutoSubDialog(QDialog):
         self.stream.setCurrentIndex(min(build.audio_stream(clip), self.stream.count() - 1))
         form.addRow(tr("音軌"), self.stream)
         self.scope = ComboBox()
-        self.scope.addItem(tr("選取的片段（{n} 個）").format(n=len(self.clips)), "selected")
-        if len(self.track_clips) > len(self.clips):
-            self.scope.addItem(tr("整條軌道（{n} 個片段）").format(n=len(self.track_clips)), "track")
-            self.scope.setCurrentIndex(1 if len(self.clips) == 1 else 0)
+        self.scope.addItem(tr("選取的片段（{n} 個）").format(n=len(some)), "selected")
+        if len(whole) > len(some):
+            self.scope.addItem(tr("整條軌道（{n} 個片段）").format(n=len(whole)), "track")
+            self.scope.setCurrentIndex(1 if len(some) == 1 else 0)
         form.addRow(tr("範圍"), self.scope)
         self.lang = ComboBox()
         for k, name in (("zh", tr("中文")), ("en", "English"), ("auto", tr("自動偵測（中英夾雜）"))):
@@ -142,6 +146,8 @@ class AutoSubDialog(QDialog):
             self.say(tr("下載模型… {p}%").format(p=100 * done // max(total, 1)))
 
     def say(self, text):
+        if self.stopped:
+            return
         self.status.setText(text)
         if self.behind:
             self.note.emit(text)
@@ -173,21 +179,28 @@ class AutoSubDialog(QDialog):
         self._failed(m.job(key).error if state == downloads.FAILED else "")
 
     def to_background(self):
-        """在背景下載: the dialog is hidden (its exec() returns), the download goes on, and the recognition starts once it is done."""
-        ask.notice(self, "background_download", tr("在背景下載"),
-                   tr("模型會在背景繼續下載，可以在「設定 ▸ 下載」看進度。下載好之後會自動開始辨識，做好的字幕會放到時間軸上。"))
+        """在背景下載: the dialog is hidden (its exec() returns), the download goes on, and the recognition starts once it is done.
+        (What there is to tell about it is told by who opened it, after exec(): the download may end while that is read.)"""
         self.behind = True
+        closedwindows.keep(self)                         # (exec() returns, and with it goes the last name it has: it waits on by itself)
         self.background.hide()
         self.hide()
 
     def recognise(self):
-        self.worker = Worker(self.track_clips if self.scope.currentData() == "track" else self.clips, self.stream.currentData(), self.lang.currentData(), self.model.currentData(), self.prompt.text(), self.vad.isChecked())
+        clips = self.now(self.ids[self.scope.currentData()])
+        if not clips:
+            self._failed(tr("要辨識的片段已經不在了"))
+            return
+        self.worker = Worker(clips, self.stream.currentData(), self.lang.currentData(), self.model.currentData(), self.prompt.text(), self.vad.isChecked())
         self.worker.step.connect(self.say)
         self.worker.done.connect(self._done)
         self.worker.failed.connect(self._failed)
         self.worker.start()
 
     def _done(self, items):
+        if self.stopped:
+            return
+        self.worker.wait()                               # (it has said its last, and may not have ended yet)
         self.resultReady.emit(items, self.track.currentData())
         if self.behind:
             self.deleteLater()
@@ -195,6 +208,10 @@ class AutoSubDialog(QDialog):
             self.accept()
 
     def _failed(self, msg):
+        if self.stopped:
+            return
+        if self.worker is not None:
+            self.worker.wait()
         if self.behind:
             if msg:
                 self.note.emit(tr("自動字幕失敗：{e}").format(e=msg))
@@ -206,13 +223,25 @@ class AutoSubDialog(QDialog):
         self.status.setText(msg)
         self._lock(False)
 
-    def reject(self):
-        if self.waiting:                                 # (取消 while downloading: the download stops too)
-            m = downloads.manager()
-            for k in self.own:
-                m.cancel(k)
+    def _stop_waiting(self, downloads_too):
+        if self.waiting:
+            for k in self.own if downloads_too else ():
+                downloads.manager().cancel(k)
             self.waiting = []
             self._stop_watching()
+
+    def stop_behind(self, downloads_too=False):
+        """See closedwindows.stop. (A download goes on unless downloads_too: the model is this computer's, not the project's.)"""
+        self.stopped = True
+        self._stop_waiting(downloads_too)
+        if self.worker is not None:
+            self.worker.stop = True
+            if not self.worker.wait(closedwindows.STOP_MS):
+                return                                   # (left as it is: a thread that runs must not be let go of)
+        self.deleteLater()
+
+    def reject(self):
+        self._stop_waiting(True)                         # (取消 while downloading: the download stops too)
         if self.worker and self.worker.isRunning():
             self.worker.stop = True
             self.worker.wait(5000)

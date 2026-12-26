@@ -28,7 +28,7 @@ import subprocess
 
 import numpy as np
 
-from . import curves, edit, project
+from . import curves, edit, project, upright
 from .build import find_ffmpeg, find_ffprobe
 from .i18n import tr
 
@@ -165,11 +165,11 @@ def probe(path):
     exe = find_ffprobe()
     if not exe:
         raise TrackError(tr("找不到 ffprobe"))
-    out = subprocess.run([exe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate",
+    out = subprocess.run([exe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate:" + upright.PROBED,
                           "-of", "json", path], capture_output=True, timeout=30, creationflags=NO_WINDOW)
     try:
         st = json.loads(out.stdout)["streams"][0]
-        w, h = int(st["width"]), int(st["height"])
+        w, h = upright.size(int(st["width"]), int(st["height"]), upright.video_turn(st))
     except (ValueError, KeyError, IndexError) as exc:
         raise TrackError(tr("讀不到這個影片")) from exc
     rate = 0.0

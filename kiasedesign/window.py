@@ -37,7 +37,7 @@ from kiasecut.ui.dockmodel import Group, Split
 from kiasecut.ui.layers import THUMB_H
 from kiasecut.ui.node_editor import NodeEditor
 
-from . import autosave, clipboard, document, freefile, kdesign, options, pastein, prefs, sysclip
+from . import autosave, clipboard, document, freefile, kdesign, options, pastein, prefs, sysclip, uprights
 from kiasecut.ui.canvas import Navigation, Tools
 
 from .canvas import PIXEL_GRID, Canvas
@@ -455,7 +455,9 @@ class DesignWindow(QMainWindow):
             doc.mark_unsaved()                               # lies, it would be removed later as an old autosave (autosave.prune)
             return self._show_new(doc)
         prefs.add_recent(path)
-        return self._show_new(Document(root, kid, path=path, kept=kept))
+        doc = self._show_new(Document(root, kid, path=path, kept=kept))
+        uprights.tell(self, root)
+        return doc
 
     def _open_free(self, path):
         """A Lunacy file (.free) opened in a tab of its own (what KiaseDesign cannot draw of it is told, and kept)."""
@@ -2982,10 +2984,12 @@ class DesignWindow(QMainWindow):
     def ask_rasters(self, rasters):
         """SVG / PDF with layers that cannot stay vectors: they are listed (a double-click picks one and stops), with the dpi
         they are drawn at. The dpi, or None (not exported)."""
+        from kiasecut.ui import closedwindows
+
         from .rasterdialog import RasterDialog
         dlg = RasterDialog(rasters, self)
         dlg.picked.connect(lambda cid: self.pick_layer(cid))
-        return dlg.dpi() if dlg.exec() else None
+        return closedwindows.answer(dlg, lambda d: d.dpi())
 
     def pick_layer(self, cid):
         """Select layer cid wherever it is on the page (its level opened)."""

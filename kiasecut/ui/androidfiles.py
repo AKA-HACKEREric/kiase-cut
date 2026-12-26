@@ -81,7 +81,7 @@ def own():
 
 def _pick(parent, caption, directory, name_filter, mode):
     """The program's own picker: (paths, the name filter in use) or ([], "")."""
-    from . import filepicker
+    from . import closedwindows, filepicker
     folder, name = _start(directory)
     dlg = filepicker.FilePicker(parent, caption, folder, name_filter, mode, name)
     screen = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
@@ -89,8 +89,7 @@ def _pick(parent, caption, directory, name_filter, mode):
         area = screen.availableGeometry()
         w, h = int(area.width() * 0.92), int(area.height() * 0.9)
         dlg.setGeometry(area.x() + (area.width() - w) // 2, area.y() + (area.height() - h) // 2, w, h)
-    ok = dlg.exec()
-    return (dlg.selected_files(), dlg.selected_filter()) if ok else ([], "")
+    return closedwindows.answer(dlg, lambda d: (d.selected_files(), d.selected_filter())) or ([], "")
 
 
 def open_file(parent=None, caption="", directory="", filter="", selectedFilter="", options=None):

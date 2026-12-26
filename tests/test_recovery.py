@@ -112,7 +112,7 @@ class OfferTests(unittest.TestCase):
         opened = []
         win = SimpleNamespace(autosave_dir=where, path=None, dirty=False, proj=None,
                               open_loaded=lambda p, f: opened.append((p["width"], f)) or True,   # (opened)
-                              _update_title=lambda: None, statusBar=lambda: mock.Mock())
+                              _update_title=lambda: None, statusBar=lambda: mock.Mock(), uprights=SimpleNamespace(told=""))
         win._session = lambda **kw: main_window.MainWindow._session(win, **kw)
 
         class Box:                                                 # 回復 is clicked

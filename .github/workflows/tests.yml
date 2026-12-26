@@ -102,6 +102,45 @@ jobs:
           if-no-files-found: ignore
           overwrite: true          # (a shard run again by hand: its new result takes the place of the first try's, which the summary read)
 
+  # The tests' own home on Windows (tests/apart.py), which is another way there: settings are in the registry, and the system says where
+  # the folders are. Not the tests themselves: no OpenGL here.
+  windows-home:
+    name: Tests keep to themselves (Windows)
+    runs-on: windows-latest
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Python packages
+        run: python -m pip install PySide6 numpy Pillow moderngl pyclipper
+
+      - name: Every way of starting a test
+        run: python tools/run_tests.py test_own_home -t 240
+
+      # (two that write settings, and as plain files: how it went wrong)
+      - name: Tests that write settings
+        run: |
+          python tools/run_tests.py test_filepicker test_project_manager -t 240
+          python tests/test_filepicker.py
+          python tests/test_project_manager.py
+
+      - name: Nothing of theirs is anywhere of the user's
+        shell: pwsh
+        run: |
+          $found = @('HKCU:\Software\KiaseCut', 'HKCU:\Software\KiaseDesign', "$env:LOCALAPPDATA\cache\KiaseCut", "$env:LOCALAPPDATA\KiaseCut",
+                     "$env:APPDATA\kiasecut", "$env:USERPROFILE\Documents\KiaseCut", "$env:USERPROFILE\.cache\KiaseCut") | Where-Object { Test-Path $_ }
+          if ($found) { Write-Error "written outside the tests' home: $($found -join ', ')"; exit 1 }
+
   summary:
     name: Tests summary
     needs: shard

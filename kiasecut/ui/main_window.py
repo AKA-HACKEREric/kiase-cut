@@ -39,7 +39,7 @@ import weakref
 from PySide6.QtCore import (QEvent, QFileSystemWatcher, QMimeData, QObject, QPointF, QRect, QSettings, QSize, QStandardPaths, Qt, QProcess,
                             QProcessEnvironment, QThread, QTimer, QUrl, Signal, Slot)
 from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QDrag, QGuiApplication, QIcon
-from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QGraphicsView,
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QFileDialog, QGraphicsView,
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenuBar, QPlainTextEdit, QMessageBox,
                                QProgressDialog, QSpinBox, QMenu, QToolButton, QPushButton, QScrollArea, QSizePolicy, QSlider, QSplitter, QStackedWidget,
                                QTabBar, QTextEdit, QToolBar, QVBoxLayout, QWidget)
@@ -53,6 +53,7 @@ from .. import interchange
 from ..importers import kdesign, svg as svgfile
 from .clip_sound import ClipSound, EffectsHost
 from .assets_panel import AssetsPanel
+from .autosub_control import AutoSubtitles
 from . import colorpick, winmenu
 from .toolbarscroll import ToolbarScroll
 from .colorpick import pick_color
@@ -68,6 +69,7 @@ from .group_sound_control import GroupSoundControl
 from .layout_control import LayoutControl
 from .text_nodes import TextNodes
 from .track_control import TrackControl
+from .uprights import UprightControl
 from .recorder import RecordControl, inputs as recorder_inputs
 from .track_panel import TrackPanel
 from .beat_panel import BeatPanel
@@ -75,13 +77,14 @@ from .effects_panel import EffectsPanel
 from . import node_editor, node_style
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
 from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste
-from .. import cachelimit, pathfollow
+from .. import cachelimit, pathfollow, upright
 from .. import vector
 from .node_editor import NodeEditor
 from .export_dialog import ExportDialog
 from .inspector import Inspector
 from .library import LibraryPanel
 from .layers import LayerPanel
+from .layervideos import LayerVideos
 from .toolstrip import ToolStrip
 from .params import ParamList
 from .player import PLAY_SCALES, RATES, Player
@@ -1159,6 +1162,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.layer_thumb_timer.setSingleShot(True)
         self.layer_thumb_timer.setInterval(LAYER_THUMB_WAIT_MS)
         self.layer_thumb_timer.timeout.connect(self.draw_due_layer_thumbs)
+        self._layer_thumbs_due = set()                       # the ids of those layers
+        self.layer_videos = LayerVideos(self)                # (without the MLT engine: the videos of those pictures, read in the background)
         lp.flagToggled.connect(lambda tid, flag, on: self.apply(
             self.LAYER_FLAG_UNDO[flag, bool(on)], edit.set_track_flag, tid, flag, on))
         lp.flagsToggled.connect(lambda tids, flag, on: self.apply(
@@ -1242,6 +1247,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
         self.track_control = TrackControl(self, self.track_panel, self.preview)
+        self.uprights = UprightControl(self)
+        self.auto_subtitles = AutoSubtitles(self)
         self.text_nodes = TextNodes(self, self.inspector)
         self.layout_control = LayoutControl(self, self.inspector)
         self.group_pivot_control = GroupPivotControl(self, self.inspector)
@@ -1491,6 +1498,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         add(m, N_("展開複合片段到時間線"), lambda: self.expand_compound())
         m.addSeparator()
         add(m, N_("重新連結素材…"), lambda: self.relink_media())
+        add(m, N_("沒轉正的片段…"), self.uprights.show_kept)
+        kept = m.actions()[-1]
+        m.aboutToShow.connect(lambda: kept.setVisible(bool(self.proj and upright.kept(self.proj))))
         add(m, N_("字體對應…"), lambda: self.check_fonts(auto=False))
         add(m, N_("重新掃描字體"), self.rescan_fonts)
         m = keyed(self.menuBar().addMenu(tr("效果(&T)")))
@@ -2554,6 +2564,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             assets.restore_project(proj, workspace.media_dir(root))
         if not self.relink(proj):
             return False
+        turned = self.uprights.opening(proj, self.path)
         self.root = root
         if self.prewarm is not None:
             self.prewarm.project(proj)                     # (what this project uses is compiled first)
@@ -2564,6 +2575,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             library.add_from_project(proj)         # media already used, e.g. after a draft import
         self.sync.clear()
         self.sound_auto.clear()
+        closedwindows.stop(self)                       # (what still goes on for the project that was open)
         for panel in (self.inspector, self.mask_panel, self.effects):
             panel.timer.stop()
             panel.pending.clear()
@@ -2572,7 +2584,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         layoutrun.settle(proj)                          # (自動排版: words may be another size here - a font this computer has not got)
         self.history = edit.History(proj, habits.state["undo_limit"])
         self.sound_meter.forget()
-        self.dirty = False
+        self.dirty = turned
         self._session(autosave=None)
         self.path_ids = []
         self.open_tls = None
@@ -2581,6 +2593,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.tl_views = {}
         self.level_zoom, self._level_key = {}, (self.proj["active_timeline"], ())
         self._thumb_renderer = None                    # (layer thumbnails: the last project's pictures go)
+        self._layer_thumbs_due = set()
+        self.layer_videos.forget()
         self.fps = edit_rate(proj)
         textvars.set_rate(proj["fps"])
         self.show_master()
@@ -2629,6 +2643,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         relinked, self._relinked = self._relinked, None
         if relinked:
             self.finish_relink(*relinked)
+        self.uprights.changed()
+        self.uprights.say(tr("已重新連結 {fixed} 個素材").format(fixed=len(relinked[0])) if relinked else "")
         redo, self._raw_redo = getattr(self, "_raw_redo", []), []
         if redo:
             self.redevelop_raw(redo)
@@ -2796,6 +2812,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self._update_buttons()
         self.refresh_inspector()
         self.show_rack()
+        self.uprights.changed()
         if self.audio_page_open():
             self.audio_page.refresh()
         if getattr(self, "beat_editor", None) is not None and not self.beat_editor.show_clip(self.container()):
@@ -3060,6 +3077,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         own = not linked and self.editing_static()
         self._select_new(self.apply_root("關聯貼上" if linked else "貼上", lambda root: edit.paste_clips(
             root, self.container(root), self.clipboard, self.edge_us(), own)))
+        self.uprights.pasted()
 
     def ask_paste_svg(self):
         """("vector" / "text", ticked 不再詢問) asked of the user, or (None, False) when the dialog is closed."""
@@ -3205,9 +3223,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.statusBar().showMessage(tr("找不到原本的 RAW 檔：{path}").format(path=info["source"]), 8000)
             return
         dlg = RawDialog(info["source"], info.get("settings"), self)
-        if dlg.exec() != QDialog.Accepted:
+        settings = closedwindows.answer(dlg, lambda d: d.settings())
+        if settings is None:
             return
-        settings, folder = dlg.settings(), self.root or self.cache_dir()
+        folder = self.root or self.cache_dir()
         job = object()
         self.status.task(job, tr("沖洗 RAW"), 0.0)
 
@@ -3249,9 +3268,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def do_stabilize(self, cid):
         """防手震…: the clip's camera path worked out (stabilize.analyse, on a thread, with a progress dialog that can stop it) and put
         into its 防手震 effect (one undo step); its settings are then the effect's, in the 效果 panel."""
-        from PySide6.QtCore import QThread, Signal
-        from PySide6.QtWidgets import QProgressDialog
         from .. import stabilize
+        from .stabilize_dialog import StabilizeDialog
         try:
             c = copy.deepcopy(edit.find(self.container(), cid)[1])
         except edit.EditError:
@@ -3260,37 +3278,15 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.statusBar().showMessage(tr("防手震只能用在影片片段"), 6000)
             return
 
-        class Job(QThread):
-            moved = Signal(int, int)
-            finished_with = Signal(object, str)
-
-            def run(job):
-                try:
-                    path = stabilize.analyse(c, self.fps, progress=lambda n, total: job.moved.emit(n, total),
-                                             cancelled=lambda: job.isInterruptionRequested())
-                except Exception as exc:                      # (said, never a crash: a file gone, ffmpeg missing, stopped)
-                    job.finished_with.emit(None, str(exc))
-                    return
-                job.finished_with.emit(path, "")
-        dlg = QProgressDialog(tr("分析畫面的晃動…"), tr("停止"), 0, 100, self)
-        dlg.setWindowTitle(tr("防手震"))
-        dlg.setMinimumDuration(0)
-        dlg.setValue(0)
-        job = Job(self)
-        job.moved.connect(lambda n, total: dlg.setValue(int(100 * n / max(total, 1))))
-        dlg.canceled.connect(job.requestInterruption)
-
         def done(path, error):
-            dlg.reset()
-            job.wait()
-            job.deleteLater()
             if path is None:
                 self.statusBar().showMessage(error or tr("防手震沒有做好"), 8000)
                 return
             if self.apply("防手震", stabilize.put_effect, cid, path, self.fps) is not None:
                 self.statusBar().showMessage(tr("防手震好了"), 6000)
-        job.finished_with.connect(done)
-        job.start()
+        dlg = StabilizeDialog(c, self.fps, self)
+        dlg.analysed.connect(done)
+        dlg.start()
 
     def do_ai_cut(self):
         """AI 去背…: the selected picture or video clip's subject cut out (matting.py) and put in as the clip's 路徑 mask (one frame: the
@@ -3321,6 +3317,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         dlg.cutReady.connect(cut)
         dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
         dlg.exec()
+        if not dlg.behind:                                             # (在背景下載: it deletes itself once that is done)
+            dlg.deleteLater()
 
     def watch_downloads(self):
         """The status bar says when a download (downloads.py, 在背景下載 or 設定 ▸ 下載) ends."""
@@ -3919,6 +3917,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return
         if action == "relink":
             self.relink_media(clip=cid)
+            return
+        if action == "upright":                              # 照原檔方向修正 (the selection, or the clip)
+            sel = [c["id"] for c in self.timeline.selected_clips()]
+            self.uprights.fix(sel if cid in sel else [cid])
             return
         if action == "edit_design":
             self.design_link_action(edit.find(self.container(), cid)[1].get("compound_id"), "edit")
@@ -4673,6 +4675,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         rescale = []                                     # (界面縮放 changed: the offer to restart waits for the dialog to close)
         dlg.applied.connect(lambda v: rescale.append(self.apply_settings(v, offer_restart=False)))   # (確定, and 套用 with the dialog still open)
         dlg.exec()
+        dlg.deleteLater()
         if any(rescale):
             self.restart_for_scale()
 
@@ -4795,6 +4798,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.player.shutdown()
         if self._thumb_engine is not None:
             self._thumb_engine.close()
+        closedwindows.stop(self)
+        self.layer_videos.close()
         for th, _task in list(self.tasks):               # background work still running: let it end
             th.quit()
             th.wait(4000)

@@ -18,7 +18,7 @@ import time
 import uuid
 from contextlib import ExitStack, contextmanager, nullcontext
 
-from . import vfxtree, assets, clipstore, lengths, camera, components, curves, expr, fonts, fx, layoutrun, lfo, mapping, masks, nodegraph, project, rack, racklinks, soundfx, soundmeter, textanim, textlayout, textnodes, textvars, transitions, viz
+from . import vfxtree, assets, clipstore, lengths, camera, components, curves, expr, fonts, fx, layoutrun, lfo, mapping, masks, nodegraph, project, rack, racklinks, soundfx, soundmeter, textanim, textlayout, textnodes, textvars, transitions, upright, viz
 from .i18n import N_, tr
 
 MIN_US = 1_000_000 // 60          # a clip never gets shorter than one 60 fps frame
@@ -148,6 +148,11 @@ class History:
             return done[id(state)][1]
         self.undo_stack = [(l, new(s), *rest) for l, s, *rest in self.undo_stack]
         self.redo_stack = [(l, new(s)) for l, s in self.redo_stack]
+        self.version += 1
+        self._now = None
+
+    def touch(self):
+        """Something was written into the project that is no edit (nothing to undo): what is known of its state is out of date."""
         self.version += 1
         self._now = None
 
@@ -970,6 +975,7 @@ def paste_clips(root, level, payload, at_us, own=False):
         project.link(root)
         if lent and elsewhere:                           # (the copies of what others show, too)
             _settle_homes(root, new, others, {}, True)
+    upright.look_over(root, new)
     return new
 
 
@@ -2093,6 +2099,8 @@ def set_param(proj, clip_id, group, key, value, t=None):
             raise EditError(tr("元件沒有這個圖片參數"))
         value = max(0.01, float(value)) if key in ("w", "h") else float(value)
     h = _holder(c, group)
+    if (group == "asset" and key in upright.PICTURE_KEYS or group == "params") and isinstance(value, str) and h.get(key) != value:
+        upright.chosen(h if group == "asset" else c, value if upright.is_picture(value) else None)       # (a picture picked now is shown upright)
     if group.startswith("fx:") and _effect(c, group[3:]).get("filter") == "builtin:stabilize" and key in ("basis", "mode", "smoothing", "fix_pos",
                                                                                                     "fix_rot", "fix_scale", "rolling", "edge", "more_zoom"):
         from . import stabilize                         # 防手震: its settings make its keys again (no new analysis)
@@ -3344,9 +3352,10 @@ def mask_media_fields(c, kind, path, width, height, duration_us=None):
         raise EditError(tr("找不到這張圖片") if kind == "image" else tr("找不到這個影片"))
     a, b = _aspect(c), width / height
     w, h = (1.0, round(a / b, 4)) if b > a else (round(b / a, 4), 1.0)
+    way = {"turn": (upright.look(path, kind == "video") or (0,))[0], "as_stored": False}
     if kind == "image":
-        return {"image": path, "img_w": int(width), "img_h": int(height), "w": w, "h": h}
-    return {"video": path, "vid_w": int(width), "vid_h": int(height), "vid_dur": int(duration_us or 0), "w": w, "h": h}
+        return {"image": path, "img_w": int(width), "img_h": int(height), "w": w, "h": h, **way}
+    return {"video": path, "vid_w": int(width), "vid_h": int(height), "vid_dur": int(duration_us or 0), "w": w, "h": h, **way}
 
 
 def set_mask_image(proj, clip_id, path, width, height):
@@ -6577,11 +6586,13 @@ def set_effect_source_media(proj, clip_id, effect_id, param, image=None, video=N
         if not path or not w or not h:
             raise EditError(tr("找不到這張圖片"))
         src.update(image=path, img_w=int(w), img_h=int(h))
+        upright.chosen(src, path)
     elif video:
         path, w, h, dur = video
         if not path or not w or not h:
             raise EditError(tr("找不到這個影片"))
         src.update(video=path, vid_w=int(w), vid_h=int(h), vid_dur=int(dur or 0))
+        upright.chosen(src, path, True)
     else:
         kid, comp = compound
         if comp is None:
@@ -6713,7 +6724,7 @@ def replace_media(proj, clip_id, it, asset=None):
     c["type"] = kind
     c["media"] = {"path": it["path"]}
     if kind in ("image", "video"):
-        c["media"].update(width=it["width"], height=it["height"])
+        c["media"].update({"width": it["width"], "height": it["height"], **upright.of_item(it)})
     if kind == "image":
         c["source_start_us"] = 0
         for k in ("volume", "fade_in_us", "fade_out_us"):
@@ -6725,6 +6736,18 @@ def replace_media(proj, clip_id, it, asset=None):
     if not c.get("named"):
         c["name"] = it.get("name") or c["media"]["path"].replace("\\", "/").rsplit("/", 1)[-1]
     return c
+
+
+def fix_upright(proj, clip_ids):
+    """照原檔方向修正: the clips (wherever in the project they are) that keep the look their file had before its turn was looked at show
+    it upright (upright.fix)."""
+    from . import parenting
+    want = set(clip_ids)
+    for tracks, W, H in parenting.scopes(proj):
+        for c in list(parenting.clips_of(tracks).values()):
+            if c["id"] in want:
+                upright.fix(c, (W, H))
+    return want
 
 
 def replace_with_compound(root, container, clip_id, ref):
@@ -7688,6 +7711,7 @@ def _set_surface(h, path):
     if info.get("kind") not in ("image", "video"):
         raise EditError(tr("表面只能放圖片或影片"))
     h["surface"] = path.replace("\\", "/")
+    upright.chosen(h, h["surface"], info.get("kind") == "video")
     h["surface_info"] = {k: info[k] for k in ("kind", "width", "height", "duration_us") if k in info}
 
 

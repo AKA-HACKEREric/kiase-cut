@@ -35,7 +35,7 @@ frame). It reaches the layer as layer["place"] (the renderers draw the picture t
 """
 import os
 
-from . import assets, autolayout, camera, curves, expr, fx, layoutrun, lfo, lights, mapping, numberinfo, project, svgimage, textanim, textvars
+from . import assets, autolayout, camera, curves, expr, fx, layoutrun, lfo, lights, mapping, numberinfo, project, svgimage, textanim, textvars, upright
 from .i18n import tr
 
 ICON = "❖"
@@ -570,6 +570,8 @@ def _content(c, t, names=None):
             continue
         if p["id"] in own:
             v = curves.value(own[p["id"]], t)
+            if p["kind"] == "image" and v:
+                v = upright.picture(c, v)
             for cid, prop in p.get("binds") or []:
                 over.setdefault(cid, []).append((prop, v))
         if p["kind"] == "image" and places.get(p["id"]):
@@ -655,7 +657,9 @@ def _put(c, prop, v):
         if size is None:
             return c                                     # (no picture, or one that cannot be read)
         out = {k: x for k, x in c.items() if k != "asset"}
-        out["media"] = {"path": v, "width": size[0], "height": size[1]}
+        out["media"] = {"path": upright.path_of(v), "width": size[0], "height": size[1]}
+        if v != upright.path_of(v):
+            out["media"]["as_stored"] = True
         return out
     if prop == "place":
         return dict(c, place=v) if c["type"] == "image" else c
@@ -715,10 +719,19 @@ def _put(c, prop, v):
 _sizes = {}
 
 
+def _file_size(name):
+    got = upright.picture_size(name)
+    if got is None:                                  # (a kind Qt does not read)
+        from PIL import Image
+        with Image.open(upright.path_of(name)) as im:
+            got = im.size
+    return got
+
+
 def media_size(path):
-    """(width, height) of a picture file, or None when it cannot be read."""
+    """(width, height) of picture `path` (its name: upright.named), or None when it cannot be read."""
     try:
-        key = (path, os.path.getmtime(path))
+        key = (path, os.path.getmtime(upright.path_of(path)))
     except OSError:
         return None
     if key not in _sizes:
@@ -726,9 +739,7 @@ def media_size(path):
             if svgimage.is_svg(path):
                 w, h = svgimage.size(path)
             else:
-                from PIL import Image
-                with Image.open(path) as im:
-                    w, h = im.size
+                w, h = _file_size(path)
             _sizes[key] = (int(round(w)), int(round(h)))
         except Exception:
             _sizes[key] = None

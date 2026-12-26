@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import tests  # noqa: E402,F401  (its home comes first: the folders set below are this file's own)
 TMP = tempfile.mkdtemp(prefix="kdlink-")
 os.environ["XDG_CACHE_HOME"] = os.path.join(TMP, "cache")          # (KiaseDesign's cache: never the user's)
 

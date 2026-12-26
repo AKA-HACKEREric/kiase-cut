@@ -6,12 +6,12 @@ import queue
 import threading
 
 from PySide6.QtCore import QEvent, QMimeData, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QImageReader, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QPushButton, QStyle,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .. import theme
-from .. import shortcuts, svgimage
+from .. import shortcuts, svgimage, upright
 from ..i18n import N_, language, tr
 from . import habits, inplace
 from .menukeys import Menu
@@ -38,7 +38,7 @@ def thumb_image(path):
         except ValueError:
             return QImage()
     else:
-        r = QImageReader(path)
+        r = upright.reader(path)
         s = r.size()
         if s.isValid() and s.width() > 2 * tw and s.height() > 2 * th:       # (twice: for the smooth scaling)
             k = max(2 * tw / s.width(), 2 * th / s.height())

@@ -5,7 +5,7 @@ its own for each run). Nothing the program does by itself.
     .venv/bin/python tools/whatif.py --video some.mp4 [--work DIR] [--only yuv cuts play greys]
 
 yuv:   the export's decoder hands its pictures over as they are in the file (4:2:0, turned into RGB by the card, as the preview has
-       them: Readers.yuv) instead of as RGBA; and with 2 streams kept open instead of 6.
+       them: Readers.yuv), which it does now, and as RGBA, as it did; with as many streams as it needs, or (as it did) 6 kept open.
 cuts:  the next clip's stream is opened some time before the cut, exporting one cut a second.
 play:  the same, playing.
 greys: how far the brightness of an export is from the file's: a clip of known grey steps, exported lossless each way.
@@ -26,17 +26,23 @@ PARTS = ("yuv", "cuts", "play", "greys")
 USUAL = {"crf": 18, "preset": "medium"}
 
 
-def export_yuv():
-    """The export's readers (renderexport._Video) hand over YuvImages, where the renderer draws them."""
-    from kiasecut import glrender
-    real = glrender.make
+def export_rgba():
+    """The export's readers hand over ffmpeg's RGBA, as they did up to 2026-12-26."""
+    from kiasecut import renderexport
+    real = renderexport.glrender
 
-    def make(video=None, shared=False):
-        r = real(video, shared)
-        if hasattr(video, "readers"):
-            video.readers.yuv = glrender.draws_yuv(r)
-        return r
-    glrender.make = make
+    class As:
+        draws_yuv = staticmethod(lambda renderer: False)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+    renderexport.glrender = As()
+
+
+def keep_streams():
+    """The export keeps up to MAX_STREAMS streams open, as it did up to 2026-12-26."""
+    from kiasecut import videoreader
+    videoreader.Readers.lean = property(lambda readers: False, lambda readers, on: None)
 
 
 class Ahead:
@@ -99,9 +105,10 @@ def few(v):
 def child(a):
     mb.app()
     from kiasecut import videoreader
-    if a["yuv"]:
-        export_yuv()
+    if not a["yuv"]:
+        export_rgba()
     if a["streams"]:
+        keep_streams()
         videoreader.MAX_STREAMS = a["streams"]
     ahead = Ahead(a) if a["ahead"] is not None else None
     if a["what"] == "play":
@@ -137,8 +144,8 @@ def main():
 
     for _ in range(a.runs):
         if "yuv" in a.only:
-            for yuv, streams in ((False, None), (True, None), (True, 2)):
-                run(f"export, NVENC, {'YUV' if yuv else 'RGBA'}, {streams or 6} streams", yuv=yuv, streams=streams)
+            for yuv, streams in ((False, 6), (True, 6), (True, None)):
+                run(f"export, NVENC, {'YUV' if yuv else 'RGBA'}, {'6 streams kept' if streams else 'the streams it needs'}", yuv=yuv, streams=streams)
         for what in ("cuts", "play"):
             if what in a.only:
                 for ahead in (0, 0.5, 1.0):
@@ -146,10 +153,10 @@ def main():
                         run(f"{what}, opened {ahead} s ahead{', YUV' if yuv else ''}", what="play" if what == "play" else "export", piece=1, ahead=ahead, yuv=yuv)
     if "greys" in a.only:
         import numpy as np
-        steps = mb.make(os.path.join(a.work, "greys.mp4"), [
-            "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=30:d=8,format=yuv420p,geq=lum='16+mod(floor(X/8)\\,220)':cb=128:cr=128",
-            "-f", "lavfi", "-i", "sine=d=8", "-c:v", "libx264", "-crf", "0", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p",
-            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-c:a", "aac"])
+        steps = mb.make(os.path.join(a.work, "greys-exact.mp4"), [
+            "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=30:d=8,format=yuv420p,geq=lum='16+mod(floor(X/8)\\,220)':cb=128:cr=128,"
+            "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv",        # (as output options ffmpeg converts once more: 1 darker)
+            "-f", "lavfi", "-i", "sine=d=8", "-c:v", "libx264", "-crf", "0", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac"])
         want = 16 + (np.arange(1920) // 8) % 220
         for name, off, yuv in (("MLT", False, False), ("own", True, False), ("own, YUV", True, True)):
             run(f"greys, {name}", off=off, keep=True, yuv=yuv, path=steps, seconds=5, nvenc=False, opts={"crf": 0, "preset": "ultrafast"})

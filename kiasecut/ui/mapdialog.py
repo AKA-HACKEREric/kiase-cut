@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpin
 from .. import theme
 from .. import mapping
 from ..i18n import tr
+from . import closedwindows
 from .curvefield import CurveField
 from .tools import BezierField
 
@@ -245,4 +246,4 @@ def ask_mapping(parent, title, m, src_label, current=None, env=None, out_hint=No
     """The mapping chosen, or None when cancelled."""
     d = MapDialog(parent, title, m, src_label, current, env, out_hint)
     d.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-    return d.mapping() if d.exec() == QDialog.Accepted else None
+    return closedwindows.answer(d, lambda d: d.mapping())

@@ -27,6 +27,7 @@ _ns = {"__file__": os.path.join(HERE, "design_layerbench.py"), "__name__": "desi
 exec(compile(_src[:_src.index("\ndef timed(")], _ns["__file__"], "exec"), _ns)
 lb.artboard, lb.rest = _ns["artboard"], _ns["rest"]
 
+import tests  # noqa: E402,F401  (a home of its own: never the user's settings, Library or caches)
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 
 from kiasedesign import shots  # noqa: E402

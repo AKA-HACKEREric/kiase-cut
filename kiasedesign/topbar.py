@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QHBoxLayout, QMenu, QMenuBar, QPushButton, QTabBar
 
 from kiasecut.i18n import tr
 
+from . import uprights
 from .cards import glyph_icon
 
 ZOOMS = (50, 100, 200)
@@ -188,6 +189,7 @@ class TopBar(QWidget):
         self.act(sub, "SVG", lambda: w.copy_as("svg"), "design.copy_svg")
         a = self.act(m, tr("扁平化"), w.flatten, "design.flatten")
         a.setIcon(drawn_icon("flatten", ink=m.palette().text().color().name()))
+        uprights.add_to(m, self, w)
         m = self.menus.addMenu(tr("文字"))
         self.act(m, tr("加入文字"), w.add_text)
         m = self.menus.addMenu(tr("檢視"))

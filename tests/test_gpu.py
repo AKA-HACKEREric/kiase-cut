@@ -139,11 +139,11 @@ class HardwareDecodeTests(unittest.TestCase):
             return videoreader.Stream.command("a.mp4", 2 * S, 960, 540, 30.0, hw, **kw)
         soft = cmd(None)
         self.assertNotIn("-hwaccel", soft)
-        self.assertIn("scale=960:540:flags=bicubic:in_color_matrix=auto,format=rgba", soft)
+        self.assertIn(f"scale=960:540:flags=bicubic,scale={videoreader.TO_RGB}:in_color_matrix=auto,format=rgba", soft)
         va = cmd("vaapi")
         self.assertEqual(va[va.index("-threads"):va.index("-ss")], ["-threads", "1", "-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi"])
         self.assertEqual(va[va.index("-vf") + 1],
-                         "scale_vaapi=w=960:h=540:format=nv12,hwdownload,format=nv12,scale=in_color_matrix=auto,format=rgba")
+                         f"scale_vaapi=w=960:h=540:format=nv12,hwdownload,format=nv12,scale={videoreader.TO_RGB}:in_color_matrix=auto,format=rgba")
         self.assertEqual(va[va.index("-ss"):], soft[soft.index("-ss"):soft.index("-vf") + 1] + va[va.index("-vf") + 1:])
         self.assertEqual(va[va.index("-vf") + 2:], soft[soft.index("-vf") + 2:])            # the same frames and times
         d3d = cmd("d3d11va")

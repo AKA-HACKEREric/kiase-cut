@@ -69,19 +69,9 @@ def hand_over(ask):
 def claim(path):
     """The one editor of this project: its lock (kept until the program ends, however it does), or None: another has it."""
     import tempfile
-    f = open(os.path.join(tempfile.gettempdir(), server_name(path) + ".lock"), "a+b")
-    try:
-        if sys.platform == "win32":
-            import msvcrt
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        f.close()
-        return None
-    return f
+
+    from kiasecut import onlyone
+    return onlyone.claim(os.path.join(tempfile.gettempdir(), server_name(path) + ".lock"))
 
 
 def main(argv=None):

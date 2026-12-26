@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
 
 from .. import mousemap, shortcuts, theme
 from ..i18n import N_, tr
-from . import mousebind
+from . import closedwindows, mousebind
 
 ALL_BUTTONS = None                    # (the drawing's "全部": every button's rows)
 COLUMNS = ("", N_("區域"), N_("按鍵"), N_("修飾鍵"), N_("動作"), N_("行為"))
@@ -741,8 +741,7 @@ class MouseEditor(QWidget):
 
     def _pick_command(self, current):
         """The id of a command to run, or None. A hook for the tests."""
-        dlg = CommandPicker(self, current)
-        return dlg.chosen() if dlg.exec() == QDialog.Accepted else None
+        return closedwindows.answer(CommandPicker(self, current), lambda d: d.chosen())
 
     def change(self, i, **parts):
         """Change row i (area, button, mods, gesture, action): an action that no longer fits becomes 不做事."""

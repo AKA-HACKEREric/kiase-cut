@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import tests  # noqa: E402,F401  (its home comes first: the folders set below are this file's own)
 CACHE = tempfile.mkdtemp(prefix="kdesign-sysclip-cache-", dir=os.environ.get("TMPDIR") or None)
 os.environ["XDG_CACHE_HOME"] = CACHE               # (KiaseDesign's cache - where pasted pictures are kept: never the user's)
 

@@ -1979,7 +1979,8 @@ def paint_of(q, pre, w, h):
         from PIL.ImageQt import ImageQt
         img = QImage(ImageQt(Image.fromarray(a, "RGBA"))).convertToFormat(QImage.Format_ARGB32_Premultiplied)
     elif kind == "image" and q.get(pre + "_image"):
-        path = q[pre + "_image"]
+        from . import upright
+        path = upright.picture(q, q[pre + "_image"])
         if svgimage.is_svg(path):
             try:
                 sw, sh = svgimage.size(path)
@@ -1989,7 +1990,7 @@ def paint_of(q, pre, w, h):
                 img = None
         else:
             from .srgb import to_srgb
-            img = QImage(path)
+            img = upright.load(path)
             img = None if img.isNull() else to_srgb(img).convertToFormat(QImage.Format_ARGB32_Premultiplied)
     if img is None or img.isNull():
         return plain

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDoubleSpinBox, QFormLayout, 
 
 from .. import masks, matting, theme
 from ..i18n import N_, tr
-from . import downloads, touch, wheel
+from . import closedwindows, downloads, touch, wheel
 from .inspector import ComboBox
 
 VIEWS = (("dim", N_("遮住背景")), ("checker", N_("棋盤格")), ("outline", N_("只看輪廓")))
@@ -28,6 +28,9 @@ TOOLS = (("click", N_("點選"), N_("點一下：AI 找出點到的整個東西�
          ("mark", N_("標記"), N_("畫一條線圈出要留（左鍵）或要去掉（右鍵）的地方：AI 會找出線經過的整個東西，線蓋到的地方一定算")),
          ("brush", N_("筆刷"), N_("直接畫上去修邊：左鍵畫的地方留下，右鍵（或 Alt + 左鍵）畫的地方去掉。按住中鍵或空白鍵拖曳可平移")))
 TOO_BIG = 0.6                    # a click whose thing is more than this of the picture is the background: not taken
+
+
+_late = []                                       # threads that had not ended when their dialog was done: Qt must not lose one that runs
 
 
 class Task(QThread):
@@ -80,6 +83,12 @@ class CutView(QWidget):
         fit.activated.connect(self.fit)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setToolTip(tr("左鍵：這個東西要留下來；右鍵（或 Alt + 左鍵）：這個東西要去掉"))
+
+    def clear(self):
+        """The picture and what is drawn over it are let go of."""
+        self.image = self.hair = None
+        self.path = QPainterPath()
+        self.update()
 
     def set_image(self, rgb):
         h, w = rgb.shape[:2]
@@ -583,6 +592,7 @@ class MattingDialog(QDialog):
     def to_background(self):
         """在背景下載: the dialog is hidden (its exec() returns) and the download goes on; the status bar says when it is done."""
         self.behind = True
+        closedwindows.keep(self)
         self.background.hide()
         self.hide()
 
@@ -862,7 +872,19 @@ class MattingDialog(QDialog):
             self.waiting = []
             self.stop_watching()
         matting.release()                                # (the networks hold about 2 GB)
+        late = [t for t in [*self.hair_tasks, self.task] if t is not None and t.isRunning()]
+        _late[:] = [t for t in _late if t.isRunning()] + late
+        self.task, self.hair_tasks = None, []            # (each has the pictures it was given)
+        self.rgb = self.base = self.embed = self.hair = self.hair_key = None
+        self.edits, self.undone = [], []
+        self.view.clear()                                # (some 58 MB for a 4K frame, whoever has the dialog yet)
         super().done(code)
+
+    def stop_behind(self):
+        """See closedwindows.stop. (Behind it there is only a download, and that goes on: the model is this computer's.)"""
+        self.waiting = []
+        self.stop_watching()
+        self.deleteLater()
 
     def reject(self):
         if self.cutting:

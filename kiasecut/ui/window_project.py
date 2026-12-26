@@ -12,12 +12,12 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox
 
 from .. import (androidfs, edit, interchange, library, mltlib, prewarm, project, recovery, renderexport, soundmeter, thumbnail,
-                workspace)
+                upright, videoreader, workspace)
 from ..client import EngineClient
 from ..i18n import tr
 from ..importers import jianying, lunacy
 from ..session import OPEN_PREFIX
-from . import ask as questions, habits, missing_folder, splash
+from . import ask as questions, closedwindows, habits, missing_folder, splash
 from .project_dialogs import NewProjectDialog, ProjectInfoDialog
 from .project_manager import ProjectManager
 from .timeline import timecode
@@ -157,6 +157,7 @@ class ProjectWindow:
                 accepted = dlg.exec() == QDialog.Accepted
             finally:
                 self._manager = None
+                dlg.deleteLater()                            # (what is read of it below is Python's own)
             if dlg.new_location:                             # ✎: the projects folder changed there
                 self.settings().setValue("project_dir", dlg.new_location)
                 self.settings().setValue("project_dir_chosen", True)
@@ -194,6 +195,7 @@ class ProjectWindow:
         self.keep_workspace()
         if not self.maybe_save():
             return False
+        closedwindows.stop(self)
         self.sync.clear()
         self.sound_auto.clear()
         self.sync_timer.stop()
@@ -217,6 +219,8 @@ class ProjectWindow:
         self.blank_tab = None
         self.level_zoom, self._level_key, self.timebases, self.tb_key = {}, None, {}, None
         self._thumb_renderer = None
+        self._layer_thumbs_due = set()
+        self.layer_videos.forget()
         self.sound_meter.forget()
         self.pos = self.length = 0
         self.time_lbl.setText(timecode(0, 30))
@@ -335,6 +339,12 @@ class ProjectWindow:
 
     def _thumb_video(self, path, us, w, h):
         """Video pictures for drawing a layer thumbnail (from the media engine; without one, from a stream ended again at once)."""
+        if not upright.mlt_can(path, (videoreader.info(path) or {}).get("turn"), True):
+            video = renderexport._Video(self.proj["fps"], 1920, 1080)
+            try:
+                return video(path, us, w, h)
+            finally:
+                video.close()
         if not mltlib.ENABLED:
             if self._thumb_engine is None:
                 self._thumb_engine = renderexport._Video(self.proj["fps"], 1920, 1080)
@@ -359,9 +369,10 @@ class ProjectWindow:
         if not self.maybe_save():
             return False
         dlg = NewProjectDialog(self, location or self.default_location(), place=False)
-        if dlg.exec() != QDialog.Accepted:
+        values = closedwindows.answer(dlg, lambda d: d.values())
+        if values is None:
             return False
-        _, _, w, h, fps = dlg.values()
+        _, _, w, h, fps = values
         was, self.path = self.path, None                # nothing is written until 儲存 (Ctrl+S) asks where
         if not self.set_project(project.new(w, h, fps)):
             self.path = was
@@ -395,9 +406,10 @@ class ProjectWindow:
         guess = os.path.basename(os.path.dirname(os.path.abspath(fn))) or tr("剪映草稿")
         dlg = NewProjectDialog(self, self.default_location(), guess, (proj["width"], proj["height"], proj["fps"]),
                                tr("匯入剪映草稿"))
-        if dlg.exec() != QDialog.Accepted:
+        values = closedwindows.answer(dlg, lambda d: d.values())
+        if values is None:
             return
-        location, name = dlg.values()[:2]
+        location, name = values[:2]
         location = missing_folder.settle(self, tr("無法建立專案"), location, lambda d: os.makedirs(d, exist_ok=True)) or location
         try:
             os.makedirs(location, exist_ok=True)
@@ -447,9 +459,10 @@ class ProjectWindow:
         guess = os.path.splitext(os.path.basename(fn))[0] or name
         dlg = NewProjectDialog(self, self.default_location(), guess, (proj["width"], proj["height"], proj["fps"]),
                                tr("匯入 {name}…").format(name=name))
-        if dlg.exec() != QDialog.Accepted:
+        values = closedwindows.answer(dlg, lambda d: d.values())
+        if values is None:
             return
-        location, pname = dlg.values()[:2]
+        location, pname = values[:2]
         location = missing_folder.settle(self, tr("無法建立專案"), location, lambda d: os.makedirs(d, exist_ok=True)) or location
         try:
             os.makedirs(location, exist_ok=True)
@@ -607,9 +620,10 @@ class ProjectWindow:
         """A project without a folder (made by a tool): ask where its folder goes."""
         dlg = NewProjectDialog(self, getattr(self, "new_location", None) or self.default_location(), tr("新專案", "name"),
                                (self.proj["width"], self.proj["height"], self.proj["fps"]), tr("儲存專案"), imported=False)
-        if dlg.exec() != QDialog.Accepted:
+        values = closedwindows.answer(dlg, lambda d: d.values())
+        if values is None:
             return False
-        location, name = dlg.values()[:2]
+        location, name = values[:2]
         location = missing_folder.settle(self, tr("無法建立專案"), location, lambda d: os.makedirs(d, exist_ok=True)) or location
         try:
             os.makedirs(location, exist_ok=True)
@@ -699,7 +713,8 @@ class ProjectWindow:
         if box.clickedButton() is not yes:
             return False                                 # (the file stays in the folder, within the limit)
         try:
-            proj = project.load(save, keep_original=False)   # (an autosave: its project file is what Backup/ keeps)
+            there = bool(path) and os.path.exists(path)      # (an autosave: its project file is what Backup/ keeps)
+            proj = project.load(save, keep_original=there, stands_for=path if there else None)
         except project.TooNew as exc:
             too_new_box(self, save, exc)
             return False
@@ -717,6 +732,6 @@ class ProjectWindow:
         self.dirty = True
         self._session(autosave=save)                     # (still unsaved: kept for another time)
         self._update_title()
-        self.statusBar().showMessage(tr("已從自動存檔回復（{when}）：記得儲存").format(when=when), 10000)
+        self.statusBar().showMessage(tr("；").join(w for w in (tr("已從自動存檔回復（{when}）：記得儲存").format(when=when), self.uprights.told) if w), 12000)
         newer_note(self, proj)
         return True
