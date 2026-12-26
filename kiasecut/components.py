@@ -720,9 +720,12 @@ _sizes = {}
 
 
 def _file_size(name):
-    from PIL import Image
-    with Image.open(upright.path_of(name)) as im:
-        return upright.size(*im.size, upright.reader_turn(upright.reader(name)))
+    got = upright.picture_size(name)
+    if got is None:                                  # (a kind Qt does not read)
+        from PIL import Image
+        with Image.open(upright.path_of(name)) as im:
+            got = im.size
+    return got
 
 
 def media_size(path):

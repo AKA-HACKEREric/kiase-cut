@@ -68,6 +68,26 @@ def picture_size(name):
     return size(s.width(), s.height(), reader_turn(r)) if s.isValid() else None
 
 
+_UNDONE = {90: "ROTATE_90", 180: "ROTATE_180", 270: "ROTATE_270"}         # (Pillow turns counter-clockwise)
+
+
+def pil(name):
+    """Picture `name` as a Pillow image, the way up load() gives it. (Pillow turns a TIFF by itself, and gives its size turned, before
+    anybody asked: that is taken back for one shown as it is stored.)"""
+    from PIL import Image, ImageOps
+    im = Image.open(path_of(name))
+    turn = picture_turn(path_of(name))
+    if not turn:
+        return im
+    if im.format != "TIFF":
+        return im if name.endswith(AS_STORED) else ImageOps.exif_transpose(im)
+    im.load()
+    if name.endswith(AS_STORED):
+        im = im.transpose(Image.Transpose[_UNDONE[turn % 360]]) if turn % 360 else im
+        im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT) if turn >= MIRROR else im
+    return im
+
+
 # -- videos ------------------------------------------------------------------------------------------------------------------------
 PROBED = "stream_side_data=rotation,displaymatrix:stream_tags=rotate"      # what video_turn reads, for ffprobe's -show_entries
 
@@ -306,10 +326,12 @@ def plan(p, old=False, only=None, keep_all=False):
             continue
         turn, stored = got
         up, now = size(*stored, turn), (m.get("width"), m.get("height"))
-        if not turn or (now == up and (up != stored or not was_old)):       # (nothing to turn; it was put in upright)
+        if not turn or (now == up and (video or not was_old)):
+            # (nothing to turn; put in upright; a video that has its upright size - 剪映's drafts say that one, and upside down it is the
+            # same - was always shown right, for ffmpeg turned it)
             if turn or was_old:                          # (a file of this format is not changed by being read)
                 out._quiet.append((m, {"turn": turn}))
-        elif now == stored and not keep_all and facts.untouched(c):
+        elif now in (stored, up) and not keep_all and facts.untouched(c):
             out._turned.append((m, {"turn": turn, "width": up[0], "height": up[1]}))
             out.up.append(c["id"])
         else:
@@ -385,8 +407,17 @@ def library_says(m):
     """What a library item made of a clip's media m says: the file's upright size, whatever the clip shows."""
     if not m.get("turn"):
         return {}
-    w, h = (m.get("width"), m.get("height")) if not (m.get("as_stored") and on_its_side(m["turn"])) else (m.get("height"), m.get("width"))
+    w, h = m.get("width"), m.get("height")
+    if m.get("as_stored") and on_its_side(m["turn"]) and not _says_upright(w, h, m["path"], m.get("duration_us") is not None):
+        w, h = h, w
     return {"turn": m["turn"], "width": w, "height": h}
+
+
+def _says_upright(w, h, path, video):
+    """Whether w x h, what a holder that keeps the old look says its file's size is, is the size it has upright already (as 剪映's
+    drafts say it) and not the one it is stored in."""
+    got = look(path, video)
+    return got is not None and size(*got[1], got[0]) == (w, h) != got[1]
 
 
 def chosen(holder, path, video=False):
@@ -401,21 +432,22 @@ def chosen(holder, path, video=False):
 def used(data):
     """Whether anything of a stored project counts on its file being shown upright: a program before UPRIGHT_READER would not."""
     from . import project
-    held = lambda h: bool(h.get("turn")) and not h.get("as_stored")
-    if any(held(it) for it in (data.get("library") or {}).get("items", [])):
+    held = lambda h, video=False: bool(h.get("turn")) and not h.get("as_stored") and (not video or on_its_side(h["turn"]))
+    # (video: one that is only upside down, or mirrored, an older program shows right as well)
+    if any(held(it, it.get("kind") == "video") for it in (data.get("library") or {}).get("items", [])):
         return True
     if any(held(s) for n in (data.get("vfx_nodes") or {}).values() for s in (n.get("sources") or {}).values()):
         return True
-    return project._any_clip(data, lambda c: has_media(c) and held(c["media"]) or any(held(h) for h, _p, _v in _others(c)))
+    return project._any_clip(data, lambda c: has_media(c) and held(c["media"], c["type"] == "video") or any(held(h) for h, _p, _v in _others(c)))
 
 
 # -- 照原檔方向修正 ----------------------------------------------------------------------------------------------------------------
 def _kept_by(c):
-    """Those of clip c's holders that keep the look of a file that is turned."""
-    out = [c["media"]] if has_media(c) and c["media"].get("as_stored") and c["media"].get("turn") else []
-    for h, _path, _video in _others(c):
-        if h.get("as_stored") and h.get("turn") and not any(h is x for x in out):
-            out.append(h)
+    """Those of clip c's holders that keep the look of a file that is turned: [(holder, path, whether it is a video)]."""
+    out = [(c["media"], c["media"]["path"], c["type"] == "video")] if has_media(c) and c["media"].get("as_stored") and c["media"].get("turn") else []
+    for h, path, video in _others(c):
+        if h.get("as_stored") and h.get("turn") and not any(h is x[0] for x in out):
+            out.append((h, path, video))
     return out
 
 
@@ -438,33 +470,37 @@ def fix(c, canvas):
     """照原檔方向修正: clip c (on a canvas (w, h)) shows its files upright, as one that is put in now does. What turned or stretched it
     to make up for how it lay is taken back, where it is plain to see: a photo turned just as far as it lay on its side, a video
     stretched back into its shape - as big as it looked. Everything else of it stays."""
-    for h in _kept_by(c):
+    for h, path, video in _kept_by(c):
         turn = h["turn"]
         h.pop("as_stored")
+        swaps = lambda w, h: on_its_side(turn) and not _says_upright(w, h, path, video)
         if h is c.get("media"):
-            _take_back(c, canvas, turn)
+            _take_back(c, canvas, turn, swaps(h["width"], h["height"]))
         if on_its_side(turn):
             for a, b in SIZES:
-                if a in h and b in h:
+                if a in h and b in h and swaps(h[a], h[b]):
                     h[a], h[b] = h[b], h[a]
             info = h.get("surface_info")
-            if isinstance(info, dict) and "width" in info and "height" in info:
+            if isinstance(info, dict) and "width" in info and "height" in info and swaps(info["width"], info["height"]):
                 info["width"], info["height"] = info["height"], info["width"]
     return c
 
 
-def _take_back(c, canvas, turn):
+def _take_back(c, canvas, turn, swaps):
+    """(swaps: the size it says is that of the picture as it is stored, on its side)"""
     m, tf, side = c["media"], c["transform"], on_its_side(turn)
     sx, sy, rot = tf.get("scale", 1.0), tf.get("scale_y", tf.get("scale", 1.0)), tf.get("rotation", 0.0)
     if any(isinstance(v, dict) for v in (sx, sy, rot)):      # (keyframes: they are the user's)
         return
     W, H = canvas
     w, h = m["width"], m["height"]
-    uw, uh = size(w, h, turn)
+    uw, uh = (h, w) if swaps else (w, h)
     was, now = min(W / w, H / h), min(W / uw, H / uh)
     if c["type"] == "image" and turn < MIRROR and rot and abs((rot - turn + 180) % 360 - 180) < 0.01:
         tf["rotation"] = 0.0
-        sx, sy = ((sy * was / now, sx * was / now) if side else (sx, sy))
+        if side:                                             # (it looks h x w: as big, when that is its shape)
+            a, b = h * was * sy / (uw * now), w * was * sx / (uh * now)
+            sx, sy = (a, b) if swaps or abs(a / b - 1) < 0.03 else (sx, sy)
     elif c["type"] == "video" and side and abs(w * sx / (h * sy) / (uw / uh) - 1) < 0.03:
         sx = sy = w * was * sx / (uw * now)
     elif side and abs(sx - sy) > 1e-9:

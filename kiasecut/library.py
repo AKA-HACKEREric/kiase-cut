@@ -78,11 +78,11 @@ def probe(path):
             raise edit.EditError(str(exc)) from None
         return {"kind": "image", "width": w, "height": h, "turn": 0}
     if ext in IMAGE_EXT and not animated_gif(path):         # (an animated GIF is a video: read by ffmpeg below)
-        with Image.open(path) as im:
-            stored = im.size
-        turn = upright.picture_turn(path)
-        w, h = upright.size(*stored, turn)
-        return {"kind": "image", "width": w, "height": h, "turn": turn}
+        got = upright.picture_size(path)
+        if got is None:                              # (a kind Qt does not read: it says why when it is no picture at all)
+            with Image.open(path) as im:
+                got = im.size
+        return {"kind": "image", "width": got[0], "height": got[1], "turn": upright.picture_turn(path)}
     r = subprocess.run([find_ffprobe(), "-v", "error", "-print_format", "json", "-show_format",
                         "-show_streams", path], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

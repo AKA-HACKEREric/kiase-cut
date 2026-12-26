@@ -257,10 +257,7 @@ def read_frame(path, src_us=0, max_side=1024, still=False):
     """The picture (uint8 h x w x 3) of a file at source time src_us (a still one: path is its name, upright.named), its longer side
     at most max_side."""
     if still:
-        im = Image.open(upright.path_of(path))
-        if upright.reader_turn(upright.reader(path)):
-            from PIL import ImageOps
-            im = ImageOps.exif_transpose(im)
+        im = upright.pil(path)
         if im.mode in ("RGBA", "LA", "P"):
             im = im.convert("RGBA")
             flat = Image.new("RGBA", im.size, (128, 128, 128, 255))

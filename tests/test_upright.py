@@ -20,7 +20,7 @@ from PIL import Image  # noqa: E402
 from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from kiasecut import edit, gpu, layoutrun, library, mltlib, project, proxies, render, renderexport, tracking, upright, videoreader, workspace  # noqa: E402
+from kiasecut import edit, gpu, layoutrun, library, matting, mltlib, project, proxies, render, renderexport, tracking, upright, videoreader, workspace  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -123,6 +123,21 @@ class Reading(Files):
             self.assertEqual((info["width"], info["height"]), UP, f"video, {t} degrees")
             self.assertEqual((videoreader.info(path)["w"], videoreader.info(path)["h"]), UP)
             self.assertEqual(tracking.probe(path)[:2], UP)
+
+    def test_a_tiff_is_turned_once(self):
+        """Pillow turns a TIFF by itself, and gives its size turned: turned once more it came in lying, and was drawn squeezed."""
+        for o in range(1, 9):
+            path = photo(self.tmp, o, ".tif")
+            info = library.probe(path)
+            self.assertEqual((info["width"], info["height"]), UP, o)
+            self.assertEqual(look(self.drawn(view_of(path, "image"))), LOOK, o)
+            for name, way in ((path, LOOK), (upright.named(path, True), None)):
+                got = matting.read_frame(name, still=True)
+                want = rgb(upright.load(name))
+                self.assertEqual(got.shape, want.shape, f"{o}: what the AI cuts out has the shape of what is drawn")
+                self.assertLess(np.abs(got.astype(int) - want).mean(), 2, o)
+                if way:
+                    self.assertEqual(look(got), way, o)
 
     def test_drawn_the_right_way_up(self):
         for what, files in (("image", self.photos), ("video", self.videos)):
@@ -415,6 +430,100 @@ class OldProjects(Files):
                 x0, x1 = round(W / 2 - H * UP[0] / UP[1] / 2), round(W / 2 + H * UP[0] / UP[1] / 2)
                 self.assertEqual(look(a[:, x0 + 1:x1 - 1]), LOOK, change.__name__)
 
+    def test_photos_that_say_nothing_are_not_touched(self):
+        """Most phones turn the picture before they store it, and say 0, 1 or nothing: those were always shown right. Nothing of such a
+        project changes: not a number, not a pixel, adjusted or not."""
+        for said in (None, 0, 1):
+            path = os.path.join(self.tmp, f"said-{said}.jpg").replace("\\", "/")
+            exif = Image.Exif()
+            if said is not None:
+                exif[0x0112] = said
+            Image.fromarray(the_picture()).save(path, exif=exif, quality=95)
+            for name, change in {"untouched": lambda p, c: None, **ADJUSTED}.items():
+                p, c = level_with(path, "image", UP)
+                change(p, c)
+                back = project.load(old_file(project.link(p), self.tmp, "nothing"), keep_original=False)
+                self.assertEqual((project.turned.up, project.turned.kept), ([], []), f"{said}, {name}")
+                m = next(x for x in project.all_clips(back) if x["id"] == c["id"])["media"]
+                self.assertEqual((m["width"], m["height"], m.get("turn", 0), "as_stored" in m), (*UP, 0, False), f"{said}, {name}")
+            p, c = level_with(path, "image", UP)
+            back = project.load(old_file(p, self.tmp, "nothing"), keep_original=False)
+            a = self.drawn(back, (W, H))
+            x0, x1 = round(W / 2 - H * UP[0] / UP[1] / 2), round(W / 2 + H * UP[0] / UP[1] / 2)
+            self.assertEqual(look(a[:, x0 + 1:x1 - 1]), LOOK)
+            project.save(back, os.path.join(self.tmp, "nothing", "nothing.kiasecut.json"))
+            with open(os.path.join(self.tmp, "nothing", "nothing.kiasecut.json"), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["min_reader"], project.MIN_READER, "an older program can still open it")
+
+    def test_one_that_looked_right_is_not_turned_again(self):
+        """A photo that lay on its side and that somebody had put right - by turning it, or what it is in - looks right after, too."""
+        def by_hand(p, c):
+            c["transform"].update(rotation=90.0, scale=0.5)
+
+        def by_keyframes(p, c):
+            c["transform"].update(rotation={"keys": [[0, 90.0, 0, 0, 0, 0]]})
+
+        def by_its_compound(p, c):
+            edit.make_compound(p, p, [c["id"]])["transform"].update(rotation=90.0)
+
+        def by_its_group(p, c):
+            edit.make_group(p, p, [c["id"], other(p)["id"]])["transform"].update(rotation=90.0)
+        for stored in ((UP[1], UP[0]), UP):              # (its size as our import wrote it, and as 剪映's draft says it: the right way up)
+            for change in (by_hand, by_keyframes, by_its_compound, by_its_group):
+                name = f"{change.__name__}, {stored}"
+                (now, was), _ids = self.pair(self.photos[6], bare(self.photos[6], self.tmp), change, stored)
+                self.assertEqual((len(self.report.up), len(self.report.kept)), (0, 1), name)
+                a, b = self.drawn(now, (W, H)).astype(int), self.drawn(was, (W, H)).astype(int)
+                self.assertEqual(np.abs(a - b).max(), 0, name)
+                if change is by_hand:
+                    seen = np.argwhere(a.max(2) > 60)
+                    (y0, x0), (y1, x1) = seen.min(0), seen.max(0)
+                    self.assertEqual(look(a[y0 + 2:y1 - 1, x0 + 2:x1 - 1]), LOOK, name)
+
+    def pair(self, path, plain, change, stored, kind="image"):
+        out, ids = [], []
+        for i, f in enumerate((path, plain)):
+            p, c = level_with(f, kind, stored)
+            change(p, c)
+            project.refresh_duration(p)
+            out.append(project.load(old_file(project.link(p), self.tmp, f"pair{i}"), keep_original=False))
+            ids.append(c["id"])
+            if i == 0:
+                self.report = project.turned
+        return out, ids
+
+    def test_put_in_with_its_upright_size(self):
+        """剪映's drafts say the size a file has the right way up. Such a video was always shown right: nothing changes. Such a photo lay
+        squeezed: as with any other, only one that nobody adjusted is put upright."""
+        for change, n in ((lambda p, c: None, (1, 0)), *((fn, (0, 1)) for fn in ADJUSTED.values())):
+            (now, was), _ids = self.pair(self.photos[6], bare(self.photos[6], self.tmp), change, UP)
+            self.assertEqual((len(self.report.up), len(self.report.kept)), n)
+            a, b = self.drawn(now, (W, H), 300_000).astype(int), self.drawn(was, (W, H), 300_000).astype(int)
+            self.assertEqual(np.abs(a - b).max() == 0, n == (0, 1))
+            if n == (1, 0):
+                x0, x1 = round(W / 2 - H * UP[0] / UP[1] / 2), round(W / 2 + H * UP[0] / UP[1] / 2)
+                self.assertEqual(look(a[:, x0 + 1:x1 - 1]), LOOK)
+        for change in (lambda p, c: None, _stretched, _masked):
+            p, c = level_with(self.videos[90], "video", UP)
+            change(p, c)
+            back = project.load(old_file(p, self.tmp, "video-up"), keep_original=False)
+            self.assertEqual((project.turned.up, project.turned.kept), ([], []))
+            m = next(x for x in project.all_clips(back) if x["id"] == c["id"])["media"]
+            self.assertEqual((m["width"], m["height"], "as_stored" in m), (*UP, False))
+
+    def test_a_video_that_is_upside_down(self):
+        """ffmpeg turned it, and its size is the same either way: it was always shown right. It is no clip that was put upright, nor one
+        that was not, and an older program can still open the project."""
+        for change in (lambda p, c: None, _stretched, _masked):
+            p, c = level_with(self.videos[180], "video", UP)
+            change(p, c)
+            path = old_file(p, self.tmp, "upside-down")
+            back = project.load(path, keep_original=False)
+            self.assertEqual((project.turned.up, project.turned.kept, upright.kept(back)), ([], [], []))
+            project.save(back, path)
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["min_reader"], project.MIN_READER)
+
     def test_what_cannot_be_told_is_left_alone(self):
         def words(text):
             def fn(p, c):
@@ -505,9 +614,9 @@ class OldProjects(Files):
 class Fixing(Files):
     """照原檔方向修正."""
 
-    def kept_clip(self, change, kind="image"):
+    def kept_clip(self, change, kind="image", stored=(UP[1], UP[0])):
         path = self.photos[6] if kind == "image" else self.videos[90]
-        p, c = level_with(path, kind)
+        p, c = level_with(path, kind, stored)
         change(p, c)
         back = project.load(old_file(project.link(p), self.tmp, "fix"), keep_original=False)
         (_kid, c), = upright.kept(back)
@@ -531,6 +640,21 @@ class Fixing(Files):
         edit.fix_upright(p, [c["id"]])
         c = edit.find(p, c["id"])[1]
         self.assertEqual((c["transform"]["rotation"], c["transform"]["x"]), (0.0, 0.25))
+
+    def test_a_photo_put_in_with_its_upright_size(self):
+        """(that size is the right one already: it does not change places)"""
+        for change, rotation in ((lambda p, c: c["transform"].update(x=0.1), 0.0), (lambda p, c: c["transform"].update(rotation=90.0, x=0.1), 90.0)):
+            p, c = self.kept_clip(change, stored=UP)
+            self.assertEqual(c["transform"].get("rotation", 0.0), rotation)
+            self.assertEqual(upright.library_says(c["media"]), {"turn": 90, "width": UP[0], "height": UP[1]})
+            edit.fix_upright(p, [c["id"]])
+            c = edit.find(p, c["id"])[1]
+            self.assertEqual((c["media"]["width"], c["media"]["height"], c["transform"].get("rotation", 0.0), c["transform"]["scale"]), (*UP, 0.0, 1.0))
+            a = self.drawn(p, (W, H))
+            seen = np.argwhere(a.max(2) > 60)
+            (y0, x0), (y1, x1) = seen.min(0), seen.max(0)
+            self.assertAlmostEqual((x1 - x0) / (y1 - y0), UP[0] / UP[1], delta=0.03)
+            self.assertEqual(look(a[y0 + 1:y1, x0 + 2:x1 - 1]), LOOK)
 
     def test_a_video_stretched_back(self):
         k = (UP[0] / UP[1]) ** 2
