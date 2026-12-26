@@ -9,7 +9,7 @@ is not plugged in makes a window ask a question nobody answers) are never read o
 There is no switch that turns this off. A test that opens the user's own settings all the same gets an error (RealSettings) there and
 then. tests/test_own_home.py starts a file in each of these ways and looks where its settings are.
 
-Not moved on Windows: what is found by %LOCALAPPDATA% and %APPDATA% (the user's fonts and downloaded models, the wiki's demo pictures)."""
+Not moved on Windows: what is found by %LOCALAPPDATA% and %APPDATA% (the user's fonts and downloaded models)."""
 import atexit
 import importlib.machinery
 import os
@@ -61,6 +61,8 @@ def environment(home):
         # a window draws the wiki's demo pictures into that home's cache in a process of its own (wikibuild): one test's window
         # left it half way through the folder when test_wiki read it, and every window started one more
         "KIASECUT_NO_WIKI_DEMOS": "1",
+        # (and none reads the user's: on Windows they are where %LOCALAPPDATA% says, which is not moved)
+        "KIASECUT_WIKI_CACHE": os.path.join(home, ".cache", "KiaseCut", "wikiimg"),
         # closing a window that has a project opens the project manager (a modal dialog): a test that closes its window would leave
         # that dialog to the next test's event loop, which waits for it for ever. test_close_project switches this off for its tests
         "KIASECUT_NO_MANAGER_ON_CLOSE": "1",
