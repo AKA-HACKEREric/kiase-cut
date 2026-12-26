@@ -101,5 +101,37 @@ class OddAngles(Case):
             self.assertEqual(upright.video_turn({"tags": {"rotate": tag}}), turn, tag)
 
 
+class Replaced(Case):
+    """A file that is another one now, under the same name."""
+
+    def test_turned_another_way(self):
+        path = f"{self.tmp}/same.mp4"
+        shutil.copy(files.video(self.tmp, 0), path)
+        self.assertEqual(videoreader.info(path)["turn"], 0)
+        lying = f"{self.tmp}/lying.mp4"
+        run("-display_rotation:v:0", "-90", "-i", path, "-c", "copy", lying)
+        shutil.copyfile(lying, path)
+        with mock.patch.object(videoreader, "CHECK_S", 0.0):
+            info = videoreader.info(path)
+        self.assertEqual((info["w"], info["h"], info["turn"]), (UP[1], UP[0], 90))
+        self.assertEqual((info["w"], info["h"]), (library.probe(path)["width"], library.probe(path)["height"]))
+
+    def test_one_that_was_not_there(self):
+        path = f"{self.tmp}/later.mp4"
+        self.assertIsNone(videoreader.info(path))
+        shutil.copy(files.video(self.tmp, 90), path)
+        with mock.patch.object(videoreader, "CHECK_S", 0.0):
+            self.assertEqual(videoreader.info(path)["turn"], 90)
+            os.remove(path)
+            self.assertEqual(videoreader.info(path)["turn"], 90, "gone again for a while: its proxy is still shown")
+
+    def test_not_looked_at_for_every_frame(self):
+        path = files.video(self.tmp, 0)
+        videoreader.info(path)
+        with mock.patch.object(videoreader, "CHECK_S", 60.0), mock.patch.object(videoreader.os, "stat", side_effect=AssertionError("asked again")):
+            for _ in range(50):
+                self.assertEqual(videoreader.info(path)["turn"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
