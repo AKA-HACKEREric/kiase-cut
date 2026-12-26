@@ -248,6 +248,26 @@ class Window(Case):
 
     said = windows.Window.said
 
+    def test_the_list_follows_to_another_project(self):
+        win = self.win
+        in_compound = lambda p, c: (turned(p, c), edit.make_compound(p, p, [c["id"]]))
+        win.open_path(self.old_project("first", in_compound))
+        win.uprights.show_kept()
+        dlg = win.uprights.dialog
+        row = dlg.list.topLevelItem(0)
+        kid, cid = row.data(0, Qt.UserRole)
+        second = self.old_project("second", turned, turned)
+        win.dirty = False
+        self.assertTrue(win.open_path(second))
+        shown = {dlg.list.topLevelItem(i).data(0, Qt.UserRole)[1] for i in range(dlg.list.topLevelItemCount())}
+        self.assertEqual(shown, {c["id"] for _k, c in upright.kept(win.proj)})
+        self.assertEqual(len(shown), 2)
+        self.assertNotIn(kid, win.proj["compounds"])
+        tab = win.current_tab()
+        win.uprights.go_to(kid, cid)                                 # (a double click on a row that was gone by then)
+        self.assertEqual(win.current_tab(), tab)
+        dlg.close()
+
     def test_no_copy_no_turning(self):
         """The copy of the project could not be written, and nothing was put upright: nor is it when some file is imported later."""
         win = self.win

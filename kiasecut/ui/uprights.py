@@ -106,7 +106,7 @@ class UprightControl(QObject):
         self.win.apply_root(FIX, lambda root: edit.fix_upright(root, ids))
 
     def changed(self):
-        """The project changed: the list shows it."""
+        """The project changed, or is another one: the list shows it."""
         if self.settled and upright.waiting(self.win.proj):  # (undone to before a file was known)
             self._settle(upright.plan(self.win.proj))
         if self.dialog is not None:
@@ -135,6 +135,8 @@ class UprightControl(QObject):
 
     def go_to(self, kid, cid):
         """Show clip cid (in compound kid) on the timeline, picked, the playhead on it."""
+        if self.win.proj is None or kid not in self.win.proj["compounds"]:
+            return
         win, level = self.win, self.level_of(kid)
         fit = win.proj["compounds"][level].get("fit")
         win.open_tab(level) if fit else win.open_in_tab(level)
