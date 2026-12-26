@@ -210,6 +210,30 @@ class LibraryOnly(Case):
         self.assertEqual((it["width"], it["height"], it["turn"]), (*UP, 90))
 
 
+class NotReadable(Case):
+    """A photo that is there, but only half of it (still being synced)."""
+
+    def test_not_settled(self):
+        half = f"{self.tmp}/half.jpg"
+        with open(half, "wb") as fh:
+            fh.write(b"\xff\xd8\xff")
+        self.assertIsNone(upright.look(half, False))
+        path = self.old_project("half", nothing, path=half)
+        p = project.load(path)
+        (c,) = project.all_clips(p)
+        self.assertIsNone(c["media"]["turn"])
+        self.assertFalse(upright.plan(p).pending, "nothing new to write down for as long as it stays so")
+        shutil.copyfile(self.photo, half)
+        self.assertEqual(upright.plan(p).apply().up, [c["id"]])
+        self.assertEqual((c["media"]["width"], c["media"]["height"], c["media"]["turn"]), (*UP, 90))
+
+    def test_an_svg_has_none(self):
+        path = f"{self.tmp}/a.svg"
+        with open(path, "w") as fh:
+            fh.write('<svg xmlns="http://www.w3.org/2000/svg"/>')
+        self.assertEqual(upright.look(path, False)[0], 0)
+
+
 class Window(Case):
     def setUp(self):
         super().setUp()

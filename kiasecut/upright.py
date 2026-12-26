@@ -165,16 +165,18 @@ def picture(holder, path):
 
 
 def look(path, video):
-    """(how the file is turned, its stored (w, h)), or None when it cannot be looked at."""
+    """(how the file is turned, its stored (w, h)), or None when it cannot be looked at: it is not there, or not all of it yet."""
     if video:
         from . import videoreader
         inf = videoreader.info(path)
         return None if inf is None else (inf.get("turn", 0), size(inf["w"], inf["h"], inf.get("turn", 0)))
     if not os.path.isfile(path):
         return None
+    if path.lower().endswith((".svg", ".svgz")):
+        return 0, (0, 0)
     r = reader(path)
     s = r.size()
-    return (reader_turn(r), (s.width(), s.height())) if s.isValid() else (0, (0, 0))
+    return (reader_turn(r), (s.width(), s.height())) if s.isValid() else None
 
 
 def _look_at(files):
