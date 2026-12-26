@@ -85,12 +85,17 @@ class PictureEndTests(unittest.TestCase):
                 self.shows(self.readers().get(path, round(s * S), W, H), last, (path, s))
 
     def test_other_files(self):
-        """Where the last picture is found by other ways: no list of the pictures in the file (MPEG-TS), a tag for each stream (Matroska)."""
+        """Where the last picture is found by other ways: no list of the pictures in the file (MPEG-TS), a tag for each stream (Matroska).
+        (Inside an MPEG-TS ffmpeg does not start at the place asked for, each version in its own way: only the end is looked at there.)"""
         x264 = ("-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac")
         for name in ("long.ts", "long.mkv", "long.mov"):
             path = self.file(name, 10, 30, 30, *x264)
-            for s in (2.8, 3.0, 6.0, 29.0):
-                self.shows(self.readers().get(path, round(s * S), W, H), min(29, round(s * 10)), (name, s))
+            for s in (3.0, 6.0, 29.0) if name.endswith(".ts") else (2.8, 3.0, 6.0, 29.0):
+                r = self.readers()
+                self.shows(r.get(path, round(s * S), W, H), min(29, round(s * 10)), (name, s))
+                began = len(self.streams)
+                self.shows(r.get(path, round((s + 0.5) * S), W, H), 29, (name, s, "and on"))
+                self.assertEqual(len(self.streams), began)
 
     def test_played_to_the_end_the_stream_stays(self):
         r = self.readers()

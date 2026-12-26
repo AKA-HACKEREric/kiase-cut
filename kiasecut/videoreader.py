@@ -425,6 +425,13 @@ class Stream:
             self.image = img
         return self.image
 
+    def read_last(self, us):
+        """The last picture there is, which is the one at source time us: read up to the end, not counted (from a place inside an MPEG-TS
+        ffmpeg 6.1 sends as many pictures too many first as the file's own start time is long); None when ffmpeg gave nothing at all."""
+        img = self.read_to(math.inf)
+        self.first += self.index_of(us) - self.index
+        return img
+
     def died(self):
         """Whether ffmpeg stopped before the end of the file: it hangs, or it ended with an error (a card's decoder that gives
         up part way)."""
@@ -863,32 +870,32 @@ class Readers:
 
     def _start(self, path, us, w, h, inf, yuv=None):
         """The picture at source time us from a stream started there; None when there is none to be had."""
-        img = self._stream(path, us, us, w, h, inf, yuv)
-        if img is not None:
-            return img
-        end = _picture_end(path, us, look=True)
-        if end is not None:
+        img, end = None, _picture_end(path, us, look=False)
+        if end is None or us < end[0]:
+            img = self._stream(path, us, us, w, h, inf, yuv)
+            if img is None:
+                end = _picture_end(path, us, look=True)
+        if img is None and end is not None:
             last, key = end
-            if us > last:                        # nothing comes because nothing is there: the last picture stays
-                us = last
-                img = self._stream(path, us, us, w, h, inf, yuv)
+            if us >= last:                       # nothing comes after the last picture: that one stays
+                img = self._stream(path, last, last, w, h, inf, yuv, True)
             if img is None:                      # from the key frame before it: ffmpeg finds none after it in an MPEG-TS, and the end of a
-                img = self._stream(path, key, us, w, h, inf, yuv)            # recording that was cut off cannot be decoded (the last one that can)
-            if img is not None:
-                return img
+                img = self._stream(path, key, min(us, last), w, h, inf, yuv, us >= last)     # recording that was cut off cannot be decoded
+        if img is not None:                                                                  # (the last one that can)
+            return img
         if not alpha_decoder(inf) and self._card(path, inf, w):
             self.no_gpu.add(path)                # the card could not: the CPU does it from now on
             return self._start(path, us, w, h, inf, yuv)
         return None
 
-    def _stream(self, path, start_us, us, w, h, inf, yuv):
-        """The picture at source time us from a stream started at start_us, which stays; None when nothing came."""
+    def _stream(self, path, start_us, us, w, h, inf, yuv, last=False):
+        """The picture at source time us (last: the file's last one) from a stream started at start_us, which stays; None when nothing came."""
         decoder = alpha_decoder(inf)
         hw = not decoder and self._card(path, inf, w)
         self._room()
         s = Stream(path, start_us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"], yuv)
-        img = s.read_to(max(0, s.index_of(us)))
-        if img is None:
+        img = s.read_last(us) if last else s.read_to(max(0, s.index_of(us)))
+        if img is None or (last and s.hw and s.died()):            # (the card gave up before it got to the last one)
             s.close()
             return None
         s.used = self.clock

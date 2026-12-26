@@ -26,7 +26,7 @@ class LayerVideos(QObject):
         self.asked = collections.OrderedDict()           # the same -> the ids of the layers waiting for it, in the order they are read
         self.cv = threading.Condition()
         self.todo = collections.deque()                  # (what the thread reads next)
-        self.thread = None
+        self.worker = None
         self.closed = False
         self._one.connect(self._came)
 
@@ -49,9 +49,9 @@ class LayerVideos(QObject):
             self.asked[key] = set()
             with self.cv:
                 self.todo.append((key, self.win.proj["fps"]))
-                if self.thread is None:
-                    self.thread = threading.Thread(target=self._run, name="layer videos", daemon=True)
-                    self.thread.start()
+                if self.worker is None:
+                    self.worker = threading.Thread(target=self._run, name="layer videos", daemon=True)
+                    self.worker.start()
                 self.cv.notify()
         self.asked[key].add(cid)
         return None, False
@@ -69,8 +69,8 @@ class LayerVideos(QObject):
         self.forget()
         with self.cv:
             self.cv.notify()
-        if self.thread is not None:
-            self.thread.join(5.0)
+        if self.worker is not None:
+            self.worker.join(5.0)
 
     def _came(self, key, img):
         waiting = self.asked.pop(key, None)
