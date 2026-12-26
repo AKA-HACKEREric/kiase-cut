@@ -55,7 +55,7 @@ KiaseCut 是疊在 MLT 上的 PySide6 剪輯器；同一個 repo 裡還有 Kiase
 - 測試絕對不能碰使用者真正的設定（2026-12-26 發生過：直接跑 `python tests/test_x.py`，把使用者的最近專案清單和 KiaseDesign 的設定蓋掉）。`tests/apart.py` 讓每個測試行程和它開的子行程都有自己的暫存家目錄，想開真正的設定會當場出錯；`tests/test_own_home.py` 檢查每一種啟動方式。
   - 不要加可以關掉它的開關，也不要在測試裡繞過它。
   - 測試檔在 import `kiasecut` 之前就要用到 `QSettings`，或要自己設 `HOME`、`XDG_*` 時，先 `import tests`。
-  - 放在 `tests/` 以外、會開視窗或讀寫設定的試驗腳本和 `tools/` 裡的工具不會自動隔離：第一行先 `import tests`。
+  - 放在 `tests/` 以外、會開視窗或讀寫設定的試驗腳本不會自動隔離：第一行先 `import tests`。`tools/` 裡的工具也一樣，`tests/test_own_home.py` 會檢查。
 - `MainWindow` 的方法現在分散在 `window_*.py`，測試要 patch 方法所在的那個檔裡的名稱。
 - 不要把失敗的測試加進 `tests/known_failing.txt`；要移除裡面的條目之前，先對照過去的 CI 紀錄。
 - 不要把計時門檻放進驗證正確性的測試。

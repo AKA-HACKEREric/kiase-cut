@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -14,6 +15,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401
 from tests import apart  # noqa: E402
+FOLDERS = ("DocumentsLocation", "AppDataLocation", "AppLocalDataLocation", "GenericDataLocation", "CacheLocation", "GenericCacheLocation",
+           "ConfigLocation", "GenericConfigLocation", "MoviesLocation", "PicturesLocation", "MusicLocation", "DownloadLocation", "DesktopLocation", "HomeLocation")
 from PySide6.QtCore import QSettings, QStandardPaths  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,7 +36,25 @@ class HereTests(unittest.TestCase):
                 place = QSettings(*pair).fileName()
                 self.assertFalse(apart.is_real(QSettings(*pair)), place)
                 self.assertTrue(plain(place).startswith(home), place)
-        self.assertTrue(plain(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)).startswith(home))
+        for name in FOLDERS:
+            with self.subTest(name):
+                place = QStandardPaths.writableLocation(getattr(QStandardPaths, name))
+                self.assertTrue(plain(place).startswith(home), place)
+        self.assertTrue(plain(os.path.expanduser("~")).startswith(home))
+        for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+            self.assertTrue(plain(os.environ[name]).startswith(home), name)
+
+    def test_the_windows_caches_are_there_too(self):
+        """A project's cache and what is not saved yet: a test's window trimmed the user's, by a limit that was not theirs."""
+        from kiasecut.ui.main_window import MainWindow
+        home = plain(os.environ[apart.HOME])
+        self.assertTrue(plain(MainWindow.default_cache_base(None)).startswith(home))
+        self.assertTrue(plain(MainWindow.cache_dir(types.SimpleNamespace(root=None, proj=None))).startswith(home))
+
+    def test_what_the_system_itself_has_is_still_found(self):
+        self.assertTrue(os.path.isdir(QStandardPaths.writableLocation(QStandardPaths.TempLocation)))
+        if os.name == "nt":
+            self.assertEqual(os.path.basename(QStandardPaths.writableLocation(QStandardPaths.FontsLocation)).lower(), "fonts")
 
     def test_what_is_written_is_read_again(self):
         QSettings("KiaseCut", "OwnHomeTest").setValue("a/b", ["x", "y"])
@@ -58,8 +79,10 @@ class StartedTests(unittest.TestCase):
 
     @staticmethod
     def start(cmd, cwd, user):
+        """(The user may have set the folders of the desktop's rules, too: those are no less theirs.)"""
         env = {k: v for k, v in os.environ.items() if k not in apart.environment("x")}
-        env.update(HOME=user, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8")
+        env.update({f"XDG_{k}_HOME": os.path.join(user, k.lower()) for k in ("CONFIG", "CACHE", "DATA", "STATE")})
+        env.update(apart.real_profile(), HOME=user, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8")
         return subprocess.run([sys.executable, *cmd], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
 
     def places(self, *cmd, cwd=ROOT):
@@ -67,7 +90,7 @@ class StartedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as user:           # (stands for the user's own home where a variable says where that is)
             run = self.start(cmd, cwd, user)
             said = dict(line.split(" ", 2)[1:] for line in run.stdout.splitlines() if line.startswith("PLACE "))
-            self.assertEqual(len(said), 7, run.stdout + run.stderr)
+            self.assertEqual(len(said), 7 + 2 * (len(FOLDERS) + 5), run.stdout + run.stderr)
             for what, where in said.items():
                 self.assertIn(apart.PREFIX, where, f"{cmd}: {what} is not in a home of the tests' own")
                 self.assertFalse(plain(where).startswith(plain(user)), f"{cmd}: {what}")
@@ -90,7 +113,7 @@ class StartedTests(unittest.TestCase):
 
     def test_the_folder_goes_with_the_process(self):
         said = self.places(os.path.join("tests", "home_probe.py"))
-        self.assertFalse(os.path.exists(said["documents"].split("/Documents")[0]))
+        self.assertFalse(os.path.exists(said["DocumentsLocation"].split("/Documents")[0]))
 
     def test_the_program_itself_has_the_users_settings(self):
         """Started by anything but a test it is not held. (Only the name of the place is asked.)"""
@@ -99,8 +122,47 @@ class StartedTests(unittest.TestCase):
                                     "print(QSettings('KiaseCut', 'KiaseCut').fileName(), 'tests' in sys.modules)"], ROOT, user)
             place, held = run.stdout.strip().rsplit(" ", 1)
             self.assertEqual(held, "False", run.stderr)
+            # ... also from inside this folder, where the names of what no file holds ("<string>", "<frozen importlib>") seem to be files of it
+            script = os.path.join(user, "start.py")
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write(f"import sys\nsys.path.insert(0, {ROOT!r})\nimport kiasecut\nprint('tests' in sys.modules)\n")
+            for cmd in ([script], ["-c", f"import sys; sys.path.insert(0, {ROOT!r}); import kiasecut; print('tests' in sys.modules)"]):
+                self.assertEqual(self.start(cmd, TESTS, user).stdout.strip(), "False", cmd[0])
             self.assertNotIn(apart.PREFIX, place)
             self.assertTrue("HKEY_CURRENT_USER" in place if os.name == "nt" else plain(place).startswith(plain(user)), place)
+
+
+class ToolTests(unittest.TestCase):
+    """The programs of tools/ that open one of the windows are held as a test is, or bring a home of their own (benchhome.py)."""
+
+    @staticmethod
+    def opens(tree):
+        return any(isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("MainWindow", "DesignWindow", "LiveWindow", "QSettings")
+                   for n in ast.walk(tree))
+
+    @staticmethod
+    def held(tree):
+        """Whether it imports the tests' home, or benchhome, before anything of Qt or the program."""
+        for n in (n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))):
+            names = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or ""]
+            if any(x.split(".")[0] in ("tests", "benchhome", "mltbench") for x in names):
+                return True
+        return False
+
+    def test_every_one(self):
+        seen = 0
+        for path in sorted(glob.glob(os.path.join(ROOT, "tools", "*.py"))):
+            with open(path, encoding="utf-8") as f:
+                source = f.read()
+            tree = ast.parse(source)
+            if not self.opens(tree):
+                continue
+            seen += 1
+            with self.subTest(os.path.basename(path)):
+                self.assertTrue(self.held(tree), "put `import tests` before the first import of Qt or of the program")
+                if "benchhome" not in source:
+                    self.assertEqual(SourceTests.too_early(source), [])
+        self.assertGreater(seen, 15)
 
 
 class SourceTests(unittest.TestCase):

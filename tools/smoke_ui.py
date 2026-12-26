@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 if sys.platform == "win32":  # the offscreen platform has no font database of its own
     os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
 
+import tests  # noqa: E402,F401  (a home of its own: never the user's settings, Library or caches)
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 

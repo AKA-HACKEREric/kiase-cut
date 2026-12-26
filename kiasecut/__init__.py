@@ -20,7 +20,10 @@ def _tests_home():
     here = os.path.normcase(folder)
     frame = None if wanted else sys._getframe()
     while frame is not None and not wanted:
-        wanted = os.path.normcase(os.path.dirname(os.path.abspath(frame.f_code.co_filename))) == here
+        name = frame.f_code.co_filename
+        # ("<string>", "<frozen importlib._bootstrap>": no files. Taken for some, they were in the folder one is in: the program
+        #  itself, started from inside tests/, got a home that goes when it ends)
+        wanted = not name.startswith("<") and os.path.normcase(os.path.dirname(os.path.abspath(name))) == here
         frame = frame.f_back
     if wanted:
         import importlib.util
