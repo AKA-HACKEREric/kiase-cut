@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDoubleSpinBox, QFormLayout, 
 
 from .. import masks, matting, theme
 from ..i18n import N_, tr
-from . import downloads, touch, wheel
+from . import closedwindows, downloads, touch, wheel
 from .inspector import ComboBox
 
 VIEWS = (("dim", N_("遮住背景")), ("checker", N_("棋盤格")), ("outline", N_("只看輪廓")))
@@ -583,6 +583,7 @@ class MattingDialog(QDialog):
     def to_background(self):
         """在背景下載: the dialog is hidden (its exec() returns) and the download goes on; the status bar says when it is done."""
         self.behind = True
+        closedwindows.keep(self)
         self.background.hide()
         self.hide()
 

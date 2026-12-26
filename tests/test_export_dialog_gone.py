@@ -155,6 +155,19 @@ class ExportDialogGoneTests(unittest.TestCase):
             self.assertTrue(pump(lambda: not self.win.tasks))
             self.assertEqual([b[0] for b in self.boxes], [kind] if kind else [])
 
+    def test_a_batch_of_stills(self):
+        comp = {"name": "A", "width": 32, "height": 18, "tracks": [], "static": True, "duration_us": S}
+        self.patch(renderexport, "static_view", lambda *a: ({"tracks": [], "fps": 10}, 0))
+        self.patch(renderexport, "still", self.held(RuntimeError("no room")))
+        self.answer(window_export.StillDialog, self.dir)
+        self.win.export_stills([("A", comp, None)])
+        self.assertTrue(pump(self.begun.is_set))
+        self.delete()
+        self.go.set()
+        self.assertTrue(pump(lambda: self.boxes))
+        self.assertEqual(self.boxes[0][:2], ("warning", "匯出靜態片段圖片"))
+        self.assertIn("no room", self.boxes[0][2])
+
     def test_no_callback_uses_its_dialog(self):
         """Of every export: what they need of the dialog is asked before they start."""
         found = {name: touching(fn.__code__) for name, fn in vars(window_export.ExportWindow).items() if isinstance(fn, types.FunctionType)}

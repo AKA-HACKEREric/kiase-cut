@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QFormLayout, QHBoxLayout, QLab
 
 from .. import autosub, build, edit
 from ..i18n import tr
-from . import ask, downloads
+from . import ask, closedwindows, downloads
 from .inspector import ComboBox
 
 
@@ -177,6 +177,7 @@ class AutoSubDialog(QDialog):
         ask.notice(self, "background_download", tr("在背景下載"),
                    tr("模型會在背景繼續下載，可以在「設定 ▸ 下載」看進度。下載好之後會自動開始辨識，做好的字幕會放到時間軸上。"))
         self.behind = True
+        closedwindows.keep(self)                         # (exec() returns, and with it goes the last name it has: it waits on by itself)
         self.background.hide()
         self.hide()
 
