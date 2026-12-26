@@ -77,8 +77,7 @@ class Colours:
         return np.array([[plane[i * h + h // 4:(i + 1) * h - h // 4, j * w + w // 4:(j + 1) * w - w // 4].ravel() for j in range(8)] for i in range(4)])
 
     def test_the_colours_of_each_kind(self):
-        # two pieces of it one after the other, the second from further back: 8 frames, all of the same picture, in the file's colours
-        # (no docstring: tools/run_tests.py finds what was skipped, for CI's summary, on the line that begins with the test's name)
+        """Two pieces of it one after the other, the second from further back: 8 frames, all of the same picture, in the file's colours."""
         want = coded(FIELDS, "bt709")
         for name in KINDS:
             path = self.kinds.get(name)
