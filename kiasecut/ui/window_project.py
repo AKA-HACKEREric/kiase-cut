@@ -338,7 +338,8 @@ class ProjectWindow:
             self.statusBar().showMessage(said, 4000)
 
     def _thumb_video(self, path, us, w, h):
-        """Video pictures for drawing a layer thumbnail (from the media engine; without one, from a stream ended again at once)."""
+        """Video pictures for what is drawn while the interface waits, a clip at a time (轉成路徑片段; the layers' small pictures are read
+        in the background: layervideos.py): from the media engine; without one, from a stream ended again at once."""
         if not upright.mlt_can(path, (videoreader.info(path) or {}).get("turn"), True):
             video = renderexport._Video(self.proj["fps"], 1920, 1080)
             try:

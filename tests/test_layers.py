@@ -336,7 +336,7 @@ class GroupLayerTests(unittest.TestCase):
         c = {"id": "a1", "type": "image", "name": "圓形", "start_us": 0, "duration_us": S, "source_start_us": 0,
              "asset": params, "media": {"path": "nothere.svg", "width": 1080, "height": 1080},
              "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
-        win = SimpleNamespace(proj=p, devicePixelRatioF=lambda: 1.0, _thumb_video=lambda *a: None)
+        win = SimpleNamespace(proj=p, devicePixelRatioF=lambda: 1.0, _thumb_video=lambda *a: None, layer_videos=SimpleNamespace(begin=lambda cid: None, drawn=lambda cid: None))
         level = {"width": 1920, "height": 1080, "tracks": []}
         pix = MainWindow.layer_thumb(win, c, level)
         img = pix.toImage()
@@ -356,7 +356,7 @@ class GroupLayerTests(unittest.TestCase):
              "asset": params, "media": {"path": "nothere.svg", "width": 1080, "height": 1080}, "effects": [e],
              "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
         started = []
-        win = SimpleNamespace(proj=p, devicePixelRatioF=lambda: 1.0, _thumb_video=lambda *a: None,
+        win = SimpleNamespace(proj=p, devicePixelRatioF=lambda: 1.0, _thumb_video=lambda *a: None, layer_videos=SimpleNamespace(begin=lambda cid: None, drawn=lambda cid: None),
                               layer_thumb_timer=SimpleNamespace(start=lambda: started.append(1)))
         level = {"width": 1920, "height": 1080, "tracks": []}
         pix = MainWindow.layer_thumb(win, c, level)                              # (the first one: drawn at once)
