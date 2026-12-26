@@ -11,7 +11,8 @@ the card's own decoder - VA-API, Direct3D 11, Quick Sync - where a picture is re
 
 Where a stream's first picture's time goes (measured, a 1080p60 H.264 whose key frames are 0.7 MB: 300 ms): starting ffmpeg
 40 ms, reading the file's header 55 ms, and the rest decoding that key frame - twice, ffmpeg looks at the first frame to learn
-the format before it decodes. -probesize / -analyzeduration / -fflags nobuffer change nothing; -flags low_delay or slice threads
+the format before it decodes. A small -probesize leaves out the first of the two (little_probing: 1080p H.264 208 -> 150 ms; 4K and HEVC
+the same as before); -analyzeduration / -fflags nobuffer change nothing; -flags low_delay or slice threads
 bring a start at 0 s down (HEVC 4K 600 -> 210 ms) but a start inside a GOP up (H.264 880 -> 2180 ms), so they are not used.
 The card's decoder halves it (160 ms; inside a 5 s GOP 510 -> 395 ms, HEVC 4K 1950 -> 940 ms).
 
@@ -87,6 +88,8 @@ IDLE_FRAMES = 15              # an export's stream not read for this many frames
 # copied to the pixels it is for (bicubic goes gradually from one to the next). The place said is the middle of those pixels: H.264 files
 # say its left edge, as near to the next one, which ffmpeg 9.1 then took for every other pixel
 TO_RGB = "flags=neighbor+accurate_rnd+full_chroma_int:in_h_chr_pos=128:in_v_chr_pos=128"
+PROBE_BYTES = 100_000         # (32, the least, gave WMV other pictures; this much gave 60 files of every kind the same ones: little_probing)
+HEADED = (".mp4", ".mov", ".m4v", ".mkv")
 KEYS_ON = 12                  # a key frame decoded for a drag: this many from it on are decoded by the same ffmpeg, then as many before it
 SCRUB_READ_ON = 12            # while dragging, or for a clip to come (Readers.expect), a stream this few frames before the one asked for reads on to it
 CHECK_S = 1.0                 # info() looks whether a file is still the one it knows no more often than this (it is asked for every frame)
@@ -294,6 +297,13 @@ class YuvImage:
         return img
 
 
+def little_probing(path, codec):
+    """ffmpeg's arguments that keep it from reading and decoding a whole first picture of the file, only to learn its format, before it goes
+    to the place asked for: for H.264 in a container whose header says everything. What info() asks ffprobe is asked without: there a
+    phone's video lost its pixel format."""
+    return ["-probesize", str(PROBE_BYTES)] if codec == "h264" and os.path.splitext(upright.path_of(path))[1].lower() in HEADED else []
+
+
 def _spawn(cmd, frame_bytes):
     """(the process of cmd, the unbuffered file its standard output is read from), its pipe widened for pictures of frame_bytes."""
     quiet = {"stdin": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "creationflags": NO_WINDOW}
@@ -379,7 +389,7 @@ class Stream:
             cmd += gpu.hw_input(hw, codec)
         if decoder:
             cmd += ["-c:v", decoder]
-        cmd += ["-ss", f"{max(0, start_us) / US:.6f}", "-i", upright.path_of(path), "-an", "-sn", "-dn"]
+        cmd += [*little_probing(path, codec), "-ss", f"{max(0, start_us) / US:.6f}", "-i", upright.path_of(path), "-an", "-sn", "-dn"]
         if yuv:
             rng = "pc" if yuv["full"] else "tv"
             vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) if hw == "cuda"

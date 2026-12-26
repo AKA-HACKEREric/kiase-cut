@@ -154,6 +154,28 @@ class PictureTests(unittest.TestCase):
         finally:
             r.close()
 
+    def test_little_probing_gives_the_same_pictures(self):
+        """ffmpeg looks at less of an H.264 file before it goes to the place asked for: every picture is as before, wherever it starts."""
+        path = os.path.join(self.dir, "big.mp4").replace("\\", "/")
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=2,noise=alls=30:allf=t",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-bf", "3", "-g", "30", "-crf", "4", path], check=True, timeout=60)
+        inf, frame = videoreader.info(path), videoreader.YuvImage.size(1280, 720)
+        yuv = videoreader.yuv_format(inf) or {"matrix": "bt709", "full": False}
+        for us in (0, S // 2, 3 * S // 2):
+            cmd = videoreader.Stream.command(path, us, 1280, 720, inf["fps"], None, inf["matrix"], None, inf["codec"], yuv)
+            at = cmd.index("-probesize")
+            self.assertLess(at, cmd.index("-i"))
+            got = [subprocess.run([*c[:-1], "-frames:v", "10", "-"], capture_output=True, timeout=60).stdout for c in (cmd, cmd[:at] + cmd[at + 2:])]
+            with self.subTest(us=us):
+                self.assertEqual(len(got[0]), 10 * frame)
+                self.assertTrue(got[0] == got[1])
+
+    def test_which_files_are_probed_little(self):
+        little = lambda path, codec="h264": bool(videoreader.little_probing(path, codec))
+        self.assertTrue(all(map(little, ("a.mp4", "b.MOV", "c.mkv", "d.m4v" + videoreader.upright.AS_STORED))))
+        self.assertFalse(any(map(little, ("a.ts", "b.avi", "c.mpg", "d"))))        # (what is in them is found out by looking)
+        self.assertFalse(little("a.mp4", "hevc"))
+
     def test_as_a_qimage(self):
         for name in ("bt709", "full601"):
             with self.subTest(name):
