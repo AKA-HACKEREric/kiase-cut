@@ -12,7 +12,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox
 
 from .. import (androidfs, edit, interchange, library, mltlib, prewarm, project, recovery, renderexport, soundmeter, thumbnail,
-                workspace)
+                upright, videoreader, workspace)
 from ..client import EngineClient
 from ..i18n import tr
 from ..importers import jianying, lunacy
@@ -335,6 +335,12 @@ class ProjectWindow:
 
     def _thumb_video(self, path, us, w, h):
         """Video pictures for drawing a layer thumbnail (from the media engine; without one, from a stream ended again at once)."""
+        if not upright.mlt_can(path, (videoreader.info(path) or {}).get("turn"), True):
+            video = renderexport._Video(self.proj["fps"], 1920, 1080)
+            try:
+                return video(path, us, w, h)
+            finally:
+                video.close()
         if not mltlib.ENABLED:
             if self._thumb_engine is None:
                 self._thumb_engine = renderexport._Video(self.proj["fps"], 1920, 1080)

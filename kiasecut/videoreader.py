@@ -649,7 +649,8 @@ class Readers:
                 if proxy and path not in self.proxied.get(src, ()):
                     self._part_ahead(src, src_us, w, h, yuv)
                 return img
-        if not follows and ENGINE and not proxy:     # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
+        if not follows and ENGINE and not proxy and upright.mlt_can(path, inf.get("turn"), True):
+            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
             return None
         return self._start(path, us, sw, sh, inf, yuv)
 

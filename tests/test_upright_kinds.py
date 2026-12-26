@@ -83,6 +83,79 @@ class Case(unittest.TestCase):
         return frames_of(out)
 
 
+class Pictures(Case):
+    def test_the_export_shows_what_the_preview_does(self):
+        """Whatever a picture says and in whichever way a kind of file says it. (MLT turns a JPEG; whether it turns a TIFF depends on
+        how new it is.)"""
+        for ext in (".jpg", ".tif", ".png", ".webp"):
+            for o in (1, 3, 5, 6):
+                path = files.photo(self.tmp, o, ext)
+                with self.subTest(ext=ext, orientation=o):
+                    info = library.probe(path)
+                    size = (info["width"], info["height"])
+                    im = upright.load(path)
+                    self.assertEqual((im.width(), im.height()), size)
+                    view = files.view_of(path, "image", info=info)
+                    seen = files.look(self.still(view))
+                    if ext in (".jpg", ".tif"):                      # (PNG and WebP: shown as they are stored, everywhere)
+                        self.assertEqual(size, UP)
+                        self.assertEqual(seen, LOOK)
+                    self.assertEqual(files.look(self.exported(view)[0]), seen)
+
+    def test_one_that_mlt_can_do_is_left_to_it(self):
+        for ext, o, own in ((".jpg", 6, False), (".tif", 1, False), (".tif", 6, True)):
+            view = files.view_of(files.photo(self.tmp, o, ext), "image")
+            self.assertEqual(renderexport.needs_renderer(view), own, (ext, o))
+
+
+class Mirrored(Case):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.videos = {t: mirrored(cls.tmp, t) for t in (0, 90, 180, 270)}
+
+    def test_what_the_file_says(self):
+        for t, path in self.videos.items():
+            info = library.probe(path)
+            self.assertEqual((info["width"], info["height"], info["turn"]), (*UP, upright.MIRROR + t), t)
+            self.assertEqual(files.look(frames_of(path)[0]), LOOK, "(what ffmpeg makes of it)")
+
+    def test_jumped_to_and_played(self):
+        """The same way round: a jump is not asked of MLT, which does not mirror."""
+        for t, path in self.videos.items():
+            r = videoreader.Readers()
+            try:
+                for us in (500_000, 600_000, 200_000):                  # (a jump, played on from there, a jump back)
+                    img = r.get(path, us, *UP)
+                    self.assertIsNotNone(img, f"{t} at {us}: left to the engine")
+                    self.assertEqual(files.look(files.rgb(img)), LOOK, t)
+            finally:
+                r.close()
+
+    def test_exports(self):
+        """Every frame of it, the first as well."""
+        for t, path in self.videos.items():
+            got = [files.look(f) for f in self.exported(files.view_of(path, "video"))]
+            self.assertEqual(got, [LOOK] * len(got), t)
+
+    def test_what_reads_it_elsewhere(self):
+        for t, path in self.videos.items():
+            self.assertEqual(tracking.probe(path)[:2], UP)
+            self.assertEqual(files.look(matting.read_frame(path)), LOOK, t)
+
+
+class FirstFrame(Case):
+    def test_as_the_later_ones(self):
+        """(the first may come from another reader than the rest)"""
+        for t in (90, 270):
+            view = files.view_of(files.video(self.tmp, t), "video")
+            out = os.path.join(self.tmp, "own.mp4")
+            renderexport.export(view, out, UP, 10, 0, 6, {"crf": 10, "preset": "veryfast"}, cache_dir=self.tmp)
+            videoreader._info.pop(out, None)
+            got = [files.look(f) for f in frames_of(out)]
+            self.assertEqual(got, [LOOK] * len(got), t)
+
+
 class OddAngles(Case):
     def test_only_a_quarter_turn_is_one(self):
         """ffmpeg turns such a video inside the size it has; the size was swapped for one of 80 degrees."""
@@ -99,6 +172,34 @@ class OddAngles(Case):
         """What an older ffprobe says: the tag alone."""
         for tag, turn in (("90", 90), ("270", 270), ("-90", 270), ("80", 0), ("134", 0), ("x", 0), ("nan", 0)):
             self.assertEqual(upright.video_turn({"tags": {"rotate": tag}}), turn, tag)
+
+
+class CardFilters(unittest.TestCase):
+    """What a card's decoder is asked for (no card needed): its pictures are scaled lying as they are stored, brought back, then turned."""
+
+    def test_the_order(self):
+        for hw in ("cuda", "vaapi", "d3d11va", "qsv"):
+            for turn, turned in ((0, None), (90, "transpose=clock"), (180, "hflip,vflip"), (270, "transpose=cclock")):
+                for yuv in (None, {"full": False, "matrix": "bt709"}):
+                    with mock.patch.object(videoreader, "info", lambda path: {"turn": turn}), \
+                            mock.patch.object(gpu, "hw_input", lambda *a: ["-hwaccel", hw]):
+                        cmd = videoreader.Stream.command("a.mp4", 0, 180, 320, 10.0, hw, yuv=yuv)
+                    self.assertLess(cmd.index("-noautorotate"), cmd.index("-i"), "(ffmpeg does not turn it as well)")
+                    vf = cmd[cmd.index("-vf") + 1]
+                    w, h = upright.size(180, 320, turn)
+                    self.assertRegex(vf.split("hwdownload")[0], rf"{w}\D+{h}\b", (hw, turn))
+                    if turned:
+                        self.assertEqual(vf.count(turned), 1, vf)
+                        self.assertLess(vf.index("hwdownload"), vf.index(turned), vf)
+                    else:
+                        self.assertNotRegex(vf, "transpose|flip")
+                    if yuv is None:
+                        self.assertTrue(vf.endswith("format=rgba"), vf)
+
+    def test_a_mirrored_one_is_not_the_cards(self):
+        for turn in (0, 90, 180, 270):
+            self.assertTrue(upright.on_card(turn))
+            self.assertFalse(upright.on_card(upright.MIRROR + turn))
 
 
 class Replaced(Case):

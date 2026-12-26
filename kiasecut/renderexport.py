@@ -64,6 +64,7 @@ def needs_renderer(proj):
                or project.speed(c) != 1.0 or c.get("speed_curve") or c.get("frame_interp") or project.frozen(c) is not None or project.is_group(c)
                or project.has_corners(c) or c.get("expr") or c.get("links") or c.get("viz") or c.get("obs")
                or (c["type"] == "image" and upright.as_stored(c.get("media") or {}))       # (MLT turns a photo itself)
+               or (upright.has_media(c) and not upright.mlt_can(c["media"]["path"], c["media"].get("turn"), c["type"] == "video"))     # (... or cannot)
                or (c["type"] == "text" and (project.active_mask(c) or textnodes.is_on(c["text"])))     # (文字節點: every frame the preview's own)
                or (c.get("asset") and 0 in assets.size_at(c["asset"], 0))
                or assets.animated(c.get("asset")) or (c.get("asset") and (assets.overflow(assets.at(c["asset"], 0)) or assets.fade_distance(assets.at(c["asset"], 0))))

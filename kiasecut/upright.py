@@ -115,6 +115,12 @@ def video_turn(stream):
     return (turn + 180) % 360 + MIRROR if mirrored else turn        # (a matrix that mirrors left to right alone reads as half a turn)
 
 
+def mlt_can(path, turn, video):
+    """Whether MLT shows the file the way up it says. It never mirrors a video; of the pictures only a JPEG is sure to be turned (newer
+    ones turn a TIFF too)."""
+    return not turn or (turn < MIRROR if video else path.lower().endswith((".jpg", ".jpeg")))
+
+
 CARD_TURNS = {90: ",transpose=clock", 180: ",hflip,vflip", 270: ",transpose=cclock"}
 
 
