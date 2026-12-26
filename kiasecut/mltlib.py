@@ -8,7 +8,7 @@ Two Windows quirks found while wiring this up:
   * MLT and Qt read the environment through their own C runtime, so PATH / QT_* / MLT_DATA
     must be in place before the process starts; engine.py is always spawned with env().
 
-KIASECUT_NO_MLT=1, and Android, (ENABLED) do without MLT: a jump is read by videoreader.py, every export is drawn by renderexport.py, and the
+KIASECUT_NO_MLT=1 (anything but nothing and 0), and Android, (ENABLED) do without MLT: a jump is read by videoreader.py, every export is drawn by renderexport.py, and the
 engine is never started - whoever still tries is refused (require) and written down in `refused`.
 """
 import collections
@@ -23,7 +23,7 @@ P = C.c_void_p
 # the system when it registers (1.6 s of the engine's 1.8 s start here, and 6 s with the CPU busy, the first time a jump
 # needs a picture from it - the preview waited that long). Its file name without the extension, as MLT_REPOSITORY_DENY wants
 DENY = ("libmltladspa",)
-ENABLED = sys.platform != "android" and os.environ.get("KIASECUT_NO_MLT") != "1"      # whether there is an MLT engine to ask (Android has none)
+ENABLED = sys.platform != "android" and os.environ.get("KIASECUT_NO_MLT", "").strip() in ("", "0")      # whether there is an MLT engine to ask (Android has none)
 refused = collections.deque(maxlen=50)                   # with MLT off: the stack of everyone who tried to start it all the same
 
 

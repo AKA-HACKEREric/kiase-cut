@@ -383,7 +383,8 @@ class GuardTests(unittest.TestCase):
 
     def test_the_switch(self):
         code = "from kiasecut import mltlib, renderexport as r, videoreader as v; print(mltlib.ENABLED, v.ENGINE, r.uses_mlt({}))"
-        for value, want in ((None, "True True True"), ("", "True True True"), ("0", "True True True"), ("1", "False False False")):
+        for value, want in ((None, "True True True"), ("", "True True True"), ("0", "True True True"),
+                            ("1", "False False False"), ("true", "False False False"), ("yes", "False False False")):
             env = {k: v for k, v in os.environ.items() if k != "KIASECUT_NO_MLT"}
             if value is not None:
                 env["KIASECUT_NO_MLT"] = value
