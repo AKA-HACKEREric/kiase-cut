@@ -19,6 +19,7 @@ import ctypes as C
 import json
 import sys
 import time
+from fractions import Fraction
 
 from . import mltlib
 mltlib.preload_openssl()        # Windows: before shared_memory pulls in hashlib (see there)
@@ -96,9 +97,9 @@ class Engine:
         key = (path, fps)
         if key not in self.media:
             prof = m.profile_init(None)
-            num = round(fps * 1000)
+            rate = Fraction(fps).limit_denominator(10_000)            # (30000 / 1001 to the value)
             pr = prof.contents
-            pr.frame_rate_num, pr.frame_rate_den = num, 1000
+            pr.frame_rate_num, pr.frame_rate_den = rate.numerator, rate.denominator
             pr.width, pr.height, pr.is_explicit = w, h, 1
             prod = m.factory_producer(prof, b"avformat", path.encode())
             if not prod:

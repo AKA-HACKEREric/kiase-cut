@@ -67,6 +67,7 @@ from PySide6.QtGui import QImage
 
 from . import gpu, mltlib, proxies, scrub, sysmem, upright
 from .build import find_ffmpeg, find_ffprobe
+from .framecount import CARD, INPUT, LOOKED_AT, counted, irregular, uneven
 
 US = 1_000_000
 STALL_S = 20.0                # ffmpeg sending no picture this long is taken as stopped (a card's decoder that hangs)
@@ -99,14 +100,14 @@ _info_lock = threading.Lock()
 
 
 def info(path):
-    """{w, h, turn, fps, codec, pix, matrix, space, full, alpha, start} of a video file's first picture stream (cached), or None. w, h: the
+    """{w, h, turn, fps, uneven, codec, pix, matrix, space, full, alpha, start, late} of a video file's first picture stream (cached), or None. w, h: the
     right way up; turn: how its pictures are turned for that (upright.py; ffmpeg does it, a card's decoder does not). pix: ffmpeg's
     name of its pixel format ("yuv420p", "yuv420p10le", ...); space: the file's own colour matrix tag ("" without one); full: its
     values use the whole range (0-255) instead of video levels (16-235).
     matrix is the YUV -> RGB matrix: the file's own, or for an untagged file BT.709 from 720
     lines up and BT.601 below, as MLT (the engine and the export) decides. alpha: a WebM
     stream carries transparency (its alpha_mode tag). start: the time the file itself begins at, in microseconds (source times are from
-    there on). A name with upright.AS_STORED: w, h are the size as it is stored, which its
+    there on); late: how long after that its first picture begins. fps: the average; uneven: the rate varies (framecount.py). A name with upright.AS_STORED: w, h are the size as it is stored, which its
     pictures are squeezed into."""
     if path.endswith(upright.AS_STORED):
         inf = info(upright.path_of(path))
@@ -142,10 +143,11 @@ def _probe(path):
     """What info() says of a file, asked of ffprobe."""
     ffprobe = find_ffprobe()
     res = None
+    counts = os.path.splitext(path)[1].lower() in (".mp4", ".mov", ".m4v")
     try:
-        r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range:"
-                            "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix:format=start_time",
+        r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", *([] if counts else ["-read_intervals", f"%+#{LOOKED_AT}"]), "-show_entries",
+                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range,start_time,duration:"
+                            "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix:format=start_time,duration" + ("" if counts else ":packet=pts_time"),
                             "-of", "json", path],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
         said = json.loads(r.stdout)
@@ -155,7 +157,17 @@ def _probe(path):
             n, _, d = (text or "0/0").partition("/")
             return float(n) / float(d) if d and float(d) else 0.0
 
-        fps = rate(s.get("avg_frame_rate")) or rate(s.get("r_frame_rate")) or 30.0
+        def number(*texts):
+            """The first of them that is one (ffprobe says "N/A", or nothing), else 0."""
+            for text in texts:
+                try:
+                    return float(text)
+                except (TypeError, ValueError):
+                    pass
+            return 0.0
+
+        average, base, file = rate(s.get("avg_frame_rate")), rate(s.get("r_frame_rate")), said.get("format") or {}
+        fps, start = average or base or 30.0, number(file.get("start_time"))
         tagged = s.get("color_space") not in (None, "", "unknown", "reserved")
         matrix = "auto" if tagged else ("bt709" if int(s["height"]) >= 720 else "bt601")
         turn = upright.video_turn(s)
@@ -163,7 +175,9 @@ def _probe(path):
         res = {"w": w, "h": h, "turn": turn, "fps": fps, "codec": s.get("codec_name", ""),
                "pix": s.get("pix_fmt", ""), "space": s.get("color_space") if tagged else "",
                "full": s.get("color_range") == "pc" or str(s.get("pix_fmt", "")).startswith("yuvj"), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1",
-               "start": round(float((said.get("format") or {}).get("start_time") or 0) * US)}
+               "start": round(start * US), "late": max(0, round((number(s.get("start_time"), start) - start) * US)),
+               "uneven": (uneven(average, base, number(s.get("duration"), file.get("duration")))
+                          or irregular([float(p["pts_time"]) for p in said.get("packets") or [] if p.get("pts_time") not in (None, "N/A")], fps))}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
         res = None
     return res
@@ -193,12 +207,26 @@ def _picture_end(path, us, look):
     return known[1:] if us >= known[2] else None
 
 
+def in_engine(path, us, fps):
+    """(source time in microseconds, rate) the MLT engine is to be asked for, to give the picture a stream of the file has at source time us.
+    It counts a file's pictures from the first one on, at the rate it is told, and rounds: asked by the project's rate (fps; kept for a file
+    that cannot be looked at), a 29.97 file on a timeline of 30 came one picture further, and one that begins later than its sound as many
+    as it is late. (Not the same where the rate varies: get() starts a stream there.)"""
+    inf = info(path)
+    if inf is None or not inf["fps"]:
+        return us, fps
+    rate = inf["fps"]
+    k = math.floor(us * rate / US + 1e-3)
+    i = max(0, math.ceil(k + 0.5 - inf.get("late", 0) * rate / US - 1e-3) - 1)
+    return round(i * US / rate), rate
+
+
 def note_proxy(path, inf, size):
     """A preview proxy (or a part of one) made of the file with info `inf` is at `path`, size (w, h): what info() says of it is known
     without asking ffprobe (30-60 ms, for every part of a proxy being made)."""
     with _info_lock:
         if path not in _info:
-            _info[path] = [{"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "codec": "h264", "pix": "yuv420p", "space": "bt709",
+            _info[path] = [{"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "uneven": False, "late": 0, "codec": "h264", "pix": "yuv420p", "space": "bt709",
                             "full": False, "matrix": "auto", "alpha": False}, _stamp(path), time.monotonic()]
 
 
@@ -295,20 +323,6 @@ def little_probing(path, codec):
     return ["-probesize", str(PROBE_BYTES)] if codec == "h264" and os.path.splitext(upright.path_of(path))[1].lower() in HEADED else []
 
 
-HAIR_S = 0.00002
-
-
-def counted(fps, first):
-    """The ffmpeg filter that makes a file's pictures into frames first, first + 1, ... of fps: each the last picture that begins before the
-    middle of it - by the file's own times (-copyts), so a frame has the same picture wherever the stream was started.
-    It is given the pictures from the key frame on (-noaccurate_seek): -ss drops every picture that begins before it, and the one to be
-    shown there often does - by a third of a millisecond where an MKV's times, whole milliseconds, were copied into an MP4, by as long as it
-    is shown where the rate varies. The stream then began with the next one, up to 16 frames too early.
-    (ffmpeg rounds the start to the file's own unit of time, and with it the middles of all frames: in microseconds, and a hair early, a
-    picture that begins in the very middle is the next frame's from every start.)"""
-    return f"settb=1/1000000,fps={fps:.6f}:start_time={first / fps - HAIR_S:.6f}:eof_action=pass"
-
-
 def _spawn(cmd, frame_bytes):
     """(the process of cmd, the unbuffered file its standard output is read from), its pipe widened for pictures of frame_bytes."""
     quiet = {"stdin": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "creationflags": NO_WINDOW}
@@ -394,9 +408,7 @@ class Stream:
         if decoder:
             cmd += ["-c:v", decoder]
         if first is not None:
-            if hw:
-                cmd += ["-extra_hw_frames", "3"]             # (counted holds two pictures back, on the card)
-            cmd += ["-noaccurate_seek", "-copyts", "-start_at_zero"]
+            cmd += [*(CARD if hw else []), *INPUT]
         cmd += [*little_probing(path, codec), "-ss", f"{max(0, start_us) / US:.6f}", "-i", upright.path_of(path), "-an", "-sn", "-dn"]
         count, rate = ("", ["-fps_mode", "cfr", "-r", f"{fps:.6f}"]) if first is None else (counted(fps, first) + ",", ["-fps_mode", "passthrough"])
         if yuv:
@@ -912,10 +924,10 @@ class Readers:
                 if proxy and path not in self.proxied.get(src, ()):
                     self._part_ahead(src, src_us, w, h, yuv)
                 return img
-        if not follows and ENGINE and not proxy and not self.lean and upright.mlt_can(path, inf.get("turn"), True):
-            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms). Not in an export: the next one starts a stream anyway,
-            # and the engine takes another picture where the rate varies and has other colours for some files - so the first frame after a
-            # cut depended on whether its stream had been opened in time
+        if not follows and ENGINE and not proxy and not self.lean and not inf.get("uneven") and upright.mlt_can(path, inf.get("turn"), True):
+            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms). Not where the rate varies: it takes another picture than
+            # the stream (in_engine). Nor in an export: the next one starts a stream anyway, and the engine has other colours for some files -
+            # so the first frame after a cut depended on whether its stream had been opened in time
             return None
         return self._start(path, us, sw, sh, inf, yuv)
 
