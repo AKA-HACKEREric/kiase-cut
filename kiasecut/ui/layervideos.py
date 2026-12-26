@@ -108,13 +108,15 @@ class LayerVideos(QObject):
         self.pictures.clear()
         self.bytes = 0
 
-    def close(self):
+    def stop(self):
+        """The program ends (runs() says when the thread has)."""
         self.closed = True
         self.forget()
         with self.cv:
             self.cv.notify()
-        if self.worker is not None:
-            self.worker.join(5.0)
+
+    def runs(self):
+        return self.worker is not None and self.worker.is_alive()
 
     def _came(self, key, img, stamp):
         waiting = self.asked.pop(key, None)

@@ -884,7 +884,6 @@ class MattingDialog(QDialog):
         """See closedwindows.stop. (Behind it there is only a download, and that goes on: the model is this computer's.)"""
         self.waiting = []
         self.stop_watching()
-        self.deleteLater()
 
     def reject(self):
         if self.cutting:

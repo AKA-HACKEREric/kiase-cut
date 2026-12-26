@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from .. import edit, project
 from ..i18n import tr
-from . import ask
+from . import ask, closedwindows
 from .autosub_dialog import AutoSubDialog
 
 
@@ -61,7 +61,7 @@ class AutoSubtitles(QObject):
         box.setEscapeButton(go_on)
         box.exec()
         if box.clickedButton() is stop and self.dialog is not None:      # (None: it was done while this was asked)
-            self.dialog.stop_behind(downloads_too=True)
+            closedwindows.end(self.win, [self.dialog], downloads_too=True)
             self.say(tr("自動字幕停止了"), 4000)
 
     def clips(self, kid, ids):
