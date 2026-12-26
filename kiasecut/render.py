@@ -224,7 +224,7 @@ class Ahead:
 
     def __init__(self):
         self.cv = threading.Condition()
-        self.jobs = {}              # path -> [state ("wait", "work", "done"), w, h, the frame it is due at, the frame it was last wanted at, Mips, its level, its bytes, drawn from a smaller level meanwhile, further off than AHEAD_US, its file's bytes]
+        self.jobs = {}              # path (the picture's name: upright.named) -> [state ("wait", "work", "done"), w, h, the frame it is due at, the frame it was last wanted at, Mips, its level, its bytes, drawn from a smaller level meanwhile, further off than AHEAD_US, its file's bytes]
         self.skip = set()           # files decoded for a clip that showed and never drew them: not decoded ahead again
         self.bytes = 0              # of the pictures done and not taken
         self.frame = 0
@@ -266,7 +266,7 @@ class Ahead:
             if (path in self.skip and not sure) or self.closed:
                 return
             try:
-                heavy = os.path.getsize(path)          # (the bigger the file, the longer it takes to decode)
+                heavy = os.path.getsize(upright.path_of(path))          # (the bigger the file, the longer it takes to decode)
             except OSError:
                 heavy = 0
             self.jobs[path] = ["wait", w, h, self.frame + frames, self.frame, None, 0, 0, sure, far, heavy]
