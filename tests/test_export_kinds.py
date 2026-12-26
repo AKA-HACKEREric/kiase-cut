@@ -2,7 +2,7 @@
 engine there, as it is for most, and without: the colours are the file's own, computed here from the numbers put into it, and the first frame
 after a cut is like the ones after it. (The engine gave that one once: a file larger than the project it makes smaller in another way, and
 some versions of it show BT.2020 in the colours of BT.709 and a 10-bit file in whole range as noise.)
-(Skipped without ffmpeg or OpenGL; a kind ffmpeg cannot write here is left out.)"""
+(Skipped without ffmpeg or OpenGL; a kind ffmpeg cannot write here is skipped and named.)"""
 import os
 import subprocess
 import sys
@@ -77,10 +77,15 @@ class Colours:
         return np.array([[plane[i * h + h // 4:(i + 1) * h - h // 4, j * w + w // 4:(j + 1) * w - w // 4].ravel() for j in range(8)] for i in range(4)])
 
     def test_the_colours_of_each_kind(self):
-        """Two pieces of it one after the other, the second from further back: 8 frames, all of the same picture, in the file's colours."""
-        self.assertGreater(len(self.kinds), 3)
+        # two pieces of it one after the other, the second from further back: 8 frames, all of the same picture, in the file's colours
+        # (no docstring: tools/run_tests.py finds what was skipped, for CI's summary, on the line that begins with the test's name)
         want = coded(FIELDS, "bt709")
-        for name, path in self.kinds.items():
+        for name in KINDS:
+            path = self.kinds.get(name)
+            if path is None:
+                with self.subTest(name):                 # (said by name: without x265 all of the 10-bit ones were gone, and nobody knew)
+                    self.skipTest(f"not checked, this ffmpeg cannot write it: {name}")
+                continue
             proj = self.project([self.clip(0, path, 0, 4, 12), self.clip(1, path, 4, 4, 3)])
             shots = yuv.planes(self.export(proj, 8)[0])
             self.assertEqual(len(shots), 8)
