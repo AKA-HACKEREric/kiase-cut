@@ -26,6 +26,7 @@ EN = {
     "這個場景檔需要較新版本的 KiaseLive": "This scene file needs a newer KiaseLive",
     "磁碟空間不夠：這個場景的檔案要 {size}": "Not enough disk space: this scene's files need {size}",
     "場景檔壞了": "The scene file is damaged",
+    "存檔（Ctrl+S）之後 OBS 才會更新": "OBS is updated once you save (Ctrl+S)",
 }
 
 

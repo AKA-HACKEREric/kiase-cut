@@ -151,6 +151,11 @@ class History:
         self.version += 1
         self._now = None
 
+    def touch(self):
+        """Something was written into the project that is no edit (nothing to undo): what is known of its state is out of date."""
+        self.version += 1
+        self._now = None
+
     def undo(self):
         if not self.undo_stack:
             return None

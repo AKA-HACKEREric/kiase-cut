@@ -292,14 +292,16 @@ class LiveWindow(MainWindow):
         """The scene asked for, made when the project - or it - is not there yet."""
         if ask.get("obs"):
             self.reach_obs(ask["obs"])
-        if self.proj is None:
+        opened = self.proj is None
+        if opened:
             path = ask["project"]
             try:
                 if not os.path.exists(path):
                     scenes.create(path, ask["scene"], ask["name"], ask["width"], ask["height"], ask["fps"])
                 else:                      # (before it is opened: no undo takes the scene itself away)
                     proj = project.load(path)
-                    if scenes.ready(proj, ask["scene"], ask["name"]):
+                    t = project.turned     # (... but for one whose old photos and videos are put upright: that is written once it is saved)
+                    if not (t.up or t.kept or t.no_copy) and scenes.ready(proj, ask["scene"], ask["name"]):
                         workspace.save(proj, path)
                         scenes.write_index(proj, path)
             except Exception as exc:       # (one that cannot be read is told about as it is opened)
@@ -309,9 +311,11 @@ class LiveWindow(MainWindow):
             if not self.open_path(path):
                 return
             self.set_page(2)
-        elif not (self.proj["compounds"].get(ask["scene"]) or {}).get("static"):
+        if (self.waits or not opened) and not (self.proj["compounds"].get(ask["scene"]) or {}).get("static"):
             self.apply_root("新增靜態複合片段", scenes.ready, ask["scene"], ask["name"])
         self.open_in_tab(ask["scene"])
+        if opened and self.waits:
+            self.statusBar().showMessage(tr("；").join((self.uprights.told, tr("存檔（Ctrl+S）之後 OBS 才會更新"))), 20000)
 
     # -- a scene as a file (pack.py) ----------------------------------------------------------------------------
     def tab_scene(self):
@@ -399,11 +403,17 @@ class LiveWindow(MainWindow):
     @dirty.setter
     def dirty(self, on):
         self._dirty = bool(on)
-        if on:
+        if on and not self.waits:
             if self._writer is None:
                 self._writer = QTimer(self, singleShot=True, interval=WRITE_MS)
                 self._writer.timeout.connect(self.write_now)
             self._writer.start()
+
+    @property
+    def waits(self):
+        """Whether the project is written only once the user saves it: old photos and videos in it were put upright, or kept their look,
+        as it was opened (uprights.py), and its file is still as the program of before left it."""
+        return self.uprights.unsaved
 
     def write_now(self):
         """The project as it is, to its file: what OBS shows follows. Whether it could be written."""
@@ -419,7 +429,7 @@ class LiveWindow(MainWindow):
             self.statusBar().showMessage(tr("儲存失敗") + "：" + str(exc), 8000)
             self._writer and self._writer.start(2000)    # (once more: another program may have had the file)
             return False
-        self._dirty = False
+        self._dirty = self.uprights.unsaved = False
         self.teller.wrote(self.path)
         return True
 
@@ -433,6 +443,8 @@ class LiveWindow(MainWindow):
         return True
 
     def maybe_save(self):
+        if self.waits:
+            return super().maybe_save()    # (looking at it is no reason to write it: ask)
         if self._dirty and not self.save_project():
             return super().maybe_save()    # (it cannot be written: ask, as KiaseCut does)
         return True

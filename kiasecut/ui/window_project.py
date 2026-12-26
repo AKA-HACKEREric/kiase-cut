@@ -705,7 +705,8 @@ class ProjectWindow:
         if box.clickedButton() is not yes:
             return False                                 # (the file stays in the folder, within the limit)
         try:
-            proj = project.load(save, keep_original=False)   # (an autosave: its project file is what Backup/ keeps)
+            there = bool(path) and os.path.exists(path)      # (an autosave: its project file is what Backup/ keeps)
+            proj = project.load(save, keep_original=there, stands_for=path if there else None)
         except project.TooNew as exc:
             too_new_box(self, save, exc)
             return False
@@ -723,6 +724,6 @@ class ProjectWindow:
         self.dirty = True
         self._session(autosave=save)                     # (still unsaved: kept for another time)
         self._update_title()
-        self.statusBar().showMessage(tr("已從自動存檔回復（{when}）：記得儲存").format(when=when), 10000)
+        self.statusBar().showMessage(tr("；").join(w for w in (tr("已從自動存檔回復（{when}）：記得儲存").format(when=when), self.uprights.told) if w), 12000)
         newer_note(self, proj)
         return True

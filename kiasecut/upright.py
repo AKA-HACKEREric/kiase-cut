@@ -220,6 +220,7 @@ class _Project:
         from . import project
         self.comps = p.get("compounds") or {}
         self.home, self.track, self.shown, self.levels = {}, {}, {}, {}
+        self.drawn = set()                                   # the compounds that are a mask, or a source of an effect or of a shared node
         said = []                                            # every string that is no id of its own: who is named by somebody
         exprs = {}                                           # {compound: its expressions}
 
@@ -239,9 +240,13 @@ class _Project:
                     self.home[c["id"]], self.track[c["id"]] = kid, t.get("id")
                     if c.get("compound_id"):
                         self.shown.setdefault(c["compound_id"], []).append(c)
+                    self.drawn |= {h["compound_id"] for h in project.compound_holders(c) if h is not c}
                     strings({k: v for k, v in project.unlinked(c).items() if k not in ("name", "media")})
                     if c.get("expr"):
                         exprs.setdefault(kid, []).append(str(c["expr"]))
+        for n in (p.get("vfx_nodes") or {}).values():
+            self.drawn |= {s["compound_id"] for s in (n.get("sources") or {}).values() if isinstance(s, dict) and s.get("compound_id")}
+        strings(list((p.get("vfx_nodes") or {}).values()))
         strings(p.get("rack"))
         strings([comp.get("params") for comp in self.comps.values()])
         self.said = set(said)
@@ -257,11 +262,12 @@ class _Project:
         return self._level(kid)
 
     def _level(self, kid):
-        """Whether what is in compound kid comes out as it is in it, wherever it is shown."""
+        """Whether what is in compound kid comes out as it is in it, wherever it is shown - as itself only: one that cuts or colours
+        something else would do that otherwise."""
         if kid not in self.levels:
             comp = self.comps[kid]
             self.levels[kid] = False                         # (a loop ends here)
-            self.levels[kid] = (comp.get("canvas") != "parent" and not comp.get("component") and not comp.get("auto_layout") and not comp.get("camera")
+            self.levels[kid] = (kid not in self.drawn and comp.get("canvas") != "parent" and not comp.get("component") and not comp.get("auto_layout") and not comp.get("camera")
                                 and (bool(comp.get("fit")) or kid not in self.said) and all(self.untouched(c) for c in self.shown.get(kid, ())))
         return self.levels[kid]
 
@@ -274,7 +280,14 @@ class Plan:
         self.up, self.kept, self._quiet, self._turned = [], [], [], []
 
     def __bool__(self):
+        """Whether there is something to tell: a clip that is put upright, or that keeps its look."""
         return bool(self.up or self.kept)
+
+    @property
+    def pending(self):
+        """Whether there is something to write down, told or not: that a file is no turned one is known now, too. (Left out, such a
+        file counted as one that could not be looked at for as long as the project was open.)"""
+        return bool(self._quiet or self._turned)
 
     def apply(self):
         for holder, new in self._quiet + self._turned:
@@ -430,12 +443,12 @@ def chosen(holder, path, video=False):
 
 
 def used(data):
-    """Whether anything of a stored project counts on its file being shown upright: a program before UPRIGHT_READER would not."""
+    """Whether anything that is seen of a stored project counts on its file being shown upright: a program before UPRIGHT_READER would
+    not. (Not its material library: a file in it shows nothing yet, and every file that was ever used is there - a project whose clips
+    all kept their look was not to be opened by an older program for it.)"""
     from . import project
     held = lambda h, video=False: bool(h.get("turn")) and not h.get("as_stored") and (not video or on_its_side(h["turn"]))
     # (video: one that is only upside down, or mirrored, an older program shows right as well)
-    if any(held(it, it.get("kind") == "video") for it in (data.get("library") or {}).get("items", [])):
-        return True
     if any(held(s) for n in (data.get("vfx_nodes") or {}).values() for s in (n.get("sources") or {}).values()):
         return True
     return project._any_clip(data, lambda c: has_media(c) and held(c["media"], c["type"] == "video") or any(held(h) for h, _p, _v in _others(c)))

@@ -8,16 +8,18 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtWidgets import QMessageBox  # noqa: E402
 
 import test_upright as files  # noqa: E402
 from kiasecut import edit, library, project, relink, upright, userlib  # noqa: E402
-from kiasecut.ui import uprights  # noqa: E402
+from kiasecut.ui import uprights, window_project  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 APP = files.APP
@@ -160,6 +162,51 @@ class Window(Case):
         self.assertEqual(len(upright.kept(win.proj)), 1)
         win.do_undo()
         self.assertEqual(json.loads(project.dumps(win.proj))["compounds"], before)
+
+    def test_brought_back_from_an_autosave(self):
+        """After a program of before had crashed: said as when a project is opened, and the project's own file is kept as it was."""
+        project_file = self.old_project("rec", nothing)
+        autosaves = os.path.join(self.tmp, "autosaves")
+        os.makedirs(autosaves)
+        save = os.path.join(autosaves, "rec.kiasecut.json")
+        shutil.copy(self.old_project("rec-later", nothing, turned), save)
+        with open(project_file, "rb") as fh:
+            before = fh.read()
+
+        class Box(QMessageBox):
+            def exec(box):
+                return 0
+
+            def clickedButton(box):
+                return box.buttons()[0]
+        self.win.autosave_dir = autosaves
+        for name, new in (("QMessageBox", Box),):
+            p = mock.patch.object(window_project, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(window_project.recovery, "crashed", lambda where: [("session", {"autosave": save, "project": project_file})]).start()
+        mock.patch.object(window_project.recovery, "forget", lambda session: None).start()
+        self.assertTrue(self.win.offer_recovery())
+        self.assertIn("已從自動存檔回復", self.said())
+        self.assertIn("1 個直拍片段已轉正，1 個調過的維持原樣", self.said())
+        self.assertTrue(self.win.dirty)
+        kept = os.path.join(os.path.dirname(project_file), "Backup", "rec.v21.kiasecut.json")
+        with open(kept, "rb") as fh:
+            self.assertEqual(fh.read(), before, "the project as the program of before had left it")
+        with open(project_file, "rb") as fh:
+            self.assertEqual(fh.read(), before)
+        self.win.dirty = False                               # ... and one that is opened by hand, a project with no file yet
+        self.assertTrue(self.win.open_path(save))
+        self.assertEqual(self.said(), "1 個直拍片段已轉正，1 個調過的維持原樣（編輯 → 沒轉正的片段）")
+
+    def test_an_autosave_whose_project_cannot_be_kept(self):
+        """Nothing is put upright then, as when the project itself is opened."""
+        project_file, save = self.old_project("rec2", nothing), self.old_project("rec2-later", nothing)
+        with mock.patch.object(project, "original_copy", lambda path, version: None):
+            p = project.load(save, stands_for=project_file)
+        self.assertEqual((project.turned.up, project.turned.no_copy), ([], True))
+        self.assertIsNone(next(project.all_clips(p))["media"]["turn"])
 
     def test_relinked_to_another_file(self):
         """One that stands in for it: a clip that keeps its look keeps it, another is upright."""

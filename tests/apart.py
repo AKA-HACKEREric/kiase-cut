@@ -9,7 +9,8 @@ is not plugged in makes a window ask a question nobody answers) are never read o
 There is no switch that turns this off. A test that opens the user's own settings all the same gets an error (RealSettings) there and
 then. tests/test_own_home.py starts a file in each of these ways and looks where its settings are.
 
-Not moved on Windows: what is found by %LOCALAPPDATA% and %APPDATA% (the user's fonts and downloaded models, the wiki's demo pictures)."""
+Windows itself says where the user's folders are, whatever the variables say: QStandardPaths is answered for it here, all but the folder
+for temporary files and the fonts'. Not moved: what is found by %LOCALAPPDATA% (the user's own fonts, Kdenlive's MLT)."""
 import atexit
 import importlib.machinery
 import os
@@ -26,11 +27,32 @@ class RealSettings(RuntimeError):
 
 
 def real_home():
-    """The user's home as the system has it, whatever HOME says now."""
+    """The user's home as the system has it, whatever HOME and USERPROFILE say now."""
     if os.name == "nt":
-        return os.environ["USERPROFILE"]
+        import ctypes
+        from ctypes import wintypes
+        kernel, advapi, userenv = ctypes.WinDLL("kernel32"), ctypes.WinDLL("advapi32"), ctypes.WinDLL("userenv")
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        advapi.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
+        userenv.GetUserProfileDirectoryW.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        token, size = wintypes.HANDLE(), wintypes.DWORD(32768)
+        out = ctypes.create_unicode_buffer(size.value)
+        if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 8, ctypes.byref(token)):      # (TOKEN_QUERY)
+            raise ctypes.WinError()
+        try:
+            if not userenv.GetUserProfileDirectoryW(token, out, ctypes.byref(size)):
+                raise ctypes.WinError()
+        finally:
+            kernel.CloseHandle(token)
+        return out.value
     import pwd
     return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def real_profile():
+    """The variables that say where the user's own home is (test_own_home.py starts programs that are no tests with them)."""
+    return {"USERPROFILE": real_home()} if os.name == "nt" else {}
 
 
 def real_folders():
@@ -58,9 +80,13 @@ def environment(home):
         "XDG_CONFIG_HOME": os.path.join(home, ".config"),
         "XDG_CACHE_HOME": os.path.join(home, ".cache"),
         "XDG_DATA_HOME": os.path.join(home, ".local/share"),
+        "XDG_STATE_HOME": os.path.join(home, ".local/state"),
+        **({"USERPROFILE": home} if os.name == "nt" else {}),            # (what "~" is there)
         # a window draws the wiki's demo pictures into that home's cache in a process of its own (wikibuild): one test's window
         # left it half way through the folder when test_wiki read it, and every window started one more
         "KIASECUT_NO_WIKI_DEMOS": "1",
+        # (and none reads the user's: on Windows they are where %LOCALAPPDATA% says, which is not moved)
+        "KIASECUT_WIKI_CACHE": os.path.join(home, ".cache", "KiaseCut", "wikiimg"),
         # closing a window that has a project opens the project manager (a modal dialog): a test that closes its window would leave
         # that dialog to the next test's event loop, which waits for it for ever. test_close_project switches this off for its tests
         "KIASECUT_NO_MANAGER_ON_CLOSE": "1",
@@ -112,7 +138,7 @@ class _WhenLoaded:
 
 
 def _hold(QtCore, home):
-    """QSettings and the 文件 folder of this process are in home. Windows keeps settings in the registry, which no folder moves (nor
+    """QSettings and the user's folders of this process are in home. Windows keeps settings in the registry, which no folder moves (nor
     does QSettings.setPath, for the native format): QSettings(organisation, program) is an .ini file there instead. The class itself
     is changed, so a module that took QSettings from Qt before this has it too."""
     QSettings = QtCore.QSettings
@@ -131,12 +157,18 @@ def _hold(QtCore, home):
     QSettings.__init__ = __init__
     if os.name == "nt":
         QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, os.environ["XDG_CONFIG_HOME"])
-        # nor is the user's 文件 folder (the root folder and the Library are in it) where HOME says: Windows itself is asked
-        location = QtCore.QStandardPaths.writableLocation
+        # nor are the user's folders where a variable says: Windows itself is asked. 文件 (the root folder and the Library are in it),
+        # the caches (a test's window trimmed the user's, by a limit that was not theirs), the data of the program
+        Paths = QtCore.QStandardPaths
+        location, profile = Paths.writableLocation, real_home()
+        system = (Paths.TempLocation, Paths.FontsLocation, Paths.ApplicationsLocation)
 
         def writable(where):
-            if where == QtCore.QStandardPaths.DocumentsLocation:
-                return os.path.join(home, "Documents").replace("\\", "/")
-            return location(where)
+            place = location(where)
+            if where in system or _within(place, home):      # (Windows goes by USERPROFILE for those that were never moved)
+                return place
+            if where == Paths.DocumentsLocation or not _within(place, profile):       # (moved to another drive, or into OneDrive)
+                return os.path.join(home, where.name.removesuffix("Location")).replace("\\", "/")
+            return os.path.normpath(os.path.join(home, os.path.relpath(place, profile))).replace("\\", "/")
 
-        QtCore.QStandardPaths.writableLocation = staticmethod(writable)
+        Paths.writableLocation = staticmethod(writable)
