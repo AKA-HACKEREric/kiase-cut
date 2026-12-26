@@ -126,7 +126,7 @@ from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QIcon, QImage, QLinea
                            QPolygonF, QRegion, QStaticText, QTransform)
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit, QScrollBar, QTextEdit, QToolTip, QWidget
 
-from .. import build, components, curves, edit, features, project, sharedgl, shortcuts, transitions, waveform
+from .. import build, components, curves, edit, features, project, sharedgl, shortcuts, transitions, upright, waveform
 from ..importers import svg as svgfile
 from ..session import Selection
 from ..i18n import tr
@@ -3864,6 +3864,8 @@ class Timeline(_Surface):
             streams = build.audio_streams(c["media"]["path"]) if c["type"] in ("audio", "video") and c.get("media") else []
             if c["id"] in self.lost_ids or c["id"] in self.lost_inside:
                 items = [(tr("重新連結素材…"), "relink"), None] + items
+            if upright.is_kept(c):
+                items = [(tr("照原檔方向修正"), "upright"), None] + items
             if c["type"] == "video":
                 head = [(tr("動態追蹤"), "track_motion"), (tr("防手震…"), "stabilize"), (tr("分離音訊"), "detach_audio")]
                 if len(streams) > 1:

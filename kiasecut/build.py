@@ -27,7 +27,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-from . import assets, curves, fonts, masks, normalize, project, svgimage, textlayout, textvars
+from . import assets, curves, fonts, masks, normalize, project, svgimage, textlayout, textvars, upright
 from .i18n import tr
 
 US = 1_000_000
@@ -433,8 +433,8 @@ class Builder:
         out = os.path.join(self.cache, "proxy", _hash(path, st.st_size, st.st_mtime, self.W, self.H) + ".png")
         if not os.path.exists(out):
             k = min(self.W / w, self.H / h)
-            with Image.open(path) as im:
-                im.resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS)                     .save(out + ".tmp.png", compress_level=1)
+            with upright.pil(path) as im:
+                im.resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS).save(out + ".tmp.png", compress_level=1)
             os.replace(out + ".tmp.png", out)
         return out.replace("\\", "/")
 

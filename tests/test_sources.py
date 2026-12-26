@@ -32,7 +32,7 @@ class SvgTests(unittest.TestCase):
         shutil.rmtree(cls.dir, ignore_errors=True)
 
     def test_probe_and_files(self):
-        self.assertEqual(library.probe(self.path), {"kind": "image", "width": 200, "height": 100})
+        self.assertEqual(library.probe(self.path), {"kind": "image", "width": 200, "height": 100, "turn": 0})
         self.assertEqual(library.media_files([self.dir]), [self.path])
         bad = os.path.join(self.dir, "bad.svg")
         with open(bad, "w") as fh:

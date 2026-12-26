@@ -8,7 +8,7 @@ import json
 import os
 import posixpath
 
-from . import library, project
+from . import library, project, upright
 
 KINDS = {"image": library.IMAGE_EXT,
          "audio": {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma"}}
@@ -179,15 +179,16 @@ def _measure(proj, infos):
     """The size and length kept beside a path follow a file that stands in for another:
     infos {new path: library.probe()'s}."""
     def media(m, info):
-        for k in ("width", "height", "duration_us"):
-            if k in info and k in m:
-                m[k] = info[k]
+        if "duration_us" in info and "duration_us" in m:
+            m["duration_us"] = info["duration_us"]
+        if "width" in info and "width" in m:
+            upright.stands_in(m, info)
 
     def picture(holder):
         for k, w, h, dur in _SIZES:
             info = infos.get(holder.get(k))
             if info and "width" in info:
-                holder[w], holder[h] = info["width"], info["height"]
+                upright.stands_in(holder, info, (w, h))
                 if dur:
                     holder[dur] = info.get("duration_us") or 0
     for it in (proj.get("library") or {}).get("items", []):

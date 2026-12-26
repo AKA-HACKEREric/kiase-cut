@@ -68,6 +68,7 @@ from .group_sound_control import GroupSoundControl
 from .layout_control import LayoutControl
 from .text_nodes import TextNodes
 from .track_control import TrackControl
+from .uprights import UprightControl
 from .recorder import RecordControl, inputs as recorder_inputs
 from .track_panel import TrackPanel
 from .beat_panel import BeatPanel
@@ -75,7 +76,7 @@ from .effects_panel import EffectsPanel
 from . import node_editor, node_style
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
 from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste
-from .. import cachelimit, pathfollow
+from .. import cachelimit, pathfollow, upright
 from .. import vector
 from .node_editor import NodeEditor
 from .export_dialog import ExportDialog
@@ -1242,6 +1243,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
         self.track_control = TrackControl(self, self.track_panel, self.preview)
+        self.uprights = UprightControl(self)
         self.text_nodes = TextNodes(self, self.inspector)
         self.layout_control = LayoutControl(self, self.inspector)
         self.group_pivot_control = GroupPivotControl(self, self.inspector)
@@ -1491,6 +1493,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         add(m, N_("展開複合片段到時間線"), lambda: self.expand_compound())
         m.addSeparator()
         add(m, N_("重新連結素材…"), lambda: self.relink_media())
+        add(m, N_("沒轉正的片段…"), self.uprights.show_kept)
+        kept = m.actions()[-1]
+        m.aboutToShow.connect(lambda: kept.setVisible(bool(self.proj and upright.kept(self.proj))))
         add(m, N_("字體對應…"), lambda: self.check_fonts(auto=False))
         add(m, N_("重新掃描字體"), self.rescan_fonts)
         m = keyed(self.menuBar().addMenu(tr("效果(&T)")))
@@ -2554,6 +2559,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             assets.restore_project(proj, workspace.media_dir(root))
         if not self.relink(proj):
             return False
+        turned = self.uprights.opening(proj, self.path)
         self.root = root
         if self.prewarm is not None:
             self.prewarm.project(proj)                     # (what this project uses is compiled first)
@@ -2572,7 +2578,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         layoutrun.settle(proj)                          # (自動排版: words may be another size here - a font this computer has not got)
         self.history = edit.History(proj, habits.state["undo_limit"])
         self.sound_meter.forget()
-        self.dirty = False
+        self.dirty = turned
         self._session(autosave=None)
         self.path_ids = []
         self.open_tls = None
@@ -2629,6 +2635,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         relinked, self._relinked = self._relinked, None
         if relinked:
             self.finish_relink(*relinked)
+        self.uprights.say(tr("已重新連結 {fixed} 個素材").format(fixed=len(relinked[0])) if relinked else "")
         redo, self._raw_redo = getattr(self, "_raw_redo", []), []
         if redo:
             self.redevelop_raw(redo)
@@ -2796,6 +2803,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self._update_buttons()
         self.refresh_inspector()
         self.show_rack()
+        self.uprights.changed()
         if self.audio_page_open():
             self.audio_page.refresh()
         if getattr(self, "beat_editor", None) is not None and not self.beat_editor.show_clip(self.container()):
@@ -3060,6 +3068,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         own = not linked and self.editing_static()
         self._select_new(self.apply_root("關聯貼上" if linked else "貼上", lambda root: edit.paste_clips(
             root, self.container(root), self.clipboard, self.edge_us(), own)))
+        self.uprights.pasted()
 
     def ask_paste_svg(self):
         """("vector" / "text", ticked 不再詢問) asked of the user, or (None, False) when the dialog is closed."""
@@ -3919,6 +3928,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return
         if action == "relink":
             self.relink_media(clip=cid)
+            return
+        if action == "upright":                              # 照原檔方向修正 (the selection, or the clip)
+            sel = [c["id"] for c in self.timeline.selected_clips()]
+            self.uprights.fix(sel if cid in sel else [cid])
             return
         if action == "edit_design":
             self.design_link_action(edit.find(self.container(), cid)[1].get("compound_id"), "edit")

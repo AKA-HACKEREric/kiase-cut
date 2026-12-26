@@ -68,14 +68,15 @@ _focus = [0]                  # counts lookups: the Job looked at last goes firs
 _used = {}                    # path -> [(from, to)] source times in microseconds the timeline shows (used())
 
 
-def key(path):
+def key(path, turn=0):
     st = os.stat(path)
-    return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8")).hexdigest()[:16]
+    turned = f"|{turn}" if turn else ""                  # (those made of a turned file before its turn was looked at are not upright)
+    return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}{turned}".encode("utf-8")).hexdigest()[:16]
 
 
-def proxy_path(proxy_dir, path):
+def proxy_path(proxy_dir, path, turn=0):
     try:
-        return os.path.join(proxy_dir, f"video-{key(path)}.mp4")
+        return os.path.join(proxy_dir, f"video-{key(path, turn)}.mp4")
     except OSError:
         return None
 
@@ -164,11 +165,12 @@ def encoder():
 def recipes(inf):
     """The ways a part of the file (videoreader.info) is made here, the quickest first: (how it is decoded and scaled, the encoder).
     Decoded "vaapi" / "d3d11va" / "qsv" / "cuda": on the card, which scales too (the file must be one its decoder takes), or
-    None: on the CPU. The last one is always the CPU with x264."""
+    None: on the CPU. The last one is always the CPU with x264. A video stored turned (upright.py) is decoded on the CPU: ffmpeg
+    turns only those pictures itself, and turned by a filter instead, the proxy would still say that it is to be turned."""
     enc = encoder()
     ways = []
     kind = None
-    if gpu.enabled and inf.get("pix") in gpu.HW_PIXELS and inf.get("codec") in gpu.HEAVY_CODECS | {"h264"}:
+    if gpu.enabled and not inf.get("turn") and inf.get("pix") in gpu.HW_PIXELS and inf.get("codec") in gpu.HEAVY_CODECS | {"h264"}:
         kind = "cuda" if gpu.cuda() else gpu.hwdecode()
     if kind:
         ways.append((kind, enc))
@@ -586,7 +588,7 @@ def _ask(proxy_dir, path, inf):
     file is worth one and there is none (once per file and session)."""
     if not enabled or not proxy_dir or not inf:
         return None, None, None
-    out = proxy_path(proxy_dir, path)
+    out = proxy_path(proxy_dir, path, inf.get("turn", 0))
     if out is None:
         return None, None, None
     lines, size = _size(inf)

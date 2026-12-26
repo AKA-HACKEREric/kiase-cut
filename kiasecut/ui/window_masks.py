@@ -113,7 +113,7 @@ class MasksWindow:
         return [(it["path"], it.get("name") or os.path.basename(it["path"]))
                 for it in library.lib(self.proj)["items"] if it.get("kind") == "video" and it.get("path")]
 
-    MASK_MEDIA = ("image", "img_w", "img_h", "video", "vid_w", "vid_h", "vid_dur", "compound_id", "w", "h")
+    MASK_MEDIA = ("image", "img_w", "img_h", "video", "vid_w", "vid_h", "vid_dur", "compound_id", "w", "h", "turn", "as_stored")
 
     def preview_mask_media(self, ids, kind, path):
         """The image / video / compound mask of clips ids shown with the file at path (a compound: its id) - its list stepped through,

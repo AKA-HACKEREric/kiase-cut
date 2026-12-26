@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-from . import mltlib
+from . import mltlib, upright
 
 
 class EngineClient:
@@ -56,7 +56,8 @@ class EngineClient:
         pixels = bytes(self.shm.buf[: r["w"] * r["h"] * 4])
         return pixels, r["w"], r["h"], base64.b64decode(r["pcm"]) if "pcm" in r else None
 
-    def media_frame(self, path, us, fps, w, h):
+    def media_frame(self, path, us, fps, w, h):                 # (path: upright.named's; MLT gives the picture upright either way)
+        path = upright.path_of(path)
         """(rgba bytes, w, h) of a media file at source time us."""
         r = self.call(cmd="media", path=path, us=us, fps=fps, w=w, h=h, shm=self.shm.name)
         if "too_big" in r:                                # (a picture bigger than the shared buffer: a bigger one, and again)

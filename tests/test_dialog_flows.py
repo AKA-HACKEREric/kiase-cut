@@ -24,9 +24,9 @@ from PIL import Image  # noqa: E402
 from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QProgressDialog  # noqa: E402
 
-from kiasecut import assets, autosub, edit, fonts, library, matting, nodegraph, project, raw  # noqa: E402
+from kiasecut import assets, autosub, edit, fonts, library, matting, nodegraph, project, raw, upright  # noqa: E402
 from kiasecut.ui import (ask, autosub_dialog, closedwindows, downloads, matting_dialog, project_manager, randomdialog, raw_dialog,  # noqa: E402
-                         settings_dialog)
+                         settings_dialog, uprights)
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -273,6 +273,28 @@ class OpenTests(Flow):
             sweeps()
             self.assertIsNone(self.win.beat_editor)
 
+    def test_the_clips_not_put_upright(self):
+        """沒轉正的片段: its list and its buttons still work after a while open beside the program, and it opens again once closed."""
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        Image.new("RGB", (64, 32), (90, 90, 90)).save(f"{self.dir}/p.jpg", exif=exif)
+        cid = self.project_with("p.jpg", kind="image", width=64, height=32)["id"]
+        self.win.apply("x", lambda level: edit.find(level, cid)[1]["media"].update(turn=90, as_stored=True))      # (an edit: undo knows of it)
+        control = self.win.uprights
+        control.show_kept()
+        sweeps()
+        self.assertEqual(control.dialog.list.topLevelItemCount(), 1)
+        control.dialog.every.click()
+        self.assertEqual((control.dialog.list.topLevelItemCount(), upright.kept(self.win.proj)), (0, []))
+        control.dialog.close()
+        sweeps()
+        self.assertIsNone(control.dialog)
+        self.assertEqual(self.dialogs(uprights.KeptDialog), [])
+        self.win.do_undo()                                 # (it tells the dialog, when there is one)
+        control.show_kept()
+        self.assertEqual(control.dialog.list.topLevelItemCount(), 1)
+        control.dialog.close()
+
     def test_the_project_manager(self):
         self.shape()
         self.win.dirty = False
@@ -296,6 +318,7 @@ TESTED = {
     "Preview.randomize": "OpenTests.test_a_random_move",
     "TextWindow.check_fonts": "OpenTests.test_the_stand_in_fonts",
     "SoundWindow.open_beat_editor": "OpenTests.test_the_beat_editor",
+    "UprightControl.show_kept": "OpenTests.test_the_clips_not_put_upright",
     "ProjectWindow._project_manager_loop": "OpenTests.test_the_project_manager",
 }
 

@@ -134,9 +134,11 @@ code can walk into it). On disk, and in undo snapshots, only compound_id is kept
 leaves the links out and link() puts them back.
 """
 import copy
+import filecmp
 import json
 import math
 import os
+import re
 import shutil
 
 from kiasecut import curves
@@ -144,7 +146,7 @@ from kiasecut.i18n import tr
 
 FORMAT = "kiasecut"
 OLD_FORMATS = ("tesetoa",)        # the program's earlier name: those projects still open
-VERSION = 21                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window); 18: 滾動的捲動範圍、文字變數的時間來源 (source); 19: 路徑的線條端點 (stroke_line_cap); 20: 文字節點 (textnodes.py); 21: KiaseCut 的自動排版 (layoutrun.py)
+VERSION = 22                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window); 18: 滾動的捲動範圍、文字變數的時間來源 (source); 19: 路徑的線條端點 (stroke_line_cap); 20: 文字節點 (textnodes.py); 21: KiaseCut 的自動排版 (layoutrun.py); 22: 直拍的影片和照片是正的 (upright.py)
 # The rule for the two numbers every saved project carries ("version", "min_reader"):
 #   adding optional data (a new key an older program can leave alone) bumps only VERSION;
 #   changing the meaning of existing data (an older program would misread it) also bumps MIN_READER to the new VERSION.
@@ -157,6 +159,8 @@ TRANSITION_READER = 12           # ... but a project that uses a transition need
 WINDOW_READER = 17               # ... and one with a cut or trimmed 曲線變速 needs 17: an older program would play the whole curve in it
 TEXT_NODES_READER = 20           # ... and one with 文字節點 on needs 20: an older program would show the words before the nodes
 LAYOUT_READER = 21               # ... and one with 自動排版 made here needs 21: an older program would show the layers where they were last put
+UPRIGHT_READER = 22              # ... and one with a photo or video that is stored turned, shown upright, needs 22: an older program would
+                                 # draw it on its side or squeezed
 APP_NAME = "KiaseCut"
 
 
@@ -243,15 +247,16 @@ def _note_name(path):
     shown_name = name
 
 
-def load(path, keep_original=True):
+def load(path, keep_original=True, put_upright=True):
     """Read a project file. TooNew when it needs a newer KiaseCut (nothing is opened or written); an older one is
-    brought up to this version - its file first copied once to Backup/ (keep_original, original_copy)."""
+    brought up to this version - its file first copied to Backup/ (keep_original, original_copy). put_upright False: photos and videos
+    whose turn was not looked at when they were put in all keep the look they had (upright.plan)."""
     from . import clipstore
     with clipstore.no_gc():                               # (millions of objects made at once: see no_gc)
-        return _load(path, keep_original)
+        return _load(path, keep_original, put_upright)
 
 
-def _load(path, keep_original):
+def _load(path, keep_original, put_upright=True):
     with open(path, encoding="utf-8") as fh:
         p = json.load(fh)
     if not isinstance(p, dict) or (p.get("format") != FORMAT and p.get("format") not in OLD_FORMATS):
@@ -262,8 +267,9 @@ def _load(path, keep_original):
         raise ValueError(f"{path}: {damage} (the file is damaged)")
     _note_name(path)
     p["version"], p["min_reader"] = versions(p)            # (as numbers: "abc", None, "99", [] were compared with ints)
-    if keep_original and p["version"] < VERSION:
-        original_copy(path, p["version"])
+    was, kept = p["version"], None
+    if keep_original and was < VERSION:
+        kept = original_copy(path, was)
     p["format"] = FORMAT
     global repaired
     repaired = repair_canvas(p)
@@ -273,12 +279,30 @@ def _load(path, keep_original):
         p = normalize(p)
         from . import transitions
         transitions.settle(p)                             # (轉場: track["transitions"] is worked out, never trusted)
+        from . import upright
+        todo = upright.plan(p, old=was < UPRIGHT_READER, keep_all=not put_upright)
     except (TypeError, AttributeError, KeyError, IndexError) as exc:   # (a structure _damage does not look into)
         raise ValueError(f"{path}: the file is damaged ({type(exc).__name__}: {exc})") from exc
     loop = shows_itself(p)
     if loop is not None:                                   # (drawing it never ended: the program crashed)
         raise ValueError(f"{path}: compound {loop} shows itself (the file is damaged)")
+    if todo and keep_original:
+        kept = kept or original_copy(path, was)
+    global turned
+    turned = Turned(path, *((todo.leave(), True) if todo and keep_original and not kept else (todo.apply(), False)))
     return p
+
+
+class Turned:
+    """What became of the photos and videos of the project last loaded that were put in before their turn was looked at
+    (upright.py). up, kept: the ids of the clips put upright and of those left as they were; no_copy: none was, as the file as it was
+    could not be kept in Backup/ first."""
+
+    def __init__(self, path, plan, no_copy):
+        self.path, self.up, self.kept, self.no_copy = path, plan.up, plan.kept, no_copy
+
+
+turned = None
 
 
 def _damage(p):
@@ -397,16 +421,22 @@ def shows_itself(p):
 
 def original_copy(path, version):
     """Before an older project file is brought up to this version: a copy of it as it was, in the project folder's
-    Backup/ as "<name>.v<version>.kiasecut.json" - once (kept by the backups' limit too). Its path, or None (there
-    already, or it could not be written: the project still opens)."""
+    Backup/ as "<name>.v<version>.kiasecut.json"; when that is there already and is another state of the file (an older program went on
+    with it meanwhile), as "<name>.v<version> <date and time>.kiasecut.json". The backups' limit leaves them alone. The path of the copy
+    that is as the file is now, or None: it could not be written (the project still opens)."""
     from . import workspace
     folder = workspace.sub(workspace.root_of(path), workspace.BACKUP)
-    dest = os.path.join(folder, f"{workspace.project_name(path)}.v{version}{workspace.EXT}")
-    if os.path.exists(dest):
-        return None
+    stem = f"{workspace.project_name(path)}.v{version}"
+    own = re.compile(re.escape(stem) + r"( \d{4}-\d\d-\d\d \d\d-\d\d-\d\d)?" + re.escape(workspace.EXT))
     try:
         os.makedirs(folder, exist_ok=True)
-        shutil.copy2(path, dest)
+        there = [os.path.join(folder, f) for f in sorted(os.listdir(folder)) if own.fullmatch(f)]
+        same = next((f for f in there if filecmp.cmp(path, f, shallow=False)), None)
+        if same is not None:
+            return same
+        dest = os.path.join(folder, stem + (workspace.now().strftime(" %Y-%m-%d %H-%M-%S") if there else "") + workspace.EXT)
+        shutil.copy2(path, dest + ".tmp")
+        os.replace(dest + ".tmp", dest)                      # (never half a copy under its name)
     except OSError:
         return None
     return dest
@@ -439,7 +469,7 @@ def stamp_version(data, who=True, rule=None):
     else:
         data["version"], data["min_reader"] = mine, need
     if rule is None:                            # (KiaseCut's own projects: another format's rule has its own numbers)
-        from . import layoutrun, transitions
+        from . import layoutrun, transitions, upright
         if transitions.used(data):
             data["min_reader"] = max(data["min_reader"], TRANSITION_READER)
         if _cut_curves(data):
@@ -448,6 +478,8 @@ def stamp_version(data, who=True, rule=None):
             data["min_reader"] = max(data["min_reader"], TEXT_NODES_READER)
         if layoutrun.used(data):
             data["min_reader"] = max(data["min_reader"], LAYOUT_READER)
+        if upright.used(data):
+            data["min_reader"] = max(data["min_reader"], UPRIGHT_READER)
     if who:
         data["written_by"] = written_by() if rule is None else rule.written_by
     return data

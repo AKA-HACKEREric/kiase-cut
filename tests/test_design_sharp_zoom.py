@@ -194,6 +194,10 @@ class SharpZoomTests(unittest.TestCase):
             for ctrl in (True, False):
                 renders.clear()
                 worst = 0.0
+                # (the notches come sooner than the view counts as at rest, however slow this computer is: on the CI two were once more
+                # than AIM_MS apart, and a picture was rightly drawn in between)
+                src.aim.setInterval(60_000)
+                src.settle.setInterval(60_000)
                 for i in range(10):
                     at = QPointF(pv.width() / 2, pv.height() / 2)
                     e = QWheelEvent(at, pv.mapToGlobal(at), QPoint(), QPoint(0, 120 if i < 5 else -120), Qt.NoButton,
@@ -205,6 +209,8 @@ class SharpZoomTests(unittest.TestCase):
                     QTest.qWait(30)                            # (a quick spin of the wheel: under SETTLE_MS apart)
                 if ctrl:                                       # (a zoom; a pan draws the part again once it has slid out of
                     self.assertEqual(renders, [], "nothing drawn while the wheel turns (glide {g})".format(g=glide))    # sight)
+                src.aim.setInterval(canvas.AIM_MS)             # (one that is waiting begins again: at rest from now on)
+                src.settle.setInterval(canvas.SETTLE_MS)
                 self.assertLess(worst, 0.05, "a notch: the picture moved and scaled, no more")
                 frames = 0
                 while getattr(pv, "_zoom_glide", None) is not None and pv._zoom_glide.timer.isActive():

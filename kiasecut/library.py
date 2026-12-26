@@ -15,7 +15,7 @@ import uuid
 
 from PIL import Image
 
-from . import assets, edit, lengths, project, svgimage, workspace
+from . import assets, edit, lengths, project, svgimage, upright, workspace
 from .i18n import tr
 from .build import find_ffprobe
 
@@ -68,17 +68,21 @@ def animated_gif(path):
 
 
 def probe(path):
-    """kind / size / duration of a media file."""
+    """kind / size / duration of a media file; a picture's and a video's size is that of it the right way up, and turn how it is
+    turned for that (upright.py)."""
     ext = os.path.splitext(path)[1].lower()
     if svgimage.is_svg(path):                        # vector: its own size, drawn sharp at any scale
         try:
             w, h = svgimage.size(path)
         except ValueError as exc:
             raise edit.EditError(str(exc)) from None
-        return {"kind": "image", "width": w, "height": h}
+        return {"kind": "image", "width": w, "height": h, "turn": 0}
     if ext in IMAGE_EXT and not animated_gif(path):         # (an animated GIF is a video: read by ffmpeg below)
-        with Image.open(path) as im:
-            return {"kind": "image", "width": im.width, "height": im.height}
+        got = upright.picture_size(path)
+        if got is None:                              # (a kind Qt does not read: it says why when it is no picture at all)
+            with Image.open(path) as im:
+                got = im.size
+        return {"kind": "image", "width": got[0], "height": got[1], "turn": upright.picture_turn(path)}
     r = subprocess.run([find_ffprobe(), "-v", "error", "-print_format", "json", "-show_format",
                         "-show_streams", path], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -91,7 +95,9 @@ def probe(path):
     dur = float(info.get("format", {}).get("duration") or 0)
     out = {"duration_us": int(dur * 1_000_000)}
     if video:
-        out.update(kind="video", width=int(video[0]["width"]), height=int(video[0]["height"]))
+        turn = upright.video_turn(video[0])
+        w, h = upright.size(int(video[0]["width"]), int(video[0]["height"]), turn)
+        out.update(kind="video", width=w, height=h, turn=turn)
     elif any(s.get("codec_type") == "audio" for s in streams):
         out["kind"] = "audio"
     else:
@@ -226,7 +232,7 @@ def add_from_project(proj):
         kind = "audio" if c["type"] == "audio" else ("image" if c["type"] == "image" else "video")
         lib(proj)["items"].append({"id": _id("m"), "name": os.path.basename(m["path"]), "path": m["path"],
                                    "folder": None, "kind": kind, "width": m.get("width"),
-                                   "height": m.get("height"), "duration_us": m.get("duration_us")})
+                                   "height": m.get("height"), "duration_us": m.get("duration_us"), **upright.library_says(m)})
 
 
 def clip_from(it, start_us):
@@ -234,7 +240,7 @@ def clip_from(it, start_us):
     c = {"id": edit.new_clip_id(), "type": it["kind"], "name": it["name"], "start_us": int(start_us),
          "source_start_us": 0, "media": {"path": it["path"]}}
     if it["kind"] in ("image", "video"):
-        c["media"].update(width=it["width"], height=it["height"])
+        c["media"].update(width=it["width"], height=it["height"], **upright.of_item(it))
         c["transform"] = {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}
     if it.get("raw"):                                    # (a RAW photo: the picture developed from it, and how - raw.py)
         c["media"]["raw"] = json.loads(json.dumps(it["raw"]))

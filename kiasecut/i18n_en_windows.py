@@ -2239,4 +2239,14 @@ TEXTS = {
     "虛線": "dashes",
     "重複的漸變": "repeating gradient",
     "點太多的路徑": "path with too many points",
+    # 沒轉正的片段 (ui/uprights.py)
+    "備份寫不進專案的 Backup 資料夾，直拍的片段先維持原樣": "No backup could be written to the project's Backup folder, so clips filmed upright were left as they were",
+    "{n} 個直拍片段已轉正": "{n} clip(s) filmed upright now stand upright",
+    "{n} 個調過的維持原樣（編輯 → 沒轉正的片段）": "{n} adjusted one(s) left as they were (Edit → Clips not turned upright)",
+    "沒轉正的片段": "Clips not turned upright",
+    "沒轉正的片段…": "Clips not turned upright…",
+    "所在": "Where",
+    "照原檔方向修正": "Turn as the file says",
+    "照檔案方向轉正": "Turn as the file says",
+    "全部修正": "Turn all",
 }

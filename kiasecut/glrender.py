@@ -24,7 +24,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QImage, QTransform
 
-from . import assets, camera, components, curves, fx, ghosts, gpusync, lights, livepicture, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, videoreader
+from . import assets, camera, components, curves, fx, ghosts, gpusync, lights, livepicture, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, upright, videoreader
 from .i18n import tr
 from .render import TEXT_FIELDS, US, quantize
 
@@ -1318,7 +1318,7 @@ class GLRenderer(render.Renderer):
         size = (max(2, round(w * k)), max(2, round(h * k)))
         if info.get("kind") == "video":
             long_ = info.get("duration_us") or 0
-            pic = self.video_frame(path, int(t % long_) if long_ > 0 else int(t), *size) if self.video_frame else None
+            pic = self.video_frame(upright.picture(held, path), int(t % long_) if long_ > 0 else int(t), *size) if self.video_frame else None
             if pic is None or pic.isNull():
                 return None
             if isinstance(pic, videoreader.YuvImage):          # (its colours are made now: the solid asks for the texture in the middle of drawing)
@@ -1326,7 +1326,7 @@ class GLRenderer(render.Renderer):
                 return (lambda: held), pic.width() / max(pic.height(), 1)
             return (lambda: self.gl.frame_texture(pic)), pic.width() / max(pic.height(), 1)
         try:
-            pic = self.image(path, *size)
+            pic = self.image(upright.picture(held, path), *size)
         except Exception as exc:
             self.errors.append(tr("表面圖片：{exc}").format(exc=exc))
             return None
@@ -1595,7 +1595,7 @@ class GLRenderer(render.Renderer):
                 made_of = pic.cacheKey()
             elif kind == "image":
                 pl = c.get("place") or {}
-                pic = self.image(m["path"], tw * pl.get("w", 1.0), th * pl.get("h", 1.0))
+                pic = self.image(upright.picture(m, m["path"]), tw * pl.get("w", 1.0), th * pl.get("h", 1.0))
                 if render.svgimage.is_svg(m["path"]):
                     got = self.pathfx_svg(c, m["path"], bw, bh, tw, t, fps, (W, H, ppu))
                     if got:
@@ -1603,7 +1603,7 @@ class GLRenderer(render.Renderer):
                 tex, straight = gl.picture(pic, mipmap=True)
                 made_of = pic.cacheKey()
             else:
-                pic = self.clip_video(c, m["path"], t, max(1, round(tw)), max(1, round(th)))
+                pic = self.clip_video(c, upright.picture(m, m["path"]), t, max(1, round(tw)), max(1, round(th)))
                 if pic is None:
                     return
                 tex, straight = gl.frame_texture(pic)

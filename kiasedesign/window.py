@@ -37,7 +37,7 @@ from kiasecut.ui.dockmodel import Group, Split
 from kiasecut.ui.layers import THUMB_H
 from kiasecut.ui.node_editor import NodeEditor
 
-from . import autosave, clipboard, document, freefile, kdesign, options, pastein, prefs, sysclip
+from . import autosave, clipboard, document, freefile, kdesign, options, pastein, prefs, sysclip, uprights
 from kiasecut.ui.canvas import Navigation, Tools
 
 from .canvas import PIXEL_GRID, Canvas
@@ -455,7 +455,9 @@ class DesignWindow(QMainWindow):
             doc.mark_unsaved()                               # lies, it would be removed later as an old autosave (autosave.prune)
             return self._show_new(doc)
         prefs.add_recent(path)
-        return self._show_new(Document(root, kid, path=path, kept=kept))
+        doc = self._show_new(Document(root, kid, path=path, kept=kept))
+        uprights.tell(self, root)
+        return doc
 
     def _open_free(self, path):
         """A Lunacy file (.free) opened in a tab of its own (what KiaseDesign cannot draw of it is told, and kept)."""

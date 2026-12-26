@@ -555,6 +555,12 @@ def normalize(p):
             out[f] = {"keys": [[k[0], clean(f, k[1])] + list(k[2:]) for k in v["keys"]]}
         else:
             out[f] = clean(f, v if v is not None else _DEFAULTS.get(f))
+    return _which_way(p, out)
+
+
+def _which_way(p, out):
+    """out with what p says of the way up its pictures are shown (upright.py)."""
+    out.update((k, p[k]) for k in ("turn", "as_stored") if k in p)
     return out
 
 
@@ -589,7 +595,7 @@ def at(p, t):
         elif f in ("w", "h"):
             v = round(v, 2)
         out[f] = v
-    return out
+    return _which_way(p, out)
 
 
 def size_at(p, t):
@@ -722,9 +728,8 @@ _image_sizes = {}
 def _image_size(path):
     got = _image_sizes.get(path)
     if got is None:
-        from PySide6.QtGui import QImageReader
-        sz = QImageReader(path).size()
-        got = _image_sizes[path] = (sz.width(), sz.height()) if sz.isValid() else (0, 0)
+        from . import upright
+        got = _image_sizes[path] = upright.picture_size(path) or (0, 0)
         if len(_image_sizes) > 256:
             _image_sizes.clear()
     return got
@@ -740,10 +745,11 @@ def particle_effect(p):
     e = {"id": "particles", "filter": fx.BUILTIN + PT_FILE, "enabled": True, "params": params}
     path = p.get(PT + "sprite_image")
     if isinstance(path, str) and path:
-        w, h = _image_size(path)
+        from . import upright
+        w, h = _image_size(upright.picture(p, path))
         if w and h:
             e["sources"] = {"sprite_img": {"kind": "image", "cx": 0.0, "cy": 0.0, "w": 1.0, "h": 1.0, "rotation": 0.0, "image": path,
-                                           "img_w": w, "img_h": h}}
+                                           "img_w": w, "img_h": h, **({"as_stored": True} if upright.as_stored(p) else {})}}
     return e
 
 
@@ -858,9 +864,10 @@ PICTURE_PX = 2048
 
 
 def _picture(path):
-    """A data URI of the picture file (scaled down to PICTURE_PX), or "" when it cannot be read."""
+    """A data URI of picture `path` (its name: upright.named), scaled down to PICTURE_PX, or "" when it cannot be read."""
+    from . import upright
     try:
-        key = (path, os.stat(path).st_mtime_ns)
+        key = (path, os.stat(upright.path_of(path)).st_mtime_ns)
     except OSError:
         return ""
     uri = _PICTURES.get(key)
@@ -877,7 +884,7 @@ def _picture(path):
                 im = QImage()
         else:
             from .srgb import to_srgb
-            im = to_srgb(QImage(path))
+            im = to_srgb(upright.load(path))
         if not im.isNull() and max(im.width(), im.height()) > PICTURE_PX:
             im = im.scaled(PICTURE_PX, PICTURE_PX, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         uri = ""
@@ -928,7 +935,8 @@ def _paint(p, pre, w, h, pad=0.0):
                        p.get(pre + "_color2", "#000000"))
         return "image", uri, ""
     if kind == "image" and p.get(pre + "_image"):
-        uri = _picture(p[pre + "_image"])
+        from . import upright
+        uri = _picture(upright.picture(p, p[pre + "_image"]))
         if uri:
             return kind, uri, ""
     return "solid", c, ""
