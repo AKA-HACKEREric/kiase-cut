@@ -18,7 +18,12 @@ Such a one is not deleted. It is given back to Python (setParent(None)), as exec
 and with its last name when something has it after all. So a count that is wrong costs a window its parent, never the window: it used
 to be deleted, and the end of an export, which had the only reference to a dialog exec() had given back, crashed on it.
 
+One that exec() gave back goes with its last name only when it does not hold itself - and one that connects a lambda with itself in it
+does: PySide has the lambda, the lambda the dialog. So who runs a dialog of the program's own by exec() deletes it: answer().
+
 What goes on by itself behind a closed dialog says so with keep(): a signal connected to a method of the dialog does not hold it.
+Closing the project (or the program) ends that: stop() has each of them stop its threads and waits for them - Qt ends the program
+when a thread that still runs is let go of.
 What is IN a window (a button of a dialog, an action or a submenu of a menu) goes with it: hold the window, not that alone.
 """
 import sys
@@ -30,15 +35,32 @@ from PySide6.QtWidgets import QApplication, QDialog, QMenu
 SWEEP_MS = 20_000
 RAN = "kcRan"                   # the property of a menu that was run by exec()
 PROBE = "kcProbe"               # the name of the menu a sweep measures with
+STOP_MS = 15_000                # how long stop_behind() waits for a thread it told to stop (most look every few tenths of a second)
 _kept = {}                      # keep()'s: {id: the window}
 
 
+def answer(dlg, read):
+    """Run dlg by exec() for its answer: read(dlg) when it was accepted, None when not. The dialog is deleted after that."""
+    try:
+        return read(dlg) if dlg.exec() == QDialog.Accepted else None
+    finally:
+        dlg.deleteLater()
+
+
 def keep(w):
-    """Window w stays until it is deleted (deleteLater), whoever else has it: it is closed or hidden, and not done yet."""
+    """Window w stays until it is deleted (deleteLater), whoever else has it: it is closed or hidden, and not done yet. Its
+    stop_behind() ends what it does, its threads waited for (no longer than STOP_MS), and then deletes it."""
     key = id(w)
     if key not in _kept:
         _kept[key] = w
         w.destroyed.connect(lambda *_: _kept.pop(key, None))
+
+
+def stop(win):
+    """The project of window win closes, or the program: what goes on behind win's dialogs was for that project."""
+    for w in list(_kept.values()):
+        if shiboken6.isValid(w) and w.parent() is win:
+            w.stop_behind()
 
 
 def candidates():

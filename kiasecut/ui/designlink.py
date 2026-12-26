@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QListWidg
 from .. import edit
 from ..i18n import tr
 from ..importers import kdesign
-from . import ask
+from . import ask, closedwindows
 
 DEBOUNCE = 400                         # ms a changed file is waited on before it is read (a save writes, then renames)
 THUMB = 160                            # the picker's pictures, their longer side in px
@@ -81,8 +81,7 @@ class ArtboardPicker(QDialog):
 
 def pick_artboards(parent, doc, one=False):
     """The artboards the user picks of file doc ([] when they back out)."""
-    dlg = ArtboardPicker(parent, doc, one)
-    return dlg.chosen() if dlg.exec() == QDialog.Accepted else []
+    return closedwindows.answer(ArtboardPicker(parent, doc, one), lambda d: d.chosen()) or []
 
 
 class DesignLinks(QObject):

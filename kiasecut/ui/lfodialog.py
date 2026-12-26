@@ -15,7 +15,7 @@ from .. import theme
 from .. import lfo, mapping
 from ..i18n import N_, tr
 from . import mapdialog
-from . import icons, inertia, viewglide, wheel
+from . import closedwindows, icons, inertia, viewglide, wheel
 from .curvefield import CurveField
 from .mapdialog import spin
 from .menukeys import Menu
@@ -783,7 +783,7 @@ def ask_lfo_each(parent, title, specs, note="", clip=False, **around):
     except the fields the user changed in the dialog. around: LfoDialog's live, seconds, now, transport, beats, controls, by."""
     d = LfoDialog(parent, title, specs[0], note, clip, specs, **around)
     d.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
-    return d.specs() if d.exec() == QDialog.Accepted else None
+    return closedwindows.answer(d, lambda d: d.specs())
 
 
 def ask_lfo(parent, title, s=None, note="", clip=False, **around):

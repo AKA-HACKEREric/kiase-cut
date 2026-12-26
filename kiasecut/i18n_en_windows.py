@@ -1856,7 +1856,12 @@ TEXTS = {
     "模型會在背景繼續下載，可以在「設定 ▸ 下載」看進度。下載好之後會自動開始辨識，做好的字幕會放到時間軸上。":
         "The model keeps downloading in the background; see its progress in Settings ▸ Downloads. Once it is done, recognition starts by itself and the subtitles are put on the timeline.",
     "自動字幕失敗：{e}": "Auto subtitles failed: {e}",
-    "自動字幕做好了，但已經不在原本的時間線上，沒有放進去": "Auto subtitles are done, but you have left that timeline, so they were not added",
+    "自動字幕做好了，但原本的時間線已經不在，沒有放進去": "Auto subtitles are done, but their timeline is gone, so they were not added",
+    "自動字幕做好了，放在「{name}」裡": "Auto subtitles are done: they are in “{name}”",
+    "已經有一個自動字幕在背景進行：{state}": "Auto subtitles are already under way in the background: {state}",
+    "自動字幕停止了": "Auto subtitles stopped",
+    "繼續": "Keep going",
+    "要辨識的片段已經不在了": "The clips to listen to are gone",
     "關掉這個視窗，下載好之後自動開始辨識；進度在「設定 ▸ 下載」": "Close this window; recognition starts once the download is done. Progress is in Settings ▸ Downloads",
     # 字幕列表 (ui/subtitle_list.py, subtitles.py)
     "字幕列表": "Subtitle list",

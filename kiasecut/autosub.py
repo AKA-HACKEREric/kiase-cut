@@ -324,16 +324,25 @@ def recognise(wav, model, lang, cancelled=None, prompt="", vad=False, progress=N
         return lines_of(parse_srt(f.read(), raw=True))
 
 
-def _decode(path, stream):
+def _decode(path, stream, cancelled=None):
     """The whole sound stream as 16 kHz mono int16, and the time its first sample is at."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise AutoSubError(tr("找不到 ffmpeg"))
-    r = subprocess.run([ffmpeg, "-v", "error", "-i", path, "-map", f"0:a:{stream}", "-vn", "-ac", "1", "-ar", str(RATE),
-                        "-f", "s16le", "-"], capture_output=True, timeout=6 * 3600, creationflags=NO_WINDOW)
-    if r.returncode != 0 and not r.stdout:
-        raise AutoSubError(r.stderr.decode(errors="replace").strip()[-300:] or tr("讀不到聲音"))
-    return np.frombuffer(r.stdout, np.int16), media_start(path, stream)
+    proc = subprocess.Popen([ffmpeg, "-v", "error", "-i", path, "-map", f"0:a:{stream}", "-vn", "-ac", "1", "-ar", str(RATE),
+                             "-f", "s16le", "-"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+    while True:
+        try:
+            sound, said = proc.communicate(timeout=0.3)
+            break
+        except subprocess.TimeoutExpired:                # (hours of sound take a while)
+            if cancelled and cancelled():
+                proc.kill()
+                proc.communicate()
+                raise Cancelled(tr("已取消"))
+    if proc.returncode != 0 and not sound:
+        raise AutoSubError(said.decode(errors="replace").strip()[-300:] or tr("讀不到聲音"))
+    return np.frombuffer(sound, np.int16), media_start(path, stream)
 
 
 def mix_wav(clips, stream, dst, cancelled=None):
@@ -349,7 +358,7 @@ def mix_wav(clips, stream, dst, cancelled=None):
         path = c["media"]["path"]
         n = stream if stream < max(len(audio_streams(path)), 1) else 0     # (a file with fewer sounds: its first)
         if (path, n) not in whole:
-            whole[path, n] = _decode(path, n)
+            whole[path, n] = _decode(path, n, cancelled)
         pcm, lead = whole[path, n]
         speed = float(c.get("speed") or 1.0) or 1.0
         n_out = round(c["duration_us"] / US * RATE)

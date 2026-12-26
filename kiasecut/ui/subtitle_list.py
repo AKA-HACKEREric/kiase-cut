@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
 
 from .. import autosub, edit, subtitles, theme
 from ..i18n import N_, tr
+from . import closedwindows
 
 US = 1_000_000
 ID = Qt.UserRole
@@ -589,10 +590,11 @@ class SubtitleList(QWidget):
             return
         sel = self.selected_ids()
         dlg = RegroupDialog(self, len(sel) > 1)
-        if dlg.exec() != QDialog.Accepted:
+        got = closedwindows.answer(dlg, lambda d: (d.scope.currentData(), d.chars.value(), round(d.pause.value() * US)))
+        if got is None:
             return
-        ids = sel if dlg.scope.currentData() else [c["id"] for c in self.clips]
-        self._run(N_("重新斷句"), subtitles.regroup, ids, dlg.chars.value(), round(dlg.pause.value() * US))
+        only, chars, pause = got
+        self._run(N_("重新斷句"), subtitles.regroup, sel if only else [c["id"] for c in self.clips], chars, pause)
 
     # -- find / replace -------------------------------------------------------------------------
     def find_next(self):

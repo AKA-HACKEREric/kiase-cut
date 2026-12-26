@@ -14,6 +14,7 @@ from .. import build, gpu, pathfollow, project, relink, renderexport, soundmeter
 from ..client import EngineClient
 from ..i18n import tr
 from ..session import OPEN_PREFIX
+from . import closedwindows
 from .export_dialog import ExportDialog, ExportProgress, InputLock, QUALITY
 from .still_dialog import StillDialog
 from .timeline import clock_code, US
@@ -371,10 +372,10 @@ class ExportWindow:
         names = renderexport.still_names([name for name, _comp, _clip in items])
         sizes = {(comp["width"], comp["height"]) for _name, comp, _clip in items}
         dlg = StillDialog(self, folder, *(next(iter(sizes)) if len(sizes) == 1 else (0, 0)), last, batch=names)
-        if dlg.exec() != QDialog.Accepted:
+        got = closedwindows.answer(dlg, lambda d: (d.title, *d.options()))
+        if got is None:
             return
-        out, _size, alpha, bg, quality, st = dlg.options()
-        title = dlg.title                                 # (asked now: the dialog may be gone when the pictures are done)
+        title, out, _size, alpha, bg, quality, st = got
         if not out:
             return
         outs = [os.path.join(out, name + st["format"]) for name in names]
@@ -448,16 +449,17 @@ class ExportWindow:
         except (TypeError, ValueError):
             last = {}
         dlg = NodeExportDialog(self, ed, os.path.join(folder, name), last)
-        if dlg.exec() != QDialog.Accepted:
+        got = closedwindows.answer(dlg, lambda d: (d.title, d.options(), d.remembered()))
+        if got is None:
             return
-        opts = dlg.options()
+        title, opts, spec = got
         out = opts.pop("path")
         if not out:
             return
-        if os.path.exists(out) and QMessageBox.question(self, dlg.title, tr("「{name}」已經存在，要覆蓋嗎？").format(name=os.path.basename(out)),
+        if os.path.exists(out) and QMessageBox.question(self, title, tr("「{name}」已經存在，要覆蓋嗎？").format(name=os.path.basename(out)),
                                                         QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
-        self.settings().setValue("node_export_spec", json.dumps(dlg.remembered()))
+        self.settings().setValue("node_export_spec", json.dumps(spec))
         os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -486,10 +488,10 @@ class ExportWindow:
         except (TypeError, ValueError):
             last = {}
         dlg = StillDialog(self, os.path.join(folder, f"{name} {stamp}.png"), view["width"], view["height"], last)
-        if dlg.exec() != QDialog.Accepted:
+        got = closedwindows.answer(dlg, lambda d: (d.title, *d.options()))
+        if got is None:
             return
-        out, size, alpha, bg, quality, st = dlg.options()
-        title = dlg.title
+        title, out, size, alpha, bg, quality, st = got
         if not out:
             return
         self.settings().setValue("still_spec", json.dumps(st))
