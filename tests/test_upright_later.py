@@ -58,6 +58,59 @@ class Case(windows.Case):
         return project.link(p)
 
 
+class WrittenDown(Case):
+    def silent(self):
+        """A project of this format whose media say nothing of a turn, as the importers made them."""
+        p = project.new(files.W, files.H, 10)
+        for i, (path, size) in enumerate(((self.flat, UP), (self.video, UP), (self.plain, UP))):
+            c = library.place_item(p, {"kind": "video" if path.endswith(".mp4") else "image", "name": str(i), "path": path, "width": size[0], "height": size[1],
+                                       "turn": 0, "duration_us": 3 * S}, None, i * 3 * S)
+            c["media"].pop("turn", None)
+        project.refresh_duration(p)
+        return project.link(p)
+
+    def saved(self, p, name):
+        path = f"{self.tmp}/{name}/{name}.kiasecut.json"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        project.save(p, path)
+        Case.setUp(self)                                             # (nothing is remembered but what the file says)
+        return path
+
+    def test_imported_before(self):
+        """One that is no turned one is not written into a file by reading it; what was seen is remembered beside it."""
+        path = self.saved(self.silent(), "silent")
+        asked = self.asked()
+        p = project.load(path)
+        self.assertEqual(sorted(asked), sorted([self.flat, self.video]))
+        self.assertEqual((project.turned.up, project.turned.kept), ([], []))
+        self.assertEqual([c["media"].get("turn") for c in sorted(project.all_clips(p), key=lambda c: c["start_us"])], [None, 90, None])
+        self.restarted()
+        asked.clear()
+        project.load(path)
+        self.assertEqual(asked, [])
+
+    def test_other_programs_timelines(self):
+        clip = lambda path, at: {"kind": "video", "path": path, "start_us": at, "duration_us": S, "source_start_us": 0}
+        tl = {"width": 320, "height": 180, "fps": 10, "tracks": [{"kind": "video", "clips": [clip(self.video, 0), clip(self.flat, S), clip(self.photo, 2 * S)]}]}
+        p, _said = interchange.to_project(tl)
+        got = [c["media"] for c in sorted(project.all_clips(p), key=lambda c: c["start_us"])]
+        self.assertEqual([(m["width"], m["height"], m["turn"]) for m in got], [(*UP, 90), (*UP, 0), (*UP, 90)])
+
+    def test_a_jianying_draft(self):
+        seg = lambda mid, at: {"material_id": mid, "target_timerange": {"start": at, "duration": S}, "source_timerange": {"start": 0, "duration": S}}
+        videos = [{"id": k, "type": "video", "width": UP[0], "height": UP[1], "duration": 3 * S, "path": path} for k, path in (("a", self.flat), ("b", self.video))]
+        path = f"{self.tmp}/draft_content.json"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"canvas_config": {"width": 320, "height": 180}, "duration": 2 * S, "materials": {"videos": videos},
+                       "tracks": [{"type": "video", "segments": [seg("a", 0), seg("b", S)]}]}, fh)
+        p, _said = jianying.import_draft(path)
+        self.assertEqual([c["media"]["turn"] for c in sorted(project.all_clips(p), key=lambda c: c["start_us"])], [0, 90])
+        path = self.saved(p, "draft")
+        asked = self.asked()
+        project.load(path)
+        self.assertEqual((asked, project.turned.up, project.turned.kept), ([], [], []), "the file says it")
+
+
 class Remembered(Case):
     def old(self, name):
         p = project.new(files.W, files.H, 10)

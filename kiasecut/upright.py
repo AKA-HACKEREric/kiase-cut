@@ -356,6 +356,11 @@ class Plan:
         """Whether there is something to tell: a clip that is put upright, or that keeps its look."""
         return bool(self.up or self.kept)
 
+    def note(self, holder, new):
+        """What is known of holder's file, and nothing to tell of (left out when it says so already)."""
+        if any(k not in holder or holder[k] != v for k, v in new.items()):
+            self._quiet.append((holder, new))
+
     @property
     def pending(self):
         """Whether there is something to write down, told or not: that a file is no turned one is known now, too. (Left out, such a
@@ -376,10 +381,10 @@ class Plan:
         return self
 
 
-def plan(p, old=False, only=None, keep_all=False):
+def plan(p, old=False, only=None, keep_all=False, imported=False):
     """The Plan for project p. old: it was saved by a program that did not look at turns (project.UPRIGHT_READER), so what does not
     say is what such a program put in; else only what a size betrays is. only: the ids of the clips to look at (else all of it).
-    keep_all: every clip keeps its look, adjusted or not."""
+    keep_all: every clip keeps its look, adjusted or not. imported: p was just made (imported), so one that is not turned is noted too."""
     from . import project
     out = Plan()
     clips = [c for c in project.all_clips(p) if only is None or c["id"] in only]
@@ -408,15 +413,15 @@ def plan(p, old=False, only=None, keep_all=False):
         was_old = old or "turn" in m
         if got is None:
             if was_old:
-                out._quiet.append((m, {"turn": None}))
+                out.note(m, {"turn": None})
             continue
         turn, stored = got
         up, now = size(*stored, turn), (m.get("width"), m.get("height"))
         if not turn or (now == up and (video or not was_old)):
             # (nothing to turn; put in upright; a video that has its upright size - 剪映's drafts say that one, and upside down it is the
             # same - was always shown right, for ffmpeg turned it)
-            if turn or was_old:                          # (a file of this format is not changed by being read)
-                out._quiet.append((m, {"turn": turn}))
+            if turn or was_old or imported:              # (a file of this format is not changed by being read)
+                out.note(m, {"turn": turn})
         elif now in (stored, up) and not keep_all and facts.untouched(c):
             out._turned.append((m, {"turn": turn, "width": up[0], "height": up[1]}))
             out.up.append(c["id"])
@@ -426,13 +431,13 @@ def plan(p, old=False, only=None, keep_all=False):
     for c, h, path, video in others + shared:
         got = seen.get((path, video))
         if got is None:
-            out._quiet.append((h, {"turn": None}))
+            out.note(h, {"turn": None})
         elif got[0]:
             out._turned.append((h, {"turn": got[0], "as_stored": True}))
             if c is not None and c["id"] not in out.kept and c["id"] not in out.up:
                 out.kept.append(c["id"])
         elif "turn" in h:
-            out._quiet.append((h, {"turn": 0}))
+            out.note(h, {"turn": 0})
     return out
 
 
@@ -454,6 +459,14 @@ def look_over(p, clips):
     got = plan(p, only=ids).apply()
     if got:
         last = got
+
+
+def imported(p):
+    """Project p was just made of another program's timeline: its media say how their files are turned, so that nobody asks ffprobe about
+    all of them each time it is opened. What there is to tell of (a Plan) is left for when it is opened."""
+    for holder, new in plan(p, imported=True)._quiet:
+        holder.update(new)
+    return p
 
 
 def waiting(p):
