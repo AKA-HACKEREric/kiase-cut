@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 from PySide6.QtGui import QGuiApplication, QImage  # noqa: E402
 
-from kiasecut import fx, glrender, gpu, project, renderexport, videoreader  # noqa: E402
+from kiasecut import fx, glrender, gpu, project, renderexport, sysmem, tween, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
 
 APP = QGuiApplication.instance() or QGuiApplication([])
@@ -30,6 +30,18 @@ MARKED = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range
 LOSSLESS = {"crf": 0, "preset": "ultrafast"}
 
 
+BACK = {"points": [[0, -1.0], [1, -1.0]], "reverse": True}
+
+
+def mlt_works():
+    try:
+        from kiasecut.mltlib import Mlt
+        Mlt()
+        return True
+    except Exception:
+        return False
+
+
 def planes(path, frames=None):
     """[(Y, UV)] of the file's frames, as they are in it."""
     raw = subprocess.run([find_ffmpeg(), "-v", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "nv12", "-"], capture_output=True, timeout=60).stdout
@@ -39,11 +51,13 @@ def planes(path, frames=None):
 
 @unittest.skipUnless(find_ffmpeg() and HAVE_GL, "needs ffmpeg and OpenGL 3.3")
 class ExportCase(unittest.TestCase):
+    MLT = False                      # whether the engine is there, which gives the first picture after a jump
+
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp()
         cls.addClassCleanup(shutil.rmtree, cls.dir, ignore_errors=True)
-        for target, name, value in ((videoreader, "ENGINE", False), (renderexport.mltlib, "ENABLED", False), (gpu, "nvenc_for", lambda *a, **k: False)):
+        for target, name, value in ((videoreader, "ENGINE", cls.MLT), (renderexport.mltlib, "ENABLED", cls.MLT), (gpu, "nvenc_for", lambda *a, **k: False)):
             p = mock.patch.object(target, name, value)
             p.start()
             cls.addClassCleanup(p.stop)
@@ -88,17 +102,23 @@ class SamePicturesTests(ExportCase):
     average, of the difference and of the colour, does not move. A layer made smaller is sharpened on the way, which takes that 1 further in
     a few places: there it is 2 pixels in 1000 that may be more than 2 apart."""
 
+    # how far apart: (the most, how many of a frame's values may be more than 2 apart, the average)
+    APART = {False: (1, 0, 0.02),
+             True: (12, 0.002, 0.1),                 # layers, some made smaller
+             "mixed": (12, 0.002, 0.4),              # 補格: two pictures mixed as YUV, or as RGB (where a strong colour is cut off first)
+             "scaled": (255, 0.03, 0.4)}             # a picture the MLT engine made smaller itself
+
     def same(self, a, b, layers=False, off=0.03):
-        """a, b: arrays of one frame; layers: some are made smaller; off: how much brighter or more coloured one may be."""
+        """a, b: arrays of one frame; layers: which of APART; off: how much brighter or more coloured one may be
+        (mixed: half of one picture and half of the other is often a half value, which OpenCV rounds up: 0.25 of it on average, as YUV here
+        and as RGB there)."""
         d = a.astype(np.float32) - b
-        if layers:
-            self.assertLessEqual(float((np.abs(d) > 2).mean()), 0.002)
-            self.assertLessEqual(float(np.abs(d).max()), 12)
-        else:
-            self.assertLessEqual(float(np.abs(d).max()), 1)
-        self.assertLessEqual(float(np.abs(d).mean()), 0.1 if layers else 0.02)
+        most, far, mean = SamePicturesTests.APART[layers]
+        self.assertLessEqual(float(np.abs(d).max()), most)
+        self.assertLessEqual(float((np.abs(d) > 2).mean()), far)
+        self.assertLessEqual(float(np.abs(d).mean()), mean)
         for channel in range(d.shape[-1]):
-            self.assertLessEqual(abs(float(d[..., channel].mean())), off, f"channel {channel}")
+            self.assertLessEqual(abs(float(d[..., channel].mean())), 0.3 if layers == "mixed" else off, f"channel {channel}")
 
     def compare(self, proj, frames, layers=False):
         (new, kinds), (old, before) = self.export(proj, frames, "new.mp4"), self.export(proj, frames, "old.mp4", yuv=False)
@@ -118,6 +138,9 @@ class SamePicturesTests(ExportCase):
         small = dict(transform={"x": 0.2, "y": -0.1, "scale": 0.5, "rotation": 20.0, "opacity": 0.8})
         fx_clip = self.clip(0, self.colour, 0, 24, 5, effects=[{"id": "e1", "filter": "builtin:blur", "params": {}, "enabled": True}])
         self.compare(self.project([fx_clip], [self.clip(1, self.other, 4, 20, 3, **small)]), 24, layers=True)
+
+    def test_backwards_and_slowly(self):
+        self.compare(self.project([self.clip(0, self.colour, 0, 15, 20, speed_curve=BACK), self.clip(1, self.other, 15, 15, 30, speed=0.1, frame_interp="blend")]), 30, "mixed")
 
     def test_transparent(self):
         """A transparent PNG sequence: the alpha to the very value, the colours by as much as is seen of them (a file holds them divided
@@ -149,6 +172,53 @@ class SamePicturesTests(ExportCase):
         for i, (a, b) in enumerate(zip(*shots)):
             with self.subTest(frame=i):
                 self.same(a, b)
+
+
+@unittest.skipUnless(mlt_works(), "no MLT")
+class WithMltTests(ExportCase):
+    """With the engine there: it gives the first picture after each jump, the streams the others. The same export as without it."""
+    MLT = True
+
+    def both(self, proj, frames, layers=False, first=()):
+        """How often the engine was asked. first: the frames on which a layer made smaller begins (that picture the engine makes smaller)."""
+        from kiasecut import client
+        asked, real = [], client.EngineClient.media_frame
+
+        def media_frame(engine, *a):
+            asked.append(a[1])
+            return real(engine, *a)
+        with mock.patch.object(client.EngineClient, "media_frame", media_frame):
+            a = planes(self.export(proj, frames, "with.mp4")[0])
+        with mock.patch.object(videoreader, "ENGINE", False), mock.patch.object(renderexport.mltlib, "ENABLED", False):
+            b = planes(self.export(proj, frames, "without.mp4")[0])
+        self.assertEqual((len(a), len(b)), (frames, frames))
+        for i, ((y, c), (y2, c2)) in enumerate(zip(a, b)):
+            with self.subTest(frame=i):
+                kind = "scaled" if i in first else layers
+                SamePicturesTests.same(self, y[..., None], y2[..., None], kind)
+                SamePicturesTests.same(self, c, c2, kind)
+        return len(asked)
+
+    def test_cuts(self):
+        """The engine is asked for each clip's first picture (the third's is far from where the first one ended)."""
+        n = self.both(self.project([self.clip(0, self.colour, 0, 12, 60), self.clip(1, self.other, 12, 12, 40), self.clip(2, self.colour, 24, 12, 5)]), 36)
+        self.assertEqual(n, 3)
+
+    def test_effects_and_layers(self):
+        small = dict(transform={"x": 0.2, "y": -0.1, "scale": 0.5, "rotation": 20.0, "opacity": 0.8})
+        fx_clip = self.clip(0, self.colour, 0, 12, 5, effects=[{"id": "e1", "filter": "builtin:blur", "params": {}, "enabled": True}])
+        self.assertGreater(self.both(self.project([fx_clip], [self.clip(1, self.other, 4, 8, 3, **small)]), 12, True, first=(4,)), 0)
+
+    def test_backwards(self):
+        self.assertGreater(self.both(self.project([self.clip(0, self.colour, 0, 20, 20, speed_curve=BACK)]), 20), 0)
+
+    def test_very_slow(self):
+        """The engine once, for the first picture; the stream after it stays."""
+        self.assertLessEqual(self.both(self.project([self.clip(0, self.colour, 0, 60, 20, speed=0.05, frame_interp="blend")]), 60, "mixed"), 2)
+
+    def test_backwards_no_more_streams(self):
+        counts, started = StreamTests.streams(self, self.project([self.clip(0, self.colour, 0, 40, 20, speed_curve=BACK)]), 40)
+        self.assertLessEqual((max(counts), started), (2, 2))
 
 
 class GreyTests(ExportCase):
@@ -201,6 +271,36 @@ class StreamTests(ExportCase):
         counts, started = self.streams(self.project(clips), 100)
         self.assertEqual((max(counts), started), (2, 5))
         self.assertEqual(counts[19 + videoreader.IDLE_FRAMES + 1], 1)
+
+    def test_backwards_a_stretch_is_read_by_one_stream(self):
+        """The frames of a stretch are read forwards, all for the first frame shown of it: each had a stream of its own, all open at once
+        (a second and more of 1080p is a hundred of them)."""
+        counts, started = self.streams(self.project([self.clip(0, self.colour, 0, 40, 20, speed_curve=BACK)]), 40)
+        self.assertLessEqual(started, 2)
+        self.assertLessEqual(max(counts), 2)
+
+    def test_backwards_stretch_after_stretch(self):
+        """No more is kept than fits: the next stretch, further back, is another stream, and the one before it is closed."""
+        with mock.patch.object(tween.Frames, "back_count", lambda *a: 8):
+            counts, started = self.streams(self.project([self.clip(0, self.colour, 0, 60, 10, speed_curve=BACK)]), 60)
+        self.assertLessEqual(started, 60 // 8 + 2)
+        self.assertLessEqual(max(counts), 4)
+
+    def test_very_slow_the_stream_stays(self):
+        """A frame of the file for 20 of the export (and for 100): between them its picture is kept, nothing is read, and the stream was
+        closed as one that nobody needs."""
+        for speed, frames in ((0.05, 90), (0.01, 230)):
+            for interp in ("nearest", "blend"):
+                with self.subTest(speed=speed, interp=interp):
+                    clip = self.clip(0, self.colour, 0, frames, 5, speed=speed, frame_interp=interp)
+                    self.assertEqual(self.streams(self.project([clip]), frames)[1], 1)
+
+    def test_never_more_than_so_many(self):
+        """Whatever asks for them: 40 layers have 24 at most, and short of memory six."""
+        p = self.project(*[[self.clip(i, self.colour if i % 2 else self.other, 0, 2, 2 * i)] for i in range(40)])
+        for low, most in ((False, videoreader.MOST_STREAMS), (True, videoreader.MAX_STREAMS)):
+            with self.subTest(low=low), mock.patch.object(sysmem, "available", lambda: ((500 if low else 8000) << 20, 16 << 30)):
+                self.assertEqual(max(self.streams(p, 2)[0]), most)
 
     def test_taking_turns_starts_nothing_again(self):
         """Three videos shown in turn, 2 frames each, all running on: each keeps its stream."""

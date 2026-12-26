@@ -60,7 +60,7 @@ import time
 
 from PySide6.QtGui import QImage
 
-from . import gpu, mltlib, proxies, scrub, upright
+from . import gpu, mltlib, proxies, scrub, sysmem, upright
 from .build import find_ffmpeg, find_ffprobe
 
 US = 1_000_000
@@ -68,6 +68,8 @@ STALL_S = 20.0                # ffmpeg sending no picture this long is taken as 
 AHEAD_S = 2.0                 # a request this far after the stream's position reads on to it
 FOLLOW_S = 0.5                # a request this soon after an earlier one (same file) starts a stream
 MAX_STREAMS = 6
+MOST_STREAMS = 24             # an export opens as many as there are videos on top of each other, up to this
+ROOM_BYTES = 1 << 30          # ... and no more than MAX_STREAMS with less memory than this left in the system
 ENGINE = mltlib.ENABLED                 # (without the MLT engine a jump starts a stream too)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PIPE_SIZE = 1031 if sys.platform.startswith(("linux", "android")) else 0          # (fcntl's F_SETPIPE_SZ)
@@ -341,6 +343,7 @@ class Stream:
         self.used = 0
         self.ahead = collections.deque()     # pictures read ahead of index, not looked at yet
         self.read_in = -1                    # the frame (Readers.frame) it was last read for
+        self.held = -1                       # the frame at which it was last known that its clip will read on, though it read nothing (showing)
         self.ended = False                   # ffmpeg sent its last frame (what it sent may still be in ahead)
         self.stalled = False                 # ffmpeg sent nothing for STALL_S
         self.depth = PUMP_AHEAD              # how many the thread keeps waiting
@@ -437,6 +440,10 @@ class Stream:
             img = self.ahead.popleft()
             self.cv.notify_all()
             return img
+
+    def wanted(self):
+        """The last frame (Readers.frame) that had a use for it."""
+        return max(self.read_in, self.held)
 
     def index_of(self, us):
         return math.floor(us * self.fps / US + 1e-3) - self.first
@@ -672,8 +679,15 @@ class Readers:
         another - the first frames took 250 - 500 ms)."""
         self.frame += 1
         if self.lean:
-            for s in [s for s in self.streams if self.frame - s.read_in > IDLE_FRAMES]:
+            for s in [s for s in self.streams if self.frame - s.wanted() > IDLE_FRAMES]:
                 self._drop(s)
+
+    def showing(self, path, us):
+        """A clip shows source time us of the file in this frame, whether or not it reads a picture for it: played slowly, one is kept for
+        many frames (tween.Frames), and its stream is to be there for the next one."""
+        for s in self.streams:
+            if s.path == path and 0 <= s.index - s.index_of(us) <= 1:            # (at that picture, or at the one it is mixed with)
+                s.held = self.frame
 
     @staticmethod
     def _inside(path, us, look=False):
@@ -702,8 +716,9 @@ class Readers:
             us = self._inside(path, us, look=True)           # (it holds the last picture: no other is started for the same)
         for s in mine:
             i = s.index_of(us)
-            if self.frame and s.read_in == self.frame and i > s.index:
-                continue                             # (another clip's, this frame)
+            if self.frame and s.read_in == self.frame and i > s.index + 1:
+                continue                             # (another clip's, this frame. The very next picture is not: a clip played backwards reads
+                #                                      a stretch forwards at once, and 補格 two pictures)
             if s.index <= i <= s.index + AHEAD_S * s.fps and (s.index >= 0 or i >= 0):
                 if best is None or i - s.index < best[1] - best[0].index:
                     best = (s, i)
@@ -901,11 +916,15 @@ class Readers:
         self.streams.remove(s)
 
     def _room(self):
-        """Room for one more stream: those used longest ago go, but when lean none that this frame or the last one was made with."""
+        """Room for one more stream: those used longest ago go, but when lean none that this frame or the last one was made with, unless
+        there are MOST_STREAMS or the system is short of memory (the export goes on, slowly)."""
         while len(self.streams) >= MAX_STREAMS:
-            idle = [s for s in self.streams if self.frame - s.read_in > 1] if self.lean else self.streams
+            idle = [s for s in self.streams if self.frame - s.wanted() > 1] if self.lean else self.streams
             if not idle:
-                return
+                free = sysmem.available()
+                if len(self.streams) < MOST_STREAMS and (free is None or free[0] >= ROOM_BYTES):
+                    return
+                idle = self.streams
             self._drop(min(idle, key=lambda s: s.used))
 
     def _start(self, path, us, w, h, inf, yuv=None):
