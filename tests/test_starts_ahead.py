@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 from PySide6.QtGui import QGuiApplication, QImage  # noqa: E402
 
-from kiasecut import edit, project, render, renderexport, startsahead, sysmem, transitions, videoreader  # noqa: E402
+from kiasecut import edit, project, render, renderexport, startsahead, sysmem, transitions, upright, videoreader  # noqa: E402
 from tests import test_export_yuv as yuv  # noqa: E402
 
 APP = QGuiApplication.instance() or QGuiApplication([])
@@ -100,6 +100,8 @@ class PlanTests(unittest.TestCase):
         """Cut in two and left there, or a few frames taken out: the stream reads on, no other is opened. (A second taken out: it would read
         as long over that as a new one takes to open.)"""
         self.check(made([clip("a", "x", 0, 20, 5), clip("b", "x", 20, 20, 5 + 20 / 30), clip("c", "x", 40, 20, 5 + 48 / 30), clip("d", "x", 60, 20, 5 + 98 / 30)]), 80, [60])
+        # so long after it that its stream is closed
+        self.check(made([clip("a", "x", 0, 20, 5), clip("b", "x", 20 + videoreader.IDLE_FRAMES + 5, 10, 5 + 20 / 30)]), 50, [videoreader.IDLE_FRAMES + 25])
         # shown at another size, or while the first is still there: another one
         small = {"x": 0.0, "y": 0.0, "scale": 0.4, "rotation": 0.0, "opacity": 1.0}
         self.check(made([clip("a", "x", 0, 20, 5), clip("b", "x", 20, 20, 5 + 20 / 30, transform=small)]), 40, [20])
@@ -109,6 +111,33 @@ class PlanTests(unittest.TestCase):
         p = made([clip("a", "x", 0, 40, 5)], [clip("b", "y", 15, 10, 9)], [clip("c", "z", 15, 10, 9)], [clip("d", "w", 15, 10, 9)])
         p["tracks"][2]["hidden"] = True
         self.check(p, 40, [15, 15])
+        p = made([clip("a", "x", 0, 40, 5)], [clip("b", "y", 15, 10, 9)], [clip("c", "z", 15, 10, 9)], [clip("d", "w", 15, 10, 9, matte_only=True)])
+        p["tracks"][2]["kind"] = "audio"
+        self.check(p, 40, [15])
+        p["missing"] = ["y"]
+        self.check(p, 40, [])
+        # (one a component shows in place of its own picture: which one, the renderer finds out)
+        said = lambda **more: [s.path for s in startsahead.StartsAhead().coming(made([clip("a", "x", 5, 10, 9, **more)]), 0, 10, 1.0)]
+        self.assertEqual((said(), said(asset="logo")), (["x"], []))
+
+    def test_the_next_one_first(self):
+        p = made([clip("a", "x", 0, 20, 5), clip("b", "y", 20, 20, 9)], [clip("c", "z", 15, 20, 9)], [clip("d", "w", 18, 20, 9)])
+        self.assertEqual([s.path for s in startsahead.StartsAhead().coming(p, 10, 12, 1.0)], ["z", "w", "y"])
+
+    def test_the_project_was_edited(self):
+        """The preview hands over another view after every edit: nothing of the one before it is said."""
+        plan, was = startsahead.StartsAhead(), [clip("a", "x", 0, 20, 5), clip("b", "y", 20, 20, 9)]
+        self.assertEqual([(s.frame, s.path) for s in plan.coming(made(was), 5, 30, 1.0)], [(20, "y")])
+        now = made([was[0], clip("b", "y", 24, 16, 30)], [clip("c", "z", 30, 10, 2)])
+        self.assertEqual([(s.frame, s.path, round(s.us / S)) for s in plan.coming(now, 5, 30, 1.0)], [(24, "y", 30), (30, "z", 2)])
+
+    def test_shown_as_it_is_stored(self):
+        """維持原樣: a phone's video is read under a name of its own, on its side as it is in the file."""
+        stored = clip("b", "y.mp4", 20, 20, 9)
+        stored["media"].update(turn=90, as_stored=True)
+        p = made([clip("a", "x", 0, 20, 5), stored])
+        self.check(p, 40, [20])
+        self.assertEqual([s.path for s in startsahead.StartsAhead().coming(p, 15, 10, 1.0)], [upright.named("y.mp4", True)])
 
     def test_speed_and_a_curve(self):
         curve = {"points": [[0, 1.0], [0.5, 3.0], [1, 0.5]]}
@@ -128,6 +157,14 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([(s.path, s.frame) for s in said], [("y", 20)])
         self.assertLessEqual(abs(said[0].us - first), 1.01 * S / 30)
 
+    def test_one_that_goes_on_from_a_clip_played_backwards(self):
+        """The stream of that one is at the end of the stretch it read last, not where the clip ended."""
+        back = {"points": [[0, -1.0], [1, -1.0]], "reverse": True}
+        p = made([clip("a", "x", 0, 20, 5, speed_curve=back), clip("b", "x", 20, 20, 5)])
+        a, b = p["tracks"][0]["clips"]
+        b["source_start_us"] = round(project.source_time(a, a["duration_us"]))
+        self.assertEqual([(s.path, s.frame) for s in startsahead.StartsAhead().coming(p, 10, 15, 1.0)], [("x", 20)])
+
     def test_a_transition_shows_the_next_clip_before_the_cut(self):
         for align, at in (("center", 25), ("end", 20), ("start", 30)):               # (推進: it is drawn from the first frame on)
             with self.subTest(align):
@@ -145,6 +182,21 @@ class PlanTests(unittest.TestCase):
         p = made([group("g", 15, 12, inner)])
         p["tracks"][0]["clips"][0].update(source_start_us=round(4 * S / FPS), speed=2.0)
         self.check(p, 30, [15, 18])
+        # over before its second clip begins
+        self.check(made([group("g", 15, 8, inner)]), 40, [15])
+
+    def test_groups_that_are_not_looked_into(self):
+        """Too deep, or with a time that runs by a curve: nothing is said of what is in them, rather than something wrong."""
+        said = lambda c: [s.path for s in startsahead.StartsAhead().coming(made([c]), 0, 20, 1.0)]
+
+        def deep(n):
+            c = clip("g1", "y", 0, 10, 9)
+            for i in range(n):
+                c = group(f"g{i}", 0 if i < n - 1 else 5, 10, [c])
+            return c
+        self.assertEqual((said(deep(startsahead.DEPTH)), said(deep(startsahead.DEPTH + 1))), (["y"], []))
+        curve = {"points": [[0, 1.0], [0.5, 3.0], [1, 0.5]]}
+        self.assertEqual(said(dict(deep(1), speed_curve=curve)), [])
 
     def test_very_short_clips(self):
         self.check(made([clip(f"c{i}", "xyz"[i % 3], 10 + i, 1, 20 + 9 * i) for i in range(12)]), 25, list(range(10, 22)))
@@ -161,6 +213,14 @@ class PlanTests(unittest.TestCase):
                     t[0] += 1 / FPS / pace
                     plan.look(readers, view, f, 1.0)
             self.assertIn(far[-1], (1, 2) if pace == 1 else (3, 4))
+        for pace, at, want in ((100, 0, {5, 7, 8}), (0.1, 0, {1, 2}), (1, 200, {1, 2})):       # (never more than 4 s of the timeline; slowly; a jump)
+            t = [0.0]
+            with self.subTest(pace=pace, at=at), mock.patch.object(startsahead.time, "monotonic", lambda: t[0]):
+                slow = startsahead.StartsAhead()
+                for f in range(20):
+                    t[0] += 1 / FPS / pace
+                    slow.look(readers, view, f if f < 18 else f + at, 1.0)
+                self.assertIn(far[-1], want)
         plan.look(readers, view, 59, 1.0, until=60)             # (nothing past the last frame wanted)
         self.assertEqual(far[-1], 1)
         plan.look(readers, view, 59, 1.0, until=60, kept=lambda f: f == 60)           # (a picture of the RAM preview: no video is read)
@@ -369,6 +429,239 @@ class ReadersTests(StreamCase):
             self.assertEqual(after(0.9), ([], 0))
             self.assertEqual(after(8.0, 4.0), ([], 0))
             self.assertEqual(after(8.0, 2.0), (near[:4], 4))
+
+    def test_with_little_left_of_a_small_memory(self):
+        """0.9 of 8 GB is not short of memory by the share of it, and still too little for four of an export's: none waits, as it says."""
+        for lean, most in ((True, 0), (False, 1)):
+            r = self.readers(preview=not lean)
+            r.lean = lean
+            with self.subTest(lean=lean), mock.patch.object(sysmem, "available", lambda: (int(0.9 * 2 ** 30), 8 << 30)):
+                r.next_frame()
+                r.expect([self.at(k) for k in range(6)])
+                self.assertEqual(len(r.opening), most)
+
+    def test_the_nearest_stay(self):
+        """A big file is opened long before it begins, and what begins before it turns up after it: short of memory, or with as many open as
+        there may be, the one that begins last gives way."""
+        far, near, new = self.at(0), self.at(1), self.at(2)
+        r, free = self.readers(preview=True), [8.0]
+        with mock.patch.object(sysmem, "available", lambda: (int(free[0] * 2 ** 30), 16 << 30)):
+            r.next_frame()
+            r.expect([far])
+            r.expect([near, far])
+            self.assertEqual([j.path for j in r.opening.values()], [near[0], far[0]])
+            free[0] = 1.2
+            r.next_frame()
+            r.expect([near, far])
+            self.assertEqual([(j.path, j.us) for j in r.opening.values()], [near[:2]])
+        r.close()
+        r = self.readers(preview=True)
+        with mock.patch.object(videoreader, "MAX_STREAMS", 3):
+            r.next_frame()
+            self.assertIsNotNone(r.get(self.colour, 2 * S, W, H))                 # (shown)
+            r.expect([far])
+            r.expect([near, far])
+            self.wait(r)
+            r.expect([new, near, far])
+            self.assertEqual([(j.path, j.us) for j in r.opening.values()], [new[:2], near[:2]])
+            self.assertIsNotNone(r.get(self.other, 2 * S, W, H))                  # (another is shown: the further one goes, not the one shown)
+            self.assertEqual([(j.path, j.us) for j in r.opening.values()], [new[:2]])
+            self.assertEqual(len(self.live), 3)
+            self.assertEqual({s.first for s in r.streams if s.job is None}, {60})
+
+    def test_what_begins_now_counts(self):
+        """Four wait and the first of them begins: one more is opened only in place of the furthest."""
+        r = self.readers()
+        r.lean = True
+        r.next_frame()
+        r.expect([self.at(k) for k in range(4)])
+        self.wait(r)
+        r.next_frame()
+        r.expect([self.at(k) for k in (9, 1, 2, 3)])
+        self.assertEqual([j.us for j in r.opening.values()], [self.at(k)[1] for k in (0, 9, 1, 2)])
+
+    def test_no_more_after_a_jump(self):
+        """The playhead went elsewhere: those that wait stay a moment, and no others come to them until they are closed."""
+        r = self.readers()
+        r.lean = True
+        r.next_frame()
+        r.expect([self.at(k) for k in range(4)])
+        for _ in range(3):
+            r.next_frame()
+        r.expect([self.at(k) for k in range(4, 8)])
+        self.wait(r)
+        self.assertEqual((len(r.opening), len(self.live)), (4, 4))
+
+    def test_a_frame_before_what_was_said(self):
+        """Rounded otherwise, the clip begins with the frame before the one it was opened for: that is in the stream too."""
+        r = self.readers()
+        r.next_frame()
+        r.expect([(self.colour, round(30.02 * S / FPS), W, H)])
+        self.wait(r)
+        r.next_frame()
+        self.assertIsNotNone(r.get(self.colour, round(29.98 * S / FPS), W, H))
+        self.assertEqual((len(self.started), self.late()), (1, []))
+
+    def test_a_part_of_a_preview_proxy(self):
+        """Its first frame is another time of the file: the stream is opened at the place in the part."""
+        r = self.readers()
+        with mock.patch.object(videoreader.Readers, "through_proxy", lambda r, path, w, h, us=0: (self.other, True, S)), \
+                mock.patch.object(videoreader.Readers, "_part_ahead", lambda *a: None):
+            r.next_frame()
+            r.expect([(self.colour, round(1.5 * S), W, H)])
+            self.wait(r)
+            r.next_frame()
+            self.assertIsNotNone(r.get(self.colour, round(1.5 * S), W, H))
+        self.assertEqual(([s.first for s in r.streams], self.late()), ([14], []))
+
+    def test_past_the_end_of_the_file(self):
+        """A clip that begins after the file's last picture shows that one: it is opened there."""
+        videoreader._picture_end(self.colour, 9 * S, True)                       # (known)
+        r = self.readers()
+        r.next_frame()
+        r.expect([(self.colour, 9 * S, W, H)])
+        self.wait(r)
+        r.next_frame()
+        self.assertIsNotNone(r.get(self.colour, 9 * S, W, H))
+        self.assertEqual((len(self.started), self.late()), (1, []))
+
+    def test_one_that_cannot_be_opened(self):
+        """ffmpeg could not be started once: the next ones are opened all the same."""
+        real, fails = videoreader._spawn, [OSError("no more processes")]
+
+        def spawn(*a):
+            if fails:
+                raise fails.pop()
+            return real(*a)
+        r = self.readers()
+        with mock.patch.object(videoreader, "_spawn", spawn):
+            r.next_frame()
+            r.expect([self.at(0), self.at(1)])
+            self.wait(r)
+            r.next_frame()
+        self.assertEqual([s.path for s in r.streams], [self.at(1)[0]])
+
+    def test_left_while_it_is_being_opened(self):
+        """Slow to open, and not wanted any more meanwhile: closed as soon as it is open, and the one after it never opened."""
+        go, at_it, real = threading.Event(), threading.Event(), videoreader.Readers._new
+
+        def new(*a):
+            at_it.set()
+            go.wait(20)
+            return real(*a)
+        r = self.readers()
+        self.addCleanup(go.set)
+        with mock.patch.object(videoreader.Readers, "_new", new):
+            r.next_frame()
+            r.expect([self.at(0), self.at(1)])
+            jobs = list(r.opening.values())
+            self.assertTrue(at_it.wait(20))
+            for _ in range(videoreader.IDLE_FRAMES + 2):
+                r.next_frame()
+            self.assertEqual(r.opening, {})
+            go.set()
+            for job in jobs:
+                self.assertTrue(job.done.wait(20))
+            r.close()
+        self.assertEqual((len(self.started), self.live, r.streams), (1, set(), []))
+
+    def test_room_waits_for_one_that_is_being_opened(self):
+        """What gives way to a picture asked for now is closed before that one's stream is started, though it is just being opened."""
+        go, at_it, real = threading.Event(), threading.Event(), videoreader.Readers._new
+
+        def new(readers, *a):
+            if threading.get_ident() != self.main:
+                at_it.set()
+                go.wait(20)
+            return real(readers, *a)
+        r = self.readers()
+        self.addCleanup(go.set)
+        with mock.patch.object(videoreader.Readers, "_new", new), mock.patch.object(videoreader, "MAX_STREAMS", 1):
+            r.next_frame()
+            r.expect([self.at(0)])
+            job = next(iter(r.opening.values()))
+            self.assertTrue(at_it.wait(20))
+            threading.Timer(0.3, go.set).start()
+            self.assertIsNotNone(r.get(self.other, 2 * S, W, H))
+            self.assertTrue(job.done.wait(20))
+        self.assertEqual((self.most, len(self.live)), (1, 1))
+
+    def test_closed_while_some_wait(self):
+        """The project is closed: what is open for clips to come ends too, though no frame was drawn since."""
+        r = self.readers()
+        r.next_frame()
+        r.expect([self.at(0), self.at(1)])
+        self.wait(r)
+        self.assertEqual(len(self.live), 2)
+        r.close()
+        self.assertEqual((self.live, r.opening), (set(), {}))
+
+    def test_asked_for_while_it_is_being_opened(self):
+        """The clip begins before its stream is open: that one is waited for, no other is started."""
+        real = videoreader.Readers._new
+
+        def new(readers, *a):
+            if threading.get_ident() != self.main:
+                time.sleep(0.3)
+            return real(readers, *a)
+        r = self.readers()
+        with mock.patch.object(videoreader.Readers, "_new", new):
+            r.next_frame()
+            r.expect([self.at(0)])
+            r.next_frame()
+            self.assertIsNotNone(r.get(*self.at(0)))
+        self.assertEqual((len(self.started), self.late()), (1, []))
+
+    def test_one_still_to_come_is_not_waited_for(self):
+        """Another clip shows the file near where the next one begins: it does not wait until that one's stream is open, and leaves it alone."""
+        r = self.readers()
+        r.next_frame()
+        r.expect([(self.colour, S, W, H)])
+        job = next(iter(r.opening.values()))
+        self.wait(r)
+        job.done = mock.Mock()
+        self.assertIsNotNone(r.get(self.colour, S, W, H))
+        job.done.wait.assert_not_called()
+        self.assertEqual((len(self.late()), len(r.opening)), (1, 1))
+
+    def test_two_clips_of_a_file_take_turns(self):
+        """Half a second apart, both shown: each has its stream, neither takes the other's further."""
+        r = self.readers()
+        for f in range(5):
+            r.next_frame()
+            for at in (f, f + 15):
+                self.assertIsNotNone(r.get(self.colour, round((at + 0.5) * S / FPS), W, H))
+        self.assertEqual(len(self.started), 2)
+
+    def test_an_export_with_little_memory_goes_on_with_few(self):
+        r = self.readers()
+        r.lean = True
+        for gigabytes, most in ((0.5, videoreader.MAX_STREAMS), (8.0, videoreader.MAX_STREAMS + 2)):
+            with self.subTest(gigabytes), mock.patch.object(sysmem, "available", lambda: (int(gigabytes * 2 ** 30), 16 << 30)):
+                r.next_frame()
+                for k in range(videoreader.MAX_STREAMS + 2):
+                    self.assertIsNotNone(r.get(*self.at(k)))
+                self.assertEqual(len(self.live), most)
+
+    def test_one_that_reads_on_there(self):
+        """Nothing shows the file now, and a stream of it soon comes by the place: it is kept for that and no other opened - unless it is too
+        far, the picture is of another size, or a clip shows that stream now."""
+        def after(frames, coming, lean=True, reading=False):
+            r = self.readers()
+            r.lean = lean
+            for f in range(frames + 1):
+                r.next_frame()
+                if f == 0 or reading:
+                    self.assertIsNotNone(r.get(self.colour, round((f + 0.5) * S / FPS), W, H))
+                r.expect([coming] if f > 1 else [])
+            return len(r.opening), len(r.streams)
+        there = lambda i, w=W, h=H: (self.colour, round((i + 0.5) * S / FPS), w, h)
+        far = videoreader.SCRUB_READ_ON
+        self.assertEqual(after(2, there(far)), (0, 1))
+        self.assertEqual(after(videoreader.IDLE_FRAMES + 5, there(far)), (0, 1))
+        self.assertEqual(after(2, there(far + 1)), (1, 1))
+        self.assertEqual(after(2, there(far, W // 4, H // 4)), (1, 1))
+        self.assertEqual(after(2, there(far), reading=True), (1, 1))
 
     def test_two_clips_of_a_file_need_two_streams(self):
         """The clip showing now, four times as fast, comes by the very frame the next one begins with, whose stream is nearer to it than its

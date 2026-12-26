@@ -741,36 +741,52 @@ class Readers:
     def expect(self, coming):
         """[(path, source us, w, h)] of the videos whose first picture will be asked for soon, the next one first (startsahead.py), as it is
         known at this frame: a stream is opened for each on a thread of its own, and reads its first pictures. No more than
-        _ahead_most() wait so, and those there are too many of are closed again; none is opened where one that is open will soon be there
-        reading on, or in place of one that is being shown. One not named any more begins now (get takes it), or is closed."""
-        most = self._ahead_most()
-        for key in [k for k, job in self.opening.items() if self.frame - job.seen <= 1][most:]:      # (the furthest: they are opened in order)
+        _ahead_most() wait so, the nearest: a big file, opened long before it begins, gives way to what turns out to begin before it. None is
+        opened where one that is open will soon be there reading on, or in place of one that is being shown. One not named any more begins
+        now (get takes it), or is closed."""
+        most, named = self._ahead_most(), {(path, round(us), w, h): (path, us, w, h) for path, us, w, h in coming}
+        room, wanted = most - sum(k not in named and self.frame - job.seen <= 1 for k, job in self.opening.items()), []
+        for key, what in named.items():
+            if len(wanted) >= room:
+                break
+            if key in self.opening or not self._waits_there(*what):
+                wanted.append(key)
+        for key in [k for k in self.opening if k in named and k not in wanted]:
             self._leave(key)
-        for path, us, w, h in coming:
-            key = (path, round(us), w, h)
+        for i, key in enumerate(wanted):
             job = self.opening.get(key)
             if job is not None:
                 job.seen = self.frame
                 continue
-            if len(self.opening) >= most or self._waits_there(path, us, w, h):
+            if len(self.opening) >= most:
                 continue
             if len(self.opening) + sum(s.job is None and self.frame - s.wanted() <= 1 for s in self.streams) >= self._most():
-                continue
+                later = [k for k in wanted[i + 1:] if k in self.opening]
+                if not later:
+                    continue
+                self._leave(later[-1])
             self._room()
-            job = self.opening[key] = _Opening(path, us, w, h, self.frame)
+            job = self.opening[key] = _Opening(*named[key], self.frame)
+            self._in_order(wanted)
             if self.opener is None:
                 self.todo = queue.SimpleQueue()
                 self.opener = threading.Thread(target=self._open_ahead, args=(self.todo,), name="streams-ahead", daemon=True)
                 self.opener.start()
             self.todo.put(job)
 
+    def _in_order(self, keys):
+        """What is opened is held in the order it begins in, keys' (before them what begins now): the last one is the furthest (_room)."""
+        self.opening = {**{k: j for k, j in self.opening.items() if k not in keys}, **{k: self.opening[k] for k in keys if k in self.opening}}
+
     def _ahead_most(self):
-        """How many streams may wait for their clip: AHEAD_STREAMS; one in a system short of memory (sysmem.low); of an export none with
-        less than ROOM_BYTES left - the cut opens it then, as if nothing had been known. (A preview has the one all the same: its RAM
+        """How many streams may wait for their clip: AHEAD_STREAMS; one in a system short of memory (sysmem.low, or less than ROOM_BYTES
+        left, which of 8 GB is not yet low); of an export none with less than that left - the cut opens it then, as if nothing had been
+        known. (A preview has the one all the same: its RAM
         preview takes the memory down to there and lets go of its own, and it never has more than MAX_STREAMS.) Fewer at once, more again
         only after AHEAD_BACK_S: what is given up makes room, and would be opened again right away."""
         free, now = sysmem.available(), time.monotonic()
-        most = AHEAD_STREAMS if not sysmem.low() else 0 if self.lean and free is not None and free[0] < ROOM_BYTES else 1
+        little = free is not None and free[0] < ROOM_BYTES
+        most = 0 if little and self.lean else 1 if little or sysmem.low() else AHEAD_STREAMS
         if most <= self.spared[0] or now - self.spared[1] > AHEAD_BACK_S:
             self.spared = most, now if most < AHEAD_STREAMS else 0.0
         return self.spared[0]
