@@ -109,14 +109,16 @@ class SamePicturesTests(ExportCase):
              "scaled": (255, 0.03, 0.4)}             # a picture the MLT engine made smaller itself
 
     def same(self, a, b, layers=False, off=0.03):
-        """a, b: arrays of one frame; layers: which of APART; off: how much brighter or more coloured one may be."""
+        """a, b: arrays of one frame; layers: which of APART; off: how much brighter or more coloured one may be
+        (mixed: half of one picture and half of the other is often a half value, which OpenCV rounds up: 0.25 of it on average, as YUV here
+        and as RGB there)."""
         d = a.astype(np.float32) - b
         most, far, mean = SamePicturesTests.APART[layers]
         self.assertLessEqual(float(np.abs(d).max()), most)
         self.assertLessEqual(float((np.abs(d) > 2).mean()), far)
         self.assertLessEqual(float(np.abs(d).mean()), mean)
         for channel in range(d.shape[-1]):
-            self.assertLessEqual(abs(float(d[..., channel].mean())), 0.1 if layers == "mixed" else off, f"channel {channel}")
+            self.assertLessEqual(abs(float(d[..., channel].mean())), 0.3 if layers == "mixed" else off, f"channel {channel}")
 
     def compare(self, proj, frames, layers=False):
         (new, kinds), (old, before) = self.export(proj, frames, "new.mp4"), self.export(proj, frames, "old.mp4", yuv=False)
