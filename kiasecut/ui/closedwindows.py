@@ -5,9 +5,12 @@ for as long as its parent (the main window, the timeline) lives - every right cl
 actions, its memory (about 190 KB as a window of its own) and, on Windows, two of the system's GDI and USER objects (a process
 has 10 000 of each: a long day of right clicks is thousands). A dialog run by exec() is not kept so - PySide gives it back to
 Python there, and it goes with its last name - but one opened by show() or open() with a parent is.
+(So one run by exec() is not looked at here at all. It has one reference less than one its parent holds, and one that a closure
+alone still held - what an export calls when it is done - looked like one nobody holds: it was deleted, and using it crashed.)
 
 Every SWEEP_MS, sweep() deletes the hidden ones that nothing can use again:
-- a QMenu or a QDialog that is a window, hidden, with a parent (one without is Python's own and goes with its last name);
+- a QMenu or a QDialog that is a window, hidden, with a parent (one without is Python's own and goes with its last name, and so
+  does one that exec() gave back to Python);
 - that was open once: a menu that was run by exec() (winmenu.Menu.exec marks it - a menu a button or another menu's action opens
   is never run that way, and one that still belongs to a button, a menu bar or a menu is left alone), a dialog that was shown;
 - and that Python does not hold: its wrapper has only the references every parented widget has (measured with a menu made for it,
@@ -28,7 +31,7 @@ def candidates():
     """The hidden menus that were run and dialogs that were shown, with a parent (the sweep's probe among them)."""
     out = []
     for w in QApplication.topLevelWidgets():
-        if not isinstance(w, (QDialog, QMenu)) or w.isVisible() or w.parent() is None:
+        if not isinstance(w, (QDialog, QMenu)) or w.isVisible() or w.parent() is None or shiboken6.ownedByPython(w):
             continue
         if isinstance(w, QMenu):
             if not w.property(RAN) or w.menuAction().associatedObjects():

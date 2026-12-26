@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import shiboken6  # noqa: E402
 from PySide6.QtCore import QEvent, QPoint, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMainWindow, QMenu, QPushButton  # noqa: E402
 
@@ -87,6 +88,25 @@ class ClosedWindowsTests(unittest.TestCase):
         settle()
         self.assertEqual(names(self.win), [])
         self.assertEqual(closedwindows.sweep(), 0)
+
+    def test_a_dialog_run_by_exec_that_is_held_stays(self):
+        """exec() gives it back to Python, so it has one reference less than one its parent holds: held by a closure alone (what an
+        export does once it is done), it counted as held by nobody, and was deleted under it."""
+        def run():
+            d = Dialog(self.win)
+            d.setObjectName("held")
+            QTimer.singleShot(0, d.accept)
+            d.exec()
+            return lambda: d
+        held = run()
+        settle()
+        self.assertEqual(closedwindows.sweep(), 0)
+        settle()
+        self.assertTrue(shiboken6.isValid(held()))
+        self.assertEqual(held().label.text(), "x")
+        del held
+        settle()
+        self.assertEqual(names(self.win), [])
 
     def test_a_dialog_never_opened_or_still_open_stays(self):
         d = Dialog(self.win)
