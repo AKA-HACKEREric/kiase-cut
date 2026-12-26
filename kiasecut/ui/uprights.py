@@ -31,14 +31,18 @@ class UprightControl(QObject):
         self.win = win
         self.dialog = None
         self.words = ""                                      # what is still to be said of the project just opened
+        self.told = ""                                       # ... and what was
+        self.unsaved = False                                 # the project was changed by being opened, and was not saved since
+        self.settled = False                                 # something was written down that is no edit (_settle): an undo may go back behind it
 
     def opening(self, proj, path):
         """Project proj is about to be shown: what project.load decided, and now of the files that were only found again since. Whether
         it differs from its file for that."""
         t = project.turned
-        mine = t is not None and path is not None and os.path.abspath(t.path) == os.path.abspath(path)
+        mine = t is not None and t.of == id(proj)
         up, kept, no_copy = (set(t.up), set(t.kept), t.no_copy) if mine else (set(), set(), False)
         project.turned = None                                # (said once)
+        self.settled = False
         todo = None if no_copy else upright.plan(proj)
         if todo:
             if path and os.path.exists(path) and project.original_copy(path, project.versions(proj)[0]) is None:
@@ -46,12 +50,16 @@ class UprightControl(QObject):
             else:
                 todo.apply()
                 up, kept = up | set(todo.up), kept | set(todo.kept)
+        elif todo is not None:
+            todo.apply()                                     # (nothing to tell, but known now)
         self.words = said(len(up), len(kept), no_copy)
-        return bool(up or kept)
+        self.unsaved = bool(up or kept)
+        return self.unsaved
 
     def say(self, before=""):
         """Say it (after `before`, what else there is to say)."""
         words, self.words = self.words, ""
+        self.told = words
         if words:
             self.win.statusBar().showMessage(tr("；").join(w for w in (before, words) if w), SHOWN_MS)
 
@@ -64,6 +72,17 @@ class UprightControl(QObject):
         if todo:
             win.apply_root("照檔案方向轉正", lambda root: upright.plan(root).apply() and None)
             win.statusBar().showMessage(said(len(todo.up), len(todo.kept)), SHOWN_MS)
+        elif self._settle(todo):
+            win.rebuild()
+
+    def _settle(self, todo):
+        """Write down what is known of files now that there is nothing to tell of: no edit, and no unsaved change. Whether there was any."""
+        if todo or not todo.pending:
+            return False
+        todo.apply()
+        self.win.history.touch()
+        self.settled = True
+        return True
 
     def pasted(self, plan=None):
         """Clips were put in that a program from before had copied (edit.paste_clips) or saved (a compound of the Library: plan)."""
@@ -77,6 +96,8 @@ class UprightControl(QObject):
 
     def changed(self):
         """The project changed: the list shows it."""
+        if self.settled and upright.waiting(self.win.proj):  # (undone to before a file was known)
+            self._settle(upright.plan(self.win.proj))
         if self.dialog is not None:
             self.dialog.fill()
 
