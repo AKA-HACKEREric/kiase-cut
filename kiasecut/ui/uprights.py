@@ -34,6 +34,7 @@ class UprightControl(QObject):
         self.told = ""                                       # ... and what was
         self.unsaved = False                                 # the project was changed by being opened, and was not saved since
         self.settled = False                                 # something was written down that is no edit (_settle): an undo may go back behind it
+        self.no_copy = False                                 # the project's file could not be copied before it is changed: nothing was put upright
 
     def opening(self, proj, path):
         """Project proj is about to be shown: what project.load decided, and now of the files that were only found again since. Whether
@@ -52,6 +53,7 @@ class UprightControl(QObject):
                 up, kept = up | set(todo.up), kept | set(todo.kept)
         elif todo is not None:
             todo.apply()                                     # (nothing to tell, but known now)
+        self.no_copy = no_copy
         self.words = said(len(up), len(kept), no_copy)
         self.unsaved = bool(up or kept)
         return self.unsaved
@@ -70,10 +72,19 @@ class UprightControl(QObject):
             return
         todo = upright.plan(win.proj)
         if todo:
+            if not self._copied():
+                return
             win.apply_root("照檔案方向轉正", lambda root: upright.plan(root).apply() and None)
             win.statusBar().showMessage(said(len(todo.up), len(todo.kept)), SHOWN_MS)
         elif self._settle(todo):
             win.rebuild()
+
+    def _copied(self):
+        """Whether the project's file as it was is kept, or need not be: tried again when it could not be as it was opened."""
+        path = self.win.path
+        if self.no_copy and path and os.path.exists(path):
+            self.no_copy = project.original_copy(path, project.stored_version(path)) is None
+        return not self.no_copy
 
     def _settle(self, todo):
         """Write down what is known of files now that there is nothing to tell of: no edit, and no unsaved change. Whether there was any."""

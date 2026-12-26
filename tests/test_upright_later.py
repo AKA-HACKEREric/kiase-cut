@@ -248,6 +248,22 @@ class Window(Case):
 
     said = windows.Window.said
 
+    def test_no_copy_no_turning(self):
+        """The copy of the project could not be written, and nothing was put upright: nor is it when some file is imported later."""
+        win = self.win
+        with mock.patch.object(project, "original_copy", lambda *a: None):
+            self.assertTrue(win.open_path(self.old_project("nocopy", nothing)))
+            self.assertIn("備份寫不進", self.said())
+            (c,) = project.all_clips(win.proj)
+            win.uprights.found()
+            self.assertIsNone(c["media"]["turn"])
+        win.statusBar().clearMessage()
+        win.uprights.found()                                         # (it can be written now)
+        self.assertEqual(self.said(), "1 個直拍片段已轉正")
+        self.assertTrue(os.path.exists(f"{self.tmp}/nocopy/Backup/nocopy.v21.kiasecut.json"))
+        (c,) = project.all_clips(win.proj)
+        self.assertEqual((c["media"]["width"], c["media"]["height"], c["media"]["turn"]), (*UP, 90))
+
     def test_a_library_file_that_comes_back(self):
         win, later = self.win, f"{self.tmp}/win-later.jpg"
         path = files.old_file(self.with_items(later), self.tmp, "win-lib")

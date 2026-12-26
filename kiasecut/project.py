@@ -263,12 +263,17 @@ def _keep(path, was, stands_for):
     """original_copy() of path, or of the project file it stands for when an older program wrote that (else there is nothing to keep)."""
     if stands_for is None:
         return original_copy(path, was)
-    try:
-        with open(stands_for, encoding="utf-8") as fh:
-            was = versions(json.load(fh))[0]
-    except (OSError, ValueError, AttributeError):          # (damaged: kept as it is all the same)
-        pass
+    was = stored_version(stands_for, was)
     return original_copy(stands_for, was) if was < VERSION else stands_for
+
+
+def stored_version(path, default=VERSION):
+    """The version the project file at path says it is (default: it cannot be read)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return versions(json.load(fh))[0]
+    except (OSError, ValueError, AttributeError):          # (damaged: kept as it is all the same)
+        return default
 
 
 def _load(path, keep_original, put_upright=True, stands_for=None):
