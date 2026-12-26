@@ -45,6 +45,7 @@ import time
 
 from . import gpu
 from .build import find_ffmpeg, find_ffprobe
+from .framecount import CARD, INPUT, counted
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LOW_PRIORITY = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
@@ -68,15 +69,16 @@ _focus = [0]                  # counts lookups: the Job looked at last goes firs
 _used = {}                    # path -> [(from, to)] source times in microseconds the timeline shows (used())
 
 
-def key(path, turn=0):
+def key(path, turn=0, uneven=False):
     st = os.stat(path)
     turned = f"|{turn}" if turn else ""                  # (those made of a turned file before its turn was looked at are not upright)
+    turned += "|counted" if uneven else ""               # (those made of a file whose rate varies before framecount.py show other pictures than it)
     return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}{turned}".encode("utf-8")).hexdigest()[:16]
 
 
-def proxy_path(proxy_dir, path, turn=0):
+def proxy_path(proxy_dir, path, turn=0, uneven=False):
     try:
-        return os.path.join(proxy_dir, f"video-{key(path, turn)}.mp4")
+        return os.path.join(proxy_dir, f"video-{key(path, turn, uneven)}.mp4")
     except OSError:
         return None
 
@@ -181,7 +183,8 @@ def recipes(inf):
 
 
 def command(path, out, fps, lines, matrix, start=None, frames=None, way=(None, "libx264"), size=None, codec="h264", parts=None):
-    """The ffmpeg command making the proxy: same frame rate and times, a key frame every GOP_FRAMES frames. start (seconds),
+    """The ffmpeg command making the proxy: same frame rate and times, each frame the picture the file itself shows there
+    (framecount.py), a key frame every GOP_FRAMES frames. start (seconds),
     frames: only that many frames of it, from the frame at `start` on; way: one of recipes(); size: the proxy's (w, h), needed
     with a card; codec: the file's (Quick Sync's decoder wants it named). parts (a part's frames, the first one's number, the
     file listing the finished ones): written as parts, `out` being their pattern (%d: the number), each with times from 0."""
@@ -205,13 +208,16 @@ def command(path, out, fps, lines, matrix, start=None, frames=None, way=(None, "
     if enc == "h264_vaapi" and kind != "vaapi":
         cmd += ["-vaapi_device", _vaapi_device()]
         vf += ",hwupload"
+    first = round((start or 0) * fps)
+    cmd += [*(CARD if kind else []), *INPUT]
     if start is not None:
-        # (a tenth of a frame early: the frame at `start` is the first whatever the rounding - and not so early that the
-        # constant frame rate sees a gap before it and fills it with a frame of its own)
-        cmd += ["-ss", f"{max(0.0, start - 0.1 / fps):.6f}"]
+        cmd += ["-ss", f"{max(0.0, first / fps - 0.000002):.6f}"]
+    vf = f"{counted(fps, first)},setpts=N,{vf}"          # (its times are from 0 on, a part's too)
     cmd += ["-i", path, "-map", "0:v:0", "-an", "-sn", "-dn"]
     if frames is not None:
         cmd += ["-frames:v", str(frames)]
+    # (-r changes no frame here: they come at that rate already. It gives them a finer unit of time - with a frame as the unit the segment
+    # muxer began a part of a 26.63 file one frame early)
     cmd += ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-c:v", enc, *ENCODERS[enc], "-g", str(GOP_FRAMES), "-bf", "0", *tags]
     if parts is None:
         return cmd + ["-movflags", "+faststart", "-f", "mp4", out]
@@ -462,7 +468,7 @@ def _make_parts(job, first):
 
     for old in glob.glob(glob.escape(stem) + "-*.seg") + [listing]:
         _remove(old)
-    frames = None if last == job.count - 1 else (last - first + 1) * job.frames
+    frames = (last - first + 1) * job.frames             # (the file's last picture may be there for a frame more than its length says: no part of its own)
     cmd = command(job.path, pattern, job.fps, job.lines, job.inf["matrix"], job.start(first), frames, way, job.size,
                   job.inf.get("codec", "h264"), (job.frames, first, listing))
     try:
@@ -519,6 +525,7 @@ def _prepare(job):
     long_ = duration(job.path)
     if not long_:
         return False
+    long_ += job.inf.get("late", 0) / 1e6                # (its frames are counted from where the file begins, its sound too)
     count = max(1, math.ceil(long_ * job.fps / job.frames - 1e-6))
     ways = recipes(job.inf)
     os.makedirs(os.path.dirname(job.out), exist_ok=True)
@@ -588,7 +595,7 @@ def _ask(proxy_dir, path, inf):
     file is worth one and there is none (once per file and session)."""
     if not enabled or not proxy_dir or not inf:
         return None, None, None
-    out = proxy_path(proxy_dir, path, inf.get("turn", 0))
+    out = proxy_path(proxy_dir, path, inf.get("turn", 0), inf.get("uneven", False))
     if out is None:
         return None, None, None
     lines, size = _size(inf)

@@ -2,11 +2,14 @@
 exports of one project, the next clips' streams opened ahead or at the cut (short of memory), are the same to the last value. The files are
 those that went wrong: an MKV's times (whole milliseconds) copied into an MP4, a variable rate, sound that begins before the picture.
 (Skipped without ffmpeg; the exports without OpenGL.)"""
+import hashlib
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -15,7 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
 
-from kiasecut import startsahead, videoreader  # noqa: E402
+from kiasecut import proxies, startsahead, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg, find_ffprobe  # noqa: E402
 from tests import test_export_yuv as yuv  # noqa: E402
 
@@ -43,6 +46,8 @@ class Files(yuv.ExportCase):
         cls.files["variable, remuxed"] = at("variable2.mp4")
         run("-i", cls.files["variable"], "-c", "copy", at("b.mkv"))
         run("-i", at("b.mkv"), "-c", "copy", cls.files["variable, remuxed"])
+        cls.files["begins at 1.234 s"] = at("begins.mkv")
+        run("-i", cls.files["variable"], "-c", "copy", "-output_ts_offset", "1.234", cls.files["begins at 1.234 s"])
         cls.files["late"] = at("late.mp4")                       # (its picture begins 0.11 s after its sound)
         run("-f", "lavfi", "-i", "sine=duration=3", "-itsoffset", "0.11", "-i", cls.files["variable"], "-map", "1:v", "-map", "0:a", "-c:v", "copy", "-c:a", "aac",
             cls.files["late"])
@@ -90,6 +95,133 @@ class StreamTests(Files):
         times = [t for t, _b in pictures(self.files["variable"])]
         self.assertGreater(max(b - a for a, b in zip(times, times[1:])), 0.5)
         self.assertGreater(pictures(self.files["late"])[0][0], 0.1)
+        self.assertGreater(videoreader.info(self.files["begins at 1.234 s"])["start"], 1.1 * S)
+        self.assertEqual({n for n, p in self.files.items() if videoreader.info(p)["uneven"]}, set(self.files) - {"remuxed", "remuxed 29.97"})
+
+
+@unittest.skipUnless(find_ffmpeg() and yuv.HAVE_GL, "needs ffmpeg and OpenGL 3.3")
+class ProxyTests(Files):
+    """The preview reads a small copy of a big file (proxies.py), the export the file: the same moment shows the same picture."""
+
+    def setUp(self):
+        for name, value in (("MIN_LINES", 100), ("GOP_S", 0.1), ("CHUNK_S", 1.0), ("REST_S", 0.0), ("enabled", True)):       # (these small files too, in parts of 30 frames)
+            p = mock.patch.object(proxies, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(proxies._wanted.clear)
+        proxies._wanted.clear()
+
+    def readers(self, folder=None):
+        r = videoreader.Readers(folder, preview=True)
+        r.yuv = True
+        self.addCleanup(r.close)
+        return r
+
+    def folder(self, name):
+        return os.path.join(self.dir, "proxies " + name)
+
+    def differing(self, name, whole):
+        """[(the frame, which of the file's pictures the proxy has there, which the file itself)] where they are not the same."""
+        path = self.files[name]
+        inf, all_ = videoreader.info(path), pictures(path)
+        light = np.array([np.frombuffer(b, np.uint8)[:W * H:97] for _t, b in all_]).astype(np.int16)
+        which = lambda img: int(np.abs(light - np.frombuffer(img.data, np.uint8)[:W * H:97]).mean(axis=1).argmin())
+        small, itself, out = self.readers(self.folder(name)), self.readers(), []
+        for k in range(math.floor(all_[-1][0] * inf["fps"]) + 1):
+            us = round((k + 0.5) * S / inf["fps"])
+            self.assertEqual(small.through_proxy(path, W, H, us)[1], True, k)
+            a, b = which(small.get(path, us, W, H)), which(itself.get(path, us, W, H))
+            if a != b:
+                out.append((k, a, b))
+        self.assertEqual(bool(small.proxied), whole)
+        return out
+
+    def made(self, name):
+        path = self.files[name]
+        proxies.request(self.folder(name), path, videoreader.info(path))
+        self.assertTrue(wait_for(lambda: not proxies.busy()))
+
+    def test_the_same_pictures_in_parts_and_whole(self):
+        for name in self.files:
+            with self.subTest(name):
+                with mock.patch.object(proxies, "_join", lambda job: False):
+                    self.made(name)
+                    self.assertEqual(self.differing(name, whole=False), [])
+                proxies._wanted.clear()
+                self.made(name)
+                self.assertEqual(self.differing(name, whole=True), [])
+
+    def test_those_made_before_are_told(self):
+        """A proxy made of a file whose rate varies, before its frames were counted so, is made again; any other is read on."""
+        for name, again in (("variable", True), ("variable, remuxed", True), ("remuxed", False), ("remuxed 29.97", False)):
+            path, folder = self.files[name], self.folder("before " + name)
+            os.makedirs(folder)
+            st = os.stat(path)
+            old = os.path.join(folder, "video-" + hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8")).hexdigest()[:16] + ".mp4")
+            shutil.copy(self.files["remuxed"], old)
+            with self.subTest(name), mock.patch.object(proxies, "_work", lambda: None):
+                got = proxies.request(folder, path, videoreader.info(path))
+                self.assertEqual(None if got is None else got[0], None if again else old)
+                self.assertEqual(videoreader.info(path)["uneven"], again)
+            proxies._running[0] = False
+            proxies._queue.clear()
+
+
+@unittest.skipUnless(find_ffmpeg() and yuv.HAVE_GL and yuv.mlt_works(), "no MLT")
+class JumpTests(Files):
+    """The preview shows the first picture after a jump from the MLT engine (it is quicker), and the next ones from a stream: the same frame is
+    the same picture from both, whatever the project's rate - or the engine is not asked."""
+    MLT = True
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for name, rate in (("24", "24"), ("23.976", "24000/1001"), ("25", "25"), ("50", "50"), ("29.97", "30000/1001")):
+            cls.files[name] = os.path.join(cls.dir, name + ".mp4").replace("\\", "/")
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size={W}x{H}:rate={rate}:duration=3", "-vf",
+                            f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{yuv.MARKED}", "-c:v", "libx264", "-crf", "8", "-preset", "ultrafast", "-g", "15",
+                            cls.files[name]], check=True, timeout=60)
+        cls.files["late, constant rate"] = os.path.join(cls.dir, "late25.mp4").replace("\\", "/")
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=3", "-itsoffset", "0.13", "-i", cls.files["25"], "-map", "1:v", "-map", "0:a",
+                        "-c:v", "copy", "-c:a", "aac", cls.files["late, constant rate"]], check=True, timeout=60)
+
+    def test_a_jump_and_a_stream(self):
+        from kiasecut import client
+        engine, asked = client.EngineClient(W, H), {}
+        self.addCleanup(engine.close)
+        for name, path in self.files.items():
+            inf, all_ = videoreader.info(path), pictures(path)
+            light = np.array([np.frombuffer(b, np.uint8)[:W * H:97] for _t, b in all_]).astype(np.float32)
+            which = lambda y: int(np.abs(light - y.reshape(-1)[::97]).mean(axis=1).argmin())
+            wrong, asked[name] = [], 0
+            end = all_[-1][0]
+            for i in range(30):                                     # (times of a timeline of 30 frames a second)
+                us = round((i * 7 % 29) / 29 * end * 30) * S / 30
+                k = math.floor(us * inf["fps"] / S + 1e-3)
+                want = max((n for n, (t, _b) in enumerate(all_) if t * inf["fps"] < k + 0.5 - 1e-3), default=0)
+                r = videoreader.Readers(preview=True)
+                r.yuv = True
+                img = r.get(path, us, W, H)
+                r.close()
+                if img is not None:
+                    y = np.frombuffer(img.data, np.uint8)[:W * H].astype(np.float32)
+                else:
+                    asked[name] += 1
+                    px, w, h = engine.media_frame(path, us, 30.0, W, H)
+                    self.assertEqual((w, h), (W, H))
+                    y = 16 + np.frombuffer(px, np.uint8).reshape(-1, 4)[:, :3].astype(np.float32) @ np.float32([0.2126, 0.7152, 0.0722]) * 219 / 255
+                if which(y) != want:
+                    wrong.append((round(us / S, 3), which(y), want))
+            with self.subTest(name):
+                self.assertEqual(wrong, [])
+        self.assertEqual({n for n, times in asked.items() if times}, {n for n, p in self.files.items() if not videoreader.info(p)["uneven"]})
+
+
+def wait_for(until, seconds=60):
+    end = time.monotonic() + seconds
+    while not until() and time.monotonic() < end:
+        time.sleep(0.02)
+    return until()
 
 
 class Either:

@@ -469,6 +469,18 @@ class ReadersTests(StreamCase):
             self.assertEqual(len(self.live), 3)
             self.assertEqual({s.first for s in r.streams if s.job is None}, {60})
 
+    def test_the_furthest_of_two_gives_way(self):
+        r = self.readers(preview=True)
+        with mock.patch.object(videoreader, "MAX_STREAMS", 3):
+            r.next_frame()
+            self.assertIsNotNone(r.get(self.colour, 2 * S, W, H))
+            r.expect([self.at(1), self.at(3)])
+            self.wait(r)
+            r.expect([self.at(2), self.at(1), self.at(3)])
+            self.wait(r)
+        self.assertEqual([(j.path, j.us) for j in r.opening.values()], [self.at(2)[:2], self.at(1)[:2]])
+        self.assertEqual(len(self.started), 4)                                  # (the nearer one was not closed and opened again)
+
     def test_what_begins_now_counts(self):
         """Four wait and the first of them begins: one more is opened only in place of the furthest."""
         r = self.readers()
