@@ -295,5 +295,31 @@ class Window(Case):
         self.assertEqual((it["width"], it["height"], it["turn"]), (*UP, 90))
         self.assertEqual((self.said(), win.dirty), ("", False))
 
+    def test_replaced_by_a_compound_of_the_library(self):
+        """Said, as when one is put on the timeline."""
+        def in_compound(p, c):
+            self.kid = edit.make_compound(p, p, [c["id"]])["compound_id"]
+        p = project.load(self.old_project("pack", in_compound), keep_original=False, put_upright=False)
+        folder = os.path.join(project.LIBRARY_ROOT, "packs")
+        os.makedirs(folder, exist_ok=True)
+        path = userlib.save_compound(project.LIBRARY_ROOT, folder, "pack", p, self.kid)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["version"] = 21
+        for comp in data["compounds"].values():
+            for c in (c for t in comp["tracks"] for c in t["clips"]):
+                for k in ("turn", "as_stored"):
+                    (c.get("media") or {}).pop(k, None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        win = self.win
+        win.open_path(self.old_project("into", nothing, path=self.plain))
+        (c,) = [c for t in win.proj["tracks"] for c in t["clips"]]
+        win.statusBar().clearMessage()
+        with mock.patch.object(win.ulib, "find", lambda ident: ("compounds", {"path": path, "kind": "compound"})):
+            win.replace_source("mu1", c["id"])
+        self.assertEqual(self.said(), "1 個直拍片段已轉正")
+
+
 if __name__ == "__main__":
     unittest.main()
