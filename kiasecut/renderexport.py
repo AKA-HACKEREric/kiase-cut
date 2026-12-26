@@ -475,6 +475,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
     renderer = glrender.make(video) if gpu.enabled else render.Renderer(video)
     renderer.cache_dir = cache                     # (the sound an Audio Visualizer looks at)
     readers.lean, readers.yuv = True, glrender.draws_yuv(renderer)
+    renderer.video_shown = readers.showing
 
     inputs, maps = [], [] if fmt.kind == "gif" else ["-map", "0:v"]       # (GIF's filter graph names its output)
     audio = ["-an"]
