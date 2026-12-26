@@ -115,6 +115,9 @@ class BehindTests(Flow):
 
             def isRunning(self):
                 return False
+
+            def wait(self, *_ms):
+                return True
         self.patch(autosub_dialog, "Worker", Worker)
         self.patch(autosub, "program", lambda: "whisper-cli")
         self.patch(autosub, "has_model", lambda name: False)

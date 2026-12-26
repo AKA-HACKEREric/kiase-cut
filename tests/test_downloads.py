@@ -146,7 +146,7 @@ class Dialog(Base):
             self.addCleanup(p.stop)
         for key in ("whisper:small", "whisper:medium", "whisper:large-v3-turbo", "whisper:vad"):
             self.fake(key).go = False
-        dlg = autosub_dialog.AutoSubDialog([clip], [{"id": "t1", "kind": "audio", "clips": [clip]}])
+        dlg = autosub_dialog.AutoSubDialog([clip], [{"id": "t1", "kind": "audio", "clips": [clip]}], lambda ids: [clip])
         dlg.recognise = mock.Mock()
         return dlg
 
@@ -158,10 +158,7 @@ class Dialog(Base):
         dlg.note.connect(notes.append)
         self.assertTrue(self.m.running("whisper:small") and self.m.running("whisper:vad"))
         self.assertFalse(dlg.background.isHidden())
-        told = []
-        with mock.patch.object(autosub_dialog.ask, "notice", side_effect=lambda *a: told.append(a[1])):
-            dlg.background.click()
-        self.assertEqual(told, ["background_download"])
+        dlg.background.click()
         self.assertFalse(dlg.isVisible())
         self.assertTrue(self.m.running("whisper:small"))     # (still going)
         for f in self.fakes.values():

@@ -19,6 +19,8 @@ and with its last name when something has it after all. So a count that is wrong
 to be deleted, and the end of an export, which had the only reference to a dialog exec() had given back, crashed on it.
 
 What goes on by itself behind a closed dialog says so with keep(): a signal connected to a method of the dialog does not hold it.
+Closing the project (or the program) ends that: stop() has each of them stop its threads and waits for them - Qt ends the program
+when a thread that still runs is let go of.
 What is IN a window (a button of a dialog, an action or a submenu of a menu) goes with it: hold the window, not that alone.
 """
 import sys
@@ -30,15 +32,24 @@ from PySide6.QtWidgets import QApplication, QDialog, QMenu
 SWEEP_MS = 20_000
 RAN = "kcRan"                   # the property of a menu that was run by exec()
 PROBE = "kcProbe"               # the name of the menu a sweep measures with
+STOP_MS = 15_000                # how long stop_behind() waits for a thread it told to stop (most look every few tenths of a second)
 _kept = {}                      # keep()'s: {id: the window}
 
 
 def keep(w):
-    """Window w stays until it is deleted (deleteLater), whoever else has it: it is closed or hidden, and not done yet."""
+    """Window w stays until it is deleted (deleteLater), whoever else has it: it is closed or hidden, and not done yet. Its
+    stop_behind() ends what it does, its threads waited for (no longer than STOP_MS), and then deletes it."""
     key = id(w)
     if key not in _kept:
         _kept[key] = w
         w.destroyed.connect(lambda *_: _kept.pop(key, None))
+
+
+def stop(win):
+    """The project of window win closes, or the program: what goes on behind win's dialogs was for that project."""
+    for w in list(_kept.values()):
+        if shiboken6.isValid(w) and w.parent() is win:
+            w.stop_behind()
 
 
 def candidates():

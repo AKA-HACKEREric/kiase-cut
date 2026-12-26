@@ -8,7 +8,6 @@ from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from .. import edit, fonts, library, mesh, textlayout, userlib, vector
 from ..i18n import tr
-from . import autosub_dialog
 from .font_dialog import FontMapDialog
 
 
@@ -36,22 +35,7 @@ class TextWindow:
 
     def do_auto_subtitles(self):
         """自動字幕…: the selected sound clip's speech written as text clips (autosub.py), on a track of the user's choice."""
-        clips = [c for c in self.timeline.selected_clips_primary_first() if edit.has_sound(c) and c.get("media")]
-        if not self.proj or not clips:
-            self.statusBar().showMessage(tr("先在時間軸上選取有聲音的片段"), 3000)
-            return
-        self.watch_downloads()
-        dlg = autosub_dialog.AutoSubDialog(clips, self.container()["tracks"], self)
-        proj, level = self.proj, list(self.path_ids)
-
-        def made(items, tid):
-            if self.proj is not proj or list(self.path_ids) != level:     # (在背景下載: the words came after leaving that timeline)
-                self.statusBar().showMessage(tr("自動字幕做好了，但已經不在原本的時間線上，沒有放進去"), 10000)
-                return
-            self.subtitles_made(self.apply("自動字幕", edit.add_subtitles, items, tid))
-        dlg.resultReady.connect(made)
-        dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
-        dlg.exec()
+        self.auto_subtitles.open()
 
     def subtitles_made(self, clips):
         """自動字幕 is done: the 字幕列表 shows its track."""

@@ -865,6 +865,12 @@ class MattingDialog(QDialog):
         matting.release()                                # (the networks hold about 2 GB)
         super().done(code)
 
+    def stop_behind(self):
+        """See closedwindows.stop. (Behind it there is only a download, and that goes on: the model is this computer's.)"""
+        self.waiting = []
+        self.stop_watching()
+        self.deleteLater()
+
     def reject(self):
         if self.cutting:
             self.task.stop = True                        # (停止: the whole-clip cut stops, the dialog stays)

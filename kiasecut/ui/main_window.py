@@ -53,6 +53,7 @@ from .. import interchange
 from ..importers import kdesign, svg as svgfile
 from .clip_sound import ClipSound, EffectsHost
 from .assets_panel import AssetsPanel
+from .autosub_control import AutoSubtitles
 from . import colorpick, winmenu
 from .toolbarscroll import ToolbarScroll
 from .colorpick import pick_color
@@ -1244,6 +1245,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
         self.track_control = TrackControl(self, self.track_panel, self.preview)
         self.uprights = UprightControl(self)
+        self.auto_subtitles = AutoSubtitles(self)
         self.text_nodes = TextNodes(self, self.inspector)
         self.layout_control = LayoutControl(self, self.inspector)
         self.group_pivot_control = GroupPivotControl(self, self.inspector)
@@ -2570,6 +2572,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             library.add_from_project(proj)         # media already used, e.g. after a draft import
         self.sync.clear()
         self.sound_auto.clear()
+        closedwindows.stop(self)                       # (what still goes on for the project that was open)
         for panel in (self.inspector, self.mask_panel, self.effects):
             panel.timer.stop()
             panel.pending.clear()
@@ -3258,9 +3261,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def do_stabilize(self, cid):
         """防手震…: the clip's camera path worked out (stabilize.analyse, on a thread, with a progress dialog that can stop it) and put
         into its 防手震 effect (one undo step); its settings are then the effect's, in the 效果 panel."""
-        from PySide6.QtCore import QThread, Signal
-        from PySide6.QtWidgets import QProgressDialog
         from .. import stabilize
+        from .stabilize_dialog import StabilizeDialog
         try:
             c = copy.deepcopy(edit.find(self.container(), cid)[1])
         except edit.EditError:
@@ -3269,37 +3271,15 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.statusBar().showMessage(tr("防手震只能用在影片片段"), 6000)
             return
 
-        class Job(QThread):
-            moved = Signal(int, int)
-            finished_with = Signal(object, str)
-
-            def run(job):
-                try:
-                    path = stabilize.analyse(c, self.fps, progress=lambda n, total: job.moved.emit(n, total),
-                                             cancelled=lambda: job.isInterruptionRequested())
-                except Exception as exc:                      # (said, never a crash: a file gone, ffmpeg missing, stopped)
-                    job.finished_with.emit(None, str(exc))
-                    return
-                job.finished_with.emit(path, "")
-        dlg = QProgressDialog(tr("分析畫面的晃動…"), tr("停止"), 0, 100, self)
-        dlg.setWindowTitle(tr("防手震"))
-        dlg.setMinimumDuration(0)
-        dlg.setValue(0)
-        job = Job(self)
-        job.moved.connect(lambda n, total: dlg.setValue(int(100 * n / max(total, 1))))
-        dlg.canceled.connect(job.requestInterruption)
-
         def done(path, error):
-            dlg.reset()
-            job.wait()
-            job.deleteLater()
             if path is None:
                 self.statusBar().showMessage(error or tr("防手震沒有做好"), 8000)
                 return
             if self.apply("防手震", stabilize.put_effect, cid, path, self.fps) is not None:
                 self.statusBar().showMessage(tr("防手震好了"), 6000)
-        job.finished_with.connect(done)
-        job.start()
+        dlg = StabilizeDialog(c, self.fps, self)
+        dlg.analysed.connect(done)
+        dlg.start()
 
     def do_ai_cut(self):
         """AI 去背…: the selected picture or video clip's subject cut out (matting.py) and put in as the clip's 路徑 mask (one frame: the
@@ -4808,6 +4788,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.player.shutdown()
         if self._thumb_engine is not None:
             self._thumb_engine.close()
+        closedwindows.stop(self)
         for th, _task in list(self.tasks):               # background work still running: let it end
             th.quit()
             th.wait(4000)

@@ -17,7 +17,7 @@ from ..client import EngineClient
 from ..i18n import tr
 from ..importers import jianying, lunacy
 from ..session import OPEN_PREFIX
-from . import ask as questions, habits, missing_folder, splash
+from . import ask as questions, closedwindows, habits, missing_folder, splash
 from .project_dialogs import NewProjectDialog, ProjectInfoDialog
 from .project_manager import ProjectManager
 from .timeline import timecode
@@ -194,6 +194,7 @@ class ProjectWindow:
         self.keep_workspace()
         if not self.maybe_save():
             return False
+        closedwindows.stop(self)
         self.sync.clear()
         self.sound_auto.clear()
         self.sync_timer.stop()
