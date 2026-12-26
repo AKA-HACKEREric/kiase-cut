@@ -219,6 +219,53 @@ class ScrubTests(unittest.TestCase):
             img, exact = r.scrub(self.path, round(47 * S / 30), 640, 360)
         self.assertEqual((self.frame_of(img), exact), (30, False))
 
+    # ffmpeg, with far more to say of every picture than a pipe holds, before it hands the picture over (x265 writes its settings into
+    # each key frame, and showinfo prints them)
+    CHATTY = """
+import subprocess, sys
+size, cmd = int(sys.argv[1]), sys.argv[2:]
+p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+while True:
+    data = p.stdout.read(size)
+    if len(data) < size:
+        break
+    for line in p.stderr:
+        if b"pts_time" in line:
+            break
+    sys.stderr.buffer.write(b"User Data=" + b"78" * 200000 + b"\\n" + line)
+    sys.stderr.buffer.flush()
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+"""
+
+    def test_a_file_ffmpeg_has_a_lot_to_say_of(self):
+        """Nobody read its words while the picture was waited for, and it waited for somebody to read them: 20 s for each place dragged to."""
+        self.keys()
+        times, inf, real = scrub.times(self.path), videoreader.info(self.path), videoreader.KeyRun.command
+        told = lambda *a: [sys.executable, "-c", self.CHATTY, str(640 * 360 * 4), *real(*a)]
+        with mock.patch.object(videoreader.KeyRun, "command", staticmethod(told)):
+            run = videoreader.KeyRun(self.path, times, [(1, len(times)), (0, 1)], 640, 360, inf, None)
+            self.addCleanup(run.close)
+            end = time.monotonic() + 15
+            while not run.ended and time.monotonic() < end:
+                time.sleep(0.02)
+        got = dict(run.take())
+        self.assertEqual(sorted(got), sorted(times))
+        for us, img in got.items():
+            self.assertEqual(self.frame_of(img), round(us * 30 / S))
+
+    def test_a_run_that_stalls_is_not_tried_again(self):
+        """Each picture by itself from then on, for that file: the wait is not to come at every place."""
+        self.keys()
+        r, begun = self.readers(), []
+        still = lambda *a: begun.append(1) or [sys.executable, "-c", "import time; time.sleep(60)"]
+        with mock.patch.object(videoreader.KeyRun, "command", staticmethod(still)), mock.patch.object(videoreader, "STALL_S", 0.5):
+            for frame, key in ((47, 30), (17, 0), (77, 60)):
+                img, exact = r.scrub(self.path, round(frame * S / 30), 640, 360)
+                self.assertEqual((self.frame_of(img), exact), (key, False))
+        self.assertEqual(len(begun), 1)
+        self.assertTrue(r.keys is None or r.keys.closed)
+
     def test_a_stream_at_the_frame_reads_on(self):
         self.keys()
         videoreader.ENGINE = False
