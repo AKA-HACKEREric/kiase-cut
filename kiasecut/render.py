@@ -447,6 +447,7 @@ class Renderer:
         """video_frame(path, source_us, w, h) -> QImage or None, for video clips."""
         self.video_frame = video_frame
         self.tween = tween.Frames(lambda *a: self.video_frame(*a) if self.video_frame else None)   # 補格, backwards play
+        self.video_shown = None     # (path, source_us) is told of every video clip drawn, also where no picture is read for it (an export's readers: showing)
         self.images = {}            # path -> Mips; (path or asset, size) -> QImage
         self.images_bytes = [0]     # what they hold (keep_image)
         self.ahead = None           # Ahead: pictures being decoded before their frame (look_ahead), made when first needed
@@ -518,7 +519,10 @@ class Renderer:
         (tween.py); the picture video_frame gives (QImage or YuvImage), or None."""
         if self.video_frame is None:
             return None
-        return self.tween.video(c, path, project.source_time(c, t), t, w, h)
+        us = project.source_time(c, t)
+        if self.video_shown is not None:
+            self.video_shown(path, us)
+        return self.tween.video(c, path, us, t, w, h)
 
     def asset_at(self, p, t):
         """assets.at(p, t). In a view whose clips are never written into (shared_copy: the preview's copy of the project) the
