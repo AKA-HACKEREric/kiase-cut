@@ -3,18 +3,20 @@
 The app run with the user's own HOME writes to the real settings, the real Library and the real Projects folder
 (which may be links to another drive). So every timed run gets a HOME of its own:
 
-- ~/.config/KiaseCut/KiaseCut.conf is copied, with the real home folder in it rewritten to the isolated one;
+- ~/.config/KiaseCut/KiaseCut.conf is copied, with the real home folder in it rewritten to the isolated one (Windows has the settings
+  in the registry: they are left alone, and the program starts with its own defaults);
 - Documents/KiaseCut/Library and Projects are real, empty folders (never links);
 - a test project is only ever a copy (its .json and its Media folder, links followed) in the isolated Projects.
 
-Each timed run is a fresh process started with run_child(): HOME switched, XDG_* folders dropped (so they follow HOME)
-and PYTHONDONTWRITEBYTECODE unset (without .pyc files imports look ~0.16 s slower than when the app is started
+Each timed run is a fresh process started with run_child(): held in that HOME as a test is (tests/apart.py: a variable moves neither
+the settings nor 文件 on Windows; so the folder's name begins as those of the tests' homes do), and PYTHONDONTWRITEBYTECODE unset (without .pyc files imports look ~0.16 s slower than when the app is started
 normally). The settings file is copied again before every run, so one run's changes do not reach the next; caches
 (shaders, thumbnails) stay, as they do for the user.
 
 Run the bench scripts under a memory cap:
     systemd-run --user --scope --quiet -p MemoryMax=2500M -p MemorySwapMax=0 -- choom -n 900 -- timeout 600 python ...
 """
+import importlib.util
 import json
 import os
 import re
@@ -23,9 +25,20 @@ import statistics
 import subprocess
 import sys
 
-REAL_HOME = os.path.expanduser("~")
-DEFAULT_ROOT = os.path.join(REAL_HOME, ".cache", "kiasecut-benchhome")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _apart():
+    """tests/apart.py of the tree this script is in, loaded without its package (which puts this very process in a home)."""
+    spec = importlib.util.spec_from_file_location("kiasecut_bench_apart", os.path.join(REPO, "tests", "apart.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+apart = _apart()
+REAL_HOME = os.path.expanduser("~")
+DEFAULT_ROOT = os.path.join(REAL_HOME, ".cache", apart.PREFIX + "bench")
 
 
 def _real_dir(path):
@@ -41,6 +54,8 @@ def prepare(root=DEFAULT_ROOT):
     root = os.path.abspath(root)
     if root == REAL_HOME or REAL_HOME.startswith(root + os.sep):
         raise SystemExit(f"benchhome: {root} would be the real home folder")
+    if not apart.is_home(root):
+        raise SystemExit(f"benchhome: the folder's name has to begin with {apart.PREFIX}: {root}")
     os.makedirs(root, exist_ok=True)
     conf_dir = _real_dir(os.path.join(root, ".config", "KiaseCut"))
     src = os.path.join(REAL_HOME, ".config", "KiaseCut", "KiaseCut.conf")
@@ -71,10 +86,8 @@ def copy_project(path, root=DEFAULT_ROOT):
 
 
 def child_env(root, src):
-    env = dict(os.environ)
-    env["HOME"] = root
-    for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "PYTHONDONTWRITEBYTECODE"):
-        env.pop(k, None)
+    env = dict(os.environ, **apart.environment(root))
+    env.pop("PYTHONDONTWRITEBYTECODE", None)
     env["KIASECUT_BENCH_SRC"] = os.path.abspath(src)
     return env
 
@@ -93,10 +106,14 @@ def run_child(script, args, root, src, timeout=300):
 
 
 def source_path():
-    """In a child: the source tree to time (put first on sys.path)."""
+    """In a child: the source tree to time (put first on sys.path). The child is held in its home from here on, by this tree's tests/ -
+    the one that is timed may be older than that."""
     src = os.environ.get("KIASECUT_BENCH_SRC") or REPO
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path[:] = [p for p in sys.path if os.path.abspath(p or ".") != here]   # no tools/*.py shadowing a module
+    sys.path.insert(0, REPO)
+    import tests  # noqa: F401
+    sys.path.remove(REPO)
     sys.path.insert(0, src)
     return src
 
