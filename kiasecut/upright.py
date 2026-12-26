@@ -404,9 +404,9 @@ def plan(p, old=False, only=None, keep_all=False, imported=False):
         got = seen.get((it["path"], it["kind"] == "video"))
         if turned(got):
             w, h = size(*got[1], got[0])
-            out._quiet.append((it, dict(turn=got[0], width=w, height=h) if it.get("width") else dict(turn=got[0])))
-        elif got is not None and (old or "turn" in it):
-            out._quiet.append((it, {"turn": 0}))
+            out.note(it, dict(turn=got[0], width=w, height=h) if it.get("width") else dict(turn=got[0]))
+        elif got is not None or old or "turn" in it:
+            out.note(it, {"turn": None if got is None else 0})
     facts = _Project(p) if any(turned(seen.get((m["path"], v))) for _c, m, v in media) else None
     for c, m, video in media:
         got = seen.get((m["path"], video))
@@ -475,6 +475,7 @@ def waiting(p):
     late = {h_path for c in project.all_clips(p)
             for h, h_path in ([(c["media"], c["media"]["path"])] if has_media(c) else []) + [(h, path) for h, path, _v in _others(c)]
             if "turn" in h and h["turn"] is None}
+    late |= {it["path"] for it in (p.get("library") or {}).get("items", []) if "turn" in it and it["turn"] is None and it.get("path")}
     return any(os.path.isfile(path) for path in late)
 
 
@@ -495,11 +496,16 @@ def is_picture(path):
 
 
 def of_item(it):
-    """What the media of a clip made of library item `it` say of its turn."""
-    if "turn" in it or it["kind"] != "image" or not is_picture(it["path"]):
-        return {"turn": it["turn"]} if "turn" in it else {}
-    got = look(it["path"], False)
-    return {} if got is None else {"turn": got[0]}
+    """What the media of a clip made of library item `it` say of its turn - and of its size, where the item has that of the file as it is
+    stored: nobody could look at the file yet when the project was opened."""
+    if it.get("turn") is not None:
+        return {"turn": it["turn"]}
+    video = it["kind"] == "video"
+    got = look(it["path"], video) if video or is_picture(it["path"]) else None
+    if got is None:
+        return {"turn": None} if "turn" in it else {}
+    w, h = size(*got[1], got[0])
+    return {"turn": got[0], "width": w, "height": h} if got[0] else {"turn": 0}
 
 
 def library_says(m):

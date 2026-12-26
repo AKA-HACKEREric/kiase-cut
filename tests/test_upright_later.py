@@ -161,5 +161,79 @@ class Remembered(Case):
         self.assertNotIn(upright._key(bad), upright._known())
 
 
+class LibraryOnly(Case):
+    """A file that no clip uses yet, and that was not there when the project was opened."""
+
+    def gone(self, src, name):
+        return src, f"{self.tmp}/{name}"
+
+    def test_back_and_dragged_in(self):
+        for src, name in ((self.photo, "lib-later.jpg"), (self.video, "lib-later.mp4")):
+            later = f"{self.tmp}/{name}"
+            back = project.load(files.old_file(self.with_items(later), self.tmp, "lib-" + name[-3:]))
+            it = library.lib(back)["items"][0]
+            self.assertIsNone(it["turn"], "not known")
+            self.assertFalse(upright.waiting(back))
+            shutil.copy(src, later)
+            videoreader._info.clear()
+            self.assertTrue(upright.waiting(back))
+            m = library.clip_from(it, 0)["media"]                    # (dragged in before anybody looked)
+            self.assertEqual((m["width"], m["height"], m["turn"]), (*UP, 90), name)
+            upright.plan(back).apply()
+            self.assertEqual((it["width"], it["height"], it["turn"]), (*UP, 90), name)
+            self.assertFalse(upright.waiting(back))
+            m = library.clip_from(it, 0)["media"]
+            self.assertEqual((m["width"], m["height"], m["turn"]), (*UP, 90), name)
+            c = library.place_item(back, dict(it), None, 0)
+            edit.replace_media(back, c["id"], dict(it, turn=None, width=OLD[0], height=OLD[1]))
+            self.assertEqual((c["media"]["width"], c["media"]["height"], c["media"]["turn"]), (*UP, 90), name)
+            os.remove(later)
+
+    def test_dragged_in_while_it_is_gone(self):
+        """Nothing is known of it: decided when it is back, as for any clip."""
+        later = f"{self.tmp}/still-gone.jpg"
+        back = project.load(files.old_file(self.with_items(later), self.tmp, "still-gone"))
+        c = library.place_item(back, library.lib(back)["items"][0], None, 0)
+        project.refresh_duration(back)
+        self.assertIsNone(c["media"]["turn"])
+        shutil.copy(self.photo, later)
+        self.assertEqual(upright.plan(back).apply().up, [c["id"]])
+        self.assertEqual((c["media"]["width"], c["media"]["height"], c["media"]["turn"]), (*UP, 90))
+        os.remove(later)
+
+    def test_relinked(self):
+        later = f"{self.tmp}/moved.jpg"
+        back = project.load(files.old_file(self.with_items(later), self.tmp, "moved"))
+        relink.apply(back, {later: self.photo}, {self.photo: library.probe(self.photo)})
+        upright.plan(back).apply()
+        it = library.lib(back)["items"][0]
+        self.assertEqual((it["width"], it["height"], it["turn"]), (*UP, 90))
+
+
+class Window(Case):
+    def setUp(self):
+        super().setUp()
+        self.win = windows.MainWindow()
+        self.win.show()
+        self.win.statusBar().clearMessage()
+
+    def tearDown(self):
+        self.win.dirty = False
+        self.win.close()
+        windows.settle(0.05)
+
+    said = windows.Window.said
+
+    def test_a_library_file_that_comes_back(self):
+        win, later = self.win, f"{self.tmp}/win-later.jpg"
+        path = files.old_file(self.with_items(later), self.tmp, "win-lib")
+        win.relink = lambda proj: True
+        self.assertTrue(win.open_path(path))
+        shutil.copy(self.photo, later)
+        win.uprights.found()
+        it = library.lib(win.proj)["items"][0]
+        self.assertEqual((it["width"], it["height"], it["turn"]), (*UP, 90))
+        self.assertEqual((self.said(), win.dirty), ("", False))
+
 if __name__ == "__main__":
     unittest.main()
