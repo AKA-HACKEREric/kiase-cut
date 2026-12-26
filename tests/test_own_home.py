@@ -1,0 +1,139 @@
+"""A test never reaches the user's own settings, however it is started (tests/apart.py). On 2026-12-26 test files started as plain
+files (`python tests/test_x.py`) wrote into them: the list of recent projects was gone."""
+import ast
+import glob
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import tests  # noqa: E402,F401
+from tests import apart  # noqa: E402
+from PySide6.QtCore import QSettings, QStandardPaths  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TESTS = os.path.join(ROOT, "tests")
+PROGRAMS = (("KiaseCut", "KiaseCut"), ("KiaseDesign", "KiaseDesign"), ("KiaseCut", "KiaseLive"), ("tesetoa", "tesetoa"))
+
+
+def plain(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+class HereTests(unittest.TestCase):
+    def test_the_settings_are_in_the_tests_own_home(self):
+        home = plain(os.environ[apart.HOME])
+        for pair in PROGRAMS:
+            with self.subTest(pair):
+                place = QSettings(*pair).fileName()
+                self.assertFalse(apart.is_real(QSettings(*pair)), place)
+                self.assertTrue(plain(place).startswith(home), place)
+        self.assertTrue(plain(QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)).startswith(home))
+
+    def test_what_is_written_is_read_again(self):
+        QSettings("KiaseCut", "OwnHomeTest").setValue("a/b", ["x", "y"])
+        st = QSettings("KiaseCut", "OwnHomeTest")
+        self.assertEqual(st.value("a/b"), ["x", "y"])
+        st.clear()
+
+    def test_opening_the_users_own_settings_is_an_error(self):
+        with self.assertRaises(apart.RealSettings):
+            if os.name == "nt":
+                QSettings(QSettings.NativeFormat, QSettings.UserScope, "KiaseCut", "KiaseCut")
+            else:
+                QSettings(os.path.join(apart.real_folders()[0], "KiaseCut", "KiaseCut.conf"), QSettings.IniFormat)
+
+    def test_a_home_that_is_the_users_own_is_refused(self):
+        with mock.patch.dict(os.environ, {apart.HOME: apart.real_home()}), self.assertRaises(apart.RealSettings):
+            apart.isolate()
+
+
+class StartedTests(unittest.TestCase):
+    """Every way of starting a test file, from an environment that knows nothing of the tests' home."""
+
+    @staticmethod
+    def start(cmd, cwd, user):
+        env = {k: v for k, v in os.environ.items() if k not in apart.environment("x")}
+        env.update(HOME=user, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8")
+        return subprocess.run([sys.executable, *cmd], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+    def places(self, *cmd, cwd=ROOT):
+        """{what: where} the probe says, started with cmd."""
+        with tempfile.TemporaryDirectory() as user:           # (stands for the user's own home where a variable says where that is)
+            run = self.start(cmd, cwd, user)
+            said = dict(line.split(" ", 2)[1:] for line in run.stdout.splitlines() if line.startswith("PLACE "))
+            self.assertEqual(len(said), 7, run.stdout + run.stderr)
+            for what, where in said.items():
+                self.assertIn(apart.PREFIX, where, f"{cmd}: {what} is not in a home of the tests' own")
+                self.assertFalse(plain(where).startswith(plain(user)), f"{cmd}: {what}")
+            return said
+
+    def test_as_a_plain_file(self):
+        self.places(os.path.join("tests", "home_probe.py"))
+
+    def test_as_a_plain_file_from_its_folder(self):
+        self.places("home_probe.py", cwd=TESTS)
+
+    def test_by_unittest(self):
+        self.places("-m", "unittest", "tests.home_probe")
+
+    def test_by_unittest_from_the_folder(self):
+        self.places("-m", "unittest", "home_probe", cwd=TESTS)
+
+    def test_imported_by_a_script_that_is_somewhere_else(self):
+        self.places("-c", "import sys; sys.path.insert(0, 'tests'); import home_probe")
+
+    def test_the_folder_goes_with_the_process(self):
+        said = self.places(os.path.join("tests", "home_probe.py"))
+        self.assertFalse(os.path.exists(said["documents"].split("/Documents")[0]))
+
+    def test_the_program_itself_has_the_users_settings(self):
+        """Started by anything but a test it is not held. (Only the name of the place is asked.)"""
+        with tempfile.TemporaryDirectory() as user:
+            run = self.start(["-c", "import sys, kiasecut; from PySide6.QtCore import QSettings; "
+                                    "print(QSettings('KiaseCut', 'KiaseCut').fileName(), 'tests' in sys.modules)"], ROOT, user)
+            place, held = run.stdout.strip().rsplit(" ", 1)
+            self.assertEqual(held, "False", run.stderr)
+            self.assertNotIn(apart.PREFIX, place)
+            self.assertTrue("HKEY_CURRENT_USER" in place if os.name == "nt" else plain(place).startswith(plain(user)), place)
+
+
+class SourceTests(unittest.TestCase):
+    """The program's import puts the tests' home in place, so a file that touches the settings before that has to `import tests` first."""
+
+    @staticmethod
+    def too_early(source):
+        """The lines of a test file that open settings, or set a folder the home sets, before anything put the home in place."""
+        found = []
+        for node in ast.parse(source).body:
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+            if any(n.split(".")[0] in ("tests", "kiasecut", "kiasedesign", "kiaselive") for n in names):
+                return found
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                continue                               # (run later)
+            for n in ast.walk(node):
+                if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) == "QSettings":
+                    found.append(n.lineno)
+                if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store) and isinstance(n.slice, ast.Constant) \
+                        and n.slice.value in apart.environment("x"):
+                    found.append(n.lineno)
+        return found
+
+    def test_no_file_touches_the_settings_before_the_home_is_there(self):
+        for path in sorted(glob.glob(os.path.join(TESTS, "*.py"))):
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(self.too_early(f.read()), [], f"{os.path.basename(path)}: put `import tests` before these lines")
+
+    def test_the_check_sees_them(self):
+        self.assertEqual(self.too_early("from PySide6.QtCore import QSettings\nQSettings('a', 'b').setValue('c', 1)\nimport kiasecut\n"), [2])
+        self.assertEqual(self.too_early("import os\nos.environ['HOME'] = 'x'\nfrom kiasecut import fx\n"), [2])
+        self.assertEqual(self.too_early("import tests\nfrom PySide6.QtCore import QSettings\nQSettings('a', 'b')\n"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

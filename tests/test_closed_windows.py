@@ -1,13 +1,17 @@
 """Closed context menus and dialogs (ui/closedwindows.py): one nothing holds any more is deleted, one still held - by a name,
 an attribute, a closure - stays, and so does a menu that belongs to a button, and a dialog that was never opened."""
+import functools
 import gc
 import os
 import sys
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import shiboken6  # noqa: E402
 from PySide6.QtCore import QEvent, QPoint, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMainWindow, QMenu, QPushButton  # noqa: E402
 
@@ -87,6 +91,87 @@ class ClosedWindowsTests(unittest.TestCase):
         settle()
         self.assertEqual(names(self.win), [])
         self.assertEqual(closedwindows.sweep(), 0)
+
+    def test_a_dialog_run_by_exec_that_is_held_stays(self):
+        """exec() gives it back to Python, so it has one reference less than one its parent holds: held by a closure alone (what an
+        export does once it is done), it counted as held by nobody, and was deleted under it."""
+        def run():
+            d = Dialog(self.win)
+            d.setObjectName("held")
+            QTimer.singleShot(0, d.accept)
+            d.exec()
+            return lambda: d
+        held = run()
+        settle()
+        self.assertEqual(closedwindows.sweep(), 0)
+        settle()
+        self.assertTrue(shiboken6.isValid(held()))
+        self.assertEqual(held().label.text(), "x")
+        del held
+        settle()
+        self.assertEqual(names(self.win), [])
+
+    def test_whatever_holds_a_window_it_stays(self):
+        """However it was opened, and however it is held: the sweep never takes it. (What it is held by here has to come back whole.)"""
+        def opened(how):
+            d = Dialog(self.win)
+            for way in how.split("+"):
+                if way == "exec":
+                    QTimer.singleShot(0, d.accept)
+                    d.exec()
+                else:
+                    getattr(d, way)()
+                    APP.processEvents()
+                    d.close()
+            return d
+        box = types.SimpleNamespace()
+        ways = {"a closure": lambda d: lambda: d, "a method of it": lambda d: (lambda m: lambda: m.__self__)(d.accept),
+                "a partial": lambda d: (lambda f: lambda: f.args[0])(functools.partial(print, d)), "a list": lambda d: (lambda x: lambda: x[0])([d]),
+                "an attribute": lambda d: setattr(box, "w", d) or (lambda: box.w), "two of them": lambda d: (lambda a, b: lambda: a or b)(d, d)}
+        for how in ("exec", "show", "open", "exec+show", "show+exec"):
+            for name, hold in ways.items():
+                with self.subTest(opened=how, held=name):
+                    held = hold(opened(how))
+                    for _ in range(3):
+                        closedwindows.sweep()
+                        settle()
+                    self.assertTrue(shiboken6.isValid(held()))
+                    self.assertEqual(held().label.text(), "x")
+                    del held
+                    box.__dict__.clear()
+
+    def test_a_count_that_is_wrong_deletes_nothing(self):
+        """Should PySide count otherwise one day: what is held is still there, and goes with its last name."""
+        d = self.opened("held")
+        m = self.ran("menu")
+        with mock.patch.object(closedwindows.sys, "getrefcount", lambda _w: 1):
+            self.assertEqual(closedwindows.sweep(), 2)
+        settle()
+        self.assertEqual((d.label.text(), len(m.actions())), ("x", 2))
+        gone = []
+        d.destroyed.connect(lambda *_: gone.append("d"))
+        m.destroyed.connect(lambda *_: gone.append("m"))
+        del d, m
+        settle()
+        self.assertEqual(sorted(gone), ["d", "m"])
+
+    def test_kept_until_it_is_done(self):
+        """keep(): what goes on by itself behind a closed dialog. A signal connected to its method does not hold it."""
+        for keep in (False, True):
+            d = Dialog(self.win)
+            d.setObjectName("behind")
+            QTimer.singleShot(0, d.hide)
+            d.exec()
+            if keep:
+                closedwindows.keep(d)
+            del d
+            settle()
+            closedwindows.sweep()
+            settle()
+            self.assertEqual(names(self.win), ["behind"] if keep else [])
+        self.win.findChildren(QDialog)[0].deleteLater()
+        settle()
+        self.assertEqual((names(self.win), closedwindows._kept), ([], {}))
 
     def test_a_dialog_never_opened_or_still_open_stays(self):
         d = Dialog(self.win)
