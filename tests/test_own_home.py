@@ -78,11 +78,13 @@ class StartedTests(unittest.TestCase):
     """Every way of starting a test file, from an environment that knows nothing of the tests' home."""
 
     @staticmethod
-    def start(cmd, cwd, user):
-        """(The user may have set the folders of the desktop's rules, too: those are no less theirs.)"""
+    def start(cmd, cwd, user, **more):
+        """(The user may have set the folders of the desktop's rules, too: those are no less theirs.) more: other variables, None: not set."""
         env = {k: v for k, v in os.environ.items() if k not in apart.environment("x")}
         env.update({f"XDG_{k}_HOME": os.path.join(user, k.lower()) for k in ("CONFIG", "CACHE", "DATA", "STATE")})
         env.update(apart.real_profile(), HOME=user, QT_QPA_PLATFORM="offscreen", PYTHONIOENCODING="utf-8")
+        env.update(more)
+        env = {k: v for k, v in env.items() if v is not None}
         return subprocess.run([sys.executable, *cmd], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
 
     def places(self, *cmd, cwd=ROOT):
@@ -110,6 +112,34 @@ class StartedTests(unittest.TestCase):
 
     def test_imported_by_a_script_that_is_somewhere_else(self):
         self.places("-c", "import sys; sys.path.insert(0, 'tests'); import home_probe")
+
+    ASK = "print('PLACE', QSettings('KiaseCut', 'KiaseCut').fileName(), os.path.expanduser('~'), flush=True)"
+
+    def test_told_only_where_the_home_is(self):
+        """KIASECUT_TEST_HOME without the variables that go with it: they are the user's still, and are changed as well."""
+        with tempfile.TemporaryDirectory() as user, tempfile.TemporaryDirectory(prefix=apart.PREFIX) as home:
+            run = self.start(["-c", "import os, tests; from PySide6.QtCore import QSettings; print(os.environ['HOME']); " + self.ASK], ROOT, user, **{apart.HOME: home})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertTrue(plain(run.stdout.splitlines()[0]).startswith(plain(home)), run.stdout)
+            self.assertNotIn(plain(user), plain(run.stdout))
+
+    def test_a_process_a_test_starts_may_have_folders_of_its_own(self):
+        with tempfile.TemporaryDirectory() as own:
+            env = dict(os.environ, HOME=own, XDG_CONFIG_HOME=os.path.join(own, "settings"))
+            run = subprocess.run([sys.executable, "-c", "import os, tests; from PySide6.QtCore import QSettings; print(os.environ['HOME']); " + self.ASK],
+                                 cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(plain(run.stdout.splitlines()[0]), plain(own))
+
+    @unittest.skipIf(os.name == "nt", "the settings are in the registry there, wherever the variables lead")
+    def test_settings_qt_was_asked_for_too_early_are_noticed(self):
+        """Qt remembers where they are from the first time on: an error, also when the user keeps them somewhere else than ~/.config."""
+        early = ["-c", "import os; from PySide6.QtCore import QSettings; QSettings('a', 'b').fileName(); import tests; " + self.ASK]
+        for more in ({}, {"XDG_CONFIG_HOME": None}):
+            with self.subTest(more), tempfile.TemporaryDirectory() as user:
+                run = self.start(early, ROOT, user, **more)
+                self.assertNotIn("PLACE", run.stdout)
+                self.assertIn("RealSettings", run.stderr)
 
     def test_the_folder_goes_with_the_process(self):
         said = self.places(os.path.join("tests", "home_probe.py"))
