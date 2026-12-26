@@ -4,6 +4,7 @@ left to do is done all the same. (The films' and stills' exports: test_export_di
 import ast
 import gc
 import glob
+import importlib
 import os
 import shutil
 import sys
@@ -26,7 +27,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QProgressDialog  # noqa: E4
 
 from kiasecut import assets, autosub, edit, fonts, library, matting, nodegraph, project, raw, upright  # noqa: E402
 from kiasecut.ui import (ask, autosub_dialog, closedwindows, downloads, matting_dialog, project_manager, randomdialog, raw_dialog,  # noqa: E402
-                         settings_dialog, uprights)
+                         settings_dialog, uprights, window_library)
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -140,12 +141,15 @@ class BehindTests(Flow):
         self.patch(matting, "has_model", lambda key: False)
         self.to_background(matting_dialog.MattingDialog, lambda dlg: dlg.waiting or dlg.begin())
         self.win.do_ai_cut()
+        self.assertEqual([type(w) for w in closedwindows._kept.values()], [matting_dialog.MattingDialog],
+                         "it is kept by name, not by a lambda of its own that happens to hold it")
         sweeps()
         m.finished.emit(downloads.matting_key(matting.CUT[0]), downloads.DONE)
         for key in matting.CUT[1:]:
             m.finished.emit(downloads.matting_key(key), downloads.DONE)
         turn()
         self.assertIn("AI 去背的模型下載好了", self.win.statusBar().currentMessage())
+        self.assertEqual((self.dialogs(matting_dialog.MattingDialog), closedwindows._kept), ([], {}), "and the dialog is gone")
 
 
 class OpenTests(Flow):
@@ -201,7 +205,7 @@ class OpenTests(Flow):
         sweeps()
         self.win.on_shader_compile("two", True)
         turn(600)                                          # (compile_idle's own turn comes after it is gone)
-        self.assertEqual(self.dialogs(QProgressDialog), [])
+        self.assertEqual(self.bars(), [])
 
     def test_a_raw_photo_developed_again(self):
         with open(f"{self.dir}/a.dng", "wb") as fh:
@@ -298,6 +302,42 @@ class OpenTests(Flow):
         self.assertEqual(control.dialog.list.topLevelItemCount(), 1)
         control.dialog.close()
 
+    def bars(self):
+        """This window's progress windows (those of the tests before may still be there: run_task holds what it was given)."""
+        return [d for d in self.dialogs(QProgressDialog) if d.parent() is self.win]
+
+    def swept_over(self, go):
+        """The work behind the one progress window there is ends (go), after the sweep came by."""
+        bar, = self.bars()
+        sweeps()
+        self.assertTrue(shiboken6.isValid(bar))
+        go.set()
+        turn(400)
+        self.assertFalse(bar.isVisible())
+
+    def test_media_copied_into_the_project(self):
+        cid = self.project_with("p.png", kind="image", width=64, height=64)["id"]
+        self.win.root = self.dir
+        old, new = f"{self.dir}/p.png", f"{self.dir}/Media/p.png"
+        go = threading.Event()
+        self.addCleanup(go.set)
+        self.patch(library, "collect", lambda plan, progress: (progress(0.5), go.wait(20), dict(plan))[-1])
+        self.win.copy_into_media({old: new}, "已整理素材")
+        turn(100)
+        self.assertEqual([(d.isVisible(), d.value()) for d in self.bars()], [(True, 500)])
+        self.swept_over(go)
+        self.assertEqual(self.clip(cid)["media"]["path"], new)
+
+    def test_the_library_moved(self):
+        os.makedirs(f"{self.dir}/old")
+        self.win.apply_library_root(f"{self.dir}/old")
+        go = threading.Event()
+        self.addCleanup(go.set)
+        self.patch(window_library.shutil, "copytree", lambda *a, **k: go.wait(20))
+        self.win.change_library_root(f"{self.dir}/new", True)
+        self.swept_over(go)
+        self.assertEqual(self.win.ulib.root, f"{self.dir}/new")
+
     def test_the_project_manager(self):
         self.shape()
         self.win.dirty = False
@@ -323,26 +363,36 @@ TESTED = {
     "SoundWindow.open_beat_editor": "OpenTests.test_the_beat_editor",
     "UprightControl.show_kept": "OpenTests.test_the_clips_not_put_upright",
     "ProjectWindow._project_manager_loop": "OpenTests.test_the_project_manager",
+    "StabilizeDialog": "test_behind_dialogs.Steady.test_it_is_put_on_the_clip",
+    "MediaWindow.copy_into_media": "OpenTests.test_media_copied_into_the_project",
+    "LibraryWindow.change_library_root": "OpenTests.test_the_library_moved",
 }
 
 
 class SourceTests(unittest.TestCase):
     """Every such place in the program has a test above: one that is new fails here until it has."""
     QT = {"QDialog", "QMessageBox", "QProgressDialog", "QInputDialog", "QFileDialog", "QColorDialog", "QFontDialog"}
-    OPENS, GOES_ON = ("exec", "show", "open"), ("run_task", "QThread", "Thread", "singleShot")
+    OPENS, GOES_ON = ("exec", "show", "open", "setValue"), ("run_task", "QThread", "Thread", "singleShot")
     NOT = ("wikishots.py",)                                # (makes the wiki's pictures: a program of its own)
 
     @staticmethod
     def called(n):
         return getattr(n.func, "attr", getattr(n.func, "id", "")) if isinstance(n, ast.Call) else ""
 
+    @staticmethod
+    def kinds(trees, of):
+        """The names in `of`, and those of the classes made from them."""
+        classes = [n for t in trees for n in ast.walk(t) if isinstance(n, ast.ClassDef)]
+        out, more = set(of), True
+        while more:
+            new = {c.name for c in classes if any(getattr(b, "id", getattr(b, "attr", "")) in out for b in c.bases)} - out
+            out, more = out | new, bool(new)
+        return out
+
     @classmethod
     def places(cls, trees):
-        dialogs, more = set(cls.QT), True
+        dialogs, progress = cls.kinds(trees, cls.QT), cls.kinds(trees, {"QProgressDialog"})
         classes = [n for t in trees for n in ast.walk(t) if isinstance(n, ast.ClassDef)]
-        while more:
-            new = {c.name for c in classes if any(getattr(b, "id", getattr(b, "attr", "")) in dialogs for b in c.bases)} - dialogs
-            dialogs, more = dialogs | new, bool(new)
         found = set()
         for c in classes:
             for fn in (f for f in c.body if isinstance(f, ast.FunctionDef)):
@@ -354,12 +404,16 @@ class SourceTests(unittest.TestCase):
                         inner.append(n)
                     else:
                         todo += ast.iter_child_nodes(n)
-                if c.name in dialogs and any(cls.called(n) and ast.unparse(n.func) == "self.hide" for n in nodes):
-                    found.add(c.name)                      # (it hides, and goes on)
-                made = {ast.unparse(x) for n in nodes if isinstance(n, ast.Assign) and cls.called(n.value) in dialogs for x in n.targets}
+                if c.name in dialogs and any(cls.called(n) and ast.unparse(n) in ("self.hide()", "closedwindows.keep(self)") for n in nodes):
+                    found.add(c.name)                      # (it hides, or is kept, and goes on)
+                made_of = lambda kinds: {ast.unparse(x) for n in nodes if isinstance(n, ast.Assign) and cls.called(n.value) in kinds for x in n.targets}
+                made, bars = made_of(dialogs), made_of(progress)
                 how = {(ast.unparse(n.func.value), n.func.attr) for n in nodes if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                        and n.func.attr in cls.OPENS}
-                opened = {v for v, _how in how} & made
+                how |= {(ast.unparse(n.args[0]), "exec") for n in nodes if cls.called(n) and ast.unparse(n.func) == "closedwindows.answer"}
+                opened = {v for v, h in how if h != "setValue" or v in bars} & made      # (a progress window is shown by its first value)
+                if bars and any(cls.called(n) in cls.GOES_ON for n in nodes):             # (or by itself, after a while)
+                    found.add(f"{c.name}.{fn.name}")
                 if opened and (any(cls.called(n) in cls.GOES_ON for n in nodes) or any((v, h) in how for v in opened for h in ("show", "open"))
                                or any(ast.unparse(x) in opened for f in inner for x in ast.walk(f) if isinstance(x, (ast.Name, ast.Attribute)))):
                     found.add(f"{c.name}.{fn.name}")
@@ -375,10 +429,9 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(self.places(trees), set(TESTED), "a dialog something outlives: write a test of it here, with sweeps(), and name it in TESTED")
 
     def test_the_tests_named_are_there(self):
-        import test_export_dialog_gone
         for name in TESTED.values():
             *module, case, test = name.split(".")
-            self.assertTrue(hasattr(getattr(test_export_dialog_gone if module else sys.modules[__name__], case), test), name)
+            self.assertTrue(hasattr(getattr(importlib.import_module(module[0]) if module else sys.modules[__name__], case), test), name)
 
     def test_the_check_sees_them(self):
         src = "class W:\n def f(self):\n  d = Ask(self)\n  {}\nclass Ask(QDialog):\n def g(self):\n  {}\n"
@@ -387,7 +440,13 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(see("d.exec(); self.run_task(work)"), {"W.f"})
         self.assertEqual(see("d.exec(); x.connect(lambda: d.a)"), {"W.f"})
         self.assertEqual(see("d.open()"), {"W.f"})
+        self.assertEqual(see("closedwindows.answer(d, Ask.x); self.run_task(work)"), {"W.f"})
         self.assertEqual(see("d.exec()", "self.hide()"), {"Ask"})
+        self.assertEqual(see("d.exec()", "closedwindows.keep(self)"), {"Ask"})
+        bar = lambda body: self.places([ast.parse(f"class W:\n def f(self):\n  p = QProgressDialog(self)\n  {body}")])
+        self.assertEqual(bar("p.setValue(0); job.moved.connect(lambda n: p.setValue(n)); job.start()"), {"W.f"})
+        self.assertEqual(bar("self.run_task(work, done, failed)"), {"W.f"})
+        self.assertEqual(bar("p.setValue(0); p.close()"), set())
 
 
 if __name__ == "__main__":
