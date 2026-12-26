@@ -11,6 +11,7 @@ becomes of the clips of such projects: the second half of this file.)
 A picture's name, as the renderers pass it round and keep what they made of it by, is its path - or named(path, True): its path
 with a mark, for the picture as it is stored."""
 import concurrent.futures
+import math
 import os
 import re
 
@@ -93,22 +94,25 @@ PROBED = "stream_side_data=rotation,displaymatrix:stream_tags=rotate"      # wha
 
 
 def video_turn(stream):
-    """The turn a video stream says (ffprobe's JSON of it, with PROBED), as ffmpeg makes it; one that is no quarter turn is none."""
+    """The turn a video stream says (ffprobe's JSON of it, with PROBED), as ffmpeg makes it; one that is no quarter turn is none (ffmpeg
+    turns such a picture inside the size it has)."""
     angle, mirrored = None, False
     for d in stream.get("side_data_list") or ():
         if "rotation" in d:
             angle = -float(d["rotation"])
             m = [int(x) for x in re.findall(r"(?<![\w-])-?\d+(?!\w*:)", re.sub(r"\w+:", " ", d.get("displaymatrix") or ""))]
-            mirrored = len(m) == 9 and m[0] * m[4] - m[1] * m[3] < 0
+            if len(m) == 9 and any(m[:2]) and any(m[3:5]):       # (ffprobe cuts the angle to whole degrees: 91 is said to be 90)
+                angle = math.degrees(math.atan2(m[1] / math.hypot(m[1], m[4]) if m[1] else 0.0, m[0] / math.hypot(m[0], m[3]) if m[0] else 0.0))
+                mirrored = m[0] * m[4] - m[1] * m[3] < 0
     if angle is None:                                    # (an ffprobe before 5.0 has only the tag, which is clockwise)
         try:
             angle = float((stream.get("tags") or {}).get("rotate") or 0)
         except ValueError:
             return 0
-    if angle != angle:                                   # (not a number: a matrix that is all 0)
+    if not math.isfinite(angle) or round(angle) % 90:    # (not a number: a matrix that is all 0)
         return 0
-    turn = round(angle / 90) * 90 % 360
-    return turn + MIRROR if mirrored else turn
+    turn = round(angle) % 360
+    return (turn + 180) % 360 + MIRROR if mirrored else turn        # (a matrix that mirrors left to right alone reads as half a turn)
 
 
 CARD_TURNS = {90: ",transpose=clock", 180: ",hflip,vflip", 270: ",transpose=cclock"}
