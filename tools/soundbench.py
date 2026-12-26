@@ -12,7 +12,6 @@ Run it under the memory cap (systemd-run --user --scope -p MemoryMax=3500M). Its
 """
 import os
 import sys
-import tempfile
 import time
 import wave
 import statistics
@@ -23,10 +22,9 @@ sys.path.insert(0, os.path.join(TREE, "tests"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from unittest import mock  # noqa
 
+import tests  # noqa  (a home of its own: never the user's settings - on Windows QSettings.setPath does not move those -, Library or caches)
 import numpy as np  # noqa
-from PySide6.QtCore import QEventLoop, QSettings, QTimer, QPointF, QPoint, Qt, QEvent  # noqa
-QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, tempfile.mkdtemp())
-QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, tempfile.mkdtemp())
+from PySide6.QtCore import QEventLoop, QTimer, QPointF, QPoint, Qt, QEvent  # noqa
 from PySide6.QtGui import QMouseEvent  # noqa
 from PySide6.QtWidgets import QApplication  # noqa
 
