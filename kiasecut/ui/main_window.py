@@ -90,6 +90,7 @@ from .params import ParamList
 from .player import PLAY_SCALES, RATES, Player
 from .project_dialogs import ProjectInfoDialog, default_format
 from .settings_dialog import SettingsDialog
+from .stabilize_control import Stabilizing
 from .subtitle_panel import SubtitlePanel
 from .subtitle_list import SubtitleList
 from .userlib_panel import UserLibraryPanel
@@ -1249,6 +1250,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.track_control = TrackControl(self, self.track_panel, self.preview)
         self.uprights = UprightControl(self)
         self.auto_subtitles = AutoSubtitles(self)
+        self.stabilizing = Stabilizing(self)
         self.text_nodes = TextNodes(self, self.inspector)
         self.layout_control = LayoutControl(self, self.inspector)
         self.group_pivot_control = GroupPivotControl(self, self.inspector)
@@ -3266,27 +3268,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.statusBar().showMessage(said, 10000)
 
     def do_stabilize(self, cid):
-        """防手震…: the clip's camera path worked out (stabilize.analyse, on a thread, with a progress dialog that can stop it) and put
-        into its 防手震 effect (one undo step); its settings are then the effect's, in the 效果 panel."""
-        from .. import stabilize
-        from .stabilize_dialog import StabilizeDialog
-        try:
-            c = copy.deepcopy(edit.find(self.container(), cid)[1])
-        except edit.EditError:
-            return
-        if c.get("type") != "video":
-            self.statusBar().showMessage(tr("防手震只能用在影片片段"), 6000)
-            return
-
-        def done(path, error):
-            if path is None:
-                self.statusBar().showMessage(error or tr("防手震沒有做好"), 8000)
-                return
-            if self.apply("防手震", stabilize.put_effect, cid, path, self.fps) is not None:
-                self.statusBar().showMessage(tr("防手震好了"), 6000)
-        dlg = StabilizeDialog(c, self.fps, self)
-        dlg.analysed.connect(done)
-        dlg.start()
+        """防手震…: stabilize_control.py."""
+        self.stabilizing.open(cid)
 
     def do_ai_cut(self):
         """AI 去背…: the selected picture or video clip's subject cut out (matting.py) and put in as the clip's 路徑 mask (one frame: the

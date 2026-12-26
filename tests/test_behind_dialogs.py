@@ -381,6 +381,34 @@ class Steady(flows.Flow):
         self.assertTrue(self.work.told.is_set())
         self.nothing_left()
 
+    # -- another timeline is open once it is done
+
+    def said(self):
+        return self.win.statusBar().currentMessage()
+
+    def test_it_goes_to_the_clip_it_was_asked_for(self):
+        """... which is on a timeline that is not the open one now: all of it was thrown away."""
+        first = self.win.proj["active_timeline"]
+        self.start()
+        self.win.apply_root("新增時間線", edit.add_timeline)
+        self.assertNotEqual(first, self.win.proj["active_timeline"])
+        self.work.go.set()
+        self.assertTrue(wait_for(lambda: "防手震" in self.said()))
+        self.assertEqual(self.said(), f"防手震好了，放在「{project.timeline(self.win.proj, first)['name']}」裡的片段上")
+        clip = edit.find(self.win.proj["compounds"][first], self.cid)[1]
+        self.assertEqual([len(e["analysis"]["frames"]) for e in clip["effects"]], [2])
+        self.nothing_left()
+        self.win.do_undo()                                 # (one step)
+        self.assertFalse(edit.find(self.win.proj["compounds"][first], self.cid)[1].get("effects"))
+
+    def test_the_clip_is_gone(self):
+        self.start()
+        self.win.apply("刪除", lambda level: edit.delete(level, self.cid))
+        self.work.go.set()
+        self.assertTrue(wait_for(lambda: "防手震" in self.said()))
+        self.assertEqual(self.said(), "防手震分析好了，但原本的片段已經不在，沒有放進去")
+        self.nothing_left()
+
 
 def turn_out(work):
     """Whatever still runs is let end, so a test that fails does not take the process - or the next test - with it."""
