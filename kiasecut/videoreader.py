@@ -20,7 +20,7 @@ Starting a stream takes 100-250 ms, more than the engine needs for one picture, 
 stream is only started for a request that follows on from a recent one (playing, exporting,
 dragging forward); get() returns None for a jump, and when ffmpeg cannot read the file, and
 the caller then asks the engine for that one picture (where there is no engine - Android,
-KIASECUT_NO_MLT=1 - a jump starts a stream as well).
+KIASECUT_NO_MLT=1 - and in an export a jump starts a stream as well).
 
 The next clips (Readers.expect): what plays or exports says which videos begin soon (startsahead.py), and their streams are opened on a
 thread before the cut, which waited 0.2 - 0.5 s for each.
@@ -169,15 +169,6 @@ def _probe(path):
     return res
 
 
-def _stamp(path):
-    """What tells that a file was replaced by another (None: it is not there)."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return st.st_size, st.st_mtime_ns
-
-
 _ends = {}                    # path -> (the file's size and date, the time of its last picture, of its last key frame): _picture_end
 
 
@@ -304,6 +295,20 @@ def little_probing(path, codec):
     return ["-probesize", str(PROBE_BYTES)] if codec == "h264" and os.path.splitext(upright.path_of(path))[1].lower() in HEADED else []
 
 
+HAIR_S = 0.00002
+
+
+def counted(fps, first):
+    """The ffmpeg filter that makes a file's pictures into frames first, first + 1, ... of fps: each the last picture that begins before the
+    middle of it - by the file's own times (-copyts), so a frame has the same picture wherever the stream was started.
+    It is given the pictures from the key frame on (-noaccurate_seek): -ss drops every picture that begins before it, and the one to be
+    shown there often does - by a third of a millisecond where an MKV's times, whole milliseconds, were copied into an MP4, by as long as it
+    is shown where the rate varies. The stream then began with the next one, up to 16 frames too early.
+    (ffmpeg rounds the start to the file's own unit of time, and with it the middles of all frames: in microseconds, and a hair early, a
+    picture that begins in the very middle is the next frame's from every start.)"""
+    return f"settb=1/1000000,fps={fps:.6f}:start_time={first / fps - HAIR_S:.6f}:eof_action=pass"
+
+
 def _spawn(cmd, frame_bytes):
     """(the process of cmd, the unbuffered file its standard output is read from), its pipe widened for pictures of frame_bytes."""
     quiet = {"stdin": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "creationflags": NO_WINDOW}
@@ -346,11 +351,9 @@ class Stream:
     def __init__(self, path, start_us, w, h, fps, hw, matrix="auto", decoder=None, codec="h264", yuv=None):
         self.yuv = yuv
         self.frame_bytes = YuvImage.size(w, h) if yuv else w * h * 4
-        # it starts at the beginning of the frame start_us is in (a hair before it): ffmpeg's frame i is then the file's frame
-        # first + i. Started inside a frame, it gave the frame after that one first (a frame begun before -ss is dropped) and,
-        # in the first half of it, that one twice (-r rounds) - every frame read was the one before the frame asked for, or
-        # the next one at the start: 補格 mixed two copies of a frame, and frames read by streams started at different
-        # places did not agree
+        # it starts at the beginning of the frame start_us is in: ffmpeg's frame i is then the file's frame first + i, whatever place the
+        # stream was started at (counted). Frames read by streams started at different places did not agree once, and 補格 mixed two
+        # copies of a frame
         self.first = math.floor(max(0, start_us) * fps / US + 1e-3) if fps > 0 else 0
         start_us = self.first * US / fps if fps > 0 else max(0, start_us)
         self.path, self.start_us, self.w, self.h, self.fps, self.hw = path, start_us, w, h, fps, "cuda" if hw is True else (hw or None)
@@ -367,16 +370,17 @@ class Stream:
         self.depth = PUMP_AHEAD              # how many the thread keeps waiting
         self.cv = threading.Condition()
         self.closed = False
-        cmd = self.command(path, max(0, math.floor(start_us) - 1), w, h, fps, hw, matrix, decoder, codec, yuv)
+        cmd = self.command(path, max(0, math.floor(start_us) - 1), w, h, fps, hw, matrix, decoder, codec, yuv, self.first if fps > 0 else None)
         self.proc, self.out = _spawn(cmd, self.frame_bytes)
         self.thread = threading.Thread(target=self._pump, name="video-stream", daemon=True)
         self.thread.start()
 
     @staticmethod
-    def command(path, start_us, w, h, fps, hw=None, matrix="auto", decoder=None, codec="h264", yuv=None):
+    def command(path, start_us, w, h, fps, hw=None, matrix="auto", decoder=None, codec="h264", yuv=None, first=None):
         """The ffmpeg command sending the frames of `path` from start_us on, at w x h: RGBA, or with yuv (yuv_format) as they
         are decoded - NV12, scaled (and made 8-bit) but with their values untouched (the range is named on both sides: an older ffmpeg
-        squeezed a whole-range picture into video levels on its own)."""
+        squeezed a whole-range picture into video levels on its own). first: the number of the frame start_us is in, for exactly the
+        pictures of that one and the next ones (counted); without it the first is one that begins after start_us."""
         hw = "cuda" if hw is True else (hw or None)
         cmd = [find_ffmpeg(), "-v", "error", "-nostdin"]
         turn = (info(path) or {}).get("turn", 0) if hw else 0          # (the CPU's pictures ffmpeg turns itself)
@@ -389,18 +393,23 @@ class Stream:
             cmd += gpu.hw_input(hw, codec)
         if decoder:
             cmd += ["-c:v", decoder]
+        if first is not None:
+            if hw:
+                cmd += ["-extra_hw_frames", "3"]             # (counted holds two pictures back, on the card)
+            cmd += ["-noaccurate_seek", "-copyts", "-start_at_zero"]
         cmd += [*little_probing(path, codec), "-ss", f"{max(0, start_us) / US:.6f}", "-i", upright.path_of(path), "-an", "-sn", "-dn"]
+        count, rate = ("", ["-fps_mode", "cfr", "-r", f"{fps:.6f}"]) if first is None else (counted(fps, first) + ",", ["-fps_mode", "passthrough"])
         if yuv:
             rng = "pc" if yuv["full"] else "tv"
             vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) if hw == "cuda"
                   else upright.after_card(gpu.hw_scale(hw, cw, ch), turn) if hw
                   else f"scale={w}:{h}:flags=bicubic:in_range={rng}:out_range={rng},format=nv12")
-            return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "nv12", "-"]
+            return cmd + ["-vf", count + vf, *rate, "-f", "rawvideo", "-pix_fmt", "nv12", "-"]
         to_rgb = f"{TO_RGB}:in_color_matrix={matrix},format=rgba"
         vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) + f",scale={to_rgb}" if hw == "cuda"
               else f"{upright.after_card(gpu.hw_scale(hw, cw, ch), turn)},scale={to_rgb}" if hw
               else f"scale={w}:{h}:flags=bicubic,scale={to_rgb}")
-        return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
+        return cmd + ["-vf", count + vf, *rate, "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
 
     def _read_picture(self):
         """The next frame from ffmpeg as a new picture (read into its own memory), or None at the end."""
@@ -887,8 +896,10 @@ class Readers:
                 if proxy and path not in self.proxied.get(src, ()):
                     self._part_ahead(src, src_us, w, h, yuv)
                 return img
-        if not follows and ENGINE and not proxy and upright.mlt_can(path, inf.get("turn"), True):
-            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
+        if not follows and ENGINE and not proxy and not self.lean and upright.mlt_can(path, inf.get("turn"), True):
+            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms). Not in an export: the next one starts a stream anyway,
+            # and the engine takes another picture where the rate varies and has other colours for some files - so the first frame after a
+            # cut depended on whether its stream had been opened in time
             return None
         return self._start(path, us, sw, sh, inf, yuv)
 

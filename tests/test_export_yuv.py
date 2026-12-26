@@ -106,8 +106,7 @@ class SamePicturesTests(ExportCase):
     # how far apart: (the most, how many of a frame's values may be more than 2 apart, the average)
     APART = {False: (1, 0, 0.02),
              True: (12, 0.002, 0.1),                 # layers, some made smaller
-             "mixed": (12, 0.002, 0.4),              # 補格: two pictures mixed as YUV, or as RGB (where a strong colour is cut off first)
-             "scaled": (255, 0.03, 0.4)}             # a picture the MLT engine made smaller itself
+             "mixed": (12, 0.002, 0.4)}              # 補格: two pictures mixed as YUV, or as RGB (where a strong colour is cut off first)
 
     def same(self, a, b, layers=False, off=0.03):
         """a, b: arrays of one frame; layers: which of APART; off: how much brighter or more coloured one may be
@@ -177,11 +176,12 @@ class SamePicturesTests(ExportCase):
 
 @unittest.skipUnless(mlt_works(), "no MLT")
 class WithMltTests(ExportCase):
-    """With the engine there: it gives the first picture after each jump, the streams the others. The same export as without it."""
+    """With the engine there, as most have it: it is not asked for a video's picture that a stream can give, and the export is the same as
+    without it."""
     MLT = True
 
-    def both(self, proj, frames, layers=False, first=()):
-        """How often the engine was asked. first: the frames on which a layer made smaller begins (that picture the engine makes smaller)."""
+    def both(self, proj, frames):
+        """How often the engine was asked."""
         from kiasecut import client
         asked, real = [], client.EngineClient.media_frame
 
@@ -195,27 +195,24 @@ class WithMltTests(ExportCase):
         self.assertEqual((len(a), len(b)), (frames, frames))
         for i, ((y, c), (y2, c2)) in enumerate(zip(a, b)):
             with self.subTest(frame=i):
-                kind = "scaled" if i in first else layers
-                SamePicturesTests.same(self, y[..., None], y2[..., None], kind)
-                SamePicturesTests.same(self, c, c2, kind)
+                np.testing.assert_array_equal(y, y2)
+                np.testing.assert_array_equal(c, c2)
         return len(asked)
 
     def test_cuts(self):
-        """The engine is asked for the first picture; the next clips' streams are open before they begin (startsahead.py)."""
         n = self.both(self.project([self.clip(0, self.colour, 0, 12, 60), self.clip(1, self.other, 12, 12, 40), self.clip(2, self.colour, 24, 12, 5)]), 36)
-        self.assertEqual(n, 1)
+        self.assertEqual(n, 0)
 
     def test_effects_and_layers(self):
         small = dict(transform={"x": 0.2, "y": -0.1, "scale": 0.5, "rotation": 20.0, "opacity": 0.8})
         fx_clip = self.clip(0, self.colour, 0, 12, 5, effects=[{"id": "e1", "filter": "builtin:blur", "params": {}, "enabled": True}])
-        self.assertGreater(self.both(self.project([fx_clip], [self.clip(1, self.other, 4, 8, 3, **small)]), 12, True, first=(4,)), 0)
+        self.assertEqual(self.both(self.project([fx_clip], [self.clip(1, self.other, 4, 8, 3, **small)]), 12), 0)
 
     def test_backwards(self):
-        self.assertGreater(self.both(self.project([self.clip(0, self.colour, 0, 20, 20, speed_curve=BACK)]), 20), 0)
+        self.assertEqual(self.both(self.project([self.clip(0, self.colour, 0, 20, 20, speed_curve=BACK)]), 20), 0)
 
     def test_very_slow(self):
-        """The engine once, for the first picture; the stream after it stays."""
-        self.assertLessEqual(self.both(self.project([self.clip(0, self.colour, 0, 60, 20, speed=0.05, frame_interp="blend")]), 60, "mixed"), 2)
+        self.assertEqual(self.both(self.project([self.clip(0, self.colour, 0, 60, 20, speed=0.05, frame_interp="blend")]), 60), 0)
 
     def test_backwards_no_more_streams(self):
         counts, started = StreamTests.streams(self, self.project([self.clip(0, self.colour, 0, 40, 20, speed_curve=BACK)]), 40)
