@@ -47,6 +47,7 @@ import io
 import json
 import math
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -459,6 +460,22 @@ class KeyRun:
                 self.ended = True
                 self.cv.notify_all()
 
+    @staticmethod
+    def _listen(words, times):
+        """Read what ffmpeg says for as long as it says something, on a thread of its own: the time of each picture (seconds) goes into
+        times, None at the end. (It says a lot of some files - x265 writes its settings into every key frame, and all of it is printed.
+        Read only once the picture was there, the pipe was full by then: ffmpeg waited for somebody to read on, and we for ffmpeg.)"""
+        try:
+            with words:
+                for line in io.BufferedReader(words):
+                    m = re.search(rb"pts_time:\s*(-?[\d.]+)", line)
+                    if m:
+                        times.put(float(m.group(1)))
+        except (OSError, ValueError):                            # (closed under it)
+            pass
+        finally:
+            times.put(None)
+
     def _run(self, first, end):
         size = YuvImage.size(self.w, self.h) if self.yuv else self.w * self.h * 4
         proc = subprocess.Popen(self.command(self.path, self.times[first], end - first, self.w, self.h, self.inf, self.yuv), bufsize=0,
@@ -467,7 +484,9 @@ class KeyRun:
             self.proc = proc
             if self.closed:
                 proc.kill()
-        out, said, half = proc.stdout, io.BufferedReader(proc.stderr), 0.5 * US / self.inf["fps"]
+        out, said, half = proc.stdout, queue.SimpleQueue(), 0.5 * US / self.inf["fps"]
+        listener = threading.Thread(target=self._listen, args=(proc.stderr, said), name="video-keys-words", daemon=True)
+        listener.start()
         try:
             while True:
                 data = bytearray(size)
@@ -477,14 +496,10 @@ class KeyRun:
                     if not n:
                         return
                     got += n
-                us = None
-                for line in said:
-                    m = re.search(rb"pts_time:\s*(-?[\d.]+)", line)
-                    if m:
-                        us = self.times[first] + float(m.group(1)) * US
-                        break
-                if us is None:
+                at = said.get()                                  # (said before the picture is handed over)
+                if at is None:
                     return
+                us = self.times[first] + at * US
                 i = bisect.bisect_left(self.times, us - half)
                 if not first <= i < end or abs(self.times[i] - us) > half:
                     continue                                     # (no key frame the file's index names)
@@ -501,8 +516,8 @@ class KeyRun:
         finally:
             proc.kill()
             out.close()
-            said.close()
             proc.wait()
+            listener.join(1.0)                                   # (its words end with the program)
 
     def take(self):
         """[(time of the key frame, its picture)] decoded since the last time."""
@@ -517,12 +532,13 @@ class KeyRun:
             return not self.ended and self.span[0] <= i < self.span[1]
 
     def wait(self, i):
-        """Until key frame i is decoded, or it is clear that it will not be."""
+        """Until key frame i is decoded, or it is clear that it will not be. False: neither, for as long as ffmpeg is waited for."""
         until = time.monotonic() + STALL_S
         with self.cv:
             while (not self.ended and self.span[0] <= i < self.span[1] and not any(k == i for k, _img in self.done)
                    and time.monotonic() < until):
-                self.cv.wait(0.5)
+                self.cv.wait(min(0.5, STALL_S))
+            return time.monotonic() < until
 
     def close(self):
         with self.cv:
@@ -545,6 +561,7 @@ class Readers:
         self.recent = {}                     # path -> the last few source times asked for
         self.frame = 0                       # counts the frames drawn (next_frame); 0: not counted
         self.keys = None                     # the KeyRun of the file dragged over last
+        self.no_keys = set()                 # files whose KeyRun stalled: a key frame at a time from then on (_one)
 
     def through_proxy(self, path, w, h, us=0):
         """(the file to read, whether it is a proxy, the source time in microseconds its first frame is at): the preview proxy of
@@ -694,7 +711,7 @@ class Readers:
     def _key(self, path, us, w, h, inf, yuv):
         """The picture of the key frame at source time us, and those round it in the background (KeyRun): None where the card decodes
         the file (it is quick), or when that key frame did not come."""
-        if alpha_decoder(inf) or self._card(path, inf, w):
+        if path in self.no_keys or alpha_decoder(inf) or self._card(path, inf, w):
             return None
         times = scrub.times(upright.path_of(path), self.proxy_dir)
         if not times:
@@ -714,8 +731,12 @@ class Readers:
             while start > max(0, i - n) and start - 1 not in have:
                 start -= 1
             run = self.keys = KeyRun(path, times, [(i, end)] + ([(start, i)] if start < i else []), w, h, inf, yuv)
-        run.wait(i)
+        came = run.wait(i)
         self._take_keys()
+        if not came:
+            self.no_keys.add(path)
+            run.close()
+            self.keys = None
         return self.kept.get((path, w, h, bool(yuv), "key"), self._frame(inf, times[i]))
 
     def _one(self, path, us, w, h, inf, yuv):
