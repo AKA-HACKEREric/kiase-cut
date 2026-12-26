@@ -396,6 +396,20 @@ def unique_name(directory, name):
     return f"{stem} ({n}){ext}"
 
 
+def copy_whole(src, dst):
+    """shutil.copy2, but under its name only once all of it is there: a copy that was cut off (the program ended meanwhile) stood in Media
+    like a whole one."""
+    part = os.fspath(dst) + ".part"
+    try:
+        shutil.copy2(src, part)
+        os.replace(part, dst)
+    except OSError:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
+    return dst
+
+
 def import_copy(root, files, dest_dir, progress=None):
     """Copy files into dest_dir (a folder of Media). Files already inside Media stay where they
     are; a copy that was imported before (same name, size and time) is reused. Returns
@@ -414,7 +428,7 @@ def import_copy(root, files, dest_dir, progress=None):
                 out[src] = norm(dst)
             else:
                 dst = os.path.join(dest_dir, unique_name(dest_dir, name))
-                shutil.copy2(src, dst)
+                copy_whole(src, dst)
                 out[src] = norm(dst)
         if progress:
             progress((i + 1) / len(files))
@@ -715,7 +729,7 @@ def collect(plan, progress=None):
         if os.path.exists(src):
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if not os.path.exists(dst):
-                shutil.copy2(src, dst)
+                copy_whole(src, dst)
             done[src] = dst
         if progress:
             progress((i + 1) / len(items))

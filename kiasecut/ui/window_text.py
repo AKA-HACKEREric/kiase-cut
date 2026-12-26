@@ -107,7 +107,7 @@ class TextWindow:
             self.font_reading = False
             self.statusBar().showMessage(tr("讀取字體失敗：{message}").format(message=message), 5000)
 
-        self.run_task(lambda _p: fonts.refresh(cache, known, cancelled=lambda: self.closing), done, failed)
+        self.run_task(tr("讀取字型"), lambda _p: fonts.refresh(cache, known, cancelled=lambda: self.closing), done, failed)
 
     def redraw_fonts(self):
         """The installed fonts changed while texts may already be drawn: with a stand-in for one

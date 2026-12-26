@@ -1,6 +1,9 @@
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -92,6 +95,47 @@ class ClipsGetATransform(unittest.TestCase):
         p["tracks"].append({"id": "t1", "kind": "video", "name": "v", "clips": [c]})
         pr.normalize(p)
         self.assertEqual(pr.all_clips(p).__next__()["transform"]["scale"], 1.0)
+
+
+class WholeCopies(unittest.TestCase):
+    def test_a_copy_that_is_broken_off(self):
+        """The program ends in the middle of a big file (不等了): half of it does not stand in Media under the file's name."""
+        code = """
+import os, sys
+sys.path.insert(0, {root!r})
+import tests
+from kiasecut import library
+def half(src, dst):
+    with open(src, "rb") as a, open(dst, "wb") as b:
+        b.write(a.read(500))
+    os._exit(7)
+library.shutil.copy2 = half
+{what}
+"""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for name, what in (("import_copy", "library.import_copy({proj!r}, [{src!r}], {media!r})"), ("collect", "library.collect({{{src!r}: {dst!r}}})"),
+                           ("the Library moved", "library.shutil.copytree({old!r}, {media!r}, copy_function=library.copy_whole, dirs_exist_ok=True)")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                d = d.replace("\\", "/")
+                old, media = d + "/old", d + "/one/Media"
+                os.makedirs(old)
+                os.makedirs(media)
+                with open(old + "/big.mp4", "wb") as f:
+                    f.write(b"x" * 1000)
+                what = what.format(proj=d + "/one", src=old + "/big.mp4", media=media, dst=media + "/big.mp4", old=old)
+                r = subprocess.run([sys.executable, "-c", code.format(root=root, what=what)], capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 7, r.stderr[-800:])
+                self.assertEqual(os.listdir(media), ["big.mp4.part"])
+
+    def test_a_copy_that_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "a"), "w") as f:
+                f.write("a")
+            with mock.patch.object(library.os, "replace", side_effect=OSError("full")), self.assertRaises(OSError):
+                library.copy_whole(os.path.join(d, "a"), os.path.join(d, "b"))
+            self.assertEqual(os.listdir(d), ["a"])
+            library.copy_whole(os.path.join(d, "a"), os.path.join(d, "b"))
+            self.assertEqual(sorted(os.listdir(d)), ["a", "b"])
 
 
 if __name__ == "__main__":

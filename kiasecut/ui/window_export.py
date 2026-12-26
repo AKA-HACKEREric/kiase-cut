@@ -352,7 +352,7 @@ class ExportWindow:
             QMessageBox.information(self, tr("匯出完成"), f"{made}\n{what}{stems}\n" + tr("，", "list").join(facts) + extra)
 
         self.begin_export(prog)
-        self.run_task(work, done, failed, show_progress)
+        self.run_task(tr("匯出"), work, done, failed, show_progress)
 
     def export_compound_stills(self, picks):
         """匯出圖片 in the compound list. picks: [(compound id, the clip showing it, or None: the compound itself)]."""
@@ -421,7 +421,7 @@ class ExportWindow:
                 QMessageBox.warning(self, title, said + "\n\n" + "\n".join(problems[:20]))
             self.tell_pictures(title, said, pictures if len(jobs) > 1 else [p[1:] for p in pictures])
 
-        self.run_task(work, done, lambda m: QMessageBox.warning(self, title, m), show_progress)
+        self.run_task(tr("匯出圖片"), work, done, lambda m: QMessageBox.warning(self, title, m), show_progress)
 
     def tell_pictures(self, title, said, pictures):
         """After an SVG export (said: what was written): the layers that are pictures in it - [(names..., why)], the layer's own
@@ -512,4 +512,4 @@ class ExportWindow:
             self.statusBar().showMessage(said, 6000)
             self.tell_pictures(title, said, pictures)
 
-        self.run_task(work, done, lambda m: QMessageBox.warning(self, tr("匯出目前畫面"), m))
+        self.run_task(tr("匯出目前畫面"), work, done, lambda m: QMessageBox.warning(self, tr("匯出目前畫面"), m))
