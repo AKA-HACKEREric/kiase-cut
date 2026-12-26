@@ -19,12 +19,34 @@ class LayoutControl(QObject):
     def __init__(self, win, inspector):
         super().__init__(win)
         self.win, self.inspector = win, inspector
-        self.own = self.layer = None           # the fields of the form that is shown (LayoutFields, LayerFields), or None
-        self.slide = {}                        # the 補位動畫 rows: "slide_us", "slide_curve", "early"
-        self.room = {}                         # "w" / "h": how big the layer counts (not a shape's: its own size is above)
         self.cid = None
         inspector.layout_control = self
         win.preview.layoutDropped.connect(self.dropped)
+
+    # -- the fields: the inspector keeps the forms it made and changes between them, so they are asked of the one it shows --------
+    def _fields(self, start, keys):
+        held = self.inspector.widgets
+        return {k: held[start + k] for k in keys if start + k in held}
+
+    @property
+    def own(self):
+        """The settings of its own layout (LayoutFields), or None."""
+        return self.inspector.widgets.get("layout_own")
+
+    @property
+    def layer(self):
+        """Those of a layer in a layout (LayerFields), or None."""
+        return self.inspector.widgets.get("layout_layer")
+
+    @property
+    def room(self):
+        """"w" / "h": how big the layer counts (not a shape's: its own size is above)."""
+        return self._fields("layout_room_", ("w", "h"))
+
+    @property
+    def slide(self):
+        """The 補位動畫 rows."""
+        return self._fields("layout_", ("slide_us", "slide_curve", "early"))
 
     # -- what is picked ----------------------------------------------------------------------------------------------------
     def _parent(self, cid):
@@ -70,8 +92,7 @@ class LayoutControl(QObject):
     def build(self, form, section):
         """The rows of what is picked, into the inspector's form. section(title): a heading."""
         from .inspector import ComboBox
-        self.own = self.layer = None
-        self.room, self.slide = {}, {}
+        held = self.inspector.widgets
         got = self.shape(self.win.timeline.selected_clips())
         if got is None:
             return
@@ -81,24 +102,24 @@ class LayoutControl(QObject):
             b = QPushButton(tr("移除自動排版") if has else tr("加入自動排版"))
             b.clicked.connect(lambda: self.remove() if has else self.add([self.cid]))
             if has:
-                self.own = LayoutFields(self._spin(self.change), combo=ComboBox)
-                self.own.changed.connect(self.change)
-                form.addRow(self.own)
+                own = held["layout_own"] = LayoutFields(self._spin(self.change), combo=ComboBox)
+                own.changed.connect(self.change)
+                form.addRow(own)
                 self._build_slide(form, ComboBox)
             form.addRow("", b)
-            self.inspector.widgets["layout_button"] = b
+            held["layout_button"] = b
         if child:
             form.addRow(section(tr("在自動排版裡")))
-            self.layer = LayerFields(combo=ComboBox)
-            self.layer.changed.connect(self.change_layer)
-            form.addRow(self.layer)
+            layer = held["layout_layer"] = LayerFields(combo=ComboBox)
+            layer.changed.connect(self.change_layer)
+            form.addRow(layer)
             if child != "asset":
                 row = QWidget()
                 lay = QHBoxLayout(row)
                 lay.setContentsMargins(0, 0, 0, 0)
                 make = self._spin(lambda axis, v: self.change_layer("room:" + axis, v))
                 for axis in ("w", "h"):
-                    box, self.room[axis] = make(axis, axis.upper(), 0.1, 100000, " px")
+                    box, held["layout_room_" + axis] = make(axis, axis.upper(), 0.1, 100000, " px")
                     lay.addWidget(box, 1)
                 form.addRow(tr("佔的大小"), row)
 
@@ -118,36 +139,36 @@ class LayoutControl(QObject):
         early.addItem(tr("出現時才讓"), False)
         early.activated.connect(lambda i: self.change("early", early.itemData(i)))
         form.addRow(tr("新圖層進場"), early)
-        self.slide = {"slide_us": sp, "slide_curve": curve, "early": early}
+        self.inspector.widgets.update(layout_slide_us=sp, layout_slide_curve=curve, layout_early=early)
 
     def show(self, clips):
         """Fill the rows in from the selected clip."""
         self.cid = clips[0]["id"] if len(clips) == 1 else None
         if self.cid is None:
             return
-        c = clips[0]
+        c, slide, room = clips[0], self.slide, self.room
         if self.own is not None:
             comp = c.get("compound") or {}
             s = comp.get("auto_layout") or {}
             self.own.fill(s, project.is_group(c))
-            if not self.slide["slide_us"].hasFocus():
-                self.slide["slide_us"].show_value(layoutslide.length(s) / US)
-            self.slide["slide_curve"].set_value(s.get("slide_curve") or layoutslide.EASE)
-            self.slide["early"].setCurrentIndex(0 if s.get("early") else 1)
+            if not slide["slide_us"].hasFocus():
+                slide["slide_us"].show_value(layoutslide.length(s) / US)
+            slide["slide_curve"].set_value(s.get("slide_curve") or layoutslide.EASE)
+            slide["early"].setCurrentIndex(0 if s.get("early") else 1)
         if self.layer is not None:
             own = c.get("layout") or {}
             self.layer.fill(own)
-            for field in self.room.values():
+            for field in room.values():
                 field.setEnabled(not own.get("absolute"))
-            if self.room:
+            if room:
                 try:
                     home = self._home()
                     size = layoutrun.own_size(home.clip, home.W, home.H, home.time_of(home.clip), home.fps)
                 except edit.EditError:
                     return
                 for axis, v in zip(("w", "h"), size):
-                    if not self.room[axis].hasFocus():
-                        self.room[axis].show_value(round(v, 1))
+                    if not room[axis].hasFocus():
+                        room[axis].show_value(round(v, 1))
 
     def _home(self):
         return layoutrun.Home(self.win.proj, self.win.container(), self.cid, self.win.playhead_us())

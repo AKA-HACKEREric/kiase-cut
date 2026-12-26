@@ -11,7 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("KIASECUT_NO_WIKI_DEMOS", "1")
 
-from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
+import shiboken6  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QPointF, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QMouseEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -157,6 +158,45 @@ class SectionTests(WindowTests):
         gid = edit.layer_parent(self.win.container(), ids[0])
         self.pick(gid)
         return gid, ids
+
+    def test_the_fields_are_those_of_the_form_that_is_shown(self):
+        """The inspector keeps the forms it made and puts one back for a clip like the one before. The fields of a layout stayed those of
+        the group's form, which was gone by then: the next click crashed (2026-12-24)."""
+        gid, ids = self.three()
+        self.win.inspector.widgets["layout_button"].click()
+        self.win.timeline.select(None)
+        one, two = self.beside(20, 30)
+
+        def click(cid):
+            self.win.timeline.select(self.clip(cid))
+            loop = QEventLoop()                      # (a real one: what is deleted later is deleted)
+            QTimer.singleShot(60, loop.quit)
+            loop.exec()
+            here = self.win.inspector.body
+            fields = [f for f in (self.rows.own, self.rows.layer, *self.rows.room.values(), *self.rows.slide.values()) if f is not None]
+            for f in fields:
+                self.assertTrue(shiboken6.isValid(f) and here.isAncestorOf(f), "of the form that is shown")
+            return self.rows.own is not None, self.rows.layer is not None
+
+        for cid, want in ((one, (False, False)), (gid, (True, False)), (one, (False, False)), (two, (False, False)), (ids[0], (False, True)),
+                          (one, (False, False)), (ids[1], (False, True)), (gid, (True, False)), (ids[0], (False, True)), (two, (False, False))):
+            self.assertEqual(click(cid), want)
+        click(gid)
+        self.rows.own.changed.emit("gap", 25.0)
+        self.assertEqual(self.clip(gid)["compound"]["auto_layout"]["gap"], 25.0)
+
+    def beside(self, *widths):
+        """More rectangles, in no layout, on tracks of their own. Their ids."""
+        ids = []
+        for w in widths:
+            other = project.new(W, H, fps=FPS)
+            c = shape(other, w, 30)
+
+            def put(lvl, c=c):
+                edit.add_track(lvl, "video")["clips"].append(c)
+            self.win.apply("x", put)
+            ids.append(c["id"])
+        return ids
 
     def test_the_section_of_a_group(self):
         gid, ids = self.three()
