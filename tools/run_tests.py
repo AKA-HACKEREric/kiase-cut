@@ -27,6 +27,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -37,6 +38,9 @@ TESTS = os.path.join(ROOT, "tests")
 KNOWN = os.path.join(TESTS, "known_failing.txt")
 CI_SKIP = os.path.join(TESTS, "ci_skip.txt")
 DURATIONS = os.path.join(TESTS, "test_durations.json")
+
+sys.path.insert(0, TESTS)
+import apart  # noqa: E402  (tests/apart.py)
 
 BAD = ("FAIL", "hang")
 
@@ -93,9 +97,19 @@ def uses_pytest(name):
 
 
 def run_one(name, timeout):
+    """Run a test file, in a home of its own (tests/apart.py: never the user's settings), which goes afterwards - also when the file
+    hung or crashed."""
     if not os.path.exists(os.path.join(TESTS, name + ".py")):
         return dict(name=name, status="FAIL", note="no such test file", secs=0.0, text="", failed=[], skipped=[])
-    env = dict(os.environ, QT_QPA_PLATFORM=os.environ.get("QT_QPA_PLATFORM", "offscreen"), KIASECUT_NO_WIKI_DEMOS="1",
+    home = apart.make_home()
+    try:
+        return run_in(home, name, timeout)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def run_in(home, name, timeout):
+    env = dict(os.environ, **apart.environment(home), QT_QPA_PLATFORM=os.environ.get("QT_QPA_PLATFORM", "offscreen"),
                PYTHONPATH=ROOT + os.pathsep + os.environ.get("PYTHONPATH", ""),
                PYTHONFAULTHANDLER="1")       # (a crash says where: "exit -11" alone gave nothing to go on)
     pytest = uses_pytest(name)
