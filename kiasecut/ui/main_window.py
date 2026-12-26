@@ -1163,7 +1163,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.layer_thumb_timer.setInterval(LAYER_THUMB_WAIT_MS)
         self.layer_thumb_timer.timeout.connect(self.draw_due_layer_thumbs)
         self._layer_thumbs_due = set()                       # the ids of those layers
-        self.layer_videos = LayerVideos(self)                # (without the MLT engine: the videos of those pictures, read in the background)
+        self.layer_videos = LayerVideos(self)                # (the videos of those pictures, read in the background)
         lp.flagToggled.connect(lambda tid, flag, on: self.apply(
             self.LAYER_FLAG_UNDO[flag, bool(on)], edit.set_track_flag, tid, flag, on))
         lp.flagsToggled.connect(lambda tids, flag, on: self.apply(
@@ -1301,7 +1301,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
 
         splash.step(68, "Starting the player")
         self.player = Player(self)
-        self._thumb_engine = None                          # reads the videos of the layers' small pictures (_thumb_video), once one is needed
+        self._thumb_engine = None                          # reads the videos of _thumb_video, once one is needed
         self.sound_meter = MeterWorker(lambda: self.proj, self.cache_dir, self)     # (聲音轉數值, measured behind the editing)
         self.sound_meter.changed.connect(self.on_sound_measured)
         self.thumb_waiting = {}                          # project file -> hand its thumbnail over to be drawn (draw_thumbnail)
