@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from .. import edit, project, tracking
 from ..i18n import N_, tr
+from . import waitend
 
 US = 1_000_000
 FOLLOW_MS = 100
@@ -229,4 +230,4 @@ class TrackControl(QObject):
     def shutdown(self):
         if self.task is not None:
             self.task.stop = True
-            self.task.wait(5000)
+            waitend.end(self.win, [(tr("動態追蹤"), self.task.isRunning)], self.task)

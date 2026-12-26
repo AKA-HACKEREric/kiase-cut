@@ -76,7 +76,7 @@ from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
-from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste
+from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste, waitend
 from .. import cachelimit, pathfollow, upright
 from .. import vector
 from .node_editor import NodeEditor
@@ -4778,14 +4778,16 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.prewarm.stop()
         self.status.close()
         self.preview_lock.stop()
-        self.player.shutdown()
+        self.player.stop()
         if self._thumb_engine is not None:
             self._thumb_engine.close()
         closedwindows.stop(self)
-        self.layer_videos.close()
-        for th, _task in list(self.tasks):               # background work still running: let it end
+        self.layer_videos.stop()
+        tasks = list(self.tasks)                         # background work still running: let it end
+        for th, _task in tasks:
             th.quit()
-            th.wait(4000)
+        waitend.end(self, [(tr("預覽"), self.player.thread.isRunning), (tr("圖層的縮圖"), self.layer_videos.runs),
+                           *((tr("背景工作"), th.isRunning) for th, _task in tasks)], (self, tasks))
         super().closeEvent(e)
 
 
@@ -4920,7 +4922,7 @@ def run(argv, window=None):
 
     if window is not None:
         win.start(argv)
-        return app.exec()
+        return waitend.leave(app.exec())
 
     def go():                                        # (with 多欣賞幾秒 the window waits for the start-up picture)
         if startup_window:
@@ -4946,4 +4948,4 @@ def run(argv, window=None):
         QTimer.singleShot(0, win.offer_start_guide)      # (the first start only: 要不要看入門？)
 
     splash.after(go)
-    return app.exec()
+    return waitend.leave(app.exec())

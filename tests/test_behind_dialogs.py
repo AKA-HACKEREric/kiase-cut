@@ -15,8 +15,9 @@ import test_dialog_flows as flows  # noqa: E402  (first: it puts the tests' own 
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtWidgets import QMessageBox, QProgressDialog, QPushButton  # noqa: E402
 
-from kiasecut import autosub, edit, project, stabilize  # noqa: E402
-from kiasecut.ui import ask, autosub_dialog, closedwindows, downloads  # noqa: E402
+from kiasecut import autosub, edit, project, stabilize, tracking  # noqa: E402
+from kiasecut.ui import ask, autosub_dialog, closedwindows, downloads, waitend  # noqa: E402
+from kiasecut.ui.stabilize_dialog import Job  # noqa: E402
 
 S = flows.S
 
@@ -35,6 +36,7 @@ class Work:
         self.result, self.stopped = result, stopped
         self.go, self.under_way, self.told = threading.Event(), threading.Event(), threading.Event()
         self.calls = []
+        self.deaf = False                                # (it waits for a program that does not answer: told to stop, it goes on)
 
     def __call__(self, *a, cancelled=None):
         self.calls.append(a)
@@ -42,7 +44,8 @@ class Work:
         while not self.go.wait(0.02):
             if cancelled():
                 self.told.set()
-                raise self.stopped
+                if not self.deaf:
+                    raise self.stopped
         return self.result(*a)
 
 
@@ -310,15 +313,30 @@ class BehindSubtitles(flows.Flow):
         """Its dialog is left (Qt ends the program when a running thread is let go of), and closing asks again without harm."""
         self.background()
         self.recognising()
+        self.work.deaf = True
         dlg, = self.dialogs(autosub_dialog.AutoSubDialog)
-        with mock.patch.object(dlg.worker, "wait", lambda *_ms: False):
-            closedwindows.stop(self.win)
-            closedwindows.stop(self.win)
+        said = answer_waiting(self, lambda d: d.go.click())
+        closedwindows.stop(self.win)
+        closedwindows.stop(self.win)
+        self.assertEqual(said, ["正在停止：自動字幕的辨識"])                    # (once)
         flows.turn()
         self.assertEqual(list(closedwindows._kept.values()), [dlg])
         del dlg
-        closedwindows.stop(self.win)
+        self.work.go.set()
+        self.assertTrue(wait_for(lambda: not waitend._parked))
         self.nothing_left()
+
+    def test_the_one_under_way_is_stopped_and_does_not_answer(self):
+        self.background()
+        self.recognising()
+        self.work.deaf = True
+        said = answer_waiting(self, lambda d: d.go.click())
+        self.again("停止")
+        self.assertEqual(said, ["正在停止：自動字幕的辨識"])
+        self.work.go.set()
+        self.assertTrue(wait_for(lambda: not waitend._parked))
+        self.nothing_left()
+        self.assertEqual([w for level in self.words().values() for w in level], [])
 
 
 class Steady(flows.Flow):
@@ -330,7 +348,7 @@ class Steady(flows.Flow):
         self.work = Work(lambda clip, fps: [[0, 0.0, 0.0, 0.0, 1.0], [S, 0.1, 0.0, 0.0, 1.0]], stabilize.StabilizeError("停止了"))
         self.addCleanup(lambda: turn_out(self.work))
 
-        def analyse(clip, fps, progress=None, cancelled=None):
+        def analyse(clip, fps, progress=None, cancelled=None, reading=None):
             progress(1, 2)
             return self.work(clip, fps, cancelled=cancelled)
         self.patch(stabilize, "analyse", analyse)
@@ -381,6 +399,7 @@ class Steady(flows.Flow):
         self.assertTrue(self.work.told.is_set())
         self.nothing_left()
 
+
     # -- another timeline is open once it is done
 
     def said(self):
@@ -409,6 +428,104 @@ class Steady(flows.Flow):
         self.assertEqual(self.said(), "防手震分析好了，但原本的片段已經不在，沒有放進去")
         self.nothing_left()
 
+    # -- its ffmpeg does not answer
+
+    def test_closing_says_what_it_waits_for(self):
+        """... and goes on by itself once that has ended."""
+        self.start()
+        self.work.deaf = True
+        said = answer_waiting(self, lambda d: self.work.go.set())
+        self.win.dirty = False
+        self.assertTrue(self.win.close_project())
+        self.assertEqual(said, ["正在停止：防手震的分析"])
+        self.nothing_left()
+        self.assertEqual(waitend._parked, [])
+
+    def test_closing_without_waiting(self):
+        """不等了: the project closes at once, the program after it without asking again, and the thread is held until it has ended."""
+        self.start()
+        self.work.deaf = True
+        said = answer_waiting(self, lambda d: d.go.click())
+        self.win.dirty = False
+        began = time.monotonic()
+        self.assertTrue(self.win.close_project())
+        self.win.close()
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual(said, ["正在停止：防手震的分析"])
+        flows.sweeps()
+        self.assertEqual((len(waitend._parked), len(closedwindows._kept)), (1, 1))
+        self.assertEqual([d for d in self.dialogs(QProgressDialog) if d.isVisible()], [])
+        self.work.go.set()
+        self.assertTrue(wait_for(lambda: not waitend._parked))
+        self.nothing_left()
+
+    def test_leaving_with_other_work_that_does_not_end(self):
+        go = threading.Event()
+        self.addCleanup(go.set)
+        self.win.run_task(lambda progress: go.wait(60), lambda r: None, lambda m: None)
+        self.win.dirty = False
+        self.assertTrue(self.win.close_project())
+        said = answer_waiting(self, lambda d: d.go.click())
+        self.win.close()
+        self.assertEqual(said, ["正在停止：背景工作"])
+        self.assertEqual(len(waitend._parked), 1)
+        go.set()
+        self.assertTrue(wait_for(lambda: not waitend._parked))
+
+
+class Leaving(unittest.TestCase):
+    """The end of the program while a thread runs: Qt aborts when that is let go of (Linux SIGABRT, Windows 0xC0000409)."""
+
+    CODE = """
+import atexit, os, sys, threading
+sys.path.insert(0, {root!r})
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tests
+from PySide6.QtCore import QThread, QTimer
+from PySide6.QtWidgets import QApplication
+from kiasecut.ui import waitend
+app = QApplication([])
+class Stuck(QThread):
+    def run(self):
+        threading.Event().wait(60)
+job = Stuck()
+{start}
+atexit.register(lambda: print("at the end", flush=True))
+QTimer.singleShot(50, app.quit)
+sys.exit(waitend.leave(app.exec()) or 3)
+"""
+
+    def run_it(self, start):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return subprocess.run([sys.executable, "-c", self.CODE.format(root=root, start=start)], capture_output=True, text=True, timeout=60)
+
+    def test_with_a_thread_that_runs(self):
+        for start in ("job.start(); waitend.park(job.isRunning, lambda: None, job)", "job.start()"):       # (also one nobody thought of)
+            with self.subTest(start):
+                r = self.run_it(start)
+                self.assertEqual((r.returncode, r.stdout.strip()), (0, "at the end"), r.stderr[-800:])
+
+    def test_as_ever_without(self):
+        r = self.run_it("")
+        self.assertEqual((r.returncode, r.stdout.strip()), (3, "at the end"), r.stderr[-800:])
+
+
+def answer_waiting(case, what):
+    """what(dialog) is done to each window that says what is waited for, once; -> what they say, as they come."""
+    said, timer = [], QTimer(flows.APP, interval=50)
+    seen = []
+
+    def look():
+        for d in flows.APP.topLevelWidgets():
+            if isinstance(d, waitend.WaitDialog) and d.isVisible() and d not in seen:
+                seen.append(d)
+                said.append(d.what.text())
+                what(d)
+    timer.timeout.connect(look)
+    timer.start()
+    case.addCleanup(timer.stop)
+    return said
+
 
 def turn_out(work):
     """Whatever still runs is let end, so a test that fails does not take the process - or the next test - with it."""
@@ -417,6 +534,26 @@ def turn_out(work):
     for w in list(closedwindows._kept.values()):
         w.deleteLater()
     flows.turn()
+
+
+class ReadingThePictures(unittest.TestCase):
+    def test_an_ffmpeg_that_does_not_answer(self):
+        """The shake's analysis waits for a frame that never comes: 停止 ends that at once, and the ffmpeg."""
+        started, real = [], subprocess.Popen
+
+        def popen(cmd, **kw):
+            started.append(real([sys.executable, "-c", "import time; time.sleep(60)"], **kw))
+            return started[-1]
+        clip = {"type": "video", "start_us": 0, "source_start_us": 0, "duration_us": S, "media": {"path": "/no/v.mp4"}}
+        with mock.patch.object(tracking.subprocess, "Popen", popen), mock.patch.object(tracking, "find_ffmpeg", lambda: "ffmpeg"), \
+                mock.patch.object(tracking, "probe", lambda path: (320, 180, 10.0)):
+            job = Job(clip, 10)
+            job.start()
+            self.assertTrue(wait_for(lambda: started))
+            flows.turn(200)
+            job.stop()
+            self.assertTrue(job.wait(5000))
+        self.assertIsNotNone(started[0].poll())
 
 
 class ReadingTheSound(unittest.TestCase):

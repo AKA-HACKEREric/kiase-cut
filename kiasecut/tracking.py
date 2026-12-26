@@ -219,6 +219,10 @@ class Frames:
                 return self.frame if self.n >= 0 and want - self.n <= 1 else None
         return self.frame
 
+    def abort(self):
+        """From another thread: who waits for ffmpeg's next frame gets none, at once."""
+        self.proc.kill()
+
     def close(self):
         try:
             self.proc.kill()
