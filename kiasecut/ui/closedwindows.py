@@ -6,12 +6,20 @@ actions, its memory (about 190 KB as a window of its own) and, on Windows, two o
 has 10 000 of each: a long day of right clicks is thousands). A dialog run by exec() is not kept so - PySide gives it back to
 Python there, and it goes with its last name - but one opened by show() or open() with a parent is.
 
-Every SWEEP_MS, sweep() deletes the hidden ones that nothing can use again:
-- a QMenu or a QDialog that is a window, hidden, with a parent (one without is Python's own and goes with its last name);
+Every SWEEP_MS, sweep() looks for the hidden ones that nothing can use again:
+- a QMenu or a QDialog that is a window, hidden, with a parent (one without is Python's own and goes with its last name, and so
+  does one that exec() gave back to Python: those are not looked at);
 - that was open once: a menu that was run by exec() (winmenu.Menu.exec marks it - a menu a button or another menu's action opens
   is never run that way, and one that still belongs to a button, a menu bar or a menu is left alone), a dialog that was shown;
-- and that Python does not hold: its wrapper has only the references every parented widget has (measured with a menu made for it,
-  so a change in PySide's bookkeeping moves both). A menu in a variable, an attribute, a closure: one reference more, and it stays.
+- and that Python seems not to hold: its wrapper has only the references every parented widget has (measured with a menu made for
+  it, so a change in PySide's bookkeeping moves both). A menu in a variable, an attribute, a closure: one reference more.
+
+Such a one is not deleted. It is given back to Python (setParent(None)), as exec() does: it goes there and then when nothing has it,
+and with its last name when something has it after all. So a count that is wrong costs a window its parent, never the window: it used
+to be deleted, and the end of an export, which had the only reference to a dialog exec() had given back, crashed on it.
+
+What goes on by itself behind a closed dialog says so with keep(): a signal connected to a method of the dialog does not hold it.
+What is IN a window (a button of a dialog, an action or a submenu of a menu) goes with it: hold the window, not that alone.
 """
 import sys
 
@@ -22,13 +30,22 @@ from PySide6.QtWidgets import QApplication, QDialog, QMenu
 SWEEP_MS = 20_000
 RAN = "kcRan"                   # the property of a menu that was run by exec()
 PROBE = "kcProbe"               # the name of the menu a sweep measures with
+_kept = {}                      # keep()'s: {id: the window}
+
+
+def keep(w):
+    """Window w stays until it is deleted (deleteLater), whoever else has it: it is closed or hidden, and not done yet."""
+    key = id(w)
+    if key not in _kept:
+        _kept[key] = w
+        w.destroyed.connect(lambda *_: _kept.pop(key, None))
 
 
 def candidates():
     """The hidden menus that were run and dialogs that were shown, with a parent (the sweep's probe among them)."""
     out = []
     for w in QApplication.topLevelWidgets():
-        if not isinstance(w, (QDialog, QMenu)) or w.isVisible() or w.parent() is None:
+        if not isinstance(w, (QDialog, QMenu)) or w.isVisible() or w.parent() is None or shiboken6.ownedByPython(w):
             continue
         if isinstance(w, QMenu):
             if not w.property(RAN) or w.menuAction().associatedObjects():
@@ -40,7 +57,7 @@ def candidates():
 
 
 def sweep():
-    """Delete what can be deleted (see the top); how many."""
+    """Give back what nothing holds (see the top); how many."""
     app = QApplication.instance()
     if app is None or app.activePopupWidget() is not None:
         return 0
@@ -55,10 +72,12 @@ def sweep():
     base = min((n for w, n in counted if w.objectName() == PROBE), default=None)
     gone = 0
     for w, n in counted:
+        if not shiboken6.isValid(w):                     # (it went with one it was in)
+            continue
         if w.objectName() == PROBE:
-            w.deleteLater()
-        elif base is not None and n <= base and shiboken6.isValid(w):
-            w.deleteLater()
+            w.setParent(None)
+        elif base is not None and n <= base:
+            w.setParent(None)
             gone += 1
     return gone
 
