@@ -228,6 +228,8 @@ DEFAULT_FONT = next((f for f in (r"C:\Windows\Fonts\msjh.ttc",
 
 
 def new(width=1920, height=1080, fps=60.0):
+    global turned
+    turned = None                              # (it is of the one last loaded)
     p = {"format": FORMAT, "version": VERSION, "min_reader": MIN_READER, "width": width, "height": height,
          "fps": fps, "duration_us": 0, "compounds": {},
          "active_timeline": "tl1"}
@@ -247,16 +249,29 @@ def _note_name(path):
     shown_name = name
 
 
-def load(path, keep_original=True, put_upright=True):
+def load(path, keep_original=True, put_upright=True, stands_for=None):
     """Read a project file. TooNew when it needs a newer KiaseCut (nothing is opened or written); an older one is
     brought up to this version - its file first copied to Backup/ (keep_original, original_copy). put_upright False: photos and videos
-    whose turn was not looked at when they were put in all keep the look they had (upright.plan)."""
+    whose turn was not looked at when they were put in all keep the look they had (upright.plan). stands_for: the project file that
+    path is an autosave of: that one will be written over, so it is the one that is copied."""
     from . import clipstore
     with clipstore.no_gc():                               # (millions of objects made at once: see no_gc)
-        return _load(path, keep_original, put_upright)
+        return _load(path, keep_original, put_upright, stands_for)
 
 
-def _load(path, keep_original, put_upright=True):
+def _keep(path, was, stands_for):
+    """original_copy() of path, or of the project file it stands for when an older program wrote that (else there is nothing to keep)."""
+    if stands_for is None:
+        return original_copy(path, was)
+    try:
+        with open(stands_for, encoding="utf-8") as fh:
+            was = versions(json.load(fh))[0]
+    except (OSError, ValueError, AttributeError):          # (damaged: kept as it is all the same)
+        pass
+    return original_copy(stands_for, was) if was < VERSION else stands_for
+
+
+def _load(path, keep_original, put_upright=True, stands_for=None):
     with open(path, encoding="utf-8") as fh:
         p = json.load(fh)
     if not isinstance(p, dict) or (p.get("format") != FORMAT and p.get("format") not in OLD_FORMATS):
@@ -269,7 +284,7 @@ def _load(path, keep_original, put_upright=True):
     p["version"], p["min_reader"] = versions(p)            # (as numbers: "abc", None, "99", [] were compared with ints)
     was, kept = p["version"], None
     if keep_original and was < VERSION:
-        kept = original_copy(path, was)
+        kept = _keep(path, was, stands_for)
     p["format"] = FORMAT
     global repaired
     repaired = repair_canvas(p)
@@ -287,9 +302,9 @@ def _load(path, keep_original, put_upright=True):
     if loop is not None:                                   # (drawing it never ended: the program crashed)
         raise ValueError(f"{path}: compound {loop} shows itself (the file is damaged)")
     if todo and keep_original:
-        kept = kept or original_copy(path, was)
+        kept = kept or _keep(path, was, stands_for)
     global turned
-    turned = Turned(path, *((todo.leave(), True) if todo and keep_original and not kept else (todo.apply(), False)))
+    turned = Turned(p, *((todo.leave(), True) if todo and keep_original and not kept else (todo.apply(), False)))
     return p
 
 
@@ -298,8 +313,8 @@ class Turned:
     (upright.py). up, kept: the ids of the clips put upright and of those left as they were; no_copy: none was, as the file as it was
     could not be kept in Backup/ first."""
 
-    def __init__(self, path, plan, no_copy):
-        self.path, self.up, self.kept, self.no_copy = path, plan.up, plan.kept, no_copy
+    def __init__(self, p, plan, no_copy):
+        self.of, self.up, self.kept, self.no_copy = id(p), plan.up, plan.kept, no_copy      # (not p: nobody may ever ask)
 
 
 turned = None

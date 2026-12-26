@@ -524,6 +524,57 @@ class OldProjects(Files):
             with open(path, encoding="utf-8") as fh:
                 self.assertEqual(json.load(fh)["min_reader"], project.MIN_READER)
 
+    def test_an_older_program_opens_what_only_kept_its_look(self):
+        """... with the file in the material library too, as every import leaves it."""
+        for change, need in ((_turned, project.MIN_READER), (lambda p, c: None, project.UPRIGHT_READER)):
+            for kind, path in (("image", self.photos[6]), ("video", self.videos[90])):
+                p, c = level_with(path, kind)
+                change(p, c)
+                library.add_from_project(p)
+                self.assertEqual(len(p["library"]["items"]), 1)
+                file = old_file(project.link(p), self.tmp, "in-library")
+                project.save(project.load(file, keep_original=False), file)
+                with open(file, encoding="utf-8") as fh:
+                    saved = json.load(fh)
+                self.assertEqual(saved["min_reader"], need, f"{kind}, {need}")
+                it = saved["library"]["items"][0]
+                self.assertEqual((it["width"], it["height"], it["turn"]), (*UP, 90), "it is put in upright from now on")
+
+    def test_a_compound_that_is_a_mask_or_a_source(self):
+        """What is in it keeps its look, untouched as it is: turned, it would cut or colour something else than before - also when the
+        compound is shown as well."""
+        def mask(p, kid):
+            cut = {"kind": "compound", "compound_id": kid, "matte": "luma", "cx": 0.0, "cy": 0.0, "w": 1.0, "h": 1.0, "rotation": 0.0,
+                   "feather": 0.0, "invert": False}
+            other(p)["mask"] = cut
+
+        def source(p, kid):
+            k = other(p)
+            e = edit.add_effect(p, k["id"], "builtin:split_tone")
+            edit.set_effect_source(p, k["id"], e["id"], "shadows", "compound")
+            edit.set_effect_source_media(p, k["id"], e["id"], "shadows", compound=(kid, p["compounds"][kid]))
+
+        def shared(p, kid):
+            edit.new_vfx_node(p, "shared", sources={"n1": {"kind": "compound", "compound_id": kid, "cx": 0.0, "cy": 0.0, "w": 1.0, "h": 1.0, "rotation": 0.0}})
+
+        def nested(p, kid):
+            """(as a compound that is in the one that cuts)"""
+            c = next(x for t in p["tracks"] for x in t["clips"] if x.get("compound_id") == kid)
+            mask(p, edit.make_compound(p, p, [c["id"]])["compound_id"])
+        for name, use in (("a mask", mask), ("a source", source), ("a shared node's", shared), ("in a mask", nested)):
+            for shown in (True, False) if use is not nested else (True,):
+                def change(p, c):
+                    k = edit.make_compound(p, p, [c["id"]])
+                    kid = k["compound_id"]
+                    use(p, kid)
+                    if not shown:
+                        edit.delete(p, k["id"])
+                with self.subTest(name, shown=shown):
+                    now, was = self.both("image", self.photos[6], bare(self.photos[6], self.tmp), change)
+                    self.assertEqual((len(self.report.up), len(self.report.kept)), (0, 1))
+                    a, b = self.drawn(now, (W, H)).astype(int), self.drawn(was, (W, H)).astype(int)
+                    self.assertEqual(np.abs(a - b).max(), 0)
+
     def test_what_cannot_be_told_is_left_alone(self):
         def words(text):
             def fn(p, c):

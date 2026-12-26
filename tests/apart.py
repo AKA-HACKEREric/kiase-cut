@@ -10,7 +10,7 @@ There is no switch that turns this off. A test that opens the user's own setting
 then. tests/test_own_home.py starts a file in each of these ways and looks where its settings are.
 
 Windows itself says where the user's folders are, whatever the variables say: QStandardPaths is answered for it here, all but the folder
-for temporary files and the fonts'. Not moved: what is found by %LOCALAPPDATA% (the user's own fonts, Kdenlive's MLT, the wiki's demo pictures)."""
+for temporary files and the fonts'. Not moved: what is found by %LOCALAPPDATA% (the user's own fonts, Kdenlive's MLT)."""
 import atexit
 import importlib.machinery
 import os
@@ -85,6 +85,8 @@ def environment(home):
         # a window draws the wiki's demo pictures into that home's cache in a process of its own (wikibuild): one test's window
         # left it half way through the folder when test_wiki read it, and every window started one more
         "KIASECUT_NO_WIKI_DEMOS": "1",
+        # (and none reads the user's: on Windows they are where %LOCALAPPDATA% says, which is not moved)
+        "KIASECUT_WIKI_CACHE": os.path.join(home, ".cache", "KiaseCut", "wikiimg"),
         # closing a window that has a project opens the project manager (a modal dialog): a test that closes its window would leave
         # that dialog to the next test's event loop, which waits for it for ever. test_close_project switches this off for its tests
         "KIASECUT_NO_MANAGER_ON_CLOSE": "1",
