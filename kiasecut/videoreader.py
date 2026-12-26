@@ -72,8 +72,9 @@ PUMP_AHEAD = 3                # frames a stream's thread reads ahead of the rend
 PART_AHEAD_S = 0.5            # this long before the end of a part of a proxy, the next part's stream is started
 KEYS_ON = 12                  # a key frame decoded for a drag: this many from it on are decoded by the same ffmpeg, then as many before it
 SCRUB_READ_ON = 12            # while dragging, a stream this few frames before the one asked for reads on to it
+CHECK_S = 1.0                 # info() looks whether a file is still the one it knows no more often than this (it is asked for every frame)
 
-_info = {}
+_info = {}                    # path -> [what info() says, the file's size and time then, when that was looked at last]
 _info_lock = threading.Lock()
 
 
@@ -92,9 +93,32 @@ def info(path):
             return inf
         w, h = upright.size(inf["w"], inf["h"], inf["turn"])
         return dict(inf, w=w, h=h)
+    now = time.monotonic()
     with _info_lock:
-        if path in _info:
-            return _info[path]
+        known = _info.get(path)
+        if known is not None and now - known[2] < CHECK_S:
+            return known[0]
+    stamp = _stamp(path)
+    if known is not None and (known[1] == stamp or stamp is None):       # (gone for now, a drive unplugged: what is known of it still holds)
+        known[2] = now
+        return known[0]
+    res = None if stamp is None else _probe(path)
+    with _info_lock:
+        _info[path] = [res, stamp, now]
+    return res
+
+
+def _stamp(path):
+    """What tells that a file was replaced by another (None: it is not there)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def _probe(path):
+    """What info() says of a file, asked of ffprobe."""
     ffprobe = find_ffprobe()
     res = None
     try:
@@ -119,8 +143,6 @@ def info(path):
                "full": s.get("color_range") == "pc" or str(s.get("pix_fmt", "")).startswith("yuvj"), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1"}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
         res = None
-    with _info_lock:
-        _info[path] = res
     return res
 
 
@@ -129,8 +151,8 @@ def note_proxy(path, inf, size):
     without asking ffprobe (30-60 ms, for every part of a proxy being made)."""
     with _info_lock:
         if path not in _info:
-            _info[path] = {"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "codec": "h264", "pix": "yuv420p", "space": "bt709",
-                           "full": False, "matrix": "auto", "alpha": False}
+            _info[path] = [{"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "codec": "h264", "pix": "yuv420p", "space": "bt709",
+                            "full": False, "matrix": "auto", "alpha": False}, _stamp(path), time.monotonic()]
 
 
 def stream_size(src_w, src_h, w, h):
@@ -554,7 +576,7 @@ class Readers:
         self.yuv = False                     # the renderer draws YuvImages (the GL one; set by who makes it): 4:2:0 files are not turned into RGBA
         self.kept = scrub.Kept()             # source pictures of stopped and dragged playheads (nothing is kept until it gets a limit)
         self.proxy_dir = proxy_dir           # where preview proxies live (proxies.py); None: the files themselves (exports)
-        self.proxied = {}                    # path -> (proxy path, its size) once it is made
+        self.proxied = {}                    # path -> (proxy path, its size, 0, True, the file's info) once it is made
         self.streams = []
         self.clock = 0
         self.no_gpu = set()                  # files the GPU could not decode: CPU from then on
@@ -569,15 +591,16 @@ class Readers:
         for fits in it."""
         if not self.proxy_dir or path.endswith(upright.AS_STORED):         # (a proxy is upright)
             return path, False, 0
+        inf = info(path)
         got = self.proxied.get(path)
-        if got is None:
-            inf = info(path)
+        if got is None or got[4] is not inf:                 # (another file under that name has a proxy of its own)
+            got = None
             if inf is not None:
                 got = proxies.lookup(self.proxy_dir, path, inf, us)
                 if got is not None:
                     note_proxy(got[0], inf, got[1])
                     if got[3]:
-                        self.proxied[path] = got
+                        self.proxied[path] = (*got, inf)
         if got is not None and w <= got[1][0] and h <= got[1][1]:
             return got[0], True, got[2]
         return path, False, 0
@@ -626,7 +649,8 @@ class Readers:
                 if proxy and path not in self.proxied.get(src, ()):
                     self._part_ahead(src, src_us, w, h, yuv)
                 return img
-        if not follows and ENGINE and not proxy:     # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
+        if not follows and ENGINE and not proxy and upright.mlt_can(path, inf.get("turn"), True):
+            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
             return None
         return self._start(path, us, sw, sh, inf, yuv)
 

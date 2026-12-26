@@ -2635,6 +2635,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         relinked, self._relinked = self._relinked, None
         if relinked:
             self.finish_relink(*relinked)
+        self.uprights.changed()
         self.uprights.say(tr("已重新連結 {fixed} 個素材").format(fixed=len(relinked[0])) if relinked else "")
         redo, self._raw_redo = getattr(self, "_raw_redo", []), []
         if redo:

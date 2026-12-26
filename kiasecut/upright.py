@@ -11,8 +11,12 @@ becomes of the clips of such projects: the second half of this file.)
 A picture's name, as the renderers pass it round and keep what they made of it by, is its path - or named(path, True): its path
 with a mark, for the picture as it is stored."""
 import concurrent.futures
+import json
+import math
 import os
 import re
+import sys
+import threading
 
 MIRROR = 360
 AS_STORED = "\0as stored"
@@ -93,22 +97,31 @@ PROBED = "stream_side_data=rotation,displaymatrix:stream_tags=rotate"      # wha
 
 
 def video_turn(stream):
-    """The turn a video stream says (ffprobe's JSON of it, with PROBED), as ffmpeg makes it; one that is no quarter turn is none."""
+    """The turn a video stream says (ffprobe's JSON of it, with PROBED), as ffmpeg makes it; one that is no quarter turn is none (ffmpeg
+    turns such a picture inside the size it has)."""
     angle, mirrored = None, False
     for d in stream.get("side_data_list") or ():
         if "rotation" in d:
             angle = -float(d["rotation"])
             m = [int(x) for x in re.findall(r"(?<![\w-])-?\d+(?!\w*:)", re.sub(r"\w+:", " ", d.get("displaymatrix") or ""))]
-            mirrored = len(m) == 9 and m[0] * m[4] - m[1] * m[3] < 0
+            if len(m) == 9 and any(m[:2]) and any(m[3:5]):       # (ffprobe cuts the angle to whole degrees: 91 is said to be 90)
+                angle = math.degrees(math.atan2(m[1] / math.hypot(m[1], m[4]) if m[1] else 0.0, m[0] / math.hypot(m[0], m[3]) if m[0] else 0.0))
+                mirrored = m[0] * m[4] - m[1] * m[3] < 0
     if angle is None:                                    # (an ffprobe before 5.0 has only the tag, which is clockwise)
         try:
             angle = float((stream.get("tags") or {}).get("rotate") or 0)
         except ValueError:
             return 0
-    if angle != angle:                                   # (not a number: a matrix that is all 0)
+    if not math.isfinite(angle) or round(angle) % 90:    # (not a number: a matrix that is all 0)
         return 0
-    turn = round(angle / 90) * 90 % 360
-    return turn + MIRROR if mirrored else turn
+    turn = round(angle) % 360
+    return (turn + 180) % 360 + MIRROR if mirrored else turn        # (a matrix that mirrors left to right alone reads as half a turn)
+
+
+def mlt_can(path, turn, video):
+    """Whether MLT shows the file the way up it says. It never mirrors a video; of the pictures only a JPEG is sure to be turned (newer
+    ones turn a TIFF too)."""
+    return not turn or (turn < MIRROR if video else path.lower().endswith((".jpg", ".jpeg")))
 
 
 CARD_TURNS = {90: ",transpose=clock", 180: ",hflip,vflip", 270: ",transpose=cclock"}
@@ -152,32 +165,94 @@ def picture(holder, path):
 
 
 def look(path, video):
-    """(how the file is turned, its stored (w, h)), or None when it cannot be looked at."""
+    """(how the file is turned, its stored (w, h)), or None when it cannot be looked at: it is not there, or not all of it yet."""
     if video:
         from . import videoreader
         inf = videoreader.info(path)
         return None if inf is None else (inf.get("turn", 0), size(inf["w"], inf["h"], inf.get("turn", 0)))
     if not os.path.isfile(path):
         return None
+    if path.lower().endswith((".svg", ".svgz")):
+        return 0, (0, 0)
     r = reader(path)
     s = r.size()
-    return (reader_turn(r), (s.width(), s.height())) if s.isValid() else (0, (0, 0))
+    return (reader_turn(r), (s.width(), s.height())) if s.isValid() else None
 
 
 def _look_at(files):
     """{(path, whether it is a video): look()}: several at a time - each video asks ffprobe - and no longer than LOOK_S altogether."""
     out = {f: look(*f) for f in files if not f[1]}
-    videos = [f for f in files if f[1]]
+    known = _known()
+    keys = {f: _key(f[0]) for f in files if f[1]}
+    out.update({f: known[k] for f, k in keys.items() if k in known})
+    videos = [f for f in keys if f not in out]
     if videos:
         pool = concurrent.futures.ThreadPoolExecutor(8, "which way up")
         jobs = {pool.submit(look, *f): f for f in videos}
         done, _late = concurrent.futures.wait(jobs, LOOK_S)
-        out.update({jobs[j]: j.result() for j in done})
+        new = {jobs[j]: j.result() for j in done}
         pool.shutdown(wait=False, cancel_futures=True)
+        out.update(new)
+        _remember({keys[f]: got for f, got in new.items() if got is not None and keys[f]})
     return out
 
 
 LOOK_S = 10.0
+
+# What was seen of videos, kept between runs: an old project that is opened and not saved asked ffprobe about every one of them each time
+SEEN_MAX = 20000                                            # (so many files: some 1.5 MB)
+_seen = None                                                # {_key: (turn, (w, h))}, the oldest first; None: not read yet
+_seen_lock = threading.Lock()
+
+
+def _seen_file():
+    base = os.environ.get("XDG_CACHE_HOME")
+    if not base:
+        from PySide6.QtCore import QStandardPaths
+        base = QStandardPaths.writableLocation(QStandardPaths.GenericCacheLocation) or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "KiaseCut", "video-turns-1.json")             # (another number when video_turn says something else of a file)
+
+
+def _key(path):
+    """The name what was seen of a file is kept by: another one once it is another file. None: it is not there."""
+    from . import proxies
+    try:
+        return proxies.key(path)
+    except OSError:
+        return None
+
+
+def _known():
+    global _seen
+    with _seen_lock:
+        if _seen is None:
+            _seen = {}
+            try:
+                with open(_seen_file(), encoding="utf-8") as fh:
+                    _seen = {k: (int(turn), (int(w), int(h))) for k, (turn, w, h) in json.load(fh).items()}
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                print(f"kiasecut: {_seen_file()} cannot be read and is made anew: {exc}", file=sys.stderr)
+        return dict(_seen)
+
+
+def _remember(new):
+    global _seen
+    if not new:
+        return
+    _known()
+    with _seen_lock:
+        _seen = dict(list({**_seen, **new}.items())[-SEEN_MAX:])
+        path = _seen_file()
+        tmp = f"{path}.{os.getpid()}.tmp"
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({k: [turn, w, h] for k, (turn, (w, h)) in _seen.items()}, fh)
+            os.replace(tmp, path)
+        except OSError as exc:                               # (asked again the next time, then)
+            print(f"kiasecut: {path} cannot be written: {exc}", file=sys.stderr)
 
 
 def has_media(c):
@@ -283,6 +358,11 @@ class Plan:
         """Whether there is something to tell: a clip that is put upright, or that keeps its look."""
         return bool(self.up or self.kept)
 
+    def note(self, holder, new):
+        """What is known of holder's file, and nothing to tell of (left out when it says so already)."""
+        if any(k not in holder or holder[k] != v for k, v in new.items()):
+            self._quiet.append((holder, new))
+
     @property
     def pending(self):
         """Whether there is something to write down, told or not: that a file is no turned one is known now, too. (Left out, such a
@@ -303,10 +383,10 @@ class Plan:
         return self
 
 
-def plan(p, old=False, only=None, keep_all=False):
+def plan(p, old=False, only=None, keep_all=False, imported=False):
     """The Plan for project p. old: it was saved by a program that did not look at turns (project.UPRIGHT_READER), so what does not
     say is what such a program put in; else only what a size betrays is. only: the ids of the clips to look at (else all of it).
-    keep_all: every clip keeps its look, adjusted or not."""
+    keep_all: every clip keeps its look, adjusted or not. imported: p was just made (imported), so one that is not turned is noted too."""
     from . import project
     out = Plan()
     clips = [c for c in project.all_clips(p) if only is None or c["id"] in only]
@@ -326,24 +406,24 @@ def plan(p, old=False, only=None, keep_all=False):
         got = seen.get((it["path"], it["kind"] == "video"))
         if turned(got):
             w, h = size(*got[1], got[0])
-            out._quiet.append((it, dict(turn=got[0], width=w, height=h) if it.get("width") else dict(turn=got[0])))
-        elif got is not None and (old or "turn" in it):
-            out._quiet.append((it, {"turn": 0}))
+            out.note(it, dict(turn=got[0], width=w, height=h) if it.get("width") else dict(turn=got[0]))
+        elif got is not None or old or "turn" in it:
+            out.note(it, {"turn": None if got is None else 0})
     facts = _Project(p) if any(turned(seen.get((m["path"], v))) for _c, m, v in media) else None
     for c, m, video in media:
         got = seen.get((m["path"], video))
         was_old = old or "turn" in m
         if got is None:
             if was_old:
-                out._quiet.append((m, {"turn": None}))
+                out.note(m, {"turn": None})
             continue
         turn, stored = got
         up, now = size(*stored, turn), (m.get("width"), m.get("height"))
         if not turn or (now == up and (video or not was_old)):
             # (nothing to turn; put in upright; a video that has its upright size - 剪映's drafts say that one, and upside down it is the
             # same - was always shown right, for ffmpeg turned it)
-            if turn or was_old:                          # (a file of this format is not changed by being read)
-                out._quiet.append((m, {"turn": turn}))
+            if turn or was_old or imported:              # (a file of this format is not changed by being read)
+                out.note(m, {"turn": turn})
         elif now in (stored, up) and not keep_all and facts.untouched(c):
             out._turned.append((m, {"turn": turn, "width": up[0], "height": up[1]}))
             out.up.append(c["id"])
@@ -353,13 +433,13 @@ def plan(p, old=False, only=None, keep_all=False):
     for c, h, path, video in others + shared:
         got = seen.get((path, video))
         if got is None:
-            out._quiet.append((h, {"turn": None}))
+            out.note(h, {"turn": None})
         elif got[0]:
             out._turned.append((h, {"turn": got[0], "as_stored": True}))
             if c is not None and c["id"] not in out.kept and c["id"] not in out.up:
                 out.kept.append(c["id"])
         elif "turn" in h:
-            out._quiet.append((h, {"turn": 0}))
+            out.note(h, {"turn": 0})
     return out
 
 
@@ -383,12 +463,21 @@ def look_over(p, clips):
         last = got
 
 
+def imported(p):
+    """Project p was just made of another program's timeline: its media say how their files are turned, so that nobody asks ffprobe about
+    all of them each time it is opened. What there is to tell of (a Plan) is left for when it is opened."""
+    for holder, new in plan(p, imported=True)._quiet:
+        holder.update(new)
+    return p
+
+
 def waiting(p):
     """Whether project p has a file that could not be looked at when it was to be, and that is there now."""
     from . import project
     late = {h_path for c in project.all_clips(p)
             for h, h_path in ([(c["media"], c["media"]["path"])] if has_media(c) else []) + [(h, path) for h, path, _v in _others(c)]
             if "turn" in h and h["turn"] is None}
+    late |= {it["path"] for it in (p.get("library") or {}).get("items", []) if "turn" in it and it["turn"] is None and it.get("path")}
     return any(os.path.isfile(path) for path in late)
 
 
@@ -409,11 +498,16 @@ def is_picture(path):
 
 
 def of_item(it):
-    """What the media of a clip made of library item `it` say of its turn."""
-    if "turn" in it or it["kind"] != "image" or not is_picture(it["path"]):
-        return {"turn": it["turn"]} if "turn" in it else {}
-    got = look(it["path"], False)
-    return {} if got is None else {"turn": got[0]}
+    """What the media of a clip made of library item `it` say of its turn - and of its size, where the item has that of the file as it is
+    stored: nobody could look at the file yet when the project was opened."""
+    if it.get("turn") is not None:
+        return {"turn": it["turn"]}
+    video = it["kind"] == "video"
+    got = look(it["path"], video) if video or is_picture(it["path"]) else None
+    if got is None:
+        return {"turn": None} if "turn" in it else {}
+    w, h = size(*got[1], got[0])
+    return {"turn": got[0], "width": w, "height": h} if got[0] else {"turn": 0}
 
 
 def library_says(m):

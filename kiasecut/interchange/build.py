@@ -47,6 +47,8 @@ class Builder:
         if c["kind"] in ("video", "image"):
             out["width"] = int(m.get("width") or self.tl["width"])
             out["height"] = int(m.get("height") or self.tl["height"])
+            if info.get("turn") is not None:
+                out["turn"] = info["turn"]
         if c["kind"] in ("video", "audio"):
             out["duration_us"] = int(m.get("duration_us") or (c.get("source_start_us", 0) + c["duration_us"] * c.get("speed", 1.0)))
         return out, info.get("kind")

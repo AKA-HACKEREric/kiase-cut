@@ -780,6 +780,8 @@ class MediaWindow:
             done = self.apply_root(tr("替換素材（{n} 個）").format(n=len(targets)), fn)
         if pack is not None:
             self.layout_control.from_library(pack, done)
+            if done:
+                self.uprights.pasted(pack["turned"])
 
     def replace_targets(self, cid, picture):
         """The clips a source dropped on clip cid replaces: cid, and when it is selected, the
