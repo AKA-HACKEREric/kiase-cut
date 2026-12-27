@@ -218,6 +218,46 @@ class ClashTests(unittest.TestCase):
         self.assertEqual((self.move.check(), self.move.copy()), ([], []))
         self.assertEqual(self.files(self.new), {"videos/deep/a.mp4": "ours"})
 
+    def dead(self, rel):
+        """A link in the old Library to something that is gone."""
+        gone = os.path.dirname(self.old) + "/gone"
+        os.makedirs(gone)
+        os.makedirs(os.path.dirname(f"{self.old}/{rel}"), exist_ok=True)
+        link(gone, f"{self.old}/{rel}")
+        os.rmdir(gone)
+        self.assertTrue(os.path.lexists(f"{self.old}/{rel}") and not os.path.exists(f"{self.old}/{rel}"))
+
+    def test_links_that_lead_nowhere(self):
+        """Found before anything is copied, also in folders the new place has not got; what comes after them is copied."""
+        self.dead("videos/a.mp4")
+        self.dead("sounds/deep/b.wav")
+        self.put(self.old, "videos/b.mp4", "ours")
+        self.put(self.old, "sounds/deep/c.wav", "ours")
+        self.put(self.new, "videos/a.mp4", "the one there")
+        self.assertEqual(self.move.check(), [])
+        self.assertEqual(sorted(self.move.dead), ["sounds/deep/b.wav", "videos/a.mp4"])
+        self.assertEqual(self.files(self.new), {"videos/a.mp4": "the one there"})
+        self.assertEqual(self.move.copy(), [])
+        self.assertEqual(self.files(self.new), {"videos/a.mp4": "the one there", "videos/b.mp4": "ours", "sounds/deep/c.wav": "ours"})
+        self.assertTrue(os.path.lexists(self.old + "/videos/a.mp4") and os.path.lexists(self.old + "/sounds/deep/b.wav"))
+
+    def test_it_says_what_was_copied_when_it_fails(self):
+        for rel in ("a/1", "b/2", "b/3", "c/4"):
+            self.put(self.old, rel, "ours")
+        self.put(self.new, "b/theirs", "x")
+        real = library.copy_new
+
+        def copy(src, dst):
+            if src.endswith("3"):
+                raise OSError(28, "No space left on device")
+            return real(src, dst)
+        with mock.patch.object(library, "copy_new", copy), self.assertRaises(OSError):
+            self.move.copy()
+        self.assertEqual((self.move.copied, self.move.made, self.move.at), (["a/1", "b/2"], ["a"], "b/3"))
+        self.assertEqual(self.files(self.new), {"a/1": "ours", "b/2": "ours", "b/theirs": "x"})
+        self.assertEqual(self.move.copy(), [])                           # (once more: the rest)
+        self.assertEqual(self.files(self.new), {"a/1": "ours", "b/2": "ours", "b/3": "ours", "c/4": "ours", "b/theirs": "x"})
+
     def test_a_file_where_a_category_goes(self):
         for name in [key for key, _ in userlib.CATEGORIES] + [userlib.TRANSITIONS]:
             with self.subTest(name):

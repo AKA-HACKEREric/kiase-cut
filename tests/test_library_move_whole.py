@@ -1,5 +1,5 @@
-"""The Library moves whole or not at all: letting it be leaves the settings and both folders as they were, also for the next start of
-the program; a folder that cannot be the Library is refused before anything is copied; the clips take the size and length of the files
+"""The Library moves, or the settings stay as they were, also for the next start of the program: letting it be changes neither folder, and
+what was copied before something went wrong stays in the new one and is told; a folder that cannot be the Library is refused before anything is copied; the clips take the size and length of the files
 they show from then on; and what is in the new folder is neither removed nor written over by opening it."""
 import hashlib
 import json
@@ -20,8 +20,10 @@ from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import fx, library, project, userlib  # noqa: E402
+from kiasecut.librarymove import Clash  # noqa: E402
 from kiasecut.ui import library_move, missing_folder  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
+from tests.test_library_clash import link  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 MainWindow.show_project_manager = lambda self, *a, **k: None
@@ -69,8 +71,14 @@ class Base(unittest.TestCase):
         self.root, self.old = self.home + "/KiaseCut", self.home + "/KiaseCut/Library"
         self.assertEqual((self.win.ulib.root, s.value("root_dir"), s.value("library_dir")), (self.old, None, None))
         self.asked, self.said = [], []
-        for name in ("critical", "warning"):
-            self.patch(library_move.QMessageBox, name, lambda _w, _t, msg: self.said.append(msg))
+        self.patch(library_move.QMessageBox, "warning", lambda _w, _t, msg: self.said.append(msg))
+        self.told = []                                         # [(text, detailed text)] of the windows that say what became of it
+
+        def told(box):
+            self.told.append((box.text(), box.detailedText()))
+            QTimer.singleShot(0, box.accept)
+            return library_move.QDialog.exec(box)
+        self.patch(library_move.QMessageBox, "exec", told)
 
     def patch(self, owner, name, new):
         p = mock.patch.object(owner, name, new)
@@ -174,10 +182,78 @@ class SettingsTests(Base):
 
     def test_the_copying_fails(self):
         self.answering(True)
-        self.patch(library_move.Move, "copy", mock.Mock(side_effect=OSError("disk full")))
+        for name in ("a", "b", "c", "d"):
+            self.put(f"{self.old}/videos/{name}.mp4", f"ours {name}")
+        self.quiet()
+        old, theirs = state(self.old), state(self.other)
+        real = library.copy_new
+
+        def copy(src, dst):
+            if src.endswith("c.mp4"):
+                raise OSError(28, "No space left on device")
+            return real(src, dst)
+        with mock.patch.object(library, "copy_new", copy):
+            self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        (text, names), = self.told
+        self.assertEqual(self.settings(), self.before[0])
+        self.assertEqual(state(self.old), old)
+        there = state(self.other)
+        self.assertEqual({k: there.get(k) for k in theirs}, theirs)
+        came = {k[len("Library/"):]: v for k, v in there.items() if k not in theirs}
+        files = [k for k, v in came.items() if v is not None]
+        self.assertTrue({"sounds/other.wav", "videos/a.mp4", "videos/b.mp4"} <= set(files) and "videos/d.mp4" not in files, files)
+        self.assertEqual(sorted(names.splitlines()), sorted(k if v is not None else k + "/" for k, v in came.items()))      # (all there is, and no more)
+        for part in ("videos/c.mp4", "磁碟空間不夠", f"{len(files)} 個檔案", self.new, "設定沒有變", self.old):
+            self.assertIn(part, text)
+        self.is_still_at_the_old()
+
+    def test_not_moved_after_the_copying(self):
+        """不搬 when more of the same names turned up: told the same."""
+        self.answering(True, False)
+        real = library_move.Move.copy
+
+        def copy(move):
+            out = real(move)
+            return out + [Clash("sounds/late.wav", (1, 0), (2, 0))]
+        with mock.patch.object(library_move.Move, "copy", copy):
+            self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        (text, names), = self.told
+        came = [k for k, v in state(self.other).items() if v is not None and k not in self.before[2]]
+        for part in (f"{len(came)} 個檔案", self.new, "設定沒有變", self.old):
+            self.assertIn(part, text)
+        self.assertNotIn("出錯", text)
+        self.assertIn("sounds/other.wav", names)
+        self.assertEqual(self.settings(), self.before[0])
+        self.is_still_at_the_old()
+
+    def test_the_check_fails(self):
+        self.patch(library_move.Move, "check", mock.Mock(side_effect=OSError(13, "Permission denied")))
         self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
-        self.assertEqual(self.said, ["OSError: disk full"])
+        (text, names), = self.told
+        for part in ("沒有權限", "沒有複製任何檔案", "設定沒有變"):
+            self.assertIn(part, text)
+        self.assertEqual(names, "")
         self.nothing_changed()
+
+    def test_a_link_that_leads_nowhere(self):
+        """Said before the copying; the rest is copied and the Library moves."""
+        gone = self.home + "/gone"
+        os.makedirs(gone)
+        os.makedirs(self.old + "/videos", exist_ok=True)
+        link(gone, self.old + "/videos/a.mp4")
+        os.rmdir(gone)
+        self.put(self.old + "/videos/b.mp4", "ours")
+        os.remove(self.new + "/sounds/ding.wav")
+        self.quiet()
+        theirs = state(self.other)
+        self.answering(False)
+        self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        self.assertEqual((self.asked, self.told, self.settings(), state(self.other)), ([["videos/a.mp4"]], [], self.before[0], theirs))
+        self.answering(True)
+        self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        self.assertEqual((self.asked[1:], self.told, self.win.ulib.root), ([["videos/a.mp4"]], [], self.new))
+        self.assertEqual(sorted(os.listdir(self.new + "/videos")), ["b.mp4"])
+        self.assertTrue(os.path.lexists(self.old + "/videos/a.mp4"))
 
     def test_nothing_is_written_before_the_answer(self):
         """(The program may be gone before it comes.)"""

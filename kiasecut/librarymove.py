@@ -7,7 +7,10 @@ gives back what turned up in the new folder meanwhile, left alone too. check() a
 Files whose content is the same, byte for byte, are not in each other's way: the one there stays, and nobody is asked.
 
 A folder that cannot be the Library is refused at the start (CannotMove). So are two that lie in one another, however they are spelled or
-linked: what is copied would be found again as something to copy, without end."""
+linked: what is copied would be found again as something to copy, without end.
+
+Links of the old Library that lead nowhere are found before the copying too, and left out (Move.dead). When it fails half way, what was
+copied stays: nothing here removes it, Move.copied and Move.made say what it is, and moving there again copies the rest."""
 import json
 import os
 import re
@@ -60,6 +63,14 @@ def holds(folder, path):
     return True
 
 
+def is_folder(entry):
+    """entry.is_dir(), but not for a link that leads nowhere (Windows says so of a junction) or to itself (an error)."""
+    try:
+        return entry.is_dir() and os.path.isdir(entry.path)
+    except OSError:
+        return False
+
+
 class Clash:
     """Something of the old Library whose place in the new folder is taken. ours, theirs: (size, time in ns), None for a folder - with a
     file in the way of a folder, nothing below that folder is copied."""
@@ -73,6 +84,9 @@ class Move:
         self.old, self.new = old, new
         self.stop = False                                # (set from the window's thread: check() raises Stopped)
         self.kept = set()                                # the relative paths the user knows of
+        self.dead = set()                                # those of the links that lead nowhere: not copied
+        self.copied, self.made = [], []                  # those of the files and the folders put in the new folder
+        self.at = ""                                     # the one that is being looked at or copied (where it went wrong)
         self.same = {}                                   # {relative path: the stamp of the file there that was found to be the same}
 
     def check(self):
@@ -81,6 +95,7 @@ class Move:
         self._apart()
         out = []
         self._folder("", False, out)
+        self.at = ""
         return out
 
     def fits(self):
@@ -102,10 +117,17 @@ class Move:
         self._links("", old, new, [old])
 
     def _links(self, rel, old, new, above):
-        """The same for the folders in them that are links, and for one that leads back to a folder it is in. old, new: folder rel of each
-        as real() has it; above: the old ones on the way to it."""
+        """The same for the folders in them that are links, and for one that leads back to a folder it is in; and which links lead nowhere.
+        old, new: folder rel of each as real() has it; above: the old ones on the way to it."""
+        self.at = rel
+        names = []
         with os.scandir(old) as found:
-            names = sorted(e.name for e in found if e.is_dir())
+            for e in found:
+                if is_folder(e):
+                    names.append(e.name)
+                elif not os.path.exists(e.path):
+                    self.dead.add(f"{rel}/{e.name}" if rel else e.name)
+        names.sort()
         for name in names:
             if self.stop:
                 raise Stopped()
@@ -126,6 +148,7 @@ class Move:
         out = []
         os.makedirs(self.new, exist_ok=True)
         self._folder("", True, out)
+        self.at = ""
         return out
 
     def _folder(self, rel, write, out):
@@ -135,14 +158,16 @@ class Move:
             if self.stop:
                 raise Stopped()
             r = f"{rel}/{e.name}" if rel else e.name
-            if r == userlib.INDEX:                       # (what was found out about the files, by their full paths: no use elsewhere)
+            if r == userlib.INDEX or r in self.dead:     # (the index: what was found out about the files, by their full paths, no use elsewhere)
                 continue
+            self.at = r
             dst = os.path.join(self.new, r)
-            if not e.is_dir():
+            if not is_folder(e):
                 self._file(e.path, dst, r, write, out)
                 continue
             if write and not os.path.lexists(dst):
                 os.makedirs(dst, exist_ok=True)
+                self.made.append(r)
             if os.path.isdir(dst):
                 self._folder(r, write, out)
             elif os.path.lexists(dst) and r not in self.kept:
@@ -154,6 +179,7 @@ class Move:
                 return
             try:
                 library.copy_new(src, dst)
+                self.copied.append(rel)
                 return
             except FileExistsError:                      # (it came while ours was being copied)
                 pass

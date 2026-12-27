@@ -3,9 +3,11 @@ new folder has under the same names is listed before anything is written (ClashD
 No file of either folder is replaced or removed; the old folder keeps all of its own.
 
 The settings name the new folder only once the Library is there: whatever ends the move before that - the user's 取消, a full disk, the
-program closed meanwhile - leaves them as they were, and the folders of 設定 that were changed along with it (根資料夾) too.
+program closed meanwhile - leaves them as they were, and the folders of 設定 that were changed along with it (根資料夾) too. What had been
+copied by then stays in the new folder, and the user is told what it is (_tell).
 """
 import datetime
+import errno
 import os
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -13,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHeaderV
                                QTreeWidgetItem, QVBoxLayout)
 
 from .. import library, relink, workspace
-from ..i18n import tr
+from ..i18n import N_, tr
 from ..librarymove import CannotMove, Move, Stopped, measured, used
 from . import closedwindows
 
@@ -24,6 +26,16 @@ def about(stamp):
         return tr("資料夾")
     size, ns = stamp
     return f"{workspace.show_size(size)}　{datetime.datetime.fromtimestamp(ns / 1e9):%Y-%m-%d %H:%M}"
+
+
+WHY = {errno.ENOSPC: N_("磁碟空間不夠"), errno.EACCES: N_("沒有權限"), errno.EPERM: N_("沒有權限"), errno.EROFS: N_("這個磁碟是唯讀的"),
+       errno.ENOENT: N_("檔案已經不在了"), errno.ENAMETOOLONG: N_("路徑太長")}
+
+
+def reason(exc):
+    """What went wrong with a file, for the user: in words where it is one of the usual things, and as the system says it."""
+    why = WHY.get(exc.errno)
+    return f"{tr(why)}（{exc}）" if why else str(exc)
 
 
 class LibraryMove(QObject):
@@ -68,7 +80,7 @@ class LibraryMove(QObject):
         if copy and old and os.path.isdir(old):
             self._check(move)
         else:
-            self._behind(tr("檢查新位置…"), move.fits, lambda _r: self._measure(move, False))
+            self._behind(move, tr("檢查新位置…"), move.fits, lambda _r: self._measure(move, False))
 
     def _check(self, move):
         def work():
@@ -78,16 +90,16 @@ class LibraryMove(QObject):
                 return None
 
         def then(clashes):
-            if move.stop or clashes and not self._agreed(clashes, False):
-                self._stay()
+            if move.stop or (clashes or move.dead) and not self._agreed(ClashDialog(self._over(), clashes, dead=sorted(move.dead))):
+                self._stay(move)
                 return
             move.keep(clashes)
-            self._behind(tr("複製 Library…"), move.copy, lambda late: self._copied(move, late))
-        self._behind(tr("檢查新位置…"), work, then, lambda: setattr(move, "stop", True))      # (files are read whole: that may take a while)
+            self._behind(move, tr("複製 Library…"), move.copy, lambda late: self._copied(move, late))
+        self._behind(move, tr("檢查新位置…"), work, then, lambda: setattr(move, "stop", True))      # (files are read whole: that may take a while)
 
     def _copied(self, move, late):
-        if late and not self._agreed(late, True):
-            self._stay(copied=True)
+        if late and not self._agreed(ClashDialog(self._over(), late, late=True)):
+            self._stay(move)
             return
         move.keep(late)
         self._measure(move, True)
@@ -105,14 +117,17 @@ class LibraryMove(QObject):
         if not rels:
             self._moved(move, copied, {}, [])
             return
-        self._behind(tr("讀取新位置的素材…"), lambda: measured(move.new, rels), lambda got: self._moved(move, copied, *got))
+        self._behind(move, tr("讀取新位置的素材…"), lambda: measured(move.new, rels), lambda got: self._moved(move, copied, *got))
 
-    def _agreed(self, clashes, late):
-        return closedwindows.answer(ClashDialog(QApplication.activeModalWidget() or self.win, clashes, late), lambda _dlg: True) or False
+    def _over(self):
+        return QApplication.activeModalWidget() or self.win
 
-    def _behind(self, words, work, then, stop=None):
-        """work() on a thread, words shown meanwhile (with a 取消 that calls stop); then(its result), or the user is told
-        why the Library cannot be moved there."""
+    def _agreed(self, dlg):
+        return closedwindows.answer(dlg, lambda _dlg: True) or False
+
+    def _behind(self, move, words, work, then, stop=None):
+        """work() of move on a thread, words shown meanwhile (with a 取消 that calls stop); then(its result), or the user is told
+        why the Library is not moved."""
         prog = QProgressDialog(words, tr("取消") if stop else None, 0, 0, self.win)
         prog.setWindowModality(Qt.WindowModal)
         prog.setMinimumDuration(0)
@@ -128,27 +143,29 @@ class LibraryMove(QObject):
         def attempt(_progress):
             try:
                 return work()
-            except CannotMove as exc:
+            except (CannotMove, OSError) as exc:
                 return exc
 
         def done(result):
             over()
             if isinstance(result, CannotMove):
-                self._stay()
-                QMessageBox.warning(QApplication.activeModalWidget() or self.win, "Library", str(result))
+                self._stay(move)
+                QMessageBox.warning(self._over(), "Library", str(result))
+            elif isinstance(result, OSError):
+                self._stay(move, reason(result))
             else:
                 then(result)
 
         def failed(msg):
             over()
-            self._failed(msg)
+            self._stay(move, msg)
         self.win.run_task(tr("複製 Library"), attempt, done, failed)
 
     def _moved(self, move, copied, infos, unread):
         win, was, folders = self.win, move.old, self.folders
         self.moving = self.folders = None
         if not win.apply_library_root(move.new):
-            self._stay(copied, move.new)
+            self._stay(move)
             return
         new = win.ulib.root                                  # (the folder 選擇其他目錄… chose, if the one asked for was not there)
         win.settings().setValue("library_dir", new)
@@ -168,37 +185,59 @@ class LibraryMove(QObject):
             said += tr("；{n} 個檔案讀不出大小和長度，用到它們的片段照原本的（{name}）").format(n=len(unread), name=os.path.basename(unread[0]))
         win.statusBar().showMessage(said, 12000 if unread else 5000)
 
-    def _stay(self, copied=False, asked=None):
-        """The Library stays where it is (asked: the folder it was to be, when it is on its way no more). copied: files were copied already."""
-        asked = asked or self.moving
+    def _stay(self, move, why=""):
+        """The Library stays where it is. why: what went wrong (nothing: the user let it be)."""
         self.moving = self.folders = None
         root = library.norm(self.win.ulib.root if self.win.ulib else self.win.library_root())
-        if library.norm(asked) != root:                      # (else its own folder was tried again)
-            self.stayed.emit(asked, root)
-        if copied:
-            self.win.statusBar().showMessage(tr("Library 沒有搬；已經複製的檔案留在新位置"), 8000)
+        if library.norm(move.new) != root:                   # (else its own folder was tried again)
+            self.stayed.emit(move.new, root)
+        if why or move.copied or move.made:
+            self._tell(move, why, root)
 
-    def _failed(self, msg):
-        self._stay()
-        QMessageBox.critical(self.win, tr("無法複製 Library"), msg)
+    def _tell(self, move, why, root):
+        """What went wrong and what became of the files: those copied stay in the new folder, for the user to see to."""
+        words = []
+        if why:
+            words.append(tr("處理「{name}」時出錯：\n{why}").format(name=move.at, why=why) if move.at else why)
+        if move.copied:
+            words.append(tr("Library 沒有搬。已經複製的 {n} 個檔案留在新位置（按下面的按鈕看是哪些）：\n{new}").format(n=len(move.copied), new=move.new))
+        elif move.made:
+            words.append(tr("Library 沒有搬。沒有複製任何檔案，但新位置多了空的資料夾（按下面的按鈕看是哪些）：\n{new}").format(new=move.new))
+        else:
+            words.append(tr("Library 沒有搬，沒有複製任何檔案。"))
+        words.append(tr("設定沒有變，舊位置的檔案都還在：\n{old}").format(old=root))
+        if move.copied:
+            words.append(tr("再搬一次到同一個位置時，已經複製好的不會重複複製。"))
+        box = QMessageBox(QMessageBox.Warning if why else QMessageBox.Information, tr("複製 Library"), "", QMessageBox.Ok, self._over())
+        box.setTextFormat(Qt.PlainText)                      # (names of files are in it)
+        box.setText("\n\n".join(words))
+        names = [*move.copied, *(f"{rel}/" for rel in move.made)]
+        if names:
+            box.setDetailedText("\n".join(names))
+        closedwindows.answer(box, lambda _box: None)
 
 
 class ClashDialog(QDialog):
-    """The files that are in the way, and what becomes of them. late: they turned up while the others were copied, which is done."""
+    """The files that are in the way, and what becomes of them. late: they turned up while the others were copied, which is done.
+    dead: the links of the Library that lead nowhere, which are not copied either."""
 
-    def __init__(self, parent, clashes, late=False):
+    def __init__(self, parent, clashes, late=False, dead=()):
         super().__init__(parent)
         self.setWindowTitle(tr("複製 Library"))
         self.resize(780, 460)
         lay = QVBoxLayout(self)
-        head = tr("複製的時候，新位置多了 {n} 個同名的檔案") if late else tr("新位置已經有 {n} 個同名、內容不同的檔案")
-        self.words = [head.format(n=len(clashes)),
-                      tr("程式不會動新位置的這些檔案，目前 Library 的同名檔案也不會複製過去。想換掉的話，先自己把新位置的檔案移走，再搬一次。"),
-                      tr("用到這些檔案的片段會改用新位置的那一份，內容可能不同。")]
+        self.words = []
+        if clashes:
+            head = tr("複製的時候，新位置多了 {n} 個同名的檔案") if late else tr("新位置已經有 {n} 個同名、內容不同的檔案")
+            self.words += [head.format(n=len(clashes)),
+                           tr("程式不會動新位置的這些檔案，目前 Library 的同名檔案也不會複製過去。想換掉的話，先自己把新位置的檔案移走，再搬一次。"),
+                           tr("用到這些檔案的片段會改用新位置的那一份，內容可能不同。")]
         if any(clash.ours is None or clash.theirs is None for clash in clashes):
             self.words.append(tr("一邊是檔案、一邊是資料夾的，目前 Library 的那一個（連同裡面的檔案）不會複製過去，用到它的片段會找不到檔案。"))
         if late:
             self.words.append(tr("其他檔案已經複製好了；不搬的話，它們會留在新位置。"))
+        if dead:
+            self.words.append(tr("Library 裡有 {n} 個失效的連結（連到的檔案或資料夾已經不在），沒辦法複製，會略過。").format(n=len(dead)))
         self.list = QTreeWidget()
         self.list.setHeaderLabels([tr("檔案"), tr("目前的 Library"), tr("新位置")])
         self.list.setRootIsDecorated(False)
@@ -207,6 +246,7 @@ class ClashDialog(QDialog):
         self.list.header().setStretchLastSection(False)
         self.list.header().setSectionResizeMode(0, QHeaderView.Stretch)
         rows = [QTreeWidgetItem([clash.rel, about(clash.ours), about(clash.theirs)]) for clash in clashes]
+        rows += [QTreeWidgetItem([rel, tr("失效的連結"), ""]) for rel in dead]
         for it in rows:
             it.setToolTip(0, it.text(0))
         self.list.addTopLevelItems(rows)
@@ -218,7 +258,8 @@ class ClashDialog(QDialog):
         for label in labels[1:]:
             lay.addWidget(label)
         self.buttons = QDialogButtonBox()
-        self.go = self.buttons.addButton(tr("搬到新位置") if late else tr("保留新位置的，複製其他檔案"), QDialogButtonBox.AcceptRole)
+        go = tr("搬到新位置") if late else tr("保留新位置的，複製其他檔案") if clashes else tr("略過它們，複製其他檔案")
+        self.go = self.buttons.addButton(go, QDialogButtonBox.AcceptRole)
         self.no = self.buttons.addButton(tr("不搬") if late else tr("取消"), QDialogButtonBox.RejectRole)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
