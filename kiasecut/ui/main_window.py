@@ -83,6 +83,7 @@ from .node_editor import NodeEditor
 from .export_dialog import ExportDialog
 from .inspector import Inspector
 from .library import LibraryPanel
+from .library_move import LibraryMove
 from .layers import LayerPanel
 from .layervideos import LayerVideos
 from .toolstrip import ToolStrip
@@ -1256,6 +1257,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.group_pivot_control = GroupPivotControl(self, self.inspector)
         self.group_sound = GroupSoundControl(self)
         self.record = RecordControl(self)
+        self.library_move = LibraryMove(self)
         self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
             self.panels[key].visibilityChanged.connect(lambda on, k=key: on and self.fill_key_panels(k))
@@ -4658,6 +4660,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.watch_downloads()
         rescale = []                                     # (界面縮放 changed: the offer to restart waits for the dialog to close)
         dlg.applied.connect(lambda v: rescale.append(self.apply_settings(v, offer_restart=False)))   # (確定, and 套用 with the dialog still open)
+        self.library_move.stayed.connect(dlg.library_stays)
         dlg.exec()
         dlg.deleteLater()
         if any(rescale):
@@ -4718,8 +4721,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.autosave_timer.setInterval(v["autosave_min"] * 60 * 1000)
         if self.autosave_dir:
             recovery.prune(self.autosave_dir, v["autosave_limit"])
-        if v["library"] != (self.ulib.root if self.ulib else None) and v["library"] != getattr(self, "library_moving", None):
-            self.change_library_root(v["library"], v["copy_library"])
+        if v["library"] != (self.ulib.root if self.ulib else None) and v["library"] != self.library_move.moving:
+            self.library_move.start(v["library"], v["copy_library"])
         if scale_changed and offer_restart:
             self.restart_for_scale()
         return scale_changed

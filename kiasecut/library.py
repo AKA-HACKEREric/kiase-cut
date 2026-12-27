@@ -443,10 +443,11 @@ def copy_whole(src, dst):
             return got
 
 
-def copy_over(src, dst):
-    """Copy src to dst in place of what is there: the Library moved to a folder that has one, whose files keep their names."""
+def copy_new(src, dst):
+    """Copy src to dst under that very name (the files of a Library that is moved keep theirs), never over a file that is there:
+    FileExistsError."""
     with _copied(src, os.path.dirname(os.fspath(dst))) as part:
-        os.replace(part, dst)
+        _rename_new(part, dst)
     return dst
 
 
