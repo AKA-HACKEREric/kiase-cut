@@ -21,7 +21,7 @@ every filter is a node; "builtin:nodes/..." are the ones made for graphs). A lin
 of the node it ends at: "src" (the main picture), an @input name of the filter, or "param:<name>" (a
 colour or number parameter fed from the picture, as the effect's sources do: fx.py). Every socket
 carries a picture (premultiplied RGBA, the size of the layer): colours, numbers and masks are
-pictures too. Each filter node is drawn once (Engine.run_tex) into a texture of its own; the costly ones that do not read the
+pictures too (one pixel big where a number is the same everywhere: single_pixels). Each filter node is drawn once (Engine.run_tex) into a texture of its own; the costly ones that do not read the
 picture the effect was given keep it from one evaluation to the next (Cache), so a frame that changes nothing they depend on draws none of them.
 """
 from . import evaluate, graph, kinds, nodetypes, timenodes, validate, valuenodes, values, zones

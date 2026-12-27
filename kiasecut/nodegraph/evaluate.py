@@ -188,6 +188,45 @@ def wide_nodes(order, nodes, feed, values):
     return wide
 
 
+def single_pixels(order, nodes, feed, final, margin):
+    """The ids of the nodes of `order` that are drawn as one pixel: what they give is the same everywhere (a constant, an LFO, maths on
+    them: nothing in it reads the place, a picture, a noise - fuse.even), and whoever reads it reads it at the pixel being drawn. The
+    same shader draws it and a card gives the colour of the one pixel wherever it is read, so every picture is the one it was, bit for
+    bit. final: the (node, output) that is the result (it has the full size). margin: the pictures are more or less than the frame -
+    a parameter read off a picture is the node's own number round the frame then (fx.SAMPLED), so not the same everywhere."""
+    even = {}                                    # node -> whether its pictures are (only the nodes that give one)
+    passes_on = set()                            # the nodes that hand on the picture they are given
+    into = {}
+    for (to, sock), f in feed.items():
+        into.setdefault(to, []).append((sock, f))
+    for n in order:
+        node = nodes[n]
+        kind = node["type"]
+        if kind != REROUTE and kind != FILTER:
+            continue
+        d = fx.for_node(node) if kind == FILTER else None
+        if d is None or node.get("mute") or d.error:
+            passes_on.add(n)
+            even[n] = all(even.get(f[0], False) for sock, f in into.get(n, ()) if sock == "src")
+        elif not _outline_zone(node) and fuse.even(d):
+            even[n] = all(even.get(f[0], False) and not (margin and sock.startswith(PARAM)) for sock, f in into.get(n, ()))
+    if not any(even.values()):
+        return set()
+    whole = {final[0]} if final is not None else set()       # the nodes whose picture has to have the full size
+    for n in reversed(order):
+        if n in passes_on:
+            if n in whole:
+                whole.update(f[0] for sock, f in into.get(n, ()) if sock == "src")
+            continue
+        node = nodes[n]
+        d = fx.for_node(node) if node["type"] == FILTER and not _outline_zone(node) else None
+        for sock, f in into.get(n, ()):
+            if d is None or not (not d.particles and not d.levels if sock.startswith(PARAM) else fuse.at_pixel(d) or
+                                 sock != "src" and fuse.input_at_pixel(d, sock)):
+                whole.add(f[0])
+    return {n for n, yes in even.items() if yes and n not in whole and n not in passes_on}
+
+
 def _largest(v):
     return max(map(abs, v)) if isinstance(v, (list, tuple)) else abs(v)
 
@@ -808,10 +847,13 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     for (to, _s), f in feed.items():
         feeds_of.setdefault(to, []).append(f)
     wide = wide_nodes(order, nodes, feed, values) if WIDE != "f2" else set()
+    # (every picture goes to the thumbnails: those are small copies of whole ones)
+    single = single_pixels(order, nodes, feed, final, eng.overscan is not None) if fuse.numbers_once and tap is None else set()
 
     def surface(n):
         """Where node n's picture is drawn."""
-        return alloc(w, h, WIDE) if n in wide else alloc(w, h)
+        size = (1, 1) if n in single else (w, h)
+        return alloc(*size, WIDE) if n in wide else alloc(*size)
     # what each picture depends on (None: something that changes whatever is set), and which are kept from before
     sigs = {}
     warm = ()
@@ -848,7 +890,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
         if f in hits or f in miss:
             return
         item = cache.get((scope, *f), sigs[f]) if cached(f) else None
-        if item is not None:
+        if item is not None and (f[0] in single or (item.w, item.h) == (w, h)):      # (one kept as a pixel is no picture for who needs a whole one)
             hits[f] = item
             return
         miss.add(f)
@@ -947,6 +989,10 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
             if not _run(eng, d, vals, take(n, "src") or empty(), w, h, [(k, dest) for (k, _o), dest in zip(wanted, dests)], time,
                         prog, frame, unit, srcs, ins, errors, src_on=take(n, "src") is not None):
                 for dest, (_k, o) in zip(dests, wanted):
+                    if main in made and main[0] in single and n not in single and \
+                            _run(eng, fx.get(OVERSCAN_OUT), {}, made[main][0], w, h, [(0, dest)], time, prog, frame, unit, None, None, errors):
+                        put(n, dest.tex, dest, o)                     # (the number it was given goes on - as a whole picture: it may be the result)
+                        continue
                     free(dest)
                     alias(n, main, o)
             else:                                                 # (one run for all of them: see Engine.run_outputs)
