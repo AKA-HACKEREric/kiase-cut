@@ -1159,6 +1159,8 @@ TEXTS = {
     "新的位置和目前的 Library 不能一個在另一個裡面：\n{inner}\n在這個資料夾裡面：\n{outer}": "The new location and the current Library cannot be inside one another:\n{inner}\nis inside this folder:\n{outer}",
     "Library 裡的「{name}」是連結，會繞回它自己所在的資料夾，沒辦法複製：\n{path}": "“{name}” in the Library is a link that leads back to a folder it is in, so it cannot be copied:\n{path}",
     "「{name}」是連結，讓新的位置和目前的 Library 一個在另一個裡面：\n{inner}\n{outer}": "“{name}” is a link that puts the new location and the current Library inside one another:\n{inner}\n{outer}",
+    "讀取新位置的素材…": "Reading the media in the new location…",
+    "；{n} 個檔案讀不出大小和長度，用到它們的片段照原本的（{name}）": "; the size and length of {n} file(s) could not be read, so clips that use them keep the old ones ({name})",
     "複製 Library…": "Copying Library…",
     "變更 Library 位置": "Change Library location",
     "檢查新位置…": "Checking the new location…",

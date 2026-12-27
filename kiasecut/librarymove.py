@@ -8,9 +8,11 @@ Files whose content is the same, byte for byte, are not in each other's way: the
 
 A folder that cannot be the Library is refused at the start (CannotMove). So are two that lie in one another, however they are spelled or
 linked: what is copied would be found again as something to copy, without end."""
+import json
 import os
+import re
 
-from . import library, project, userlib
+from . import library, project, relink, userlib
 from .i18n import tr
 
 CHUNK = 1 << 20
@@ -182,3 +184,28 @@ class Move:
                         return True
         except FileNotFoundError:                        # (a link that leads nowhere)
             return False
+
+
+def used(proj, texts, root):
+    """The files under root that a project, or its undo history (texts: edit.History.texts()), holds: {relative path}."""
+    found = set(relink.paths(proj))
+    head = json.dumps(library.slash(root) + "/", ensure_ascii=False)[:-1]
+    held = re.compile(re.escape(head) + r'(?:[^"\\]|\\.)*"', re.IGNORECASE)
+    for text in texts:
+        found.update(map(json.loads, held.findall(text)))
+    return {library.slash(p)[len(root) + 1:] for p in found if library.within(p, root)}
+
+
+def measured(new, rels):
+    """What the files at rels in folder new are: ({path: library.probe()'s}, [those that could not be read]). One that is not there, or
+    has no size or length, is left out."""
+    infos, failed = {}, []
+    for rel in sorted(rels):
+        path = f"{library.slash(new)}/{rel}"
+        if relink.kind_of(path) == "other" or not os.path.isfile(path):
+            continue
+        try:
+            infos[path] = library.probe(path)
+        except Exception:                                # (whatever a reader says of a broken file: the user is told which)
+            failed.append(path)
+    return infos, failed

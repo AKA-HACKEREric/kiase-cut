@@ -1,5 +1,6 @@
 """The Library moves whole or not at all: letting it be leaves the settings and both folders as they were, also for the next start of
-the program; a folder that cannot be the Library is refused before anything is copied; and what is in the new folder is neither removed nor written over by opening it."""
+the program; a folder that cannot be the Library is refused before anything is copied; the clips take the size and length of the files
+they show from then on; and what is in the new folder is neither removed nor written over by opening it."""
 import hashlib
 import json
 import os
@@ -7,16 +8,18 @@ import shutil
 import sys
 import tempfile
 import unittest
+import wave
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tests  # noqa: E402,F401
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PIL import Image  # noqa: E402
 from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from kiasecut import fx, library, userlib  # noqa: E402
+from kiasecut import fx, library, project, userlib  # noqa: E402
 from kiasecut.ui import library_move, missing_folder  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
@@ -234,6 +237,66 @@ class RefusedTests(Base):
             self.start(new)
         self.assertEqual((self.settings(), stayed), (before, [(new, self.old)]))
         self.is_still_at_the_old()
+
+
+class MeasuredTests(Base):
+    """The new folder's picture is wider than the old one's, its sound shorter."""
+
+    def setUp(self):
+        super().setUp()
+        self.new = self.home + "/new"
+        for root, size, seconds in ((self.old, (100, 100), 4), (self.new, (400, 100), 1)):
+            os.makedirs(root + "/images", exist_ok=True)
+            os.makedirs(root + "/sounds", exist_ok=True)
+            Image.new("RGB", size, "red").save(root + "/images/p.png")
+            Image.new("RGB", size, "blue").save(root + "/images/undone.png")
+            with wave.open(root + "/sounds/s.wav", "wb") as w:
+                w.setparams((1, 2, 8000, 0, "NONE", ""))
+                w.writeframes(b"\0\0" * 8000 * seconds)
+        Image.new("RGB", (30, 20), "green").save(self.old + "/images/ours.png")
+        p = project.new(320, 180, 10)
+        for rel in ("images/p.png", "images/ours.png", "sounds/s.wav"):
+            path = f"{self.old}/{rel}"
+            library.place_item(p, {"name": rel, "path": path, "folder": None, **library.probe(path)}, None, 0)
+        project.refresh_duration(p)
+        self.win.set_project(p)
+        path = self.old + "/images/undone.png"
+        self.win.apply_root("加入", lambda root: library.place_item(root, {"name": "undone", "path": path, "folder": None, **library.probe(path)}, None, 0) and None)
+        self.win.do_undo()
+
+    def media(self):
+        out = {}
+        for c in project.all_clips(self.win.proj):
+            m = c["media"]
+            self.assertTrue(m["path"].startswith(self.new + "/"), m["path"])
+            out[m["path"][len(self.new) + 1:]] = (m["width"], m["height"]) if "width" in m else m["duration_us"]
+        return out
+
+    def check(self):
+        self.assertEqual(self.media(), {"images/p.png": (400, 100), "images/ours.png": (30, 20), "sounds/s.wav": 1_000_000})
+        self.win.do_redo()                                     # (a picture that only the history has)
+        self.assertEqual(self.media()["images/undone.png"], (400, 100))
+
+    def test_kept(self):
+        self.answering(True)
+        self.start(self.new)
+        self.assertEqual(self.asked, [["images/p.png", "images/undone.png", "sounds/s.wav"]])
+        self.check()
+
+    def test_moved_without_copying(self):
+        Image.new("RGB", (30, 20), "green").save(self.new + "/images/ours.png")
+        self.start(self.new, False)
+        self.check()
+
+    def test_one_that_cannot_be_read(self):
+        """It is said, and the Library moves all the same."""
+        with open(self.new + "/images/p.png", "wb") as f:
+            f.write(b"no picture")
+        self.answering(True)
+        self.start(self.new)
+        self.assertEqual(self.media()["images/p.png"], (100, 100))
+        self.assertEqual(self.media()["sounds/s.wav"], 1_000_000)
+        self.assertIn("p.png", self.win.statusBar().currentMessage())
 
 
 class OpenedTests(Base):

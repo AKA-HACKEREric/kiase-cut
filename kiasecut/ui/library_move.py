@@ -12,9 +12,9 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHeaderView, QLabel, QMessageBox, QProgressDialog, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout)
 
-from .. import library, workspace
+from .. import library, relink, workspace
 from ..i18n import tr
-from ..librarymove import CannotMove, Move, Stopped
+from ..librarymove import CannotMove, Move, Stopped, measured, used
 from . import closedwindows
 
 
@@ -68,7 +68,7 @@ class LibraryMove(QObject):
         if copy and old and os.path.isdir(old):
             self._check(move)
         else:
-            self._behind(tr("檢查新位置…"), move.fits, lambda _r: self._moved(move, False))
+            self._behind(tr("檢查新位置…"), move.fits, lambda _r: self._measure(move, False))
 
     def _check(self, move):
         def work():
@@ -89,7 +89,23 @@ class LibraryMove(QObject):
         if late and not self._agreed(late, True):
             self._stay(copied=True)
             return
-        self._moved(move, True)
+        move.keep(late)
+        self._measure(move, True)
+
+    def _measure(self, move, copied):
+        """The clips that will show another file from now on - one that was in the new folder already - take its size and length, as with
+        重新連結: the files are read before the Library changes."""
+        win = self.win
+        rels = set()
+        if win.proj and move.old and (move.kept or not copied):
+            rels = used(win.proj, win.history.texts() if win.history else [], move.old)
+            if copied:                                       # (the others are copies of the old ones)
+                kept = {relink.key(rel) for rel in move.kept}
+                rels = {rel for rel in rels if relink.key(rel) in kept}
+        if not rels:
+            self._moved(move, copied, {}, [])
+            return
+        self._behind(tr("讀取新位置的素材…"), lambda: measured(move.new, rels), lambda got: self._moved(move, copied, *got))
 
     def _agreed(self, clashes, late):
         return closedwindows.answer(ClashDialog(QApplication.activeModalWidget() or self.win, clashes, late), lambda _dlg: True) or False
@@ -128,7 +144,7 @@ class LibraryMove(QObject):
             self._failed(msg)
         self.win.run_task(tr("複製 Library"), attempt, done, failed)
 
-    def _moved(self, move, copied):
+    def _moved(self, move, copied, infos, unread):
         win, was, folders = self.win, move.old, self.folders
         self.moving = self.folders = None
         if not win.apply_library_root(move.new):
@@ -139,9 +155,18 @@ class LibraryMove(QObject):
         if folders:
             self._write(folders, new)
         if was and win.proj:                                 # clips that use Library files follow it
+            if infos and library.norm(new) == library.norm(move.new):
+                found = {was + path[len(library.slash(move.new)):]: path for path in infos}
+                relink.apply(win.proj, found, infos)
+                if win.history:
+                    win.history.rewrite(lambda text: relink.apply_text(text, found, infos))
+                win.uprights.found()
             library.retarget(win.proj, was, new, True)
             win.paths_changed([(was, new, True)], "變更 Library 位置")
-        win.statusBar().showMessage(tr("Library 已改為 {new}").format(new=new), 5000)
+        said = tr("Library 已改為 {new}").format(new=new)
+        if unread:
+            said += tr("；{n} 個檔案讀不出大小和長度，用到它們的片段照原本的（{name}）").format(n=len(unread), name=os.path.basename(unread[0]))
+        win.statusBar().showMessage(said, 12000 if unread else 5000)
 
     def _stay(self, copied=False, asked=None):
         """The Library stays where it is (asked: the folder it was to be, when it is on its way no more). copied: files were copied already."""
