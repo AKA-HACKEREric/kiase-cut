@@ -1182,6 +1182,7 @@ TEXTS = {
     "處理「{name}」時出錯：\n{why}": "“{name}” went wrong:\n{why}",
     "Library 沒有搬。已經複製的 {n} 個檔案留在新位置（按下面的按鈕看是哪些）：\n{new}": "The Library was not moved. The {n} file(s) already copied stay in the new location (the button below lists them):\n{new}",
     "Library 沒有搬。沒有複製任何檔案，但新位置多了空的資料夾（按下面的按鈕看是哪些）：\n{new}": "The Library was not moved. No file was copied, but there are new empty folders in the new location (the button below lists them):\n{new}",
+    "Library 沒有搬，一起改的設定也沒有變：{names}": "The Library was not moved, and the settings changed along with it stay as they were: {names}",
     "Library 改成複製到：\n{place}": "The Library is copied here instead:\n{place}",
     "已經複製到原本那個新位置的 {n} 個檔案留在那裡（按下面的按鈕看是哪些）：\n{new}": "The {n} file(s) already copied to the first new location stay there (the button below lists them):\n{new}",
     "Library 沒有搬，沒有複製任何檔案。": "The Library was not moved, and no file was copied.",

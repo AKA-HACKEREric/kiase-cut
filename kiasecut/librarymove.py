@@ -225,6 +225,13 @@ def used(proj, texts, root):
     return {library.slash(p)[len(root) + 1:] for p in found if library.within(p, root)}
 
 
+def touches(proj, texts, root):
+    """Whether a project, or its undo history, names any file under root: those of used(), or a picture the program drew itself."""
+    held = []
+    library.map_paths(proj, lambda p, _role, _clip: (held.append(p), p)[1])
+    return any(library.within(p, root) for p in held if p) or bool(used(proj, texts, root))
+
+
 def measured(new, rels):
     """What the files at rels in folder new are: ({path: library.probe()'s}, [those that could not be read]). One that is not there, or
     has no size or length, is left out."""

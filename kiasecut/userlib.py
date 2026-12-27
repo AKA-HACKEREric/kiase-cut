@@ -82,7 +82,7 @@ def ensure_layout(root):
     folder = category_dir(root, "filters")
     for name, src in (("FORMAT.md", fx.doc_path()), (EXAMPLE, fx.template_path())):
         dst = os.path.join(folder, name)
-        if not os.path.exists(dst) and os.path.exists(src):
+        if not os.path.lexists(dst) and os.path.exists(src):         # (a link that leads nowhere: copyfile would write where it leads)
             shutil.copyfile(src, dst)
     os.makedirs(transitions_dir(root), exist_ok=True)
 

@@ -166,6 +166,17 @@ class SettingsTests(Base):
         self.assertEqual(self.asked, [["sounds/ding.wav"]])
         self.nothing_changed()
 
+    def test_what_was_let_go_of_with_it_is_said(self):
+        """根資料夾 and 新專案預設位置 were changed too, and are what they were."""
+        self.answering(False, False)
+        self.with_settings(lambda dlg: (self.new_root(dlg), dlg.projects.setText(self.home + "/films"), dlg._accept()))
+        said = self.win.statusBar().currentMessage()
+        for part in ("Library 沒有搬", "根資料夾", "新專案預設位置"):
+            self.assertIn(part, said)
+        self.win.statusBar().clearMessage()
+        self.with_settings(lambda dlg: (dlg.library.setText(self.new), dlg._accept()))       # (the Library alone: nothing to add)
+        self.assertEqual((len(self.asked), self.win.statusBar().currentMessage()), (2, ""))
+
     def test_cancelled_with_the_settings_still_open(self):
         """The fields go back with it, so 確定 has nothing to change either."""
         self.answering(False)
@@ -411,6 +422,51 @@ class AnotherFolderTests(Base):
 
     def test_with_the_settings_still_open_and_nothing_copied(self):
         self.with_the_settings_still_open(False)
+
+
+class UnusedTests(Base):
+    """A project is changed by the move only when it, or its undo history, has files of the Library."""
+
+    def moved(self, *paths, drawn=False, undone=False):
+        p = project.new(320, 180, 10)
+        for path in paths:
+            library.place_item(p, {"name": "ding.wav", "path": path, "folder": None, "kind": "audio", "duration_us": 1_000_000}, None, 0)
+        project.refresh_duration(p)
+        if drawn:                                            # (what a built-in asset is drawn as)
+            next(iter(project.all_clips(p)))["asset"] = {"family": "solid"}
+        self.win.set_project(p)
+        if undone:
+            self.win.apply_root("刪除", lambda root: [t["clips"].clear() for c in root["compounds"].values() for t in c["tracks"]] and None)
+            p = self.win.proj
+            p["library"]["items"] = []
+        self.win.dirty = False
+        self.start(self.home + "/new")
+        self.assertEqual(self.win.ulib.root, self.home + "/new")
+        self.assertIn("Library 已改為", self.win.statusBar().currentMessage())
+        return self.win.dirty
+
+    def test_none(self):
+        self.put(self.home + "/elsewhere/ding.wav")
+        self.put(self.old + "/sounds/ding.wav")
+        self.assertFalse(self.moved(self.home + "/elsewhere/ding.wav"))
+
+    def test_one(self):
+        self.put(self.old + "/sounds/ding.wav")
+        self.assertTrue(self.moved(self.old + "/sounds/ding.wav"))
+        self.assertEqual([c["media"]["path"] for c in project.all_clips(self.win.proj)], [self.home + "/new/sounds/ding.wav"])
+
+    def test_one_the_program_drew(self):
+        """(A saved compound brings the pictures of its built-in assets along.)"""
+        self.put(self.old + "/compounds/.media/1/ding.wav")
+        self.assertTrue(self.moved(self.old + "/compounds/.media/1/ding.wav", drawn=True))
+        self.assertEqual([c["media"]["path"] for c in project.all_clips(self.win.proj)], [self.home + "/new/compounds/.media/1/ding.wav"])
+
+    def test_one_that_only_the_undo_history_has(self):
+        self.put(self.old + "/sounds/ding.wav")
+        self.assertTrue(self.moved(self.old + "/sounds/ding.wav", undone=True))
+        self.assertEqual(list(project.all_clips(self.win.proj)), [])
+        self.win.do_undo()
+        self.assertEqual([c["media"]["path"] for c in project.all_clips(self.win.proj)], [self.home + "/new/sounds/ding.wav"])
 
 
 class MeasuredTests(Base):

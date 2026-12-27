@@ -120,6 +120,26 @@ class ClashTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.new + "/.kc-0123abcd.part"))
         self.assertEqual(self.files(self.old), before)
 
+    def test_a_read_only_file_whose_place_is_taken_meanwhile(self):
+        """Windows removes no read-only file: the copy, read-only as its original, must go all the same, and the file there be told of."""
+        path = self.put(self.old, "a", "ours")
+        os.chmod(path, 0o444)
+        self.addCleanup(os.chmod, path, 0o644)
+        copy, remove = library.shutil.copy2, os.remove
+
+        def copying(src, dst):
+            copy(src, dst)
+            self.put(self.new, "a", "came later")
+
+        def removing(p):
+            if not os.stat(p).st_mode & 0o200:
+                raise PermissionError(13, "Access is denied", p)
+            remove(p)
+        with mock.patch.object(library.shutil, "copy2", copying), mock.patch.object(library.os, "remove", removing):
+            self.assertEqual(self.rels(self.move.copy()), ["a"])
+        self.assertEqual(self.files(self.new), {"a": "came later"})
+        self.assertEqual((self.files(self.old), os.stat(path).st_mode & 0o777), ({"a": "ours"}, 0o444))
+
     def test_kept_and_the_old_folder_is_as_it_was(self):
         """What was not copied is still there, as is everything else."""
         self.put(self.old, "a", "ours")

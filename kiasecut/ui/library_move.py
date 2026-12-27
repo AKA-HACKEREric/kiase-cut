@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHeaderV
 
 from .. import library, relink, userlib, workspace
 from ..i18n import N_, tr
-from ..librarymove import CannotMove, Move, Stopped, measured, used
+from ..librarymove import CannotMove, Move, Stopped, measured, touches, used
 from . import closedwindows, missing_folder
 
 
@@ -191,7 +191,9 @@ class LibraryMove(QObject):
             self._write(folders, new)
         if library.norm(new) != library.norm(asked):
             self.elsewhere.emit(asked, new)
-        if was and win.proj:                                 # clips that use Library files follow it
+        if was and win.proj and not touches(win.proj, win.history.texts() if win.history else [], was):
+            win.refresh_library()                            # (nothing of the project changes; what is in the new folder is in the Library now)
+        elif was and win.proj:                               # clips that use Library files follow it
             if infos and library.norm(new) == library.norm(move.new):
                 found = {was + path[len(library.slash(move.new)):]: path for path in infos}
                 relink.apply(win.proj, found, infos)
@@ -214,13 +216,20 @@ class LibraryMove(QObject):
 
     def _stay(self, move, why=""):
         """The Library stays where it is. why: what went wrong (nothing: the user let it be)."""
-        win = self.win
+        win, folders = self.win, self.folders
         self.moving = self.folders = None
         root = library.norm(win.ulib.root if win.ulib else win.library_root())
         if library.norm(self.asked) != root:                 # (else its own folder was tried again)
             self.stayed.emit(self.asked, root)
         if why or move.copied or move.made:
             self._tell(move, why, root)
+        elif folders:
+            base, projects = folders
+            changed = [tr("根資料夾")] if base and base != win.app_root() else []
+            if projects != str(win.settings().value("project_dir") or ""):
+                changed.append(tr("新專案預設位置"))
+            if changed:
+                win.statusBar().showMessage(tr("Library 沒有搬，一起改的設定也沒有變：{names}").format(names=tr("、").join(changed)), 12000)
 
     def _tell(self, move, why, root):
         """What went wrong and what became of the files: those copied stay in the new folder, for the user to see to."""
