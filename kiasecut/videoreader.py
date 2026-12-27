@@ -20,7 +20,7 @@ Starting a stream takes 100-250 ms, more than the engine needs for one picture, 
 stream is only started for a request that follows on from a recent one (playing, exporting,
 dragging forward); get() returns None for a jump, and when ffmpeg cannot read the file, and
 the caller then asks the engine for that one picture (where there is no engine - Android,
-KIASECUT_NO_MLT=1 - a jump starts a stream as well).
+KIASECUT_NO_MLT=1 - and in an export a jump starts a stream as well).
 
 The next clips (Readers.expect): what plays or exports says which videos begin soon (startsahead.py), and their streams are opened on a
 thread before the cut, which waited 0.2 - 0.5 s for each.
@@ -67,6 +67,7 @@ from PySide6.QtGui import QImage
 
 from . import gpu, mltlib, proxies, scrub, sysmem, upright
 from .build import find_ffmpeg, find_ffprobe
+from .framecount import CARD, INPUT, LOOKED_AT, counted, irregular, uneven
 
 US = 1_000_000
 STALL_S = 20.0                # ffmpeg sending no picture this long is taken as stopped (a card's decoder that hangs)
@@ -99,14 +100,14 @@ _info_lock = threading.Lock()
 
 
 def info(path):
-    """{w, h, turn, fps, codec, pix, matrix, space, full, alpha, start} of a video file's first picture stream (cached), or None. w, h: the
+    """{w, h, turn, fps, uneven, codec, pix, matrix, space, full, alpha, start, late} of a video file's first picture stream (cached), or None. w, h: the
     right way up; turn: how its pictures are turned for that (upright.py; ffmpeg does it, a card's decoder does not). pix: ffmpeg's
     name of its pixel format ("yuv420p", "yuv420p10le", ...); space: the file's own colour matrix tag ("" without one); full: its
     values use the whole range (0-255) instead of video levels (16-235).
     matrix is the YUV -> RGB matrix: the file's own, or for an untagged file BT.709 from 720
     lines up and BT.601 below, as MLT (the engine and the export) decides. alpha: a WebM
     stream carries transparency (its alpha_mode tag). start: the time the file itself begins at, in microseconds (source times are from
-    there on). A name with upright.AS_STORED: w, h are the size as it is stored, which its
+    there on); late: how long after that its first picture begins. fps: the average; uneven: the rate varies (framecount.py). A name with upright.AS_STORED: w, h are the size as it is stored, which its
     pictures are squeezed into."""
     if path.endswith(upright.AS_STORED):
         inf = info(upright.path_of(path))
@@ -142,10 +143,11 @@ def _probe(path):
     """What info() says of a file, asked of ffprobe."""
     ffprobe = find_ffprobe()
     res = None
+    counts = os.path.splitext(path)[1].lower() in (".mp4", ".mov", ".m4v")
     try:
-        r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range:"
-                            "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix:format=start_time",
+        r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", *([] if counts else ["-read_intervals", f"%+#{LOOKED_AT}"]), "-show_entries",
+                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range,start_time,duration:"
+                            "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix:format=start_time,duration" + ("" if counts else ":packet=pts_time"),
                             "-of", "json", path],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
         said = json.loads(r.stdout)
@@ -155,7 +157,17 @@ def _probe(path):
             n, _, d = (text or "0/0").partition("/")
             return float(n) / float(d) if d and float(d) else 0.0
 
-        fps = rate(s.get("avg_frame_rate")) or rate(s.get("r_frame_rate")) or 30.0
+        def number(*texts):
+            """The first of them that is one (ffprobe says "N/A", or nothing), else 0."""
+            for text in texts:
+                try:
+                    return float(text)
+                except (TypeError, ValueError):
+                    pass
+            return 0.0
+
+        average, base, file = rate(s.get("avg_frame_rate")), rate(s.get("r_frame_rate")), said.get("format") or {}
+        fps, start = average or base or 30.0, number(file.get("start_time"))
         tagged = s.get("color_space") not in (None, "", "unknown", "reserved")
         matrix = "auto" if tagged else ("bt709" if int(s["height"]) >= 720 else "bt601")
         turn = upright.video_turn(s)
@@ -163,19 +175,12 @@ def _probe(path):
         res = {"w": w, "h": h, "turn": turn, "fps": fps, "codec": s.get("codec_name", ""),
                "pix": s.get("pix_fmt", ""), "space": s.get("color_space") if tagged else "",
                "full": s.get("color_range") == "pc" or str(s.get("pix_fmt", "")).startswith("yuvj"), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1",
-               "start": round(float((said.get("format") or {}).get("start_time") or 0) * US)}
+               "start": round(start * US), "late": max(0, round((number(s.get("start_time"), start) - start) * US)),
+               "uneven": (uneven(average, base, number(s.get("duration"), file.get("duration")))
+                          or irregular([float(p["pts_time"]) for p in said.get("packets") or [] if p.get("pts_time") not in (None, "N/A")], fps))}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
         res = None
     return res
-
-
-def _stamp(path):
-    """What tells that a file was replaced by another (None: it is not there)."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return st.st_size, st.st_mtime_ns
 
 
 _ends = {}                    # path -> (the file's size and date, the time of its last picture, of its last key frame): _picture_end
@@ -202,12 +207,26 @@ def _picture_end(path, us, look):
     return known[1:] if us >= known[2] else None
 
 
+def in_engine(path, us, fps):
+    """(source time in microseconds, rate) the MLT engine is to be asked for, to give the picture a stream of the file has at source time us.
+    It counts a file's pictures from the first one on, at the rate it is told, and rounds: asked by the project's rate (fps; kept for a file
+    that cannot be looked at), a 29.97 file on a timeline of 30 came one picture further, and one that begins later than its sound as many
+    as it is late. (Not the same where the rate varies: get() starts a stream there.)"""
+    inf = info(path)
+    if inf is None or not inf["fps"]:
+        return us, fps
+    rate = inf["fps"]
+    k = math.floor(us * rate / US + 1e-3)
+    i = max(0, math.ceil(k + 0.5 - inf.get("late", 0) * rate / US - 1e-3) - 1)
+    return round(i * US / rate), rate
+
+
 def note_proxy(path, inf, size):
     """A preview proxy (or a part of one) made of the file with info `inf` is at `path`, size (w, h): what info() says of it is known
     without asking ffprobe (30-60 ms, for every part of a proxy being made)."""
     with _info_lock:
         if path not in _info:
-            _info[path] = [{"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "codec": "h264", "pix": "yuv420p", "space": "bt709",
+            _info[path] = [{"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "uneven": False, "late": 0, "codec": "h264", "pix": "yuv420p", "space": "bt709",
                             "full": False, "matrix": "auto", "alpha": False}, _stamp(path), time.monotonic()]
 
 
@@ -346,11 +365,9 @@ class Stream:
     def __init__(self, path, start_us, w, h, fps, hw, matrix="auto", decoder=None, codec="h264", yuv=None):
         self.yuv = yuv
         self.frame_bytes = YuvImage.size(w, h) if yuv else w * h * 4
-        # it starts at the beginning of the frame start_us is in (a hair before it): ffmpeg's frame i is then the file's frame
-        # first + i. Started inside a frame, it gave the frame after that one first (a frame begun before -ss is dropped) and,
-        # in the first half of it, that one twice (-r rounds) - every frame read was the one before the frame asked for, or
-        # the next one at the start: 補格 mixed two copies of a frame, and frames read by streams started at different
-        # places did not agree
+        # it starts at the beginning of the frame start_us is in: ffmpeg's frame i is then the file's frame first + i, whatever place the
+        # stream was started at (counted). Frames read by streams started at different places did not agree once, and 補格 mixed two
+        # copies of a frame
         self.first = math.floor(max(0, start_us) * fps / US + 1e-3) if fps > 0 else 0
         start_us = self.first * US / fps if fps > 0 else max(0, start_us)
         self.path, self.start_us, self.w, self.h, self.fps, self.hw = path, start_us, w, h, fps, "cuda" if hw is True else (hw or None)
@@ -367,16 +384,17 @@ class Stream:
         self.depth = PUMP_AHEAD              # how many the thread keeps waiting
         self.cv = threading.Condition()
         self.closed = False
-        cmd = self.command(path, max(0, math.floor(start_us) - 1), w, h, fps, hw, matrix, decoder, codec, yuv)
+        cmd = self.command(path, max(0, math.floor(start_us) - 1), w, h, fps, hw, matrix, decoder, codec, yuv, self.first if fps > 0 else None)
         self.proc, self.out = _spawn(cmd, self.frame_bytes)
         self.thread = threading.Thread(target=self._pump, name="video-stream", daemon=True)
         self.thread.start()
 
     @staticmethod
-    def command(path, start_us, w, h, fps, hw=None, matrix="auto", decoder=None, codec="h264", yuv=None):
+    def command(path, start_us, w, h, fps, hw=None, matrix="auto", decoder=None, codec="h264", yuv=None, first=None):
         """The ffmpeg command sending the frames of `path` from start_us on, at w x h: RGBA, or with yuv (yuv_format) as they
         are decoded - NV12, scaled (and made 8-bit) but with their values untouched (the range is named on both sides: an older ffmpeg
-        squeezed a whole-range picture into video levels on its own)."""
+        squeezed a whole-range picture into video levels on its own). first: the number of the frame start_us is in, for exactly the
+        pictures of that one and the next ones (counted); without it the first is one that begins after start_us."""
         hw = "cuda" if hw is True else (hw or None)
         cmd = [find_ffmpeg(), "-v", "error", "-nostdin"]
         turn = (info(path) or {}).get("turn", 0) if hw else 0          # (the CPU's pictures ffmpeg turns itself)
@@ -389,18 +407,21 @@ class Stream:
             cmd += gpu.hw_input(hw, codec)
         if decoder:
             cmd += ["-c:v", decoder]
+        if first is not None:
+            cmd += [*(CARD if hw else []), *INPUT]
         cmd += [*little_probing(path, codec), "-ss", f"{max(0, start_us) / US:.6f}", "-i", upright.path_of(path), "-an", "-sn", "-dn"]
+        count, rate = ("", ["-fps_mode", "cfr", "-r", f"{fps:.6f}"]) if first is None else (counted(fps, first) + ",", ["-fps_mode", "passthrough"])
         if yuv:
             rng = "pc" if yuv["full"] else "tv"
             vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) if hw == "cuda"
                   else upright.after_card(gpu.hw_scale(hw, cw, ch), turn) if hw
                   else f"scale={w}:{h}:flags=bicubic:in_range={rng}:out_range={rng},format=nv12")
-            return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "nv12", "-"]
+            return cmd + ["-vf", count + vf, *rate, "-f", "rawvideo", "-pix_fmt", "nv12", "-"]
         to_rgb = f"{TO_RGB}:in_color_matrix={matrix},format=rgba"
         vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) + f",scale={to_rgb}" if hw == "cuda"
               else f"{upright.after_card(gpu.hw_scale(hw, cw, ch), turn)},scale={to_rgb}" if hw
               else f"scale={w}:{h}:flags=bicubic,scale={to_rgb}")
-        return cmd + ["-vf", vf, "-fps_mode", "cfr", "-r", f"{fps:.6f}", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
+        return cmd + ["-vf", count + vf, *rate, "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
 
     def _read_picture(self):
         """The next frame from ffmpeg as a new picture (read into its own memory), or None at the end."""
@@ -518,6 +539,9 @@ class Stream:
             self.cv.notify_all()
         try:
             self.proc.kill()
+            # its thread may be about to read. Closed under it, this pipe's number went to the next stream's, and the thread took the beginning
+            # of that one's first picture
+            self.thread.join(2)
             self.out.close()
             self.proc.wait(timeout=2)
         except Exception:
@@ -732,36 +756,52 @@ class Readers:
     def expect(self, coming):
         """[(path, source us, w, h)] of the videos whose first picture will be asked for soon, the next one first (startsahead.py), as it is
         known at this frame: a stream is opened for each on a thread of its own, and reads its first pictures. No more than
-        _ahead_most() wait so, and those there are too many of are closed again; none is opened where one that is open will soon be there
-        reading on, or in place of one that is being shown. One not named any more begins now (get takes it), or is closed."""
-        most = self._ahead_most()
-        for key in [k for k, job in self.opening.items() if self.frame - job.seen <= 1][most:]:      # (the furthest: they are opened in order)
+        _ahead_most() wait so, the nearest: a big file, opened long before it begins, gives way to what turns out to begin before it. None is
+        opened where one that is open will soon be there reading on, or in place of one that is being shown. One not named any more begins
+        now (get takes it), or is closed."""
+        most, named = self._ahead_most(), {(path, round(us), w, h): (path, us, w, h) for path, us, w, h in coming}
+        room, wanted = most - sum(k not in named and self.frame - job.seen <= 1 for k, job in self.opening.items()), []
+        for key, what in named.items():
+            if len(wanted) >= room:
+                break
+            if key in self.opening or not self._waits_there(*what):
+                wanted.append(key)
+        for key in [k for k in self.opening if k in named and k not in wanted]:
             self._leave(key)
-        for path, us, w, h in coming:
-            key = (path, round(us), w, h)
+        for i, key in enumerate(wanted):
             job = self.opening.get(key)
             if job is not None:
                 job.seen = self.frame
                 continue
-            if len(self.opening) >= most or self._waits_there(path, us, w, h):
+            if len(self.opening) >= most:
                 continue
             if len(self.opening) + sum(s.job is None and self.frame - s.wanted() <= 1 for s in self.streams) >= self._most():
-                continue
+                later = [k for k in wanted[i + 1:] if k in self.opening]
+                if not later:
+                    continue
+                self._leave(later[-1])
             self._room()
-            job = self.opening[key] = _Opening(path, us, w, h, self.frame)
+            job = self.opening[key] = _Opening(*named[key], self.frame)
+            self._in_order(wanted)
             if self.opener is None:
                 self.todo = queue.SimpleQueue()
                 self.opener = threading.Thread(target=self._open_ahead, args=(self.todo,), name="streams-ahead", daemon=True)
                 self.opener.start()
             self.todo.put(job)
 
+    def _in_order(self, keys):
+        """What is opened is held in the order it begins in, keys' (before them what begins now): the last one is the furthest (_room)."""
+        self.opening = {**{k: j for k, j in self.opening.items() if k not in keys}, **{k: self.opening[k] for k in keys if k in self.opening}}
+
     def _ahead_most(self):
-        """How many streams may wait for their clip: AHEAD_STREAMS; one in a system short of memory (sysmem.low); of an export none with
-        less than ROOM_BYTES left - the cut opens it then, as if nothing had been known. (A preview has the one all the same: its RAM
+        """How many streams may wait for their clip: AHEAD_STREAMS; one in a system short of memory (sysmem.low, or less than ROOM_BYTES
+        left, which of 8 GB is not yet low); of an export none with less than that left - the cut opens it then, as if nothing had been
+        known. (A preview has the one all the same: its RAM
         preview takes the memory down to there and lets go of its own, and it never has more than MAX_STREAMS.) Fewer at once, more again
         only after AHEAD_BACK_S: what is given up makes room, and would be opened again right away."""
         free, now = sysmem.available(), time.monotonic()
-        most = AHEAD_STREAMS if not sysmem.low() else 0 if self.lean and free is not None and free[0] < ROOM_BYTES else 1
+        little = free is not None and free[0] < ROOM_BYTES
+        most = 0 if little and self.lean else 1 if little or sysmem.low() else AHEAD_STREAMS
         if most <= self.spared[0] or now - self.spared[1] > AHEAD_BACK_S:
             self.spared = most, now if most < AHEAD_STREAMS else 0.0
         return self.spared[0]
@@ -887,8 +927,10 @@ class Readers:
                 if proxy and path not in self.proxied.get(src, ()):
                     self._part_ahead(src, src_us, w, h, yuv)
                 return img
-        if not follows and ENGINE and not proxy and upright.mlt_can(path, inf.get("turn"), True):
-            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms)
+        if not follows and ENGINE and not proxy and not self.lean and not inf.get("uneven") and upright.mlt_can(path, inf.get("turn"), True):
+            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms). Not where the rate varies: it takes another picture than
+            # the stream (in_engine). Nor in an export: the next one starts a stream anyway, and the engine has other colours for some files -
+            # so the first frame after a cut depended on whether its stream had been opened in time
             return None
         return self._start(path, us, sw, sh, inf, yuv)
 

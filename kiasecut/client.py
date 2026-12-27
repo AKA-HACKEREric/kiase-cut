@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-from . import mltlib, upright
+from . import mltlib, upright, videoreader
 
 
 class EngineClient:
@@ -57,8 +57,9 @@ class EngineClient:
         return pixels, r["w"], r["h"], base64.b64decode(r["pcm"]) if "pcm" in r else None
 
     def media_frame(self, path, us, fps, w, h):                 # (path: upright.named's; MLT gives the picture upright either way)
+        """(rgba bytes, w, h) of a media file at source time us: the picture its streams have there (videoreader.in_engine)."""
+        us, fps = videoreader.in_engine(path, us, fps)
         path = upright.path_of(path)
-        """(rgba bytes, w, h) of a media file at source time us."""
         r = self.call(cmd="media", path=path, us=us, fps=fps, w=w, h=h, shm=self.shm.name)
         if "too_big" in r:                                # (a picture bigger than the shared buffer: a bigger one, and again)
             from multiprocessing import shared_memory

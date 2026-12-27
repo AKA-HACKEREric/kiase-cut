@@ -11,7 +11,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from kiasecut import proxies, videoreader  # noqa: E402
+from kiasecut import framecount, proxies, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
 
 
@@ -135,7 +135,8 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-g") + 1], "10")
         self.assertEqual(cmd[cmd.index("-bf") + 1], "0")
         part = proxies.command("a.mp4", "o.mp4", 25.0, 540, "auto", start=8.0, frames=100)
-        self.assertEqual(part[part.index("-ss") + 1], "7.996000")       # a tenth of a frame early
+        self.assertEqual(part[part.index("-ss") + 1], "7.999998")
+        self.assertTrue(part[part.index("-vf") + 1].startswith(framecount.counted(25.0, 200) + ",setpts=N,"))        # (frame 200, whatever comes before it)
         self.assertLess(part.index("-ss"), part.index("-i"))
         self.assertEqual(part[part.index("-frames:v") + 1], "100")
         parts = proxies.command("a.mp4", "o-%d.seg", 25.0, 540, "auto", 8.0, 200, parts=(100, 2, "o.list"))
@@ -146,13 +147,13 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(parts[-1], "o-%d.seg")
         card = proxies.command("a.mp4", "o.mp4", 25.0, 540, "bt601", 8.0, 100, ("vaapi", "h264_vaapi"), (960, 540))
         vf = card[card.index("-vf") + 1]
-        self.assertEqual(vf, "setparams=colorspace=smpte170m,scale_vaapi=w=960:h=540:format=nv12:out_color_matrix=bt709:out_range=tv")
+        self.assertEqual(vf, framecount.counted(25.0, 200) + ",setpts=N,setparams=colorspace=smpte170m,scale_vaapi=w=960:h=540:format=nv12:out_color_matrix=bt709:out_range=tv")
         self.assertNotIn("-colorspace", card)                            # (would put a CPU filter in the card's pictures' way)
         self.assertIn("-bsf:v", card)
         self.assertIn("h264_vaapi", card)
         mixed = proxies.command("a.mp4", "o.mp4", 25.0, 540, "auto", 8.0, 100, ("d3d11va", "h264_amf"), (960, 540))
         vf = mixed[mixed.index("-vf") + 1]
-        self.assertTrue(vf.startswith("scale_d3d11=width=960:height=540:format=nv12,hwdownload,format=nv12,scale=in_color_matrix=auto"))
+        self.assertTrue(vf.startswith(framecount.counted(25.0, 200) + ",setpts=N,scale_d3d11=width=960:height=540:format=nv12,hwdownload,format=nv12,scale=in_color_matrix=auto"))
         self.assertTrue(vf.endswith("format=nv12"))
         self.assertIn("-colorspace", mixed)
         for enc in proxies.ENCODERS:
