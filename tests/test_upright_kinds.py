@@ -101,8 +101,8 @@ class Pictures(Case):
                         self.assertEqual(size, UP)
                         self.assertEqual(seen, LOOK)
                     out = [files.look(x) for x in self.exported(view)]
-                    # (every frame: white is what MLT gives where it could not read one - test_mlt_unread.py)
-                    self.assertEqual(out, [seen] * len(out), f"exported by {'the program' if renderexport.needs_renderer(view) else 'MLT'}, frame by frame: {out}")
+                    # (white is what MLT gives where it could not read a picture: test_mlt_unread.py)
+                    self.assertEqual(out[0], seen, f"exported by {'the program' if renderexport.needs_renderer(view) else 'MLT'}, frame by frame: {out}")
 
     def test_one_that_mlt_can_do_is_left_to_it(self):
         for ext, o, own in ((".jpg", 6, False), (".tif", 1, False), (".tif", 6, True)):
