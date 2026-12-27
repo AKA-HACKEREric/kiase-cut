@@ -1,6 +1,6 @@
 """Copies that were cut off: a file is copied into a project's Media folder or the Library under a name of its own (library._copied) and
 renamed once it is whole, so a program that ends half way leaves that file there - gigabytes, maybe. They are found here and never
-removed: the user does that (ui/unfinished_copies.py), since a name does not prove who made a file.
+removed: the media library lists them (ui/unfinished_copies.py), and what becomes of them is up to the user.
 
 While a copy is made, a note says what it is going to be: a small file of the program's own (notes_dir), named after the copy's file and
 locked (onlyone) until the copy is done. A note that is locked is a copy being made right now, by this program or another one; one that
@@ -30,7 +30,6 @@ class Unfinished:
     at: float                    # when the copy was begun; without a note when it was last written to
     name: str                    # what the file was going to be called; "": not known
     source: str                  # the file it is a copy of; "": not known
-    written: int                 # (st_mtime_ns: whether it was written to since)
 
 
 def notes_dir():
@@ -104,18 +103,13 @@ def _look(part):
         crashreport.event(f"{os.path.basename(part)} was not looked at: {exc}")
         return None
     said = said or {"name": "", "source": "", "at": st.st_mtime}
-    return Unfinished(part.replace("\\", "/"), st.st_size, said["at"], said["name"], said["source"], st.st_mtime_ns)
+    return Unfinished(part.replace("\\", "/"), st.st_size, said["at"], said["name"], said["source"])
 
 
 def find(folder):
     """The cut off copies in folder and the folders below it (the hidden ones too: compounds/.media), the newest first."""
     parts = [os.path.join(d, n) for d, _dirs, names in os.walk(folder) for n in names if NAME.fullmatch(n)]
     return sorted(filter(None, map(_look, parts)), key=lambda f: -f.at)
-
-
-def unchanged(one):
-    """Whether it is as it was found: nobody wrote to it since, or does now."""
-    return _look(one.path) == one
 
 
 def tidy():

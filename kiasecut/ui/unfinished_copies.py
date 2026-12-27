@@ -1,23 +1,33 @@
 """沒複製完的檔案: copies that were cut off (kiasecut/unfinished.py) stay on the disk until the user deletes them. A button over the media
 library's list says how many there are and how big (the project's own over 專案, the Library's over 我的 Library; none, no button) and opens
-the list of them, where the ones picked go to the recycle bin."""
+the list of them: what each was going to be, its size, date and place, and the way to it in the file manager. Nothing is deleted here."""
 import datetime
 import os
+import sys
 
-from PySide6.QtCore import QObject, Qt, QTimer
-from PySide6.QtWidgets import QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from .. import unfinished, workspace
 from ..i18n import tr
 from .relink_dialog import DIM, PathLabel
 
+PLATFORM = sys.platform
 LATER_MS = 1500                  # after the library itself was read: a project that opens has other things to do first
-NAMED = 20                       # so many names in the question itself; all of them under its 詳細
 
 
-def called(file):
-    """What the list and the questions call it."""
-    return file.name or tr("不知道是什麼檔案（{name}）").format(name=os.path.basename(file.path))
+def shows_files():
+    """Whether there is a file manager to show a file in (Android has none a program may ask for a folder: the path can be copied)."""
+    return PLATFORM != "android"
+
+
+def show_file(win, path):
+    """Show a cut off copy in the file manager: selected in Windows' Explorer; elsewhere its folder is opened. False: nothing took it."""
+    if PLATFORM == "win32":
+        win.reveal_path(path)
+        return True
+    return QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.dirname(path)))
 
 
 class Place:
@@ -32,6 +42,13 @@ class Place:
         self.files, self.looked = files, folder
         self.button.setText(tr("沒複製完的檔案（{n} 個，{size}）…").format(n=len(files), size=workspace.show_size(sum(f.size for f in files))))
         self.button.setVisible(bool(files))
+
+    def there(self):
+        """The files, less those that are gone by now."""
+        files = [f for f in self.files if os.path.lexists(f.path)]
+        if files != self.files:
+            self.show(files, self.looked)
+        return files
 
 
 class UnfinishedCopies(QObject):
@@ -57,9 +74,13 @@ class UnfinishedCopies(QObject):
 
     def _button(self, key):
         b = QPushButton()
-        b.clicked.connect(lambda: UnfinishedDialog(self, self.places[key]).exec())
+        b.clicked.connect(lambda: self.open(self.places[key]))
         b.hide()
         return b
+
+    def open(self, place):
+        if place.there():
+            UnfinishedDialog(self, place).exec()
 
     def soon(self):
         self.timer.start()
@@ -97,37 +118,6 @@ class UnfinishedCopies(QObject):
 
         self.win.run_task(tr("整理素材庫"), work, done, failed)
 
-    def delete(self, place, files, parent):
-        """Put files in the recycle bin, after a yes; those that were written to since they were found are left. The ones that are gone."""
-        names = [called(f) for f in files]
-        box = QMessageBox(QMessageBox.Question, tr("刪除"), tr("要把這 {n} 個沒複製完的檔案移到資源回收筒嗎？").format(n=len(files))
-                          + "\n\n" + "\n".join(names[:NAMED] + ["…"] * (len(names) > NAMED)), QMessageBox.Yes | QMessageBox.No, parent)
-        box.setTextFormat(Qt.PlainText)
-        box.setDefaultButton(QMessageBox.No)
-        if len(names) > NAMED:
-            box.setDetailedText("\n".join(names))
-        if box.exec() != QMessageBox.Yes:
-            return []
-        gone, left = [], []
-        for f, name in zip(files, names):
-            if not os.path.lexists(f.path):                  # (the user was quicker, in the file manager)
-                gone.append(f)
-            elif not unfinished.unchanged(f):
-                left.append(tr("{name}：找到之後又有變動").format(name=name))
-            else:
-                try:
-                    self.win.trash(f.path)
-                    gone.append(f)
-                except OSError as exc:
-                    left.append(f"{name}：{exc}")
-        place.show([f for f in place.files if f not in gone], place.looked)
-        if left:
-            box = QMessageBox(QMessageBox.Warning, tr("刪除"), tr("沒有刪除：") + "\n\n" + "\n".join(left), QMessageBox.Ok, parent)
-            box.setTextFormat(Qt.PlainText)
-            box.exec()
-        return gone
-
-
 class Row(QFrame):
     def __init__(self, dialog, file):
         super().__init__()
@@ -135,14 +125,11 @@ class Row(QFrame):
         self.setFrameShape(QFrame.StyledPanel)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 6, 8, 6)
-        self.box = QCheckBox()
-        self.box.toggled.connect(dialog.picked)
-        lay.addWidget(self.box)
         mid = QVBoxLayout()
         mid.setSpacing(2)
         top = QHBoxLayout()
         name = PathLabel()
-        name.setText(called(file))
+        name.setText(file.name or tr("不知道是什麼檔案"))
         name.setToolTip(tr("原檔：{path}").format(path=file.source) if file.source else "")
         if file.name:
             f = name.font()
@@ -152,22 +139,34 @@ class Row(QFrame):
         about = QLabel(f"{workspace.show_size(file.size)} · {datetime.datetime.fromtimestamp(file.at):%Y-%m-%d %H:%M}")
         top.addWidget(about)
         mid.addLayout(top)
-        where = PathLabel()
-        where.say(dialog.where(file.path), DIM, file.path)
-        mid.addWidget(where)
+        self.where = PathLabel()
+        self.where.say(dialog.where(file.path), DIM, file.path)
+        mid.addWidget(self.where)
+        self.path = QLabel(file.path)                        # (instead of `where`, when it is all there is to go by)
+        self.path.setTextFormat(Qt.PlainText)
+        self.path.setWordWrap(True)
+        self.path.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        mid.addWidget(self.path)
         lay.addLayout(mid, 1)
         self.reveal = QPushButton(tr("在檔案總管中顯示"))
-        self.reveal.setAutoDefault(False)
-        self.reveal.clicked.connect(lambda: dialog.control.win.reveal_path(file.path))
-        lay.addWidget(self.reveal)
+        if PLATFORM != "win32":
+            self.reveal.setToolTip(tr("檔名開頭是「.」，檔案總管要開啟顯示隱藏檔才看得到"))
+        self.reveal.clicked.connect(lambda: show_file(dialog.control.win, file.path) or self.path_only(True))
+        self.copy = QPushButton(tr("複製路徑"))
+        self.copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(file.path))
+        for b in (self.reveal, self.copy):
+            b.setAutoDefault(False)
+            lay.addWidget(b)
+        self.path_only(not shows_files())
 
-    def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton:
-            self.box.toggle()
+    def path_only(self, on):
+        """No file manager: the whole path, to be copied."""
+        for w, shown in ((self.where, not on), (self.reveal, not on), (self.path, on), (self.copy, on)):
+            w.setVisible(shown)
 
 
 class UnfinishedDialog(QDialog):
-    """The cut off copies of a place, the ones to delete ticked."""
+    """The cut off copies of a place."""
 
     def __init__(self, control, place):
         super().__init__(control.win)
@@ -190,31 +189,27 @@ class UnfinishedDialog(QDialog):
         lay.addWidget(area, 1)
         bottom = QHBoxLayout()
         bottom.addStretch(1)
-        self.delete = QPushButton(tr("刪除選取的"))
-        self.delete.clicked.connect(self.delete_picked)
         close = QPushButton(tr("關閉"))
         close.clicked.connect(self.reject)
-        for b in (self.delete, close):
-            b.setAutoDefault(False)
-            bottom.addWidget(b)
+        bottom.addWidget(close)
         lay.addLayout(bottom)
         self.resize(680, max(240, min(560, 100 + 66 * len(self.rows))))
-        self.picked()
 
     def where(self, path):
-        """The folder path is in, from the place's own on: Media/訪談."""
-        rel = os.path.relpath(os.path.dirname(path), self.place.looked).replace("\\", "/")
-        return self.place.title + ("" if rel == "." else "/" + rel)
+        """path from the place's own folder on: Media/訪談/.kc-….part."""
+        return self.place.title + "/" + os.path.relpath(path, self.place.looked).replace("\\", "/")
 
-    def picked(self, _on=False):
-        self.delete.setEnabled(any(r.box.isChecked() for r in self.rows))
+    def changeEvent(self, e):
+        """Back from the file manager: what the user took away there is not listed any more."""
+        super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self.refresh()
 
-    def delete_picked(self):
-        gone = self.control.delete(self.place, [r.file for r in self.rows if r.box.isChecked()], self)
-        for r in [r for r in self.rows if r.file in gone]:
+    def refresh(self):
+        self.place.there()
+        for r in [r for r in self.rows if r.file not in self.place.files]:
             self.rows.remove(r)
             self.lines.removeWidget(r)
             r.deleteLater()
-        self.picked()
         if not self.rows:
             self.accept()

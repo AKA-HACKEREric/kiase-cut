@@ -2278,10 +2278,8 @@ TEXTS = {
     # 沒複製完的檔案 (ui/unfinished_copies.py)
     "沒複製完的檔案": "Unfinished copies",
     "沒複製完的檔案（{n} 個，{size}）…": "Unfinished copies ({n}, {size})…",
-    "不知道是什麼檔案（{name}）": "Unknown file ({name})",
+    "不知道是什麼檔案": "Unknown file",
     "原檔：{path}": "Copied from: {path}",
-    "刪除選取的": "Delete selected",
-    "要把這 {n} 個沒複製完的檔案移到資源回收筒嗎？": "Move these {n} unfinished copies to the recycle bin?",
-    "{name}：找到之後又有變動": "{name}: changed since it was found",
-    "沒有刪除：": "Not deleted:",
+    "複製路徑": "Copy path",
+    "檔名開頭是「.」，檔案總管要開啟顯示隱藏檔才看得到": "The name begins with “.”: the file manager shows it only with hidden files on",
 }

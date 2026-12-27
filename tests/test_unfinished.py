@@ -1,5 +1,5 @@
 """Copies that were cut off (kiasecut/unfinished.py): found with what they were going to be, never one that is being written, and nothing removed by
-looking; the button and the list of the media library (ui/unfinished_copies.py), where the user deletes the ones they pick."""
+looking; the button and the list of the media library (ui/unfinished_copies.py), which only shows them."""
 import os
 import shutil
 import subprocess
@@ -14,9 +14,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401
 from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from kiasecut import library, onlyone, project, unfinished  # noqa: E402
+from kiasecut.ui import unfinished_copies  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APP = QApplication.instance() or QApplication([])
@@ -111,7 +113,8 @@ class Finding(Folders):
                 self.assertEqual((one.name, one.source), ("", ""))
 
     def test_other_files_are_not_listed(self):
-        for name in ("a.part", ".kc-.part", ".kc-notes of mine.part", ".kc-abcd1234.part.mp4", "x.kc-abcd1234.part", ".kc-ABCD1234.part"):
+        """Somebody else's .part files, and what only looks alike."""
+        for name in ("a.part", "訪談.mp4.part", ".part", ".訪談.part", "kc-abcd1234.part", ".kc-.part", ".kc-notes of mine.part", ".kc-abcd1234.part.mp4", "x.kc-abcd1234.part", ".kc-ABCD1234.part"):
             self.part(self.media, name)
         os.makedirs(self.media + "/.kc-efgh5678.part")
         self.assertEqual(unfinished.find(self.media), [])
@@ -159,18 +162,6 @@ class BeingWritten(Folders):
         """(a program from before the notes, or on another computer)"""
         self.part(self.media, age=5)
         self.assertEqual(unfinished.find(self.media), [])
-
-    def test_still_the_same(self):
-        path = self.part(self.media)
-        one, = unfinished.find(self.media)
-        self.assertTrue(unfinished.unchanged(one))
-        with open(path, "ab") as f:
-            f.write(b"more")
-        os.utime(path, (time.time() - OLD,) * 2)
-        self.assertFalse(unfinished.unchanged(one))
-        os.remove(path)
-        self.assertFalse(unfinished.unchanged(one))
-
 
 class Notes(Folders):
     def test_none_is_left_of_a_copy_that_is_done_or_failed(self):
@@ -223,9 +214,8 @@ class InTheMediaLibrary(Folders):
         self.addCleanup(self.win.close)
         self.addCleanup(setattr, self.win, "dirty", False)
         self.control = self.win.unfinished
+        self.ready = None                                    # (the dialog of row())
         self.project, self.mine = self.control.places["project"], self.control.places["mine"]
-        self.trashed = []
-        self.win.trash = lambda path: (self.trashed.append(path), os.remove(path))
 
     def open(self, root=None):
         root = root or self.dir + "/Proj"
@@ -240,6 +230,16 @@ class InTheMediaLibrary(Folders):
         self.open()
         self.looked()
         self.assertTrue(self.project.button.isHidden() and self.mine.button.isHidden())
+
+    def test_and_no_room_taken(self):
+        for page, button in ((self.win.library, self.project.button), (self.win.mine_pages["library"], self.mine.button)):
+            lay = page.layout()
+            with_it = lay.sizeHint().height()
+            at = next(i for i in range(lay.count()) if lay.itemAt(i).widget() is button
+                      or lay.itemAt(i).layout() is not None and lay.itemAt(i).layout().indexOf(button) >= 0)
+            lay.takeAt(at)
+            lay.invalidate()
+            self.assertEqual(lay.sizeHint().height(), with_it)
 
     def test_each_page_has_its_own(self):
         self.cut_off()
@@ -264,72 +264,77 @@ class InTheMediaLibrary(Folders):
         self.assertEqual(self.project.files, [])
 
     def dialog(self):
-        from kiasecut.ui.unfinished_copies import UnfinishedDialog
         self.cut_off()
         self.other = self.part(self.media + "/x")
         self.open()
         self.looked()
-        d = UnfinishedDialog(self.control, self.project)
+        d = unfinished_copies.UnfinishedDialog(self.control, self.project)
         self.addCleanup(d.deleteLater)
         return d
 
-    def answer(self, button):
-        self.asked = []
-        return mock.patch.object(QMessageBox, "exec", lambda box: (self.asked.append(box.text()), button)[1])
-
-    def test_only_those_picked_are_deleted_and_only_after_a_yes(self):
+    def test_the_list_only_shows_them(self):
         d = self.dialog()
-        rows = {r.file.name: r for r in d.rows}
-        self.assertEqual(set(rows), {"訪談.mp4", ""})
-        self.assertFalse(any(r.box.isChecked() for r in d.rows) or d.delete.isEnabled())
-        rows["訪談.mp4"].box.setChecked(True)
-        path = rows["訪談.mp4"].file.path
-        with self.answer(QMessageBox.No):
-            d.delete.click()
-        self.assertEqual((self.trashed, os.path.exists(path)), ([], True))
-        self.assertIn("訪談.mp4", self.asked[0])
-        self.assertNotIn(os.path.basename(self.other), self.asked[0])
-        with self.answer(QMessageBox.Yes):
-            d.delete.click()
-        self.assertEqual([library.norm(p) for p in self.trashed], [path])
-        self.assertEqual([r.file.path for r in d.rows], [self.other])
-        self.assertEqual([f.path for f in self.project.files], [self.other])
+        there = sorted(os.listdir(self.media))
+        self.assertIn("Media/x/.kc-abcd1234.part", [r.where.text() for r in d.rows])
+        self.assertEqual({r.file.name for r in d.rows}, {"訪談.mp4", ""})
+        self.assertEqual({r.where.text() for r in d.rows}, {"Media/" + os.path.relpath(r.file.path, self.media).replace("\\", "/") for r in d.rows})
+        for b in d.findChildren(QPushButton):
+            self.assertIn(b.text(), ("在檔案總管中顯示", "複製路徑", "關閉"))
+        self.assertEqual(sorted(os.listdir(self.media)), there)
 
-    def test_one_written_to_since_is_left(self):
+    def test_one_the_user_took_away_meanwhile(self):
         d = self.dialog()
-        for r in d.rows:
-            r.box.setChecked(r.file.path == self.other)
-        with open(self.other, "ab") as f:
-            f.write(b"more")
-        with self.answer(QMessageBox.Yes):
-            d.delete.click()
-        self.assertIn(os.path.basename(self.other), self.asked[0])
-        self.assertEqual(self.trashed, [])
-        self.assertTrue(os.path.exists(self.other))
-        self.assertEqual(len(self.asked), 2)                   # (the question, and what was left)
+        os.remove(self.other)
+        d.refresh()
+        self.assertEqual([r.file.name for r in d.rows], ["訪談.mp4"])
+        self.assertIn("1", self.project.button.text())
+        os.remove(d.rows[0].file.path)
+        with mock.patch.object(unfinished_copies.UnfinishedDialog, "exec") as shown:
+            self.project.button.click()
+        self.assertFalse(shown.called)
+        self.assertTrue(self.project.button.isHidden())
 
-    def test_one_that_cannot_be_deleted(self):
-        d = self.dialog()
-        for r in d.rows:
-            r.box.setChecked(True)
+    def row(self, platform):
+        p = mock.patch.object(unfinished_copies, "PLATFORM", platform)
+        p.start()
+        self.addCleanup(p.stop)
+        if self.ready is None:
+            self.ready = self.dialog()
+        d = self.ready
+        row = unfinished_copies.Row(d, next(f for f in self.project.files if f.path == self.other))
+        self.addCleanup(row.deleteLater)
+        return row
 
-        def trash(path):
-            if path == self.other:
-                raise OSError("in use")
-            os.remove(path)
-        self.win.trash = trash
-        with self.answer(QMessageBox.Yes):
-            d.delete.click()
-        self.assertEqual([r.file.path for r in d.rows], [self.other])
-        self.assertIn("in use", self.asked[-1])
+    def path_can_be_copied(self, row):
+        self.assertTrue(row.reveal.isHidden() and row.where.isHidden())
+        self.assertFalse(row.copy.isHidden() or row.path.isHidden())
+        self.assertEqual(row.path.text(), self.other)
+        QGuiApplication.clipboard().clear()
+        row.copy.click()
+        self.assertEqual(QGuiApplication.clipboard().text(), self.other)
 
-    def test_show_in_the_file_manager(self):
-        d = self.dialog()
+    def test_shown_in_windows(self):
         shown = []
         self.win.reveal_path = lambda path, select=True: shown.append((path, select))
-        row = next(r for r in d.rows if r.file.path == self.other)
+        row = self.row("win32")
         row.reveal.click()
         self.assertEqual(shown, [(self.other, True)])
+        self.assertFalse(row.reveal.isHidden() or row.where.isHidden())
+        self.assertTrue(row.copy.isHidden() and row.path.isHidden())
+
+    def test_shown_in_linux(self):
+        """Its folder is opened; when nothing takes that, there is the path."""
+        opened = []
+        for taken in (True, False):
+            with mock.patch.object(unfinished_copies.QDesktopServices, "openUrl", lambda url: (opened.append(url.toLocalFile()), taken)[1]):
+                row = self.row("linux")
+                row.reveal.click()
+            self.assertEqual(row.reveal.isHidden(), not taken)
+        self.assertEqual(opened, [os.path.dirname(self.other)] * 2)
+        self.path_can_be_copied(row)
+
+    def test_android_has_the_path(self):
+        self.path_can_be_copied(self.row("android"))
 
 
 if __name__ == "__main__":
