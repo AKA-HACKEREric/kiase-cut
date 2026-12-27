@@ -307,7 +307,7 @@ class OpenedTests(Base):
         shutil.copyfile(fx.TEMPLATE_PATH, new + "/filters/Example.glsl")
         for rel in ("filters/FORMAT.md", "filters/Example.glsl.txt", "filters/mine/a.glsl", "presets/復古錄影帶.kcfx", "presets/.sound/old.kcsfx",
                     "sounds/no sound.wav", "textstyles/t.json", "compounds/c.kccomp", "compounds/.media/1/p.png", "transitions/t.kccomp",
-                    "shapes/s.kcpath", "notes.txt", "own folder/.hidden", ".kc-abcdefgh.part"):
+                    "shapes/s.kcpath", "notes.txt", "own folder/.hidden", ".kc-abcdefgh.part", ".soundpresets.part/a.kcsfx"):
             self.put(f"{new}/{rel}", f"the user's {rel}")
         self.put(new + "/" + userlib.INDEX, json.dumps({"D:/elsewhere/a.mp4": {"key": [1, 1.0], "info": {"kind": "video"}}}))
         shutil.rmtree(self.old)
