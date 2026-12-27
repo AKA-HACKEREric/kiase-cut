@@ -2294,4 +2294,11 @@ TEXTS = {
     "照原檔方向修正": "Turn as the file says",
     "照檔案方向轉正": "Turn as the file says",
     "全部修正": "Turn all",
+    # 沒複製完的檔案 (ui/unfinished_copies.py)
+    "沒複製完的檔案": "Unfinished copies",
+    "沒複製完的檔案（{n} 個，{size}）…": "Unfinished copies ({n}, {size})…",
+    "不知道是什麼檔案": "Unknown file",
+    "原檔：{path}": "Copied from: {path}",
+    "複製路徑": "Copy path",
+    "檔名開頭是「.」，檔案總管要開啟顯示隱藏檔才看得到": "The name begins with “.”: the file manager shows it only with hidden files on",
 }
