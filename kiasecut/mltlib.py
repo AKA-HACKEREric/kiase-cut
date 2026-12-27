@@ -106,6 +106,9 @@ def env(base=None):
         e["PATH"] = loc["bin"] + os.pathsep + e.get("PATH", "")
         e["QT_PLUGIN_PATH"] = loc["bin"]
     e["QT_QPA_PLATFORM"] = "offscreen"          # titles/qimage need Qt, but no window
+    # Qt 6 does not read a picture that takes more than 256 MB, and MLT makes that 1 GB: 268 million pixels. A bigger one went to MLT's
+    # reader of videos (Engine.unread refuses that one). 0: any size - one of 280 million takes the engine 1.1 GB
+    e.setdefault("QT_IMAGEIO_MAXALLOC", "0")
     if sys.platform.startswith("linux") and not e.get("DISPLAY"):
         # MLT's Qt module (qimage, qtblend, titles) refuses to load on Linux without $DISPLAY - it does not look at the offscreen
         # platform above (Ubuntu 24.04's MLT 7.22): with no X server (a Wayland-only session, a headless machine, CI) pictures and
