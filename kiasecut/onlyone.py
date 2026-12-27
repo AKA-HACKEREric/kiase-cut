@@ -4,9 +4,10 @@ import sys
 import time
 
 
-def claim(path):
-    """The lock on the file at path (kept until it is closed or the program ends), or None: another has it."""
-    f = open(path, "a+b")
+def claim(path, make=True):
+    """The lock on the file at path (kept until it is closed or the program ends), or None: another has it. make: the file is made when
+    there is none (else FileNotFoundError)."""
+    f = open(path, "a+b" if make else "r+b")
     try:
         if sys.platform == "win32":
             import msvcrt
@@ -21,11 +22,11 @@ def claim(path):
     return f
 
 
-def wait(path, seconds):
+def wait(path, seconds, make=True):
     """claim(), waiting for another to be done; None when it still is not after that long."""
     end = time.monotonic() + seconds
     while True:
-        lock = claim(path)
+        lock = claim(path, make)
         if lock is not None or time.monotonic() > end:
             return lock
         time.sleep(0.2)

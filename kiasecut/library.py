@@ -13,12 +13,11 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 import uuid
 
 from PIL import Image
 
-from . import assets, edit, lengths, project, svgimage, upright, workspace
+from . import assets, edit, lengths, project, svgimage, unfinished, upright, workspace
 from .i18n import tr
 from .build import find_ffprobe
 
@@ -402,18 +401,20 @@ def unique_name(directory, name):
 
 
 @contextlib.contextmanager
-def _copied(src, folder):
-    """A copy of src (shutil.copy2) in folder, whole, under a name nobody else has, to be renamed: a copy that was cut off (the program ended
-    meanwhile) stood in Media like a whole one. If it comes to nothing, that file is removed, and only that one."""
-    fd, part = tempfile.mkstemp(dir=folder, prefix=".kc-", suffix=".part")
-    os.close(fd)
-    try:
-        shutil.copy2(src, part)
-        yield part
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(part)
-        raise
+def _copied(src, dst):
+    """A copy of src (shutil.copy2) in the folder of dst, whole, under a name nobody else has, to be renamed to dst: a copy that was cut off
+    (the program ended meanwhile) stood in Media like a whole one. If it comes to nothing, that file is removed, and only that one; one that
+    was cut off stays, for the user to see to (unfinished.py)."""
+    folder, name = os.path.split(os.fspath(dst))
+    part = unfinished.new_file(folder)
+    with unfinished.noted(part, src, name):
+        try:
+            shutil.copy2(src, part)
+            yield part
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(part)
+            raise
 
 
 def _rename_new(old, new):
@@ -433,7 +434,7 @@ def copy_whole(src, dst):
     """Copy src to dst, or to "dst (2)" … if that name is taken by the time the copy is done (another copy, the user). Returns the path it
     got: the one to use."""
     folder, name = os.path.split(os.fspath(dst))
-    with _copied(src, folder) as part:
+    with _copied(src, dst) as part:
         for n in _numbered(name):
             got = os.path.join(folder, n)
             try:
@@ -446,7 +447,7 @@ def copy_whole(src, dst):
 def copy_new(src, dst):
     """Copy src to dst under that very name (the files of a Library that is moved keep theirs), never over a file that is there:
     FileExistsError."""
-    with _copied(src, os.path.dirname(os.fspath(dst))) as part:
+    with _copied(src, dst) as part:
         _rename_new(part, dst)
     return dst
 
