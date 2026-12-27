@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from . import mltlib, upright, videoreader
+from .i18n import tr
 
 
 class EngineClient:
@@ -76,6 +77,8 @@ class EngineClient:
         self.proc.stdin.flush()
         while True:
             r = self._read()
+            if r.get("unread"):
+                raise RuntimeError(tr("讀不到這些檔案，沒有匯出：\n{v}").format(v="\n".join(r["unread"])))
             if "error" in r:
                 raise RuntimeError(r["error"])
             if "done" in r:

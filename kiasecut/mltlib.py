@@ -166,6 +166,13 @@ class Mlt:
                                   C.POINTER(C.c_int), C.POINTER(C.c_int), C.POINTER(C.c_int))
         self.frame_close = fn("mlt_frame_close", None, P)
         self.audio_samples = fn("mlt_audio_calculate_frame_samples", C.c_int, C.c_float, C.c_int, C.c_int64)
+        self.properties_get = fn("mlt_properties_get", C.c_char_p, P, C.c_char_p)
+        self.cut_parent = fn("mlt_producer_cut_parent", P, P)
+        self.playlist_count = fn("mlt_playlist_count", C.c_int, P)
+        self.playlist_get_clip = fn("mlt_playlist_get_clip", P, P, C.c_int)
+        self.tractor_multitrack = fn("mlt_tractor_multitrack", P, P)
+        self.multitrack_count = fn("mlt_multitrack_count", C.c_int, P)
+        self.multitrack_track = fn("mlt_multitrack_track", P, P, C.c_int)
         self.properties_set = fn("mlt_properties_set", C.c_int, P, C.c_char_p, C.c_char_p)
         self.consumer_connect = fn("mlt_consumer_connect", C.c_int, P, P)
         self.consumer_start = fn("mlt_consumer_start", C.c_int, P)
@@ -174,6 +181,28 @@ class Mlt:
         self.consumer_close = fn("mlt_consumer_close", None, P)
         if not self.factory_init(loc["repository"].encode() if loc["repository"] else None):
             raise RuntimeError("mlt_factory_init failed")
+
+    def get(self, obj, key):
+        return (self.properties_get(obj, key.encode()) or b"").decode("utf-8", "replace")
+
+    def files(self, tractor):
+        """The producers that read something, wherever they are in the tractor (each once)."""
+        out, seen, todo = [], set(), [(tractor, "<tractor>")]        # (one loaded from XML has that file as its resource)
+        while todo:
+            producer, kind = todo.pop()
+            producer = self.cut_parent(producer)
+            if producer in seen:
+                continue
+            seen.add(producer)
+            kind = kind or self.get(producer, "resource")
+            if kind == "<tractor>":
+                tracks = self.tractor_multitrack(producer)
+                todo += [(self.multitrack_track(tracks, i), None) for i in range(self.multitrack_count(tracks))]
+            elif kind == "<playlist>":
+                todo += [(self.playlist_get_clip(producer, i), None) for i in range(self.playlist_count(producer))]
+            else:
+                out.append(producer)
+        return out
 
     def set(self, obj, **props):
         for k, v in props.items():

@@ -1132,6 +1132,7 @@ TEXTS = {
     "編碼（x264 / CPU）": "Encoding (x264 / CPU)",
     "匯出失敗": "Export failed",
     "沒有寫出檔案：{out}": "No file was written: {out}",
+    "讀不到這些檔案，沒有匯出：\n{v}": "These files cannot be read, so nothing was exported:\n{v}",
     "，KiaseCut 記憶體最高 {v}": ", KiaseCut memory peak {v}",
     "已自動取消匯出": "Export cancelled automatically",
     "{why}\n\n已完成 {v} 幀{peak}。": "{why}\n\n{v} frames done{peak}.",

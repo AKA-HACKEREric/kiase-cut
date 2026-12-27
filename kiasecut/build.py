@@ -438,6 +438,35 @@ class Builder:
             os.replace(out + ".tmp.png", out)
         return out.replace("\\", "/")
 
+    def readable(self, path):
+        """Picture `path` as a file MLT's Qt always reads: a PNG or a JPEG is itself, anything else a PNG made of it, as the preview reads
+        it. TIFF and WebP are extras of Qt's (Ubuntu does not install them with MLT): MLT then has its reader of videos open them, which
+        gave white frames now and then, without a word. One that cannot be read is itself as well: the engine refuses it (Engine.unread)."""
+        try:
+            st = os.stat(path)
+            with open(path, "rb") as fh:
+                head = fh.read(8)
+        except OSError:
+            return path
+        if head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+            return path
+        out = os.path.join(self.cache, "proxy", _hash("readable", path, st.st_size, st.st_mtime) + ".png")
+        if not os.path.exists(out):
+            im = upright.load(path)
+            if not im.isNull():
+                made = im.save(out + ".tmp.png", "PNG", 80)          # (80: little compression, quick)
+            else:                                                    # (a kind only Pillow reads, or bigger than Qt allows)
+                try:
+                    with upright.pil(path) as im:
+                        im.save(out + ".tmp.png", compress_level=1)
+                    made = True
+                except (OSError, ValueError):
+                    return path
+            if not made:
+                raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=out))
+            os.replace(out + ".tmp.png", out)
+        return out.replace("\\", "/")
+
     def svg_png(self, path, w, h, k):
         """An SVG drawn as a PNG at the size it is shown (k: px per SVG unit: its size on the
         frame times the clip's largest scale), so MLT gets a sharp picture."""
@@ -520,7 +549,7 @@ class Builder:
                 w, h = svgimage.size(path)
                 src = self.svg_png(path, w, h, bw / w * max(1.0, zoom))
             else:
-                src = self.proxy(m["path"], m["width"], m["height"])
+                src = self.readable(self.proxy(m["path"], m["width"], m["height"]))
             pid = self.media_producer(src, "image", track)
             return pid, 0, length, f0, self.visual(c, f0, f1, s_us, (bw, bh), (bw, bh))
         if t in ("video", "audio"):
