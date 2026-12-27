@@ -22,21 +22,25 @@ One that exec() gave back goes with its last name only when it does not hold its
 does: PySide has the lambda, the lambda the dialog. So who runs a dialog of the program's own by exec() deletes it: answer().
 
 What goes on by itself behind a closed dialog says so with keep(): a signal connected to a method of the dialog does not hold it.
-Closing the project (or the program) ends that: stop() has each of them stop its threads and waits for them - Qt ends the program
-when a thread that still runs is let go of.
+Closing the project (or the program) ends that: stop() has each of them stop its threads and waits for them for as long as the user will
+(waitend.py) - Qt ends the program when a thread that still runs is let go of.
 What is IN a window (a button of a dialog, an action or a submenu of a menu) goes with it: hold the window, not that alone.
 """
 import sys
+import weakref
 
 import shiboken6
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QMenu
 
+from . import waitend
+
 SWEEP_MS = 20_000
 RAN = "kcRan"                   # the property of a menu that was run by exec()
 PROBE = "kcProbe"               # the name of the menu a sweep measures with
-STOP_MS = 15_000                # how long stop_behind() waits for a thread it told to stop (most look every few tenths of a second)
 _kept = {}                      # keep()'s: {id: the window}
+_left = set()                   # the ids of those that were told to stop and not waited for
+_others = weakref.WeakSet()     # also()'s
 
 
 def answer(dlg, read):
@@ -49,18 +53,49 @@ def answer(dlg, read):
 
 def keep(w):
     """Window w stays until it is deleted (deleteLater), whoever else has it: it is closed or hidden, and not done yet. Its
-    stop_behind() ends what it does, its threads waited for (no longer than STOP_MS), and then deletes it."""
+    stop_behind() tells what it does to stop, and gives back (what the user knows that by, a function: whether it still runs), or None
+    when nothing runs on a thread."""
     key = id(w)
     if key not in _kept:
         _kept[key] = w
         w.destroyed.connect(lambda *_: _kept.pop(key, None))
 
 
+def also(o):
+    """Something of a window (its parent) that works behind it without a window of its own: its stop_behind() is asked as keep()'s are, and it
+    stays, for the next project."""
+    _others.add(o)
+
+
 def stop(win):
-    """The project of window win closes, or the program: what goes on behind win's dialogs was for that project."""
-    for w in list(_kept.values()):
-        if shiboken6.isValid(w) and w.parent() is win:
-            w.stop_behind()
+    """The project of window win closes, or the program: what goes on behind win was for that project. All of it is told first, then
+    waited for."""
+    end(win, [w for w in _kept.values() if shiboken6.isValid(w) and w.parent() is win and id(w) not in _left],
+        [o.stop_behind() for o in _others if shiboken6.isValid(o) and o.parent() is win])
+
+
+def end(win, windows, others=(), **more):
+    """windows (keep()'s) stop what they do - more: for their stop_behind() - and are deleted. One whose thread the user did not wait for is
+    hidden, and goes when that has ended. others: what else was told to stop (stop_behind()'s answers)."""
+    works = {work: None for work in others if work is not None}
+    for w in windows:
+        work = w.stop_behind(**more)
+        if work is None:
+            w.deleteLater()
+        else:
+            works[work] = w
+    left = waitend.wait(win, works)
+    for work, w in works.items():
+        if w is None:
+            if work in left:
+                waitend.park(work[1], lambda: None, work)
+            continue
+        if work not in left:
+            w.deleteLater()
+            continue
+        _left.add(id(w))
+        w.hide()
+        waitend.park(work[1], lambda w=w: (_left.discard(id(w)), shiboken6.isValid(w) and w.deleteLater()), w)
 
 
 def candidates():

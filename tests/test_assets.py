@@ -437,7 +437,7 @@ class AssetTests(unittest.TestCase):
                 ensure_project=lambda: True, root="r", status=mock.MagicMock(), assets=AssetsPanel(), new_asset=lambda ident: (empty, "e.png"),
                 asset_media_dir=lambda: d, view=lambda: {"tracks": [], "camera": {"on": True}},
                 statusBar=lambda: types.SimpleNamespace(showMessage=lambda text, *a: said.append(text)),
-                run_task=lambda work, done, failed, progress=None: done(work(lambda p: None)),
+                run_task=lambda _what, work, done, failed, progress=None: done(work(lambda p: None)),
                 apply=lambda _n, fn, select=None: said.append(fn(level)), edge_us=lambda: 250_000)
             h.import_models = lambda *a: MainWindow.import_models(h, *a)
             MainWindow.drop_files(h, [path], None)                                 # (nothing but a model: no media import)

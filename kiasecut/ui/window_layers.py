@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QApplication
 
-from .. import assets, curves, edit, fonts, gpu, library, mltlib, project, render, textpresets, userlib
+from .. import assets, curves, edit, fonts, gpu, library, project, render, textpresets, userlib
 from ..i18n import tr
 from . import habits, pentool
 from .compounds import PREFIX as COMPOUND_PREFIX
@@ -130,7 +130,7 @@ class LayersWindow:
 
     def layer_thumb(self, c, level):
         """A layer's small picture: the clip alone at the picture's moment (its own start when it
-        is not there), on a checkerboard; kept until the clip (or what it shows) changes. Without the MLT engine a video's picture
+        is not there), on a checkerboard; kept until the clip (or what it shows) changes. A video's picture
         is read in the background (layervideos.py): until it is there the layer has the picture it had, or one without it."""
         cache = self.__dict__.setdefault("_layer_thumbs", {})
         comps = self.proj.get("compounds", {})
@@ -158,8 +158,7 @@ class LayersWindow:
                 "duration_us": at + 1, "tracks": [{"id": "_", "kind": "video", "clips": [c]}],
                 "compounds": comps}
         coming = []                                      # video pictures that are still to be read
-        if not mltlib.ENABLED:
-            self.layer_videos.begin(c["id"])
+        self.layer_videos.begin(c["id"])
 
         def video(*what):
             img, whole = self.layer_videos.look(c["id"], *what)
@@ -171,8 +170,7 @@ class LayersWindow:
             if getattr(self, "_thumb_renderer", None) is None:     # (one for all: its pictures are decoded once)
                 self._thumb_renderer = render.Renderer(self._thumb_video)
             renderer = self._thumb_renderer
-            if not mltlib.ENABLED:
-                renderer.video_frame = video
+            renderer.video_frame = video
             try:
                 return renderer.render(view, at / US * self.proj["fps"], w, h, alpha=True)
             finally:
@@ -200,6 +198,7 @@ class LayersWindow:
         pix.setDevicePixelRatio(dpr)
         if coming:
             return last.get(c["id"]) or pix
+        self.layer_videos.drawn(c["id"])
         if len(cache) > 300:
             cache.clear()
         cache[key] = pix
@@ -209,18 +208,23 @@ class LayersWindow:
         return pix
 
     def draw_due_layer_thumbs(self):
-        """The small pictures of the layers that changed since they were drawn (layer_thumb put them off)."""
+        """The small pictures of the layers that changed since they were drawn (layer_thumb put them off), a moment later while the preview
+        is drawing: its first frame of many videos takes seconds, and the interface stood still for it."""
         if self.proj and not self.editing_static():              # (drawn when it is open again)
             return
-        due, self._layer_thumbs_due = self._layer_thumbs_due, set()
-        if not due or not self.proj:
+        if not self._layer_thumbs_due or not self.proj:
+            self._layer_thumbs_due.clear()
+            return
+        if not self.layer_videos.take_turn():
+            self.layer_thumb_timer.start()
             return
         self._layer_thumbs_now = True
         try:
-            for cid in due:
-                self.layers.remake_row(cid)
+            while self._layer_thumbs_due:                        # (those still to be drawn stay in it: their videos' pictures are kept)
+                self.layers.remake_row(self._layer_thumbs_due.pop())
         finally:
             self._layer_thumbs_now = False
+            gpu.ui_lock.release()
 
     def layer_action(self, action):
         """The layer panel's buttons."""

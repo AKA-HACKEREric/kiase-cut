@@ -127,12 +127,16 @@ jobs:
       - name: Every way of starting a test
         run: python tools/run_tests.py test_own_home -t 240
 
-      # (two that write settings, and as plain files: how it went wrong)
+      # (two that write settings, and as plain files: how it went wrong. A step each: of several commands in one, PowerShell tells only
+      #  how the last one ended)
       - name: Tests that write settings
-        run: |
-          python tools/run_tests.py test_filepicker test_project_manager -t 240
-          python tests/test_filepicker.py
-          python tests/test_project_manager.py
+        run: python tools/run_tests.py test_filepicker test_project_manager -t 240
+
+      - name: test_filepicker as a plain file
+        run: python tests/test_filepicker.py
+
+      - name: test_project_manager as a plain file
+        run: python tests/test_project_manager.py
 
       - name: Nothing of theirs is anywhere of the user's
         shell: pwsh

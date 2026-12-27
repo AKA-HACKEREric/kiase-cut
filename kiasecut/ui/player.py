@@ -1191,8 +1191,12 @@ class Player(QObject):
         self.devices.audioOutputsChanged.connect(self.worker.outputs_changed, Qt.DirectConnection)
         self.thread.start()
 
-    def shutdown(self):
-        more = self.worker.side_pending()
+    def stop(self):
+        """The program ends: the thread is told to (thread.isRunning() says whether it has)."""
         self.worker.stop()
         self.thread.quit()
+
+    def shutdown(self):
+        more = self.worker.side_pending()
+        self.stop()
         self.thread.wait(60000 if more else 5000)

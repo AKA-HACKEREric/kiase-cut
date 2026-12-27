@@ -15,10 +15,22 @@ class Job(QThread):
     def __init__(self, clip, fps):
         super().__init__()
         self.clip, self.fps = clip, fps
+        self.frames = None                               # (what reads the file)
+
+    def _reading(self, frames):
+        self.frames = frames
+        if self.isInterruptionRequested():               # (told to stop just before)
+            frames.abort()
+
+    def stop(self):
+        """Told to stop from the window's thread: also when it waits for an ffmpeg that does not answer."""
+        self.requestInterruption()
+        if self.frames is not None:
+            self.frames.abort()
 
     def run(self):
         try:
-            path = stabilize.analyse(self.clip, self.fps, progress=self.moved.emit, cancelled=self.isInterruptionRequested)
+            path = stabilize.analyse(self.clip, self.fps, progress=self.moved.emit, cancelled=self.isInterruptionRequested, reading=self._reading)
         except Exception as exc:                         # (said, never a crash: a file gone, ffmpeg missing, stopped)
             self.ended.emit(None, str(exc))
             return
@@ -37,7 +49,7 @@ class StabilizeDialog(QProgressDialog):
         self.job = Job(clip, fps)
         self.job.moved.connect(self._moved)
         self.job.ended.connect(self._ended)
-        self.canceled.connect(self.job.requestInterruption)
+        self.canceled.connect(self.job.stop)
 
     def start(self):
         closedwindows.keep(self)
@@ -60,6 +72,5 @@ class StabilizeDialog(QProgressDialog):
         """See closedwindows.stop."""
         self.stopped = True
         self.reset()
-        self.job.requestInterruption()
-        if self.job.wait(closedwindows.STOP_MS):
-            self.deleteLater()
+        self.job.stop()
+        return tr("防手震的分析"), self.job.isRunning

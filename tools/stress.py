@@ -701,7 +701,7 @@ def main(argv):
     cap = under_memory_cap()
     sys.path.insert(0, HERE)
     import benchhome
-    root = benchhome.prepare(os.path.join(tempfile.gettempdir(), "kiasecut-stress-home"))
+    root = benchhome.prepare(os.path.join(tempfile.gettempdir(), benchhome.apart.PREFIX + "stress"))
     if cap is None:
         print("注意：沒有在記憶體上限下執行。建議：\n  systemd-run --user --scope -p MemoryMax=5500M -p MemorySwapMax=0 -- "
               "python tools/stress.py ...", file=sys.stderr)

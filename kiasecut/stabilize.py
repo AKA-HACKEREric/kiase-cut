@@ -166,9 +166,10 @@ def frame_motion(prev, cur, pred=(1.0, 0.0, 0.0, 0.0)):
     return tuple(float(v) for v in sol[:4])
 
 
-def analyse(clip, fps, progress=None, cancelled=None):
+def analyse(clip, fps, progress=None, cancelled=None, reading=None):
     """The camera's path through the clip: [[clip time us, x, y, angle, scale]] (see the module's note). progress(done, total);
-    cancelled() -> True stops (StabilizeError)."""
+    cancelled() -> True stops (StabilizeError). reading(frames): given what reads the file, whose abort() ends the wait for a frame (an ffmpeg
+    that does not answer) from another thread: together with cancelled()."""
     media = clip.get("media") or {}
     if clip.get("type") != "video" or not media.get("path") or clip.get("asset"):
         raise StabilizeError(tr("防手震只能用在影片片段"))
@@ -181,6 +182,8 @@ def analyse(clip, fps, progress=None, cancelled=None):
     srcs = [project.source_time(clip, t) for t in times]
     order = sorted(range(len(times)), key=lambda i: srcs[i])   # (in the file's order, read once: a clip played backwards too)
     fr = tracking.Frames(media["path"], (w, h), rate, min(srcs) - US / rate / 2)
+    if reading:
+        reading(fr)
     ident = (1.0, 0.0, 0.0, 0.0)
     cams = {}
     anchor = prev = None                                       # (frames are matched to an anchor frame, a new one every ANCHOR_EVERY:
@@ -190,6 +193,8 @@ def analyse(clip, fps, progress=None, cancelled=None):
             if cancelled and cancelled():
                 raise StabilizeError(tr("停止了"))
             f = fr.get(srcs[i])
+            if f is None and cancelled and cancelled():
+                raise StabilizeError(tr("停止了"))
             f = f.copy() if f is not None else None
             if anchor is None or f is None:
                 if f is not None:

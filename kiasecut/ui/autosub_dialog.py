@@ -234,11 +234,10 @@ class AutoSubDialog(QDialog):
         """See closedwindows.stop. (A download goes on unless downloads_too: the model is this computer's, not the project's.)"""
         self.stopped = True
         self._stop_waiting(downloads_too)
-        if self.worker is not None:
-            self.worker.stop = True
-            if not self.worker.wait(closedwindows.STOP_MS):
-                return                                   # (left as it is: a thread that runs must not be let go of)
-        self.deleteLater()
+        if self.worker is None:
+            return None
+        self.worker.stop = True
+        return tr("自動字幕的辨識"), self.worker.isRunning
 
     def reject(self):
         self._stop_waiting(True)                         # (取消 while downloading: the download stops too)

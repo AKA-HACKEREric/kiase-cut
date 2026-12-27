@@ -1019,6 +1019,19 @@ def source_time(c, t):
     return c.get("source_start_us", 0) + t * speed(c)
 
 
+def shows_the_same(then, now, fps):
+    """Whether clip `now` shows, at every time of its own, the picture `then` (the clip as it was) showed there: what was worked out for
+    `then` frame by frame is still about it. So it is when it was moved, or cut at its end; not when it was cut at its beginning, plays at
+    another speed, is longer, or shows another file."""
+    def what(c):
+        m = c.get("media") or {}
+        return c.get("type"), m.get("path"), bool(m.get("as_stored")), c.get("asset")
+    frame, length = 1_000_000 / fps, now["duration_us"]
+    if what(then) != what(now) or length > then["duration_us"] + frame / 2:
+        return False
+    return all(abs(source_time(then, length * i / 64) - source_time(now, length * i / 64)) <= frame / 2 for i in range(65))
+
+
 # 曲線變速: speed_curve {points: [[u, speed]], reverse}: u the place in the clip (0 - 1, the first point at
 # 0 and the last at 1), speed 0.1 - 10 there; between two points the speed eases from one to the
 # other (smoothly, in log scale, as 剪映's curves look). With reverse (可倒放) a speed may also be

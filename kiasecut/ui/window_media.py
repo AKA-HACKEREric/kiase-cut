@@ -71,7 +71,7 @@ class MediaWindow:
             self.sync_busy = False
             self.statusBar().showMessage(tr("整理素材庫失敗：{msg}").format(msg=msg), 6000)
 
-        self.run_task(lambda _p: library.scan(root, known), done, failed)
+        self.run_task(tr("整理素材庫"), lambda _p: library.scan(root, known), done, failed)
 
     def refresh_library(self):
         """Show the project's library, and the copy button while some media sit outside Media."""
@@ -154,7 +154,7 @@ class MediaWindow:
             if resave and self.path:
                 self.save_project()
 
-        self.run_task(lambda progress: library.collect(plan, progress), done,
+        self.run_task(tr("複製素材"), lambda progress: library.collect(plan, progress), done,
                       lambda m: (prog.close(), QMessageBox.critical(self, tr("複製失敗"), m)),
                       lambda p: prog.setValue(int(p * 1000)))
 
@@ -385,7 +385,7 @@ class MediaWindow:
                 self.status.task(job, tr("匯入中"), p)
             self.statusBar().showMessage(tr("匯入中… {v}%").format(v=int(p * 100)))
 
-        self.run_task(work, done, failed, progressed)
+        self.run_task(tr("匯入素材"), work, done, failed, progressed)
 
     def library_do(self, label, fn):
         """A file operation on Media: it is done on the disk at once (not part of undo); clips,
@@ -718,7 +718,7 @@ class MediaWindow:
                 self.status.task(job, tr("讀取模型"), p)
             self.statusBar().showMessage(tr("讀取模型… {v}%").format(v=int(p * 100)))
 
-        self.run_task(work, done, failed, progressed)
+        self.run_task(tr("匯入模型"), work, done, failed, progressed)
 
     def replace_source(self, ident, cid):
         """Media dropped on a clip with Alt held: the clip shows (or plays) it instead, keeping

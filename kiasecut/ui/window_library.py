@@ -38,7 +38,7 @@ class LibraryWindow:
 
         def work(_progress):
             if prog is not None:
-                shutil.copytree(old, new, dirs_exist_ok=True)
+                shutil.copytree(old, new, copy_function=library.copy_over, dirs_exist_ok=True)
 
         self.library_moving = new                        # (a second 套用 while it copies does not start it again)
 
@@ -62,7 +62,7 @@ class LibraryWindow:
                 prog.close()
             QMessageBox.critical(self, tr("無法複製 Library"), msg)
 
-        self.run_task(work, done, failed)
+        self.run_task(tr("複製 Library"), work, done, failed)
 
     # -- the user's Library -----------------------------------------------------------------------
     def apply_library_root(self, root):
@@ -136,7 +136,7 @@ class LibraryWindow:
             self.ul_busy = False
             self.statusBar().showMessage(tr("整理 Library 失敗：{msg}").format(msg=msg), 6000)
 
-        self.run_task(work, done, failed)
+        self.run_task(tr("整理 Library"), work, done, failed)
 
     def refresh_user_filters(self):
         if not self.ulib:
@@ -296,7 +296,7 @@ class LibraryWindow:
             self.show_library_category(key if key in todo else next(iter(todo)))
             self.statusBar().showMessage(tr("已加入 {v} 個檔案到 Library").format(v=sum(len(v) for v in todo.values())), 4000)
 
-        self.run_task(work, done, lambda m: QMessageBox.critical(self, tr("加入失敗"), m),
+        self.run_task(tr("加入 Library"), work, done, lambda m: QMessageBox.critical(self, tr("加入失敗"), m),
                       lambda p: self.statusBar().showMessage(tr("複製中… {v}%").format(v=int(p * 100))))
 
     def ul_use_files(self, files, place):

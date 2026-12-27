@@ -76,7 +76,7 @@ from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
-from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste
+from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste, waitend
 from .. import cachelimit, pathfollow, upright
 from .. import vector
 from .node_editor import NodeEditor
@@ -90,6 +90,7 @@ from .params import ParamList
 from .player import PLAY_SCALES, RATES, Player
 from .project_dialogs import ProjectInfoDialog, default_format
 from .settings_dialog import SettingsDialog
+from .stabilize_control import Stabilizing
 from .subtitle_panel import SubtitlePanel
 from .subtitle_list import SubtitleList
 from .userlib_panel import UserLibraryPanel
@@ -187,9 +188,9 @@ class Task(QObject):
     failed = Signal(str)
     progress = Signal(float)
 
-    def __init__(self, fn):
+    def __init__(self, fn, what):
         super().__init__()
-        self.fn = fn
+        self.fn, self.what = fn, what
 
     @Slot()
     def run(self):
@@ -1163,7 +1164,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.layer_thumb_timer.setInterval(LAYER_THUMB_WAIT_MS)
         self.layer_thumb_timer.timeout.connect(self.draw_due_layer_thumbs)
         self._layer_thumbs_due = set()                       # the ids of those layers
-        self.layer_videos = LayerVideos(self)                # (without the MLT engine: the videos of those pictures, read in the background)
+        self.layer_videos = LayerVideos(self)                # (the videos of those pictures, read in the background)
         lp.flagToggled.connect(lambda tid, flag, on: self.apply(
             self.LAYER_FLAG_UNDO[flag, bool(on)], edit.set_track_flag, tid, flag, on))
         lp.flagsToggled.connect(lambda tids, flag, on: self.apply(
@@ -1249,6 +1250,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.track_control = TrackControl(self, self.track_panel, self.preview)
         self.uprights = UprightControl(self)
         self.auto_subtitles = AutoSubtitles(self)
+        self.stabilizing = Stabilizing(self)
         self.text_nodes = TextNodes(self, self.inspector)
         self.layout_control = LayoutControl(self, self.inspector)
         self.group_pivot_control = GroupPivotControl(self, self.inspector)
@@ -1301,7 +1303,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
 
         splash.step(68, "Starting the player")
         self.player = Player(self)
-        self._thumb_engine = None                          # reads the videos of the layers' small pictures (_thumb_video), once one is needed
+        self._thumb_engine = None                          # reads the videos of _thumb_video, once one is needed
         self.sound_meter = MeterWorker(lambda: self.proj, self.cache_dir, self)     # (聲音轉數值, measured behind the editing)
         self.sound_meter.changed.connect(self.on_sound_measured)
         self.thumb_waiting = {}                          # project file -> hand its thumbnail over to be drawn (draw_thumbnail)
@@ -2684,7 +2686,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         def progressed(p):
             if job in self.status.tasks:
                 self.status.task(job, tr("重新沖洗 RAW"), p)
-        self.run_task(lambda progress: raw.redevelop(jobs, folder, progress), done, failed, progressed)
+        self.run_task(tr("沖洗 RAW"), lambda progress: raw.redevelop(jobs, folder, progress), done, failed, progressed)
 
     # -- project folder: info, time spent, backups -----------------------------------------------
 
@@ -3237,7 +3239,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         def failed(m):
             self.status.task_done(job)
             self.statusBar().showMessage(m, 8000)
-        self.run_task(lambda _progress: raw.media_of(info["source"], settings, folder), done, failed, lambda _p: None)
+        self.run_task(tr("沖洗 RAW"), lambda _progress: raw.media_of(info["source"], settings, folder), done, failed, lambda _p: None)
 
     def export_lut(self, cid):
         """匯出調色為 LUT…: the clip's colour effects (at the playhead) as a .cube - lut.grade_rows; effects that are no colour
@@ -3266,27 +3268,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.statusBar().showMessage(said, 10000)
 
     def do_stabilize(self, cid):
-        """防手震…: the clip's camera path worked out (stabilize.analyse, on a thread, with a progress dialog that can stop it) and put
-        into its 防手震 effect (one undo step); its settings are then the effect's, in the 效果 panel."""
-        from .. import stabilize
-        from .stabilize_dialog import StabilizeDialog
-        try:
-            c = copy.deepcopy(edit.find(self.container(), cid)[1])
-        except edit.EditError:
-            return
-        if c.get("type") != "video":
-            self.statusBar().showMessage(tr("防手震只能用在影片片段"), 6000)
-            return
-
-        def done(path, error):
-            if path is None:
-                self.statusBar().showMessage(error or tr("防手震沒有做好"), 8000)
-                return
-            if self.apply("防手震", stabilize.put_effect, cid, path, self.fps) is not None:
-                self.statusBar().showMessage(tr("防手震好了"), 6000)
-        dlg = StabilizeDialog(c, self.fps, self)
-        dlg.analysed.connect(done)
-        dlg.start()
+        """防手震…: stabilize_control.py."""
+        self.stabilizing.open(cid)
 
     def do_ai_cut(self):
         """AI 去背…: the selected picture or video clip's subject cut out (matting.py) and put in as the clip's 路徑 mask (one frame: the
@@ -4548,10 +4531,11 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def _task_call(self, fn, arg):
         fn(arg)
 
-    def run_task(self, fn, done, failed, progress=None):
+    def run_task(self, what, fn, done, failed, progress=None):
+        """fn(progress) on a thread of its own; then done(its result) or failed(why). what: what the user knows it by - leaving waits for it."""
         if self.closing:                                 # (closed: nothing would take the result, and a thread
             return                                       # still running as the window goes takes the program down)
-        th, task = QThread(self), Task(fn)
+        th, task = QThread(self), Task(fn, what)
         task.moveToThread(th)
         th.started.connect(task.run)
         # the results are handled on the UI thread: a plain function connected to a signal would
@@ -4767,7 +4751,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.panel_actions.append(a)
 
     def closeEvent(self, e):
-        self.track_control.shutdown()
         self.record.shutdown()
         if self.proj is not None:
             if not self.close_project():
@@ -4795,14 +4778,16 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.prewarm.stop()
         self.status.close()
         self.preview_lock.stop()
-        self.player.shutdown()
+        self.player.stop()
         if self._thumb_engine is not None:
             self._thumb_engine.close()
         closedwindows.stop(self)
-        self.layer_videos.close()
-        for th, _task in list(self.tasks):               # background work still running: let it end
+        self.layer_videos.stop()
+        tasks = list(self.tasks)                         # background work still running: let it end (nothing tells it to stop)
+        for th, _task in tasks:
             th.quit()
-            th.wait(4000)
+        waitend.end(self, [(tr("預覽"), self.player.thread.isRunning), (tr("圖層的縮圖"), self.layer_videos.runs)],
+                    [(task.what, th.isRunning) for th, task in tasks], (self, tasks))
         super().closeEvent(e)
 
 
@@ -4937,7 +4922,7 @@ def run(argv, window=None):
 
     if window is not None:
         win.start(argv)
-        return app.exec()
+        return waitend.leave(app.exec())
 
     def go():                                        # (with 多欣賞幾秒 the window waits for the start-up picture)
         if startup_window:
@@ -4963,4 +4948,4 @@ def run(argv, window=None):
         QTimer.singleShot(0, win.offer_start_guide)      # (the first start only: 要不要看入門？)
 
     splash.after(go)
-    return app.exec()
+    return waitend.leave(app.exec())
