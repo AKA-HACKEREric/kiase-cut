@@ -21,7 +21,7 @@ import os
 import secrets
 import shutil
 
-from . import library, project, upright, workspace
+from . import library, project, unfinished, upright, workspace
 from .i18n import N_, tr
 
 APP_FOLDER = "KiaseCut"
@@ -270,7 +270,8 @@ def bring_sound_presets(root):
     """The sound presets were in a hidden folder (presets/.sound) before 2026-12-23: what is there is copied into the category of their
     own when the Library has none yet, and left where it was. False: that failed (a full disk; tried again next time).
     Whole or not at all: they are copied into a folder of a name nobody has (as library.py's copies are, .kc-*.part), which is renamed.
-    Only that folder is removed when it comes to nothing; one left by a program that was cut off stays, and the next time makes its own."""
+    Only that folder is removed when it comes to nothing; one left by a program that was cut off stays (unfinished.py
+    finds it), and the next time makes its own."""
     new, old = category_dir(root, "soundpresets"), os.path.join(category_dir(root, "presets"), ".sound")
     if os.path.exists(new) or not os.path.isdir(old):
         return True
@@ -278,14 +279,15 @@ def bring_sound_presets(root):
         part = _new_folder(library.norm(root))
     except OSError:
         return False
-    try:
-        shutil.copytree(old, part, dirs_exist_ok=True)
-        os.rename(part, new)
-    except BaseException as exc:
-        shutil.rmtree(part, ignore_errors=True)
-        if not isinstance(exc, OSError):
-            raise
-        return os.path.isdir(new)                        # (somebody else made it meanwhile: theirs stays)
+    with unfinished.noted(part, old, os.path.basename(new)):
+        try:
+            shutil.copytree(old, part, dirs_exist_ok=True)
+            os.rename(part, new)
+        except BaseException as exc:
+            shutil.rmtree(part, ignore_errors=True)
+            if not isinstance(exc, OSError):
+                raise
+            return os.path.isdir(new)                    # (somebody else made it meanwhile: theirs stays)
     return True
 
 

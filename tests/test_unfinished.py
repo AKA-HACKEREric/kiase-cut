@@ -120,6 +120,47 @@ class Finding(Folders):
         self.assertEqual(unfinished.find(self.media), [])
         self.assertEqual(unfinished.find(self.dir + "/nowhere"), [])
 
+    def old_presets(self):
+        lib = self.dir + "/Library"
+        os.makedirs(lib + "/presets/.sound")
+        for name in ("a", "b"):
+            with open(f"{lib}/presets/.sound/{name}.kcsfx", "wb") as f:
+                f.write(b"z" * 1000)
+        return lib
+
+    def test_the_folder_of_sound_presets_being_brought_over(self):
+        """userlib.bring_sound_presets cut off: its folder, right in the Library, is listed there - with what it was going to be."""
+        lib = self.old_presets()
+        what = ("from kiasecut import userlib; tree = library.shutil.copytree; "
+                f"library.shutil.copytree = lambda a, b, **k: tree(a, b, copy_function=half, **k); userlib.bring_sound_presets({lib!r})")
+        self.cut_off(what)
+        one, = unfinished.find(lib, library=True)
+        self.assertEqual((os.path.dirname(one.path), one.name, library.norm(one.source), one.size), (lib, "soundpresets", lib + "/presets/.sound", 500))
+        self.assertEqual(unfinished.find(lib), [])
+        unfinished.tidy()                                    # (its note stays as long as it is there)
+        self.assertEqual([f.name for f in unfinished.find(lib, library=True)], ["soundpresets"])
+
+    def test_such_a_folder_of_an_older_version(self):
+        lib = self.old_presets()
+        path = self.dir + "/Library/.kc-0123abcd.part"
+        self.part(path, "a.kcsfx")
+        os.makedirs(lib + "/videos/.kc-0123abcd.part")       # (none is made there: the user's)
+        self.assertEqual(unfinished.find(lib, library=True), [])        # (just made)
+        os.utime(path, (time.time() - OLD,) * 2)
+        self.assertEqual([(f.path, f.name, f.size) for f in unfinished.find(lib, library=True)], [(path, "", 300)])
+
+    def test_sound_presets_while_they_are_brought_over(self):
+        from kiasecut import userlib
+        lib, seen, tree = self.old_presets(), [], shutil.copytree
+
+        def copying(src, dst, **k):
+            tree(src, dst, **k)
+            os.utime(dst, (time.time() - OLD,) * 2)
+            seen.append(unfinished.find(lib, library=True))
+        with mock.patch("shutil.copytree", copying):
+            self.assertTrue(userlib.bring_sound_presets(lib))
+        self.assertEqual((seen, os.listdir(unfinished.notes_dir())), ([[]], []))
+
     def test_looking_removes_nothing(self):
         self.cut_off()
         self.part(self.media)
@@ -252,6 +293,19 @@ class InTheMediaLibrary(Folders):
         self.assertIn("2", self.mine.button.text())
         self.assertTrue(self.win.library.isAncestorOf(self.project.button))
         self.assertTrue(self.win.mine_pages["library"].isAncestorOf(self.mine.button))
+
+    def test_a_folder_that_was_left_in_the_library(self):
+        path = self.dir + "/Library/.kc-0123abcd.part"
+        self.part(path, "a.kcsfx")
+        os.utime(path, (time.time() - OLD,) * 2)
+        self.open()
+        self.looked()
+        self.assertEqual([f.path for f in self.mine.files], [path])
+        self.assertFalse(self.mine.button.isHidden())
+        d = unfinished_copies.UnfinishedDialog(self.control, self.mine)
+        self.addCleanup(d.deleteLater)
+        self.assertEqual([r.where.text() for r in d.rows], ["Library/.kc-0123abcd.part"])
+        self.assertEqual(os.listdir(path), ["a.kcsfx"])
 
     def test_they_go_with_the_project(self):
         self.cut_off()

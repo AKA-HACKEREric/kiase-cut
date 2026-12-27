@@ -4,8 +4,8 @@ removed: the media library lists them (ui/unfinished_copies.py), and what become
 
 While a copy is made, a note says what it is going to be: a small file of the program's own (notes_dir), named after the copy's file and
 locked (onlyone) until the copy is done. A note that is locked is a copy being made right now, by this program or another one; one that
-is not says what a cut off copy was. Without a note (a program from before them, another computer) nothing is known but the time it was
-last written to."""
+is not says what a cut off copy was. One copy is a folder, right in the Library: that of the sound presets (userlib.bring_sound_presets).
+Without a note (a program from before them, another computer) nothing is known but the time it was last written to."""
 import contextlib
 import dataclasses
 import json
@@ -30,6 +30,17 @@ class Unfinished:
     at: float                    # when the copy was begun; without a note when it was last written to
     name: str                    # what the file was going to be called; "": not known
     source: str                  # the file it is a copy of; "": not known
+
+
+def left_by_copy(path, folders=False):
+    """Whether path is what a copy that was cut off - or is being made - is called and is: a file (folders: or a folder), not a link."""
+    if not NAME.fullmatch(os.path.basename(path)):
+        return False
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(mode) or folders and stat.S_ISDIR(mode)
 
 
 def notes_dir():
@@ -81,12 +92,12 @@ def _read(lock):
         return None
 
 
-def _look(part):
-    """The Unfinished at part; None when it is no such file, or one being written right now."""
+def _look(part, folder=False):
+    """The Unfinished at part (folder: it may be one); None when it is no such file, or one being written right now."""
     try:
-        st = os.lstat(part)
-        if not stat.S_ISREG(st.st_mode):
+        if not left_by_copy(part, folder):
             return None
+        st = os.lstat(part)
         said = None
         try:
             lock = onlyone.wait(_note_of(part), WAIT_S, make=False)
@@ -99,17 +110,26 @@ def _look(part):
                 said = _read(lock)
         if said is None and abs(time.time() - st.st_mtime) < RECENT_S:
             return None
+        size = st.st_size
+        if stat.S_ISDIR(st.st_mode):
+            size = sum(os.lstat(os.path.join(d, n)).st_size for d, _dirs, names in os.walk(part) for n in names)
     except OSError as exc:                                   # (gone meanwhile, or done)
         crashreport.event(f"{os.path.basename(part)} was not looked at: {exc}")
         return None
     said = said or {"name": "", "source": "", "at": st.st_mtime}
-    return Unfinished(part.replace("\\", "/"), st.st_size, said["at"], said["name"], said["source"])
+    return Unfinished(part.replace("\\", "/"), size, said["at"], said["name"], said["source"])
 
 
-def find(folder):
-    """The cut off copies in folder and the folders below it (the hidden ones too: compounds/.media), the newest first."""
-    parts = [os.path.join(d, n) for d, _dirs, names in os.walk(folder) for n in names if NAME.fullmatch(n)]
-    return sorted(filter(None, map(_look, parts)), key=lambda f: -f.at)
+def find(folder, library=False):
+    """The cut off copies in folder and the folders below it (the hidden ones too: compounds/.media), the newest first. library: folder is
+    the Library, where one may be a folder."""
+    found, top = [], library
+    for d, dirs, names in os.walk(folder):
+        found += [_look(os.path.join(d, n)) for n in names if NAME.fullmatch(n)]
+        if top:
+            found += [_look(os.path.join(d, n), True) for n in dirs if NAME.fullmatch(n)]
+            top = False                                      # (right in it only)
+    return sorted(filter(None, found), key=lambda f: -f.at)
 
 
 def tidy():
