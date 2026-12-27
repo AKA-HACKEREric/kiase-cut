@@ -516,6 +516,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle(tr("設定"))
         self.setMinimumSize(420, 320)
         self.old_library = library_dir
+        self._folders_were = {}                          # {根資料夾, Library 位置, 新專案預設位置: what was there before the last 套用}
         self.default_library = default_library
         self.init = {k: v for k, v in locals().items() if k not in ("self", "parent", "__class__")}
 
@@ -643,6 +644,11 @@ class SettingsDialog(QDialog):
     EDITORS = ("shortcut_editor", "mouse_editor", "theme_editor")
     PENDING = object()                                   # (the graphics cards' list, not read yet)
 
+    def _fields(self, i):
+        """The fields of page i (no editor page), in the order _page_state has them."""
+        kinds = (QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QCheckBox)
+        return [w for w in self._areas[i].widget().findChildren(QWidget) if w is self.__dict__.get("adapter") or isinstance(w, kinds)]
+
     def _page_state(self, i):
         """What page i's fields hold now: every field's value, and for an editor page its sets and the one in use."""
         body = self._areas[i].widget()
@@ -652,7 +658,7 @@ class SettingsDialog(QDialog):
         if editors:
             return [(repr(e.sets), e.active) for e in editors]
         out = []
-        for w in body.findChildren(QWidget):
+        for w in self._fields(i):
             if w is self.__dict__.get("adapter"):         # (filled later by a thread: what it holds then is not a change)
                 out.append(("adapter", w.currentData() if self.adapters is not None else self.PENDING))
             elif isinstance(w, QLineEdit):
@@ -710,6 +716,9 @@ class SettingsDialog(QDialog):
         """套用: as 確定, and the dialog stays open (nothing changed since: nothing to do)."""
         if not self.changed() or not self.buttons.button(QDialogButtonBox.Ok).isEnabled() or not self._valid():
             return
+        page = self.keys.index("folders")
+        was = dict(zip(self._fields(page), self._baseline[page]))
+        self._folders_were = {edit_: was[edit_] for edit_ in (self.root, self.library, self.projects)}
         self._commit()
         self.old_library = self.library.text().strip()   # (now the library in use)
         self._library_changed()
@@ -718,14 +727,22 @@ class SettingsDialog(QDialog):
         self._update_apply()
 
     def library_stays(self, asked, root):
-        """The folder that was applied did not become the Library after all (the user let it be, the copying failed): root still is."""
-        self.old_library = root
-        if library.norm(self.library.text().strip()) == library.norm(asked):
-            self.library.setText(root)
-        self._library_changed()
+        """The folder that was applied did not become the Library after all (the user let it be, the copying failed): root still is, and
+        the folders applied along with it are what they were. A field changed again since then keeps that."""
         i = self.keys.index("folders")
-        if i in self._baseline:
-            self._baseline[i] = [root if isinstance(x, str) and x and library.norm(x) == library.norm(asked) else x for x in self._baseline[i]]
+        fields = self._fields(i)
+        if not self._folders_were or library.norm(self._baseline[i][fields.index(self.library)]) != library.norm(asked):
+            return
+        back = {**self._folders_were, self.library: root}
+        untouched = [edit_ for edit_ in back if edit_.text() == self._baseline[i][fields.index(edit_)]]
+        self.old_library = root
+        for edit_ in untouched:                          # (根資料夾 first: the other two follow it)
+            edit_.setText(back[edit_])
+        for edit_ in untouched:
+            edit_.setText(back[edit_])
+        for edit_, text in back.items():
+            self._baseline[i][fields.index(edit_)] = text
+        self._library_changed()
         self._update_apply()
 
     def discard(self):

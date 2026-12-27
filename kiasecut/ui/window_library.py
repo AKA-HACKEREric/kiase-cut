@@ -42,7 +42,6 @@ class LibraryWindow:
         self.ulpanel.set_root(root)
         for page in self.mine_pages.values():
             page.set_root(root)
-        os.makedirs(userlib.transitions_dir(root), exist_ok=True)
         if self.library_transitions_page.widget is not None:
             self.library_transitions_page.widget.set_root(root)
         for key, _ in userlib.CATEGORIES:

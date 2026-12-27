@@ -57,6 +57,12 @@ def category_dir(root, key):
 EXAMPLE = "Example.glsl.txt"     # not .glsl, so the example is not listed (and used) as a filter
 
 
+def in_the_way(root):
+    """The names of the folders a Library needs (its categories) that something else has in folder root: it cannot be used as one."""
+    names = [key for key, _ in CATEGORIES] + [TRANSITIONS]
+    return [name for name in names if os.path.lexists(os.path.join(root, name)) and not os.path.isdir(os.path.join(root, name))]
+
+
 def ensure_layout(root):
     """Create the category folders, and put the filter format notes and an example filter
     where people look for them. What is there already stays as it is - the example that older versions put in
@@ -77,6 +83,7 @@ def ensure_layout(root):
         dst = os.path.join(folder, name)
         if not os.path.exists(dst) and os.path.exists(src):
             shutil.copyfile(src, dst)
+    os.makedirs(transitions_dir(root), exist_ok=True)
 
 
 def category_of(path, root):

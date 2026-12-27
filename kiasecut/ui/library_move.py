@@ -1,6 +1,9 @@
 """設定 → Library 位置: the Library becomes another folder, its files copied there first when the user wants that (librarymove.py). What the
 new folder has under the same names is listed before anything is written (ClashDialog): it stays as it is, or the Library does not move.
 No file of either folder is replaced or removed; the old folder keeps all of its own.
+
+The settings name the new folder only once the Library is there: whatever ends the move before that - the user's 取消, a full disk, the
+program closed meanwhile - leaves them as they were, and the folders of 設定 that were changed along with it (根資料夾) too.
 """
 import datetime
 import os
@@ -11,7 +14,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHeaderV
 
 from .. import library, workspace
 from ..i18n import tr
-from ..librarymove import Move, Stopped
+from ..librarymove import CannotMove, Move, Stopped
 from . import closedwindows
 
 
@@ -29,19 +32,43 @@ class LibraryMove(QObject):
     def __init__(self, win):
         super().__init__(win)
         self.win = win
-        self.moving = None                                   # the folder it is on its way to (a second 套用 meanwhile does not start it again)
+        self.moving = None                                   # the folder it is on its way to
+        self.folders = None                                  # (根資料夾, 新專案預設位置) to be written with it
 
-    def start(self, new, copy):
-        """Folder new becomes the Library; copy: with the files of the one there is."""
+    def apply(self, v):
+        """The folders of the settings' values v: those of a Library that moves wait for it. (While one is on its way: nothing, its
+        progress window keeps the settings from being used.)"""
+        if self.moving is not None:
+            return
+        win, folders = self.win, (v["root"], v["project_dir"])
+        if v["library"] != library.norm(win.ulib.root if win.ulib else win.library_root()):
+            self.start(v["library"], v["copy_library"], folders)
+            return
+        self._write(folders, v["library"])
+        if win.ulib is None:                                 # (its folder was not there when the program started)
+            self.start(v["library"], False)
+
+    def _write(self, folders, root):
+        """folders into the settings; root: the Library, which stays there whatever the root folder is."""
+        win, s = self.win, self.win.settings()
+        base, projects = folders
+        if base and base != win.app_root():
+            if not s.value("library_dir") and library.norm(os.path.join(base, "Library")) != library.norm(root):
+                s.setValue("library_dir", root)
+            s.setValue("root_dir", base)
+        if projects != str(s.value("project_dir") or ""):
+            s.setValue("project_dir_chosen", True)
+        s.setValue("project_dir", projects)
+
+    def start(self, new, copy, folders=None):
+        """Folder new becomes the Library; copy: with the files of the one there is. folders: see _write."""
         old = self.win.ulib.root if self.win.ulib else None
-        self.moving = new
-        if copy and old and library.within(new, old):
-            QMessageBox.warning(self.win, "Library", tr("新的位置不能放在目前的 Library 資料夾裡面。"))
-            self._stay()
-        elif copy and old and os.path.isdir(old):
-            self._check(Move(old, new))
+        self.moving, self.folders = new, folders
+        move = Move(old, new)
+        if copy and old and os.path.isdir(old):
+            self._check(move)
         else:
-            self.win.run_task(tr("複製 Library"), lambda _progress: None, lambda _r: self._moved(new), self._failed)
+            self._behind(tr("檢查新位置…"), move.fits, lambda _r: self._moved(move, False))
 
     def _check(self, move):
         def work():
@@ -60,51 +87,71 @@ class LibraryMove(QObject):
 
     def _copied(self, move, late):
         if late and not self._agreed(late, True):
-            self._stay()
-            self.win.statusBar().showMessage(tr("Library 沒有搬；已經複製的檔案留在新位置"), 8000)
+            self._stay(copied=True)
             return
-        self._moved(move.new)
+        self._moved(move, True)
 
     def _agreed(self, clashes, late):
         return closedwindows.answer(ClashDialog(QApplication.activeModalWidget() or self.win, clashes, late), lambda _dlg: True) or False
 
     def _behind(self, words, work, then, stop=None):
-        """work() on a thread, words shown meanwhile (with a 取消 that calls stop); then(its result)."""
+        """work() on a thread, words shown meanwhile (with a 取消 that calls stop); then(its result), or the user is told
+        why the Library cannot be moved there."""
         prog = QProgressDialog(words, tr("取消") if stop else None, 0, 0, self.win)
         prog.setWindowModality(Qt.WindowModal)
         prog.setMinimumDuration(0)
         if stop:
             prog.canceled.connect(stop)
+        prog.show()                                          # (at once: by itself it comes after seconds, and 設定 could be used until then)
 
         def over():
             if stop:
                 prog.canceled.disconnect(stop)               # (closing it says canceled too)
             prog.close()
 
+        def attempt(_progress):
+            try:
+                return work()
+            except CannotMove as exc:
+                return exc
+
         def done(result):
             over()
-            then(result)
+            if isinstance(result, CannotMove):
+                self._stay()
+                QMessageBox.warning(QApplication.activeModalWidget() or self.win, "Library", str(result))
+            else:
+                then(result)
 
         def failed(msg):
             over()
             self._failed(msg)
-        self.win.run_task(tr("複製 Library"), lambda _progress: work(), done, failed)
+        self.win.run_task(tr("複製 Library"), attempt, done, failed)
 
-    def _moved(self, new):
-        win, self.moving = self.win, None
-        win.settings().setValue("library_dir", new)
-        was = win.ulib.root if win.ulib else None
-        if not win.apply_library_root(new):
+    def _moved(self, move, copied):
+        win, was, folders = self.win, move.old, self.folders
+        self.moving = self.folders = None
+        if not win.apply_library_root(move.new):
+            self._stay(copied, move.new)
             return
         new = win.ulib.root                                  # (the folder 選擇其他目錄… chose, if the one asked for was not there)
+        win.settings().setValue("library_dir", new)
+        if folders:
+            self._write(folders, new)
         if was and win.proj:                                 # clips that use Library files follow it
             library.retarget(win.proj, was, new, True)
             win.paths_changed([(was, new, True)], "變更 Library 位置")
         win.statusBar().showMessage(tr("Library 已改為 {new}").format(new=new), 5000)
 
-    def _stay(self):
-        asked, self.moving = self.moving, None
-        self.stayed.emit(asked, self.win.ulib.root if self.win.ulib else self.win.library_root())
+    def _stay(self, copied=False, asked=None):
+        """The Library stays where it is (asked: the folder it was to be, when it is on its way no more). copied: files were copied already."""
+        asked = asked or self.moving
+        self.moving = self.folders = None
+        root = library.norm(self.win.ulib.root if self.win.ulib else self.win.library_root())
+        if library.norm(asked) != root:                      # (else its own folder was tried again)
+            self.stayed.emit(asked, root)
+        if copied:
+            self.win.statusBar().showMessage(tr("Library 沒有搬；已經複製的檔案留在新位置"), 8000)
 
     def _failed(self, msg):
         self._stay()

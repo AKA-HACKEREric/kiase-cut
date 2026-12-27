@@ -4,10 +4,14 @@ Clips follow the Library by relative path, so a file keeps its name - and one of
 lists those before anything is written; Move.keep() notes that the user knows them to stay as they are; Move.copy() copies the rest, and
 gives back what turned up in the new folder meanwhile, left alone too. check() and copy() are for a worker thread.
 
-Files whose content is the same, byte for byte, are not in each other's way: the one there stays, and nobody is asked."""
+Files whose content is the same, byte for byte, are not in each other's way: the one there stays, and nobody is asked.
+
+A folder that cannot be the Library is refused at the start (CannotMove). So are two that lie in one another, however they are spelled or
+linked: what is copied would be found again as something to copy, without end."""
 import os
 
-from . import library, userlib
+from . import library, project, userlib
+from .i18n import tr
 
 CHUNK = 1 << 20
 
@@ -23,6 +27,35 @@ def _stamp(path):
     except FileNotFoundError:
         st = os.lstat(path)
     return st.st_size, st.st_mtime_ns
+
+
+class CannotMove(Exception):
+    """Why the Library cannot become that folder, in words for the user. Nothing has been written."""
+
+
+def real(path):
+    return library.slash(os.path.realpath(path))
+
+
+def same_place(a, b):
+    """Whether two paths real() gave are one folder (mounted twice, or in a file system that does not care for case: by its number too)."""
+    if project._fold(a) == project._fold(b):
+        return True
+    try:
+        x, y = os.stat(a), os.stat(b)
+    except OSError:
+        return False
+    return bool(x.st_ino) and os.path.samestat(x, y)
+
+
+def holds(folder, path):
+    """Whether path (real() gave both) is folder or somewhere in it."""
+    while not same_place(folder, path):
+        up = os.path.dirname(path)
+        if up == path:
+            return False
+        path = up
+    return True
 
 
 class Clash:
@@ -41,10 +74,47 @@ class Move:
         self.same = {}                                   # {relative path: the stamp of the file there that was found to be the same}
 
     def check(self):
-        """The clashes there are; writes nothing."""
+        """The clashes there are; writes nothing. CannotMove: this folder it cannot be."""
+        self.fits()
+        self._apart()
         out = []
         self._folder("", False, out)
         return out
+
+    def fits(self):
+        """CannotMove when files in the new folder have the names of folders a Library needs: it could be moved there but not used."""
+        if os.path.lexists(self.new) and not os.path.isdir(self.new):
+            raise CannotMove(tr("這個位置是一個檔案，請選擇資料夾。"))
+        names = userlib.in_the_way(self.new)
+        if names:
+            raise CannotMove(tr("新位置有檔案佔用了 Library 要用的資料夾名稱：{names}。\n請先把它們移走或改名，或選別的位置。").format(
+                names=tr("、").join(f"「{name}」" for name in names)))
+
+    def _apart(self):
+        old, new = real(self.old), real(self.new)
+        if same_place(old, new):
+            raise CannotMove(tr("新的位置和目前的 Library 是同一個資料夾：\n{path}").format(path=old))
+        for inner, outer in ((new, old), (old, new)):
+            if holds(outer, inner):
+                raise CannotMove(tr("新的位置和目前的 Library 不能一個在另一個裡面：\n{inner}\n在這個資料夾裡面：\n{outer}").format(inner=inner, outer=outer))
+        self._links("", old, new, [old])
+
+    def _links(self, rel, old, new, above):
+        """The same for the folders in them that are links, and for one that leads back to a folder it is in. old, new: folder rel of each
+        as real() has it; above: the old ones on the way to it."""
+        with os.scandir(old) as found:
+            names = sorted(e.name for e in found if e.is_dir())
+        for name in names:
+            if self.stop:
+                raise Stopped()
+            r = f"{rel}/{name}" if rel else name
+            a, b = real(f"{old}/{name}"), real(f"{new}/{name}")
+            if project._fold(a) != project._fold(f"{old}/{name}") or project._fold(b) != project._fold(f"{new}/{name}"):
+                if any(holds(a, folder) for folder in above):
+                    raise CannotMove(tr("Library 裡的「{name}」是連結，會繞回它自己所在的資料夾，沒辦法複製：\n{path}").format(name=r, path=a))
+                if not same_place(a, b) and (holds(a, b) or holds(b, a) or holds(above[0], b)):
+                    raise CannotMove(tr("「{name}」是連結，讓新的位置和目前的 Library 一個在另一個裡面：\n{inner}\n{outer}").format(name=r, inner=a, outer=b))
+            self._links(r, a, b, [*above, a])
 
     def keep(self, clashes):
         self.kept |= {clash.rel for clash in clashes}

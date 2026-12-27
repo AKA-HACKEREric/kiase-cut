@@ -204,8 +204,9 @@ class AskTests(unittest.TestCase):
         self.is_at(self.old)
 
     def test_a_place_inside_the_library(self):
-        self.win.library_move.start(self.old + "/in", True)
-        self.assertEqual((len(self.said), self.win.library_move.moving), (1, None))
+        self.new = self.old + "/in"
+        self.start()
+        self.assertEqual((len(self.said), os.path.exists(self.new)), (1, False))
         self.is_at(self.old)
 
     def test_what_it_says(self):
