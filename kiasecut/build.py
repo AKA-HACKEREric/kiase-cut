@@ -27,7 +27,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-from . import assets, curves, fonts, masks, normalize, project, svgimage, textlayout, textvars, upright
+from . import assets, curves, fonts, masks, normalize, project, svgimage, textlayout, textvars, unread, upright
 from .i18n import tr
 
 US = 1_000_000
@@ -184,14 +184,15 @@ def audio_stream(c):
 
 
 class Builder:
-    def __init__(self, proj, cache_dir, mask_mode="native", preview=False, size=None, fps=None):
+    def __init__(self, proj, cache_dir, mask_mode="native", preview=False, size=None, fps=None, files=None):
         """mask_mode: "native" draws masks with MLT's rotoscoping filter (instant, follows
         the clip like Jianying's); "baked" rasterises screen-space mattes (reference).
         preview: use frame-sized proxies of larger images (exports use the originals).
         size / fps: render at another (width, height) or frame rate than the project's.
         Nothing in a project is in pixels or frames (positions are canvas fractions, text
         sizes follow the canvas height, times are microseconds), so this only changes the
-        output grid; size should keep the project's shape."""
+        output grid; size should keep the project's shape.
+        files: unread.uses() of what is exported; a clip with a file that is not in it is left out (None: all are written)."""
         self.p = proj
         self.mask_mode = mask_mode
         self.preview = preview
@@ -203,6 +204,7 @@ class Builder:
         self.xml = []
         self.n = 0
         self._raster = None
+        self.files = None if files is None else {id(u.clip) for u in files}
         self._shared = {}       # (media path, kind, track, sound stream) -> producer id
 
     # -- helpers ------------------------------------------------------------------------------
@@ -460,7 +462,7 @@ class Builder:
                     with upright.pil(path) as im:
                         im.save(out + ".tmp.png", compress_level=1)
                     made = True
-                except (OSError, ValueError):
+                except (OSError, ValueError, Image.DecompressionBombError):
                     return path
             if not made:
                 raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=out))
@@ -511,7 +513,7 @@ class Builder:
         s_us = offset_us + c["start_us"]
         f0 = max(self.fr(s_us), win[0])
         f1 = min(self.fr(s_us + c["duration_us"]), win[1])
-        if f1 <= f0:
+        if f1 <= f0 or (self.files is not None and unread.file_of(c) and id(c) not in self.files):
             return None
         length = f1 - f0
         head = f0 - self.fr(s_us)                 # frames cut off the clip's start
@@ -546,7 +548,10 @@ class Builder:
             if svgimage.is_svg(path):
                 tf = c.get("transform", {})
                 zoom = max(curves.max_abs(tf.get("scale", 1.0)), curves.max_abs(tf.get("scale_y", 1.0)))
-                w, h = svgimage.size(path)
+                try:
+                    w, h = svgimage.size(path)
+                except (OSError, ValueError) as exc:
+                    raise unread.Unread([path]) from exc
                 src = self.svg_png(path, w, h, bw / w * max(1.0, zoom))
             else:
                 src = self.readable(self.proxy(m["path"], m["width"], m["height"]))
@@ -646,10 +651,10 @@ class Builder:
                 f'{profile}\n' + "\n".join(self.xml) + "\n</mlt>\n")
 
 
-def build(proj, cache_dir, out_path, mask_mode="native", preview=False, size=None, fps=None):
+def build(proj, cache_dir, out_path, mask_mode="native", preview=False, size=None, fps=None, files=None):
     """Write the MLT XML for proj to out_path; returns out_path."""
     with textvars.rate_at(fps or proj["fps"]):
-        doc = Builder(proj, cache_dir, mask_mode, preview, size, fps).document()
+        doc = Builder(proj, cache_dir, mask_mode, preview, size, fps, files).document()
     tmp = out_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(doc)

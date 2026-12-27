@@ -7,9 +7,12 @@ and then every frame was white. So MLT is given only the kinds its Qt always rea
 import os
 import re
 import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,7 +22,7 @@ import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
 import test_upright as files  # noqa: E402
-from kiasecut import build, project, upright  # noqa: E402
+from kiasecut import build, project, sysmem, unread, upright  # noqa: E402
 from kiasecut.client import EngineClient  # noqa: E402
 from test_mlt_fit import mlt_works  # noqa: E402
 
@@ -83,8 +86,7 @@ class Given(Case):
 
 
 @unittest.skipUnless(build.find_ffmpeg() and mlt_works(), "no ffmpeg or MLT")
-class Exported(Case):
-    """The engine does not export what MLT did not read."""
+class Exports(Case):
 
     def export(self, xml):
         out = os.path.join(self.tmp, "out.mp4")
@@ -95,14 +97,26 @@ class Exported(Case):
             eng.close()
         return out
 
+    def frames(self, path):
+        raw = subprocess.run([build.find_ffmpeg(), "-v", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True,
+                             timeout=60).stdout
+        got = np.frombuffer(raw, np.uint8).reshape(-1, files.UP[1], files.UP[0], 3)
+        self.assertEqual(len(got), 4)
+        return got
+
     def refused(self, xml, path):
-        with self.assertRaisesRegex(RuntimeError, re.escape(os.path.basename(path))):
+        with self.assertRaisesRegex(unread.Unread, "讀不到這些檔案，沒有匯出：\n.*" + re.escape(os.path.basename(path)) + "$") as said:
             self.export(xml)
+        self.assertEqual(said.exception.paths, [path])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "out.mp4")))
+
+
+class Exported(Exports):
+    """The engine does not export what MLT did not read."""
 
     def test_whole_files_are_exported(self):
         sound = f"{self.tmp}/s.wav"
-        build.subprocess.run([build.find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", sound], check=True, timeout=60)
+        subprocess.run([build.find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", sound], check=True, timeout=60)
         for path, kind in ((files.photo(self.tmp, 1, ".tif"), "image"), (files.photo(self.tmp, 1, ".jpg"), "image"), (files.video(self.tmp, 0), "video"),
                            (sound, "audio")):
             with self.subTest(path):
@@ -122,6 +136,23 @@ class Exported(Case):
                             fh.truncate(left)
                             fh.write(b"" if left else b"x" * 100)
                     self.refused(self.built(view)[0], path)
+
+    def test_a_picture_bigger_than_its_qt_reads_by_itself(self):
+        """MLT with Qt 6 (Windows) reads no picture of more than 268 million pixels, unless the engine is started with that limit off
+        (mltlib.env; with Qt 5, as on the CI, there is none to begin with). 270 million here, written row by row: 1.1 GB for the engine."""
+        free = sysmem.available()
+        if free and free[0] < 3 << 30:
+            self.skipTest("not 3 GB of memory free")
+        w, h, path = 15000, 18000, f"{self.tmp}/huge.png"
+        chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        z, row = zlib.compressobj(1), b"\0" + b"\0\0\xe6" * w
+        with open(path, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)))
+            for _ in range(h // 500):
+                fh.write(chunk(b"IDAT", z.compress(row * 500)))
+            fh.write(chunk(b"IDAT", z.flush()) + chunk(b"IEND", b""))
+        view = files.view_of(path, "image", info={"kind": "image", "width": w, "height": h, "turn": 0})
+        self.assertEqual({files.name_of(f[160, 90]) for f in self.frames(self.export(self.built(view)[0]))}, {"B"})
 
     def test_a_video_it_cannot_read(self):
         path = files.video(self.tmp, 0)
@@ -152,10 +183,128 @@ class Exported(Case):
             text = fh.read()
         # (a picture only ffmpeg reads: what MLT's Qt does with a TIFF where it has no reader for it)
         subject = f"{self.tmp}/p.dpx"
-        build.subprocess.run([build.find_ffmpeg(), "-v", "error", "-y", "-i", path, subject], check=True, timeout=60)
+        subprocess.run([build.find_ffmpeg(), "-v", "error", "-y", "-i", path, subject], check=True, timeout=60)
         with open(xml, "w", encoding="utf-8") as fh:
             fh.write(text.replace(path, subject))
         self.refused(xml, subject)
+
+
+
+def clip(cid, path, kind="image", start=0, length=1 * files.S):
+    return {"id": cid, "type": kind, "name": cid, "start_us": start, "duration_us": length, "source_start_us": 0, "volume": 1.0,
+            "media": {"path": path, "width": files.UP[0], "height": files.UP[1]}, "transform": dict(upright.PLAIN_TRANSFORM, x=0.0, y=0.0, rotation=0.0, opacity=1.0)}
+
+
+def track(name, *clips, kind="video", **more):
+    return dict({"id": name, "kind": kind, "name": name, "clips": list(clips)}, **more)
+
+
+def compound(cid, *tracks, start=0, length=1 * files.S, **more):
+    return dict({"id": cid, "type": "compound", "name": cid, "start_us": start, "duration_us": length, "source_start_us": 0,
+                 "transform": dict(upright.PLAIN_TRANSFORM, x=0.0, y=0.0, rotation=0.0, opacity=1.0),
+                 "compound": {"width": files.UP[0], "height": files.UP[1], "tracks": list(tracks)}}, **more)
+
+
+def project_of(*tracks):
+    p = project.new(*files.UP, 10)
+    p["tracks"] = list(tracks)
+    project.refresh_duration(p)
+    return project.link(p)
+
+
+class Used(unittest.TestCase):
+    """unread.uses: what an export draws or sounds, and where."""
+
+    def uses(self, *tracks, first=0, last=9):
+        return [(u.path, u.track, u.first, u.end, u.picture) for u in unread.uses(project_of(*tracks), 10, first, last)]
+
+    def test_what_is_not_drawn_does_not_count(self):
+        S = files.S
+        self.assertEqual(self.uses(track("shown", clip("a", "a.png")), track("off", clip("b", "b.png"), hidden=True),
+                                   track("aside", clip("c", "c.png"), reference=True), track("later", clip("d", "d.png", start=1 * S)),
+                                   track("quiet", clip("e", "e.wav", "audio"), kind="audio", muted=True)),
+                         [("a.png", "shown", 0, 10, True)])
+
+    def test_a_hidden_videos_sound_is_still_heard(self):
+        v = clip("v", "v.mp4", "video")
+        self.assertEqual(self.uses(track("off", v, hidden=True)), [("v.mp4", "off", 0, 10, False)])
+        self.assertEqual(self.uses(track("off", v, hidden=True, muted=True)), [])
+        self.assertEqual(self.uses(track("on", v, muted=True)), [("v.mp4", "on", 0, 10, True)])
+
+    def test_the_frames_exported(self):
+        S = files.S
+        t = track("t", clip("a", "a.png", length=S), clip("b", "b.png", start=1 * S, length=2 * S), clip("c", "c.png", start=3 * S))
+        self.assertEqual(self.uses(t, first=15, last=29), [("b.png", "t", 15, 30, True)])
+
+    def test_inside_compounds(self):
+        S = files.S
+        inner = track("in", clip("a", "a.png", start=int(0.2 * S), length=int(0.3 * S)), clip("b", "b.png", start=5 * S))
+        off = track("in off", clip("x", "x.png"), hidden=True)
+        self.assertEqual(self.uses(track("out", compound("k", inner, off, start=1 * S)), last=30), [("a.png", "out ▸ in", 12, 15, True)])
+        self.assertEqual(self.uses(track("out", compound("k", inner), hidden=True)), [])
+        # (one that plays at another speed: its time is not the timeline's, so all it holds counts for as long as it shows)
+        self.assertEqual([u[:4] for u in self.uses(track("out", compound("k", inner, speed=2.0)))], [("a.png", "out ▸ in", 0, 10), ("b.png", "out ▸ in", 0, 10)])
+
+    def test_left_out_everywhere(self):
+        p = project_of(track("t", clip("a", "a.png"), clip("b", "b.png", start=files.S)), track("u", compound("k", track("in", clip("c", "a.png")))))
+        unread.leave_out(p, ["a.png"])
+        self.assertEqual([u.path for u in unread.uses(p, 10, 0, 100)], ["b.png"])
+        self.assertEqual(p["duration_us"], 2 * files.S)
+
+    def test_what_is_told(self):
+        got = unread.lines(unread.uses(project_of(track("甲", clip("a", "a.png")), track("乙", clip("b", "a.png", start=files.S)),
+                                                  track("丙", clip("s", "s.wav", "audio"), kind="audio")), 10, 0, 19), str)
+        self.assertEqual(got, ["a.png", "    軌道「甲」 0 – 10", "    軌道「乙」 10 – 20", "s.wav", "    軌道「丙」 0 – 10（聲音）"])
+
+
+class NotDrawn(Exports):
+    """A broken file that this export does not draw stops nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.good, self.bad = files.photo(self.tmp, 1, ".png"), f"{self.tmp}/bad.png"
+        with open(self.good, "rb") as src, open(self.bad, "wb") as fh:
+            fh.write(src.read(40))
+
+    def out(self, p, needed):
+        os.makedirs(os.path.join(self.tmp, "cache"), exist_ok=True)
+        return self.export(build.build(p, os.path.join(self.tmp, "cache"), os.path.join(self.tmp, "x.mlt"), files=needed))
+
+    def test_hidden_aside_or_outside_the_frames(self):
+        for name, t in (("hidden", track("b", clip("b", self.bad), hidden=True)), ("aside", track("b", clip("b", self.bad), reference=True)),
+                        ("later", track("b", clip("b", self.bad, start=1 * files.S))),
+                        ("inside", track("b", compound("k", track("in", clip("b", self.bad), hidden=True))))):
+            with self.subTest(name):
+                p = project_of(track("a", clip("a", self.good, length=2 * files.S)), t)
+                self.assertEqual([files.look(f) for f in self.frames(self.out(p, unread.uses(p, 10, 0, 3)))], [files.LOOK] * 4)
+
+    def test_drawn_ones_are_all_told(self):
+        other = f"{self.tmp}/other.png"
+        shutil.copy(self.bad, other)
+        p = project_of(track("a", clip("a", self.bad)), track("b", compound("k", track("in", clip("b", other)))))
+        with self.assertRaises(unread.Unread) as said:
+            self.out(p, unread.uses(p, 10, 0, 3))
+        self.assertEqual(sorted(said.exception.paths), sorted([self.bad, other]))
+
+    def test_a_broken_svg_is_told_as_well(self):
+        path = f"{self.tmp}/bad.svg"
+        with open(path, "w") as fh:
+            fh.write("<svg")
+        p = project_of(track("a", clip("a", path)))
+        with self.assertRaises(unread.Unread) as said:
+            self.out(p, unread.uses(p, 10, 0, 3))
+        self.assertEqual(said.exception.paths, [path])
+
+    def test_without_it_the_place_is_empty(self):
+        """Black where nothing is, what is under it where something is: not white, not the picture before."""
+        p = project_of(track("a", clip("a", self.good, length=int(0.2 * files.S)), clip("b", self.bad, start=int(0.2 * files.S))))
+        unread.leave_out(p, [self.bad])
+        got = self.frames(self.out(p, unread.uses(p, 10, 0, 3)))
+        self.assertEqual([files.look(f) for f in got[:2]], [files.LOOK] * 2)
+        self.assertLess(int(got[2:].max()), 20)
+        p = project_of(track("a", clip("a", self.good)), track("b", clip("b", self.bad)))
+        unread.leave_out(p, [self.bad])
+        self.assertEqual([files.look(f) for f in self.frames(self.out(p, unread.uses(p, 10, 0, 3)))], [files.LOOK] * 4)
 
 
 if __name__ == "__main__":
