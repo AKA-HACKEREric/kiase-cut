@@ -102,6 +102,7 @@ def run(w, waiter, say, parent):
         going = []                         # [(frame, ticket)] asked of the GPU, oldest first
         told = readings = None
         through_memory = False
+        show.counts = lambda: (h.want, h.drawn) if h.want >= 0 else None
         show.follow()
         h.beat += 1
         h.state = wire.READY

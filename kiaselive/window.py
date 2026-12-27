@@ -14,7 +14,7 @@ from kiasecut.session import OPEN_PREFIX
 from kiasecut.ui.main_window import MainWindow
 from kiasecut.ui.window_common import too_new_box
 
-from . import feeds, follow, pack, scenes, show, texts
+from . import feeds, follow, pace, pack, scenes, show, texts
 from .editor import server_name
 
 WRITE_MS = 250                             # an edit is written this long after the last one
@@ -72,6 +72,7 @@ class LiveWindow(MainWindow):
     _sizer = None
 
     def __init__(self, *args, **more):
+        self.paces = pace.Paces(lambda on: self.player.worker.set_yields(on))        # (OBS's picture goes before the preview's)
         self.teller = follow.Teller(self)  # (what is being changed, to OBS at once; before the window is made: it may ask for a picture)
         super().__init__(*args, **more)
 
@@ -477,6 +478,10 @@ class LiveWindow(MainWindow):
                     self.teller.add(s)
                 else:                      # (an OBS still open from before an update)
                     s.disconnectFromServer()
+                return
+            if "pace" in ask:              # (a helper: whether OBS gets its frames in time)
+                s.readyRead.disconnect(read)
+                self.paces.add(s, ask)
                 return
             s.write(b"ok\n")
             s.flush()
