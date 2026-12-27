@@ -244,7 +244,7 @@ class Driver:
                     return True
                 return super().event(e)
         self.door, self.took, self.asked = Door(), threading.Event(), None
-        self.ended, self.mine = False, 0
+        self.ended, self.mine, self.seen_there = False, 0, False
         win.timeline.clipSelected.connect(lambda _c: self.selected.append(now()))
         win.player.worker.textureReady.connect(lambda *_a: log.pictures.append(now()))
         win.player.worker.frameReady.connect(lambda *_a: log.pictures.append(now()))
@@ -353,7 +353,7 @@ class Driver:
         if where == "preview":                           # (a layer that is selected already is not selected anew)
             self.ask(lambda: self.win.timeline.select(None))
         time.sleep(0.45 + self.random.random() * 0.25)
-        mark = self.ask(lambda: self.row_mark(cid)) if cid and sys.platform == "win32" else None
+        mark = self.ask(lambda: self.row_mark(cid)) if cid and self.seen_there else None
         place = self.ask(lambda: self.on_screen(widget, at))
         gdi, dc, was, seen = None, None, [None], None
         if mark:
@@ -462,6 +462,8 @@ class Driver:
         try:
             time.sleep(self.args.warm)
             self.mine = self.ask(lambda: int(self.win.winId()))
+            from PySide6.QtGui import QGuiApplication
+            self.seen_there = QGuiApplication.platformName() == "windows"            # (else nothing of it is on the screen)
             if sys.platform == "win32":
                 user = ctypes.windll.user32
                 user.GetForegroundWindow.restype = user.GetShellWindow.restype = ctypes.c_void_p
