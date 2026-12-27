@@ -109,9 +109,8 @@ class PreviewTests(unittest.TestCase):
         n = len(self.show.shown) + 1                          # (one may be under way)
         self.until(lambda: len(self.show.shown) >= n + 4)
         at = [s[0] for s in self.show.shown[n:]]
-        rest = min(player.YIELD_LIVE[1], 0.02 * (1 / player.YIELD_LIVE[0] - 1))
         for a, b in zip(at, at[1:]):
-            self.assertGreaterEqual(b - a, 0.02 + rest - 0.005)
+            self.assertGreaterEqual(b - a, min(player.YIELD_LIVE[1], 0.02 / player.YIELD_LIVE[0]) - 0.005)
         self.w.set_yields(False)                              # (at once, not after the rest)
         self.assertEqual(self.w.rest_until, 0.0)
         n = len(self.show.shown)
@@ -129,9 +128,8 @@ class PreviewTests(unittest.TestCase):
         self.until(lambda: self.show.shown[-1][2] is views[-1])
         steps = [s for s in self.show.shown[n:] if "step" in s[2]]
         self.assertGreater(len(steps), 1)
-        rest = 0.02 * (1 / player.YIELD_DRAG[0] - 1)
         for a, b in zip(steps, steps[1:]):
-            self.assertGreaterEqual(b[0] - a[0], 0.02 + rest - 0.005)
+            self.assertGreaterEqual(b[0] - a[0], min(player.YIELD_DRAG[1], 0.02 / player.YIELD_DRAG[0]) - 0.005)
 
     def test_every_step_of_a_drag_without_obs(self):
         """(Nobody else needs the card: as before.)"""

@@ -136,9 +136,9 @@ def alone_pcm(samples, frame, fps):
 
 
 LIVE_FPS = 60.0                       # the most pictures a second of a view that runs by itself (Worker._show_live)
-# while another program's picture goes first (Worker.set_yields: OBS's), such a view is drawn for this share of the time, but not less
-# often than every so many seconds: (when it runs by itself, when something in it is being dragged)
-YIELD_LIVE, YIELD_DRAG = (0.12, 0.25), (0.35, 0.1)
+# while another program's picture goes first (Worker.set_yields: OBS's), such a view is drawn for this share of the time, but at least
+# every so many seconds: (when it runs by itself, when something in it is being dragged)
+YIELD_LIVE, YIELD_DRAG = (0.12, 0.25), (0.35, 0.125)
 
 
 class Worker(QObject):
@@ -390,8 +390,7 @@ class Worker(QObject):
     def _rest(self, began, share):
         """A picture of such a view was drawn since `began`: how long the card is left alone now."""
         if self.yields:
-            now = time.monotonic()
-            self.rest_until = now + min(share[1], (now - began) * (1 / share[0] - 1))
+            self.rest_until = began + min(share[1], (time.monotonic() - began) / share[0])
 
     def _resting(self):
         """Seconds until a picture that was asked for may be drawn (0: now)."""
