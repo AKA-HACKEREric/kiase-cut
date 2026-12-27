@@ -33,7 +33,7 @@ TIME_PANELS = {"curves", "beats", "subtitles", "timeline", "keysheet", "subtitle
 class LiveSettings:
     """KiaseCut's settings (theme, keys, habits: the same here), but for what is about this window: that is kept apart, so that neither
     program moves the other's panels."""
-    OWN = ("layout", "recent", "project_dir", "preview_", "play_", "show_", "still_spec", "export_spec", "node_export_spec")
+    OWN = ("layout", "recent", "project_dir", "preview_", "play_", "show_", "obs_", "still_spec", "export_spec", "node_export_spec")
 
     def __init__(self, shared, own):
         self.shared, self.own = shared, own
@@ -72,7 +72,7 @@ class LiveWindow(MainWindow):
     _sizer = None
 
     def __init__(self, *args, **more):
-        self.paces = pace.Paces(lambda on: self.player.worker.set_yields(on))        # (OBS's picture goes before the preview's)
+        self.paces = pace.Paces(self)      # (how much of the card is left to OBS's picture)
         self.teller = follow.Teller(self)  # (what is being changed, to OBS at once; before the window is made: it may ask for a picture)
         super().__init__(*args, **more)
 
@@ -111,6 +111,9 @@ class LiveWindow(MainWindow):
         self.editing_action.setChecked(str(self.settings().value("show_editing", "true")).lower() in ("true", "1"))
         self.editing_action.toggled.connect(self.show_editing)
         view.insertAction(view.actions()[0], self.editing_action)
+        sub = QMenu(tr("OBS 來不及時的預覽"), view)
+        self.paces.fill(sub)
+        view.insertMenu(view.actions()[1], sub)
         self.teller.show(self.editing_action.isChecked())
         self.teller.watch(self.preview)
         for menu in [a.menu() for a in self.menuBar().actions() if a.menu()]:

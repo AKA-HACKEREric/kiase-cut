@@ -161,7 +161,7 @@ class Show:
         self._edited = None                              # (what that was made from)
         self._news = threading.Event()
         self._listener = self._reports = None
-        self.counts = lambda: None                       # (the newest frame wanted, how many were drawn): what pace.py tells the editor
+        self.counts = lambda: None                       # (the newest frame wanted, how many were drawn, wire's air): what pace.py tells the editor
         self._stop = threading.Event()
         self.look()
 

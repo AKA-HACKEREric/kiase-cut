@@ -136,9 +136,7 @@ def alone_pcm(samples, frame, fps):
 
 
 LIVE_FPS = 60.0                       # the most pictures a second of a view that runs by itself (Worker._show_live)
-# while another program's picture goes first (Worker.set_yields: OBS's), such a view is drawn for this share of the time, but at least
-# every so many seconds - or, slow to draw, half of the time: (when it runs by itself, when something in it is being dragged)
-YIELD_LIVE, YIELD_DRAG = (0.12, 0.25), (0.35, 0.125)
+YIELD_DRAG_FPS = 8.0                  # ... and what is dragged follows at least so often, whatever is left to another program (Worker.set_yields)
 
 
 class Worker(QObject):
@@ -225,7 +223,7 @@ class Worker(QObject):
         self.live_due = 0.0         # when its next picture is due
         self.clock_of = (None, False)                    # (the view last looked at, shows_clock of it: _clock)
         self.live_on = True         # (set_live: off while nobody sees it)
-        self.yields = False         # (set_yields)
+        self.yields = None          # (set_yields)
         self.rest_until = 0.0       # no picture of such a view is begun before this: the card is left to the other program
         self.small = None           # only a small view shows the picture (set_small): its width in px, 0: nothing does
 
@@ -379,29 +377,30 @@ class Worker(QObject):
             self.live_on = bool(on)
             self.cv.notify()
 
-    def set_yields(self, on):
-        """Whether a view that runs by itself leaves most of the graphics card to another program (KiaseLive: OBS does not get its frames)."""
+    def set_yields(self, to):
+        """How much of the graphics card a view that runs by itself leaves to another program that needs it (KiaseLive: OBS does not get its
+        frames). to: (pictures a second at the most - 0: any -, the share of the time it draws at the most), None: nothing."""
         with self.cv:
-            self.yields = bool(on)
-            if not on:
-                self.rest_until = 0.0
+            self.yields = to
+            self.rest_until = 0.0
             self.cv.notify()
 
-    def _rest(self, began, share):
+    def _rest(self, began, dragged=False):
         """A picture of such a view was drawn since `began`: how long the card is left alone now."""
         if self.yields:
-            now = time.monotonic()
-            took = now - began
-            self.rest_until = max(began + min(share[1], took / share[0]), now + took)
+            fps, share = self.yields
+            if fps and dragged:
+                fps = max(fps, YIELD_DRAG_FPS)
+            self.rest_until = began + max(1.0 / fps if fps else 0.0, (time.monotonic() - began) / share)
 
     def _resting(self):
         """Seconds until a picture that was asked for may be drawn (0: now)."""
         return max(0.0, self.rest_until - time.monotonic()) if self.yields and self._live() else 0.0
 
     def _live_in(self):
-        """Seconds until the next picture of a view that runs by itself. None is drawn while the mouse or a key is at work: the interface,
-        which shares the interpreter's lock and the card with it, took half as long again over a click. (What is dragged is asked for.)"""
-        return max(self.live_due, self.rest_until, self.input_at + INPUT_REST_S) - time.monotonic()
+        """Seconds until the next picture of a view that runs by itself. (Not held off while the mouse is at work: seen to stand still 50
+        times in five minutes, that was worse than what it won.)"""
+        return max(self.live_due, self.rest_until) - time.monotonic()
 
     def _live(self):
         return bool(self.live_on and not self.playing and self.view is not None and self.view.get("live") and not self.frozen())
@@ -411,7 +410,7 @@ class Worker(QObject):
         self.live_due = max(self.live_due + 1.0 / min(LIVE_FPS, self._play_fps(), self.view.get("live_fps") or LIVE_FPS), time.monotonic())
         began = time.monotonic()
         self._show(self.pos)
-        self._rest(began, YIELD_LIVE)
+        self._rest(began)
 
     def frozen(self):
         """Whether no picture is to be computed now."""
@@ -674,7 +673,7 @@ class Worker(QObject):
                         began = time.monotonic()
                         self._show_still()
                         if self._live():
-                            self._rest(began, YIELD_DRAG)
+                            self._rest(began, dragged=True)
             except Exception as exc:
                 self.failed.emit(f"{type(exc).__name__}: {exc}")
                 with self.cv:

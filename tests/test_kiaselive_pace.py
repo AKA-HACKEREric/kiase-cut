@@ -1,5 +1,4 @@
-"""OBS's picture goes before the KiaseLive editor's own (kiaselive/pace.py, player.Worker.set_yields), and the editor's preview, which runs
-by itself, does not get in the way of the mouse."""
+"""How much of the graphics card the KiaseLive editor's preview leaves to OBS's picture (kiaselive/pace.py, player.Worker.set_yields)."""
 import os
 import shutil
 import sys
@@ -15,8 +14,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from kiasecut.i18n import tr  # noqa: E402
 from kiasecut.ui import player  # noqa: E402
-from kiaselive import follow, pace, show  # noqa: E402
+from kiaselive import follow, pace, show, wire  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
@@ -29,11 +29,23 @@ class JudgeTests(unittest.TestCase):
         self.j.hear(who, wanted, drawn, now)
         return self.j.yields
 
+    def fall(self, now, who=1):
+        """Source who does not keep up; whether the preview holds back then."""
+        for k in range(pace.TIMES):
+            self.hear(now - (pace.TIMES - 1 - k) * 0.1, 20, who)
+        return self.j.yields
+
     def test_nothing_is_held_back_while_obs_gets_its_frames(self):
         self.assertFalse(self.hear(0, 50) or self.hear(0.5, 49) or self.hear(1, 50))
 
+    def test_a_hitch_is_nothing(self):
+        """One half second with frames missing now and then (the project read again after an edit)."""
+        for k in range(99):
+            self.assertFalse(self.hear(k * 0.5, 40 if k % 3 == 0 else 50))
+        self.assertFalse(self.hear(50, 40, who=1) or self.hear(50.1, 40, who=2))       # (one each of two sources)
+
     def test_held_back_until_it_has_kept_up_for_a_while(self):
-        self.assertTrue(self.hear(0, 20))
+        self.assertTrue(self.fall(0))
         for k in range(1, 6):
             self.assertTrue(self.hear(k * 0.5, 50))
         self.assertFalse(self.hear(pace.HOLD_S, 50))
@@ -43,7 +55,7 @@ class JudgeTests(unittest.TestCase):
         now, held = 0.0, []
         for _ in range(8):
             began = now
-            self.assertTrue(self.hear(now, 20))
+            self.assertTrue(self.fall(now))
             while self.hear(now, 50):
                 now += 0.5
             held.append(now - began)
@@ -51,29 +63,28 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(held[:4], [3, 6, 12, 24])
         self.assertEqual(max(held), pace.MOST_S)
         now += pace.AGAIN_S
-        self.hear(now, 20)
+        self.fall(now)
         self.assertEqual(self.j.hold, pace.HOLD_S)
 
     def test_one_of_several(self):
         self.hear(0, 50, who=1)
-        self.assertTrue(self.hear(0, 20, who=2))
+        self.assertTrue(self.fall(0.2, who=2))
         self.assertTrue(self.hear(0.5, 50, who=1))
 
     def test_a_source_that_is_not_shown_any_more(self):
-        self.hear(0, 20)
+        self.fall(0)
         self.assertTrue(self.j.look(1))
         self.assertFalse(self.j.look(pace.GONE_S))
-
 
     def test_the_one_that_was_behind_goes(self):
         """Of two sources the one that kept up stays: what the other one asked for does not outlive it."""
         now = 0.0
         for _ in range(4):                                    # (fallen behind again and again: held back for a long time)
-            self.hear(now, 20, who=1)
+            self.fall(now)
             while self.hear(now, 50, who=1):
                 now += 0.5
             now += 0.5
-        self.assertTrue(self.hear(now, 20, who=1))
+        self.assertTrue(self.fall(now))
         self.assertGreater(self.j.hold, 20)
         end = now + pace.GONE_S
         while now < end:
@@ -123,20 +134,21 @@ class PreviewTests(unittest.TestCase):
 
     def test_it_leaves_the_card_to_obs(self):
         """Another picture is begun only after the card was left alone for as long as its share says."""
-        self.w.set_yields(True)
-        n = len(self.show.shown) + 1                          # (one may be under way)
-        self.until(lambda: len(self.show.shown) >= n + 4)
-        at = [s[0] for s in self.show.shown[n:]]
-        for a, b in zip(at, at[1:]):
-            self.assertGreaterEqual(b - a, min(player.YIELD_LIVE[1], 0.02 / player.YIELD_LIVE[0]) - 0.005)
-        self.w.set_yields(False)                              # (at once, not after the rest)
+        for to, period in (((8, 0.5), 1 / 8), ((0, 0.25), 0.02 / 0.25)):         # (so many a second; a share of the time)
+            self.w.set_yields(to)
+            n = len(self.show.shown) + 1                      # (one may be under way)
+            self.until(lambda n=n: len(self.show.shown) >= n + 4)
+            at = [s[0] for s in self.show.shown[n:]]
+            for a, b in zip(at, at[1:]):
+                self.assertGreaterEqual(b - a, period - 0.005)
+        self.w.set_yields(None)                               # (at once, not after the rest)
         self.assertEqual(self.w.rest_until, 0.0)
         n = len(self.show.shown)
         self.until(lambda: len(self.show.shown) >= n + 4)
 
     def test_the_newest_of_a_drag_is_drawn(self):
         """While it holds back, the steps of a drag in between are left out, never the last."""
-        self.w.set_yields(True)
+        self.w.set_yields((4, 0.5))                           # (what is dragged: YIELD_DRAG_FPS all the same)
         n = len(self.show.shown)
         views = [self.view(step=k) for k in range(60)]
         for v in views:
@@ -147,7 +159,7 @@ class PreviewTests(unittest.TestCase):
         steps = [s for s in self.show.shown[n:] if "step" in s[2]]
         self.assertGreater(len(steps), 1)
         for a, b in zip(steps, steps[1:]):
-            self.assertGreaterEqual(b[0] - a[0], min(player.YIELD_DRAG[1], 0.02 / player.YIELD_DRAG[0]) - 0.005)
+            self.assertGreaterEqual(b[0] - a[0], 1 / player.YIELD_DRAG_FPS - 0.005)
 
     def test_every_step_of_a_drag_without_obs(self):
         """(Nobody else needs the card: as before.)"""
@@ -157,20 +169,18 @@ class PreviewTests(unittest.TestCase):
         self.until(lambda: self.show.shown[-1][2] is view)
         self.assertEqual(self.w.rest_until, 0.0)
 
-    def test_no_picture_of_its_own_while_the_mouse_is_at_work(self):
-        self.w.user_input()
-        at = self.w.input_at
-        while time.monotonic() < at + 2 * player.INPUT_REST_S:
+    def test_it_goes_on_while_the_mouse_is_at_work(self):
+        """(It was held off meanwhile, once: the preview stood still for up to two seconds at a time.)"""
+        n = len(self.show.shown)
+
+        def more():
             self.w.user_input()
-            time.sleep(0.01)
-        last = self.w.input_at
-        self.assertLessEqual(len([s for s in self.show.since(at) if s[0] < last]), 1)       # (one that was about to begin)
-        self.until(lambda: self.show.since(last))             # (it goes on by itself)
-        self.assertGreaterEqual(self.show.since(last)[0][0], last + player.INPUT_REST_S - 0.02)
+            return len(self.show.shown) >= n + 10
+        self.until(more)
 
     def test_a_view_that_stands_still_is_drawn_when_it_is_asked_for(self):
         """KiaseCut's own previews: neither the mouse nor OBS holds them back."""
-        self.w.set_yields(True)
+        self.w.set_yields((4, 0.5))
         view = self.view(live=False)
         self.w.set_view(view, self.dir)
         self.until(lambda: self.show.shown[-1][2] is view)
@@ -189,7 +199,7 @@ class HeavyTests(PreviewTests):
         self.show.takes = 0.15                                # (longer than between two of a drag)
 
     def test_the_card_is_left_alone_at_least_half_the_time(self):
-        self.w.set_yields(True)
+        self.w.set_yields((8, 0.5))
         n = len(self.show.shown) + 1
         view = None
         for k in range(200):
@@ -222,10 +232,12 @@ class TogetherTests(unittest.TestCase):
         self.win.serve(path)
         self.win.show_scene({"project": path, "scene": "live1", "name": "一", "width": 640, "height": 360, "fps": 60.0})
         self.frames = [100, 100]                              # what OBS wants, what was drawn
-        self.shown = True
+        self.shown, self.air = True, wire.OFF_AIR
+        for state in pace.STATES:                             # (each test begins with the rates of the start)
+            self.win.settings().remove(state)
         self.s = show.Show({"project": path, "compound": "live1"}, 640, 360, 60.0)
         self.addCleanup(self.s.close)
-        self.s.counts = lambda: tuple(self.frames) if self.shown else None
+        self.s.counts = lambda: (*self.frames, self.air) if self.shown else None
 
     def pump(self, true, seconds=20, drawn=0):
         end = time.time() + seconds
@@ -245,6 +257,35 @@ class TogetherTests(unittest.TestCase):
         self.shown = False                                    # (OBS shows something else)
         self.pump(lambda: not worker.yields)
         self.assertEqual(len(self.win.teller.watchers), 1)    # (the connection that hears the changes is another one)
+
+    def test_on_air_obs_goes_first(self):
+        """Streaming or recording: few pictures; neither: the editor goes on nearly as before. As the user set it, at once."""
+        worker, paces = self.win.player.worker, self.win.paces
+        self.s.follow()
+        idle, air = pace.RATES["75%"][1], pace.RATES["8"][1]
+        self.pump(lambda: worker.yields == idle)
+        self.air = wire.ON_AIR
+        self.pump(lambda: worker.yields == air)
+        paces.set_rate("obs_rate_air", "15")
+        self.assertEqual(worker.yields, pace.RATES["15"][1])
+        paces.set_rate("obs_rate_idle", "all")                # (the other state's: nothing now)
+        self.assertEqual(worker.yields, pace.RATES["15"][1])
+        self.air = wire.OFF_AIR
+        self.pump(lambda: worker.yields is None)
+        self.assertTrue(paces.judge.yields)
+        self.air = 0                                          # (a plugin that does not say: as if it were neither)
+        paces.set_rate("obs_rate_idle", "4")
+        self.pump(lambda: worker.yields == pace.RATES["4"][1])
+
+    def test_the_menu(self):
+        menu = next(a.menu() for bar in self.win.menuBar().actions() for a in bar.menu().actions() if a.menu() and a.text() == tr("OBS 來不及時的預覽"))
+        for sub, (state, (_words, first)) in zip([a.menu() for a in menu.actions()], pace.STATES.items()):
+            checked = lambda: (sub.aboutToShow.emit(), [a.data() for a in sub.actions() if a.isChecked()])[1]
+            self.assertEqual(checked(), [first])
+            next(a for a in sub.actions() if a.data() == "30").trigger()
+            self.assertEqual((self.win.paces.rate(state), checked()), ("30", ["30"]))
+        self.win.settings().setValue("obs_rate_air", "what?")  # (of another version)
+        self.assertEqual(self.win.paces.rate("obs_rate_air"), "8")
 
     def test_hidden_seen_again_and_gone(self):
         """OBS shows another scene for a while (the helper's connection stays), this one again, and is closed: the preview is let go
@@ -266,7 +307,7 @@ class TogetherTests(unittest.TestCase):
         self.s.follow()
         end = time.time() + 3 * pace.EVERY_S
         self.pump(lambda: time.time() > end)
-        self.assertEqual((worker.yields, self.win.paces.judge.heard), (False, {}))
+        self.assertEqual((worker.yields, self.win.paces.judge.heard), (None, {}))
         self.win.serve(path)
         self.pump(lambda: worker.yields)
 
@@ -279,7 +320,7 @@ class TogetherTests(unittest.TestCase):
         path = self.win.path
         again = show.Show({"project": path, "compound": "live1"}, 640, 360, 60.0)
         self.addCleanup(again.close)
-        again.counts = lambda: tuple(self.frames)
+        again.counts = lambda: (*self.frames, self.air)
         with mock.patch.object(pace.os, "getpid", lambda: 7):
             again.follow()
             self.pump(lambda: 7 in self.win.paces.judge.heard, drawn=1)
@@ -298,7 +339,7 @@ class TogetherTests(unittest.TestCase):
         self.pump(lambda: self.win.teller.watchers)
         end = time.time() + 3 * pace.EVERY_S
         self.pump(lambda: time.time() > end)
-        self.assertEqual((asked, self.win.player.worker.yields, self.win.paces.judge.heard), ([], False, {}))
+        self.assertEqual((asked, self.win.player.worker.yields, self.win.paces.judge.heard), ([], None, {}))
 
 
 if __name__ == "__main__":
