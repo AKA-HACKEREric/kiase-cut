@@ -4,6 +4,8 @@ tracking.py.
 While the panel is seen and the selected clip is a video, the preview shows its points at the playhead's frame. Tracking runs
 on a thread of its own (Task); every frame found moves the points on the preview, and the playhead follows (at most every
 FOLLOW_MS); when it ends - at the clip's end, a lost point, 停止 - what was found goes into the clip as one undo step (動態追蹤).
+It goes on when another timeline is opened - whose playhead and preview it leaves alone - and what it found goes into its clip all the same
+(backtoclip.py); with the project it ends, and nothing of it comes after that (stop_behind).
 Dragging a point, changing the number of points or the box sizes, 清除追蹤 and 套用 are undo steps too.
 """
 import copy
@@ -13,7 +15,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 from .. import edit, project, tracking
 from ..i18n import N_, tr
-from . import waitend
+from . import backtoclip, closedwindows
 
 US = 1_000_000
 FOLLOW_MS = 100
@@ -21,26 +23,38 @@ WHY = {"lost": N_("跟丟了：把追蹤點拖到正確的位置再繼續追"), 
 
 
 class Task(QThread):
-    found = Signal(int, list)          # clip time, [[u, v, score]]
-    done = Signal(list, str, str)      # samples, why it stopped, an error ("" none)
+    found = Signal(object, int, list)          # itself, clip time, [[u, v, score]]
+    done = Signal(object, list, str, str)      # itself, samples, why it stopped, an error ("" none)
 
     def __init__(self, clip, data, t0, t1, fps):
         super().__init__()
         self.args = (clip, data, t0, t1, fps)
         self.stop = False
+        self.frames = None                     # (what reads the file)
+
+    def halt(self):
+        """Told to stop from the window's thread: also when it waits for an ffmpeg that does not answer."""
+        self.stop = True
+        if self.frames is not None:
+            self.frames.abort()
+
+    def _reading(self, frames):
+        self.frames = frames
+        if self.stop:                          # (told just before)
+            frames.abort()
 
     def run(self):
         clip, data, t0, t1, fps = self.args
         try:
-            samples, why = tracking.track(clip, data, t0, t1, fps, progress=lambda t, p: self.found.emit(int(t), p),
-                                          cancelled=lambda: self.stop)
+            samples, why = tracking.track(clip, data, t0, t1, fps, progress=lambda t, p: self.found.emit(self, int(t), p),
+                                          cancelled=lambda: self.stop, reading=self._reading)
         except tracking.TrackError as exc:
-            self.done.emit([], "error", str(exc))
+            self.done.emit(self, [], "error", str(exc))
             return
         except Exception as exc:                   # (ffmpeg missing, a file that went away...: said, not a crash)
-            self.done.emit([], "error", repr(exc))
+            self.done.emit(self, [], "error", repr(exc))
             return
-        self.done.emit(samples, why, "")
+        self.done.emit(self, samples, why, "")
 
 
 class TrackControl(QObject):
@@ -48,8 +62,9 @@ class TrackControl(QObject):
         super().__init__(win)
         self.win, self.panel, self.preview = win, panel, preview
         self.task = None
-        self.live = None                       # while tracking: {"clip_id", "data" (a copy, samples added as they come)}
+        self.live = None                       # while tracking: {"clip" (as it was then), "level" (its key), "data" (a copy, samples added as they come), ...}
         self.followed = 0.0
+        closedwindows.also(self)
         panel.countChanged.connect(self.set_count)
         panel.sizesChanged.connect(self.set_sizes)
         panel.trackRequested.connect(self.start)
@@ -83,6 +98,8 @@ class TrackControl(QObject):
             self.preview.set_track_view(None)
             return
         if self.live is not None:
+            if not self.here():
+                self.preview.set_track_view(None)
             return
         c = self.clip()
         if c is None:
@@ -177,8 +194,9 @@ class TrackControl(QObject):
         if abs(t1 - t0) < step / 2:
             return
         data = self._data(c)
-        self.live = {"clip_id": c["id"], "data": data, "start": edit.abs_start(self.win.container(), c["id"]), "last": None}
-        self.task = Task(copy.deepcopy(c), data, t0, t1, self.win.fps)
+        clip = copy.deepcopy(c)
+        self.live = {"clip": clip, "level": self.win.level_key(), "data": data, "start": edit.abs_start(self.win.container(), c["id"]), "last": None}
+        self.task = Task(clip, data, t0, t1, self.win.fps)
         self.task.found.connect(self._found)
         self.task.done.connect(self._done)
         self.panel.set_busy(True, tr("追蹤中…"))
@@ -187,47 +205,66 @@ class TrackControl(QObject):
 
     def stop(self):
         if self.task is not None:
-            self.task.stop = True
+            self.task.halt()
 
-    def _found(self, t, pts):
-        lv = self.live
-        if lv is None:
+    def here(self):
+        """Whether the clip that is being tracked is on the level that is open."""
+        return self.win.proj is not None and self.live["level"] == self.win.level_key()
+
+    def _found(self, task, t, pts):
+        if task is not self.task:              # (of the project before)
             return
+        lv = self.live
         tracking.merge_samples(lv["data"], [(t, pts)])
         lv["last"] = t
         n = len(lv["data"]["samples"])
         self.panel.status.setText(tr("追蹤中… {n} 格").format(n=n))
+        if not self.here():
+            return
         now = time.monotonic()
         if now - self.followed >= FOLLOW_MS / 1000:
             self.followed = now
             self._follow(lv["start"], t)
-        self.preview.set_track_view(dict(self.preview.track_view or {}, clip_id=lv["clip_id"],
+        self.preview.set_track_view(dict(self.preview.track_view or {}, clip_id=lv["clip"]["id"],
                                          points=[[p[0], p[1]] for p in pts], busy=True,
                                          n=int(lv["data"]["n"]), size=lv["data"]["size"], search=lv["data"]["search"]))
 
     def _follow(self, start, t):
         self.win.seek(round((start + t) / US * self.win.fps))
 
-    def _done(self, samples, why, error):
-        lv, self.live = self.live, None
-        task, self.task = self.task, None
-        if task is not None:
-            task.wait()
-            task.deleteLater()
-        self.panel.set_busy(False, error or tr(WHY.get(why, "")))
-        if lv is None:
+    def _done(self, task, samples, why, error):
+        if task is not self.task:
             return
+        here, lv = self.here(), self.live
+        self.live = self.task = None
+        task.wait()
+        task.deleteLater()
+        self.panel.set_busy(False, error or tr(WHY.get(why, "")))
         if samples:
-            data = lv["data"]
-            tracking.merge_samples(data, samples)
-            if lv["last"] is not None:
-                self._follow(lv["start"], lv["last"])
-            self.win.apply("動態追蹤", tracking.set_track, lv["clip_id"], data)
+            self._put(lv, samples, here)
         self.refresh()
         if error or why in ("lost", "no_frame"):
             self.panel.status.setText(error or tr(WHY[why]))
 
-    def shutdown(self):
-        if self.task is not None:
-            self.task.stop = True
-            waitend.end(self.win, [(tr("動態追蹤"), self.task.isRunning)], self.task)
+    def _put(self, lv, samples, here):
+        win, data = self.win, lv["data"]
+        tracking.merge_samples(data, samples)
+        if here and lv["last"] is not None:
+            self._follow(lv["start"], lv["last"])
+        done, why = backtoclip.put(win, lv["level"], lv["clip"], "動態追蹤", lambda level: tracking.set_track(level, lv["clip"]["id"], data),
+                                   tr("追蹤好了，但原本的片段已經不在，沒有放進去"),
+                                   tr("追蹤好了，但片段在這期間改過（剪了開頭、變長、變速或換了素材），沒有放進去：請再追一次"))
+        if why:
+            win.statusBar().showMessage(why, 10000)
+        elif done and not here:
+            win.statusBar().showMessage(tr("追蹤好了，放在「{name}」裡的片段上").format(name=backtoclip.where(win, lv["level"])), 10000)
+
+    def stop_behind(self):
+        """See closedwindows.stop."""
+        task, self.task, self.live = self.task, None, None
+        if task is None:
+            return None
+        task.halt()
+        self.panel.set_busy(False, "")
+        self.preview.set_track_view(None)
+        return tr("動態追蹤"), task.isRunning

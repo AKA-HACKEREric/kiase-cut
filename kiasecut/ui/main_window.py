@@ -188,9 +188,9 @@ class Task(QObject):
     failed = Signal(str)
     progress = Signal(float)
 
-    def __init__(self, fn):
+    def __init__(self, fn, what):
         super().__init__()
-        self.fn = fn
+        self.fn, self.what = fn, what
 
     @Slot()
     def run(self):
@@ -2686,7 +2686,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         def progressed(p):
             if job in self.status.tasks:
                 self.status.task(job, tr("重新沖洗 RAW"), p)
-        self.run_task(lambda progress: raw.redevelop(jobs, folder, progress), done, failed, progressed)
+        self.run_task(tr("沖洗 RAW"), lambda progress: raw.redevelop(jobs, folder, progress), done, failed, progressed)
 
     # -- project folder: info, time spent, backups -----------------------------------------------
 
@@ -3239,7 +3239,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         def failed(m):
             self.status.task_done(job)
             self.statusBar().showMessage(m, 8000)
-        self.run_task(lambda _progress: raw.media_of(info["source"], settings, folder), done, failed, lambda _p: None)
+        self.run_task(tr("沖洗 RAW"), lambda _progress: raw.media_of(info["source"], settings, folder), done, failed, lambda _p: None)
 
     def export_lut(self, cid):
         """匯出調色為 LUT…: the clip's colour effects (at the playhead) as a .cube - lut.grade_rows; effects that are no colour
@@ -4531,10 +4531,11 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def _task_call(self, fn, arg):
         fn(arg)
 
-    def run_task(self, fn, done, failed, progress=None):
+    def run_task(self, what, fn, done, failed, progress=None):
+        """fn(progress) on a thread of its own; then done(its result) or failed(why). what: what the user knows it by - leaving waits for it."""
         if self.closing:                                 # (closed: nothing would take the result, and a thread
             return                                       # still running as the window goes takes the program down)
-        th, task = QThread(self), Task(fn)
+        th, task = QThread(self), Task(fn, what)
         task.moveToThread(th)
         th.started.connect(task.run)
         # the results are handled on the UI thread: a plain function connected to a signal would
@@ -4750,7 +4751,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.panel_actions.append(a)
 
     def closeEvent(self, e):
-        self.track_control.shutdown()
         self.record.shutdown()
         if self.proj is not None:
             if not self.close_project():
@@ -4783,11 +4783,11 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self._thumb_engine.close()
         closedwindows.stop(self)
         self.layer_videos.stop()
-        tasks = list(self.tasks)                         # background work still running: let it end
+        tasks = list(self.tasks)                         # background work still running: let it end (nothing tells it to stop)
         for th, _task in tasks:
             th.quit()
-        waitend.end(self, [(tr("預覽"), self.player.thread.isRunning), (tr("圖層的縮圖"), self.layer_videos.runs),
-                           *((tr("背景工作"), th.isRunning) for th, _task in tasks)], (self, tasks))
+        waitend.end(self, [(tr("預覽"), self.player.thread.isRunning), (tr("圖層的縮圖"), self.layer_videos.runs)],
+                    [(task.what, th.isRunning) for th, task in tasks], (self, tasks))
         super().closeEvent(e)
 
 

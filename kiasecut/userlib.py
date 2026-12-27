@@ -379,7 +379,7 @@ def save_compound(root, folder, name, proj, kid, clip=None):
             dst = os.path.join(store, tag, os.path.basename(p))
             if not os.path.exists(dst):
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copy2(p, dst)
+                dst = library.copy_whole(p, dst)
             copied[p] = library.norm(dst)
         return copied[p]
 

@@ -339,7 +339,7 @@ class LiveWindow(MainWindow):
         def failed(message):
             self.status.task_done(job)
             QMessageBox.critical(self, label, message)
-        self.run_task(work, end, failed, step)
+        self.run_task(label, work, end, failed, step)
 
     def export_scene(self, path=None):
         kid = self.tab_scene()
