@@ -5,9 +5,9 @@ import shutil
 import subprocess
 import sys
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QProgressDialog
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from .. import edit, fx, library, project, userlib
 from ..i18n import N_, tr
@@ -24,45 +24,6 @@ class LibraryWindow:
         self.panels.show(where)
         self.browsers[where].set_source("mine")
         self.mine_pages[where].show_category(key)
-
-    def change_library_root(self, new, copy):
-        old = self.ulib.root if self.ulib else None
-        if copy and old and library.within(new, old):
-            QMessageBox.warning(self, "Library", tr("新的位置不能放在目前的 Library 資料夾裡面。"))
-            return
-        prog = None
-        if copy and old and os.path.isdir(old):
-            prog = QProgressDialog(tr("複製 Library…"), None, 0, 0, self)
-            prog.setWindowModality(Qt.WindowModal)
-            prog.setMinimumDuration(0)
-
-        def work(_progress):
-            if prog is not None:
-                shutil.copytree(old, new, copy_function=library.copy_over, dirs_exist_ok=True)
-
-        self.library_moving = new                        # (a second 套用 while it copies does not start it again)
-
-        def done(_r):
-            self.library_moving = None
-            if prog is not None:
-                prog.close()
-            self.settings().setValue("library_dir", new)
-            was = self.ulib.root if self.ulib else None
-            if not self.apply_library_root(new):
-                return
-            new_ = self.ulib.root                  # (the folder 選擇其他目錄… chose, if the one asked for was not there)
-            if was and self.proj:                  # clips that use Library files follow it
-                library.retarget(self.proj, was, new_, True)
-                self.paths_changed([(was, new_, True)], "變更 Library 位置")
-            self.statusBar().showMessage(tr("Library 已改為 {new}").format(new=new_), 5000)
-
-        def failed(msg):
-            self.library_moving = None
-            if prog is not None:
-                prog.close()
-            QMessageBox.critical(self, tr("無法複製 Library"), msg)
-
-        self.run_task(tr("複製 Library"), work, done, failed)
 
     # -- the user's Library -----------------------------------------------------------------------
     def apply_library_root(self, root):
