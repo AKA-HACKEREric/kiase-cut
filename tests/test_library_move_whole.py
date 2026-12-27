@@ -1,0 +1,405 @@
+"""The Library moves, or the settings stay as they were, also for the next start of the program: letting it be changes neither folder, and
+what was copied before something went wrong stays in the new one and is told; a folder that cannot be the Library is refused before anything is copied; the clips take the size and length of the files
+they show from then on; and what is in the new folder is neither removed nor written over by opening it."""
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import wave
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import tests  # noqa: E402,F401
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PIL import Image  # noqa: E402
+from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from kiasecut import fx, library, project, userlib  # noqa: E402
+from kiasecut.librarymove import Clash  # noqa: E402
+from kiasecut.ui import library_move, missing_folder  # noqa: E402
+from kiasecut.ui.main_window import MainWindow  # noqa: E402
+from tests.test_library_clash import link  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+MainWindow.show_project_manager = lambda self, *a, **k: None
+
+
+def run_until(cond, seconds=20.0, still=1):
+    """Whether cond() came true in time, and was so still times in a row (looked at every 20 ms)."""
+    loop = QEventLoop()
+    left, row = [seconds * 1000], [0]
+
+    def tick():
+        left[0] -= 20
+        row[0] = row[0] + 1 if cond() else 0
+        if row[0] >= still or left[0] <= 0:
+            loop.quit()
+        else:
+            QTimer.singleShot(20, tick)
+    QTimer.singleShot(0, tick)
+    loop.exec()
+    return row[0] >= still
+
+
+def state(root):
+    """{relative path: (hash, time) of a file, None of a folder} of all there is in a folder."""
+    out = {}
+    for d, dirs, names in os.walk(root):
+        rel = library.slash(os.path.relpath(d, root))
+        out.update({f"{rel}/{n}": None for n in dirs})
+        for n in names:
+            path = os.path.join(d, n)
+            with open(path, "rb") as f:
+                out[f"{rel}/{n}"] = (hashlib.sha1(f.read()).hexdigest(), os.stat(path).st_mtime_ns)
+    return out
+
+
+class Base(unittest.TestCase):
+    """The Library is in its default place, <documents>/KiaseCut/Library, with nothing said of it in the settings."""
+
+    def setUp(self):
+        self.home = library.norm(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        self.patch(MainWindow, "documents_dir", lambda _win: self.home)
+        self.win = self.window()
+        s = self.win.settings()
+        kept = {k: s.value(k) for k in s.allKeys()}
+        self.addCleanup(lambda: (s.clear(), [s.setValue(k, v) for k, v in kept.items()]))
+        self.root, self.old = self.home + "/KiaseCut", self.home + "/KiaseCut/Library"
+        self.assertEqual((self.win.ulib.root, s.value("root_dir"), s.value("library_dir")), (self.old, None, None))
+        self.asked, self.said = [], []
+        self.patch(library_move.QMessageBox, "warning", lambda _w, _t, msg: self.said.append(msg))
+        self.told = []                                         # [(text, detailed text)] of the windows that say what became of it
+
+        def told(box):
+            self.told.append((box.text(), box.detailedText()))
+            QTimer.singleShot(0, box.accept)
+            return library_move.QDialog.exec(box)
+        self.patch(library_move.QMessageBox, "exec", told)
+
+    def patch(self, owner, name, new):
+        p = mock.patch.object(owner, name, new)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def window(self):
+        win = MainWindow()
+        self.addCleanup(win.close)
+        self.addCleanup(setattr, win, "dirty", False)
+        return win
+
+    def put(self, path, words="x"):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(words)
+
+    def answering(self, *whats):
+        whats = list(whats)
+
+        def run(dlg):
+            self.asked.append([dlg.list.topLevelItem(i).text(0) for i in range(dlg.list.topLevelItemCount())])
+            QTimer.singleShot(0, (dlg.go if whats.pop(0) else dlg.no).click)
+            return library_move.QDialog.exec(dlg)
+        self.patch(library_move.ClashDialog, "exec", run)
+
+    def over(self):
+        self.assertTrue(run_until(lambda: self.win.library_move.moving is None))
+
+    def quiet(self):
+        """The Library has been read, and no word of a change in its folders is still to come (it takes a moment)."""
+        self.assertTrue(run_until(lambda: not self.win.ul_busy and not self.win.ul_timer.isActive(), still=15))
+
+    def start(self, new, copy=True):
+        self.win.library_move.start(new, copy)
+        self.over()
+
+    def settings(self):
+        s = self.win.settings()
+        s.sync()
+        return {k: s.value(k) for k in s.allKeys() if k not in ("settings_page", "settings_size")}
+
+    def with_settings(self, do):
+        """do(the 設定 window) while it is open."""
+        with mock.patch("kiasecut.ui.main_window.SettingsDialog.exec", do):
+            self.win.open_settings()
+        self.over()
+
+    def is_still_at_the_old(self):
+        self.assertEqual((self.win.ulib.root, self.win.library_root()), (self.old, self.old))
+        self.assertEqual(self.window().ulib.root, self.old)                 # (the program started again)
+
+
+class SettingsTests(Base):
+    """根資料夾 changed: the Library's field follows it."""
+
+    def setUp(self):
+        super().setUp()
+        self.with_settings(lambda dlg: (dlg.apply_btn.setEnabled(True), dlg._accept()))      # (everything the dialog writes is there from here on)
+        self.put(self.old + "/sounds/ding.wav", "ours")
+        self.put(self.old + "/sounds/other.wav", "only ours")
+        self.other = self.home + "/root2"
+        self.new = self.other + "/Library"
+        self.put(self.new + "/sounds/ding.wav", "the one there")
+        self.quiet()
+        self.before = self.settings(), state(self.old), state(self.other)
+        self.assertNotIn("library_dir", self.before[0])
+
+    def nothing_changed(self):
+        self.quiet()
+        self.assertEqual(self.settings(), self.before[0])
+        self.assertEqual((state(self.old), state(self.other)), self.before[1:])
+        self.is_still_at_the_old()
+        self.assertEqual((self.settings(), state(self.other)), (self.before[0], self.before[2]))
+
+    def new_root(self, dlg):
+        dlg.root.setText(self.other)
+        self.assertEqual(dlg.library.text(), self.new)
+
+    def test_cancelled(self):
+        self.answering(False)
+        self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        self.assertEqual(self.asked, [["sounds/ding.wav"]])
+        self.nothing_changed()
+
+    def test_cancelled_with_the_settings_still_open(self):
+        """The fields go back with it, so 確定 has nothing to change either."""
+        self.answering(False)
+
+        def do(dlg):
+            was = dlg.root.text(), dlg.library.text(), dlg.projects.text()
+            self.new_root(dlg)
+            dlg.apply()
+            self.over()
+            self.assertEqual((dlg.root.text(), dlg.library.text(), dlg.projects.text()), was)
+            self.assertFalse(dlg.changed())
+            dlg._accept()
+        self.with_settings(do)
+        self.assertEqual(len(self.asked), 1)
+        self.nothing_changed()
+
+    def test_the_copying_fails(self):
+        self.answering(True)
+        for name in ("a", "b", "c", "d"):
+            self.put(f"{self.old}/videos/{name}.mp4", f"ours {name}")
+        self.quiet()
+        old, theirs = state(self.old), state(self.other)
+        real = library.copy_new
+
+        def copy(src, dst):
+            if src.endswith("c.mp4"):
+                raise OSError(28, "No space left on device")
+            return real(src, dst)
+        with mock.patch.object(library, "copy_new", copy):
+            self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        (text, names), = self.told
+        self.assertEqual(self.settings(), self.before[0])
+        self.assertEqual(state(self.old), old)
+        there = state(self.other)
+        self.assertEqual({k: there.get(k) for k in theirs}, theirs)
+        came = {k[len("Library/"):]: v for k, v in there.items() if k not in theirs}
+        files = [k for k, v in came.items() if v is not None]
+        self.assertTrue({"sounds/other.wav", "videos/a.mp4", "videos/b.mp4"} <= set(files) and "videos/d.mp4" not in files, files)
+        self.assertEqual(sorted(names.splitlines()), sorted(k if v is not None else k + "/" for k, v in came.items()))      # (all there is, and no more)
+        for part in ("videos/c.mp4", "磁碟空間不夠", f"{len(files)} 個檔案", self.new, "設定沒有變", self.old):
+            self.assertIn(part, text)
+        self.is_still_at_the_old()
+
+    def test_not_moved_after_the_copying(self):
+        """不搬 when more of the same names turned up: told the same."""
+        self.answering(True, False)
+        real = library_move.Move.copy
+
+        def copy(move):
+            out = real(move)
+            return out + [Clash("sounds/late.wav", (1, 0), (2, 0))]
+        with mock.patch.object(library_move.Move, "copy", copy):
+            self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        (text, names), = self.told
+        came = [k for k, v in state(self.other).items() if v is not None and k not in self.before[2]]
+        for part in (f"{len(came)} 個檔案", self.new, "設定沒有變", self.old):
+            self.assertIn(part, text)
+        self.assertNotIn("出錯", text)
+        self.assertIn("sounds/other.wav", names)
+        self.assertEqual(self.settings(), self.before[0])
+        self.is_still_at_the_old()
+
+    def test_the_check_fails(self):
+        self.patch(library_move.Move, "check", mock.Mock(side_effect=OSError(13, "Permission denied")))
+        self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        (text, names), = self.told
+        for part in ("沒有權限", "沒有複製任何檔案", "設定沒有變"):
+            self.assertIn(part, text)
+        self.assertEqual(names, "")
+        self.nothing_changed()
+
+    def test_a_link_that_leads_nowhere(self):
+        """Said before the copying; the rest is copied and the Library moves."""
+        gone = self.home + "/gone"
+        os.makedirs(gone)
+        os.makedirs(self.old + "/videos", exist_ok=True)
+        link(gone, self.old + "/videos/a.mp4")
+        os.rmdir(gone)
+        self.put(self.old + "/videos/b.mp4", "ours")
+        os.remove(self.new + "/sounds/ding.wav")
+        self.quiet()
+        theirs = state(self.other)
+        self.answering(False)
+        self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        self.assertEqual((self.asked, self.told, self.settings(), state(self.other)), ([["videos/a.mp4"]], [], self.before[0], theirs))
+        self.answering(True)
+        self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        self.assertEqual((self.asked[1:], self.told, self.win.ulib.root), ([["videos/a.mp4"]], [], self.new))
+        self.assertEqual(sorted(os.listdir(self.new + "/videos")), ["b.mp4"])
+        self.assertTrue(os.path.lexists(self.old + "/videos/a.mp4"))
+
+    def test_nothing_is_written_before_the_answer(self):
+        """(The program may be gone before it comes.)"""
+        met = []
+        self.answering(False)
+        real = library_move.ClashDialog.exec
+        self.patch(library_move.ClashDialog, "exec", lambda dlg: (met.append(self.settings()), real(dlg))[1])
+        self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        self.assertEqual(met, [self.before[0]])
+
+    def test_agreed(self):
+        self.answering(True)
+        self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))
+        self.assertEqual((self.win.ulib.root, self.win.app_root(), self.win.library_root()), (self.new, self.other, self.new))
+        self.assertEqual(self.window().ulib.root, self.new)
+
+    def test_the_root_alone(self):
+        """The Library's field set back to where it is: it stays there, also the next time."""
+        def do(dlg):
+            self.new_root(dlg)
+            dlg.library.setText(self.old)
+            dlg._accept()
+        self.with_settings(do)
+        self.assertEqual((self.asked, self.win.app_root()), ([], self.other))
+        self.is_still_at_the_old()
+
+
+class RefusedTests(Base):
+    def test_a_file_where_a_category_goes(self):
+        """Told at the start, with and without copying; nothing is half moved."""
+        new = self.home + "/new"
+        self.put(self.old + "/videos/a.mp4", "ours")
+        self.put(new + "/videos", "a file of the user's")
+        self.quiet()
+        before = self.settings(), state(self.old), state(new)
+        stayed = []
+        self.win.library_move.stayed.connect(lambda *a: stayed.append(a))
+        met = []
+        self.answering(True, True)
+        self.patch(missing_folder, "ask_missing_folder", lambda *a: (met.append(a), (missing_folder.IGNORE, ""))[1])
+        for copy in (True, False):
+            with self.subTest(copy=copy):
+                self.said.clear(), stayed.clear()
+                self.start(new, copy)
+                self.assertEqual((len(self.said), self.asked, met, stayed), (1, [], [], [(new, self.old)]))
+                self.assertIn("「videos」", self.said[0])
+                self.assertEqual((self.settings(), state(self.old), state(new)), before)
+                self.is_still_at_the_old()
+
+    def test_it_cannot_be_used_after_all(self):
+        """略過 when the folder turns out not to be usable: the settings do not name it."""
+        new, stayed = self.home + "/new", []
+        self.win.library_move.stayed.connect(lambda *a: stayed.append(a))
+        self.patch(missing_folder, "ask_missing_folder", lambda *_a: (missing_folder.IGNORE, ""))
+        before = self.settings()
+        with mock.patch.object(userlib, "ensure_layout", side_effect=OSError("read only")):
+            self.start(new)
+        self.assertEqual((self.settings(), stayed), (before, [(new, self.old)]))
+        self.is_still_at_the_old()
+
+
+class MeasuredTests(Base):
+    """The new folder's picture is wider than the old one's, its sound shorter."""
+
+    def setUp(self):
+        super().setUp()
+        self.new = self.home + "/new"
+        for root, size, seconds in ((self.old, (100, 100), 4), (self.new, (400, 100), 1)):
+            os.makedirs(root + "/images", exist_ok=True)
+            os.makedirs(root + "/sounds", exist_ok=True)
+            Image.new("RGB", size, "red").save(root + "/images/p.png")
+            Image.new("RGB", size, "blue").save(root + "/images/undone.png")
+            with wave.open(root + "/sounds/s.wav", "wb") as w:
+                w.setparams((1, 2, 8000, 0, "NONE", ""))
+                w.writeframes(b"\0\0" * 8000 * seconds)
+        Image.new("RGB", (30, 20), "green").save(self.old + "/images/ours.png")
+        p = project.new(320, 180, 10)
+        for rel in ("images/p.png", "images/ours.png", "sounds/s.wav"):
+            path = f"{self.old}/{rel}"
+            library.place_item(p, {"name": rel, "path": path, "folder": None, **library.probe(path)}, None, 0)
+        project.refresh_duration(p)
+        self.win.set_project(p)
+        path = self.old + "/images/undone.png"
+        self.win.apply_root("加入", lambda root: library.place_item(root, {"name": "undone", "path": path, "folder": None, **library.probe(path)}, None, 0) and None)
+        self.win.do_undo()
+
+    def media(self):
+        out = {}
+        for c in project.all_clips(self.win.proj):
+            m = c["media"]
+            self.assertTrue(m["path"].startswith(self.new + "/"), m["path"])
+            out[m["path"][len(self.new) + 1:]] = (m["width"], m["height"]) if "width" in m else m["duration_us"]
+        return out
+
+    def check(self):
+        self.assertEqual(self.media(), {"images/p.png": (400, 100), "images/ours.png": (30, 20), "sounds/s.wav": 1_000_000})
+        self.win.do_redo()                                     # (a picture that only the history has)
+        self.assertEqual(self.media()["images/undone.png"], (400, 100))
+
+    def test_kept(self):
+        self.answering(True)
+        self.start(self.new)
+        self.assertEqual(self.asked, [["images/p.png", "images/undone.png", "sounds/s.wav"]])
+        self.check()
+
+    def test_moved_without_copying(self):
+        Image.new("RGB", (30, 20), "green").save(self.new + "/images/ours.png")
+        self.start(self.new, False)
+        self.check()
+
+    def test_one_that_cannot_be_read(self):
+        """It is said, and the Library moves all the same."""
+        with open(self.new + "/images/p.png", "wb") as f:
+            f.write(b"no picture")
+        self.answering(True)
+        self.start(self.new)
+        self.assertEqual(self.media()["images/p.png"], (100, 100))
+        self.assertEqual(self.media()["sounds/s.wav"], 1_000_000)
+        self.assertIn("p.png", self.win.statusBar().currentMessage())
+
+
+class OpenedTests(Base):
+    def test_all_that_was_there_stays(self):
+        """A Library that older versions used and the user filled: opened, read, and left as it was - but for the program's own index."""
+        new = self.home + "/new"
+        os.makedirs(new + "/filters")
+        shutil.copyfile(fx.TEMPLATE_PATH, new + "/filters/Example.glsl")
+        for rel in ("filters/FORMAT.md", "filters/Example.glsl.txt", "filters/mine/a.glsl", "presets/復古錄影帶.kcfx", "presets/.sound/old.kcsfx",
+                    "sounds/no sound.wav", "textstyles/t.json", "compounds/c.kccomp", "compounds/.media/1/p.png", "transitions/t.kccomp",
+                    "shapes/s.kcpath", "notes.txt", "own folder/.hidden", ".kc-abcdefgh.part", ".soundpresets.part/a.kcsfx"):
+            self.put(f"{new}/{rel}", f"the user's {rel}")
+        self.put(new + "/" + userlib.INDEX, json.dumps({"D:/elsewhere/a.mp4": {"key": [1, 1.0], "info": {"kind": "video"}}}))
+        shutil.rmtree(self.old)
+        os.makedirs(self.old)
+        before = state(new)
+        self.start(new)
+        self.assertEqual((self.said, self.asked, self.win.ulib.root), ([], [], new))
+        self.quiet()
+        after = state(new)
+        index = "./" + userlib.INDEX
+        self.assertEqual({k: after.get(k) for k in before if k != index}, {k: v for k, v in before.items() if k != index})
+        with open(f"{new}/{userlib.INDEX}", encoding="utf-8") as f:
+            self.assertIn("D:/elsewhere/a.mp4", json.load(f))
+
+
+if __name__ == "__main__":
+    unittest.main()

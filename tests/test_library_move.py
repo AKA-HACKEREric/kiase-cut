@@ -84,9 +84,8 @@ class AskTests(unittest.TestCase):
         self.put(self.old, "ours")
         self.put(self.new, "the one there")
         self.asked, self.said = [], []
-        for owner, name, new in ((library_move.QMessageBox, "critical", lambda _w, _t, msg: self.said.append(msg)),
-                                 (library_move.QMessageBox, "warning", lambda _w, _t, msg: self.said.append(msg))):
-            p = mock.patch.object(owner, name, new)
+        for name, new in (("warning", lambda _w, _t, msg: self.said.append(msg)), ("exec", lambda box: self.said.append(box.text()))):
+            p = mock.patch.object(library_move.QMessageBox, name, new)
             p.start()
             self.addCleanup(p.stop)
 
@@ -204,8 +203,9 @@ class AskTests(unittest.TestCase):
         self.is_at(self.old)
 
     def test_a_place_inside_the_library(self):
-        self.win.library_move.start(self.old + "/in", True)
-        self.assertEqual((len(self.said), self.win.library_move.moving), (1, None))
+        self.new = self.old + "/in"
+        self.start()
+        self.assertEqual((len(self.said), os.path.exists(self.new)), (1, False))
         self.is_at(self.old)
 
     def test_what_it_says(self):

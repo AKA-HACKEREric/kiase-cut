@@ -134,6 +134,11 @@ class History:
         self.store.live, self.store.blobs = {}, {}       # (the project's clips are no longer those of the last scan)
         self._now = (self.version, snapshot)             # (what the project is now)
 
+    def texts(self):
+        """Every stored snapshot as JSON text, each once."""
+        states = [s for _l, s, *_rest in (*self.undo_stack, *self.redo_stack)]
+        return [s if isinstance(s, str) else s.text() for s in {id(s): s for s in states}.values()]
+
     def rewrite(self, fn):
         """Apply fn(text) -> text to every stored snapshot, as JSON text (media files that were renamed)."""
         done = {}
