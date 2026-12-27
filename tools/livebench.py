@@ -7,11 +7,15 @@ how many new pictures OBS gets.
         --editing on|off|both   在 OBS 顯示編輯畫面 (both: one after the other)
         --real                  click with the real pointer (Windows; it moves about, only over this window), not with events of Qt's
         --behind                the window is seen, but is not the one in front (Windows gives that one more of the card)
+        --yield-fps 8           pictures a second of the preview while it holds back for OBS, in place of the program's own (a trial)
+        --work 120              so many seconds of ordinary work: clicks, drags that are kept, undo, pauses (--parts work)
         --still                 the preview does not run by itself (a trial: what it costs the clicks)
         --parts clicks,drags    only these
         --hand 30               at the end the user clicks about for that many seconds
         --set FILE              settings to start with, {"KiaseCut": {name: value}, "KiaseLive": {...}} (the user's own are not read)
         --out FILE              everything that was measured, as JSON
+
+DO NOT RUN IT WHILE OBS IS LIVE: the frame of what is selected, and what is dragged, are seen in OBS's picture (see below).
 
 The window is the real one, started as the program starts it, on a screen, in the tests' home. The project's folder is copied first and
 only the copy is opened. OBS is only listened to; but while this window stands in for the editor, its helpers hear it as they would the
@@ -63,6 +67,7 @@ class Log:
     def __init__(self):
         self.spans, self.pings, self.gil, self.lock, self.gpu, self.obs = [], [], [], [], [], []
         self.phases, self.clicks, self.pictures, self.paints, self.front = [], [], [], [], []
+        self.pace, self.held = [], []      # what the helpers said: (when, who, wanted, drawn); (when, whether the preview holds back)
         self.calls = collections.Counter()
 
     def span(self, start, what, least=LONG_S):
@@ -148,6 +153,28 @@ def wrap_window(LiveWindow):
         for name in names:
             if name in vars(owner) or name not in ("paintEvent",) and hasattr(owner, name):
                 timed(owner, name)
+
+
+def wrap_pace(fps):
+    """What the helpers say of OBS (nothing in a program of before that), and how often the preview is drawn meanwhile."""
+    try:
+        from kiaselive import pace
+    except ImportError:
+        return
+    real = pace.Judge.hear
+
+    @functools.wraps(real)
+    def hear(judge, who, wanted, drawn, at):
+        log.pace.append((now(), who, wanted, drawn))
+        return real(judge, who, wanted, drawn, at)
+    pace.Judge.hear = hear
+    if fps:
+        from kiasecut.ui import player
+
+        def rest(worker, began, _share):
+            if worker.yields:
+                worker.rest_until = began + 1 / fps
+        player.Worker._rest = rest
 
 
 def beat(stop):
@@ -258,6 +285,7 @@ class Driver:
             QCoreApplication.postEvent(self.door, QEvent(QEvent.User))
             self.took.wait(30)
             log.pings.append((start, now()))
+            log.held.append((start, bool(getattr(self.win.player.worker, "yields", False))))
             if self.mine and sys.platform == "win32":
                 log.front.append((start, ctypes.windll.user32.GetForegroundWindow() == self.mine))
             time.sleep(0.004)
@@ -422,6 +450,8 @@ class Driver:
         self.phase(f"{tag}: nothing done, a layer selected")
         time.sleep(3)
         self.over()
+        if "work" in self.args.parts:
+            self.work(tag, rows, points)
         if "drags" not in self.args.parts:
             return
         for cid, at in list(points.items())[:3]:
@@ -434,6 +464,32 @@ class Driver:
             for _ in range(3):
                 self.ask(lambda: self.win.timeline.select(None))
                 self.drag(empty, f"{tag}: rubber band", far=300)
+
+    def work(self, tag, rows, points):
+        """As someone goes about it: every edit is kept and written to the file, which the helper reads again."""
+        self.phase(f"{tag}: ordinary work")
+        end, spots = now() + self.args.work, list(points.items())
+        while now() < end:
+            cid, at = self.random.choice(rows)
+            self.click(self.win.layers.list.viewport(), at, "list", cid)
+            time.sleep(self.random.uniform(0.3, 2.5))
+            if spots and self.random.random() < 0.6:
+                cid, at = self.random.choice(spots)
+                self.ask(lambda cid=cid: self.win.timeline.select(self.clip(cid)))
+                self.pull(at, self.random.uniform(-120, 120), self.random.uniform(-60, 60))
+                time.sleep(self.random.uniform(0.5, 3))
+                self.ask(self.win.do_undo)
+                time.sleep(self.random.uniform(0.3, 1.5))
+        self.over()
+
+    def pull(self, at, dx, dy, steps=40):
+        from PySide6.QtGui import QMouseEvent
+        pv = self.win.preview
+        self.mouse(pv, QMouseEvent.MouseButtonPress, at)
+        for k in range(1, steps + 1):
+            time.sleep(1 / 60)
+            self.mouse(pv, QMouseEvent.MouseMove, (at[0] + dx * k / steps, at[1] + dy * k / steps))
+        self.mouse(pv, QMouseEvent.MouseButtonRelease, (at[0] + dx, at[1] + dy), held=False)
 
     def clip(self, cid):
         return next((c for t in self.win.container()["tracks"] for c in t["clips"] if c["id"] == cid), None)
@@ -549,6 +605,11 @@ def told(name, a, b):
     front = [r[1] for r in log.front if a <= r[0] < b]
     if front:
         line.append(f"  in front           {100 * sum(front) / len(front):.0f} % of the time")
+    held = [r[1] for r in log.held if a <= r[0] < b]
+    said = [r for r in log.pace if a <= r[0] < b]
+    if said:
+        behind = sum(r[3] < 0.9 * r[2] for r in said)
+        line.append(f"  held back for OBS  {100 * sum(held) / max(1, len(held)):.0f} % of the time; OBS got less than 9 of 10 frames in {behind} of {len(said)} half seconds")
     card = [r for r in log.gpu if a <= r[0] < b]
     if card:
         line.append(f"  card               {statistics.mean(r[1] for r in card):.0f} % busy, encoder {statistics.mean(r[2] for r in card):.0f} %")
@@ -580,6 +641,8 @@ def main():
     ap.add_argument("--real", action="store_true")
     ap.add_argument("--behind", action="store_true")
     ap.add_argument("--still", action="store_true")
+    ap.add_argument("--yield-fps", type=float, default=0)
+    ap.add_argument("--work", type=float, default=60)
     ap.add_argument("--parts", default="clicks,drags")
     ap.add_argument("--hand", type=float, default=0)
     ap.add_argument("--warm", type=float, default=10)
@@ -611,6 +674,8 @@ def main():
         (k for k, c in comps.items() if c.get("static")), key=lambda k: sum(len(t["clips"]) for t in comps[k]["tracks"]), default="bench")
     ask = {"project": path, "scene": scene, "name": "bench", "width": head.width if head else 1920, "height": head.height if head else 1080,
            "fps": head.fps_num / head.fps_den if head else 60.0, "obs": found[mine][1] if mine is not None else 0}
+    if found:
+        print("OBS is open. Not while it is live: what is selected and dragged here is seen in its picture.\n直播中不要跑：這裡選取和拖曳的東西會出現在 OBS 的畫面裡。", flush=True)
     print(f"{args.label or 'run'}: a copy of {original}\n  scene {scene}, {ask['width']}x{ask['height']}, {ask['fps']:g} fps; "
           f"{len(found)} sources of an OBS{'' if found else ' (none is open)'}", flush=True)
 
@@ -629,6 +694,7 @@ def main():
     from kiasecut.ui import main_window
     from kiaselive.window import LiveWindow
     wrap_window(LiveWindow)
+    wrap_pace(args.yield_fps)
     main_window.QApplication = make_app(main_window.QApplication)
     stop, made = threading.Event(), []
 
