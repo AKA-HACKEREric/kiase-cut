@@ -11,6 +11,8 @@ how many new pictures OBS gets.
         --work 120              so many seconds of ordinary work: clicks, drags that are kept, undo, pauses (--parts work)
         --still                 the preview does not run by itself (a trial: what it costs the clicks)
         --parts clicks,drags    only these
+        --same-file             the editor opens and writes the very file OBS reads, so that every edit is seen there. Only for a project in
+                                the folder for temporary files: a copy already
         --hand 30               at the end the user clicks about for that many seconds
         --set FILE              settings to start with, {"KiaseCut": {name: value}, "KiaseLive": {...}} (the user's own are not read)
         --out FILE              everything that was measured, as JSON
@@ -67,7 +69,7 @@ class Log:
     def __init__(self):
         self.spans, self.pings, self.gil, self.lock, self.gpu, self.obs = [], [], [], [], [], []
         self.phases, self.clicks, self.pictures, self.paints, self.front = [], [], [], [], []
-        self.pace, self.held = [], []      # what the helpers said: (when, who, wanted, drawn); (when, whether the preview holds back)
+        self.pace, self.held = [], []      # what the helpers said: (when, who, wanted, drawn); (when, how far the preview holds back: set_yields)
         self.calls = collections.Counter()
 
     def span(self, start, what, least=LONG_S):
@@ -171,7 +173,7 @@ def wrap_pace(fps):
     if fps:
         from kiasecut.ui import player
 
-        def rest(worker, began, _share):
+        def rest(worker, began, dragged=False):
             if worker.yields:
                 worker.rest_until = began + 1 / fps
         player.Worker._rest = rest
@@ -285,7 +287,7 @@ class Driver:
             QCoreApplication.postEvent(self.door, QEvent(QEvent.User))
             self.took.wait(30)
             log.pings.append((start, now()))
-            log.held.append((start, bool(getattr(self.win.player.worker, "yields", False))))
+            log.held.append((start, getattr(self.win.player.worker, "yields", None) or None))
             if self.mine and sys.platform == "win32":
                 log.front.append((start, ctypes.windll.user32.GetForegroundWindow() == self.mine))
             time.sleep(0.004)
@@ -609,7 +611,8 @@ def told(name, a, b):
     said = [r for r in log.pace if a <= r[0] < b]
     if said:
         behind = sum(r[3] < 0.9 * r[2] for r in said)
-        line.append(f"  held back for OBS  {100 * sum(held) / max(1, len(held)):.0f} % of the time; OBS got less than 9 of 10 frames in {behind} of {len(said)} half seconds")
+        ways = collections.Counter(str(h) for h in held if h)
+        line.append(f"  held back for OBS  {100 * sum(ways.values()) / max(1, len(held)):.0f} % of the time {dict(ways)}; OBS got less than 9 of 10 frames in {behind} of {len(said)} half seconds")
     card = [r for r in log.gpu if a <= r[0] < b]
     if card:
         line.append(f"  card               {statistics.mean(r[1] for r in card):.0f} % busy, encoder {statistics.mean(r[2] for r in card):.0f} %")
@@ -644,6 +647,7 @@ def main():
     ap.add_argument("--yield-fps", type=float, default=0)
     ap.add_argument("--work", type=float, default=60)
     ap.add_argument("--parts", default="clicks,drags")
+    ap.add_argument("--same-file", action="store_true")
     ap.add_argument("--hand", type=float, default=0)
     ap.add_argument("--warm", type=float, default=10)
     ap.add_argument("--set", dest="given")
@@ -665,8 +669,14 @@ def main():
         before = hashlib.sha256(fh.read()).hexdigest()
 
     home = os.environ[HOME]
-    folder = os.path.join(home, "live", os.path.basename(os.path.dirname(original)))
-    shutil.copytree(os.path.dirname(original), folder)
+    if args.same_file:
+        import tempfile
+        if not os.path.realpath(original).lower().startswith(os.path.realpath(tempfile.gettempdir()).lower() + os.sep):
+            sys.exit("--same-file writes the project: only one in the folder for temporary files")
+        folder = os.path.dirname(original)
+    else:
+        folder = os.path.join(home, "live", os.path.basename(os.path.dirname(original)))
+        shutil.copytree(os.path.dirname(original), folder)
     path = os.path.join(folder, os.path.basename(original))
     from kiasecut import project
     comps = project.load(path)["compounds"]
@@ -676,7 +686,7 @@ def main():
            "fps": head.fps_num / head.fps_den if head else 60.0, "obs": found[mine][1] if mine is not None else 0}
     if found:
         print("OBS is open. Not while it is live: what is selected and dragged here is seen in its picture.\n直播中不要跑：這裡選取和拖曳的東西會出現在 OBS 的畫面裡。", flush=True)
-    print(f"{args.label or 'run'}: a copy of {original}\n  scene {scene}, {ask['width']}x{ask['height']}, {ask['fps']:g} fps; "
+    print(f"{args.label or 'run'}: {'' if args.same_file else 'a copy of '}{original}\n  scene {scene}, {ask['width']}x{ask['height']}, {ask['fps']:g} fps; "
           f"{len(found)} sources of an OBS{'' if found else ' (none is open)'}", flush=True)
 
     from PySide6.QtCore import QSettings
@@ -725,8 +735,10 @@ def main():
         card.kill()
     print(f"\n  the preview shows the card's own textures: {sharedgl.ENABLED}")
     report()
+    if args.same_file:
+        print("\n  (the project was worked on where it is)")
     with open(original, "rb") as fh:
-        print("\n  the original project is", "as it was" if hashlib.sha256(fh.read()).hexdigest() == before else "NOT AS IT WAS")
+        args.same_file or print("\n  the original project is", "as it was" if hashlib.sha256(fh.read()).hexdigest() == before else "NOT AS IT WAS")
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             json.dump({"label": args.label, "scene": scene, "sources": len(found), "textures": sharedgl.ENABLED, **vars(log)}, fh)
