@@ -1,22 +1,23 @@
-"""The user's Library copied into another folder (設定 → Library 位置): nothing that is there already is replaced without having been asked about.
+"""The user's Library copied into another folder (設定 → Library 位置). Nothing in either folder is ever replaced or removed here.
 
 Clips follow the Library by relative path, so a file keeps its name - and one of that name in the new folder is in its way. Move.check()
-lists those before anything is written, Move.answer() takes what the user says of each, Move.copy() does it, and gives back what turned
-up in the new folder meanwhile: to be asked about as well, and copy() again. All but answer() are for a worker thread.
+lists those before anything is written; Move.keep() notes that the user knows them to stay as they are; Move.copy() copies the rest, and
+gives back what turned up in the new folder meanwhile, left alone too. check() and copy() are for a worker thread.
 
-Two files are the same - no question, and the one there stays - when their size and time are (library._same_file, as for imports), or
-when their size is and every byte is (a copy that did not keep the time: a cloud folder, the presets every new Library starts with)."""
-import filecmp
+Files whose content is the same, byte for byte, are not in each other's way: the one there stays, and nobody is asked."""
 import os
 
 from . import library, userlib
 
-REPLACE, KEEP = "replace", "keep"
-_SAME = "same"
+CHUNK = 1 << 20
+
+
+class Stopped(Exception):
+    """check() was told to stop."""
 
 
 def _stamp(path):
-    """What tells whether a file is still the one that was looked at (a link that leads nowhere: the link's own)."""
+    """(size, time in ns) of a file (a link that leads nowhere: the link's own)."""
     try:
         st = os.stat(path)
     except FileNotFoundError:
@@ -24,30 +25,20 @@ def _stamp(path):
     return st.st_size, st.st_mtime_ns
 
 
-def _same(a, b):
-    try:
-        return library._same_file(a, b) or os.path.getsize(a) == os.path.getsize(b) and filecmp.cmp(a, b, shallow=False)
-    except FileNotFoundError:                            # (a link that leads nowhere)
-        return False
-
-
 class Clash:
-    """Something of the old Library whose place in the new folder is taken. ours, theirs: (size, time in ns), None for a folder - a file
-    in the way of a folder, or a folder in the way of a file, can only stay (nothing below that folder is copied then)."""
+    """Something of the old Library whose place in the new folder is taken. ours, theirs: (size, time in ns), None for a folder - with a
+    file in the way of a folder, nothing below that folder is copied."""
 
     def __init__(self, rel, ours, theirs):
         self.rel, self.ours, self.theirs = rel, ours, theirs
 
-    @property
-    def replaceable(self):
-        return self.ours is not None and self.theirs is not None
-
 
 class Move:
-    def __init__(self, old, new, trash):
-        """trash(path): puts a file that is replaced away, or raises OSError (then the copying ends there, and the file stays)."""
-        self.old, self.new, self.trash = old, new, trash
-        self.settled = {}                                # {relative path: (REPLACE, KEEP or _SAME, the stamp of the file there it was said of)}
+    def __init__(self, old, new):
+        self.old, self.new = old, new
+        self.stop = False                                # (set from the window's thread: check() raises Stopped)
+        self.kept = set()                                # the relative paths the user knows of
+        self.same = {}                                   # {relative path: the stamp of the file there that was found to be the same}
 
     def check(self):
         """The clashes there are; writes nothing."""
@@ -55,13 +46,11 @@ class Move:
         self._folder("", False, out)
         return out
 
-    def answer(self, answers):
-        """answers: [(clash, REPLACE or KEEP)]"""
-        for clash, what in answers:
-            self.settled[clash.rel] = (what if clash.replaceable else KEEP, clash.theirs)
+    def keep(self, clashes):
+        self.kept |= {clash.rel for clash in clashes}
 
     def copy(self):
-        """Copy what is not there yet and replace what was said to be; the clashes nothing was said of, which were left alone."""
+        """Copy what is not there yet; the clashes that are not among those kept."""
         out = []
         os.makedirs(self.new, exist_ok=True)
         self._folder("", True, out)
@@ -71,6 +60,8 @@ class Move:
         with os.scandir(os.path.join(self.old, rel)) as found:
             entries = sorted(found, key=lambda e: e.name)
         for e in entries:
+            if self.stop:
+                raise Stopped()
             r = f"{rel}/{e.name}" if rel else e.name
             if r == userlib.INDEX:                       # (what was found out about the files, by their full paths: no use elsewhere)
                 continue
@@ -82,7 +73,7 @@ class Move:
                 os.makedirs(dst, exist_ok=True)
             if os.path.isdir(dst):
                 self._folder(r, write, out)
-            elif os.path.lexists(dst) and r not in self.settled:
+            elif os.path.lexists(dst) and r not in self.kept:
                 out.append(Clash(r, None, _stamp(dst)))
 
     def _file(self, src, dst, rel, write, out):
@@ -94,29 +85,30 @@ class Move:
                 return
             except FileExistsError:                      # (it came while ours was being copied)
                 pass
-        what, of = self.settled.get(rel, ("", None))
-        if what == KEEP:
+        if rel in self.kept:
             return
         there = None if os.path.isdir(dst) else _stamp(dst)
-        if what and there == of:
-            if what == _SAME or not write or self._replace(src, dst, there):
+        if there is not None:
+            if self.same.get(rel) == there:              # (compared a moment ago)
                 return
-            there = None if os.path.isdir(dst) else _stamp(dst)
-        if there is not None and _same(src, dst):
-            self.settled[rel] = (_SAME, there)
-            return
-        self.settled.pop(rel, None)                      # (what was said was said of another file)
+            if self._equal(src, dst):
+                self.same[rel] = there
+                return
         out.append(Clash(rel, _stamp(src), there))
 
-    def _replace(self, src, dst, there):
-        """Whether src took the place of dst; not when dst is another file by the time the copy is ready."""
-        def put_away():
-            if os.path.isdir(dst) or _stamp(dst) != there:
-                raise FileExistsError(dst)
-            self.trash(dst)
-
+    def _equal(self, a, b):
+        """Whether two files hold the same, byte for byte."""
         try:
-            library.copy_new(src, dst, put_away)
-        except FileExistsError:
+            if os.path.getsize(a) != os.path.getsize(b):
+                return False
+            with open(a, "rb") as fa, open(b, "rb") as fb:
+                while True:
+                    if self.stop:
+                        raise Stopped()
+                    x, y = fa.read(CHUNK), fb.read(CHUNK)
+                    if x != y:
+                        return False
+                    if not x:
+                        return True
+        except FileNotFoundError:                        # (a link that leads nowhere)
             return False
-        return True

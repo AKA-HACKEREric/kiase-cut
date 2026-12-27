@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -13,10 +14,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QEventLoop, QSettings, QTimer  # noqa: E402
 QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, tempfile.mkdtemp())
 QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, tempfile.mkdtemp())
-from PySide6.QtWidgets import QApplication, QDialogButtonBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QProgressDialog, QPushButton  # noqa: E402
 
 from kiasecut import library, project  # noqa: E402
-from kiasecut.librarymove import KEEP, REPLACE, Clash  # noqa: E402
+from kiasecut.librarymove import Clash  # noqa: E402
 from kiasecut.ui import library_move  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
@@ -82,16 +83,12 @@ class AskTests(unittest.TestCase):
         self.assertTrue(win.apply_library_root(self.old))
         self.put(self.old, "ours")
         self.put(self.new, "the one there")
-        self.asked, self.trashed, self.said = [], [], []
-        for owner, name, new in ((library_move, "trash", self.trash), (library_move.QMessageBox, "critical", lambda _w, _t, msg: self.said.append(msg)),
+        self.asked, self.said = [], []
+        for owner, name, new in ((library_move.QMessageBox, "critical", lambda _w, _t, msg: self.said.append(msg)),
                                  (library_move.QMessageBox, "warning", lambda _w, _t, msg: self.said.append(msg))):
             p = mock.patch.object(owner, name, new)
             p.start()
             self.addCleanup(p.stop)
-
-    def trash(self, path):
-        self.trashed.append(self.read(path))
-        os.remove(path)
 
     def put(self, root, words, name="ding.wav"):
         os.makedirs(root + "/sounds", exist_ok=True)
@@ -106,18 +103,12 @@ class AskTests(unittest.TestCase):
         return self.read(f"{self.new}/sounds/{name}")
 
     def answering(self, *whats):
-        """The question is answered with these, one after the other: said to all of its files (None: 取消)."""
+        """The question is answered with these, one after the other (True: go on, False: 取消)."""
         whats = list(whats)
 
         def run(dlg):
-            self.assertFalse(dlg.go.isEnabled())
-            self.asked.append([it.text(0) for _c, it in dlg.rows])
-            what = whats.pop(0)
-            if what is None:
-                QTimer.singleShot(0, dlg.buttons.button(QDialogButtonBox.Cancel).click)
-            else:
-                dlg.say_all(what)
-                QTimer.singleShot(0, dlg.go.click)
+            self.asked.append([dlg.list.topLevelItem(i).text(0) for i in range(dlg.list.topLevelItemCount())])
+            QTimer.singleShot(0, (dlg.go if whats.pop(0) else dlg.no).click)
             return library_move.QDialog.exec(dlg)
         p = mock.patch.object(library_move.ClashDialog, "exec", run)
         p.start()
@@ -131,62 +122,71 @@ class AskTests(unittest.TestCase):
     def is_at(self, root):
         self.assertEqual((library.slash(self.win.ulib.root), str(self.win.settings().value("library_dir"))), (root, root))
 
-    def test_replaced(self):
-        self.answering(REPLACE)
-        self.start()
-        self.assertEqual((self.asked, self.there(), self.trashed), ([["sounds/ding.wav"]], "ours", ["the one there"]))
-        self.is_at(self.new)
+    def tree(self, root):
+        """{relative path: what is in it} of a folder (without the index the program keeps for itself)."""
+        return {library.slash(os.path.relpath(os.path.join(d, n), root)): self.read(os.path.join(d, n))
+                for d, _dirs, names in os.walk(root) for n in names if n.endswith(".wav")}
 
     def test_kept_and_the_clips_use_it(self):
+        """What was not copied stays in the old folder, as does the rest of it."""
+        self.put(self.old, "only ours", "other.wav")
         p = project.new(320, 180, 10)
         library.place_item(p, {"name": "ding.wav", "path": self.old + "/sounds/ding.wav", "folder": None, "kind": "audio", "duration_us": 1_000_000}, None, 0)
         project.refresh_duration(p)
         self.win.set_project(p)
-        self.answering(KEEP)
+        self.answering(True)
         self.start()
-        self.assertEqual((self.there(), self.trashed), ("the one there", []))
+        self.assertEqual(self.asked, [["sounds/ding.wav"]])
+        self.assertEqual(self.tree(self.new), {"sounds/ding.wav": "the one there", "sounds/other.wav": "only ours"})
+        self.assertEqual(self.tree(self.old), {"sounds/ding.wav": "ours", "sounds/other.wav": "only ours"})
         self.is_at(self.new)
         self.assertEqual([c["media"]["path"] for c in project.all_clips(self.win.proj)], [self.new + "/sounds/ding.wav"])
 
     def test_cancelled(self):
         self.put(self.old, "only ours", "other.wav")
-        self.answering(None)
+        self.answering(False)
         self.start()
-        self.assertEqual((self.there(), self.trashed, os.listdir(self.new + "/sounds")), ("the one there", [], ["ding.wav"]))
-        self.assertEqual(os.listdir(self.new), ["sounds"])
+        self.assertEqual((self.there(), os.listdir(self.new), os.listdir(self.new + "/sounds")), ("the one there", ["sounds"], ["ding.wav"]))
+        self.is_at(self.old)
+
+    def test_the_check_is_cancelled(self):
+        """取消 while the files are compared: nothing is asked and nothing written."""
+        self.put(self.old, "only ours", "other.wav")
+        self.answering()
+
+        def check(move):
+            end = time.monotonic() + 10
+            while not move.stop and time.monotonic() < end:
+                time.sleep(0.01)
+            return real(move)
+        real = library_move.Move.check
+        QTimer.singleShot(200, lambda: [d.findChild(QPushButton).click() for d in self.win.findChildren(QProgressDialog)])      # (it comes up after some seconds)
+        with mock.patch.object(library_move.Move, "check", check):
+            self.start()
+        self.assertEqual((self.asked, self.said, os.listdir(self.new + "/sounds")), ([], [], ["ding.wav"]))
         self.is_at(self.old)
 
     def test_one_that_turns_up_later(self):
-        """Asked about as well; 取消 then leaves the Library where it was."""
+        """Left alone and told; the Library moves only when the user says so."""
         self.put(self.old, "ours", "late.wav")
         real = library_move.Move.copy
 
         def copy(move):
-            if len(self.asked) == 1:
-                self.put(self.new, "came later", "late.wav")
+            self.put(self.new, "came later", "late.wav")
             return real(move)
-        for second in (None, KEEP):
-            with self.subTest(second), mock.patch.object(library_move.Move, "copy", copy):
+        for go in (False, True):
+            with self.subTest(go), mock.patch.object(library_move.Move, "copy", copy):
                 self.asked.clear()
-                self.answering(REPLACE, second)
+                self.answering(True, go)
                 self.start()
-                self.assertEqual(self.asked[1:], [["sounds/late.wav"]])
-                self.assertEqual((self.there(), self.there("late.wav")), ("ours", "came later"))
-                self.is_at(self.new if second else self.old)
+                self.assertEqual(self.asked, [["sounds/ding.wav"], ["sounds/late.wav"]])
+                self.assertEqual((self.there(), self.there("late.wav")), ("the one there", "came later"))
+                self.is_at(self.new if go else self.old)
                 os.remove(self.new + "/sounds/late.wav")
-                self.put(self.new, "the one there")
-
-    def test_no_trash_there(self):
-        self.answering(REPLACE)
-        with mock.patch.object(library_move, "trash", mock.Mock(side_effect=OSError("no trash"))):
-            self.start()
-        self.assertEqual((self.there(), len(self.said)), ("the one there", 1))
-        self.assertIn("no trash", self.said[0])
-        self.is_at(self.old)
 
     def test_cancelled_with_the_settings_still_open(self):
         """套用, 取消 in the question, then 確定: the dialog does not take the new folder for the Library (it would go there without copying)."""
-        self.answering(None)
+        self.answering(False)
         applied = []
 
         def settings(dlg):
@@ -208,25 +208,19 @@ class AskTests(unittest.TestCase):
         self.assertEqual((len(self.said), self.win.library_move.moving), (1, None))
         self.is_at(self.old)
 
-    def test_the_list(self):
-        """Every file has to have its answer; a file against a folder can only stay."""
-        both, folder = Clash("a.mp4", (2048, 0), (100, 0)), Clash("b", None, (100, 0))
-        dlg = library_move.ClashDialog(self.win, [both, folder, Clash("c.mp4", (1, 0), (2, 0))])
-        self.addCleanup(dlg.deleteLater)
-        rows = [it for _c, it in dlg.rows]
-        self.assertTrue(rows[0].text(1).startswith("2.0 KB"))
-        dlg.say(rows[0], REPLACE)
-        self.assertFalse(dlg.go.isEnabled())
-        dlg.say(rows[2], KEEP)
-        self.assertTrue(dlg.go.isEnabled())
-        self.assertEqual([what for _c, what in dlg.answers()], [REPLACE, KEEP, KEEP])
-        dlg.say_all(REPLACE)
-        self.assertEqual([what for _c, what in dlg.answers()], [REPLACE, KEEP, REPLACE])
-        with mock.patch.object(library_move.QMenu, "exec", autospec=True, side_effect=lambda menu, _at: menu.actions()[1].trigger()) as menu:
-            dlg.list.itemClicked.emit(rows[0], 3)
-            dlg.list.itemClicked.emit(rows[1], 3)                       # (nothing to choose)
-            dlg.list.itemClicked.emit(rows[2], 0)                       # (another column)
-        self.assertEqual((menu.call_count, dlg.answers()[0][1]), (1, KEEP))
+    def test_what_it_says(self):
+        def words(*clashes, late=False):
+            dlg = library_move.ClashDialog(self.win, clashes, late)
+            self.addCleanup(dlg.deleteLater)
+            return dlg, "".join(dlg.words)
+        file, folder = Clash("a.mp4", (2048, 0), (100, 0)), Clash("b", None, (100, 0))
+        dlg, said = words(file)
+        self.assertTrue(dlg.list.topLevelItem(0).text(1).startswith("2.0 KB"))
+        for part in ("程式不會動新位置的這些檔案", "先自己把新位置的檔案移走，再搬一次", "會改用新位置的那一份，內容可能不同"):
+            self.assertIn(part, said)
+        self.assertNotIn("會找不到檔案", said)
+        self.assertIn("會找不到檔案", words(file, folder)[1])
+        self.assertIn("它們會留在新位置", words(file, late=True)[1])
 
 
 if __name__ == "__main__":

@@ -115,7 +115,7 @@ library.shutil.copy2 = half
 """
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for name, what in (("import_copy", "library.import_copy({proj!r}, [{src!r}], {media!r})"), ("collect", "library.collect({{{src!r}: {dst!r}}})"),
-                           ("the Library moved", "from kiasecut import librarymove; librarymove.Move({old!r}, {media!r}, None).copy()")):
+                           ("the Library moved", "from kiasecut import librarymove; librarymove.Move({old!r}, {media!r}).copy()")):
             with self.subTest(name), tempfile.TemporaryDirectory() as d:
                 d = d.replace("\\", "/")
                 old, media = d + "/old", d + "/one/Media"
@@ -173,7 +173,7 @@ library.shutil.copy2 = half
         """The three ways a file gets into a folder: [(name, the copying)]."""
         src = f"{d}/{where}/big.mp4"
         return [("import_copy", lambda: library.import_copy(d + "/p", [src], media)), ("collect", lambda: library.collect({src: media + "/big.mp4"})),
-                ("the Library moved", lambda: librarymove.Move(f"{d}/{where}", media, None).copy())]
+                ("the Library moved", lambda: librarymove.Move(f"{d}/{where}", media).copy())]
 
     def test_a_part_file_of_the_user(self):
         """big.mp4.part is somebody's (a download that is not through): it stays as it is, whether the copy of big.mp4 works or not."""

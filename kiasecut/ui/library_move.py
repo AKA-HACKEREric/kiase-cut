@@ -1,28 +1,18 @@
 """設定 → Library 位置: the Library becomes another folder, its files copied there first when the user wants that (librarymove.py). What the
-new folder has under the same names is listed and asked about before anything is written (ClashDialog), and so is what turns up there while
-the files are being copied; a file that is replaced goes to the 資源回收筒. 取消 leaves the Library where it is.
+new folder has under the same names is listed before anything is written (ClashDialog): it stays as it is, or the Library does not move.
+No file of either folder is replaced or removed; the old folder keeps all of its own.
 """
 import datetime
 import os
 
-from PySide6.QtCore import QFile, QObject, Qt, Signal
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView, QLabel, QMenu, QMessageBox, QProgressDialog, QPushButton,
-                               QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHeaderView, QLabel, QMessageBox, QProgressDialog, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout)
 
 from .. import library, workspace
-from ..i18n import N_, tr
-from ..librarymove import KEEP, REPLACE, Move
+from ..i18n import tr
+from ..librarymove import Move, Stopped
 from . import closedwindows
-
-WORDS = {REPLACE: N_("取代"), KEEP: N_("保留新位置的")}
-UNSAID = N_("選擇…")
-WHAT = 3                                                     # the column of what is done with a file
-
-
-def trash(path):
-    """Into the 資源回收筒, never deleted for good. On the thread that copies: nothing is asked here."""
-    if not QFile.moveToTrash(path):
-        raise OSError(tr("無法移到資源回收筒，沒有取代：\n{path}").format(path=path))
 
 
 def about(stamp):
@@ -49,41 +39,56 @@ class LibraryMove(QObject):
             QMessageBox.warning(self.win, "Library", tr("新的位置不能放在目前的 Library 資料夾裡面。"))
             self._stay()
         elif copy and old and os.path.isdir(old):
-            move = Move(old, new, trash)
-            self._behind(tr("檢查新位置…"), move.check, lambda clashes: self._go_on(move, clashes, False))
+            self._check(Move(old, new))
         else:
             self.win.run_task(tr("複製 Library"), lambda _progress: None, lambda _r: self._moved(new), self._failed)
 
-    def _behind(self, words, work, then):
-        """work() on a thread, words shown meanwhile; then(its result)."""
-        prog = QProgressDialog(words, None, 0, 0, self.win)
+    def _check(self, move):
+        def work():
+            try:
+                return move.check()
+            except Stopped:
+                return None
+
+        def then(clashes):
+            if move.stop or clashes and not self._agreed(clashes, False):
+                self._stay()
+                return
+            move.keep(clashes)
+            self._behind(tr("複製 Library…"), move.copy, lambda late: self._copied(move, late))
+        self._behind(tr("檢查新位置…"), work, then, lambda: setattr(move, "stop", True))      # (files are read whole: that may take a while)
+
+    def _copied(self, move, late):
+        if late and not self._agreed(late, True):
+            self._stay()
+            self.win.statusBar().showMessage(tr("Library 沒有搬；已經複製的檔案留在新位置"), 8000)
+            return
+        self._moved(move.new)
+
+    def _agreed(self, clashes, late):
+        return closedwindows.answer(ClashDialog(QApplication.activeModalWidget() or self.win, clashes, late), lambda _dlg: True) or False
+
+    def _behind(self, words, work, then, stop=None):
+        """work() on a thread, words shown meanwhile (with a 取消 that calls stop); then(its result)."""
+        prog = QProgressDialog(words, tr("取消") if stop else None, 0, 0, self.win)
         prog.setWindowModality(Qt.WindowModal)
         prog.setMinimumDuration(0)
+        if stop:
+            prog.canceled.connect(stop)
+
+        def over():
+            if stop:
+                prog.canceled.disconnect(stop)               # (closing it says canceled too)
+            prog.close()
 
         def done(result):
-            prog.close()
+            over()
             then(result)
 
         def failed(msg):
-            prog.close()
+            over()
             self._failed(msg)
         self.win.run_task(tr("複製 Library"), lambda _progress: work(), done, failed)
-
-    def _go_on(self, move, clashes, copied):
-        """clashes: what is in the way; copied: the rest is there already."""
-        if clashes:
-            dlg = ClashDialog(QApplication.activeModalWidget() or self.win, clashes, copied)
-            answers = closedwindows.answer(dlg, ClashDialog.answers)
-            if answers is None:
-                self._stay()
-                if copied:
-                    self.win.statusBar().showMessage(tr("Library 沒有搬；已經複製的檔案留在新位置"), 8000)
-                return
-            move.answer(answers)
-        elif copied:
-            self._moved(move.new)
-            return
-        self._behind(tr("複製 Library…"), move.copy, lambda more: self._go_on(move, more, True))
 
     def _moved(self, new):
         win, self.moving = self.win, None
@@ -107,83 +112,42 @@ class LibraryMove(QObject):
 
 
 class ClashDialog(QDialog):
-    """The files that are in the way, each with what is to be done with it: nothing is chosen beforehand, and 開始複製 waits until every one
-    has its answer (全部取代 / 全部保留 give it to all of them)."""
+    """The files that are in the way, and what becomes of them. late: they turned up while the others were copied, which is done."""
 
     def __init__(self, parent, clashes, late=False):
         super().__init__(parent)
         self.setWindowTitle(tr("複製 Library"))
-        self.resize(860, 420)
+        self.resize(780, 460)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel((tr("複製的時候，新位置多了 {n} 個同名的檔案") if late else tr("新位置已經有 {n} 個同名的檔案")).format(n=len(clashes))))
+        head = tr("複製的時候，新位置多了 {n} 個同名的檔案") if late else tr("新位置已經有 {n} 個同名、內容不同的檔案")
+        self.words = [head.format(n=len(clashes)),
+                      tr("程式不會動新位置的這些檔案，目前 Library 的同名檔案也不會複製過去。想換掉的話，先自己把新位置的檔案移走，再搬一次。"),
+                      tr("用到這些檔案的片段會改用新位置的那一份，內容可能不同。")]
+        if any(clash.ours is None or clash.theirs is None for clash in clashes):
+            self.words.append(tr("一邊是檔案、一邊是資料夾的，目前 Library 的那一個（連同裡面的檔案）不會複製過去，用到它的片段會找不到檔案。"))
+        if late:
+            self.words.append(tr("其他檔案已經複製好了；不搬的話，它們會留在新位置。"))
         self.list = QTreeWidget()
-        self.list.setHeaderLabels([tr("檔案"), tr("目前的 Library"), tr("新位置"), tr("處理")])
+        self.list.setHeaderLabels([tr("檔案"), tr("目前的 Library"), tr("新位置")])
         self.list.setRootIsDecorated(False)
         self.list.setUniformRowHeights(True)
         self.list.setTextElideMode(Qt.ElideMiddle)
-        head = self.list.header()
-        head.setStretchLastSection(False)
-        head.setSectionResizeMode(0, QHeaderView.Stretch)
-        self.rows = []
-        for clash in clashes:
-            it = QTreeWidgetItem([clash.rel, about(clash.ours), about(clash.theirs), ""])
-            it.setToolTip(0, clash.rel)
-            self.rows.append((clash, it))
-            self._say(it, None)
-            if not clash.replaceable:
-                self._say(it, KEEP)
-                it.setText(WHAT, tr(WORDS[KEEP]))            # (nothing to choose)
-                it.setToolTip(WHAT, tr("一邊是檔案、一邊是資料夾，不能取代；目前 Library 的這一個不會複製過去"))
-        self.list.addTopLevelItems([it for _clash, it in self.rows])
+        self.list.header().setStretchLastSection(False)
+        self.list.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        rows = [QTreeWidgetItem([clash.rel, about(clash.ours), about(clash.theirs)]) for clash in clashes]
+        for it in rows:
+            it.setToolTip(0, it.text(0))
+        self.list.addTopLevelItems(rows)
         for column in (1, 2):
             self.list.resizeColumnToContents(column)
-        self.list.setColumnWidth(WHAT, 24 + max(self.fontMetrics().horizontalAdvance(tr(w) + " ▾") for w in (*WORDS.values(), UNSAID)))
-        self.list.itemClicked.connect(lambda it, column: self._ask(it) if column == WHAT else None)
-        self.list.itemActivated.connect(lambda it, _column: self._ask(it))
+        labels = [QLabel(words, wordWrap=True) for words in self.words]
+        lay.addWidget(labels[0])
         lay.addWidget(self.list, 1)
-        row = QHBoxLayout()
-        for words, what in ((tr("全部取代"), REPLACE), (tr("全部保留新位置的"), KEEP)):
-            b = QPushButton(words)
-            b.setAutoDefault(False)
-            b.setEnabled(any(clash.replaceable for clash in clashes))
-            b.clicked.connect(lambda _on=False, what=what: self.say_all(what))
-            row.addWidget(b)
-        row.addStretch(1)
-        self.buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
-        self.buttons.button(QDialogButtonBox.Cancel).setText(tr("取消"))
-        self.go = self.buttons.addButton(tr("開始複製"), QDialogButtonBox.AcceptRole)
+        for label in labels[1:]:
+            lay.addWidget(label)
+        self.buttons = QDialogButtonBox()
+        self.go = self.buttons.addButton(tr("搬到新位置") if late else tr("保留新位置的，複製其他檔案"), QDialogButtonBox.AcceptRole)
+        self.no = self.buttons.addButton(tr("不搬") if late else tr("取消"), QDialogButtonBox.RejectRole)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        row.addWidget(self.buttons)
-        lay.addLayout(row)
-        self._ready()
-
-    def _say(self, it, what):
-        it.setData(WHAT, Qt.UserRole, what)
-        it.setText(WHAT, tr(WORDS.get(what, UNSAID)) + " ▾")
-
-    def _ready(self):
-        self.go.setEnabled(all(it.data(WHAT, Qt.UserRole) for _clash, it in self.rows))
-
-    def say(self, it, what):
-        self._say(it, what)
-        self._ready()
-
-    def say_all(self, what):
-        for clash, it in self.rows:
-            if clash.replaceable:
-                self._say(it, what)
-        self._ready()
-
-    def _ask(self, it):
-        if not next(clash for clash, i in self.rows if i is it).replaceable:
-            return
-        menu = QMenu(self)
-        for what, words in WORDS.items():
-            menu.addAction(tr(words), lambda what=what: self.say(it, what))
-        cell = self.list.visualRect(self.list.indexFromItem(it, WHAT))
-        menu.exec(self.list.viewport().mapToGlobal(cell.bottomLeft()))
-
-    def answers(self):
-        """[(clash, REPLACE or KEEP)]"""
-        return [(clash, it.data(WHAT, Qt.UserRole)) for clash, it in self.rows]
+        lay.addWidget(self.buttons)
