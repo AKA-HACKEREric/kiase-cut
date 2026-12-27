@@ -7,10 +7,13 @@ items are files, and renaming, moving or deleting here does the same to the file
 link files where they are; external_media() / collect() copy those into Media later. The
 first group of functions only edits the dicts; the second one also touches the disk. Both raise edit.EditError on bad input.
 """
+import contextlib
+import itertools
 import json
 import os
 import shutil
 import subprocess
+import tempfile
 import uuid
 
 from PIL import Image
@@ -385,28 +388,65 @@ def folder_dir(proj, root, folder_id):
     return mroot_of(root) + ("/" + rel if rel else "")
 
 
+def _numbered(name):
+    """name, "name (2).ext", "name (3).ext" …"""
+    yield name
+    stem, ext = os.path.splitext(name)
+    for n in itertools.count(2):
+        yield f"{stem} ({n}){ext}"
+
+
 def unique_name(directory, name):
     """name, or "name (2).ext" … when the folder already has it."""
-    if not os.path.exists(os.path.join(directory, name)):
-        return name
-    stem, ext = os.path.splitext(name)
-    n = 2
-    while os.path.exists(os.path.join(directory, f"{stem} ({n}){ext}")):
-        n += 1
-    return f"{stem} ({n}){ext}"
+    return next(n for n in _numbered(name) if not os.path.exists(os.path.join(directory, n)))
+
+
+@contextlib.contextmanager
+def _copied(src, folder):
+    """A copy of src (shutil.copy2) in folder, whole, under a name nobody else has, to be renamed: a copy that was cut off (the program ended
+    meanwhile) stood in Media like a whole one. If it comes to nothing, that file is removed, and only that one."""
+    fd, part = tempfile.mkstemp(dir=folder, prefix=".kc-", suffix=".part")
+    os.close(fd)
+    try:
+        shutil.copy2(src, part)
+        yield part
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(part)
+        raise
+
+
+def _rename_new(old, new):
+    """os.rename that never replaces a file: FileExistsError where there is one, whoever made it and however late."""
+    if os.name == "nt":
+        os.rename(old, new)                          # (Windows refuses by itself)
+        return
+    os.close(os.open(new, os.O_CREAT | os.O_EXCL | os.O_WRONLY))      # (the name is ours from here on)
+    try:
+        os.replace(old, new)
+    except OSError:
+        os.remove(new)
+        raise
 
 
 def copy_whole(src, dst):
-    """shutil.copy2, but under its name only once all of it is there: a copy that was cut off (the program ended meanwhile) stood in Media
-    like a whole one."""
-    part = os.fspath(dst) + ".part"
-    try:
-        shutil.copy2(src, part)
+    """Copy src to dst, or to "dst (2)" … if that name is taken by the time the copy is done (another copy, the user). Returns the path it
+    got: the one to use."""
+    folder, name = os.path.split(os.fspath(dst))
+    with _copied(src, folder) as part:
+        for n in _numbered(name):
+            got = os.path.join(folder, n)
+            try:
+                _rename_new(part, got)
+            except FileExistsError:
+                continue
+            return got
+
+
+def copy_over(src, dst):
+    """Copy src to dst in place of what is there: the Library moved to a folder that has one, whose files keep their names."""
+    with _copied(src, os.path.dirname(os.fspath(dst))) as part:
         os.replace(part, dst)
-    except OSError:
-        if os.path.exists(part):
-            os.remove(part)
-        raise
     return dst
 
 
@@ -427,9 +467,7 @@ def import_copy(root, files, dest_dir, progress=None):
             if os.path.exists(dst) and _same_file(src, dst):
                 out[src] = norm(dst)
             else:
-                dst = os.path.join(dest_dir, unique_name(dest_dir, name))
-                copy_whole(src, dst)
-                out[src] = norm(dst)
+                out[src] = norm(copy_whole(src, dst))
         if progress:
             progress((i + 1) / len(files))
     return out
@@ -728,8 +766,8 @@ def collect(plan, progress=None):
     for i, (src, dst) in enumerate(items):
         if os.path.exists(src):
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            if not os.path.exists(dst):
-                copy_whole(src, dst)
+            if not (os.path.exists(dst) and _same_file(src, dst)):
+                dst = slash(copy_whole(src, dst))        # (another name, if somebody took this one since the plan was made)
             done[src] = dst
         if progress:
             progress((i + 1) / len(items))

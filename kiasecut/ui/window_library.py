@@ -38,7 +38,7 @@ class LibraryWindow:
 
         def work(_progress):
             if prog is not None:
-                shutil.copytree(old, new, copy_function=library.copy_whole, dirs_exist_ok=True)
+                shutil.copytree(old, new, copy_function=library.copy_over, dirs_exist_ok=True)
 
         self.library_moving = new                        # (a second 套用 while it copies does not start it again)
 
