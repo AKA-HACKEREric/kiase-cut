@@ -93,7 +93,9 @@ def key_frame_gap(path, seconds=30):
         r = subprocess.run([_ffprobe(), "-v", "error", "-select_streams", "v:0", "-read_intervals", f"%+{seconds}",
                             "-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of", "csv=p=0", path],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
-        ts = sorted(float(x) for x in r.stdout.split() if x.replace(".", "", 1).replace("-", "", 1).isdigit())
+        # (one a line. A comma follows it where the frame has more to it that was not asked for, how it is to be turned, say, or an encoder's
+        # words in the first one: ffprobe 6.1 does so, and a turned file, all of whose frames have that, never got a proxy)
+        ts = sorted(float(x) for x in (line.partition(",")[0].strip() for line in r.stdout.splitlines()) if x.replace(".", "", 1).replace("-", "", 1).isdigit())
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     if len(ts) < 2:
@@ -115,9 +117,14 @@ def duration(path):
     return probe("-select_streams", "v:0", "-show_entries", "stream=duration") or probe("-show_entries", "format=duration")
 
 
+def wanted(inf):
+    """Whether the file (videoreader.info) gets a proxy if its key frames are far enough apart."""
+    return bool(inf and not inf.get("alpha") and inf["h"] >= MIN_LINES)
+
+
 def worth(inf, path):
     """Whether the file (videoreader.info) is worth a proxy."""
-    if not inf or inf.get("alpha") or inf["h"] < MIN_LINES:
+    if not wanted(inf):
         return False
     gap = key_frame_gap(path)
     return gap is not None and gap > GOP_S

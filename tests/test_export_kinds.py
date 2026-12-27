@@ -2,7 +2,7 @@
 engine there, as it is for most, and without: the colours are the file's own, computed here from the numbers put into it, and the first frame
 after a cut is like the ones after it. (The engine gave that one once: a file larger than the project it makes smaller in another way, and
 some versions of it show BT.2020 in the colours of BT.709 and a 10-bit file in whole range as noise.)
-(Skipped without ffmpeg or OpenGL; a kind ffmpeg cannot write here is skipped and named.)"""
+(Skipped without ffmpeg or OpenGL; a 10-bit kind ffmpeg cannot write here, without x265, is skipped and named.)"""
 import os
 import subprocess
 import sys
@@ -82,7 +82,8 @@ class Colours:
         for name in KINDS:
             path = self.kinds.get(name)
             if path is None:
-                with self.subTest(name):                 # (said by name: without x265 all of the 10-bit ones were gone, and nobody knew)
+                with self.subTest(name):                 # (every ffmpeg the program works with has x264. Said by name: without x265 all of the 10-bit ones were gone, and nobody knew)
+                    self.assertGreater(KINDS[name][1], 8, f"{name}: ffmpeg could not write it")
                     self.skipTest(f"not checked, this ffmpeg cannot write it: {name}")
                 continue
             proj = self.project([self.clip(0, path, 0, 4, 12), self.clip(1, path, 4, 4, 3)])
