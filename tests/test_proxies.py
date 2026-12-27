@@ -7,9 +7,13 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
 
 from kiasecut import framecount, proxies, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
@@ -72,9 +76,37 @@ class ProxyTests(unittest.TestCase):
         finally:
             proxies.enabled = True
 
+    def test_turned_and_mirrored_files_get_one(self):
+        """The right way up, each of its pictures the file's own (test_same_frame.py: every frame of them)."""
+        for name, how in (("turned", ["-display_rotation:v:0", "90"]), ("mirrored", ["-display_hflip:v:0"])):
+            path, folder = os.path.join(self.dir, name + ".mp4"), os.path.join(self.dir, "proxy " + name)
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", *how, "-i", self.src, "-c", "copy", path], check=True)
+            inf = videoreader.info(path)
+            w, h = proxies._size(inf)[1]
+            small, itself = videoreader.Readers(folder), videoreader.Readers()
+            self.addCleanup(small.close)
+            self.addCleanup(itself.close)
+            itself.lean = True                           # (from a stream, at a jump too)
+            small.get(path, 1_000_000, w, h)
+            self.wait()
+            with self.subTest(name):
+                self.assertEqual(len(os.listdir(folder)), 1)
+                for us in (0, 1_300_000, 7_000_000, 11_900_000):
+                    got = small.get(path, us, w, h)
+                    self.assertEqual((got.width(), got.height()), (w, h))
+                    self.assertTrue(small.through_proxy(path, w, h, us)[1])
+                    want = itself.get(path, us, w, h).scaled(w, h, mode=Qt.SmoothTransformation)
+                    self.assertLess(np.abs(pixels(got) - pixels(want)).mean(), 6, us)
+
+    def test_what_ffprobe_says_of_key_frames(self):
+        """With a comma after the time (6.1, for a frame that has more to it) and without."""
+        for said, gap in (("0.000000,\n4.000000\n8.000000\n", 4.0), ("0.000000,\n4.566667,\n", 4.566667), ("0.000000\r\n2.000000\r\n", 2.0),
+                          ("0.000000,\nN/A,\n", None), ("", None)):
+            with self.subTest(said), mock.patch.object(proxies.subprocess, "run", return_value=mock.Mock(stdout=said)):
+                self.assertEqual(proxies.key_frame_gap("x.mp4"), gap)
+
 
 def pixels(img):
-    import numpy as np
     return np.frombuffer(bytes(img.constBits()), np.uint8).reshape(img.height(), img.width(), 4)[..., :3].astype(np.int16)
 
 

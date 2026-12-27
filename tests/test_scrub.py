@@ -125,6 +125,13 @@ class ScrubTests(unittest.TestCase):
         with mock.patch.object(scrub, "read", side_effect=AssertionError("read again")):
             self.assertEqual(self.keys(folder), [0, 1_000_000, 2_000_000])
 
+    def test_the_times_of_a_turned_file(self):
+        """ffprobe 6.1 puts a comma after the time base of a stream that has more to it (how it is turned)."""
+        for comma in ("", ","):
+            said = f"packet,0,K__{comma}\npacket,1024,___{comma}\npacket,30720,K__{comma}\nstream,1/15360{comma}\nformat,0.000000\n"
+            with self.subTest(comma), mock.patch.object(scrub.subprocess, "run", return_value=mock.Mock(stdout=said)):
+                self.assertEqual(scrub.read("x.mp4"), [0, 2_000_000])
+
     def test_a_drag_shows_the_key_frame_before_and_keeps_it(self):
         self.keys()
         for yuv in (False, True):

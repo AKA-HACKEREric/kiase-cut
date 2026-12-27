@@ -93,7 +93,9 @@ def key_frame_gap(path, seconds=30):
         r = subprocess.run([_ffprobe(), "-v", "error", "-select_streams", "v:0", "-read_intervals", f"%+{seconds}",
                             "-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of", "csv=p=0", path],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
-        ts = sorted(float(x) for x in r.stdout.split() if x.replace(".", "", 1).replace("-", "", 1).isdigit())
+        # (one a line. A comma follows it where the frame has more to it that was not asked for, how it is to be turned, say, or an encoder's
+        # words in the first one: ffprobe 6.1 does so, and a turned file, all of whose frames have that, never got a proxy)
+        ts = sorted(float(x) for x in (line.partition(",")[0].strip() for line in r.stdout.splitlines()) if x.replace(".", "", 1).replace("-", "", 1).isdigit())
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     if len(ts) < 2:

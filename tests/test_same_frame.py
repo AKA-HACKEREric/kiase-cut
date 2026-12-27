@@ -179,7 +179,7 @@ class ProxyTests(Files):
     def folder(self, name):
         return os.path.join(self.dir, "proxies " + name)
 
-    def differing(self, name, whole):
+    def differing(self, name, whole, W=W, H=H):
         """[(the frame, which of the file's pictures the proxy has there, which the file itself)] where they are not the same."""
         path = self.files[name]
         inf, all_ = videoreader.info(path), pictures(path)
@@ -189,9 +189,12 @@ class ProxyTests(Files):
         for k in range(math.floor(all_[-1][0] * inf["fps"]) + 1):
             us = round((k + 0.5) * S / inf["fps"])
             self.assertEqual(small.through_proxy(path, W, H, us)[1], True, k)
-            a, b = which(small.get(path, us, W, H)), which(itself.get(path, us, W, H))
+            got, own = small.get(path, us, W, H), itself.get(path, us, W, H)
+            a, b = which(got), which(own)
             if a != b:
                 out.append((k, a, b))
+            self.assertEqual((got.width(), got.height()), (own.width(), own.height()))
+            self.assertLess(np.abs(np.frombuffer(got.data, np.uint8).astype(np.int16) - np.frombuffer(own.data, np.uint8)).mean(), 6, f"{name}, frame {k}: not that way up")
         self.assertEqual(bool(small.proxied), whole)
         return out
 
@@ -209,6 +212,21 @@ class ProxyTests(Files):
                 proxies._wanted.clear()
                 self.made(name)
                 self.assertEqual(self.differing(name, whole=True), [])
+
+    def test_turned_and_mirrored(self):
+        """Files that say how their pictures are to be turned: their proxies are the right way up, with the same pictures."""
+        for name, how in (("90", ["-display_rotation:v:0", "90"]), ("180", ["-display_rotation:v:0", "180"]), ("270", ["-display_rotation:v:0", "270"]),
+                          ("mirrored", ["-display_hflip:v:0"]), ("90, mirrored", ["-display_rotation:v:0", "90", "-display_hflip:v:0"])):
+            for of in ("remuxed", "variable"):
+                name_ = f"{of}, {name}"
+                self.files[name_] = os.path.join(self.dir, name_ + ".mp4").replace("\\", "/")
+                self.addCleanup(self.files.pop, name_)
+                subprocess.run([find_ffmpeg(), "-v", "error", "-y", *how, "-i", self.files[of], "-c", "copy", self.files[name_]], check=True, timeout=60)
+                size = (H, W) if "90" in name or "270" in name else (W, H)
+                with self.subTest(name_), mock.patch.object(proxies, "MAX_LINES", W):
+                    self.assertEqual([videoreader.info(self.files[name_])[side] for side in "wh"], [*size])
+                    self.made(name_)
+                    self.assertEqual(self.differing(name_, True, *size), [])
 
     def test_those_made_before_are_told(self):
         """A proxy made of a file whose rate varies, before its frames were counted so, is made again; any other is read on."""

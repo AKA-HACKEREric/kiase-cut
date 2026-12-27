@@ -65,7 +65,7 @@ def _packets(path, span=None, idle=False):
                 pts, _, flags = rest.partition(",")
                 ticks.append((int(pts), flags))
             elif kind == "stream":
-                n, _, d = rest.partition("/")
+                n, _, d = rest.partition(",")[0].partition("/")          # (6.1 puts a comma after a turned file's: proxies.key_frame_gap)
                 num, den = int(n), int(d)
             elif kind == "format":
                 start = round(float(rest) * US)
