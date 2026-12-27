@@ -18,6 +18,7 @@ directories, its items are files.
 """
 import json
 import os
+import secrets
 import shutil
 
 from . import library, project, upright, workspace
@@ -57,9 +58,16 @@ def category_dir(root, key):
 EXAMPLE = "Example.glsl.txt"     # not .glsl, so the example is not listed (and used) as a filter
 
 
+def in_the_way(root):
+    """The names of the folders a Library needs (its categories) that something else has in folder root: it cannot be used as one."""
+    names = [key for key, _ in CATEGORIES] + [TRANSITIONS]
+    return [name for name in names if os.path.lexists(os.path.join(root, name)) and not os.path.isdir(os.path.join(root, name))]
+
+
 def ensure_layout(root):
     """Create the category folders, and put the filter format notes and an example filter
-    where people look for them."""
+    where people look for them. What is there already stays as it is - the example that older versions put in
+    as a filter (filters/Example.glsl) too: a clip may use it."""
     brought = bring_sound_presets(root)
     for key, _ in CATEGORIES:
         if key == "soundpresets" and not brought:        # (no empty folder made: it would pass for a Library that has been brought over)
@@ -76,14 +84,7 @@ def ensure_layout(root):
         dst = os.path.join(folder, name)
         if not os.path.exists(dst) and os.path.exists(src):
             shutil.copyfile(src, dst)
-    old = os.path.join(folder, "Example.glsl")      # older versions put the example in as a filter
-    try:
-        with open(old, "rb") as a, open(fx.TEMPLATE_PATH, "rb") as b:
-            untouched = a.read() == b.read()
-        if untouched:
-            os.remove(old)
-    except OSError:
-        pass
+    os.makedirs(transitions_dir(root), exist_ok=True)
 
 
 def category_of(path, root):
@@ -267,18 +268,36 @@ SOUND_EXT_PRESET = ".kcsfx"
 
 def bring_sound_presets(root):
     """The sound presets were in a hidden folder (presets/.sound) before 2026-12-23: what is there is copied into the category of their
-    own when the Library has none yet, and left where it was. False: that failed (a full disk; tried again next time)."""
+    own when the Library has none yet, and left where it was. False: that failed (a full disk; tried again next time).
+    Whole or not at all: they are copied into a folder of a name nobody has (as library.py's copies are, .kc-*.part), which is renamed.
+    Only that folder is removed when it comes to nothing; one left by a program that was cut off stays, and the next time makes its own."""
     new, old = category_dir(root, "soundpresets"), os.path.join(category_dir(root, "presets"), ".sound")
     if os.path.exists(new) or not os.path.isdir(old):
         return True
-    part = os.path.join(library.norm(root), ".soundpresets.part")              # (whole or not at all)
     try:
-        shutil.rmtree(part, ignore_errors=True)
-        shutil.copytree(old, part)
-        os.replace(part, new)
+        part = _new_folder(library.norm(root))
     except OSError:
         return False
+    try:
+        shutil.copytree(old, part, dirs_exist_ok=True)
+        os.rename(part, new)
+    except BaseException as exc:
+        shutil.rmtree(part, ignore_errors=True)
+        if not isinstance(exc, OSError):
+            raise
+        return os.path.isdir(new)                        # (somebody else made it meanwhile: theirs stays)
     return True
+
+
+def _new_folder(root):
+    """A folder in root under a name nobody else has, to be renamed. (Not tempfile.mkdtemp: it is for this user alone, and stays so.)"""
+    while True:
+        path = os.path.join(root, f".kc-{secrets.token_hex(4)}.part")
+        try:
+            os.mkdir(path)
+            return path
+        except FileExistsError:
+            continue
 
 
 def sound_preset_dir(root):

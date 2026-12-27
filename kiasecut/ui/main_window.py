@@ -4673,12 +4673,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """Use the settings dialog's values v (SettingsDialog.values()): write them and put them in effect. Whether 界面縮放
         changed (offer_restart: then offer to restart now)."""
         s = self.settings()
-        if v["root"] and v["root"] != self.app_root():
-            s.setValue("root_dir", v["root"])
         s.setValue("autosave_dir", v["autosave_dir"])
-        if v["project_dir"] != str(s.value("project_dir") or ""):
-            s.setValue("project_dir_chosen", True)
-        s.setValue("project_dir", v["project_dir"])
         s.setValue("autosave_min", v["autosave_min"])
         s.setValue("autosave_limit", v["autosave_limit"])
         s.setValue("gpu", v["gpu"])
@@ -4724,8 +4719,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.autosave_timer.setInterval(v["autosave_min"] * 60 * 1000)
         if self.autosave_dir:
             recovery.prune(self.autosave_dir, v["autosave_limit"])
-        if v["library"] != (self.ulib.root if self.ulib else None) and v["library"] != self.library_move.moving:
-            self.library_move.start(v["library"], v["copy_library"])
+        self.library_move.apply(v)                       # (根資料夾, 新專案預設位置 and Library 位置)
         if scale_changed and offer_restart:
             self.restart_for_scale()
         return scale_changed

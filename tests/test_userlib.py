@@ -1,9 +1,11 @@
 import json
 import shutil
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -41,15 +43,13 @@ class UserLibraryTest(unittest.TestCase):
         self.assertEqual(userlib.category_for("a.json"), None)
         self.assertEqual(userlib.category_for("a.json", prefer="textstyles"), "textstyles")
 
-    def test_old_example_filter_removed_only_when_untouched(self):
+    def test_old_example_filter_stays(self):
+        """Older versions put the example in as a filter: the user's file by now, changed or not."""
         old = self.root + "/filters/Example.glsl"
         shutil.copyfile(fx.TEMPLATE_PATH, old)
+        os.utime(old, (1000, 1000))
         userlib.ensure_layout(self.root)
-        self.assertFalse(os.path.exists(old))
-        with open(old, "w", encoding="utf-8") as fh:
-            fh.write("// @filter Mine\n")
-        userlib.ensure_layout(self.root)
-        self.assertTrue(os.path.exists(old))
+        self.assertEqual(os.stat(old).st_mtime, 1000)
 
     def hidden_presets(self, *names):
         """A Library as it was before the sound presets had a category."""
@@ -82,7 +82,6 @@ class UserLibraryTest(unittest.TestCase):
         self.assertEqual(userlib.load_sound_preset(path)[0]["effect"], "gain")
 
     def test_a_copy_that_failed_is_tried_again(self):
-        from unittest import mock
         self.hidden_presets("旁白")
         with mock.patch("shutil.copytree", side_effect=OSError("disk full")):
             userlib.ensure_layout(self.root)
@@ -90,6 +89,81 @@ class UserLibraryTest(unittest.TestCase):
             userlib.save_sound_preset(self.root, "新", [{"effect": "gain", "params": {}}])        # (nor does a save hide them)
         self.assertEqual([n for n, _ in userlib.sound_presets(self.root)], ["新", "旁白"])
         self.assertTrue(os.path.exists(self.root + "/soundpresets/新.kcsfx"))
+
+    def everything(self, folder):
+        """{relative path: (what is in it, its time)} of the files in a folder."""
+        out = {}
+        for d, _dirs, names in os.walk(folder):
+            for n in names:
+                path = os.path.join(d, n)
+                with open(path, "rb") as fh:
+                    out[library.slash(os.path.relpath(path, folder))] = (fh.read(), os.stat(path).st_mtime_ns)
+        return out
+
+    def test_a_folder_that_has_the_name_of_the_copy(self):
+        """.soundpresets.part (what older versions called the copy while it was made) is not the program's to remove."""
+        self.hidden_presets("旁白")
+        os.makedirs(self.root + "/.soundpresets.part/mine")
+        with open(self.root + "/.soundpresets.part/mine/a.txt", "w") as fh:
+            fh.write("the user's")
+        before = self.everything(self.root)
+        userlib.ensure_layout(self.root)
+        after = self.everything(self.root)
+        self.assertEqual({rel: after.get(rel) for rel in before}, before)                       # (presets/.sound is among them)
+        self.assertEqual(os.listdir(self.root + "/soundpresets"), ["旁白.kcsfx"])
+
+    def test_a_copy_that_was_cut_off(self):
+        """The program is gone half way: no soundpresets/ that would pass for a whole one, and the next time it is made in full."""
+        self.hidden_presets("一", "二", "三")
+        old = self.everything(self.root + "/presets/.sound")
+        program = ("import os, shutil, sys; import tests; from kiasecut import userlib\n"
+                   "real, done = shutil.copy2, []\n"
+                   "def copy(src, dst, **k):\n"
+                   "    done.append(1)\n"
+                   "    return real(src, dst, **k) if len(done) < 2 else os._exit(7)\n"
+                   "shutil.copy2 = copy\n"
+                   "tree = shutil.copytree\n"
+                   "shutil.copytree = lambda a, b, **k: tree(a, b, copy_function=copy, **k)\n"
+                   "userlib.bring_sound_presets(sys.argv[1])\n")
+        top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        got = subprocess.run([sys.executable, "-c", program, self.root], cwd=top, timeout=60)
+        self.assertEqual(got.returncode, 7)
+        self.assertFalse(os.path.exists(self.root + "/soundpresets"))
+        left = [n for n in os.listdir(self.root) if n.endswith(".part")]
+        self.assertEqual([len(self.everything(f"{self.root}/{n}")) for n in left], [1])
+        before = self.everything(self.root)
+        userlib.ensure_layout(self.root)
+        self.assertEqual({rel: got[0] for rel, got in self.everything(self.root + "/soundpresets").items()}, {rel: got[0] for rel, got in old.items()})
+        after = self.everything(self.root)
+        self.assertEqual({rel: after.get(rel) for rel in before}, before)
+
+    def test_a_copy_that_failed_leaves_nothing(self):
+        self.hidden_presets("旁白")
+        before = self.everything(self.root), sorted(os.listdir(self.root))
+        real = shutil.copytree
+
+        def full(src, dst, **k):
+            real(src, dst, **k)
+            raise OSError("disk full")
+        for what, how in (("shutil.copytree", full), ("os.rename", mock.Mock(side_effect=OSError("in use")))):
+            with self.subTest(what), mock.patch(what, how):
+                self.assertFalse(userlib.bring_sound_presets(self.root))
+                self.assertEqual((self.everything(self.root), sorted(os.listdir(self.root))), before)
+
+    def test_soundpresets_that_come_while_they_are_copied(self):
+        """(Another KiaseCut, a cloud folder.) They stay as they are."""
+        self.hidden_presets("旁白")
+        real = shutil.copytree
+
+        def meanwhile(src, dst, **k):
+            os.makedirs(self.root + "/soundpresets")
+            with open(self.root + "/soundpresets/theirs.kcsfx", "w") as fh:
+                fh.write("theirs")
+            return real(src, dst, **k)
+        with mock.patch("shutil.copytree", meanwhile):
+            self.assertTrue(userlib.bring_sound_presets(self.root))
+        self.assertEqual(os.listdir(self.root + "/soundpresets"), ["theirs.kcsfx"])
+        self.assertEqual([n for n in os.listdir(self.root) if n.endswith(".part")], [])
 
     def test_scan_finds_hand_dropped_files(self):
         png(self.root + "/images/Logos/a.png")
