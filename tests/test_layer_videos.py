@@ -50,7 +50,7 @@ class LayerVideosTests(unittest.TestCase):
                         "-c:v", "libx264", "-preset", "ultrafast", "-g", "20", "-bf", "0", "-pix_fmt", "yuv420p", first], check=True, timeout=60)
         cls.files = [first]
         for i in range(1, N):
-            cls.files.append(first.replace("v0", f"v{i}"))
+            cls.files.append(os.path.join(cls.dir, f"v{i}.mp4").replace("\\", "/"))
             shutil.copy(first, cls.files[-1])
 
     def setUp(self):
@@ -64,12 +64,12 @@ class LayerVideosTests(unittest.TestCase):
         win.resize(1200, 800)
         win.show()
 
-    def layered(self):
-        """The open level of it is a static compound of N layers, each a video of its own."""
+    def layered(self, files=None, **known):
+        """The open level of it is a static compound of N layers, each a video of its own. known: what else their media say of them."""
         p = project.new(W, H, FPS)
         clips = [{"id": f"l{i}", "type": "video", "name": f"l{i}", "start_us": 0, "duration_us": S, "source_start_us": round(i * 0.5 * S), "volume": 0.0,
-                  "media": {"path": path, "width": W, "height": H, "duration_us": 4 * S}, "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
-                 for i, path in enumerate(self.files)]
+                  "media": {"path": path, "width": W, "height": H, "duration_us": 4 * S, **known}, "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+                 for i, path in enumerate(files or self.files)]
         p["compounds"]["s"] = {"id": "s", "name": "s", "static": True, "width": W, "height": H, "duration_us": S,
                                "tracks": [{"id": f"t{i}", "kind": "video", "name": "v", "clips": [c]} for i, c in enumerate(clips)]}
         return project.link(p)
@@ -85,28 +85,46 @@ class LayerVideosTests(unittest.TestCase):
         return all(abs(self.small(i) - round(25 * i * 255 / 219)) <= 6 for i in range(N))
 
     def test_the_window_waits_for_nothing(self):
-        """The files cannot be looked at for now: the panel is there all the same, and the pictures come when they can."""
-        gate, waiting, real, engines, real_engine = threading.Event(), set(), videoreader._probe, [], client.EngineClient.__init__
+        """The files cannot be looked at for now, and then no engine starts: the panel is there all the same, and the pictures come when they can.
+        Both are held, whoever asks, until the window's thread lets them go: if it waited for one of them, itself or through another thread,
+        it would never get there, and what is held gives up."""
+        own = tempfile.mkdtemp(dir=self.dir)             # (files that nobody has looked at, neither a test before this one nor its window)
+        files = [shutil.copy(path, own).replace("\\", "/") for path in self.files]
+        look, start, looking, starting, engines, gave_up = threading.Event(), threading.Event(), set(), set(), [], []
+        real, real_engine = videoreader._probe, client.EngineClient.__init__
+
+        def hold(gate, names):
+            name = threading.current_thread().name
+            names.add(name)
+            if not gate.wait(60):                        # (longer than the window's thread may take below)
+                gave_up.append(name)
+                look.set()
+                start.set()
 
         def probe(path):
-            if threading.current_thread().name in ("layer videos", "MainThread") or "thumbnails" in threading.current_thread().name:
-                waiting.add(threading.current_thread().name)
-                gate.wait(5)
+            hold(look, looking)
             return real(path)
 
         def engine(*a, **k):
             engines.append(threading.current_thread().name)
+            hold(start, starting)
             real_engine(*a, **k)
+        self.addCleanup(start.set)                       # (whatever fails: the window waits for its threads when it is closed)
+        self.addCleanup(look.set)
         with mock.patch.object(videoreader, "_probe", probe), mock.patch.object(client.EngineClient, "__init__", engine):
-            self.win.set_project(self.layered())
+            self.win.set_project(self.layered(files, turn=0))      # (known, as in a saved project: of others it is asked as they are opened)
             self.win.open_compound_entry("s")
-            pump(lambda: waiting, 10)
-            self.assertEqual((self.win.layers.list.count(), waiting), (N, {"layer videos"}))
+            self.assertEqual(self.win.layers.list.count(), N)
+            self.assertTrue(pump(lambda: "layer videos" in looking), looking)
             self.assertFalse(self.right())
-            gate.set()
+            look.set()
+            self.assertTrue(pump(lambda: "layer videos" in starting), starting)
+            self.assertFalse(self.right())
+            self.assertEqual(gave_up, [])
+            start.set()
             self.assertTrue(pump(self.right), [self.small(i) for i in range(N)])
-        self.assertLessEqual(engines.count("layer videos"), 1)                        # (one for all of them)
-        self.assertFalse([t for t in engines if "thumbnails" in t])
+        self.assertEqual(engines.count("layer videos"), 1)                            # (one for all of them)
+        self.assertFalse([t for t in (*looking, *engines) if t == "MainThread" or "thumbnails" in t])
 
     def test_the_window_does_not_wait_for_the_preview(self):
         """The preview draws a frame that takes long (all those videos on top of each other): the pictures come after it."""
@@ -133,8 +151,8 @@ class LayerVideosTests(unittest.TestCase):
                 go.set()
             self.assertTrue(pump(self.right))
         self.assertTrue(waited[-1])
-        self.assertTrue(gpu.ui_lock.acquire(blocking=False))                           # (given back)
-        gpu.ui_lock.release()
+        with self.assertRaises(RuntimeError):            # (given back: this thread does not hold it. The preview may, it draws again)
+            gpu.ui_lock.release()
 
     def test_big_pictures_are_kept_small(self):
         """The engine gives them at the file's size: with room for less than one of those all of them are kept, and none is read twice."""
