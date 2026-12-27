@@ -120,6 +120,19 @@ class ClashTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.new + "/.kc-0123abcd.part"))
         self.assertEqual(self.files(self.old), before)
 
+    def test_links_in_a_folder_that_is_not_copied(self):
+        """They are neither told of nor in the way."""
+        part = self.old + "/.kc-0123abcd.part"
+        gone = self.old + "/gone"
+        for folder in (part, gone):
+            os.makedirs(folder)
+        link(gone, part + "/dead")
+        os.rmdir(gone)
+        link(part, part + "/loop")
+        self.put(self.old, "a", "ours")
+        self.assertEqual((self.move.check(), self.move.dead, self.move.copy()), ([], set(), []))
+        self.assertEqual((self.files(self.new), self.move.left), ({"a": "ours"}, {".kc-0123abcd.part"}))
+
     def test_a_read_only_file_whose_place_is_taken_meanwhile(self):
         """Windows removes no read-only file: the copy, read-only as its original, must go all the same, and the file there be told of."""
         path = self.put(self.old, "a", "ours")

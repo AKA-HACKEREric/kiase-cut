@@ -144,7 +144,9 @@ class Finding(Folders):
         lib = self.old_presets()
         path = self.dir + "/Library/.kc-0123abcd.part"
         self.part(path, "a.kcsfx")
-        os.makedirs(lib + "/videos/.kc-0123abcd.part")       # (none is made there: the user's)
+        theirs = lib + "/videos/.kc-0123abcd.part"           # (none is made there: the user's)
+        os.makedirs(theirs)
+        os.utime(theirs, (time.time() - OLD,) * 2)
         self.assertEqual(unfinished.find(lib, library=True), [])        # (just made)
         os.utime(path, (time.time() - OLD,) * 2)
         self.assertEqual([(f.path, f.name, f.size) for f in unfinished.find(lib, library=True)], [(path, "", 300)])

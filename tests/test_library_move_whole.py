@@ -477,6 +477,31 @@ class NotReadTests(Base):
         self.start(new, False)
         self.assertEqual(self.win.ulib.root, new)
 
+    def left(self, *rels):
+        self.put(self.old + "/sounds/ding.wav", "ours")
+        for rel in rels:
+            self.put(f"{self.old}/{rel}", "half")
+        self.quiet()
+        before = state(self.old)
+        self.start(self.home + "/new")
+        self.assertEqual((self.win.ulib.root, self.told, self.asked), (self.home + "/new", [], []))
+        self.assertEqual({k: v for k, v in state(self.old).items() if k in before}, before)
+        return self.win.statusBar().currentMessage()
+
+    def test_what_was_left_out_is_said(self):
+        """Copies that were cut off stay in the old folder, which is not looked through any more."""
+        said = self.left("videos/.kc-abcd1234.part", ".kc-0123abcd.part/a.kcsfx")
+        for part in ("2 個", self.old, "videos/.kc-abcd1234.part", ".kc-0123abcd.part"):
+            self.assertIn(part, said)
+
+    def test_many_that_were_left_out(self):
+        said = self.left(*(f"videos/.kc-abcd123{i}.part" for i in range(5)))
+        self.assertIn("5 個", said)
+        self.assertTrue(said.endswith("videos/.kc-abcd1232.part…）"), said)
+
+    def test_and_nothing_when_there_was_none(self):
+        self.assertEqual(self.left(), f"Library 已改為 {self.home}/new")
+
 
 class UnusedTests(Base):
     """A project is changed by the move only when it, or its undo history, has files of the Library."""

@@ -1187,6 +1187,7 @@ TEXTS = {
     "這裡多了空的資料夾（按下面的按鈕看是哪些）：\n{new}": "There are new empty folders here (the button below lists them):\n{new}",
     "目前的 Library 現在讀不到，沒辦法複製它的檔案。": "The current Library cannot be read now, so its files cannot be copied.",
     "設定沒有變，Library 的位置仍然是：\n{old}": "The settings have not changed. The Library is still at:\n{old}",
+    "；{n} 個沒複製完的檔案留在 {old}（{names}）": "; {n} unfinished copies stay in {old} ({names})",
     "Library 沒有搬。": "The Library was not moved.",
     "Library 沒有搬，沒有複製任何檔案。": "The Library was not moved, and no file was copied.",
     "設定沒有變，舊位置的檔案都還在：\n{old}": "The settings have not changed, and all files are still in the old location:\n{old}",

@@ -213,7 +213,10 @@ class LibraryMove(QObject):
         said = tr("Library 已改為 {new}").format(new=new)
         if unread:
             said += tr("；{n} 個檔案讀不出大小和長度，用到它們的片段照原本的（{name}）").format(n=len(unread), name=os.path.basename(unread[0]))
-        win.statusBar().showMessage(said, 12000 if unread else 5000)
+        if move.left:
+            names = sorted(move.left)
+            said += tr("；{n} 個沒複製完的檔案留在 {old}（{names}）").format(n=len(names), old=was, names=tr("、").join(names[:3]) + ("…" if names[3:] else ""))
+        win.statusBar().showMessage(said, 12000 if unread or move.left else 5000)
         self.earlier = [m for m in self.earlier if library.norm(m.new) != library.norm(new)]      # (one that was chosen again, and works now)
         if self.earlier:
             self._say([tr("Library 已改為 {new}").format(new=new)])
