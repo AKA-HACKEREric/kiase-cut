@@ -103,6 +103,23 @@ class ClashTests(unittest.TestCase):
         self.assertEqual((self.move.check(), self.move.copy()), ([], []))
         self.assertEqual(self.files(self.new), {".index.json": "theirs"})
 
+    def test_what_cut_off_copies_left_is_not_copied(self):
+        """Neither the files (anywhere) nor the folders right in the Library; what only looks alike is."""
+        for rel in ("videos/.kc-abcd1234.part", "compounds/.media/1f/.kc-abcd_234.part", ".kc-0123abcd.part/a.kcsfx"):
+            self.put(self.old, rel, "half")
+        self.put(self.old, "sounds/.kc-abcd1234.part", "half")
+        self.put(self.new, "sounds/.kc-abcd1234.part", "another half")
+        alike = {"videos/a.mp4.part": "1", "videos/.kc-mine.part": "2", "videos/.kc-abcd1234.part.mp4": "3", "videos/.kc-abcd1234.parts/a.mp4": "4",
+                 "videos/.kc-0123abcd.part/b.mp4": "5"}
+        for rel, words in alike.items():
+            self.put(self.old, rel, words)
+        before = self.files(self.old)
+        self.assertEqual((self.rels(self.move.check()), self.rels(self.move.copy())), ([], []))
+        self.assertEqual(self.files(self.new), {**alike, "sounds/.kc-abcd1234.part": "another half"})
+        self.assertEqual(sorted(self.move.copied), sorted(alike))
+        self.assertFalse(os.path.exists(self.new + "/.kc-0123abcd.part"))
+        self.assertEqual(self.files(self.old), before)
+
     def test_kept_and_the_old_folder_is_as_it_was(self):
         """What was not copied is still there, as is everything else."""
         self.put(self.old, "a", "ours")

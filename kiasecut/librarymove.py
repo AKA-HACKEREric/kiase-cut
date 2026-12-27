@@ -9,13 +9,14 @@ Files whose content is the same, byte for byte, are not in each other's way: the
 A folder that cannot be the Library is refused at the start (CannotMove). So are two that lie in one another, however they are spelled or
 linked: what is copied would be found again as something to copy, without end.
 
-Links of the old Library that lead nowhere are found before the copying too, and left out (Move.dead). When it fails half way, what was
-copied stays: nothing here removes it, Move.copied and Move.made say what it is, and moving there again copies the rest."""
+Links of the old Library that lead nowhere are found before the copying too, and left out (Move.dead). So is what copies that were cut off
+left there (unfinished.py): it stays where it is. When it fails half way, what was copied stays: nothing here removes it, Move.copied and
+Move.made say what it is, and moving there again copies the rest."""
 import json
 import os
 import re
 
-from . import library, project, relink, userlib
+from . import library, project, relink, unfinished, userlib
 from .i18n import tr
 
 CHUNK = 1 << 20
@@ -159,6 +160,8 @@ class Move:
                 raise Stopped()
             r = f"{rel}/{e.name}" if rel else e.name
             if r == userlib.INDEX or r in self.dead:     # (the index: what was found out about the files, by their full paths, no use elsewhere)
+                continue
+            if unfinished.left_by_copy(e.path, folders=not rel):
                 continue
             self.at = r
             dst = os.path.join(self.new, r)
