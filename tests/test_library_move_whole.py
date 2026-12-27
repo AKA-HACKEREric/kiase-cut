@@ -364,10 +364,12 @@ class AnotherFolderTests(Base):
         self.assertEqual({k: after.get(k) for k in self.before[1]}, self.before[1])
 
     def told_of_the_first(self):
-        text, names = self.told[0]
+        """Once, when it is over and known what became of the Library."""
+        (text, names), = self.told
         self.assertIn(self.new, text)
-        self.assertIn(self.third, text)
-        self.assertIn("sounds/ding.wav", names.splitlines())
+        self.assertNotIn("沒有複製任何檔案", text)
+        self.assertIn(self.new + "/sounds/ding.wav", names.splitlines())
+        return text
         self.assertTrue(os.path.isfile(self.new + "/sounds/ding.wav"))
 
     def test_the_files_are_copied_there(self):
@@ -377,8 +379,7 @@ class AnotherFolderTests(Base):
         for rel, words in (("sounds/ding.wav", "ours"), ("presets/復古錄影帶.kcfx", "changed by the user")):
             with open(f"{self.third}/{rel}", encoding="utf-8") as f:
                 self.assertEqual(f.read(), words)
-        self.told_of_the_first()
-        self.assertEqual(len(self.told), 1)
+        self.assertIn("Library 已改為 " + self.third, self.told_of_the_first())
         self.untouched()
         self.assertEqual(self.window().ulib.root, self.third)
 
@@ -390,7 +391,7 @@ class AnotherFolderTests(Base):
         self.win.library_move.stayed.connect(lambda *a: stayed.append(a))
         self.start(self.new)
         self.assertEqual((self.asked, stayed), ([["sounds/ding.wav"]], [(self.new, self.old)]))
-        self.told_of_the_first()
+        self.assertIn("Library 沒有搬", self.told_of_the_first())
         self.assertEqual((state(self.third), self.settings()), self.before[1:])
         self.assertEqual(self.paths(), [self.old + "/sounds/ding.wav"])
         self.untouched()
@@ -399,10 +400,48 @@ class AnotherFolderTests(Base):
     def test_the_old_library_is_chosen(self):
         self.choose = self.old
         self.start(self.new)
-        self.assertEqual(len(self.said), 1)
+        text = self.told_of_the_first()
+        self.assertIn("同一個資料夾", text)
+        self.assertIn("Library 沒有搬", text)
+        self.assertEqual(self.said, [])
         self.untouched()
         self.assertEqual(self.settings(), self.before[2])
         self.is_still_at_the_old()
+
+    def the_old_one_goes_too(self, gone):
+        """Both were on the drive that was unplugged: gone() while the question is up. Nothing can be copied, so nothing is moved or said to be."""
+        self.put(self.third + "/sounds/ding.wav", "the third's")
+        self.before = self.before[0], state(self.third), self.before[2]
+        ask, stayed = missing_folder.ask_missing_folder, []
+        self.win.library_move.stayed.connect(lambda *a: stayed.append(a))
+        self.patch(missing_folder, "ask_missing_folder", lambda *a: (gone(), ask(*a))[1])
+        self.win.dirty = False
+        self.start(self.new)
+        text = self.told_of_the_first()
+        for part in ("Library 沒有搬", "現在讀不到", self.old):
+            self.assertIn(part, text)
+        for part in ("改成", "都還在", "已改為"):
+            self.assertNotIn(part, text)
+        self.assertEqual((self.asked, stayed, self.win.dirty), ([], [(self.new, self.old)], False))
+        self.assertEqual((state(self.third), self.settings()), self.before[1:])
+        self.assertEqual((self.win.ulib.root, self.paths()), (self.old, [self.old + "/sounds/ding.wav"]))
+
+    def test_the_old_library_is_gone_too(self):
+        self.the_old_one_goes_too(lambda: os.rename(self.old, self.home + "/unplugged"))
+
+    def test_the_old_library_is_an_empty_folder_by_now(self):
+        """(What a drive was mounted on.)"""
+        self.the_old_one_goes_too(lambda: (os.rename(self.old, self.home + "/unplugged"), os.makedirs(self.old)))
+
+    def test_only_folders_were_made_there(self):
+        """Its files were there already: said so, and the names in the list are explained."""
+        shutil.copytree(self.old, self.new)
+        os.makedirs(self.old + "/videos/empty")
+        self.start(self.new)
+        (text, names), = self.told
+        self.assertIn("空的資料夾", text)
+        self.assertEqual(names.splitlines(), [self.new + "/videos/empty/"])
+        self.assertEqual(self.win.ulib.root, self.third)
 
     def with_the_settings_still_open(self, copy):
         """Their Library field names the folder it is in, and 確定 has nothing more to change."""
@@ -422,6 +461,21 @@ class AnotherFolderTests(Base):
 
     def test_with_the_settings_still_open_and_nothing_copied(self):
         self.with_the_settings_still_open(False)
+
+
+class NotReadTests(Base):
+    def test_the_library_cannot_be_read_at_the_start(self):
+        """複製 was ticked while the Library was there: it is not moved without its files. Without 複製 it is (that is the way out)."""
+        self.quiet()
+        new, before = self.home + "/new", self.settings()
+        os.rename(self.old, self.home + "/unplugged")
+        self.start(new)
+        (text, _names), = self.told
+        self.assertIn("現在讀不到", text)
+        self.assertNotIn("都還在", text)
+        self.assertEqual((self.settings(), self.win.ulib.root, os.path.exists(new)), (before, self.old, False))
+        self.start(new, False)
+        self.assertEqual(self.win.ulib.root, new)
 
 
 class UnusedTests(Base):

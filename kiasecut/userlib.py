@@ -87,6 +87,11 @@ def ensure_layout(root):
     os.makedirs(transitions_dir(root), exist_ok=True)
 
 
+def readable(root):
+    """Whether a Library that was at root is there still: a drive that was unplugged may leave the empty folder it was mounted on."""
+    return any(os.path.isdir(category_dir(root, key)) for key, _ in CATEGORIES)
+
+
 def make(root):
     """Folder root as a Library that can be used, made when it is not there. OSError: it cannot be."""
     os.makedirs(root, exist_ok=True)
