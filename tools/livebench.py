@@ -173,9 +173,9 @@ def wrap_pace(fps):
     if fps:
         from kiasecut.ui import player
 
-        def rest(worker, began, dragged=False):
+        def rest(worker, began):
             if worker.yields:
-                worker.rest_until = began + 1 / fps
+                worker.rest_until = worker.ask_until = began + 1 / fps
         player.Worker._rest = rest
 
 

@@ -139,8 +139,7 @@ class PreviewTests(unittest.TestCase):
             n = len(self.show.shown) + 1                      # (one may be under way)
             self.until(lambda n=n: len(self.show.shown) >= n + 4)
             at = [s[0] for s in self.show.shown[n:]]
-            for a, b in zip(at, at[1:]):
-                self.assertGreaterEqual(b - a, period - 0.005)
+            self.assertGreaterEqual(at[-1] - at[0], (len(at) - 1) * period - player.WAKE_LATE_S - 0.005)
         self.w.set_yields(None)                               # (at once, not after the rest)
         self.assertEqual(self.w.rest_until, 0.0)
         n = len(self.show.shown)
@@ -150,16 +149,29 @@ class PreviewTests(unittest.TestCase):
         """While it holds back, the steps of a drag in between are left out, never the last."""
         self.w.set_yields((4, 0.5))                           # (what is dragged: YIELD_DRAG_FPS all the same)
         n = len(self.show.shown)
-        views = [self.view(step=k) for k in range(60)]
-        for v in views:
-            self.w.user_input()
-            self.w.set_view(v, self.dir)
+        self.until(lambda: len(self.show.shown) > n)          # (its own just now: the next of those is a quarter of a second away)
+        began, n, views = time.monotonic(), len(self.show.shown), []
+        while len([s for s in self.show.shown[n:] if "step" in s[2]]) < 4:
+            views.append(self.view(step=len(views)))
+            self.w.set_view(views[-1], self.dir)
             time.sleep(0.004)
+            self.assertLess(time.monotonic(), began + 10)
+        self.assertLessEqual(self.w.ask_until, self.w.rest_until)
         self.until(lambda: self.show.shown[-1][2] is views[-1])
+        self.assertGreater(len(views), len([s for s in self.show.shown[n:] if "step" in s[2]]))
         steps = [s for s in self.show.shown[n:] if "step" in s[2]]
-        self.assertGreater(len(steps), 1)
-        for a, b in zip(steps, steps[1:]):
-            self.assertGreaterEqual(b[0] - a[0], 1 / player.YIELD_DRAG_FPS - 0.005)
+        self.assertGreaterEqual(steps[-1][0] - steps[0][0], (len(steps) - 1) / player.YIELD_DRAG_FPS - player.WAKE_LATE_S - 0.005)
+
+    def test_a_drag_does_not_wait_for_the_turn_of_a_still_picture(self):
+        """At 4 pictures a second its first step was a quarter of a second behind."""
+        w, began = player.Worker(), time.monotonic()          # (one whose thread does not run: nobody else writes into it)
+        w.set_yields((4, 0.5))
+        w._rest(began)
+        self.assertAlmostEqual(w.rest_until - began, 1 / 4)
+        self.assertAlmostEqual(w.ask_until - began, 1 / player.YIELD_DRAG_FPS)
+        w.set_yields((15, 0.5))                               # (more often than that anyway: the same)
+        w._rest(began)
+        self.assertEqual(w.rest_until, w.ask_until)
 
     def test_every_step_of_a_drag_without_obs(self):
         """(Nobody else needs the card: as before.)"""
@@ -210,8 +222,7 @@ class HeavyTests(PreviewTests):
         self.until(lambda: self.show.shown[-1][2] is view)
         at = [s[0] for s in self.show.shown[n:]]
         self.assertGreater(len(at), 2)
-        for a, b in zip(at, at[1:]):
-            self.assertGreaterEqual(b - a, 2 * 0.15 - 0.01)
+        self.assertGreaterEqual(at[-1] - at[0], (len(at) - 1) * 2 * 0.15 - player.WAKE_LATE_S - 0.01)
 
 
 for _name in [n for n in dir(PreviewTests) if n.startswith("test_")]:

@@ -136,6 +136,7 @@ def alone_pcm(samples, frame, fps):
 
 
 LIVE_FPS = 60.0                       # the most pictures a second of a view that runs by itself (Worker._show_live)
+WAKE_LATE_S = 0.02                    # (Windows wakes a thread by a clock of 16 ms)
 YIELD_DRAG_FPS = 8.0                  # ... and what is dragged follows at least so often, whatever is left to another program (Worker.set_yields)
 
 
@@ -224,7 +225,8 @@ class Worker(QObject):
         self.clock_of = (None, False)                    # (the view last looked at, shows_clock of it: _clock)
         self.live_on = True         # (set_live: off while nobody sees it)
         self.yields = None          # (set_yields)
-        self.rest_until = 0.0       # no picture of such a view is begun before this: the card is left to the other program
+        self.rest_until = 0.0       # no picture of such a view is begun before this: the card is left to the other program ...
+        self.ask_until = 0.0        # ... but one that is asked for (a drag) already from here on
         self.small = None           # only a small view shows the picture (set_small): its width in px, 0: nothing does
 
     # called from the UI thread -----------------------------------------------------------
@@ -382,20 +384,23 @@ class Worker(QObject):
         frames). to: (pictures a second at the most - 0: any -, the share of the time it draws at the most), None: nothing."""
         with self.cv:
             self.yields = to
-            self.rest_until = 0.0
+            self.rest_until = self.ask_until = 0.0
             self.cv.notify()
 
-    def _rest(self, began, dragged=False):
+    def _rest(self, began):
         """A picture of such a view was drawn since `began`: how long the card is left alone now."""
         if self.yields:
             fps, share = self.yields
-            if fps and dragged:
-                fps = max(fps, YIELD_DRAG_FPS)
-            self.rest_until = began + max(1.0 / fps if fps else 0.0, (time.monotonic() - began) / share)
+            took = (time.monotonic() - began) / share
+
+            def then(due, fps):                          # (a wait lasts a few ms longer than asked for: that is not added to the next one)
+                return (due if 0 <= began - due < WAKE_LATE_S else began) + max(1.0 / fps if fps else 0.0, took)
+            self.rest_until = then(self.rest_until, fps)
+            self.ask_until = then(self.ask_until, fps and max(fps, YIELD_DRAG_FPS))
 
     def _resting(self):
         """Seconds until a picture that was asked for may be drawn (0: now)."""
-        return max(0.0, self.rest_until - time.monotonic()) if self.yields and self._live() else 0.0
+        return max(0.0, self.ask_until - time.monotonic()) if self.yields and self._live() else 0.0
 
     def _live_in(self):
         """Seconds until the next picture of a view that runs by itself. (Not held off while the mouse is at work: seen to stand still 50
@@ -673,7 +678,7 @@ class Worker(QObject):
                         began = time.monotonic()
                         self._show_still()
                         if self._live():
-                            self._rest(began, dragged=True)
+                            self._rest(began)
             except Exception as exc:
                 self.failed.emit(f"{type(exc).__name__}: {exc}")
                 with self.cv:
