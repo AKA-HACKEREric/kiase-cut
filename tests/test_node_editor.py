@@ -1300,6 +1300,17 @@ class NodeEditorTests(unittest.TestCase):
         self.assertTrue(shown(clip))
         self.assertTrue(shown(clip, t=500_000))
         self.assertFalse(shown(clip, t=500_000))
+        c = copy.deepcopy(clip)                               # a number dragged in its node and given up, or refused: the clip as it was
+        row = next(r for r in ed.view.items_by_id["math1"].rows if r["kind"] == "param" and r["p"].name == "value")
+        shown(c, t=500_000)
+        for final in (False, True):
+            ed.set_number("math1", row, 0, 0.7, final=final)
+            ed._scrub = None
+            APP.processEvents()
+            self.assertTrue(shown(c, t=500_000), f"final {final}")
+        ed.vfx_users = {"v": 2}                               # (how many use a VFX Node: written on its group node)
+        self.assertTrue(shown(c, t=500_000))
+        self.assertFalse(shown(c, t=500_000))
         ed.view.set_backdrop_visible(True)                    # (the clip's own handles are over the picture)
         self.assertTrue(shown(clip, t=500_000))
 
