@@ -59,7 +59,8 @@ EXAMPLE = "Example.glsl.txt"     # not .glsl, so the example is not listed (and 
 
 def ensure_layout(root):
     """Create the category folders, and put the filter format notes and an example filter
-    where people look for them."""
+    where people look for them. What is there already stays as it is - the example that older versions put in
+    as a filter (filters/Example.glsl) too: a clip may use it."""
     brought = bring_sound_presets(root)
     for key, _ in CATEGORIES:
         if key == "soundpresets" and not brought:        # (no empty folder made: it would pass for a Library that has been brought over)
@@ -76,14 +77,6 @@ def ensure_layout(root):
         dst = os.path.join(folder, name)
         if not os.path.exists(dst) and os.path.exists(src):
             shutil.copyfile(src, dst)
-    old = os.path.join(folder, "Example.glsl")      # older versions put the example in as a filter
-    try:
-        with open(old, "rb") as a, open(fx.TEMPLATE_PATH, "rb") as b:
-            untouched = a.read() == b.read()
-        if untouched:
-            os.remove(old)
-    except OSError:
-        pass
 
 
 def category_of(path, root):

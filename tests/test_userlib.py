@@ -41,15 +41,13 @@ class UserLibraryTest(unittest.TestCase):
         self.assertEqual(userlib.category_for("a.json"), None)
         self.assertEqual(userlib.category_for("a.json", prefer="textstyles"), "textstyles")
 
-    def test_old_example_filter_removed_only_when_untouched(self):
+    def test_old_example_filter_stays(self):
+        """Older versions put the example in as a filter: the user's file by now, changed or not."""
         old = self.root + "/filters/Example.glsl"
         shutil.copyfile(fx.TEMPLATE_PATH, old)
+        os.utime(old, (1000, 1000))
         userlib.ensure_layout(self.root)
-        self.assertFalse(os.path.exists(old))
-        with open(old, "w", encoding="utf-8") as fh:
-            fh.write("// @filter Mine\n")
-        userlib.ensure_layout(self.root)
-        self.assertTrue(os.path.exists(old))
+        self.assertEqual(os.stat(old).st_mtime, 1000)
 
     def hidden_presets(self, *names):
         """A Library as it was before the sound presets had a category."""
