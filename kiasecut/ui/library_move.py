@@ -5,6 +5,9 @@ No file of either folder is replaced or removed; the old folder keeps all of its
 The settings name the new folder only once the Library is there: whatever ends the move before that - the user's 取消, a full disk, the
 program closed meanwhile - leaves them as they were, and the folders of 設定 that were changed along with it (根資料夾) too. What had been
 copied by then stays in the new folder, and the user is told what it is (_tell).
+
+When the files are copied and the new folder cannot be used after all (a drive that was unplugged), the one 選擇其他目錄… chooses gets a move
+of its own, with its question and its copies: the Library never becomes a folder without its files that way (_go_on_to).
 """
 import datetime
 import errno
@@ -14,10 +17,10 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHeaderView, QLabel, QMessageBox, QProgressDialog, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout)
 
-from .. import library, relink, workspace
+from .. import library, relink, userlib, workspace
 from ..i18n import N_, tr
 from ..librarymove import CannotMove, Move, Stopped, measured, used
-from . import closedwindows
+from . import closedwindows, missing_folder
 
 
 def about(stamp):
@@ -40,11 +43,13 @@ def reason(exc):
 
 class LibraryMove(QObject):
     stayed = Signal(str, str)                                # (the folder asked for, the Library) it did not become the Library after all
+    elsewhere = Signal(str, str)                             # (the folder asked for, the Library) another folder did, chosen in its place
 
     def __init__(self, win):
         super().__init__(win)
         self.win = win
         self.moving = None                                   # the folder it is on its way to
+        self.asked = None                                    # the one the user asked for (moving is another when that could not be used)
         self.folders = None                                  # (根資料夾, 新專案預設位置) to be written with it
 
     def apply(self, v):
@@ -74,8 +79,12 @@ class LibraryMove(QObject):
 
     def start(self, new, copy, folders=None):
         """Folder new becomes the Library; copy: with the files of the one there is. folders: see _write."""
+        self.asked, self.folders = new, folders
+        self._go(new, copy)
+
+    def _go(self, new, copy):
         old = self.win.ulib.root if self.win.ulib else None
-        self.moving, self.folders = new, folders
+        self.moving = new
         move = Move(old, new)
         if copy and old and os.path.isdir(old):
             self._check(move)
@@ -162,15 +171,26 @@ class LibraryMove(QObject):
         self.win.run_task(tr("複製 Library"), attempt, done, failed)
 
     def _moved(self, move, copied, infos, unread):
-        win, was, folders = self.win, move.old, self.folders
-        self.moving = self.folders = None
-        if not win.apply_library_root(move.new):
+        win, was, folders, asked = self.win, move.old, self.folders, self.asked
+        if copied:
+            here = library.norm(move.new)                    # (another folder is not made a Library yet: it may have files of its own)
+            place = missing_folder.settle(win, "Library", here, lambda folder: userlib.make(folder) if folder == here else None)
+            if place is not None and library.norm(place) != here:
+                self._go_on_to(library.norm(place), move)
+                return
+            there = place is not None and win.apply_library_root(here, ready=True)
+        else:
+            there = win.apply_library_root(move.new)
+        if not there:
             self._stay(move)
             return
+        self.moving = self.folders = None
         new = win.ulib.root                                  # (the folder 選擇其他目錄… chose, if the one asked for was not there)
         win.settings().setValue("library_dir", new)
         if folders:
             self._write(folders, new)
+        if library.norm(new) != library.norm(asked):
+            self.elsewhere.emit(asked, new)
         if was and win.proj:                                 # clips that use Library files follow it
             if infos and library.norm(new) == library.norm(move.new):
                 found = {was + path[len(library.slash(move.new)):]: path for path in infos}
@@ -185,12 +205,20 @@ class LibraryMove(QObject):
             said += tr("；{n} 個檔案讀不出大小和長度，用到它們的片段照原本的（{name}）").format(n=len(unread), name=os.path.basename(unread[0]))
         win.statusBar().showMessage(said, 12000 if unread else 5000)
 
+    def _go_on_to(self, place, move):
+        """The files are copied, but their folder cannot be the Library: they are copied into place, which the user chose, instead."""
+        self._say(tr("Library 改成複製到：\n{place}").format(place=place) + (
+            "\n\n" + tr("已經複製到原本那個新位置的 {n} 個檔案留在那裡（按下面的按鈕看是哪些）：\n{new}").format(n=len(move.copied), new=move.new)
+            if move.copied else ""), move)
+        self._go(place, True)
+
     def _stay(self, move, why=""):
         """The Library stays where it is. why: what went wrong (nothing: the user let it be)."""
+        win = self.win
         self.moving = self.folders = None
-        root = library.norm(self.win.ulib.root if self.win.ulib else self.win.library_root())
-        if library.norm(move.new) != root:                   # (else its own folder was tried again)
-            self.stayed.emit(move.new, root)
+        root = library.norm(win.ulib.root if win.ulib else win.library_root())
+        if library.norm(self.asked) != root:                 # (else its own folder was tried again)
+            self.stayed.emit(self.asked, root)
         if why or move.copied or move.made:
             self._tell(move, why, root)
 
@@ -208,9 +236,13 @@ class LibraryMove(QObject):
         words.append(tr("設定沒有變，舊位置的檔案都還在：\n{old}").format(old=root))
         if move.copied:
             words.append(tr("再搬一次到同一個位置時，已經複製好的不會重複複製。"))
-        box = QMessageBox(QMessageBox.Warning if why else QMessageBox.Information, tr("複製 Library"), "", QMessageBox.Ok, self._over())
+        self._say("\n\n".join(words), move, bool(why))
+
+    def _say(self, words, move, wrong=False):
+        """words, with the names of what move copied behind a button."""
+        box = QMessageBox(QMessageBox.Warning if wrong else QMessageBox.Information, tr("複製 Library"), "", QMessageBox.Ok, self._over())
         box.setTextFormat(Qt.PlainText)                      # (names of files are in it)
-        box.setText("\n\n".join(words))
+        box.setText(words)
         names = [*move.copied, *(f"{rel}/" for rel in move.made)]
         if names:
             box.setDetailedText("\n".join(names))

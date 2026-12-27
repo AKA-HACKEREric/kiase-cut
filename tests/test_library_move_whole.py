@@ -317,6 +317,102 @@ class RefusedTests(Base):
         self.is_still_at_the_old()
 
 
+class AnotherFolderTests(Base):
+    """The files are copied, the new folder then turns out not to be usable, and 選擇其他目錄… is answered with a third one."""
+
+    def setUp(self):
+        super().setUp()
+        self.new, self.third = self.home + "/new", self.home + "/third"
+        self.put(self.old + "/sounds/ding.wav", "ours")
+        self.put(self.old + "/presets/復古錄影帶.kcfx", "changed by the user")
+        self.put(self.third + "/own.txt", "the user's")
+        self.quiet()
+        self.choose, self.met = self.third, []
+        self.answering(False)                                  # (nothing is asked, but where a test says so)
+        real = userlib.ensure_layout
+
+        def layout(folder):
+            if library.norm(folder) == self.new:
+                raise OSError("gone")
+            real(folder)
+        self.patch(userlib, "ensure_layout", layout)
+        self.patch(missing_folder, "ask_missing_folder", lambda _w, _t, path, _d: (self.met.append(path), (missing_folder.OTHER, self.choose))[1])
+        p = project.new(320, 180, 10)
+        library.place_item(p, {"name": "ding.wav", "path": self.old + "/sounds/ding.wav", "folder": None, "kind": "audio", "duration_us": 1_000_000}, None, 0)
+        project.refresh_duration(p)
+        self.win.set_project(p)
+        self.before = state(self.old), state(self.third), self.settings()
+
+    def paths(self):
+        return [c["media"]["path"] for c in project.all_clips(self.win.proj)]
+
+    def untouched(self):
+        after = state(self.old)
+        self.assertEqual({k: v for k, v in after.items() if k != "./" + userlib.INDEX}, {k: v for k, v in self.before[0].items() if k != "./" + userlib.INDEX})
+        after = state(self.third)
+        self.assertEqual({k: after.get(k) for k in self.before[1]}, self.before[1])
+
+    def told_of_the_first(self):
+        text, names = self.told[0]
+        self.assertIn(self.new, text)
+        self.assertIn(self.third, text)
+        self.assertIn("sounds/ding.wav", names.splitlines())
+        self.assertTrue(os.path.isfile(self.new + "/sounds/ding.wav"))
+
+    def test_the_files_are_copied_there(self):
+        self.start(self.new)
+        self.assertEqual((self.asked, self.met, self.win.ulib.root, self.win.library_root()), ([], [self.new], self.third, self.third))
+        self.assertEqual(self.paths(), [self.third + "/sounds/ding.wav"])
+        for rel, words in (("sounds/ding.wav", "ours"), ("presets/復古錄影帶.kcfx", "changed by the user")):
+            with open(f"{self.third}/{rel}", encoding="utf-8") as f:
+                self.assertEqual(f.read(), words)
+        self.told_of_the_first()
+        self.assertEqual(len(self.told), 1)
+        self.untouched()
+        self.assertEqual(self.window().ulib.root, self.third)
+
+    def test_its_own_files_are_asked_about(self):
+        self.put(self.third + "/sounds/ding.wav", "the third's")
+        self.before = self.before[0], state(self.third), self.before[2]
+        self.answering(False)
+        stayed = []
+        self.win.library_move.stayed.connect(lambda *a: stayed.append(a))
+        self.start(self.new)
+        self.assertEqual((self.asked, stayed), ([["sounds/ding.wav"]], [(self.new, self.old)]))
+        self.told_of_the_first()
+        self.assertEqual((state(self.third), self.settings()), self.before[1:])
+        self.assertEqual(self.paths(), [self.old + "/sounds/ding.wav"])
+        self.untouched()
+        self.is_still_at_the_old()
+
+    def test_the_old_library_is_chosen(self):
+        self.choose = self.old
+        self.start(self.new)
+        self.assertEqual(len(self.said), 1)
+        self.untouched()
+        self.assertEqual(self.settings(), self.before[2])
+        self.is_still_at_the_old()
+
+    def with_the_settings_still_open(self, copy):
+        """Their Library field names the folder it is in, and 確定 has nothing more to change."""
+        def do(dlg):
+            dlg.library.setText(self.new)
+            dlg.copy.setChecked(copy)
+            dlg.apply()
+            self.over()
+            self.assertEqual((dlg.library.text(), dlg.root.text(), dlg.changed()), (self.third, self.root, False))
+            dlg._accept()
+        self.with_settings(do)
+        self.assertEqual((self.win.ulib.root, self.met), (self.third, [self.new]))
+        self.assertEqual(os.path.exists(self.third + "/sounds/ding.wav"), copy)
+
+    def test_with_the_settings_still_open(self):
+        self.with_the_settings_still_open(True)
+
+    def test_with_the_settings_still_open_and_nothing_copied(self):
+        self.with_the_settings_still_open(False)
+
+
 class MeasuredTests(Base):
     """The new folder's picture is wider than the old one's, its sound shorter."""
 

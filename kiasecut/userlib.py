@@ -87,6 +87,12 @@ def ensure_layout(root):
     os.makedirs(transitions_dir(root), exist_ok=True)
 
 
+def make(root):
+    """Folder root as a Library that can be used, made when it is not there. OSError: it cannot be."""
+    os.makedirs(root, exist_ok=True)
+    ensure_layout(root)
+
+
 def category_of(path, root):
     """Which category folder of the Library a path is in: its key, "" for elsewhere in the
     Library, None when it is not in the Library at all."""
