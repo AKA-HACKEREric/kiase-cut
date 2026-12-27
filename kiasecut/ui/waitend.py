@@ -27,6 +27,7 @@ from ..i18n import tr
 QUIET_S = 0.4                    # so long nothing is said: most have ended by then
 LOOK_MS = 50
 PARKED_MS = 1000
+NAMELESS_S = 0.5                 # a program just started has no name yet (/proc/PID/cmdline is empty: 23 ms were seen on a busy computer): asked again so long
 _parked = []                     # [(whether it runs, what to do once it has ended, whatever is held)]
 _timer = None
 
@@ -124,16 +125,27 @@ def _end_ffmpegs():
         return
     from ..build import find_ffmpeg, find_ffprobe         # (not needed before: a window closes without them)
     names = {os.path.basename(p) for p in (find_ffmpeg(), find_ffprobe()) if p}
-    for pid in filter(str.isdigit, os.listdir("/proc")):
-        try:
-            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
-                parent = int(f.read().rpartition(")")[2].split()[1])
-            with open(f"/proc/{pid}/cmdline", "rb") as f:
-                name = os.path.basename(os.fsdecode(f.read().split(b"\0")[0]))
-            if parent == os.getpid() and name in names:
-                os.kill(int(pid), signal.SIGKILL)
-        except (OSError, ValueError, IndexError):        # (it has ended meanwhile)
-            pass
+    end = time.monotonic() + NAMELESS_S
+    left = list(filter(str.isdigit, os.listdir("/proc")))
+    while left:
+        nameless = []
+        for pid in left:
+            try:
+                with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+                    state, parent = f.read().rpartition(")")[2].split()[:2]
+                if int(parent) != os.getpid() or state == "Z":
+                    continue
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    name = os.path.basename(os.fsdecode(f.read().split(b"\0")[0]))
+                if name in names:
+                    os.kill(int(pid), signal.SIGKILL)
+                elif not name:
+                    nameless.append(pid)
+            except (OSError, ValueError):                # (it has ended meanwhile)
+                pass
+        left = nameless if time.monotonic() < end else []
+        if left:
+            time.sleep(0.005)
 
 
 def leave(code):
