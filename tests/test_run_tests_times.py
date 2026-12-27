@@ -1,5 +1,6 @@
 """tools/run_tests.py keeps each test's seconds in its report ("times"), and the output it shows stays as it was without them."""
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -55,6 +56,28 @@ class TimesTest(unittest.TestCase):
         self.assertIn("Two.test_wrong", res["times"])
         self.assertNotIn("Slowest test durations", res["text"])
         self.assertIn("AssertionError: 1 != 2", run_tests.tail(res["text"], 12))       # (the failure is still at the end)
+
+    def test_what_was_skipped_is_named(self):
+        """The summary on GitHub lists it: a kind of file that cannot be made there was not checked, and nobody saw."""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "test_skips.py"), "w", encoding="utf-8") as f:
+                f.write("""import unittest
+class T(unittest.TestCase):
+    def test_a(self):
+        self.skipTest("plain")
+    def test_b(self):
+        \'\'\'What it is about.\'\'\'
+        self.skipTest("it isn't there")
+    def test_c(self):
+        for k in "xy":
+            with self.subTest(k):
+                if k == "y":
+                    self.skipTest("one of two")
+    def test_d(self):
+        pass
+""")
+            said = subprocess.run([sys.executable, "-m", "unittest", "-v", "test_skips"], cwd=d, capture_output=True, text=True, timeout=60).stderr
+        self.assertEqual(run_tests.skipped_tests(said), [("test_a", "plain"), ("test_b", "it isn't there"), ("test_c", "one of two")])
 
     def test_pytests_table(self):
         text, times = run_tests.take_times(PYTEST)

@@ -70,8 +70,16 @@ def failed_tests(text):
 
 
 def skipped_tests(text):
-    """[(test, reason), ...] of what unittest -v said it skipped."""
-    return [(m.group(1), m.group(2)) for m in re.finditer(r"^(\w+) \([\w.]+\)[^\n]*?\.\.\. skipped '(.*)'$", text, re.M)]
+    """[(test, reason), ...] of what unittest -v said it skipped: on the line of the test's name, on the next one when it has a docstring,
+    or set in when only one of its subtests was."""
+    out, name = [], ""
+    for line in text.splitlines():
+        m = re.match(r" *(\w+) \([\w.]+\)", line)
+        name = m.group(1) if m else name
+        m = re.search(r"\.\.\. skipped (['\"])(.*)\1$", line)
+        if m:
+            out.append((name, m.group(2)))
+    return out
 
 
 def take_times(text):
