@@ -60,7 +60,7 @@ def _packets(path, span=None, idle=False):
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, creationflags=NO_WINDOW)
     except (OSError, subprocess.SubprocessError, TypeError):
         return None
-    ticks, num, den, start = [], 1, 1, 0
+    ticks, num, den, start = [], 1, 0, 0                     # (the unit of time comes after the packets: without it, ffprobe was ended half way)
     for line in r.stdout.splitlines():
         kind, _, rest = line.partition(",")
         try:

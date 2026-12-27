@@ -1,11 +1,14 @@
 """Dragging over a long-GOP video (scrub.py, videoreader.Readers.scrub): key frame times, the key frame shown in place of a
 frame, the pictures kept (skipped without ffmpeg)."""
+import contextlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -150,6 +153,81 @@ class ScrubTests(unittest.TestCase):
             self.assertIs(asked(), False)
             self.assertEqual(self.keys(folder), [0, 1_000_000, 2_000_000])
         self.assertIs(asked(os.path.join(self.dir, "not there.mkv")), True)
+
+    def asked_of(self, path, folder):
+        """What is known of the file, asked about its key frames and its rate, once it has been read."""
+        for ask in (lambda: scrub.times(path, folder), lambda: scrub.varies(path, 25.0, folder)):
+            ask()
+            end = time.time() + 30
+            while scrub.busy() and time.time() < end:
+                time.sleep(0.02)
+        return scrub.times(path, folder), scrub.varies(path, 25.0, folder)
+
+    def long_file(self):
+        """An MKV of a constant rate whose list of packets is long enough to come in pieces."""
+        path = os.path.join(self.dir, "long.mkv")
+        if not os.path.exists(path):
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x36:rate=25:duration=400", "-c:v", "libx264", "-preset", "ultrafast",
+                            "-g", "50", "-pix_fmt", "yuv420p", path], check=True, timeout=60)
+        return path
+
+    def test_an_ffprobe_that_is_ended_half_way(self):
+        """What it said until then is not taken for the whole file (its unit of time comes last: the times were a thousand times too long), and
+        not kept: the next run of the program reads the file."""
+        path, folder, said = self.long_file(), os.path.join(self.dir, "half"), []
+
+        def ended(cmd, **_kw):
+            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            said.append(p.stdout.read(60_000).decode())
+            p.kill()
+            p.communicate()
+            return subprocess.CompletedProcess(cmd, p.returncode, said[-1], "")
+
+        with mock.patch.object(scrub, "subprocess", mock.Mock(run=ended, SubprocessError=subprocess.SubprocessError)):
+            self.assertEqual(self.asked_of(path, folder), (None, True))
+        self.assertTrue(said and all(s.count("packet,") > 1000 and "stream," not in s for s in said))
+        self.assertFalse(os.path.isdir(folder) and os.listdir(folder))
+        scrub._times.clear()                         # another run
+        scrub._varies.clear()
+        self.assertEqual(self.asked_of(path, folder), (list(range(0, 400_000_000, 2_000_000)), False))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "on Windows an ffprobe goes with the program, not before it")
+    def test_the_program_is_left_while_a_file_is_read(self):
+        """The same as it happens: leaving the program ends the ffprobe that reads (waitend), before the thread that waits for it."""
+        from kiasecut.ui import waitend
+        with open(self.long_file(), "rb") as f:
+            data = f.read()
+        path, folder, got, sent, go = os.path.join(self.dir, "slow.mkv"), os.path.join(self.dir, "left"), [], threading.Event(), threading.Event()
+        os.mkfifo(path)
+
+        def slowly():
+            with contextlib.suppress(BrokenPipeError), open(path, "wb") as f:
+                f.write(data[:len(data) * 3 // 4])
+                f.flush()
+                sent.set()
+                go.wait(30)
+
+        def run(*a, **kw):
+            got.append(subprocess.run(*a, **kw))
+            return got[-1]
+
+        writer = threading.Thread(target=slowly, daemon=True)
+        writer.start()
+        self.addCleanup(go.set)
+        with mock.patch.object(scrub, "subprocess", mock.Mock(run=run, SubprocessError=subprocess.SubprocessError)):
+            scrub.varies(path, 25.0, folder)
+            self.assertTrue(sent.wait(30))
+            time.sleep(0.5)                          # (what it was sent last is on its way through it)
+            waitend._end_ffmpegs()
+            end = time.time() + 30
+            while scrub.busy() and time.time() < end:
+                time.sleep(0.02)
+        self.assertFalse(scrub.busy())
+        self.assertEqual((len(got), got[0].returncode), (1, -signal.SIGKILL))
+        self.assertIn("packet,", got[0].stdout)
+        self.assertNotIn("stream,", got[0].stdout)
+        self.assertFalse(os.path.isdir(folder) and os.listdir(folder))
+        self.assertIsNone(scrub.times(path, folder))
 
     def test_a_file_without_all_of_its_times(self):
         """MPEG-PS gives a time only to some packets: they are not taken for all of its pictures."""
