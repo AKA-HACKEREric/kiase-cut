@@ -5,6 +5,10 @@ how many new pictures OBS gets.
     python tools/livebench.py --project X.kiasecut.json [--scene ID]          with no OBS, or for another project
         --label "recording"     what the run is called in its result
         --editing on|off|both   在 OBS 顯示編輯畫面 (both: one after the other)
+        --real                  click with the real pointer (Windows; it moves about, only over this window), not with events of Qt's
+        --behind                the window is seen, but is not the one in front (Windows gives that one more of the card)
+        --still                 the preview does not run by itself (a trial: what it costs the clicks)
+        --parts clicks,drags    only these
         --hand 30               at the end the user clicks about for that many seconds
         --set FILE              settings to start with, {"KiaseCut": {name: value}, "KiaseLive": {...}} (the user's own are not read)
         --out FILE              everything that was measured, as JSON
@@ -17,7 +21,8 @@ as it is held (up to 10 s longer, until the helper goes by the file again). Clos
 What is looked at (times in ms):
 
     stop        nobody answered a message to the window for that long (one is sent every few ms, from another thread)
-    click       from the moment the button went down until the layer was selected / until the window was painted with it
+    click       from the moment the button went down until the layer was selected / the window was painted with it / the screen itself
+                showed its row in the list as selected (Windows: that pixel of the screen is looked at over and over)
     lock        the wait for gpu.ui_lock, and how often others had it meanwhile
     GIL         no other Python thread got to run for that long
     GPU calls   moderngl's calls, which keep the GIL, and the waits that do not (gpusync, the pictures from OBS)
@@ -37,6 +42,7 @@ import subprocess
 import sys
 import threading
 import time
+from ctypes import wintypes
 
 HOME = "KIASECUT_TEST_HOME"
 OWN_HOME = HOME not in os.environ
@@ -56,7 +62,7 @@ class Log:
 
     def __init__(self):
         self.spans, self.pings, self.gil, self.lock, self.gpu, self.obs = [], [], [], [], [], []
-        self.phases, self.clicks, self.pictures, self.paints = [], [], [], []
+        self.phases, self.clicks, self.pictures, self.paints, self.front = [], [], [], [], []
         self.calls = collections.Counter()
 
     def span(self, start, what, least=LONG_S):
@@ -238,7 +244,7 @@ class Driver:
                     return True
                 return super().event(e)
         self.door, self.took, self.asked = Door(), threading.Event(), None
-        self.ended = False
+        self.ended, self.mine = False, 0
         win.timeline.clipSelected.connect(lambda _c: self.selected.append(now()))
         win.player.worker.textureReady.connect(lambda *_a: log.pictures.append(now()))
         win.player.worker.frameReady.connect(lambda *_a: log.pictures.append(now()))
@@ -252,6 +258,8 @@ class Driver:
             QCoreApplication.postEvent(self.door, QEvent(QEvent.User))
             self.took.wait(30)
             log.pings.append((start, now()))
+            if self.mine and sys.platform == "win32":
+                log.front.append((start, ctypes.windll.user32.GetForegroundWindow() == self.mine))
             time.sleep(0.004)
 
     def ask(self, fn):
@@ -298,21 +306,81 @@ class Driver:
 
     def in_list(self):
         lst = self.win.layers.list
-        rows = [lst.visualItemRect(lst.item(i)) for i in range(lst.count())]
-        return [(r.x() + min(r.width() * 0.6, 160), r.center().y()) for r in rows if r.height() > 4 and lst.viewport().rect().contains(r.center())]
+        from kiasecut.ui.layers import ROLE
+        rows = [(lst.item(i).data(ROLE), lst.visualItemRect(lst.item(i))) for i in range(lst.count())]
+        return [(cid, (r.x() + min(r.width() * 0.6, 160), r.center().y())) for cid, r in rows if r.height() > 4 and lst.viewport().rect().contains(r.center())]
 
-    def click(self, widget, at, where):
-        from PySide6.QtGui import QMouseEvent
-        self.selected.clear()
-        time.sleep(0.45 + self.random.random() * 0.25)
+    def on_screen(self, widget, at):
+        """A point of a widget in the screen's own px."""
+        from PySide6.QtCore import QPointF
+        p, k = widget.mapToGlobal(QPointF(*at)), widget.devicePixelRatioF()
+        return round(p.x() * k), round(p.y() * k)
+
+    def row_mark(self, cid):
+        """Where on the screen the background of a layer's row in the list is (its colour says whether it is selected), or None."""
+        from kiasecut.ui.layers import ROLE
+        lst = self.win.layers.list
+        for i in range(lst.count()):
+            if lst.item(i).data(ROLE) == cid:
+                r = lst.visualItemRect(lst.item(i))
+                return self.on_screen(lst.viewport(), (r.right() - 5, r.top() + 4))
+        return None
+
+    def really(self, x, y, there):
+        """The real pointer goes to x, y of the screen and presses there, there() called in between; when it went down (None: something
+        else is there)."""
+        user = ctypes.windll.user32
+        user.WindowFromPoint.argtypes, user.WindowFromPoint.restype = [wintypes.POINT], ctypes.c_void_p
+        user.GetAncestor.argtypes, user.GetAncestor.restype = [ctypes.c_void_p, ctypes.c_uint], ctypes.c_void_p
+        was = wintypes.POINT()
+        user.GetCursorPos(ctypes.byref(was))
+        for k in range(1, 26):                           # (a hand's way there: the window is told of every step)
+            user.SetCursorPos(round(was.x + (x - was.x) * k / 25), round(was.y + (y - was.y) * k / 25))
+            time.sleep(0.008)
+        under = user.GetAncestor(user.WindowFromPoint(wintypes.POINT(x, y)), 2)
+        if under != self.mine or user.GetForegroundWindow() != self.mine:
+            return None
+        time.sleep(0.25)
+        there()                                          # (what is under the pointer lights up: that is over by now)
         start = now()
-        self.mouse(widget, QMouseEvent.MouseButtonPress, at)
+        user.mouse_event(2, 0, 0, 0, 0)
         time.sleep(0.06)
-        self.mouse(widget, QMouseEvent.MouseButtonRelease, at, held=False)
-        while not self.selected and now() - start < 4:
+        user.mouse_event(4, 0, 0, 0, 0)
+        return start
+
+    def click(self, widget, at, where, cid=None):
+        from PySide6.QtGui import QMouseEvent
+        if where == "preview":                           # (a layer that is selected already is not selected anew)
+            self.ask(lambda: self.win.timeline.select(None))
+        time.sleep(0.45 + self.random.random() * 0.25)
+        mark = self.ask(lambda: self.row_mark(cid)) if cid and sys.platform == "win32" else None
+        place = self.ask(lambda: self.on_screen(widget, at))
+        gdi, dc, was, seen = None, None, [None], None
+        if mark:
+            gdi, dc = ctypes.windll.gdi32, ctypes.windll.user32.GetDC(0)
+
+        def look():
+            self.selected.clear()
+            was[0] = gdi.GetPixel(dc, *mark) if mark else None
+        look()
+        if self.args.real:
+            start = self.really(*place, look)
+            if start is None:
+                print("  something else is in front: not clicked", flush=True)
+                return
+        else:
+            start = now()
+            self.mouse(widget, QMouseEvent.MouseButtonPress, at)
+            time.sleep(0.06)
+            self.mouse(widget, QMouseEvent.MouseButtonRelease, at, held=False)
+        while now() - start < 4 and not (self.selected and (seen or not mark)):
+            if mark and seen is None and gdi.GetPixel(dc, *mark) != was[0]:
+                seen = now()
             time.sleep(0.001)
+        if dc:
+            ctypes.windll.user32.ReleaseDC(0, dc)
         time.sleep(0.4)
-        log.clicks.append([where, start, self.selected[0] if self.selected else None])
+        log.clicks.append([where, start, self.selected[0] if self.selected else None, seen])
 
     def drag(self, at, name, far=160, steps=60):
         from PySide6.QtGui import QMouseEvent
@@ -343,18 +411,19 @@ class Driver:
         points, empty = self.ask(self.on_preview)
         rows = self.ask(self.in_list)
         print(f"  {tag}: {len(points)} layers can be clicked in the preview, {len(rows)} in the list", flush=True)
-        for where, widget, targets in (("preview", self.win.preview, list(points.values())), ("list", self.win.layers.list.viewport(), rows)):
-            if where == "preview" and empty and len(targets) == 1:
-                targets = [targets[0], empty]            # (else the same layer is clicked again: nothing is selected anew)
-            if len(targets) < 2:
+        for where, widget, targets in (("preview", self.win.preview, list(points.items())), ("list", self.win.layers.list.viewport(), rows)):
+            if "clicks" not in self.args.parts or len(targets) < (1 if where == "preview" else 2):
                 continue
             self.phase(f"{tag}: clicks, {where}")
             for i in range(self.args.clicks):
-                self.click(widget, targets[i % len(targets)], where)
+                cid, at = targets[i % len(targets)]
+                self.click(widget, at, where, cid)
             self.over()
         self.phase(f"{tag}: nothing done, a layer selected")
         time.sleep(3)
         self.over()
+        if "drags" not in self.args.parts:
+            return
         for cid, at in list(points.items())[:3]:
             self.ask(lambda cid=cid: self.win.timeline.select(self.clip(cid)))
             version = self.ask(lambda: self.win.history.version)
@@ -373,17 +442,16 @@ class Driver:
         """The user clicks: when the button went down is read from the system, not from Qt, which hears of it only once it listens."""
         user = ctypes.windll.user32
         user.GetForegroundWindow.restype = ctypes.c_void_p
-        mine = self.ask(lambda: int(self.win.winId()))
         self.ask(lambda: self.win.statusBar().showMessage("現在換你點：照平常的樣子選物件、拖曳", int(seconds * MS)))
         print(f"  the user's turn: {seconds:g} s", flush=True)
         self.phase("by hand")
         end, was = now() + seconds, False
         while now() < end:
-            down = bool(user.GetAsyncKeyState(1) & 0x8000) and user.GetForegroundWindow() == mine
+            down = bool(user.GetAsyncKeyState(1) & 0x8000) and user.GetForegroundWindow() == self.mine
             if down and not was:
                 start = now()
                 self.selected.clear()
-                log.clicks.append(["hand", start, None])
+                log.clicks.append(["hand", start, None, None])
             if log.clicks and log.clicks[-1][0] == "hand" and log.clicks[-1][2] is None and self.selected:
                 log.clicks[-1][2] = self.selected[0]
             was = down
@@ -393,6 +461,15 @@ class Driver:
     def run(self):
         try:
             time.sleep(self.args.warm)
+            self.mine = self.ask(lambda: int(self.win.winId()))
+            if sys.platform == "win32":
+                user = ctypes.windll.user32
+                user.GetForegroundWindow.restype = user.GetShellWindow.restype = ctypes.c_void_p
+                user.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+                if self.args.behind:                     # (the desktop itself)
+                    self.ask(lambda: user.SetForegroundWindow(user.GetShellWindow()))
+            if self.args.still:
+                self.ask(lambda: self.win.player.worker.set_live(False))
             for editing in {"on": (True,), "off": (False,), "both": (True, False)}[self.args.editing]:
                 self.series(editing)
             if self.args.hand:
@@ -460,12 +537,16 @@ def told(name, a, b):
         paints = [next((p for p in log.paints[bisect.bisect(log.paints, c[2]):]), None) for c in done]
         line.append(f"  click to selected  {spread([(c[2] - c[1]) * MS for c in done])}; {len(done)} of {len(clicks)} selected something")
         line.append(f"  click to painted   {spread([(p - c[1]) * MS for c, p in zip(done, paints) if p])}")
+        line.append(f"  click to screen    {spread([(c[3] - c[1]) * MS for c in clicks if c[3]])}; {sum(bool(c[3]) and c[3] - c[1] > 1 for c in clicks)} over a second")
     seen = [r for r in log.obs if a <= r[0] < b]
     if len(seen) > 1:
         took = seen[-1][0] - seen[0][0]
         for k, (x, y) in enumerate(zip(seen[0][1], seen[-1][1])):
             line.append(f"  OBS, source {k + 1}      {(y[0] - x[0]) / took:.0f} new pictures/s of {(y[2] - x[2]) / took:.0f} wanted, {(y[1] - x[1]) / took:.0f} left out, one takes "
                         f"{statistics.median(r[1][k][3] for r in seen) / 1000:.0f} ms")
+    front = [r[1] for r in log.front if a <= r[0] < b]
+    if front:
+        line.append(f"  in front           {100 * sum(front) / len(front):.0f} % of the time")
     card = [r for r in log.gpu if a <= r[0] < b]
     if card:
         line.append(f"  card               {statistics.mean(r[1] for r in card):.0f} % busy, encoder {statistics.mean(r[2] for r in card):.0f} %")
@@ -494,6 +575,10 @@ def main():
     ap.add_argument("--label", default="")
     ap.add_argument("--editing", choices=("on", "off", "both"), default="both")
     ap.add_argument("--clicks", type=int, default=25)
+    ap.add_argument("--real", action="store_true")
+    ap.add_argument("--behind", action="store_true")
+    ap.add_argument("--still", action="store_true")
+    ap.add_argument("--parts", default="clicks,drags")
     ap.add_argument("--hand", type=float, default=0)
     ap.add_argument("--warm", type=float, default=10)
     ap.add_argument("--set", dest="given")
