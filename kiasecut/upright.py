@@ -60,6 +60,22 @@ def load(name):
     return reader(name).read()
 
 
+def load_big(name, to=None):
+    """Picture `name` as load() gives it, however big it is (Qt's own limit is 64 million pixels), scaled to `to` (width, height) when that
+    is given. For a file made of it, on a thread: one of 280 million pixels takes 1.1 GB meanwhile."""
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QImageReader
+    r = reader(name)
+    if to:
+        r.setScaledSize(QSize(*size(*to, reader_turn(r))))
+    limit = QImageReader.allocationLimit()
+    QImageReader.setAllocationLimit(0)
+    try:
+        return r.read()
+    finally:
+        QImageReader.setAllocationLimit(limit)
+
+
 def picture_turn(path):
     """The turn a picture file says (0: none, or it cannot be read)."""
     return reader_turn(reader(path))

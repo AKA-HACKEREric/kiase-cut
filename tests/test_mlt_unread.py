@@ -137,22 +137,41 @@ class Exported(Exports):
                             fh.write(b"" if left else b"x" * 100)
                     self.refused(self.built(view)[0], path)
 
-    def test_a_picture_bigger_than_its_qt_reads_by_itself(self):
-        """MLT with Qt 6 (Windows) reads no picture of more than 268 million pixels, unless the engine is started with that limit off
-        (mltlib.env; with Qt 5, as on the CI, there is none to begin with). 270 million here, written row by row: 1.1 GB for the engine."""
+    def big(self, w, h, deep=False):
+        """A blue PNG of w x h pixels (deep: 16 bits a channel), written row by row, and a project showing it."""
         free = sysmem.available()
         if free and free[0] < 3 << 30:
             self.skipTest("not 3 GB of memory free")
-        w, h, path = 15000, 18000, f"{self.tmp}/huge.png"
+        path = f"{self.tmp}/huge.png"
         chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-        z, row = zlib.compressobj(1), b"\0" + b"\0\0\xe6" * w
+        z, row = zlib.compressobj(1), b"\0" + (b"\0\0\0\0\xe6\xe6" if deep else b"\0\0\xe6") * w
         with open(path, "wb") as fh:
-            fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)))
+            fh.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 16 if deep else 8, 2, 0, 0, 0)))
             for _ in range(h // 500):
                 fh.write(chunk(b"IDAT", z.compress(row * 500)))
             fh.write(chunk(b"IDAT", z.flush()) + chunk(b"IEND", b""))
-        view = files.view_of(path, "image", info={"kind": "image", "width": w, "height": h, "turn": 0})
-        self.assertEqual({files.name_of(f[160, 90]) for f in self.frames(self.export(self.built(view)[0]))}, {"B"})
+        return path, files.view_of(path, "image", info={"kind": "image", "width": w, "height": h, "turn": 0})
+
+    def seen(self, xml):
+        return {files.name_of(f[160, 90]) for f in self.frames(self.export(xml))}
+
+    def test_a_picture_too_big_for_ffmpeg(self):
+        """270 million pixels: MLT 7.22's export of it never ended."""
+        path, view = self.big(15000, 18000)
+        xml, (given,) = self.built(view)
+        self.assertNotEqual(given, path)
+        w, h = upright.picture_size(given)
+        self.assertAlmostEqual(w * h / build.BIG_PX, 1, delta=0.01)
+        self.assertAlmostEqual(w / h, 15 / 18, delta=0.001)
+        self.assertEqual(self.seen(xml), {"B"})
+
+    def test_a_picture_bigger_than_its_qt_reads_by_itself(self):
+        """144 million pixels of 16 bits take more than the 1 GB that MLT with Qt 6 (Windows) allows, unless the engine is started without that
+        limit (mltlib.env). With Qt 5, as on the CI, there is none to begin with."""
+        path, view = self.big(12000, 12000, deep=True)
+        xml, given = self.built(view)
+        self.assertEqual(given, [path])
+        self.assertEqual(self.seen(xml), {"B"})
 
     def test_a_video_it_cannot_read(self):
         path = files.video(self.tmp, 0)

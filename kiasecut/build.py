@@ -31,6 +31,8 @@ from . import assets, curves, fonts, masks, normalize, project, svgimage, textla
 from .i18n import tr
 
 US = 1_000_000
+FFMPEG_MOST = 2 ** 31 // 8       # ffmpeg takes no picture of (width + 128) x (height + 128) pixels from here on
+BIG_PX = 100_000_000             # what a picture that big is made smaller to (11 500 x 8 700)
 TEXT_LAYOUT_FIELDS = ("color", "fill", "stroke_on", "stroke_color", "stroke", "stroke_align",
                "letter_spacing", "line_spacing", "italic_deg", "italic_each", "font_path", "align", "valign",
                       "box_w", "box_h", "path_offset") + tuple(textlayout.PATH) + tuple(textlayout.DECOR)
@@ -443,21 +445,25 @@ class Builder:
     def readable(self, path):
         """Picture `path` as a file MLT's Qt always reads: a PNG or a JPEG is itself, anything else a PNG made of it, as the preview reads
         it. TIFF and WebP are extras of Qt's (Ubuntu does not install them with MLT): MLT then has its reader of videos open them, which
-        gave white frames now and then, without a word. One that cannot be read is itself as well: the engine refuses it (Engine.unread)."""
+        gave white frames now and then, without a word. One that cannot be read is itself as well: the engine refuses it (Engine.unread).
+        One too big for ffmpeg, which MLT 7.22 converts pictures with at their full size, is made smaller: that export never ended."""
         try:
             st = os.stat(path)
             with open(path, "rb") as fh:
                 head = fh.read(8)
         except OSError:
             return path
-        if head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+        w, h = upright.picture_size(path) or (0, 0)
+        big = (w + 128) * (h + 128) >= FFMPEG_MOST
+        if head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) and not big:
             return path
         out = os.path.join(self.cache, "proxy", _hash("readable", path, st.st_size, st.st_mtime) + ".png")
         if not os.path.exists(out):
-            im = upright.load(path)
+            k = math.sqrt(BIG_PX / (w * h)) if big else 1.0
+            im = upright.load_big(path, (max(1, round(w * k)), max(1, round(h * k))) if big else None)
             if not im.isNull():
                 made = im.save(out + ".tmp.png", "PNG", 80)          # (80: little compression, quick)
-            else:                                                    # (a kind only Pillow reads, or bigger than Qt allows)
+            else:                                                    # (a kind only Pillow reads)
                 try:
                     with upright.pil(path) as im:
                         im.save(out + ".tmp.png", compress_level=1)
