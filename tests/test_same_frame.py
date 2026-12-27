@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -87,6 +88,64 @@ class StreamTests(Files):
                     s.close()
                 with self.subTest(name, first=first):
                     self.assertEqual(got, want[first:first + len(got)])
+
+    def test_a_stream_opened_as_another_is_closed(self):
+        """A stream closed while its thread is about to read: the next one, whose pipe gets the number the closed one had, still gets all of
+        its pictures. (The thread that was still there read the beginning of them: every frame was a later one from then on, or two in one.)"""
+        path = self.files["remuxed"]
+        inf, want, number = self.shown(path)
+        spawn, about, go = videoreader._spawn, threading.Event(), threading.Event()
+        opened = lambda: videoreader.Stream(path, 0, W, H, inf["fps"], None, inf["matrix"], None, inf["codec"], videoreader.yuv_format(inf))
+
+        class Pausing:
+            """The pipe of the first stream: its first read stops where the system may stop any: it knows which number to read from, and
+            has not begun to."""
+
+            def __init__(self, file):
+                self.file, self.close, self.number, self.paused = file, file.close, file.fileno(), False
+
+            def readinto(self, into):
+                if self.paused:
+                    return self.file.readinto(into)
+                self.paused = True
+                about.set()
+                go.wait(30)
+                data = os.read(self.number, len(into))
+                into[:len(data)] = data
+                return len(data)
+
+        class After:
+            """The pipe of the second one, under the number the first had: not read before the first one's thread is through."""
+
+            def __init__(self, file):
+                if file.fileno() != old.out.number:
+                    os.dup2(file.fileno(), old.out.number, inheritable=False)
+                    file.close()
+                    file = open(old.out.number, "rb", buffering=0)
+                self.file, self.close = file, file.close
+
+            def readinto(self, into):
+                old.thread.join(30)
+                return self.file.readinto(into)
+
+        def through(pipe):
+            def spawned(cmd, size):
+                proc, out = spawn(cmd, size)
+                return proc, pipe(out)
+            return mock.patch.object(videoreader, "_spawn", spawned)
+
+        self.addCleanup(go.set)
+        with through(Pausing):
+            old = opened()
+        self.assertTrue(about.wait(30))
+        join = old.thread.join
+        old.thread.join = lambda timeout=None: (go.set(), join(timeout))      # (waited for, it reads on; if not, once the next stream is open)
+        old.close()
+        with through(After):
+            new = opened()
+        self.addCleanup(new.close)
+        go.set()
+        self.assertEqual([number.get(bytes(new.read_to(i).data)) for i in range(20)], want[:20])
 
     def test_the_files_are_what_they_are_to_be(self):
         """The times that went wrong are in them."""

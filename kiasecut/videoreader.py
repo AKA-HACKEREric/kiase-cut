@@ -539,6 +539,9 @@ class Stream:
             self.cv.notify_all()
         try:
             self.proc.kill()
+            # its thread may be about to read. Closed under it, this pipe's number went to the next stream's, and the thread took the beginning
+            # of that one's first picture
+            self.thread.join(2)
             self.out.close()
             self.proc.wait(timeout=2)
         except Exception:
