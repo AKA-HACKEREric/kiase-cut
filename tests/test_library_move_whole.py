@@ -29,19 +29,21 @@ APP = QApplication.instance() or QApplication([])
 MainWindow.show_project_manager = lambda self, *a, **k: None
 
 
-def run_until(cond, seconds=20.0):
+def run_until(cond, seconds=20.0, still=1):
+    """Whether cond() came true in time, and was so still times in a row (looked at every 20 ms)."""
     loop = QEventLoop()
-    left = [seconds * 1000]
+    left, row = [seconds * 1000], [0]
 
     def tick():
         left[0] -= 20
-        if cond() or left[0] <= 0:
+        row[0] = row[0] + 1 if cond() else 0
+        if row[0] >= still or left[0] <= 0:
             loop.quit()
         else:
             QTimer.singleShot(20, tick)
     QTimer.singleShot(0, tick)
     loop.exec()
-    return cond()
+    return row[0] >= still
 
 
 def state(root):
@@ -109,8 +111,8 @@ class Base(unittest.TestCase):
         self.assertTrue(run_until(lambda: self.win.library_move.moving is None))
 
     def quiet(self):
-        """The Library has been read."""
-        self.assertTrue(run_until(lambda: not self.win.ul_busy and not self.win.ul_timer.isActive()))
+        """The Library has been read, and no word of a change in its folders is still to come (it takes a moment)."""
+        self.assertTrue(run_until(lambda: not self.win.ul_busy and not self.win.ul_timer.isActive(), still=15))
 
     def start(self, new, copy=True):
         self.win.library_move.start(new, copy)
