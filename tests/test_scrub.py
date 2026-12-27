@@ -1,5 +1,6 @@
 """Dragging over a long-GOP video (scrub.py, videoreader.Readers.scrub): key frame times, the key frame shown in place of a
 frame, the pictures kept (skipped without ffmpeg)."""
+import json
 import os
 import shutil
 import subprocess
@@ -89,6 +90,7 @@ class ScrubTests(unittest.TestCase):
 
     def setUp(self):
         scrub._times.clear()
+        scrub._varies.clear()
         scrub._pending.clear()
         videoreader.ENGINE = True
 
@@ -125,12 +127,42 @@ class ScrubTests(unittest.TestCase):
         with mock.patch.object(scrub, "read", side_effect=AssertionError("read again")):
             self.assertEqual(self.keys(folder), [0, 1_000_000, 2_000_000])
 
+    def test_whether_the_rate_varies_is_kept_with_them(self):
+        """Read once for both, also where only the times were kept before; a file that cannot be read may vary."""
+        folder = os.path.join(self.dir, "rates")
+        kept, rate = os.path.join(folder, f"keys-{proxies.key(self.path)}.json"), videoreader.info(self.path)["fps"]
+
+        def asked(path=self.path):
+            end = time.time() + 30
+            while scrub.varies(path, rate, folder) is None and time.time() < end:
+                time.sleep(0.02)
+            return scrub.varies(path, rate, folder)
+
+        self.keys(folder)
+        with open(kept, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), [0, 1_000_000, 2_000_000])
+        self.assertIs(asked(), False)
+        with open(kept, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"keys": [0, 1_000_000, 2_000_000], "varies": False})
+        scrub._times.clear()                         # another run
+        scrub._varies.clear()
+        with mock.patch.object(scrub, "read", side_effect=AssertionError("read again")):
+            self.assertIs(asked(), False)
+            self.assertEqual(self.keys(folder), [0, 1_000_000, 2_000_000])
+        self.assertIs(asked(os.path.join(self.dir, "not there.mkv")), True)
+
+    def test_a_file_without_all_of_its_times(self):
+        """MPEG-PS gives a time only to some packets: they are not taken for all of its pictures."""
+        said = "".join(f"packet,{'N/A' if i % 3 else i * 3600},{'K__' if i % 12 == 0 else '___'}\n" for i in range(40)) + "stream,1/90000\nformat,0.000000\n"
+        with mock.patch.object(scrub.subprocess, "run", return_value=mock.Mock(stdout=said)):
+            self.assertEqual(scrub.read("x.mpg", 25.0), ([0, 480_000, 960_000, 1_440_000], False))
+
     def test_the_times_of_a_turned_file(self):
         """ffprobe 6.1 puts a comma after the time base of a stream that has more to it (how it is turned)."""
         for comma in ("", ","):
             said = f"packet,0,K__{comma}\npacket,1024,___{comma}\npacket,30720,K__{comma}\nstream,1/15360{comma}\nformat,0.000000\n"
             with self.subTest(comma), mock.patch.object(scrub.subprocess, "run", return_value=mock.Mock(stdout=said)):
-                self.assertEqual(scrub.read("x.mp4"), [0, 2_000_000])
+                self.assertEqual(scrub.read("x.mp4")[0], [0, 2_000_000])
 
     def test_a_drag_shows_the_key_frame_before_and_keeps_it(self):
         self.keys()
@@ -181,7 +213,7 @@ class ScrubTests(unittest.TestCase):
                         "color=c=black:s=64x36:r=24000/1001:d=4,geq=lum='16+2*N':cb=128:cr=128,scale=640:360:flags=neighbor", "-c:v", "libx264",
                         "-preset", "ultrafast", "-g", "24", "-keyint_min", "24", "-sc_threshold", "0", "-bf", "2", "-pix_fmt", "yuv420p",
                         path], check=True)
-        keys = scrub.read(path)
+        keys = scrub.read(path)[0]
         self.assertEqual(len(keys), 4)
         fps = 24000 / 1001
         self.assertEqual([round(t * fps / S) for t in keys], [0, 24, 48, 72])

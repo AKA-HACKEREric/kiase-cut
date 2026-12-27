@@ -117,9 +117,14 @@ def duration(path):
     return probe("-select_streams", "v:0", "-show_entries", "stream=duration") or probe("-show_entries", "format=duration")
 
 
+def wanted(inf):
+    """Whether the file (videoreader.info) gets a proxy if its key frames are far enough apart."""
+    return bool(inf and not inf.get("alpha") and inf["h"] >= MIN_LINES)
+
+
 def worth(inf, path):
     """Whether the file (videoreader.info) is worth a proxy."""
-    if not inf or inf.get("alpha") or inf["h"] < MIN_LINES:
+    if not wanted(inf):
         return False
     gap = key_frame_gap(path)
     return gap is not None and gap > GOP_S

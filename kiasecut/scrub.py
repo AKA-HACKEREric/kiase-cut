@@ -8,7 +8,7 @@ quick and is shown.
 
 Key frames (times()): read from the file's packets in the background (ffprobe, no decoding: 0.7 s for 5 min of 1080p), kept in
 memory and, with a folder to keep them in (the preview proxies' folder), on disk under the file's proxies.key - a file that
-changed is read again.
+changed is read again. The same packets tell whether the file's rate varies anywhere in it (varies()).
 
 Kept pictures (Kept): source pictures at the size the preview reads them - the key frames shown while dragging and the frames
 decoded for a stopped playhead - so that dragging back and forth over the same stretch decodes nothing again. Apart from the
@@ -25,14 +25,16 @@ import threading
 
 from . import proxies
 from .build import find_ffprobe
+from .framecount import irregular
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 US = 1_000_000
 
 _lock = threading.Lock()
 _times = {}                   # path -> sorted key frame times in microseconds / None (could not be read)
-_queue = []                   # [(path, folder)] to be read
-_pending = set()              # the paths asked for and not read yet
+_varies = {}                  # (path, its size and date) -> whether its rate varies: varies()
+_queue = []                   # [(path, folder, its rate or None: only the key frames are asked for)] to be read
+_pending = set()              # (path, whether its rate is asked about too): asked for and not read yet
 _running = [False]
 
 
@@ -48,7 +50,8 @@ def _packets(path, span=None, idle=False):
     microseconds from the file's start, each rounded up from the packet's own time - a time just under it would have ffmpeg start from
     the key frame before, and decode a whole GOP for the same picture. flags: ffprobe's ("K..": a key frame, ".D.": not to be shown).
     span: only from the key frame at or before one time (as far as the file can be searched) to another, in seconds as the file itself
-    counts them. idle: leave the processor to others. None: ffprobe could not."""
+    counts them. idle: leave the processor to others. A time is None where the file has none for that packet (MPEG-PS, AVI). None: ffprobe
+    could not."""
     cmd = [find_ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,flags:stream=time_base:format=start_time",
            "-of", "csv=p=1", *(["-read_intervals", "%.6f%%%.6f" % span] if span else []), path]
     if idle and shutil.which("nice"):
@@ -63,7 +66,7 @@ def _packets(path, span=None, idle=False):
         try:
             if kind == "packet":
                 pts, _, flags = rest.partition(",")
-                ticks.append((int(pts), flags))
+                ticks.append((None if pts == "N/A" else int(pts), flags))
             elif kind == "stream":
                 n, _, d = rest.partition(",")[0].partition("/")          # (6.1 puts a comma after a turned file's: proxies.key_frame_gap)
                 num, den = int(n), int(d)
@@ -73,12 +76,19 @@ def _packets(path, span=None, idle=False):
             pass
     if den <= 0:
         return None
-    return [(max(0, -((-t * num * US) // den) - start), flags) for t, flags in ticks]
+    return [(None if t is None else max(0, -((-t * num * US) // den) - start), flags) for t, flags in ticks]
 
 
-def read(path):
-    """The times of the key frames of the file's picture stream, in order (_packets). None: ffprobe could not."""
-    return sorted({us for us, flags in _packets(path, idle=True) or () if flags.startswith("K")}) or None
+def read(path, rate=None):
+    """(the times of the key frames of the file's picture stream, in order (_packets), or None: ffprobe could not; whether the pictures of the
+    file are not `rate` a second all through, None without one). A file that could not be read is taken for one that varies: what follows
+    from that is slower, but right for either. One that does not give every picture a time tells nothing: not varying, as its first ones said."""
+    got = _packets(path, idle=True)
+    keys = sorted({us for us, flags in got or () if us is not None and flags.startswith("K")}) or None
+    if rate is None:
+        return keys, None
+    shown = [us for us, flags in got or () if "D" not in flags]
+    return keys, not shown or (None not in shown and irregular([us / US for us in shown], rate))
 
 
 LAST_S = 10.0                 # pictures this long after a place: it is not near the end of them
@@ -93,7 +103,7 @@ def last(path, us, start=0):
     while True:
         since = max(0, us - back)
         span = ((since + start) / US, (us + start) / US + LAST_S)
-        got = [(t, flags) for t, flags in _packets(path, span) or () if "D" not in flags]
+        got = [(t, flags) for t, flags in _packets(path, span) or () if t is not None and "D" not in flags]
         if got and max(got)[0] >= us + (LAST_S - 1) * US:
             return None
         keys = [t for t, flags in got if flags.startswith("K")]
@@ -110,28 +120,51 @@ def _work():
             if not _queue:
                 _running[0] = False
                 return
-            path, folder = _queue.pop(0)
-        keep = _file(folder, path)
-        got = None
+            path, folder, rate = _queue.pop(0)
+        keep, stamp = _file(folder, path), _stamp(path)
+        got = varied = None
         if keep:
             try:
                 with open(keep, encoding="utf-8") as fh:
-                    got = [int(t) for t in json.load(fh)]
-            except (OSError, ValueError, TypeError):
+                    said = json.load(fh)
+                if isinstance(said, dict):                   # (before varies() there were only the times in it)
+                    said, varied = said["keys"], said["varies"]
+                got = [int(t) for t in said]
+            except (OSError, ValueError, TypeError, KeyError):
                 got = None
-        if got is None:
-            got = read(path)
+        if got is None or (rate is not None and varied is None):
+            got, varied = read(path, rate)
             if got and keep:
                 try:
                     os.makedirs(os.path.dirname(keep), exist_ok=True)
                     with open(keep + ".part", "w", encoding="utf-8") as fh:
-                        json.dump(got, fh)
+                        json.dump(got if varied is None else {"keys": got, "varies": varied}, fh)
                     os.replace(keep + ".part", keep)
                 except OSError:
                     pass
         with _lock:
             _times[path] = got
-            _pending.discard(path)
+            if varied is not None:
+                _varies[path, stamp] = varied
+            _pending.discard((path, rate is not None))
+
+
+def _stamp(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def _ask(path, folder, rate=None):
+    """Have the file read in the background (_lock is held)."""
+    if (path, rate is not None) not in _pending:
+        _pending.add((path, rate is not None))
+        _queue.append((path, folder, rate))
+    if not _running[0]:
+        _running[0] = True
+        threading.Thread(target=_work, name="key-frames", daemon=True).start()
 
 
 def times(path, folder=None):
@@ -140,13 +173,19 @@ def times(path, folder=None):
     with _lock:
         if path in _times:
             return _times[path]
-        if path not in _pending:
-            _pending.add(path)
-            _queue.append((path, folder))
-        if not _running[0]:
-            _running[0] = True
-            threading.Thread(target=_work, name="key-frames", daemon=True).start()
+        _ask(path, folder)
     return None
+
+
+def varies(path, rate, folder=None):
+    """Whether the file's pictures are not `rate` a second all through it (framecount.irregular), or None while that is not known: all of its
+    packets are read for it, in the background, with the key frames' times."""
+    stamp = _stamp(path)
+    with _lock:
+        if (path, stamp) not in _varies:
+            _ask(path, folder, rate)
+            return None
+        return _varies[path, stamp]
 
 
 def before(path, us, folder=None):
