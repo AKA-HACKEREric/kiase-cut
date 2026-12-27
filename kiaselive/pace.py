@@ -33,7 +33,8 @@ class Judge:
     def __init__(self):
         self.yields = False
         self.heard = {}                    # who -> when it was heard last
-        self.until = self.hold = 0.0
+        self.until = {}                    # who fell behind -> until when it is held back for
+        self.hold = 0.0
         self.let_go = float("-inf")
 
     def hear(self, who, wanted, drawn, now):
@@ -42,13 +43,14 @@ class Judge:
             if not self.yields:
                 self.hold = min(self.hold * 2, MOST_S) if now - self.let_go < AGAIN_S else HOLD_S
                 self.yields = True
-            self.until = now + self.hold
+            self.until[who] = now + self.hold
         self.look(now)
 
     def look(self, now):
         """Whether it holds back, time having gone on."""
         self.heard = {who: at for who, at in self.heard.items() if now - at < GONE_S}
-        if self.yields and (now >= self.until or not self.heard):
+        self.until = {who: at for who, at in self.until.items() if now < at and who in self.heard}
+        if self.yields and not self.until:
             self.yields, self.let_go = False, now
         return self.yields
 
@@ -66,7 +68,6 @@ class Paces(QObject):
         """sock (QLocalSocket): a helper's connection, whose first line was `first`."""
         sock.readyRead.connect(lambda: self._read(sock))
         sock.disconnected.connect(sock.deleteLater)
-        self.timer.start()
         self._hear(first)
         self._read(sock)
 
@@ -75,6 +76,8 @@ class Paces(QObject):
             self._hear(json.loads(bytes(sock.readLine().data()).decode("utf-8")))
 
     def _hear(self, said):
+        if not self.timer.isActive():      # (it stops when nobody is heard; a source hidden for a while goes on with the same connection)
+            self.timer.start()
         self.judge.hear(said["pace"], said["wanted"], said["drawn"], time.monotonic())
         self._say()
 

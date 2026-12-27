@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -62,6 +63,23 @@ class JudgeTests(unittest.TestCase):
         self.hear(0, 20)
         self.assertTrue(self.j.look(1))
         self.assertFalse(self.j.look(pace.GONE_S))
+
+
+    def test_the_one_that_was_behind_goes(self):
+        """Of two sources the one that kept up stays: what the other one asked for does not outlive it."""
+        now = 0.0
+        for _ in range(4):                                    # (fallen behind again and again: held back for a long time)
+            self.hear(now, 20, who=1)
+            while self.hear(now, 50, who=1):
+                now += 0.5
+            now += 0.5
+        self.assertTrue(self.hear(now, 20, who=1))
+        self.assertGreater(self.j.hold, 20)
+        end = now + pace.GONE_S
+        while now < end:
+            now += 0.5
+            self.hear(now, 50, who=2)
+        self.assertFalse(self.j.yields)
 
 
 class Slow:
@@ -163,6 +181,33 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(self.w._resting(), 0.0)
 
 
+class HeavyTests(PreviewTests):
+    """A picture that takes longer than the least there is to be of them."""
+
+    def setUp(self):
+        super().setUp()
+        self.show.takes = 0.15                                # (longer than between two of a drag)
+
+    def test_the_card_is_left_alone_at_least_half_the_time(self):
+        self.w.set_yields(True)
+        n = len(self.show.shown) + 1
+        view = None
+        for k in range(200):
+            self.w.user_input()
+            view = self.view(step=k)
+            self.w.set_view(view, self.dir)
+            time.sleep(0.005)
+        self.until(lambda: self.show.shown[-1][2] is view)
+        at = [s[0] for s in self.show.shown[n:]]
+        self.assertGreater(len(at), 2)
+        for a, b in zip(at, at[1:]):
+            self.assertGreaterEqual(b - a, 2 * 0.15 - 0.01)
+
+
+for _name in [n for n in dir(PreviewTests) if n.startswith("test_")]:
+    setattr(HeavyTests, _name, None)                          # (those are of a picture that is quickly drawn)
+
+
 class TogetherTests(unittest.TestCase):
     """An editor's window and a source's Show, joined as the two programs are."""
 
@@ -200,6 +245,45 @@ class TogetherTests(unittest.TestCase):
         self.shown = False                                    # (OBS shows something else)
         self.pump(lambda: not worker.yields)
         self.assertEqual(len(self.win.teller.watchers), 1)    # (the connection that hears the changes is another one)
+
+    def test_hidden_seen_again_and_gone(self):
+        """OBS shows another scene for a while (the helper's connection stays), this one again, and is closed: the preview is let go
+        each time. What looks whether a helper is still there had stopped with the first and was not started again."""
+        worker = self.win.player.worker
+        self.s.follow()
+        self.pump(lambda: worker.yields)
+        self.shown = False
+        self.pump(lambda: not worker.yields and not self.win.paces.timer.isActive())
+        self.shown = True
+        self.pump(lambda: worker.yields)
+        self.s.close()                                        # (or it crashed: nothing is said any more)
+        self.pump(lambda: not worker.yields, seconds=6)
+
+    def test_an_editor_opened_after_obs(self):
+        """The helper looks for an editor in vain first; and the frames of that time are not held against anyone."""
+        worker, path = self.win.player.worker, self.win.path
+        self.win.server.close()
+        self.s.follow()
+        end = time.time() + 3 * pace.EVERY_S
+        self.pump(lambda: time.time() > end)
+        self.assertEqual((worker.yields, self.win.paces.judge.heard), (False, {}))
+        self.win.serve(path)
+        self.pump(lambda: worker.yields)
+
+    def test_a_helper_started_again(self):
+        """The one before is gone without a word, another takes its place, and keeps up."""
+        worker = self.win.player.worker
+        self.s.follow()
+        self.pump(lambda: worker.yields)
+        self.s.close()
+        path = self.win.path
+        again = show.Show({"project": path, "compound": "live1"}, 640, 360, 60.0)
+        self.addCleanup(again.close)
+        again.counts = lambda: tuple(self.frames)
+        with mock.patch.object(pace.os, "getpid", lambda: 7):
+            again.follow()
+            self.pump(lambda: 7 in self.win.paces.judge.heard, drawn=1)
+            self.pump(lambda: not worker.yields, seconds=8, drawn=1)
 
     def test_an_editor_from_before(self):
         """It does not say that it listens: nothing is sent to it (it would take that for 編輯)."""
