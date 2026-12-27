@@ -717,6 +717,17 @@ class SettingsDialog(QDialog):
             self._baseline[i] = self._page_state(i)
         self._update_apply()
 
+    def library_stays(self, asked, root):
+        """The folder that was applied did not become the Library after all (the user let it be, the copying failed): root still is."""
+        self.old_library = root
+        if library.norm(self.library.text().strip()) == library.norm(asked):
+            self.library.setText(root)
+        self._library_changed()
+        i = self.keys.index("folders")
+        if i in self._baseline:
+            self._baseline[i] = [root if isinstance(x, str) and x and library.norm(x) == library.norm(asked) else x for x in self._baseline[i]]
+        self._update_apply()
+
     def discard(self):
         """取消: close and let go of what was not applied."""
         super().reject()

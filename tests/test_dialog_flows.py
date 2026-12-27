@@ -25,9 +25,9 @@ from PIL import Image  # noqa: E402
 from PySide6.QtCore import QEventLoop, QObject, QTimer, Signal  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QProgressDialog  # noqa: E402
 
-from kiasecut import assets, autosub, edit, fonts, library, matting, nodegraph, project, raw, upright  # noqa: E402
+from kiasecut import assets, autosub, edit, fonts, library, librarymove, matting, nodegraph, project, raw, upright  # noqa: E402
 from kiasecut.ui import (ask, autosub_dialog, closedwindows, downloads, matting_dialog, project_manager, randomdialog, raw_dialog,  # noqa: E402
-                         settings_dialog, uprights, window_library)
+                         settings_dialog, uprights)
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -333,8 +333,8 @@ class OpenTests(Flow):
         self.win.apply_library_root(f"{self.dir}/old")
         go = threading.Event()
         self.addCleanup(go.set)
-        self.patch(window_library.shutil, "copytree", lambda *a, **k: go.wait(20))
-        self.win.change_library_root(f"{self.dir}/new", True)
+        self.patch(librarymove.Move, "check", lambda move: (go.wait(20), [])[1])
+        self.win.library_move.start(f"{self.dir}/new", True)
         self.swept_over(go)
         self.assertEqual(self.win.ulib.root, f"{self.dir}/new")
 
@@ -365,7 +365,7 @@ TESTED = {
     "ProjectWindow._project_manager_loop": "OpenTests.test_the_project_manager",
     "StabilizeDialog": "test_behind_dialogs.Steady.test_it_is_put_on_the_clip",
     "MediaWindow.copy_into_media": "OpenTests.test_media_copied_into_the_project",
-    "LibraryWindow.change_library_root": "OpenTests.test_the_library_moved",
+    "LibraryMove._behind": "OpenTests.test_the_library_moved",
 }
 
 

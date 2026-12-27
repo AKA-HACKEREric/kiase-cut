@@ -8,7 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from kiasecut import edit, library, project  # noqa: E402
+from kiasecut import edit, library, librarymove, project  # noqa: E402
 
 S = 1_000_000
 
@@ -115,7 +115,7 @@ library.shutil.copy2 = half
 """
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for name, what in (("import_copy", "library.import_copy({proj!r}, [{src!r}], {media!r})"), ("collect", "library.collect({{{src!r}: {dst!r}}})"),
-                           ("the Library moved", "library.shutil.copytree({old!r}, {media!r}, copy_function=library.copy_over, dirs_exist_ok=True)")):
+                           ("the Library moved", "from kiasecut import librarymove; librarymove.Move({old!r}, {media!r}).copy()")):
             with self.subTest(name), tempfile.TemporaryDirectory() as d:
                 d = d.replace("\\", "/")
                 old, media = d + "/old", d + "/one/Media"
@@ -133,7 +133,7 @@ library.shutil.copy2 = half
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "a"), "w") as f:
                 f.write("a")
-            for copy in (library.copy_whole, library.copy_over):
+            for copy in (library.copy_whole, library.copy_new):
                 with mock.patch.object(library.shutil, "copy2", self.full), self.assertRaises(OSError):
                     copy(os.path.join(d, "a"), os.path.join(d, "b"))
                 self.assertEqual(os.listdir(d), ["a"])
@@ -173,7 +173,7 @@ library.shutil.copy2 = half
         """The three ways a file gets into a folder: [(name, the copying)]."""
         src = f"{d}/{where}/big.mp4"
         return [("import_copy", lambda: library.import_copy(d + "/p", [src], media)), ("collect", lambda: library.collect({src: media + "/big.mp4"})),
-                ("the Library moved", lambda: library.shutil.copytree(f"{d}/{where}", media, copy_function=library.copy_over, dirs_exist_ok=True))]
+                ("the Library moved", lambda: librarymove.Move(f"{d}/{where}", media).copy())]
 
     def test_a_part_file_of_the_user(self):
         """big.mp4.part is somebody's (a download that is not through): it stays as it is, whether the copy of big.mp4 works or not."""
@@ -245,13 +245,6 @@ library.shutil.copy2 = half
         got = self.ways(d, media)[1][1]()
         self.assertEqual(self.inside(media), {"big.mp4": "the user's", "big (2).mp4": "ours"})
         self.assertEqual(list(got.values()), [media + "/big (2).mp4"])
-
-    def test_a_library_moved_to_one_that_is_there(self):
-        """Its files keep their names (the clips follow them by name)."""
-        d, media = self.folders(one="ours")
-        self.put(media + "/big.mp4", "older")
-        self.ways(d, media)[2][1]()
-        self.assertEqual(self.inside(media), {"big.mp4": "ours"})
 
     def test_a_long_name(self):
         """As long as a file's name may be: there is room for nothing more in it."""

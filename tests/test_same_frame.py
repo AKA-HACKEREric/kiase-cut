@@ -19,7 +19,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
 
-from kiasecut import proxies, startsahead, videoreader  # noqa: E402
+from kiasecut import proxies, scrub, startsahead, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg, find_ffprobe  # noqa: E402
 from tests import test_export_yuv as yuv  # noqa: E402
 
@@ -52,6 +52,15 @@ class Files(yuv.ExportCase):
         cls.files["late"] = at("late.mp4")                       # (its picture begins 0.11 s after its sound)
         run("-f", "lavfi", "-i", "sine=duration=3", "-itsoffset", "0.11", "-i", cls.files["variable"], "-map", "1:v", "-map", "0:a", "-c:v", "copy", "-c:a", "aac",
             cls.files["late"])
+
+
+def slower_later(folder):
+    """An MKV of 80 pictures at 30 a second, then 14 a second."""
+    path = os.path.join(folder, "slower.mkv").replace("\\", "/")
+    subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size={W}x{H}:rate=30:duration=5", "-vf",
+                    f"setpts='if(lt(N,80),N/30,80/30+(N-80)/14)/TB',scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{yuv.MARKED}", "-fps_mode", "vfr",
+                    "-c:v", "libx264", "-crf", "8", "-preset", "ultrafast", "-g", "15", path], check=True, timeout=60)
+    return path
 
 
 def pictures(path):
@@ -179,7 +188,7 @@ class ProxyTests(Files):
     def folder(self, name):
         return os.path.join(self.dir, "proxies " + name)
 
-    def differing(self, name, whole):
+    def differing(self, name, whole, W=W, H=H):
         """[(the frame, which of the file's pictures the proxy has there, which the file itself)] where they are not the same."""
         path = self.files[name]
         inf, all_ = videoreader.info(path), pictures(path)
@@ -189,9 +198,12 @@ class ProxyTests(Files):
         for k in range(math.floor(all_[-1][0] * inf["fps"]) + 1):
             us = round((k + 0.5) * S / inf["fps"])
             self.assertEqual(small.through_proxy(path, W, H, us)[1], True, k)
-            a, b = which(small.get(path, us, W, H)), which(itself.get(path, us, W, H))
+            got, own = small.get(path, us, W, H), itself.get(path, us, W, H)
+            a, b = which(got), which(own)
             if a != b:
                 out.append((k, a, b))
+            self.assertEqual((got.width(), got.height()), (own.width(), own.height()))
+            self.assertLess(np.abs(np.frombuffer(got.data, np.uint8).astype(np.int16) - np.frombuffer(own.data, np.uint8)).mean(), 6, f"{name}, frame {k}: not that way up")
         self.assertEqual(bool(small.proxied), whole)
         return out
 
@@ -209,6 +221,39 @@ class ProxyTests(Files):
                 proxies._wanted.clear()
                 self.made(name)
                 self.assertEqual(self.differing(name, whole=True), [])
+
+    def test_one_that_goes_slower_later(self):
+        """Its first pictures are a constant rate's: the proxy made of it as such is not read, not even before all of its times are."""
+        path = self.files["slower later"] = slower_later(self.dir)
+        self.addCleanup(self.files.pop, "slower later")
+        folder = self.folder("slower later")
+        os.makedirs(folder)
+        inf = videoreader.info(path)
+        self.assertEqual((inf["uneven"], inf["sure"]), (False, False))
+        old = proxies.proxy_path(folder, path)
+        shutil.copy(self.files["remuxed"], old)
+        r = self.readers(folder)
+        self.assertEqual(r.through_proxy(path, W, H), (path, False, 0))
+        self.assertTrue(wait_for(lambda: videoreader.settled(path, folder)))
+        self.assertTrue(videoreader.info(path)["uneven"])
+        self.assertNotEqual(r.through_proxy(path, W, H)[0], old)
+        self.assertTrue(wait_for(lambda: not proxies.busy()))
+        self.assertEqual(self.differing("slower later", whole=True), [])
+
+    def test_turned_and_mirrored(self):
+        """Files that say how their pictures are to be turned: their proxies are the right way up, with the same pictures."""
+        for name, how in (("90", ["-display_rotation:v:0", "90"]), ("180", ["-display_rotation:v:0", "180"]), ("270", ["-display_rotation:v:0", "270"]),
+                          ("mirrored", ["-display_hflip:v:0"]), ("90, mirrored", ["-display_rotation:v:0", "90", "-display_hflip:v:0"])):
+            for of in ("remuxed", "variable"):
+                name_ = f"{of}, {name}"
+                self.files[name_] = os.path.join(self.dir, name_ + ".mp4").replace("\\", "/")
+                self.addCleanup(self.files.pop, name_)
+                subprocess.run([find_ffmpeg(), "-v", "error", "-y", *how, "-i", self.files[of], "-c", "copy", self.files[name_]], check=True, timeout=60)
+                size = (H, W) if "90" in name or "270" in name else (W, H)
+                with self.subTest(name_), mock.patch.object(proxies, "MAX_LINES", W):
+                    self.assertEqual([videoreader.info(self.files[name_])[side] for side in "wh"], [*size])
+                    self.made(name_)
+                    self.assertEqual(self.differing(name_, True, *size), [])
 
     def test_those_made_before_are_told(self):
         """A proxy made of a file whose rate varies, before its frames were counted so, is made again; any other is read on."""
@@ -244,11 +289,31 @@ class JumpTests(Files):
         subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "sine=duration=3", "-itsoffset", "0.13", "-i", cls.files["25"], "-map", "1:v", "-map", "0:a",
                         "-c:v", "copy", "-c:a", "aac", cls.files["late, constant rate"]], check=True, timeout=60)
 
+        # whose container says one rate, and does not say of how many pictures: constant ones, and one that goes slower after 80 pictures
+        for name, of in (("25, MKV", "25"), ("29.97, MKV", "29.97")):
+            cls.files[name] = os.path.join(cls.dir, name.replace(", ", ".")).replace("\\", "/")
+            subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-i", cls.files[of], "-c", "copy", cls.files[name]], check=True, timeout=60)
+        cls.files["slower later"] = slower_later(cls.dir)
+
+    def test_until_it_is_known(self):
+        """While the times of an MKV are still being read, its jumps are a stream's; the engine is asked once they are known to be a constant
+        rate's."""
+        path = self.files["25, MKV"]
+        for varied, engine in ((None, False), (True, False), (False, True)):
+            videoreader._info.clear()
+            r = videoreader.Readers(preview=True)
+            r.yuv = True
+            with self.subTest(varied), mock.patch.object(scrub, "varies", lambda *a: varied):
+                self.assertEqual(r.get(path, S, W, H) is None, engine)
+            r.close()
+        videoreader._info.clear()
+
     def test_a_jump_and_a_stream(self):
         from kiasecut import client
         engine, asked = client.EngineClient(W, H), {}
         self.addCleanup(engine.close)
         for name, path in self.files.items():
+            self.assertTrue(wait_for(lambda: videoreader.settled(path)))
             inf, all_ = videoreader.info(path), pictures(path)
             light = np.array([np.frombuffer(b, np.uint8)[:W * H:97] for _t, b in all_]).astype(np.float32)
             which = lambda y: int(np.abs(light - y.reshape(-1)[::97]).mean(axis=1).argmin())
@@ -274,6 +339,7 @@ class JumpTests(Files):
             with self.subTest(name):
                 self.assertEqual(wrong, [])
         self.assertEqual({n for n, times in asked.items() if times}, {n for n, p in self.files.items() if not videoreader.info(p)["uneven"]})
+        self.assertEqual([bool(asked[n]) for n in ("25, MKV", "29.97, MKV", "slower later")], [True, True, False])
 
 
 def wait_for(until, seconds=60):

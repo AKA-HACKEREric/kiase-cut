@@ -100,15 +100,15 @@ _info_lock = threading.Lock()
 
 
 def info(path):
-    """{w, h, turn, fps, uneven, codec, pix, matrix, space, full, alpha, start, late} of a video file's first picture stream (cached), or None. w, h: the
+    """{w, h, turn, fps, uneven, sure, codec, pix, matrix, space, full, alpha, start, late} of a video file's first picture stream (cached), or None. w, h: the
     right way up; turn: how its pictures are turned for that (upright.py; ffmpeg does it, a card's decoder does not). pix: ffmpeg's
     name of its pixel format ("yuv420p", "yuv420p10le", ...); space: the file's own colour matrix tag ("" without one); full: its
     values use the whole range (0-255) instead of video levels (16-235).
     matrix is the YUV -> RGB matrix: the file's own, or for an untagged file BT.709 from 720
     lines up and BT.601 below, as MLT (the engine and the export) decides. alpha: a WebM
     stream carries transparency (its alpha_mode tag). start: the time the file itself begins at, in microseconds (source times are from
-    there on); late: how long after that its first picture begins. fps: the average; uneven: the rate varies (framecount.py). A name with upright.AS_STORED: w, h are the size as it is stored, which its
-    pictures are squeezed into."""
+    there on); late: how long after that its first picture begins. fps: the average; uneven: the rate varies (framecount.py), sure: and that is
+    known of the whole file (settled). A name with upright.AS_STORED: w, h are the size as it is stored, which its pictures are squeezed into."""
     if path.endswith(upright.AS_STORED):
         inf = info(upright.path_of(path))
         if not inf or not inf.get("turn"):
@@ -128,6 +128,24 @@ def info(path):
     with _info_lock:
         _info[path] = [res, stamp, now]
     return res
+
+
+def settled(path, folder=None):
+    """info(path) once it is known whether the rate varies anywhere in the file, not only in its first pictures, which is all that ffprobe
+    can be asked for at once where the container counts none (MKV, WebM, ...). None: it is being found out, in the background (scrub.varies;
+    folder: where that is kept between runs)."""
+    inf = info(path)
+    if inf is None or inf.get("sure", True):
+        return inf
+    whole = upright.path_of(path)
+    varied = scrub.varies(whole, inf["fps"], folder)
+    if varied is None:
+        return None
+    with _info_lock:
+        known = _info.get(whole)
+        if known is not None and known[0] and not known[0].get("sure", True):
+            known[0] = dict(known[0], uneven=varied, sure=True)
+    return info(path)
 
 
 def _stamp(path):
@@ -178,6 +196,7 @@ def _probe(path):
                "start": round(start * US), "late": max(0, round((number(s.get("start_time"), start) - start) * US)),
                "uneven": (uneven(average, base, number(s.get("duration"), file.get("duration")))
                           or irregular([float(p["pts_time"]) for p in said.get("packets") or [] if p.get("pts_time") not in (None, "N/A")], fps))}
+        res["sure"] = counts or res["uneven"]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
         res = None
     return res
@@ -723,6 +742,8 @@ class Readers:
         got = self.proxied.get(path)
         if got is None or got[4] is not inf:                 # (another file under that name has a proxy of its own)
             got = None
+            if proxies.enabled and proxies.wanted(inf):
+                inf = settled(path, self.proxy_dir)          # (one made of a file whose rate varies has another name)
             if inf is not None:
                 got = proxies.lookup(self.proxy_dir, path, inf, us)
                 if got is not None:
@@ -927,12 +948,17 @@ class Readers:
                 if proxy and path not in self.proxied.get(src, ()):
                     self._part_ahead(src, src_us, w, h, yuv)
                 return img
-        if not follows and ENGINE and not proxy and not self.lean and not inf.get("uneven") and upright.mlt_can(path, inf.get("turn"), True):
-            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms). Not where the rate varies: it takes another picture than
-            # the stream (in_engine). Nor in an export: the next one starts a stream anyway, and the engine has other colours for some files -
-            # so the first frame after a cut depended on whether its stream had been opened in time
+        if not follows and ENGINE and not proxy and not self.lean and upright.mlt_can(path, inf.get("turn"), True) and self._even(path):
+            # a jump: the engine is quicker for one picture (a proxy starts in 50 ms). Not where the rate varies, or may: it takes another
+            # picture than the stream (in_engine). Nor in an export: the next one starts a stream anyway, and the engine has other colours for
+            # some files - so the first frame after a cut depended on whether its stream had been opened in time
             return None
         return self._start(path, us, sw, sh, inf, yuv)
+
+    def _even(self, path):
+        """Whether the file is known to have a constant rate."""
+        inf = settled(path, self.proxy_dir)
+        return inf is not None and not inf.get("uneven")
 
     def _group(self, path, inf, w, h):
         """(what kept pictures of the file at this size are filed under, the stream size, the YUV format)."""

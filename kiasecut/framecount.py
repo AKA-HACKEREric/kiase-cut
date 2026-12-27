@@ -27,8 +27,9 @@ CARD = ["-extra_hw_frames", "3"]                                    # ... and be
 
 
 def irregular(times, rate):
-    """Whether the first pictures of a file, which begin at times (seconds, in any order), are not a constant rate's. MKV and WebM say one
-    rate only, whatever they hold; how it goes on after these pictures is not known."""
+    """Whether pictures of a file that follow one another, which begin at times (seconds, in any order), are not a constant rate's. MKV and
+    WebM say one rate only, whatever they hold. Of the first pictures alone (videoreader.info) it is not known how it goes on; that is
+    found out in the background from all of them (scrub.varies)."""
     times = sorted(times)[:-4]                                      # (the last ones may wait for others before them: B frames)
     return any(abs((t - times[0]) * rate - i) > AWAY for i, t in enumerate(times))
 

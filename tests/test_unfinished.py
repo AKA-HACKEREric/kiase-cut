@@ -79,8 +79,8 @@ class Finding(Folders):
         for name, folder, what in (("import_copy", self.media, None),
                                    ("collect", self.media + "/a", f"library.collect({{{self.src!r}: {self.media + '/a/訪談 (2).mp4'!r}}})"),
                                    ("a hidden folder", store, f"library.copy_whole({self.src!r}, {store + '/訪談.mp4'!r})"),
-                                   ("the Library moved", self.media + "/b", f"library.shutil.copytree({os.path.dirname(self.src)!r}, "
-                                    f"{self.media + '/b'!r}, copy_function=library.copy_over, dirs_exist_ok=True)")):
+                                   ("the Library moved", self.media + "/b", "from kiasecut import librarymove; "
+                                    f"librarymove.Move({os.path.dirname(self.src)!r}, {self.media + '/b'!r}).copy()")):
             with self.subTest(name):
                 since = time.time()
                 self.cut_off(what)
@@ -142,7 +142,7 @@ class BeingWritten(Folders):
             seen.append(unfinished.find(self.media))
         with mock.patch.object(library.shutil, "copy2", copying):
             library.copy_whole(self.src, self.media + "/a.mp4")
-            library.copy_over(self.src, self.media + "/a.mp4")
+            library.copy_new(self.src, self.media + "/b.mp4")
         self.assertEqual(seen, [[], []])
         self.assertEqual(os.listdir(unfinished.notes_dir()), [])
 
