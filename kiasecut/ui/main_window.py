@@ -69,6 +69,7 @@ from .group_sound_control import GroupSoundControl
 from .layout_control import LayoutControl
 from .text_nodes import TextNodes
 from .track_control import TrackControl
+from .unfinished_copies import UnfinishedCopies
 from .uprights import UprightControl
 from .recorder import RecordControl, inputs as recorder_inputs
 from .track_panel import TrackPanel
@@ -1352,6 +1353,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.ul_timer.timeout.connect(self.sync_userlib)
         self.sync_timer = QTimer(self, singleShot=True)
         self.sync_timer.timeout.connect(self.sync_library)
+        self.unfinished = UnfinishedCopies(self)
         self.clock = QTimer(self, interval=5000)        # time spent on the project; autosave
         self.clock.timeout.connect(self._tick)
         self.clock.start()
@@ -2636,6 +2638,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.restore_workspace(saved.get("workspace"))
         self._last_tick = time.monotonic()
         self.watch_media()
+        self.unfinished.opened()
         self.request_sync(0)
         self.check_fonts(auto=True)
         if self._design_links is not None:
