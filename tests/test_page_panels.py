@@ -14,7 +14,7 @@ from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
-from kiasecut import edit, project  # noqa: E402
+from kiasecut import edit, layouts, project  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -96,18 +96,29 @@ class WindowTest(unittest.TestCase):
         win.seek(frame)
         self.assertTrue(until(lambda: win.pos == frame))
 
+    def open_still(self, win, kid):
+        """Open it and wait until the player has it (one frame long): what comes from the player later is of what is opened next."""
+        win.open_in_tab(kid)
+        self.assertTrue(until(lambda: win.length == 1))
+
+    def assert_playhead(self, win, frame):
+        self.assertTrue(until(lambda: win.length > frame and win.pos == frame), (win.length, win.pos))
+
 
 class LeaveTests(WindowTest):
     def test_esc_goes_back_to_where_the_playhead_was(self):
         win = self.window()
-        for kid in ("plain", "still"):
+        for kid in ("still", "stillcomp"):
             self.go_to(win, 180)
-            win.open_in_tab(kid)
-            run_for()
+            self.open_still(win, kid)
             self.assertEqual(win.open_kid(), kid)
             win.leave_compound()
-            run_for()
-            self.assertEqual((win.path_ids, win.pos), ([], 180), kid)
+            self.assertEqual(win.path_ids, [])
+            self.assert_playhead(win, 180)
+        win.open_in_tab("plain")                                               # (one with time: 120 frames)
+        self.assertTrue(until(lambda: win.length == 120))
+        win.leave_compound()
+        self.assert_playhead(win, 180)
 
 
 class SoundPageTests(WindowTest):
@@ -122,11 +133,10 @@ class SoundPageTests(WindowTest):
                     win.set_page(EDIT)
                     win.open_in_tab(tl)
                     self.go_to(win, 180)
-                    win.open_in_tab(kid)
+                    self.open_still(win, kid)
                     win.page_tabs.setCurrentIndex(SOUND)
-                    self.assertTrue(until(lambda: win.pos == 180))             # (the timeline as it was left, not its first frame)
-                    run_for()
-                    self.assertEqual((win.path_ids, win.pos, win.current_tab()), ([], 180, tl))
+                    self.assertEqual((win.path_ids, win.current_tab()), ([], tl))
+                    self.assert_playhead(win, 180)                             # (the timeline as it was left, not its first frame)
                     self.assertTrue(win.audio_page_open())
                     win.page_tabs.setCurrentIndex(back)
                     run_for()
@@ -201,8 +211,10 @@ class SoundPageTests(WindowTest):
         win = self.window()
         win.enter_scene(edit.find(win.proj, "u2")[1])
         self.assertTrue(win.editing_static())
+        self.assertTrue(until(lambda: win.length == 1))
         win.set_page(SOUND)
-        self.assertEqual((win.path_ids, win.pos), ([], 150))                   # (where the clip that shows it starts)
+        self.assertEqual(win.path_ids, [])
+        self.assert_playhead(win, 150)                                         # (where the clip that shows it starts)
         win.set_page(DRAW)
         self.assertEqual(win.path_ids, ["u2"])
 
@@ -285,6 +297,124 @@ class BrowserTests(WindowTest):
         self.assertEqual(listed(win), [])
         self.assertTrue(win.compounds.tree.isVisible())                        # (what the right-click for a new one is made on)
         self.assertFalse(win.compounds.empty.isVisible())                      # (there are compounds: it would not be true)
+
+
+class LayoutTests(WindowTest):
+    """No 圖層 panel on the 剪輯 page, whatever layout or project is put up there."""
+
+    def assert_edit_page(self, win):
+        run_for()
+        self.assertIsNone(win.panels.layout.group_of("layers"))
+        self.assertTrue(win.panels.docks["layers"].user_closed)
+        self.assertTrue(win.panels.docks["timeline"].isVisible())
+        self.assertTrue(win.panels.docks["preview"].isVisible())
+        self.assertGreater(win.panels.docks["timeline"].height(), 100)
+
+    def assert_design_page_has_layers(self, win):
+        win.set_page(DRAW)
+        win.open_in_tab("still")
+        run_for()
+        self.assertTrue(win.panels.docks["layers"].isVisible())
+        self.assertIs(win.layers.parent(), win.layers_dock)
+        win.set_page(EDIT)
+
+    def saved(self, win, name, state, closed):
+        layouts.write(win.layout_dir(), name, state, closed)
+        path = layouts.path_of(win.layout_dir(), name)
+        self.addCleanup(os.remove, path)
+        self.addCleanup(win.settings().remove, "layout_live/" + layouts.user_key(name))
+        with open(path, "rb") as fh:
+            return path, fh.read(), os.stat(path).st_mtime_ns
+
+    def assert_untouched(self, kept):
+        path, was, when = kept
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), was)
+        self.assertEqual(os.stat(path).st_mtime_ns, when)
+
+    def test_a_layout_from_before_the_layers_were_a_panel(self):
+        win = self.window()
+        closed = [k for k in win.panels.closed() if k != "layers"]             # (it is in neither the tree nor what was closed)
+        kept = self.saved(win, "old", win.panels.state(), closed)
+        win.use_layout("user:old")
+        self.assert_edit_page(win)
+        self.assert_design_page_has_layers(win)
+        self.assert_edit_page(win)
+        win.use_layout("builtin:edit")
+        win.use_layout("user:old")                                             # (as last left, from the settings)
+        self.assert_edit_page(win)
+        self.assert_untouched(kept)
+
+    def test_a_layout_saved_on_the_design_page(self):
+        win = self.window()
+        win.set_page(DRAW)
+        kept = self.saved(win, "drawn", win.panels.state(), win.panels.closed())
+        self.assertIsNotNone(win.panels.layout.group_of("layers"))
+        self.assertIn("timeline", win.panels.closed())
+        win.set_page(EDIT)
+        win.use_layout("user:drawn")
+        self.assert_edit_page(win)
+        self.assertTrue(win.panels.docks["tools"].isVisible())                 # (the rest as it was saved)
+        win.reset_layout("user:drawn")                                         # 重設為檔案裡的排法
+        self.assert_edit_page(win)
+        self.assert_untouched(kept)
+
+    def test_a_layout_with_the_layers_in_a_window_of_their_own(self):
+        win = self.window()
+        win.set_page(DRAW)
+        win.use_layout("builtin:edit")                                         # (視窗 ▸ 佈局 there)
+        win.panels.show("layers")
+        win.panels.float_dock(win.panels.docks["layers"])
+        kept = self.saved(win, "floating", win.panels.state(), win.panels.closed())
+        win.set_page(EDIT)
+        win.use_layout("user:floating")
+        self.assert_edit_page(win)
+        self.assertEqual(win.panels.layout.floats, [])
+        self.assertEqual([w for w in win.panels.windows.values() if w.isVisible()], [])
+        self.assert_untouched(kept)
+
+    def test_a_timeline_closed_on_purpose_stays_closed(self):
+        win = self.window()
+        win.panels.close("timeline")
+        self.saved(win, "bare", win.panels.state(), win.panels.closed())
+        win.use_layout("builtin:edit", fresh=True)
+        win.use_layout("user:bare")
+        self.assertTrue(win.panels.docks["timeline"].user_closed)
+        win.use_layout("builtin:edit", keep=False, fresh=True)
+
+    def test_the_layers_opened_in_an_edit_layout_on_the_design_page(self):
+        win = self.window()
+        win.set_page(DRAW)
+        win.use_layout("builtin:edit")
+        g = win.panels.layout.group_of("timeline")
+        g.panels.append(g.panels.pop(g.panels.index("timeline")))              # (its tab dragged behind the others)
+        win.panels.rebuild()
+        win.panels.show("layers")
+        win.set_page(EDIT)
+        self.assert_edit_page(win)
+        self.assertEqual(win.layout_key, "builtin:edit")
+
+    def test_projects_whose_edit_page_was_the_design_layout(self):
+        win = self.window()
+        win.set_page(DRAW)
+        drawn = layouts.pack(win.panels.state(), win.panels.closed())
+        win.set_page(EDIT)
+        before = win.panels.state()
+        for ws in ({"layout": "builtin:design", "panels": drawn}, {"layout": "builtin:design", "panels": drawn, "maximized": "layers"},
+                   {"layout": "builtin:edit", "panels": drawn}, {"panels": drawn}):
+            with self.subTest(layout=ws.get("layout"), maximized=ws.get("maximized")):
+                p = make()
+                p["view"] = {"workspace": ws}
+                win.dirty = False
+                win.set_project(p)
+                self.assert_edit_page(win)
+                self.assertFalse(win.retouch_open)
+                if ws.get("layout") == "builtin:design":
+                    self.assertEqual(json.loads(win.panels.state())["root"]["split"], json.loads(before)["root"]["split"])
+                    self.assertTrue(win.panels.docks["tools"].user_closed)
+                self.assert_design_page_has_layers(win)
+                self.assert_edit_page(win)
+                win.use_layout("builtin:edit", keep=False, fresh=True)
 
 
 if __name__ == "__main__":

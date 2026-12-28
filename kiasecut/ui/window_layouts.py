@@ -56,7 +56,7 @@ class LayoutsWindow:
             except ValueError as exc:
                 self.statusBar().showMessage(str(exc), 6000)
         self.panels.hints = {}
-        if got is None or not self.panels.restore(*got):  # (straight to the kept one: arranging first moved every panel twice)
+        if got is None or not self.panels.restore(*self.page_rules.layout_here(*got)):  # (straight to the kept one: arranging first moved every panel twice)
             self.panels.arrange(rest if kind == "builtin" else "edit")
             if got is not None:
                 self.statusBar().showMessage(tr("佈局「{v}」用不了，面板照預設排").format(v=layouts.title(key)), 6000)

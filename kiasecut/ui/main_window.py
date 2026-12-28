@@ -2115,9 +2115,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         key = ws.get("layout")
         if isinstance(key, str) and key in self.layout_keys() and key != self.layout_key:
             self.use_layout(key)
-        if isinstance(ws.get("panels"), dict):
+        if isinstance(ws.get("panels"), dict) and (key != layouts.builtin_key(RETOUCH) or not self.HAS_PAGES):
+            # (that one: from when 製圖 was a layout of the 剪輯 page - it is a page now, and the 剪輯 page keeps the layout it has)
             try:
-                self.panels.restore(*layouts.unpack(ws["panels"]))
+                self.panels.restore(*self.page_rules.layout_here(*layouts.unpack(ws["panels"])))
             except ValueError:
                 pass
         if isinstance(ws.get("retouch"), dict):          # the 製圖 page's panels, as this project left them
@@ -2131,7 +2132,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         elif ws.get("page") == "audio":
             self.set_page(1)
         full = ws.get("maximized")
-        if isinstance(full, str) and full in self.panels.docks and full not in self.panels.spec.bars:
+        if isinstance(full, str) and full in self.panels.docks and full not in self.panels.spec.bars \
+                and (full != "layers" or self.page_rules.drawing()):
             self.panels.toggle_fullscreen(full)
         ids = ws.get("selected")
         if isinstance(ids, list) and ids:

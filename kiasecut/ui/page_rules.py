@@ -1,12 +1,15 @@
 """What a page (剪輯 / 聲音 / 製圖) shows of what is open: the panels follow the page, not the kind of compound.
 
 - 製圖: pictures are made there. The compound browser lists the static ones only, and offers only them new.
+- 剪輯: no 圖層 panel. A picture's layers take the timeline's place there, inside the 時間線 panel; a layout that has the panel (made on
+  the 製圖 page, or before the panel was that page's) is put up without it. The layout's own file stays as it is.
 - 聲音: a picture (a static compound) has no sound, so none is open there. Coming to the page with one open goes to the project's timeline;
   leaving the page goes back to that picture, unless another tab was opened meanwhile. One opened on the page shows on the 製圖 page.
 
 A window without the three pages (KiaseLive: MainWindow.HAS_PAGES) is always as on the 製圖 page, and none of the 聲音 page's part is for it.
 """
 from ..session import is_static_level
+from . import dockmodel
 
 
 class PageRules:
@@ -21,6 +24,24 @@ class PageRules:
     def page_changed(self):
         """The 製圖 page was opened or left (or the window is new)."""
         self.win.compounds.set_pictures_only(self.drawing())
+
+    # -- layouts ------------------------------------------------------------------------------------
+    def layout_here(self, state, closed):
+        """A saved layout (docks.Panels.state(), closed()) as the page that is open takes it."""
+        if self.drawing():
+            return state, closed
+        closed = set(closed)
+        try:
+            lay = dockmodel.loads(bytes(state), set(self.win.panels.docks))
+        except ValueError:                     # (Panels.restore says what is wrong with it)
+            lay = None
+        g = lay.group_of("layers") if lay is not None and "layers" not in closed else None
+        if g is not None:
+            closed.discard("timeline")         # (the 製圖 page's arrangement has the layers instead of the timeline: here that is the main panel)
+            if g.current == "layers" and "timeline" in g.panels:
+                g.current = "timeline"         # (the tab in front goes: the timeline's is wanted, not just any beside it)
+                state = dockmodel.dumps(lay)
+        return state, sorted(closed | {"layers"})
 
     # -- the 聲音 page ------------------------------------------------------------------------------
     def forget(self):
