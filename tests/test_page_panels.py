@@ -695,12 +695,13 @@ class ReadOnlyLayersTests(WindowTest):
 
     def test_nothing_is_asked_or_imported_for_nothing(self):
         win = self.window()
+        win.add_marker(0)
+        mark = edit.markers_of(win.view())[0]["id"]
         win.set_page(DRAW)
         with mock.patch("kiasecut.ui.inplace.ask_name") as ask, mock.patch.object(win, "drop_files") as files:
             win.on_clip_action("rename", "u1")
             win.on_track_action("rename", "t1")
-            win.proj["markers"] = [{"id": "m1", "t_us": 0, "name": "m"}]
-            win.on_marker_action("rename", "m1")
+            win.on_marker_action("rename", mark)
             win.timeline.set_selection({"u1"}, "u1")
             win.layers.list.setFocus()
             win.do_rename()

@@ -122,7 +122,7 @@ class DropTests(Held):
                         self.assertEqual([c["id"] for c in edit.layers(level())][1], made["id"])
 
     def places(self, win):
-        return [(c["id"], c["start_us"], c.get("transform")) for t in win.proj["tracks"] for c in t["clips"]]
+        return json.dumps([(c["id"], c["start_us"], c.get("transform")) for t in win.proj["tracks"] for c in t["clips"]])
 
     def test_the_level_dropped_on_is_undone(self):
         win = self.begin(None)
@@ -135,10 +135,14 @@ class DropTests(Held):
         self.assertEqual((win.path_ids, self.places(win)), ([], was))
 
     def test_another_project_has_none_of_it(self):
-        win = self.begin()
+        win = self.begin(None)                                                 # (on the timeline: the other project's has the same id)
+        win.apply_root("重新命名", lambda root: root["compounds"]["comp"].update(name="other"))
         self.drop(win, "picture")
         win.dirty = False
-        win.set_project(make())
+        other = make()
+        for c in (c for tr in other["tracks"] for c in tr["clips"]):
+            c["id"] += "b"
+        win.set_project(other)
         was = json.dumps(win.proj["tracks"], default=str)
         win.apply_root("重新命名", lambda root: root["compounds"]["still2" if "still2" in root["compounds"] else "stillcomp"].update(folder=None))
         self.assertEqual([c["transform"]["x"] for t in win.proj["tracks"] for c in t["clips"] if "transform" in c], [0.0] * 4, was)
