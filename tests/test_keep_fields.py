@@ -192,6 +192,35 @@ class ProxyTests(Files):
                 self.assertGreater(min(self.near(r, name, kept(path), self.itself(name))), 0.01)
                 self.assertLess(max(self.near(r, name, path, self.want(name))), 0.004)
 
+    def test_a_short_file(self):
+        """Its proxy is made in one go, not in parts."""
+        path, folder = self.files["MP4"], self.folder("short")
+        with mock.patch.object(proxies, "CHUNK_S", 10.0), mock.patch.object(proxies, "_make_parts", side_effect=AssertionError("in parts")):
+            for who in (kept(path), path):
+                self.made(who, folder)
+        r = self.readers(folder)
+        self.assertGreater(min(self.near(r, "MP4", kept(path), self.itself("MP4"))), 0.01)
+        self.assertLess(max(self.near(r, "MP4", path, self.want("MP4"))), 0.004)
+
+    def test_the_name_of_each(self):
+        """... is another than that of the other, and than that of what was made before anybody looked whether a file is interlaced."""
+        path = self.files["MP4"]
+        with mock.patch.object(proxies, "_work", lambda: None):
+            outs = [proxies._ask(self.dir, who, videoreader.info(who))[1].out for who in (path, kept(path))]
+        proxies._running[0] = False
+        proxies._queue.clear()
+        self.assertEqual(outs[0], proxies.proxy_path(self.dir, path, interlaced=True))
+        self.assertEqual(len({*outs, proxies.proxy_path(self.dir, path)}), 3)
+
+    def test_one_that_cannot_be_made(self):
+        """It is not tried again, and the other is made all the same."""
+        path = self.files["MP4"]
+        with mock.patch.object(proxies, "worth", return_value=False):
+            self.made(kept(path), self.folder("failed"))
+        self.assertEqual(proxies._wanted, {kept(path): False})
+        self.made(path, self.folder("failed"))
+        self.assertTrue(self.readers(self.folder("failed")).through_proxy(path, W, H, self.at(30))[1])
+
     def test_not_interlaced(self):
         """One proxy for both names, made once."""
         with mock.patch.object(proxies, "_work", lambda: None):
@@ -353,7 +382,8 @@ class ClipTests(unittest.TestCase):
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
             self.assertEqual("keep_fields" in text, on)                 # (a project without it is the one an older program writes: it is off)
-            self.assertEqual(json.loads(text)["min_reader"], project.MIN_READER)
+            self.assertGreaterEqual(json.loads(text)["version"], 23)
+            self.assertLessEqual(json.loads(text)["min_reader"], 22)                    # (an older program can leave it alone)
             got = next(project.all_clips(project.load(path)))["media"]
             self.assertEqual(got.get("keep_fields", False), on)
 
@@ -462,6 +492,28 @@ class WindowTests(unittest.TestCase):
         self.assertEqual((self.on(), self.box.checkState()), ([True, True], Qt.Checked))
         self.win.do_undo()
         self.assertEqual(self.on(), [True, False], "one step")
+
+    def test_a_project_of_the_version_before(self):
+        """It opens with the option off and nothing to save. Its file is kept in Backup, as at every new version: once."""
+        self.open("woven")
+        folder = os.path.join(self.dir, "before")
+        os.makedirs(folder)
+        path = os.path.join(folder, "p.kiasecut.json").replace("\\", "/")
+        project.save(self.win.proj, path)
+        with open(path, encoding="utf-8") as fh:
+            data = dict(json.load(fh), version=22)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        with open(path, "rb") as fh:
+            before = fh.read()
+        for _ in range(2):
+            self.win.dirty = False
+            self.assertTrue(self.win.open_path(path))
+            self.assertEqual((self.on(), self.win.dirty), ([False], False))
+            self.assertEqual(os.listdir(os.path.join(folder, "Backup")), ["p.v22.kiasecut.json"])
+        for name in (path, os.path.join(folder, "Backup", "p.v22.kiasecut.json")):
+            with open(name, "rb") as fh:
+                self.assertEqual(fh.read(), before)
 
     def test_pictures_the_interface_waits_for(self):
         """轉成路徑片段 draws the clip as the preview does, whoever draws it."""
