@@ -1975,6 +1975,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self._update_timeline_tabs()
         if self.audio_page_open():                       # (the tab beside it may be a picture's)
             self.page_rules.leave_picture()
+            self.page_rules.forget()                     # (nobody was looking at it)
 
     def _tab_switched(self, i):
         if not self._tabs_updating and i >= 0:

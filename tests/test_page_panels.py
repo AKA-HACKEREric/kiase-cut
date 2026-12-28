@@ -114,29 +114,16 @@ class WindowTest(unittest.TestCase):
         win.seek(frame)
         self.assertTrue(until(lambda: win.pos == frame))
 
-    def open_still(self, win, kid):
-        """Open it and wait until the player has it (one frame long): what comes from the player later is of what is opened next."""
-        win.open_in_tab(kid)
-        self.assertTrue(until(lambda: win.length == 1))
-
-    def assert_playhead(self, win, frame):
-        self.assertTrue(until(lambda: win.length > frame and win.pos == frame), (win.length, win.pos))
-
 
 class LeaveTests(WindowTest):
     def test_esc_goes_back_to_where_the_playhead_was(self):
         win = self.window()
-        for kid in ("still", "stillcomp"):
+        for kid in ("still", "stillcomp", "plain"):
             self.go_to(win, 180)
-            self.open_still(win, kid)
-            self.assertEqual(win.open_kid(), kid)
+            win.open_in_tab(kid)
+            self.assertEqual((win.open_kid(), win.pos), (kid, 0))
             win.leave_compound()
-            self.assertEqual(win.path_ids, [])
-            self.assert_playhead(win, 180)
-        win.open_in_tab("plain")                                               # (one with time: 120 frames)
-        self.assertTrue(until(lambda: win.length == 120))
-        win.leave_compound()
-        self.assert_playhead(win, 180)
+            self.assertEqual((win.path_ids, win.pos), ([], 180), kid)          # (at once: a picture of the player's comes when it does)
 
 
 class SoundPageTests(WindowTest):
@@ -151,10 +138,9 @@ class SoundPageTests(WindowTest):
                     win.set_page(EDIT)
                     win.open_in_tab(tl)
                     self.go_to(win, 180)
-                    self.open_still(win, kid)
+                    win.open_in_tab(kid)
                     win.page_tabs.setCurrentIndex(SOUND)
-                    self.assertEqual((win.path_ids, win.current_tab()), ([], tl))
-                    self.assert_playhead(win, 180)                             # (the timeline as it was left, not its first frame)
+                    self.assertEqual((win.path_ids, win.current_tab(), win.pos), ([], tl, 180))      # (as it was left, not its first frame)
                     self.assertTrue(win.audio_page_open())
                     win.page_tabs.setCurrentIndex(back)
                     run_for()
@@ -216,6 +202,8 @@ class SoundPageTests(WindowTest):
         win.set_page(SOUND)
         win.close_timeline("cmp:plain")
         self.assertEqual((win.path_ids, win.audio_page_open()), ([], True))
+        win.set_page(EDIT)
+        self.assertEqual(win.path_ids, [])                                     # (nor on the way back: nobody was looking at it)
 
     def test_an_undo_there_does_not_leave_a_picture_open(self):
         win = self.window()
@@ -229,10 +217,8 @@ class SoundPageTests(WindowTest):
         win = self.window()
         win.enter_scene(edit.find(win.proj, "u2")[1])
         self.assertTrue(win.editing_static())
-        self.assertTrue(until(lambda: win.length == 1))
         win.set_page(SOUND)
-        self.assertEqual(win.path_ids, [])
-        self.assert_playhead(win, 150)                                         # (where the clip that shows it starts)
+        self.assertEqual((win.path_ids, win.pos), ([], 150))                   # (where the clip that shows it starts)
         win.set_page(DRAW)
         self.assertEqual(win.path_ids, ["u2"])
 
