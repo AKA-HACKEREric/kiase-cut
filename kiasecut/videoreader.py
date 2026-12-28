@@ -67,7 +67,8 @@ from PySide6.QtGui import QImage
 
 from . import gpu, mltlib, proxies, scrub, sysmem, upright
 from .build import find_ffmpeg, find_ffprobe
-from .framecount import CARD, INPUT, INPUT_UNLISTED, LOOKED_AT, before_middle, counted, irregular, uneven, unlisted
+from .framecount import (CARD, INPUT, INPUT_UNLISTED, LOOKED_AT, UNCOMB, UNCOMB_ALONE, before_middle, counted, early_us, interlaced, irregular, uneven,
+                         unlisted)
 
 US = 1_000_000
 STALL_S = 20.0                # ffmpeg sending no picture this long is taken as stopped (a card's decoder that hangs)
@@ -100,7 +101,7 @@ _info_lock = threading.Lock()
 
 
 def info(path):
-    """{w, h, turn, fps, uneven, sure, codec, pix, matrix, space, full, alpha, start, late, unlisted} of a video file's first picture stream (cached), or None. w, h: the
+    """{w, h, turn, fps, uneven, sure, codec, pix, matrix, space, full, alpha, start, late, unlisted, interlaced} of a video file's first picture stream (cached), or None. w, h: the
     right way up; turn: how its pictures are turned for that (upright.py; ffmpeg does it, a card's decoder does not). pix: ffmpeg's
     name of its pixel format ("yuv420p", "yuv420p10le", ...); space: the file's own colour matrix tag ("" without one); full: its
     values use the whole range (0-255) instead of video levels (16-235).
@@ -108,7 +109,8 @@ def info(path):
     lines up and BT.601 below, as MLT (the engine and the export) decides. alpha: a WebM
     stream carries transparency (its alpha_mode tag). start: the time the file itself begins at, in microseconds (source times are from
     there on); late: how long after that its first picture begins. fps: the average; uneven: the rate varies (framecount.py), sure: and that is
-    known of the whole file (settled). unlisted: its container has no list of its key frames (framecount.py). A name with upright.AS_STORED:
+    known of the whole file (settled). unlisted: its container has no list of its key frames (framecount.py). interlaced: its
+    pictures are two fields each (framecount.interlaced), which are read without their comb. A name with upright.AS_STORED:
     w, h are the size as it is stored, which its pictures are squeezed into."""
     if path.endswith(upright.AS_STORED):
         inf = info(upright.path_of(path))
@@ -165,7 +167,7 @@ def _probe(path):
     counts = os.path.splitext(path)[1].lower() in (".mp4", ".mov", ".m4v")
     try:
         r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", *([] if counts else ["-read_intervals", f"%+#{LOOKED_AT}"]), "-show_entries",
-                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range,start_time,duration:"
+                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range,field_order,start_time,duration:"
                             "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix:format=start_time,duration,format_name" + ("" if counts else ":packet=pts_time"),
                             "-of", "json", path],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
@@ -194,6 +196,7 @@ def _probe(path):
         res = {"w": w, "h": h, "turn": turn, "fps": fps, "codec": s.get("codec_name", ""),
                "pix": s.get("pix_fmt", ""), "space": s.get("color_space") if tagged else "",
                "full": s.get("color_range") == "pc" or str(s.get("pix_fmt", "")).startswith("yuvj"), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1",
+               "interlaced": interlaced(s) and not turn,         # (turned, its fields would be columns)
                "unlisted": unlisted(file.get("format_name")), "start": round(start * US), "late": max(0, round((number(s.get("start_time"), start) - start) * US)),
                "uneven": (uneven(average, base, number(s.get("duration"), file.get("duration")))
                           or irregular([float(p["pts_time"]) for p in said.get("packets") or [] if p.get("pts_time") not in (None, "N/A")], fps))}
@@ -421,6 +424,8 @@ class Stream:
         turn = inf.get("turn", 0) if hw else 0          # (the CPU's pictures ffmpeg turns itself)
         file, begins, odd = upright.path_of(path), inf.get("start", 0), inf.get("unlisted", False)
         cw, ch = upright.size(w, h, turn)
+        comb = (UNCOMB if first is not None else UNCOMB_ALONE) + "," if inf.get("interlaced") and not hw else ""
+        early = early_us(inf) if comb and first else 0
         if hw:
             cmd.append("-noautorotate")
         if hw == "cuda":
@@ -432,18 +437,18 @@ class Stream:
         if first is not None:
             cmd += CARD if hw else []
         if odd:
-            at = scrub.begin(file, max(0, start_us) if first is None else before_middle(fps, first), begins)
+            at = scrub.begin(file, max(0, start_us) if first is None else max(0, before_middle(fps, first) - early), begins)
             cmd += [*INPUT_UNLISTED, *(["-ss", f"{at / US:.6f}"] if at > 0 else [])]
         else:
-            cmd += [*(INPUT if first is not None else []), *little_probing(path, codec), "-ss", f"{max(0, start_us) / US:.6f}"]
+            cmd += [*(INPUT if first is not None else []), *little_probing(path, codec), "-ss", f"{max(0, start_us - early) / US:.6f}"]
         cmd += ["-i", file, "-an", "-sn", "-dn"]
         rate = ["-fps_mode", "passthrough"]
         if first is not None:
-            count = counted(fps, first, begins if odd else 0) + ","
+            count = comb + counted(fps, first, begins if odd else 0) + ","
         elif odd:
-            count = f"select=gte(t\\,{(begins + start_us) / US - 0.0005:.6f}),"
+            count = f"select=gte(t\\,{(begins + start_us) / US - 0.0005:.6f}),{comb}"
         else:
-            count, rate = "", ["-fps_mode", "cfr", "-r", f"{fps:.6f}"]
+            count, rate = comb, ["-fps_mode", "cfr", "-r", f"{fps:.6f}"]
         if yuv:
             rng = "pc" if yuv["full"] else "tv"
             vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) if hw == "cuda"
@@ -963,11 +968,12 @@ class Readers:
                     self._part_ahead(src, src_us, w, h, yuv)
                 return img
         if not follows and ENGINE and not proxy and not self.lean and upright.mlt_can(path, inf.get("turn"), True) \
-                and not inf.get("unlisted") and self._even(path):
+                and not inf.get("unlisted") and not inf.get("interlaced") and self._even(path):
             # a jump: the engine is quicker for one picture (a proxy starts in 50 ms). Not where the rate varies, or may: it takes another
             # picture than the stream (in_engine). Nor in an export: the next one starts a stream anyway, and the engine has other colours for
             # some files - so the first frame after a cut depended on whether its stream had been opened in time. And never of a file without a
-            # list of its key frames (framecount.unlisted): it goes to a key frame after the place there as often as not
+            # list of its key frames (framecount.unlisted): it goes to a key frame after the place there as often as not. Nor of an interlaced one:
+            # its picture is not the stream's
             return None
         if self.preview and inf.get("unlisted"):
             scrub.times(upright.path_of(path), self.proxy_dir, True)             # (read in the background: where the next jumps begin is known then)
@@ -1053,8 +1059,8 @@ class Readers:
                 self.kept.put((run.path, run.w, run.h, bool(run.yuv), "key"), self._frame(run.inf, us), img)
 
     def _card(self, path, inf, w):
-        """How the card decodes the file at width w (gpu.decode_on_gpu); None or False: the CPU does."""
-        return (path not in self.no_gpu and upright.on_card(inf.get("turn", 0))
+        """How the card decodes the file at width w (gpu.decode_on_gpu); None or False: the CPU does (an interlaced file always: framecount.UNCOMB)."""
+        return (path not in self.no_gpu and not inf.get("interlaced") and upright.on_card(inf.get("turn", 0))
                 and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
 
     def _key(self, path, us, w, h, inf, yuv):
