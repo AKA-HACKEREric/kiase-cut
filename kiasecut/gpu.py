@@ -158,10 +158,30 @@ def nvenc_for(size, codec="h264"):
     return max(size) <= NVENC_MAX and nvenc(codec)
 
 
-def ffmpeg_video_args(opts, size):
-    """ffmpeg video encoder arguments for export options {crf, preset} at size (w, h)."""
+def card_first(card, encode, again, check=lambda: None, made=lambda: True):
+    """(what encode(card) returned, whether it was the card's encoder that did it): with the card's (NVENC) when card, and with the CPU's when there
+    is none or it fails - a card that has the encoder may still refuse a job (out of memory, too many at once). Both ways of exporting go by this.
+    again(exc): whether an error is one the CPU's encoder may not have; made(): whether the card's left a file (MLT's does not always say
+    that it failed); check(): raises when the export is cancelled, which is no reason to try the other one."""
+    for on_card in ([True] if card else []) + [False]:
+        check()
+        try:
+            r = encode(on_card)
+        except RuntimeError as exc:
+            check()
+            if not on_card or not again(exc):
+                raise
+            print(f"kiasecut: the card's encoder failed, the CPU's is used: {exc}", file=sys.stderr)
+            continue
+        if not on_card or made():
+            return r, on_card
+        print("kiasecut: the card's encoder left no file, the CPU's is used", file=sys.stderr)
+
+
+def ffmpeg_video_args(opts, size, card=True):
+    """ffmpeg video encoder arguments for export options {crf, preset} at size (w, h); card False: not the card's encoder."""
     crf = opts.get("crf", 18)
-    if nvenc_for(size):
+    if card and nvenc_for(size):
         return ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", str(cq(crf)),
                 "-b:v", "0", "-pix_fmt", "yuv420p"]
     return ["-c:v", "libx264", "-crf", str(crf), "-preset", opts.get("preset", "medium"), "-pix_fmt", "yuv420p"]
