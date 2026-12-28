@@ -1527,6 +1527,7 @@ TEXTS = {
     "開啟程式時，跟隨播放頭是開的": "Follow playhead is on when the program starts",
     " 像素": " px",
     "拖曳數字改一格要移動": "Drag distance per step of a number",
+    "移動路線前後各": "Motion path, each side",
     "節點的欄位也是。越大越好調得細。": "Node fields too. Larger is finer.",
     "復原步數上限": "Undo steps kept",
     " 步": " steps",

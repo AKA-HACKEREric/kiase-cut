@@ -348,6 +348,7 @@ def _habits(dlg):
             form.addRow("", _note(tr(note)))
     form.addRow(tr("拖曳數字改一格要移動"), _habit_number(dlg, "drag_px", tr(" 像素")))
     form.addRow("", _note(tr("節點的欄位也是。越大越好調得細。")))
+    form.addRow(tr("移動路線前後各"), _habit_number(dlg, "trail_s", tr(" 秒"), 1))
     return form
 
 
