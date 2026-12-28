@@ -281,8 +281,9 @@ class ExportWindow:
 
         def mlt_export(progress, files):
             stage(tr("建立 MLT 文件"))
+            smaller = {}
             xml = build.build(snapshot, cache, os.path.join(cache, "export.mlt"),   # originals, no proxies
-                              size=(fmt["width"], fmt["height"]), fps=fps, files=files)
+                              size=(fmt["width"], fmt["height"]), fps=fps, files=files, smaller=smaller)
             enc = gpu.mlt_video_opts(opts, (fmt["width"], fmt["height"]))
             reached = [0.0]
 
@@ -295,7 +296,7 @@ class ExportWindow:
                                             lambda: first + min(count - 1, int(reached[0] * count)),
                                             lambda: not self.preview_lock.on, send_picture, cache)
             try:
-                return mlt_encode(xml, enc, encoded)
+                return dict(mlt_encode(xml, enc, encoded), smaller=smaller)
             finally:
                 side.stop()
 
@@ -337,6 +338,9 @@ class ExportWindow:
         def done(r):
             self.end_export()
             extra = ("\n\n" + "\n".join(r["errors"])) if r.get("errors") else ""
+            if r.get("smaller"):
+                extra += "\n\n" + tr("這些圖片太大，縮小後才匯出：") + "".join(
+                    f"\n{path}\n    {w}×{h} → {to_w}×{to_h}" for path, ((w, h), (to_w, to_h)) in r["smaller"].items())
             enc = tr("，{encoder}").format(encoder=r['encoder']) if r.get("encoder") else ""
             what = (tr("{width}×{height}，{fps:g} fps{enc}").format(width=fmt['width'], height=fmt['height'], fps=fps, enc=enc) if f.has_video
                     else enc.lstrip(tr("，", "list")))

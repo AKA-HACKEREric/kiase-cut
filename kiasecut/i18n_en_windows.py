@@ -1135,6 +1135,7 @@ TEXTS = {
     "有檔案讀不到": "Files cannot be read",
     "這次匯出用到的檔案有 {n} 個讀不到。仍然匯出的話，下面這幾段會是空的：": "{n} of the files this export uses cannot be read. If you export anyway, these parts will be empty:",
     "仍然匯出": "Export anyway",
+    "這些圖片太大，縮小後才匯出：": "These pictures are too big and were made smaller for the export:",
     "這幾段是空的，因為檔案讀不到：": "These parts are empty, because the files cannot be read:",
     "軌道「{track}」 {a} – {b}": "Track \"{track}\" {a} – {b}",
     "（聲音）": " (sound)",

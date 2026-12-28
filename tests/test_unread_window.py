@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 import test_upright as files  # noqa: E402
-from kiasecut import gpu, renderexport  # noqa: E402
+from kiasecut import build, gpu, renderexport  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
 from kiasecut.ui import window_export  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
@@ -105,6 +105,17 @@ class Question(unittest.TestCase):
         got = np.frombuffer(raw, np.uint8).reshape(20, files.UP[1], files.UP[0], 3)
         self.assertEqual([files.look(f) for f in got[:10]], [files.LOOK] * 10)
         self.assertLess(int(got[10:].max()), 20, "black, not white and not the picture before")
+
+    def test_a_picture_made_smaller_is_told(self):
+        self.patch(build, "FFMPEG_MOST", 1000)
+        self.patch(build, "BIG_PX", 144)
+        self.export(project_of(track("主要", clip("a", self.good))), lambda box: None)
+        self.assertEqual(self.asked, [])
+        (kind, title, text), = self.told
+        self.assertEqual((kind, title), ("information", "匯出完成"))
+        w, h = files.UP
+        k = (144 / (w * h)) ** 0.5
+        self.assertIn(f"這些圖片太大，縮小後才匯出：\n{self.good}\n    {w}×{h} → {round(w * k)}×{round(h * k)}", text)
 
     def test_cancel_is_what_everything_else_means(self):
         with open(self.out, "wb") as fh:

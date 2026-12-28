@@ -186,7 +186,7 @@ def audio_stream(c):
 
 
 class Builder:
-    def __init__(self, proj, cache_dir, mask_mode="native", preview=False, size=None, fps=None, files=None):
+    def __init__(self, proj, cache_dir, mask_mode="native", preview=False, size=None, fps=None, files=None, smaller=None):
         """mask_mode: "native" draws masks with MLT's rotoscoping filter (instant, follows
         the clip like Jianying's); "baked" rasterises screen-space mattes (reference).
         preview: use frame-sized proxies of larger images (exports use the originals).
@@ -194,7 +194,8 @@ class Builder:
         Nothing in a project is in pixels or frames (positions are canvas fractions, text
         sizes follow the canvas height, times are microseconds), so this only changes the
         output grid; size should keep the project's shape.
-        files: unread.uses() of what is exported; a clip with a file that is not in it is left out (None: all are written)."""
+        files: unread.uses() of what is exported; a clip with a file that is not in it is left out (None: all are written).
+        smaller: a dict that gets the pictures made smaller for MLT (readable), {path: (its size, the size given)}."""
         self.p = proj
         self.mask_mode = mask_mode
         self.preview = preview
@@ -206,6 +207,7 @@ class Builder:
         self.xml = []
         self.n = 0
         self._raster = None
+        self.smaller = {} if smaller is None else smaller
         self.files = None if files is None else {id(u.clip) for u in files}
         self._shared = {}       # (media path, kind, track, sound stream) -> producer id
 
@@ -458,9 +460,10 @@ class Builder:
         if head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) and not big:
             return path
         out = os.path.join(self.cache, "proxy", _hash("readable", path, st.st_size, st.st_mtime) + ".png")
+        k = math.sqrt(BIG_PX / (w * h)) if big else 1.0
+        to = (max(1, round(w * k)), max(1, round(h * k))) if big else None
         if not os.path.exists(out):
-            k = math.sqrt(BIG_PX / (w * h)) if big else 1.0
-            im = upright.load_big(path, (max(1, round(w * k)), max(1, round(h * k))) if big else None)
+            im = upright.load_big(path, to)
             if not im.isNull():
                 made = im.save(out + ".tmp.png", "PNG", 80)          # (80: little compression, quick)
             else:                                                    # (a kind only Pillow reads)
@@ -473,6 +476,8 @@ class Builder:
             if not made:
                 raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=out))
             os.replace(out + ".tmp.png", out)
+        if big:
+            self.smaller[path] = ((w, h), to)
         return out.replace("\\", "/")
 
     def svg_png(self, path, w, h, k):
@@ -657,10 +662,10 @@ class Builder:
                 f'{profile}\n' + "\n".join(self.xml) + "\n</mlt>\n")
 
 
-def build(proj, cache_dir, out_path, mask_mode="native", preview=False, size=None, fps=None, files=None):
+def build(proj, cache_dir, out_path, mask_mode="native", preview=False, size=None, fps=None, files=None, smaller=None):
     """Write the MLT XML for proj to out_path; returns out_path."""
     with textvars.rate_at(fps or proj["fps"]):
-        doc = Builder(proj, cache_dir, mask_mode, preview, size, fps, files).document()
+        doc = Builder(proj, cache_dir, mask_mode, preview, size, fps, files, smaller).document()
     tmp = out_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(doc)

@@ -62,7 +62,8 @@ def load(name):
 
 def load_big(name, to=None):
     """Picture `name` as load() gives it, however big it is (Qt's own limit is 64 million pixels), scaled to `to` (width, height) when that
-    is given. For a file made of it, on a thread: one of 280 million pixels takes 1.1 GB meanwhile."""
+    is given. For a file made of it, on a thread. It takes memory for the whole picture meanwhile: 5.5 bytes a pixel, 19 with 16 bits a
+    channel (made 0.6 times as wide and high); one of 270 million pixels 1.5 GB."""
     from PySide6.QtCore import QSize
     from PySide6.QtGui import QImageReader
     r = reader(name)

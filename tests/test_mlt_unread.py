@@ -163,6 +163,10 @@ class Exported(Exports):
         w, h = upright.picture_size(given)
         self.assertAlmostEqual(w * h / build.BIG_PX, 1, delta=0.01)
         self.assertAlmostEqual(w / h, 15 / 18, delta=0.001)
+        for _ in range(2):                       # (made now, and found in the cache)
+            smaller = {}
+            build.build(view, os.path.join(self.tmp, "cache"), os.path.join(self.tmp, "x.mlt"), smaller=smaller)
+            self.assertEqual(smaller, {path: ((15000, 18000), (w, h))})
         self.assertEqual(self.seen(xml), {"B"})
 
     def test_a_picture_bigger_than_its_qt_reads_by_itself(self):
