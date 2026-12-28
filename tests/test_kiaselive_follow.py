@@ -15,7 +15,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtGui import QImage, QMouseEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -94,6 +94,41 @@ class FollowTests(unittest.TestCase):
         self.assertLess(max(abs(x - 480) for x in self.steady()), 3)
         w.do_undo()
         self.pump(lambda: self.near(320))
+
+    def test_files_landing_in_another_scene_are_not_what_is_followed(self):
+        w = self.win
+        w.apply_root("新增", scenes.ready, "live2", "二")
+        path = os.path.join(self.dir, "p.png")
+        QImage(20, 10, QImage.Format_RGB32).save(path)
+        held, real = threading.Event(), type(w).run_task
+        self.addCleanup(held.set)
+        with mock.patch.object(type(w), "run_task", lambda win, what, fn, *more: real(win, what, lambda p: (held.wait(60), fn(p))[1], *more)):
+            w.open_in_tab("live2")
+            w.drop_files([path], None, ("", 0, False))
+        w.open_in_tab("live1")
+        w.sync.holds.set((self.cid, "transform", "x"), 0.5, "test")
+        lines = []
+        with mock.patch.object(w.teller, "_level", side_effect=lambda real=w.teller._level: lines.append(real()) or lines[-1]):
+            held.set()
+            self.pump(lambda: not w.tasks)
+        self.assertEqual(len([c for t in w.proj["compounds"]["live2"]["tracks"] for c in t["clips"]]), 1)
+        self.assertEqual({x["level"] for x in lines}, {"live1"})
+        now, = w.teller.now
+        self.assertEqual((now["level"], [v[:4] for v in now["values"]]), ("live1", [[self.cid, "transform", "x", 0.5]]))
+        w.sync.holds.clear()                                                   # (given up)
+        w.teller.tell()
+        w.apply_root("刪除", lambda root: edit.delete_compound(root, "live2", force=True))
+
+    def test_a_path_half_drawn_is_in_what_closing_writes(self):
+        w = self.win
+        pv = w.preview
+        self.assertTrue(pv.pen_begin())
+        pv.pen["paths"][0]["nodes"] = [[100, 100, 0, 0, 0, 0], [300, 100, 0, 0, 0, 0]]
+        self.assertTrue(w.maybe_save())
+        self.assertIsNone(pv.pen)
+        with open(self.path, encoding="utf-8") as fh:
+            self.assertIn('"family": "path"', json.dumps(json.load(fh)))
+        w.do_undo()                                                            # (the other tests look at the middle of the picture)
 
     def test_a_drag_given_up_goes_back(self):
         w = self.win

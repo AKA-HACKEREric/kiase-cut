@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QApplication
 
-from .. import assets, curves, edit, fonts, gpu, library, project, render, textpresets, userlib
+from .. import assets, components, curves, edit, fonts, gpu, library, project, render, textpresets, userlib
 from ..i18n import tr
 from . import habits, pentool
 from .compounds import PREFIX as COMPOUND_PREFIX
@@ -79,27 +79,24 @@ class LayersWindow:
         return next((path for path in dropped_paths(md) if is_pic(path) and os.path.isfile(path)), None)
 
     def _update_layers(self):
-        """The layer panel in the timeline's place while a static compound is open."""
+        """The layer panel: in the timeline's place while a static compound is open; on the 製圖 page a panel, whatever is open."""
         static = self.editing_static()
         kid = self.open_kid()
         comp = self.proj["compounds"].get(kid) if kid and self.proj else None
-        live = comp is not None and not static               # (a plain compound too: a parameter added there makes it a component)
+        live = components.is_component(comp) and not static  # (only a component has parameters; a static one's are beside its layers)
         self.tl_params.setVisible(live)
         if live:
             self.tl_params.set_component(comp)
         page = self.retouch_open
+        listed = self.page_rules.layers_listed()
         self.lower_stack.setCurrentIndex(2 if self.blank_tab else 1 if static and not page else 0)
         (self.layers_dock if page else self.layers_slot).layout().addWidget(self.layers)     # (one list: where the page has it)
         panels = getattr(self, "panels", None)
         if panels is not None:
-            panels.set_usable("layers", static and page)
-            if not page and not static and "layers" in panels.docks:     # (the 剪輯 page: layers in front would be an empty note; the timeline is what is wanted)
-                g = panels.layout.group_of("layers")
-                if g is not None and g.front_first()[0] == "layers" and "timeline" in g.front_first() and not panels.docks["timeline"].user_closed:
-                    panels.show("timeline", raise_=False)
-            if page and static != getattr(self, "_layers_shown", False):       # (a picture opened or left: its layers, or the timeline, to the front)
-                self._layers_shown = static
-                front = "layers" if static else "timeline"
+            panels.set_usable("layers", listed and page)
+            if page and listed != getattr(self, "_layers_shown", False):       # (layers to list, or none any more: they, or the timeline, to the front)
+                self._layers_shown = listed
+                front = "layers" if listed else "timeline"
                 if not panels.docks[front].user_closed:
                     panels.show(front)
         self.static_btn.setVisible(bool(comp) and not static and edit.steady(comp))
@@ -114,8 +111,10 @@ class LayersWindow:
         if static and self.player.worker.playing:
             self.player.worker.set_playing(False)
         self.preview.accept_media = static              # (the layers of a static compound: groups take drops)
-        if static:
-            self.layers.set_layers(self.container(), self.timeline.selected_ids, self.timeline.selected_id)
+        if listed:
+            self.layers.set_read_only(not static)
+            self.layers.set_layers(self.container(), self.timeline.selected_ids, self.timeline.selected_id,
+                                   None if static else self.page_rules.layers_stamp(), 0 if static else round(self.playhead_us()))
             if self._layer_thumbs_due and not self.layer_thumb_timer.isActive():         # (video pictures that came while another level was open)
                 self.layer_thumb_timer.start()
 
@@ -210,7 +209,7 @@ class LayersWindow:
     def draw_due_layer_thumbs(self):
         """The small pictures of the layers that changed since they were drawn (layer_thumb put them off), a moment later while the preview
         is drawing: its first frame of many videos takes seconds, and the interface stood still for it."""
-        if self.proj and not self.editing_static():              # (drawn when it is open again)
+        if self.proj and not self.page_rules.layers_listed():    # (drawn when it is open again)
             return
         if not self._layer_thumbs_due or not self.proj:
             self._layer_thumbs_due.clear()
@@ -295,6 +294,8 @@ class LayersWindow:
             return
         if self.editing_static():
             self.layer_drop(idents, paths, 0, (x, y), group or None)
+            return
+        if self.page_rules.refuse():                     # (before its files are imported)
             return
         before = {c["id"] for c in project.walk_clips(self.container()["tracks"])}
         self.centre_drop = (before, (x, y), time.monotonic())

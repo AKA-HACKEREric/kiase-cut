@@ -220,7 +220,8 @@ class TextWindow:
 
     def replace_fonts(self, swaps):
         """字體對應's 換成: {font file: new font file} in every text of the project (an edit)."""
-        n = self.apply_root("更換字體", edit.replace_fonts, swaps)
+        with self.page_rules.allowed():                  # (every text of the project, not what is open)
+            n = self.apply_root("更換字體", edit.replace_fonts, swaps)
         if n:
             self.statusBar().showMessage(tr("已更換 {n} 個字體（{n2} 個文字）").format(n=len(swaps), n2=n), 4000)
 

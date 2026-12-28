@@ -74,7 +74,8 @@ class UprightControl(QObject):
         if todo:
             if not self._copied():
                 return
-            win.apply_root("照檔案方向轉正", lambda root: upright.plan(root).apply() and None)
+            with win.page_rules.allowed():               # (every clip of the project; nobody asked for it)
+                win.apply_root("照檔案方向轉正", lambda root: upright.plan(root).apply() and None)
             win.statusBar().showMessage(said(len(todo.up), len(todo.kept)), SHOWN_MS)
         elif self._settle(todo):
             win.rebuild()

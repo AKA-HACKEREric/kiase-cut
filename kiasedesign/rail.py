@@ -100,14 +100,12 @@ class LayersPage(QWidget):
 
     @staticmethod
     def _strip(lp):
-        """LayerPanel's own title, buttons, 轉為元件 and parameter list away: Lunacy's list is only the list."""
+        """LayerPanel's own title, buttons and parameter list away: Lunacy's list is only the list."""
         for w in lp.findChildren(QWidget):
             if isinstance(w.layout(), FlowLayout):
                 w.hide()
         for lab in lp.findChildren(QLabel, "title"):
             lab.hide()
-        lp.to_component.hide()
-        lp.to_component.setVisible = lambda _on: None       # (KiaseDesign makes components its own way: never shown again)
         lp.params_box.hide()
         lp.menu_keys = {"rename": "design.rename", "up": "design.up", "down": "design.down", "group": "design.group",
                         "copy": "design.duplicate", "delete": "design.delete", "hidden": "design.hide", "locked": "design.lock",

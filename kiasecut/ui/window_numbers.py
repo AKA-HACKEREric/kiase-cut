@@ -487,14 +487,14 @@ class NumbersWindow:
             self.ask_bind_mapping(pid, ids, prop)
 
     def layer_param_add(self, kind):
-        """新增參數: a parameter of the open compound made by hand, of kind (the compound becomes a component if it is not one)."""
+        """新增參數: a parameter of the open component made by hand, of kind."""
         kid = self.open_kid()
         comp = self.proj["compounds"].get(kid) if kid and self.proj else None
-        if comp is None:
+        if not components.is_component(comp):
             return
         name, ok = QInputDialog.getText(self, tr("新參數"), tr("參數名稱："), text=components.KINDS[kind])
         if ok:
-            self.apply_root("新增參數", lambda root: edit.add_param(root, kid, kind, name, [], make=True))
+            self.apply_root("新增參數", lambda root: edit.add_param(root, kid, kind, name, []))
 
     def layer_param_action(self, action, pid):
         """The 參數 list: set a parameter's default, rename, restack or delete it."""

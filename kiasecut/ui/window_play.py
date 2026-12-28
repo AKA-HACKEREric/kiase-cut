@@ -117,6 +117,8 @@ class PlayWindow:
         if self.track_panel.isVisible():
             self.track_control.refresh()
         self.text_nodes.refresh()
+        if self.page_rules.reading_layers():
+            self.layers.set_time(round(self.playhead_us()))
         if self.audio_page_open():
             self.audio_page.after_frame(img)
         sel = self.timeline.selected

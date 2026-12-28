@@ -74,15 +74,12 @@ class CompoundsWindow:
             if self.fullscreen:
                 self.fullscreen.close()
             return
-        cid = self.path_ids.pop()
-        if cid.startswith(OPEN_PREFIX):                  # a compound opened by itself: back where it was opened
-            self.path_ids = [p for p in getattr(self, "_return_path", []) if not p.startswith(OPEN_PREFIX)]
-            try:
-                self.container()
-            except (edit.EditError, KeyError):
-                self.path_ids = []
-            self._switch_level(getattr(self, "return_pos", 0) if not self.path_ids else 0)
+        if len(self.path_ids) == 1 and self.path_ids[0].startswith(OPEN_PREFIX):     # a compound opened by itself: to the timeline, as it was left
+            tl = self.proj["active_timeline"]
+            self.open_tab(tl, force=self.current_tab() == tl)
             return
+        self.page_rules.leaving()
+        cid = self.path_ids.pop()
         _, c = edit.find(self.container(), cid)
         if project.is_static(c):                         # (its time does not map onto the outer one)
             outer = round(c["start_us"] / US * self.fps)

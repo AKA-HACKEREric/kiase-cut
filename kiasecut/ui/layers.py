@@ -28,9 +28,11 @@ A static component (靜態元件, components.py) is edited the same way, with it
 beside the layers (params.ParamList): right-click layers > 設為參數 makes a new parameter of one
 of their properties (文字內容, 文字顏色, a shape's colours, 圖片, 顯示), or hands it to a
 parameter that is there (one parameter can set several layers), 解除參數 lets it go; a layer a
-parameter sets is marked ❖. A plain static compound has 轉為元件 at the top; only a component shows 參數.
+parameter sets is marked ❖. Only a component shows 參數.
 """
+import bisect
 import io
+import math
 import pickle
 
 from PySide6.QtCore import QEvent, QItemSelectionModel, QModelIndex, QPointF, QSize, Qt, QTimer, Signal
@@ -74,6 +76,7 @@ class LayerList(QListWidget):
     fxDropped = Signal(str, str, int)            # effect ref, the layer it was dropped on ("": between), layers above
     menuRequested = Signal(object)               # global position of a right-click on the selection
     replaceDropped = Signal(str, str)            # media ident, layer it was Alt-dropped on: 替換素材
+    refused = Signal()                           # (read_only) a drag of layers, or of something over the list
     dropped = Signal(list, str, list)            # (nested) layer ids, the group they go into ("": the level), its layers' ids then
 
     # nested: KiaseDesign's drop, as Lunacy's / Figma's list has it - rows dragged within the list go where a line (or a box
@@ -88,6 +91,7 @@ class LayerList(QListWidget):
     def __init__(self):
         super().__init__()
         self.replacing = []             # rows an Alt-drag would give its media to (lit while dragging)
+        self.read_only = False          # nothing is dragged in it or dropped on it
         self.hint = None                # (nested) where a drag in the list would go: ("line", y, x) or ("box", rect)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.InternalMove)
@@ -170,8 +174,17 @@ class LayerList(QListWidget):
             out.setdefault(it.data(PARENT) or "", []).append(it.data(ROLE))
         return out
 
+    def startDrag(self, actions):
+        if self.read_only:
+            self.refused.emit()
+            return
+        super().startDrag(actions)
+
     def dragEnterEvent(self, e):
-        if self._outside(e):
+        if self.read_only:
+            e.ignore()
+            self.refused.emit()
+        elif self._outside(e):
             e.setDropAction(Qt.CopyAction)
             e.accept()
         else:
@@ -470,11 +483,8 @@ class LayerRow(QWidget):
         tag.setFixedWidth(16)
         tag.setAlignment(Qt.AlignCenter)
         self.name = QLabel(clip_name(c))
-        dim = track.get("hidden") or not shown
-        if dim:                                         # (a style sheet of its own costs a row some 0.5 ms: only where it says something)
-            self.name.setStyleSheet("color: #6a6a70;")
-        if not shown:
-            self.name.setToolTip(tr("這個圖層不在畫面的那一格（時間 0），所以看不到"))
+        self.hidden, self.plain = bool(track.get("hidden")), True
+        self.show_there(shown)
         lay.addWidget(self.eye)
         lay.addWidget(self.lock)
         lay.addSpacing(18 * depth)
@@ -512,6 +522,16 @@ class LayerRow(QWidget):
         lay.addStretch(1)
 
 
+    def show_there(self, shown, at_playhead=False):
+        """The name dimmed when the layer is hidden or not there (at_playhead: at the playhead, else at a picture's one frame)."""
+        plain = shown and not self.hidden
+        if plain != self.plain:                         # (a style sheet of its own costs a row some 0.5 ms: only where it says something)
+            self.plain = plain
+            self.name.setStyleSheet("" if plain else "color: #6a6a70;")
+        self.name.setToolTip("" if shown else tr("這個圖層不在播放頭的位置，所以看不到") if at_playhead
+                             else tr("這個圖層不在畫面的那一格（時間 0），所以看不到"))
+
+
 class LayerPanel(QWidget):
     selectionPicked = Signal(object, object)       # {clip ids}, the primary one
     orderChanged = Signal(dict)                    # {group id or "": its layers' ids, top first}
@@ -532,7 +552,7 @@ class LayerPanel(QWidget):
     defaultDropped = Signal(str, str)              # parameter id, a picture dropped on it
     paramExpr = Signal(str, str, str)              # parameter id, layer id, prop: edit the expression it sets that through
     paramAdd = Signal(str)                         # kind: a parameter made by hand
-    componentRequested = Signal()                  # 轉為元件: the open static compound becomes a component
+    refused = Signal()                             # (read_only) what was begun would change a layer
     rowsMade = Signal()                            # rows that were not made yet were made (LAZY_ROWS): as set_layers makes them
 
     def __init__(self, parent=None):
@@ -540,8 +560,16 @@ class LayerPanel(QWidget):
         self._filling = False
         self.thumb = None               # thumb(clip, level) -> QPixmap or None: a layer's small picture
         self.opened = set()             # groups open in the list
+        self.read_only = False          # the layers can be looked at and picked, not changed (set_read_only)
         self._shown = None              # (level, selected ids, primary): what the list shows
-        self._row_sigs = []             # (what each row was made from: set_layers makes again only the rows that changed)
+        self._stamp = None              # (what set_layers was told the level is, by its caller)
+        self._row_sigs = {}             # row -> what it was made from: set_layers makes again only the rows that changed
+        self._items = []                # (what each item of the list was filled with: the same)
+        self._common = None             # what every row depends on (in its sig)
+        self._at = 0                    # the time the layers are dimmed for (set_time; a picture's is 0)
+        self._spans = []                # when each row's layer is there: (from, to)
+        self._there = []                # whether it is, at _at
+        self._edges = []                # (read_only) [(a time one comes or goes, its row)] in order
         self._todo = {}                 # row -> what it is made from, for the rows not made yet (LAZY_ROWS)
         self._around = []               # ... those of them round what is in sight, made when idle (_rows_around)
         self._around_timer = QTimer(self, singleShot=True, interval=30)
@@ -562,11 +590,6 @@ class LayerPanel(QWidget):
         title.setObjectName("title")
         head.addWidget(title)
         head.addStretch(1)
-        self.to_component = QPushButton(tr("轉為元件"))
-        self.to_component.setToolTip(tr("變成元件：圖層的文字、顏色、圖片和顯示開關可以設成參數，"
-                                     "每個使用它的片段在屬性裡設定自己的"))
-        self.to_component.clicked.connect(self.componentRequested)
-        head.addWidget(self.to_component)
         lay.addLayout(head)
         self.list = LayerList()
         self.list.itemSelectionChanged.connect(self._selected)
@@ -579,6 +602,7 @@ class LayerPanel(QWidget):
         self.list.fxDropped.connect(self.fxDropped)
         self.list.replaceDropped.connect(self.replaceDropped)
         self.list.menuRequested.connect(self._menu)
+        self.list.refused.connect(self.refused)
         DuplicateKey(self.list, lambda: self.list.selectedItems() and self.actionRequested.emit("copy"))
         self.list.verticalScrollBar().valueChanged.connect(lambda _v: self._make_rows())
         self.list.verticalScrollBar().rangeChanged.connect(lambda _a, _b: self._make_rows())
@@ -632,6 +656,11 @@ class LayerPanel(QWidget):
         low = self.params_box.collapsed() and (orientation or self.split.orientation()) == Qt.Vertical
         self.params_box.setMaximumHeight(self.params_box.layout().sizeHint().height() if low else 16777215)
 
+    def set_read_only(self, on):
+        """Layers of something that cannot be changed here (page_rules.py). The list looks and is picked in as ever; what the window
+        would refuse once it is done - a drag, a name typed, a menu's item - is refused as it begins (refused)."""
+        self.read_only = self.list.read_only = on
+
     def rename_current(self):
         """F2: rename the one selected layer; False otherwise."""
         items = self.list.selectedItems()
@@ -642,6 +671,9 @@ class LayerPanel(QWidget):
 
     def _rename(self, it):
         """Rename a layer, the name field over its name in the row."""
+        if self.read_only:
+            self.refused.emit()
+            return
         row = self.row_of(it)
         if isinstance(row, LayerRow):
             inplace.hint(row.name)
@@ -656,6 +688,9 @@ class LayerPanel(QWidget):
 
     def _menu(self, where):
         """Right-click on the selected layers: what the buttons do, and rename / hide / lock."""
+        if self.read_only:
+            self.refused.emit()
+            return
         items = self.list.selectedItems()
         menu = Menu(self)
         keys = self.menu_keys
@@ -727,13 +762,23 @@ class LayerPanel(QWidget):
             return None
         return out.getvalue()
 
-    def set_layers(self, level, selected_ids, primary):
+    def set_layers(self, level, selected_ids, primary, stamp=None, at_us=0):
         """Show the layers of level (a static compound's content), selection included. A row (its widget, its thumbnail)
         is made again only when what it shows changed: a pick only selects other rows, a move makes one row again. Every
-        row was made anew each time - a thousand layers took 2 s for a pick, and as long for a move."""
+        row was made anew each time - a thousand layers took 2 s for a pick, and as long for a move.
+        stamp: the same as last time when level has not changed (a timeline can hold thousands of clips: they are not all looked
+        through again for a pick). at_us: the time whose layers are not dimmed."""
         self._shown = (level, set(selected_ids), primary)
+        was, self._stamp = self._stamp, None if stamp is None else (stamp, self.read_only, fonts.map_key(), frozenset(self.opened))
+        if stamp is not None and was == self._stamp:
+            self._filling = True
+            try:
+                self._pick(selected_ids, primary)
+            finally:
+                self._filling = False
+            self.set_time(at_us)
+            return
         comp = components.is_component(level)
-        self.to_component.setVisible(bool(level.get("static")) and not comp)
         self.params_box.setVisible(comp)                  # (only a component takes parameters: a plain compound, a timeline have no 參數)
         self.params_box.set_collapsed(False)
         self._fit_params()
@@ -742,78 +787,112 @@ class LayerPanel(QWidget):
         tracks = {c["id"]: t for t in project.all_tracks(level["tracks"]) for c in t["clips"]}
         entries = []                                      # [(clip, track, depth, parent, locked, opened, shown, mask)] in list order
 
-        def walk(holder, depth, parent, at_us, locked):
+        spans = []
+
+        def walk(holder, depth, parent, base, inside, locked):
             masked = parent and project.group_matte(holder).get("on")
             bottom = next(iter(project.matte_tracks(holder["tracks"])), None) if masked else None
             for c in edit.layers(holder):
                 t = tracks[c["id"]]
                 lock = locked or project.locked(t)
                 opened = c["id"] in self.opened if project.is_group(c) else None
-                entries.append((c, t, depth, parent, lock, opened, c["start_us"] <= at_us < c["start_us"] + c["duration_us"],
+                start = base + c["start_us"]
+                span = max(start, inside[0]), min(start + c["duration_us"], inside[1])
+                spans.append(span)
+                entries.append((c, t, depth, parent, lock, opened, span[0] <= at_us < span[1],
                                 project.group_matte(holder) if t is bottom else None))
                 if opened:                                  # (its clips' times are its own)
-                    walk(c, depth + 1, c["id"], at_us - c["start_us"], lock)
-        walk(level, 0, "", 0, False)
-        common = (level["width"], level["height"], fonts.map_key(), id(self.thumb))
-        sigs = [self._sig_of((common, c, {k: v for k, v in t.items() if k != "clips"}, depth, parent, lock, opened, shown, mask,
-                              bound.get(c["id"], ()))) for c, t, depth, parent, lock, opened, shown, mask in entries]
+                    walk(c, depth + 1, c["id"], start - c.get("source_start_us", 0), span, lock)
+        walk(level, 0, "", 0, (-math.inf, math.inf), False)
+        self._common = (level["width"], level["height"], fonts.map_key(), id(self.thumb))
+        items = [self._item_of(*e) for e in entries]
         self._filling = True
         self._entries = entries
+        self._at, self._spans, self._there = at_us, spans, [e[6] for e in entries]
+        self._edges = sorted((t, i) for i, span in enumerate(spans) for t in span) if self.read_only else []
         try:
-            same_rows = len(sigs) == self.list.count() and \
+            same_rows = len(entries) == self.list.count() and \
                 all(self.list.item(i).data(ROLE) == e[0]["id"] for i, e in enumerate(entries))
             lazy = len(entries) > LAZY_ROWS
             if same_rows:
                 if not lazy:
                     self._todo = {}
                 self._todo_of = (level, bound)
-                for i, (e, sig) in enumerate(zip(entries, sigs)):
-                    if sig is None or sig != self._row_sigs[i]:
-                        it = self.list.item(i)
-                        self._fill_item(it, *e)
-                        if lazy and self.list.itemWidget(it) is None:
-                            self._todo[i] = e
-                        else:
-                            self._todo.pop(i, None)
-                            self.list.setItemWidget(it, self._row(it, level, bound, *e))
-                self._row_sigs = sigs
-                self._make_rows(now=True)
-                current = None
                 for i, e in enumerate(entries):
                     it = self.list.item(i)
-                    on = e[0]["id"] in selected_ids
-                    if it.isSelected() != on:
-                        it.setSelected(on)
-                    if e[0]["id"] == primary:
-                        current = it
-                if current is not None:
-                    self.list.setCurrentItem(current, QItemSelectionModel.NoUpdate)
-                else:
-                    self.list.selectionModel().setCurrentIndex(QModelIndex(), QItemSelectionModel.NoUpdate)
+                    if items[i] != self._items[i]:
+                        self._fill_item(it, items[i])
+                    if i in self._todo:                     # (not made: nothing to compare, it is made from what is there now)
+                        self._todo[i] = e
+                        continue
+                    sig = self._row_sig(bound, *e)
+                    if sig is None or sig != self._row_sigs.get(i):
+                        self._row_sigs[i] = sig
+                        self.list.setItemWidget(it, self._row(it, level, bound, *e))
+                    elif self.read_only:
+                        self.list.itemWidget(it).show_there(self._there[i], True)
+                self._items = items
+                self._make_rows(now=True)
+                self._pick(selected_ids, primary)
                 return
             bar = self.list.verticalScrollBar().value()
             self._todo, self._todo_of = {}, (level, bound)
+            self._row_sigs, self._items = {}, items
             self.list.clear()
             rows = []
             for i, e in enumerate(entries):
                 it = QListWidgetItem()
-                self._fill_item(it, *e)
+                self._fill_item(it, items[i])
                 it.setSizeHint(QSize(200, THUMB_H + 6))
                 self.list.addItem(it)
                 if lazy:
                     self._todo[i] = e
                 else:
+                    self._row_sigs[i] = self._row_sig(bound, *e)
                     rows.append((it, self._row(it, level, bound, *e)))
                 it.setSelected(e[0]["id"] in selected_ids)
                 if e[0]["id"] == primary:
                     self.list.setCurrentItem(it, QItemSelectionModel.NoUpdate)
             for it, row in rows:                            # (once all the rows are in: put in between, each widget laid
                 self.list.setItemWidget(it, row)            # all the ones before it out again - 540 ms for a thousand, now 25)
-            self._row_sigs = sigs
             self.list.verticalScrollBar().setValue(bar)
             self._make_rows(now=True)
         finally:
             self._filling = False
+
+    def set_time(self, at_us):
+        """(read_only) The playhead is at at_us: the layers that came or went since the last time are lit or dimmed, no other is
+        looked at (asked at every frame that is played)."""
+        lo, hi = sorted((self._at, at_us))
+        self._at = at_us
+        a, b = (bisect.bisect_right(self._edges, (t, math.inf)) for t in (lo, hi))
+        for i in {i for _t, i in self._edges[a:b]}:
+            there = self._spans[i][0] <= at_us < self._spans[i][1]
+            if there == self._there[i]:
+                continue
+            self._there[i] = there
+            row = None if i in self._todo else self.list.itemWidget(self.list.item(i))
+            if isinstance(row, LayerRow):
+                row.show_there(there, True)
+
+    def _row_sig(self, bound, c, t, depth, parent, lock, opened, shown, mask):
+        shown = None if self.read_only else shown            # (read_only: it changes with the playhead, show_there)
+        return self._sig_of((self._common, c, {k: v for k, v in t.items() if k != "clips"}, depth, parent, lock, opened, shown, mask, bound.get(c["id"], ())))
+
+    def _pick(self, selected_ids, primary):
+        """Select these rows of the list as it is."""
+        current = None
+        for i, e in enumerate(self._entries):
+            it = self.list.item(i)
+            on = e[0]["id"] in selected_ids
+            if it.isSelected() != on:
+                it.setSelected(on)
+            if e[0]["id"] == primary:
+                current = it
+        if current is not None:
+            self.list.setCurrentItem(current, QItemSelectionModel.NoUpdate)
+        else:
+            self.list.selectionModel().setCurrentIndex(QModelIndex(), QItemSelectionModel.NoUpdate)
 
     def _make_rows(self, also=(), now=False):
         """Make the rows not made yet that are in sight (and ROWS_AROUND round them), and rows also. (While set_layers fills
@@ -833,6 +912,7 @@ class LayerPanel(QWidget):
         level, bound = self._todo_of
         for i in sorted(near & self._todo.keys()):
             e = self._todo.pop(i)
+            self._row_sigs[i] = self._row_sig(bound, *e)
             it = lst.item(i)
             lst.setItemWidget(it, self._row(it, level, bound, *e))
             made = True
@@ -853,6 +933,7 @@ class LayerPanel(QWidget):
         for i in todo:
             if i in self._todo and i < lst.count():
                 e = self._todo.pop(i)
+                self._row_sigs[i] = self._row_sig(bound, *e)
                 it = lst.item(i)
                 lst.setItemWidget(it, self._row(it, level, bound, *e))
                 made = True
@@ -888,19 +969,24 @@ class LayerPanel(QWidget):
         return self.list.itemWidget(it)
 
     @staticmethod
-    def _fill_item(it, c, t, depth, parent, lock, opened, shown, mask):
-        it.setData(ROLE, c["id"])
-        it.setData(NAME, clip_name(c))
-        it.setData(TRACK, (t["id"], {"hidden": bool(t.get("hidden")), "locked": bool(t.get("locked"))}))
-        it.setData(PARENT, parent)
-        it.setData(KIND, c["type"])
-        it.setData(MATTE, {k: bool(project.group_matte(c).get(k)) for k in ("on", "invert")}
-                   if project.is_group(c) else None)
+    def _item_of(c, t, _depth, parent, lock, _opened, _shown, _mask):
+        """What the list's item of a layer holds: {role: value}, whether it is locked."""
+        return {ROLE: c["id"], NAME: clip_name(c), TRACK: (t["id"], {"hidden": bool(t.get("hidden")), "locked": bool(t.get("locked"))}),
+                PARENT: parent, KIND: c["type"],
+                MATTE: {k: bool(project.group_matte(c).get(k)) for k in ("on", "invert")} if project.is_group(c) else None}, lock
+
+    @staticmethod
+    def _fill_item(it, item):
+        data, lock = item
+        for role, value in data.items():
+            it.setData(role, value)
         flags = it.flags()
         it.setFlags(flags & ~Qt.ItemIsSelectable if lock else flags | Qt.ItemIsSelectable)
 
     def _row(self, it, level, bound, c, t, depth, parent, lock, opened, shown, mask):
         row = LayerRow(c, t, shown, depth, self.thumb(c, level) if self.thumb else None, opened, mask, bound.get(c["id"], ()))
+        if self.read_only:
+            row.show_there(self._there[self.list.row(it)], True)
         row.eye.clicked.connect(lambda _=False, t=t: self.flagToggled.emit(t["id"], "hidden", not t.get("hidden")))
         row.lock.clicked.connect(lambda _=False, t=t: self.flagToggled.emit(t["id"], "locked", not t.get("locked")))
         if row.arrow is not None:
