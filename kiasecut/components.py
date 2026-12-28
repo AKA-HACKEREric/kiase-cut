@@ -717,6 +717,7 @@ def _put(c, prop, v):
 
 
 _sizes = {}
+NOTHING = "\0nothing"              # in the place of a picture an export goes on without (unread.do_without): nothing is drawn for it
 
 
 def _file_size(name):
@@ -730,6 +731,8 @@ def _file_size(name):
 
 def media_size(path):
     """(width, height) of picture `path` (its name: upright.named), or None when it cannot be read."""
+    if upright.path_of(path) == NOTHING:
+        return 1, 1
     try:
         key = (path, os.path.getmtime(upright.path_of(path)))
     except OSError:

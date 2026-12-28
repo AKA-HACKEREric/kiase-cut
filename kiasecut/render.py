@@ -91,6 +91,7 @@ class Mips:
         self.partial = r.supportsOption(QImageIOHandler.ScaledSize)
         w, h = (s.height(), s.width()) if self.turned else (s.width(), s.height())
         self.sizes = [(w, h)] if s.isValid() else [(1, 1)]
+        self.broken = not s.isValid()                # (it is the magenta pixel, or was once: Renderer.unread)
         while self.sizes[-1][0] > 64 and self.sizes[-1][1] > 64:
             self.sizes.append((max(1, self.sizes[-1][0] // 2), max(1, self.sizes[-1][1] // 2)))
         if not s.isValid():
@@ -164,10 +165,13 @@ class Mips:
             if not im.isNull():
                 return to_srgb(im).convertToFormat(QImage.Format_ARGB32_Premultiplied)
         if not bigger:
+            stamp = upright.stamp(upright.path_of(self.path))
             src = upright.load(self.path)
             if src.isNull():
+                self.broken = True
                 self.levels[0] = self._missing()
                 return self.levels[0]
+            upright.note_read(self.path, stamp)
             self.levels[0] = to_srgb(src).convertToFormat(QImage.Format_ARGB32_Premultiplied)
             bigger = [0]
         m = max(bigger)
@@ -480,6 +484,8 @@ class Renderer:
         self.editing = False
         self.selected = set()
         self.missing = frozenset()  # media files that are not there (view["missing"])
+        self.without = frozenset()  # ... that an export goes on without: their clips are empty (view["unread"]: unread.do_without)
+        self.unread = set()         # picture files that could not be read when they were to be drawn
         self._lost = {}             # (w, h) -> the picture that stands for a missing one
         self.thumbs = {}            # {effect id: nodegraph.thumb_tap store} of the node effects the editor shows thumbnails of
         self.want_thumbs = set()
@@ -1495,6 +1501,7 @@ class Renderer:
                 except ValueError:
                     im = QImage(1, 1, QImage.Format_ARGB32_Premultiplied)
                     im.fill(QColor(255, 0, 255))
+                    self.unread.add(path)
                 self.keep_image(key, im)
             return im
         levels = self.images.pop(path, None)
@@ -1531,6 +1538,8 @@ class Renderer:
                 self.stood_in = True
                 return levels.nearest(now)
         im = levels.at(w, h, now)
+        if levels.broken:
+            self.unread.add(upright.path_of(path))
         if self.images_bytes[0] > IMAGE_CACHE_BYTES:      # (it made another level)
             self.fit_images()
         return im
@@ -1841,6 +1850,7 @@ class Renderer:
         else:
             self.level = project.level_tracks(view)
         self.missing = frozenset(view.get("missing") or ())
+        self.without = frozenset(view.get("unread") or ())
         self.canvas_h = view.get("height") or 1080          # (a text node's size is in px of a 1080-high canvas, as a text clip's)
 
     def lost_picture(self, w, h):
@@ -2617,6 +2627,8 @@ class Renderer:
                 rect = livepicture.fitted(rect, pic)
                 if pic.width() > 1.5 * tw:           # (the painter blends only the pixels next to each other)
                     pic = pic.scaled(max(1, round(rect.width() / bw * tw)), max(1, round(rect.height() / bh * th)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            elif m["path"] in self.without:      # (its file cannot be read, and the export goes on without it)
+                return
             elif m["path"] in self.missing:      # (its file is not there)
                 pic = self.lost_picture(tw, th)
             elif kind == "image":

@@ -263,22 +263,32 @@ class ExportWindow:
                 renderexport.remove_stage(folder)
 
         def export_to(progress):
-            if heard:
-                stage(tr("分析聲音"))
-                soundmeter.require(snapshot, cache, cancelled)
-                pathfollow.resolve(snapshot)
+            asks = UnreadFiles(self, fps, first, last, cancelled, stop)
             if own:
                 # filters, blend modes, the other formats, transparency: our own renderer
-                return written(renderexport.export(snapshot, target[0], (fmt["width"], fmt["height"]), fps, first, last, opts,
-                                                   progress, cache, cancelled, spec, stage, on_picture))
+                return written(asks.run(snapshot, lambda files: own_export(progress, files, asks), unread.do_without,
+                                        renderexport.has(snapshot, spec)))
+            measure()
             # (it leaves the files the user does without out of snapshot, which the stem files are made from too)
-            r = written(UnreadFiles(self, fps, first, last, cancelled, stop).run(snapshot, lambda files: mlt_export(progress, files)))
+            r = written(asks.run(snapshot, lambda files: mlt_export(progress, files)))
             if spec.get("stems"):
                 stage(tr("分軌音檔"))
                 errors = list(r.get("errors") or [])
                 r = dict(r, stems=renderexport.stems(snapshot, out, fps, first, last, spec["stems"], cache,
                                                      cancelled, errors), errors=errors)
             return r
+
+        def measure():
+            if heard:
+                stage(tr("分析聲音"))
+                soundmeter.require(snapshot, cache, cancelled)
+                pathfollow.resolve(snapshot)
+
+        def own_export(progress, files, asks):
+            asks.look(files, stage)
+            measure()                                     # (after it: a sound that cannot be read is asked about, not a failure)
+            return renderexport.export(snapshot, target[0], (fmt["width"], fmt["height"]), fps, first, last, opts,
+                                       progress, cache, cancelled, spec, stage, on_picture)
 
         def mlt_export(progress, files):
             stage(tr("建立 MLT 文件"))

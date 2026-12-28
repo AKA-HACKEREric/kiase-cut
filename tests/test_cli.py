@@ -207,6 +207,26 @@ class CliTests(unittest.TestCase):
         self.assertTrue(all(px[3] == 0 or px[:3] == (0, 0, 0) for px in got[10:25]), got[10:25])
 
     @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
+    def test_a_broken_picture_of_a_mask(self):
+        """Its clip is not empty without it: that is said, and said once."""
+        bad = self.picture("bad.png", whole=False)
+        self.with_pictures(("底", self.picture("good.png"), 0, {}))
+        p = project.load(self.path)
+        p["tracks"][0]["clips"][0]["mask"] = {"kind": "image", "image": bad, "img_w": 160, "img_h": 90, "cx": 0.0, "cy": 0.0, "w": 1.0, "h": 1.0, "rotation": 0.0}
+        project.save(p, self.path)
+        code, text = self.render("seq", "-f", "png_seq")
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"畫面會不對：\n  {bad}\n      軌道「底」 0.000s – 1.000s（遮罩）", text)
+        self.assertNotIn("會是空的", text)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "seq")))
+        code, text = self.render("seq", "-f", "png_seq", "--allow-errors")
+        self.assertEqual((code, text.count("bad.png")), (0, 1), text)
+        os.remove(bad)                                       # (not there at all: found before the whole of it is drawn, too)
+        code, text = self.render("other", "-f", "png_seq")
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"找不到：\n  {bad}", text)
+
+    @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
     def test_missing_media_keeps_the_old_output(self):
         p = project.load(self.path)
         p["tracks"][0]["clips"].append({"id": "gone", "type": "image", "name": "gone", "start_us": 3 * S,

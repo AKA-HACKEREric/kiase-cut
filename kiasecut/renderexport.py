@@ -80,6 +80,14 @@ def uses_mlt(spec):
             and not spec.get("alpha") and not spec.get("multitrack"))
 
 
+def has(proj, spec):
+    """(whether an export of proj with these settings (export()'s spec) draws anything, whether it reads any sound - to be heard or to be
+    followed)."""
+    fmt = formats.get(spec.get("format", formats.DEFAULT))
+    sound = fmt.audio and (spec.get("audio", True) or not fmt.has_video or spec.get("multitrack"))
+    return bool(fmt.has_video), bool(sound or spec.get("stems") or soundmeter.wanted(proj))
+
+
 # -- sound ------------------------------------------------------------------------------------------
 def _sound(mix, view, path, fps, first, last, cancelled, only=None, on_progress=None):
     """Write frames first..last of the view's sound (only: one track's alone) to a WAV file."""
@@ -102,10 +110,25 @@ def _sound(mix, view, path, fps, first, last, cancelled, only=None, on_progress=
                     on_progress((i + 1) / total)
 
 
-def _unheard(mix, view, fps, first, last):
-    """What an export says of the files whose sound mix could not read, of those that frames first..last use."""
+def _unheard(mix, view, fps, first, last, unseen=()):
+    """What an export says of the files whose sound mix could not read, of those that frames first..last use: not of one that it goes on without
+    (unread.do_without: that was told), nor of one whose picture could not be read either (unseen: what _pictures says)."""
     used = {u.path for u in unread.uses(view, fps, first, last)} if mix.unheard else ()
-    return [tr("讀不到聲音：{v}").format(v=os.path.basename(p)) for p in sorted(mix.unheard) if p in used]
+    return [tr("讀不到聲音：{v}").format(v=os.path.basename(p)) for p in sorted(mix.unheard) if p in used and _no_picture(p) not in unseen]
+
+
+def _no_picture(path):
+    return tr("讀不到畫面：{v}").format(v=os.path.basename(path))
+
+
+def _drawn_wrong(renderer, video, view, fps, first, last):
+    """What an export says went wrong with its pictures: the files that could not be read when they were to be drawn (they could before it began:
+    unread.unreadable), then the clips the renderer could not draw for another reason. Nothing of a file it goes on without."""
+    unseen = {upright.path_of(p) for p in (*renderer.unread, *video.failed)}
+    if assets.unread:
+        unseen |= assets.unread.intersection(u.path for u in unread.uses(view, fps, first, last))
+    other = {e for e in renderer.errors if not e.endswith(tuple(video.failed.values()))} if video.failed else set(renderer.errors)
+    return [_no_picture(p) for p in sorted(unseen.difference(view.get("unread") or ()))] + sorted(other)[:5]
 
 
 def _safe(name):
@@ -264,7 +287,7 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
         files = _encode_stems(stem_wavs, out, spec["stems"]) if spec.get("stems") else []
     finally:
         _remove(temps)
-    errors = _unheard(mix, view, fps, first, last) + errors
+    errors = _unheard(mix, view, fps, first, last, errors) + errors
     return {"done": sequence_dir(out) if fmt.kind == "sequence" else out, "elapsed": time.time() - t0,
             "errors": errors, "encoder": encoder, "stems": files}
 
@@ -405,8 +428,16 @@ class _Video:
         self.cap_w, self.cap_h = max(W, 3840), max(H, 2160)      # (the engine sends pictures at their own size)
         self.readers = videoreader.Readers()
         self.engine = None
+        self.failed = {}                                         # a video that gave no picture -> what the renderer was told of it
 
     def __call__(self, path, us, w, h):
+        try:
+            return self.picture(path, us, w, h)
+        except RuntimeError as exc:
+            self.failed[path] = str(exc)
+            raise
+
+    def picture(self, path, us, w, h):
         img = self.readers.get(path, us, w, h)
         if img is not None:
             return img
@@ -590,4 +621,4 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
         proc.stderr.close()
         video.close()
         renderer.close()
-    return sorted(set(renderer.errors))[:5]
+    return _drawn_wrong(renderer, video, view, fps, first, last)

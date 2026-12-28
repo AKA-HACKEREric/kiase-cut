@@ -170,13 +170,7 @@ def settled(path, folder=None):
     return info(path)
 
 
-def _stamp(path):
-    """What tells that a file was replaced by another (None: it is not there)."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return st.st_size, st.st_mtime_ns
+_stamp = upright.stamp           # what tells that a file was replaced by another (None: it is not there)
 
 
 def _probe(path):

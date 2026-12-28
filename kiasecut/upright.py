@@ -62,6 +62,32 @@ def load(name):
     return reader(name).read()
 
 
+_read = {}                           # path -> the stamp of a picture file that was decoded without a fault
+READ_KEPT = 20000
+
+
+def stamp(path):
+    """(size, modified) of a file, which tells it from what it is once it was changed; None: it is not there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def note_read(name, was):
+    """Picture `name` could be decoded, with the stamp `was` before that: nobody need try again (unread.py)."""
+    if len(_read) >= READ_KEPT:
+        _read.clear()
+    _read[path_of(name)] = was
+
+
+def was_read(path):
+    """Whether the picture file as it is now was decoded before."""
+    was = _read.get(path)
+    return was is not None and was == stamp(path)
+
+
 def load_big(name, to=None):
     """Picture `name` as load() gives it, however big it is (Qt's own limit is 64 million pixels), scaled to `to` (width, height) when that
     is given. For a file made of it, on a thread. It takes memory for the whole picture meanwhile: 5.5 bytes a pixel, 19 with 16 bits a
