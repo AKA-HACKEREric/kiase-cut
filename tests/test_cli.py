@@ -5,6 +5,7 @@ import contextlib
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -216,7 +217,7 @@ class CliTests(unittest.TestCase):
         project.save(p, self.path)
         code, text = self.render("seq", "-f", "png_seq")
         self.assertEqual(code, 1, text)
-        self.assertIn(f"畫面會不對：\n  {bad}\n      軌道「底」 0.000s – 1.000s（遮罩）", text)
+        self.assertIn(f"結果會不對：\n  {bad}\n      軌道「底」 0.000s – 1.000s（遮罩）", text)
         self.assertNotIn("會是空的", text)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "seq")))
         code, text = self.render("seq", "-f", "png_seq", "--allow-errors")
@@ -225,6 +226,27 @@ class CliTests(unittest.TestCase):
         code, text = self.render("other", "-f", "png_seq")
         self.assertEqual(code, 1, text)
         self.assertIn(f"找不到：\n  {bad}", text)
+
+    @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
+    def test_a_video_with_nothing_in_it_but_its_header(self):
+        """Found out while it is drawn: what was there stays."""
+        path = os.path.join(self.dir, "v.mp4").replace("\\", "/")
+        subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "testsrc=s=160x90:r=10:d=1", "-movflags", "+faststart", path], check=True, timeout=60)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        at = data.index(b"mdat") + 4
+        with open(path, "wb") as fh:
+            fh.write(data[:at] + bytes(len(data) - at))
+        self.with_pictures(("片", path, 0, {}))
+        p = project.load(self.path)
+        p["tracks"][0]["clips"][0]["type"] = "video"
+        project.save(p, self.path)
+        code, text = self.render("seq", "-f", "png_seq")
+        self.assertEqual((code, os.path.exists(os.path.join(self.dir, "seq"))), (1, False), text)
+        self.assertIn("讀不到畫面：v.mp4（0.00 – 1.00 秒）", text)
+        code, text = self.render("seq", "-f", "png_seq", "--allow-errors")
+        self.assertEqual(code, 0, text)
+        self.assertIn("讀不到畫面：v.mp4", text)
 
     @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
     def test_missing_media_keeps_the_old_output(self):

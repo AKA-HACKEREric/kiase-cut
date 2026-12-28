@@ -25,7 +25,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, mltlib, project, render, soundfx, soundmeter, startsahead, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, unread, upright, videoreader, workspace
+from . import assets, audiomix, components, crashreport, curves, dsp, formats, fx, glrender, gpu, layoutrun, mltlib, project, render, soundfx, soundmeter, startsahead, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, unread, upright, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -113,22 +113,35 @@ def _sound(mix, view, path, fps, first, last, cancelled, only=None, on_progress=
 def _unheard(mix, view, fps, first, last, unseen=()):
     """What an export says of the files whose sound mix could not read, of those that frames first..last use: not of one that it goes on without
     (unread.do_without: that was told), nor of one whose picture could not be read either (unseen: what _pictures says)."""
-    used = {u.path for u in unread.uses(view, fps, first, last)} if mix.unheard else ()
-    return [tr("讀不到聲音：{v}").format(v=os.path.basename(p)) for p in sorted(mix.unheard) if p in used and _no_picture(p) not in unseen]
+    needed = unread.uses(view, fps, first, last) if mix.unheard or upright.unread else ()
+    used = {u.path for u in needed if u.path in mix.unheard or (u.role == "impulse" and u.path in upright.unread)}
+    return [tr("讀不到聲音：{v}").format(v=os.path.basename(p)) for p in sorted(used) if not any(e.startswith(_no_picture(p)) for e in unseen)]
 
 
 def _no_picture(path):
     return tr("讀不到畫面：{v}").format(v=os.path.basename(path))
 
 
-def _drawn_wrong(renderer, video, view, fps, first, last):
-    """What an export says went wrong with its pictures: the files that could not be read when they were to be drawn (they could before it began:
-    unread.unreadable), then the clips the renderer could not draw for another reason. Nothing of a file it goes on without."""
-    unseen = {upright.path_of(p) for p in (*renderer.unread, *video.failed)}
-    if assets.unread:
-        unseen |= assets.unread.intersection(u.path for u in unread.uses(view, fps, first, last))
-    other = {e for e in renderer.errors if not e.endswith(tuple(video.failed.values()))} if video.failed else set(renderer.errors)
-    return [_no_picture(p) for p in sorted(unseen.difference(view.get("unread") or ()))] + sorted(other)[:5]
+def _drawn_wrong(renderer, video, unseen, view, fps, first, last):
+    """What an export says went wrong with its pictures: the files that could not be read when they were to be drawn (unread.unreadable found
+    nothing wrong with them before it began), and from when to when, then the clips the renderer could not draw for another reason. Nothing of a
+    file it goes on without. unseen: {file: [first, last frame it was asked for in vain]}."""
+    told = view.get("unread") or ()
+    if upright.unread or unseen:
+        for u in unread.uses(view, fps, first, last):                # (a picture is kept once it is drawn, and not asked for at every frame)
+            if (u.role in ("fill", "stroke", "lut") and u.path in upright.unread) or (u.path in unseen and u.kind != "video"):
+                at = unseen.setdefault(u.path, [u.first, u.end - 1])       # (upright.noted: by what reads these)
+                at[1] = max(at[1], u.end - 1)
+    said = tuple(video.failed.values())
+    other = {e for e in renderer.errors if not (said and e.endswith(said)) and not any(_names(e, p) for p in told)}
+    return [_no_picture(p) + tr("（{a} – {b} 秒）").format(a=f"{a / fps:.2f}", b=f"{(b + 1) / fps:.2f}") for p, (a, b) in sorted(unseen.items())
+            if p not in told] + sorted(other)[:5]
+
+
+def _names(error, path):
+    """Whether what the renderer says is about the user's own model or effect file path."""
+    name = os.path.basename(path)
+    return name.endswith(".kmodel") and name in error or name.endswith(".glsl") and f"「{fx.get(path).name}」" in error
 
 
 def _safe(name):
@@ -429,19 +442,23 @@ class _Video:
         self.readers = videoreader.Readers()
         self.engine = None
         self.failed = {}                                         # a video that gave no picture -> what the renderer was told of it
+        self.now = set()                                         # those that gave none since an export last asked (_pictures)
 
     def __call__(self, path, us, w, h):
         try:
             return self.picture(path, us, w, h)
         except RuntimeError as exc:
             self.failed[path] = str(exc)
+            self.now.add(path)
             raise
 
     def picture(self, path, us, w, h):
         img = self.readers.get(path, us, w, h)
         if img is not None:
             return img
-        if not mltlib.ENABLED:
+        # (an export's streams try from the place asked for, from the file's last picture and from its last key frame: when none of them gives a
+        # picture of a file that says it has them, there is none to be had. MLT's reader gives a grey chequered one then, and says nothing)
+        if not mltlib.ENABLED or (self.readers.lean and videoreader.info(path) is not None):
             raise RuntimeError(tr("讀不到影片畫面：{v}").format(v=os.path.basename(upright.path_of(path))))
         if self.engine is None:
             from .client import EngineClient
@@ -580,6 +597,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
     writer.start()
     spent = waited = 0.0
     clock = time.time()
+    unseen = {}                             # (_drawn_wrong)
     try:
         for i, f in enumerate(range(first, last + 1)):
             if cancelled():
@@ -591,6 +609,10 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
             starts.look(readers, view, f, W / view["width"], renderer.tween, last)
             with textvars.clock_at(clock + i / fps):          # (系統時間 goes on evenly, however fast it is drawn)
                 img = renderer.render(view, f, W, H, alpha=alpha)
+            for p in (*renderer.unread, *video.now):
+                unseen.setdefault(upright.path_of(p), [f, f])[1] = f
+            renderer.unread.clear()
+            video.now.clear()
             if on_picture:
                 on_picture(i, img)
             t1 = time.time()
@@ -621,4 +643,4 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
         proc.stderr.close()
         video.close()
         renderer.close()
-    return _drawn_wrong(renderer, video, view, fps, first, last)
+    return _drawn_wrong(renderer, video, unseen, view, fps, first, last)

@@ -88,6 +88,15 @@ def was_read(path):
     return was is not None and was == stamp(path)
 
 
+unread = set()                       # the files that could not be read when a drawing or the sound asked for them last (renderexport.py says so)
+
+
+def noted(name, got):
+    """got, what was read of a file (nothing: it could not be), after taking that down in `unread`."""
+    (unread.discard if got else unread.add)(path_of(name))
+    return got
+
+
 def load_big(name, to=None):
     """Picture `name` as load() gives it, however big it is (Qt's own limit is 64 million pixels), scaled to `to` (width, height) when that
     is given. For a file made of it, on a thread. It takes memory for the whole picture meanwhile: 5.5 bytes a pixel, 19 with 16 bits a

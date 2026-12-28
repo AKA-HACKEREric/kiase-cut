@@ -7,22 +7,27 @@ export draws or sounds counts: a broken file on a hidden or 參考 track, or out
 uses() is one list for both ways of exporting: the clips' own files, and those a mask, an effect, a shape's paint or a solid's surface reads.
 Without the first a clip is empty. Without one of the others its clip is drawn with that mask, effect or paint as the renderer has it then."""
 import collections
+import math
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, wait
 
-from . import camera, components, curves, project, svgimage, transitions, upright
+from . import camera, components, curves, fx, ghosts, project, svgimage, transitions, upright
 from .i18n import tr
 
 US = 1_000_000
 ALL = "all"                      # (uses) the time inside does not run as outside: all of it counts, for as long as it shows
 WORKERS = 2                      # files looked at at once (a big picture is up to 256 MB while it is decoded)
-ROLES = ("mask", "effect", "fill", "stroke", "sprite", "surface")        # what a file is of a clip that is not made of it
+# what a file is of a clip that is not made of it (impulse: of a clip, a track, a bus)
+ROLES = ("mask", "effect", "fill", "stroke", "sprite", "surface", "lut", "filter", "model", "impulse")
+WHOLE = (math.inf, math.inf)     # (Use.px) read at its full size, however big it is drawn
+SPREAD = (*project.GHOST_FILTERS, project.MOTION_BLUR_FILTER, project.TEMPORAL_DENOISE_FILTER)      # the effects that draw a clip at other moments too
 MATTE = "matte"                  # a clip made of the file, drawn as another's mask or in another's effect
 # a clip with a file, and where the export shows or sounds it. track: its name (what it is in before it); first, end: frames of the export, end
 # being the one after the last; picture: it is seen (else only heard); role: "" the clip is made of it, MATTE, or one of ROLES; kind: "image",
-# "video" or "audio"; big: it is a picture of more pixels than are read (unreadable)
-Use = collections.namedtuple("Use", "clip path track first end picture role kind big", defaults=("", None, None))
+# "video", "audio", or the role again for what is none of them; big: (width, height) of a picture of more pixels than are read (unreadable);
+# px: the size a picture is drawn at, at most, where that is known. clip: None for a track's or a bus's file
+Use = collections.namedtuple("Use", "clip path track first end picture role kind big px", defaults=("", None, None, None))
 
 
 class Unread(RuntimeError):
@@ -55,7 +60,7 @@ def _said(v):
 
 def _is_none(c, v):
     """Whether v - a clip's volume, its opacity, an effect's 混合程度 - is 0 all along (nothing else moves it)."""
-    return isinstance(v, (int, float)) and v <= 0 and not c.get("expr") and not c.get("links")
+    return all(isinstance(x, (int, float)) and x <= 0 for x in _said(v)) and not c.get("expr") and not c.get("links")
 
 
 def _runs(at, a, b):
@@ -92,19 +97,31 @@ def _contents(c, time, a, b, still):
 
 
 def _wanted(graph):
-    """The nodes the result of a node effect comes from."""
+    """{id: node} of the nodes the result of a node effect comes from."""
     from . import nodegraph
     flat = nodegraph.flatten(graph)
-    nodes, into, got = flat["nodes"], {}, set()
+    nodes, into, got = flat["nodes"], {}, {}
     for l in flat["links"]:
         into.setdefault(l["to"], []).append(l["from"])
     todo = [i for i, n in nodes.items() if n.get("type") == nodegraph.OUTPUT] or list(nodes)
     while todo:
         n = todo.pop()
         if n in nodes and n not in got:
-            got.add(n)
+            got[n] = nodes[n]
             todo += [*into.get(n, ()), nodes[n].get("pair")]                    # (pair: the other end of a 迴圈區域)
     return got
+
+
+def _scales(c):
+    """The most a clip is made bigger each way."""
+    tf = c.get("transform") or {}
+    return curves.max_abs(tf.get("scale", 1.0)), curves.max_abs(tf.get("scale_y", tf.get("scale", 1.0)))
+
+
+# a level _Walk goes through. inside: the names of what it is in; when: None - its time runs as the timeline's, from offset on; ALL; or the time it
+# is held at; role: MATTE in a mask; made: it is a component's, whose numbers its instance may set; cut: the 只當遮罩 clips that are drawn
+# (render.matte_ids); cam: the camera of what holds it; w, h: its canvas; k: px of the export for one of the canvas's
+_Level = collections.namedtuple("_Level", "inside offset when role made cut cam w h k")
 
 
 class _Walk:
@@ -119,75 +136,153 @@ class _Walk:
     def frame(self, us):
         return int(round(us * self.fps / US))                        # (as build.Builder.fr)
 
-    def add(self, c, path, where, a, b, picture, role="", kind=None):
-        if path and path not in self.without:
-            self.out.append(Use(c, path, " ▸ ".join(where), a, b, picture, role, kind or c["type"]))
+    def us(self, f):
+        return int(round(f * US / self.fps))
 
-    def tracks(self, tracks, offset, lo, hi, shown, heard, inside, when=None, role="", made=False, cut=frozenset(), cam=None):
-        """The clips of a level on frames lo to hi. when: None - its time runs as the timeline's, from offset on; ALL; or the time it is held at.
-        made: a component's, whose numbers its instance may set. cut: the 只當遮罩 clips that are drawn (render.matte_ids).
-        cam: the camera of what holds the level."""
-        scene = camera.on(cam) or camera.has_clips(tracks)
+    def add(self, c, path, where, a, b, picture, role="", kind=None, px=None):
+        if path and path not in self.without:
+            self.out.append(Use(c, path, " ▸ ".join(where), a, b, picture, role, kind or c["type"], None, px))
+
+    def tracks(self, tracks, lo, hi, shown, heard, at):
+        """The clips of a level (at: _Level) on frames lo to hi."""
         solo = project.any_solo(tracks)
+        at = at._replace(cam=camera.on(at.cam) or camera.has_clips(tracks))
         for i, tr_ in enumerate(tracks):
             see = shown and tr_["kind"] != "audio" and project.visible(tr_)
             hear = heard and project.sounds(tr_, tracks, solo=solo) > 0
             if not see and not hear:
                 continue
-            where = inside + [tr_.get("name") or tr_["kind"]]
+            here = at._replace(inside=at.inside + [tr_.get("name") or tr_["kind"]])
             joins = transitions.joins(tr_) if transitions.FLAG in tr_ else ()       # (轉場: both clips reach into the overlap)
             begins, ends = {id(j.b): j.lo for j in joins}, {id(j.a): j.hi for j in joins}
             for j in joins if see else ():
-                self.transition(j, offset, lo, hi, where, when, role)
+                self.transition(j, lo, hi, here)
+            ringing = []
             for c in tr_["clips"]:
                 s, e = c["start_us"], c["start_us"] + c["duration_us"]
-                at, to = begins.get(id(c), s), ends.get(id(c), e)
-                if when is None:
-                    a, b = max(self.frame(offset + at), lo), min(self.frame(offset + to), hi)
+                since, until = begins.get(id(c), s), ends.get(id(c), e)
+                if at.when is None:
+                    a, b = max(self.frame(at.offset + since), lo), min(self.frame(at.offset + until), hi)
                 else:
-                    a, b = (lo, hi) if when is ALL or self.frame(at) <= self.frame(when) < self.frame(to) else (0, 0)
+                    a, b = (lo, hi) if at.when is ALL or self.frame(since) <= self.frame(at.when) < self.frame(until) else (0, 0)
                 if b <= a:
                     continue
-                drawn = see and (not c.get("matte_only") or c["id"] in cut) and \
-                    (made or not _is_none(c, (c.get("transform") or {}).get("opacity", 1.0)) or (c.get("asset") and project.backdrop_of(c)[0]))
-                sounds = hear and project.frozen(c) is None and (made or not _is_none(c, c.get("volume", 1.0)))
-                if drawn:
-                    self.beside(c, tracks, i, offset, a, b, where, when, made, scene)
-                if (c["type"] == "compound" and c.get("compound")) or project.is_group(c):
-                    if drawn or sounds:
-                        self.content(c, offset, a, b, drawn, sounds, where, when, role, made, cut, (s - at, to - e))
-                    continue
-                if {"image": drawn, "audio": sounds}.get(c["type"], drawn or sounds):
-                    self.add(c, file_of(c), where, a, b, drawn and c["type"] != "audio", role)
+                drawn = see and (not c.get("matte_only") or c["id"] in at.cut) and \
+                    (at.made or not _is_none(c, (c.get("transform") or {}).get("opacity", 1.0)) or (c.get("asset") and project.backdrop_of(c)[0]))
+                sounds = hear and project.frozen(c) is None and (at.made or not _is_none(c, c.get("volume", 1.0)))
+                past = (s - since, until - e)
+                n = len(self.out)
+                both = drawn and self.drawn(c, tracks[:i], tracks, a, b, here, past, sounds)
+                if sounds:
+                    ringing += [a, b]
+                    self.sounding(c.get("sound_effects"), a, b, here)
+                    if c["type"] == "audio" or (c["type"] == "video" and not drawn):
+                        self.add(c, file_of(c), here.inside, a, b, False, at.role)
+                    elif self.holds(c) and not both:
+                        m, seen = len(self.out), {id(u.clip) for u in self.out[n:] if u.picture}
+                        self.content(c, a, b, False, True, here, past)
+                        self.out[m:] = [u for u in self.out[m:] if u.kind != "video" or id(u.clip) not in seen]
+            if ringing:
+                self.sounding(tr_.get("sound_effects"), min(ringing), max(ringing), here)
 
-    def transition(self, j, offset, lo, hi, where, when, role):
+    def holds(self, c):
+        return bool(c["type"] == "compound" and c.get("compound")) or project.is_group(c)
+
+    def sounding(self, chain, a, b, here):
+        """The files of a chain of sound effects (a 捲積混響's 脈衝響應)."""
+        from . import soundfx
+        for _path, entry in soundfx.entries(soundfx.active(chain)) if chain else ():
+            self.add(None, soundfx.file_shown(entry), here.inside, a, b, False, "impulse", "impulse")
+
+    def mix(self, holder, lo, hi, here):
+        """... of the buses and the master of a level."""
+        for one in [*(holder.get("buses") or ()), holder.get("master") or {}]:
+            if one.get("sound_effects"):
+                self.sounding(one["sound_effects"], lo, hi, here._replace(inside=here.inside + [one.get("name") or "Master"]))
+
+    def drawn(self, c, below, tracks, a, b, here, past, sounds):
+        """What clip c needs to be seen on frames a to b: at those moments, and at those a 殘影, 軌跡, 動態模糊 or 時間降噪 draws it at again.
+        sounds: it is heard as well. Whether what is heard inside it was gone through too (not when the moments are others)."""
+        early, late = self.again(c, a, b, here)
+        s, n = c["start_us"], len(self.out)
+        x, y = (a, b) if not (early or late) else (max(a - late, self.frame(here.offset + s)), min(b - early, self.frame(here.offset + s + c["duration_us"])))
+        self.beside(c, below, tracks, x, y, here)
+        if self.holds(c):
+            self.content(c, x, y, True, sounds and not (early or late), here, past)
+        elif file_of(c) and c["type"] != "audio":
+            self.add(c, file_of(c), here.inside, x, y, True, here.role, px=self.px(c, here))
+        if early or late:
+            again = [u._replace(first=max(a, u.first + early), end=min(b, u.end + late)) for u in self.out[n:]]
+            self.out[n:] = [u for u in again if u.end > u.first]
+        return not (early or late)
+
+    def again(self, c, a, b, here):
+        """(least, most) frames after one of its moments that clip c is still drawn as it was then: (0, 0) when it is drawn as it is now."""
+        if here.when is not None or not any(e.get("filter") in SPREAD for e in c.get("effects") or ()):
+            return 0, 0
+        apart = []
+        for f in range(a, b):
+            t = self.us(f)
+            now = project.at_switches(c, t - here.offset - c["start_us"])
+            plan = ghosts.plan(now, t - here.offset, self.fps)
+            if plan:
+                times = [q[0] for q in plan["copies"]] + [t - here.offset] * plan["original"]
+            else:
+                times = project.shutter_times(now, t - here.offset, self.fps) or (project.denoise_times(now, t - here.offset, self.fps) or ([t - here.offset],))[0]
+            apart += [round((t - here.offset - u) * self.fps / US) for u in times]
+        return min(apart, default=0), max(apart, default=0)
+
+    def px(self, c, here):
+        """The size in px picture clip c is drawn at, at most (None: not known)."""
+        m, (sx, sy), place = c.get("media") or {}, _scales(c), c.get("place") or {}
+        if c["type"] != "image" or not m.get("width") or not m.get("height"):
+            return None
+        w, h = project.picture_size(c, here.w, here.h)
+        return w * sx * here.k * place.get("w", 1.0), h * sy * here.k * place.get("h", 1.0)
+
+    def shape(self, c, here):
+        """(width, height) of clip c on its level at scale 1 (None: a text's is not looked for), and of what is in it: (canvas, its scale)."""
+        if self.holds(c):
+            comp = c["compound"] if c["type"] == "compound" else {"width": here.w, "height": here.h}
+            fit = min(here.w / comp["width"], here.h / comp["height"])
+            return (comp["width"] * fit, comp["height"] * fit), (comp["width"], comp["height"]), fit
+        if c["type"] == "filter":
+            return (here.w, here.h), None, 1.0
+        if c["type"] in ("image", "video") and (c.get("asset") or (c.get("media") or {}).get("width")):
+            return project.picture_size(c, here.w, here.h), None, 1.0
+        return None, None, 1.0
+
+    def transition(self, j, lo, hi, here):
         """What the transition itself shows, beside the two clips."""
         comp = self.comps.get(j.tr.get("id"))
-        a, b = (max(self.frame(offset + j.lo), lo), min(self.frame(offset + j.hi), hi)) if when is None else (lo, hi)
+        a, b = (max(self.frame(here.offset + j.lo), lo), min(self.frame(here.offset + j.hi), hi)) if here.when is None else (lo, hi)
         if transitions.is_transition(comp) and b > a:
-            self.tracks(comp["tracks"], 0, a, b, True, False, where + [comp.get("name") or ""], ALL, role, True)
+            self.tracks(comp["tracks"], a, b, True, False, here._replace(inside=here.inside + [comp.get("name") or ""], when=ALL, made=True, cam=None))
 
-    def content(self, c, offset, a, b, see, hear, where, when, role, made, cut, past):
+    def content(self, c, a, b, see, hear, here, past):
         """A compound or a group. past: how long it shows before its start and after its end (transitions)."""
         s = c["start_us"]
-        time = lambda f: (int(round(f * US / self.fps)) - offset if when is None else when) - s
-        inner = made or components.of_clip(c) is not None
+        time = lambda f: (self.us(f) - here.offset if here.when is None else here.when) - s
         cam = next((x for x in (c.get("camera"), (c.get("compound") or {}).get("camera")) if camera.on(x)), None)
-        pieces = _contents(c, time, a, b, when is ALL) if c["type"] == "compound" else [(c["tracks"], a, b)]
+        pieces = _contents(c, time, a, b, here.when is ALL) if c["type"] == "compound" else [(c["tracks"], a, b)]
         if see:
-            self.replaced(c, time, a, b, where, when, role)
+            self.replaced(c, time, a, b, here)
+        _disp, (w, h), fit = self.shape(c, here)
+        inner = here._replace(made=here.made or components.of_clip(c) is not None, cam=cam, w=w, h=h, k=here.k * fit * max(_scales(c)))
+        if hear and c.get("compound"):
+            self.mix(c["compound"], a, b, here)
         for kids, x, y in pieces:
-            for o, p, q, t in self.moments(c, offset, x, y, when, time, past):
-                self.tracks(kids, o, p, q, see, hear, where, t, role, inner, cut, cam)
+            for offset, p, q, when in self.moments(c, x, y, here, time, past):
+                self.tracks(kids, p, q, see, hear, inner._replace(offset=offset, when=when))
 
-    def moments(self, c, offset, a, b, when, time, past):
+    def moments(self, c, a, b, here, time, past):
         """[(offset, first, end, when)]: the times of its content that c shows from frame a to b."""
         s, length = c["start_us"], c["duration_us"]
         if project.frozen(c) is not None:
             return [(0, a, b, project.frozen(c))]
-        if when is ALL or project.is_static(c):
+        if here.when is ALL or project.is_static(c):
             return [(0, a, b, ALL)]
-        if when is not None:
+        if here.when is not None:
             return [(0, a, b, project.source_time(c, project.stepped(c, time(a))))]
         begun, early = a, []
         timed = [e for e in c.get("effects") or () if e.get("filter") in project.TIME_FILTERS and project.effect_on(e)]
@@ -201,74 +296,96 @@ class _Walk:
                 return early
         if project.speed(c) != 1.0 or c.get("speed_curve"):
             return [(0, a, b, ALL)]
-        out = [(offset + s - (c.get("source_start_us") or 0), begun, b, None)] + early
+        offset = here.offset + s
+        out = [(offset - (c.get("source_start_us") or 0), begun, b, None)] + early
         if any(past):                                                # (轉場: past what its content has, the first / last moment of it is held)
             before, after = transitions.room(c)
-            first, last = self.frame(offset + s - before) if past[0] > before else a, self.frame(offset + s + length + after) if past[1] > after else b
+            first, last = self.frame(offset - before) if past[0] > before else a, self.frame(offset + length + after) if past[1] > after else b
             out += [(0, a, min(b, first), 0)] if first > a else []
             out += [(0, max(a, last), b, project.source_time(c, length + after) - US / self.fps)] if last < b else []
         return out
 
-    def replaced(self, c, time, a, b, where, when, role):
+    def replaced(self, c, time, a, b, here):
         """The pictures clip c gives its component of which not even the size can be read: the renderer has the component's own there."""
         comp = components.of_clip(c)
         for p in components.params(comp) if comp is not None else ():
             v = (c.get("params") or {}).get(p["id"])
             if p["kind"] != "image" or not v:
                 continue
-            for path, x, y in [(path, a, b) for path in dict.fromkeys(_said(v))] if when is ALL else _runs(lambda f: curves.value(v, time(f)), a, b):
+            for path, x, y in [(path, a, b) for path in dict.fromkeys(_said(v))] if here.when is ALL else _runs(lambda f: curves.value(v, time(f)), a, b):
                 if path and components.media_size(upright.picture(c, path)) is None:
-                    self.add(c, path, where, x, y, True, role, "image")
+                    self.add(c, path, here.inside, x, y, True, here.role, "image")
 
-    def beside(self, c, tracks, i, offset, a, b, where, when, made, scene):
-        """What clip c, number i's track of tracks, reads beside the file it is made of."""
+    def beside(self, c, below, tracks, a, b, here):
+        """What clip c, on a level of tracks (below: those under it), reads beside the file it is made of."""
         mask = project.active_mask(c)
         if mask:
-            self.source(c, mask, "mask", tracks, offset, a, b, where, when)
+            self.source(c, mask, "mask", tracks, a, b, here)
         for e in c.get("effects") or ():
-            if not project.effect_on(e) or (not made and _is_none(c, e.get("mix", 1.0))):
-                continue
-            wanted = _wanted(e["graph"]) if e.get("graph") else None
-            for name, src in (e.get("sources") or {}).items():
-                if wanted is None or name in wanted:
-                    self.source(c, src, "effect", tracks, offset, a, b, where, when)
+            if project.effect_on(e) and (here.made or not _is_none(c, e.get("mix", 1.0))):
+                self.effect(c, e, tracks, a, b, here)
         if c["type"] == "filter" and any(e.get("filter") in project.TIME_FILTERS for e in c.get("effects") or ()):
-            self.below(c, tracks[:i], offset, a, b, where, when)
+            self.below(c, below, a, b, here)
         q = c.get("asset") or {}
         paints = [("fill", "fill_image")] if any(_said(q.get("fill", True))) else []
         paints += [("stroke", "stroke_image")] if any(_said(q.get("stroke_on"))) else []
         for role, key in paints:
             for path in dict.fromkeys(_said(q.get(key))) if "image" in _said(q.get(role + "_type")) else ():
-                self.add(c, path, where, a, b, True, role, "image")
+                self.add(c, path, here.inside, a, b, True, role, "image", WHOLE)
         if q.get("family") == "particles" and "圖片" in _said(q.get("pt_look")):
-            self.add(c, q.get("pt_sprite_image"), where, a, b, True, "sprite", "image")
+            self.add(c, q.get("pt_sprite_image"), here.inside, a, b, True, "sprite", "image")
         solid = c.get("solid") or {}
-        if scene and any(_said(solid.get("on"))):                    # (a solid is one where there is a camera)
-            self.add(c, solid.get("surface"), where, a, b, True, "surface", (solid.get("surface_info") or {}).get("kind") or "image")
+        if here.cam and any(_said(solid.get("on"))):                 # (a solid is one where there is a camera)
+            self.add(c, solid.get("surface"), here.inside, a, b, True, "surface", (solid.get("surface_info") or {}).get("kind") or "image")
+            self.add(c, solid.get("model") if solid.get("prim") == "model" else None, here.inside, a, b, True, "model", "model")
 
-    def below(self, c, tracks, offset, a, b, where, when):
+    def effect(self, c, e, tracks, a, b, here):
+        """The files of an effect: the filter itself when it is the user's own, its LUTs, what its colours and nodes take a picture from."""
+        from . import nodegraph
+        params, nodes = e.get("params") or {}, _wanted(e["graph"]) if e.get("graph") else None
+        for name, src in (e.get("sources") or {}).items():
+            if nodes is None or name in nodes:
+                self.source(c, src, "effect", tracks, a, b, here)
+        run = [(e.get("filter"), lambda: fx.get(e["filter"]), lambda name: name)] if nodes is None else \
+            [(n.get("ref"), lambda n=n: fx.for_node(n), lambda name, i=i: nodegraph.param_key(i, name)) for i, n in nodes.items()
+             if n.get("type") == nodegraph.FILTER and not n.get("mute")]
+        for ref, made, key in run:
+            if not ref or e.get("filter") in project.PLACE_FILTERS and nodes is None:
+                continue
+            if not ref.startswith((fx.BUILTIN, "nodes:")):
+                self.add(c, ref, here.inside, a, b, True, "filter", "filter")
+            for p in made().params:
+                for path in dict.fromkeys(_said(params.get(key(p.name)))) if p.type == "lut" else ():
+                    self.add(c, path, here.inside, a, b, True, "lut", "lut")
+
+    def below(self, c, tracks, a, b, here):
         """A filter clip with 凍結 / 降低幀數 draws the tracks under it as they were at an earlier moment."""
-        if when is not None:
+        if here.when is not None:
             return
-        time = lambda f: int(round(f * US / self.fps)) - offset - c["start_us"]
+        time = lambda f: self.us(f) - here.offset - c["start_us"]
         held = project.stepped(c, time(a))
         if held < time(a):
             until = next((f for f in range(a, b) if project.stepped(c, time(f)) != held), b)
-            self.tracks(tracks, 0, a, until, True, False, where[:-1], c["start_us"] + held)
+            self.tracks(tracks, a, until, True, False, here._replace(inside=here.inside[:-1], when=c["start_us"] + held, cam={"on": True} if here.cam else None))
 
-    def source(self, c, src, role, tracks, offset, a, b, where, when):
+    def source(self, c, src, role, tracks, a, b, here):
         """What a mask, or a colour or node of an effect, takes its picture from (Renderer.matte_compound)."""
+        disp, _canvas, _fit = self.shape(c, here)
+        sx, sy = _scales(c)
+        wide = curves.max_abs(src.get("w", 1.0)) * disp[0] * math.sqrt(sx * sy) * here.k if disp else None      # (as Renderer.matte_k)
         for kind in dict.fromkeys(_said(src.get("kind"))):
             if kind == "image" and src.get("img_w") and src.get("img_h"):
-                self.add(c, src.get("image"), where, a, b, True, role, "image")
+                self.add(c, src.get("image"), here.inside, a, b, True, role, "image", (wide, wide * src["img_h"] / src["img_w"]) if wide else None)
             elif kind == "video" and src.get("vid_w") and src.get("vid_h"):
-                self.add(c, src.get("video"), where, a, b, True, role, "video")
+                self.add(c, src.get("video"), here.inside, a, b, True, role, "video")
             elif kind == "track":
-                self.track(src, tracks, offset, a, b, where, when)
+                self.track(src, tracks, a, b, here._replace(k=(wide or 0) / here.w))
             elif kind == "compound" and src.get("compound_id") in self.comps and src["compound_id"] not in self.cutting:
-                self.compound(c, src, offset, a, b, where, when)
+                comp = self.comps[src["compound_id"]]
+                w, h = comp.get("width") or here.w, comp.get("height") or here.h
+                self.compound(c, src, comp, a, b, here, here._replace(w=w, h=h, k=(wide or 0) / w))
 
-    def track(self, src, tracks, offset, a, b, where, when):
+    def track(self, src, tracks, a, b, here):
         tid, cid = src.get("track_id"), src.get("clip_id")
         found = next((t for t in project.all_tracks(tracks) if (any(k["id"] == cid for k in t["clips"]) if cid else t["id"] == tid)), None)
         key = "track:" + str(tid)
@@ -276,33 +393,37 @@ class _Walk:
             return
         clips = [k for k in found["clips"] if not cid or k["id"] == cid]
         self.cutting.add(key)
-        self.tracks([dict(found, clips=clips, reference=False)], offset, a, b, True, False, where[:-1], when, MATTE,
-                    cut=frozenset(k["id"] for k in clips if k.get("matte_only")))
+        self.tracks([dict(found, clips=clips, reference=False)], a, b, True, False,
+                    here._replace(inside=here.inside[:-1], role=MATTE, made=False, cam=None, cut=frozenset(k["id"] for k in clips if k.get("matte_only"))))
         self.cutting.discard(key)
 
-    def compound(self, c, src, offset, a, b, where, when):
-        kid = src["compound_id"]
-        comp, off = self.comps[kid], src.get("t_off", 0) or 0
+    def compound(self, c, src, comp, a, b, here, inner):
+        kid, off = src["compound_id"], src.get("t_off", 0) or 0
         last = max(0, (comp.get("duration_us") or 0) - US / self.fps)
-        begins = offset + c["start_us"] - off                        # (when its time is 0; held at its first and its last moment: render.matte_time)
-        if comp.get("static") or when is ALL:
+        begins = here.offset + c["start_us"] - off                   # (when its time is 0; held at its first and its last moment: render.matte_time)
+        if comp.get("static") or here.when is ALL:
             pieces = [(0, a, b, ALL)]
-        elif when is not None:
-            pieces = [(0, a, b, min(max(0, when - c["start_us"] + off), last))]
+        elif here.when is not None:
+            pieces = [(0, a, b, min(max(0, here.when - c["start_us"] + off), last))]
         else:
             x, y = max(a, min(b, self.frame(begins))), max(a, min(b, self.frame(begins + last) + 1))
             pieces = [p for p in ((0, a, x, 0), (begins, x, y, None), (0, y, b, last)) if p[2] > p[1]]
         self.cutting.add(kid)
-        for o, x, y, t in pieces:
-            self.tracks(comp["tracks"], o, x, y, True, False, where + [comp.get("name") or kid], t, MATTE)
+        for offset, x, y, when in pieces:
+            self.tracks(comp["tracks"], x, y, True, False,
+                        inner._replace(inside=here.inside + [comp.get("name") or kid], offset=offset, when=when, role=MATTE, made=False, cut=frozenset(), cam=None))
         self.cutting.discard(kid)
 
 
-def uses(proj, fps, first, last, seen=True, heard=True):
+def uses(proj, fps, first, last, seen=True, heard=True, size=None):
     """[Use] of frames first..last of the project exported at fps, compounds and groups looked into; less those it is exported without
-    (do_without). seen, heard: whether the export has a picture, and a sound (renderexport.has)."""
+    (do_without). seen, heard: whether the export has a picture, and a sound (renderexport.has).
+    size: the export's (width, height), the project's when None."""
     walk = _Walk(proj, fps)
-    walk.tracks(proj["tracks"], 0, first, last + 1, seen, heard, [], cam=proj.get("camera"))
+    top = _Level([], 0, None, "", False, frozenset(), proj.get("camera"), proj["width"], proj["height"], size[0] / proj["width"] if size else 1.0)
+    walk.tracks(proj["tracks"], first, last + 1, seen, heard, top)
+    if heard:
+        walk.mix(project.mix_of(proj), first, last + 1, top)
     return walk.out
 
 
@@ -346,7 +467,7 @@ def do_without(proj, paths):
 # -- what is told -----------------------------------------------------------------------------------
 def _role(role):
     return {"mask": tr("（遮罩）"), "effect": tr("（效果）"), "fill": tr("（填充圖片）"), "stroke": tr("（外框圖片）"), "sprite": tr("（粒子圖片）"),
-            "surface": tr("（表面圖片）"), MATTE: tr("（當遮罩用）")}[role]
+            "surface": tr("（表面圖片）"), "lut": tr("（LUT）"), "filter": tr("（效果檔）"), "model": tr("（3D 模型）"), "impulse": tr("（脈衝響應）"), MATTE: tr("（當遮罩用）")}[role]
 
 
 def lines(found, stamp):
@@ -354,10 +475,10 @@ def lines(found, stamp):
     out, at = [], collections.OrderedDict()
     for u in found:
         text = tr("軌道「{track}」 {a} – {b}").format(track=u.track, a=stamp(u.first), b=stamp(u.end))
-        if not u.picture:
-            text += tr("（聲音）")
-        elif u.role:
+        if u.role in ROLES or (u.role and u.picture):
             text += _role(u.role)
+        elif not u.picture:
+            text += tr("（聲音）")
         places = at.setdefault(u.path + (tr("（圖片太大：{w}×{h}）").format(w=u.big[0], h=u.big[1]) if u.big else ""), [])
         if text not in places:
             places.append(text)
@@ -368,58 +489,82 @@ def lines(found, stamp):
 
 
 def parts(found):
-    """([Use] of the clips that are empty without their file, [Use] of those drawn without a mask's, an effect's or a paint's)."""
+    """([Use] of the clips that are empty without their file, [Use] of those that go on without a mask's, an effect's, a paint's ...)."""
     return [u for u in found if u.role not in ROLES], [u for u in found if u.role in ROLES]
 
 
 # -- looking at them --------------------------------------------------------------------------------
-def _readable(path, kind):
-    """Whether the program's own readers get a picture or a sound out of the file."""
+def _decoded(path):
+    """Whether Qt gets a picture out of the file: the whole of it is decoded, but handed over small (render.Mips does so with a big JPEG)."""
     from PySide6.QtCore import QSize
-    from . import edit, library, videoreader
+    r = upright.reader(path)
+    size = r.size()
+    if size.isValid():
+        r.setScaledSize(QSize(min(size.width(), 16), min(size.height(), 16)))
+    return not r.read().isNull()
+
+
+def _readable(path, kind):
+    """Whether the program's own readers get out of the file what it is there for. What they keep of it the renderer goes on with."""
+    from . import edit, impulse, library, lut, models, videoreader
     try:
+        if kind == "lut":
+            return lut.table(path) is not None
+        if kind == "filter":
+            return not fx.get(path).error
+        if kind == "model":
+            return models.load(path) is not None
+        if kind == "impulse":
+            return len(impulse.read_file(path)) > 0
         if svgimage.is_svg(path):
             svgimage.size(path)
             return True
         if kind == "image":
-            if upright.was_read(path):                               # (by the preview, whole, as it is now)
-                return True
             stamp = upright.stamp(path)
-            r = upright.reader(path)                                 # (read small: render.Mips does so with a big JPEG)
-            size = r.size()
-            if size.isValid():
-                r.setScaledSize(QSize(min(size.width(), 16), min(size.height(), 16)))
-            if r.read().isNull():
-                return False
-            upright.note_read(path, stamp)
+            if not upright.was_read(path):                           # (else the preview did, whole, as it is now)
+                if not _decoded(path):
+                    return False
+                upright.note_read(path, stamp)
             return True
         if kind == "video" and videoreader.info(path) is not None:   # (asked once: the renderer's streams go by the same answer)
             return True
         return library.probe(path)["kind"] in ("video", "audio")
-    except (OSError, ValueError, subprocess.SubprocessError, edit.EditError):
+    except (OSError, ValueError, subprocess.SubprocessError, edit.EditError, impulse.IrError, models.ModelError):
         return False
 
 
-def _too_big(path):
-    """(width, height) of a picture that is not read for being too big (Qt's own limit, that of the renderer and the preview), else None."""
-    from PySide6.QtGui import QImage, QImageReader
+def _too_big(path, px=WHOLE):
+    """(width, height) of a picture that the renderer cannot read for being too big (Qt's own limit, as in the preview), else None. px: the size it
+    is drawn at: a kind that is read at a smaller size (a JPEG) is too big only where the level it is drawn from (render.Mips) is."""
+    from PySide6.QtGui import QImage, QImageIOHandler, QImageReader
     r = upright.reader(path)
-    s, limit = r.size(), QImageReader.allocationLimit()
+    s, limit = r.size(), QImageReader.allocationLimit() << 20
+    if not s.isValid() or not limit:
+        return None
+    w, h = s.width(), s.height()
+    if px != WHOLE and r.supportsOption(QImageIOHandler.ScaledSize):
+        for_w, for_h = reversed(px) if upright.on_its_side(upright.reader_turn(r)) else px
+        while min(w, h) > 64 and w // 2 >= for_w and h // 2 >= for_h:
+            w, h = w // 2, h // 2
     bits = QImage.toPixelFormat(r.imageFormat()).bitsPerPixel()
-    return (s.width(), s.height()) if s.isValid() and limit and s.width() * s.height() * bits / 8 > limit << 20 else None
+    return (s.width(), s.height()) if w * h * max(bits, 32) / 8 > limit else None
 
 
 def unreadable(found, tick=None):
     """Those of the [Use] whose file is there and cannot be read. Each file is looked at once, on threads. tick(done, how many): asked all the
     while on this one; what it raises ends the looking."""
-    def look(path, kind):
-        if not os.path.exists(path) or _readable(path, kind):
-            return None
-        return (kind == "image" and not svgimage.is_svg(path) and _too_big(path)) or ()
-    files, bad = dict.fromkeys((u.path, u.kind) for u in found), {}
+    def look(path, kind, px):
+        if not os.path.exists(path):                                 # (asked about before: relink.py - which does not know LUTs)
+            return () if kind == "lut" else None
+        big = _too_big(path, px) if kind == "image" and not svgimage.is_svg(path) else None
+        return big or (None if _readable(path, kind) else ())
+    files, bad = {}, {}
+    for u in found:
+        was = files.get((u.path, u.kind), (0, 0))
+        files[u.path, u.kind] = tuple(map(max, was, u.px or (0, 0)))
     pool = ThreadPoolExecutor(WORKERS)
     try:
-        jobs = [(f, pool.submit(look, *f)) for f in files]
+        jobs = [(f, pool.submit(look, *f, px)) for f, px in files.items()]
         for i, (f, job) in enumerate(jobs):
             while tick is not None and (tick(i, len(jobs)) or not wait([job], 0.2).done):
                 pass

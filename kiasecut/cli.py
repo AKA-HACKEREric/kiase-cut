@@ -213,8 +213,8 @@ def render(args, proj, say=lambda text: print(text, file=sys.stderr, flush=True)
     set_params(view, args.params)
     fps = args.fps or float(view["fps"])
     first, last = frame_range(view, marks, fps, args.start, args.end)
-    needed = unread.uses(view, fps, first, last, *renderexport.has(view, {"format": args.format, "audio": not args.no_audio}))
-    missing = sorted({*missing_media(view), *(u.path for u in needed if u.role in unread.ROLES and not os.path.exists(u.path))})
+    needed = unread.uses(view, fps, first, last, *renderexport.has(view, {"format": args.format, "audio": not args.no_audio}), args.size)
+    missing = sorted({*missing_media(view), *(u.path for u in needed if u.role in unread.ROLES and u.kind != "lut" and not os.path.exists(u.path))})
     if missing:
         text = f"有 {len(missing)} 個素材檔案找不到：\n  " + "\n  ".join(missing[:5])
         if not args.allow_errors:
@@ -224,7 +224,7 @@ def render(args, proj, say=lambda text: print(text, file=sys.stderr, flush=True)
     broken = unread.unreadable(needed)
     if broken:
         text = "\n".join(f"{title}\n  " + "\n  ".join(unread.lines(found, lambda f: f"{f / fps:.3f}s")) for title, found in zip(
-            ("有素材檔案讀不到，這幾段會是空的：", "有遮罩、效果或填色用的檔案讀不到，這幾段的畫面會不對："), unread.parts(broken)) if found)
+            ("有素材檔案讀不到，這幾段會是空的：", "有遮罩、效果或填色用的檔案讀不到，這幾段的結果會不對："), unread.parts(broken)) if found)
         if not args.allow_errors:
             raise CliError(text + "\n（要照樣輸出就加 --allow-errors）")
         say(text)

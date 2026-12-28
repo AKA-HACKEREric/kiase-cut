@@ -268,7 +268,7 @@ class ExportWindow:
             if own:
                 # filters, blend modes, the other formats, transparency: our own renderer
                 return written(asks.run(snapshot, lambda files: own_export(progress, files, asks), unread.do_without,
-                                        renderexport.has(snapshot, spec)))
+                                        (*renderexport.has(snapshot, spec), (fmt["width"], fmt["height"]) if f.has_video else None)))
             measure()
             # (it leaves the files the user does without out of snapshot, which the stem files are made from too)
             r = written(asks.run(snapshot, lambda files: mlt_export(progress, files)))

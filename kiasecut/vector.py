@@ -1992,6 +1992,7 @@ def paint_of(q, pre, w, h):
             from .srgb import to_srgb
             img = upright.load(path)
             img = None if img.isNull() else to_srgb(img).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        upright.noted(path, img is not None)
     if img is None or img.isNull():
         return plain
     img, k = _cover_image(img, w, h)

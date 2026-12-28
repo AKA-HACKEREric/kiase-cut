@@ -485,7 +485,8 @@ class Renderer:
         self.selected = set()
         self.missing = frozenset()  # media files that are not there (view["missing"])
         self.without = frozenset()  # ... that an export goes on without: their clips are empty (view["unread"]: unread.do_without)
-        self.unread = set()         # picture files that could not be read when they were to be drawn
+        self.unread = set()         # picture files that could not be read when they were to be drawn (an export empties it at every frame)
+        self.bad_svgs = set()
         self._lost = {}             # (w, h) -> the picture that stands for a missing one
         self.thumbs = {}            # {effect id: nodegraph.thumb_tap store} of the node effects the editor shows thumbnails of
         self.want_thumbs = set()
@@ -1501,8 +1502,10 @@ class Renderer:
                 except ValueError:
                     im = QImage(1, 1, QImage.Format_ARGB32_Premultiplied)
                     im.fill(QColor(255, 0, 255))
-                    self.unread.add(path)
+                    self.bad_svgs.add(path)
                 self.keep_image(key, im)
+            if path in self.bad_svgs:
+                self.unread.add(path)
             return im
         levels = self.images.pop(path, None)
         now = self.images_frame

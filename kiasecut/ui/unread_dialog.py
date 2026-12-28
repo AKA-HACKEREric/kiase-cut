@@ -27,7 +27,7 @@ class UnreadFiles:
 
     def run(self, view, attempt, leave_out=unread.leave_out, has=(True, True)):
         """attempt(the [Use] of view), without the files the user agreed to do without: leave_out (or unread.do_without, for KiaseCut's renderer)
-        takes them out of view, the export's own copy of the project. has: whether it has a picture, a sound (renderexport.has)."""
+        takes them out of view, the export's own copy of the project. has: whether it has a picture, a sound (renderexport.has), and its size (unread.uses)."""
         without = []
         while True:
             needed = unread.uses(view, self.fps, self.first, self.last, *has)
@@ -46,7 +46,7 @@ class UnreadFiles:
             if without:
                 empty, wrong = unread.parts(without)
                 r = dict(r, errors=list(r.get("errors") or ()) + ([tr("這幾段是空的，因為檔案讀不到：")] + self.lines(empty) if empty else [])
-                         + ([tr("這幾段的遮罩、效果或填色少了圖片或影片，因為檔案讀不到：")] + self.lines(wrong) if wrong else []))
+                         + ([tr("這幾段的遮罩、效果或填色少了檔案，因為讀不到：")] + self.lines(wrong) if wrong else []))
             return r
 
     def look(self, needed, stage):
@@ -79,10 +79,10 @@ class UnreadFiles:
         empty, wrong = unread.parts(found)
         n = len({u.path for u in found})
         text = (tr("這次匯出用到的檔案有 {n} 個讀不到。仍然匯出的話，下面這幾段會是空的：") if empty else
-                tr("這次匯出用到的檔案有 {n} 個讀不到。仍然匯出的話，下面這幾段的遮罩、效果或填色會少了圖片或影片，畫面會不對：")).format(n=n)
+                tr("這次匯出用到的檔案有 {n} 個讀不到。仍然匯出的話，下面這幾段的遮罩、效果或填色會少了檔案，結果會不對：")).format(n=n)
         said = self.lines(empty or wrong)
         if empty and wrong:
-            said += ["", tr("這幾段的遮罩、效果或填色會少了圖片或影片，畫面會不對：")] + self.lines(wrong)
+            said += ["", tr("這幾段的遮罩、效果或填色會少了檔案，結果會不對：")] + self.lines(wrong)
         box = self.box = QMessageBox(QMessageBox.Warning, tr("有檔案讀不到"),
                                      text + "\n\n" + "\n".join(said[:SHOWN]) + ("\n…" if len(said) > SHOWN else ""), parent=self.window)
         box.setTextFormat(Qt.PlainText)

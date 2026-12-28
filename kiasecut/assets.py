@@ -861,7 +861,6 @@ def _gradient(p, w, h):
 
 _PICTURES = {}                             # (path, mtime) -> data URI of the picture (at most 2048 px)
 PICTURE_PX = 2048
-unread = set()                             # the paths of those that could not be read when they were last asked for (renderexport.py)
 
 
 def _picture(path):
@@ -870,8 +869,7 @@ def _picture(path):
     try:
         key = (path, os.stat(upright.path_of(path)).st_mtime_ns)
     except OSError:
-        unread.add(upright.path_of(path))
-        return ""
+        return upright.noted(path, "")
     uri = _PICTURES.get(key)
     if uri is None:
         from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
@@ -898,8 +896,7 @@ def _picture(path):
         if len(_PICTURES) >= 16:
             _PICTURES.pop(next(iter(_PICTURES)))
         _PICTURES[key] = uri
-    (unread.discard if uri else unread.add)(upright.path_of(path))
-    return uri
+    return upright.noted(path, uri)
 
 
 def _texture(kind, w, h, scale, seed, z, c1, c2):

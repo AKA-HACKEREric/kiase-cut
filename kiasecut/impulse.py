@@ -13,7 +13,7 @@ import subprocess
 
 import numpy as np
 
-from . import dsp
+from . import dsp, upright
 
 RATE = dsp.RATE
 MAX_S = 10.0
@@ -93,5 +93,7 @@ def prepare(proc, entry, choice):
             data = builtin(want[1]) if want[0] == "builtin" else read_file(want[1])
     except IrError:
         pass
+    if want is not None and want[0] == "file":
+        upright.noted(want[1], len(data) > 0)
     proc.load(data)
     proc.impulse = want

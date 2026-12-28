@@ -195,19 +195,19 @@ class OwnRenderer(Window):
         self.export(p, GO_ON, own=True)
         (_title, text, default, _buttons), = self.asked
         self.assertEqual(default, "取消")
-        self.assertIn(f"畫面會不對：\n\n{self.bad}\n    軌道「主要」 00:00.00 – 00:02.00（遮罩）", text)
+        self.assertIn(f"結果會不對：\n\n{self.bad}\n    軌道「主要」 00:00.00 – 00:02.00（遮罩）", text)
         self.assertNotIn("會是空的", text)
         (kind, _title, text), = self.told
         self.assertEqual((kind, text.count("bad.png")), ("information", 1))
-        self.assertIn("因為檔案讀不到：", text)
+        self.assertIn("少了檔案，因為讀不到：", text)
 
     def test_both_kinds_in_one_question(self):
         p = self.broken(mask=dict(MASK, image=self.unseen))
         self.export(p, GO_ON, own=True)
         (_title, text, _default, _buttons), = self.asked
         self.assertIn("有 2 個讀不到", text)
-        self.assertLess(text.index("bad.png"), text.index("畫面會不對"))
-        self.assertLess(text.index("畫面會不對"), text.index("unseen.png"))
+        self.assertLess(text.index("bad.png"), text.index("結果會不對"))
+        self.assertLess(text.index("結果會不對"), text.index("unseen.png"))
 
     def test_a_file_that_breaks_after_it_was_looked_at(self):
         """Nobody could ask: it is told when the export is done."""
@@ -223,6 +223,16 @@ class OwnRenderer(Window):
         (kind, _title, text), = self.told
         self.assertEqual(kind, "information")
         self.assertIn("讀不到畫面：" + os.path.basename(good), text)
+
+    def test_the_files_are_looked_at_before_the_sound_is(self):
+        """(a sound that something follows and that cannot be read stopped the export, and nobody was asked)"""
+        done, real = [], unread_dialog.UnreadFiles.look
+        self.patch(window_export.soundmeter, "wanted", lambda p: True)
+        self.patch(window_export.soundmeter, "require", lambda *a, **k: done.append("measured"))
+        self.patch(unread_dialog.UnreadFiles, "look", lambda asks, *a: done.append("looked") or real(asks, *a))
+        self.export(self.broken(), GO_ON, own=True)
+        self.assertEqual(done[:3], ["looked", "looked", "measured"])          # (once more without the broken one)
+        self.assertEqual(self.told[0][:2], ("information", "匯出完成"))
 
     def test_nothing_is_asked_when_all_is_well(self):
         p = self.broken()
