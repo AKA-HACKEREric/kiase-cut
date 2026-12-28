@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, 
 
 from kiasecut import assets, components, edit, layouts, project  # noqa: E402
 from kiasecut.ui import backtoclip  # noqa: E402
-from kiasecut.ui.layers import MEDIA_MIME, ROLE, LayerPanel, LayerRow  # noqa: E402
+from kiasecut.ui.layers import MEDIA_MIME, NAME, ROLE, LayerPanel, LayerRow  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -770,6 +770,9 @@ class ReadOnlyLayersTests(WindowTest):
         done, _why = backtoclip.put(win, "plain", then, "防手震", lambda level: edit.set_param(level, "a1", "transform", "x", 0.5) or True, "", "")
         self.assertTrue(done)
         self.assertEqual(edit.find(win.container(), "a1")[1]["transform"]["x"], 0.5)
+        then = json.loads(json.dumps(edit.find(win.container(), "a1")[1]))
+        backtoclip.put(win, "plain", then, "名稱", lambda level: edit.rename_clip(level, "a1", "renamed") or True, "", "")
+        self.assertIn("renamed", [win.layers.list.item(i).data(NAME) for i in range(3)])      # (the list, at once)
 
     def timed(self, win):
         return [c["id"] for t in win.proj["compounds"]["plain"]["tracks"] for c in t["clips"]]
@@ -811,6 +814,8 @@ class ReadOnlyLayersTests(WindowTest):
                     win.open_in_tab(win.proj["active_timeline"] if elsewhere == "timeline" else elsewhere)
                 self.finish()
                 self.assertEqual(len(self.timed(win)), had + 1)
+                if page == DRAW and elsewhere is None:                         # (and the list has it at once)
+                    self.assertEqual(sorted(self.rows(win)), sorted(self.timed(win)))
                 self.assertEqual(json.dumps(win.proj["compounds"]["still"], default=str), others)
                 self.assertEqual([c["id"] for c in win.proj["tracks"][1]["clips"]], ["u1", "u2", "u3", "u4"])
 
@@ -818,9 +823,9 @@ class ReadOnlyLayersTests(WindowTest):
         win = self.begin()
         win.preview_drop([], [self.picture()], 0.5, 0.5, "")
         win.set_page(DRAW)
-        win.open_in_tab("still")
+        win.open_in_tab(win.proj["active_timeline"])
         self.finish()
-        self.assertEqual({c["transform"]["x"] for t in win.proj["compounds"]["still"]["tracks"] for c in t["clips"]}, {0.0})
+        self.assertEqual([c["transform"]["x"] for c in win.proj["tracks"][1]["clips"]], [0.0] * 4)
 
     def test_a_model_being_read_still_goes_in(self):
         win = self.begin()
@@ -978,6 +983,10 @@ class ReadOnlyLayersTests(WindowTest):
                 self.assertEqual(kept(), was)
                 self.assertEqual((win.group_drop_at, win.added_watch, self.waiting), (None, None, []))
         ask.assert_not_called()
+        with mock.patch.object(win, "design_links") as links, mock.patch("kiasecut.ui.window_media.kdesign.is_file", return_value=True), \
+                mock.patch("kiasecut.ui.window_media.features.has_design", return_value=True):
+            win.drop_files([path], None, ("", 0, False))                       # (a KiaseDesign file: read, and its artboards asked about)
+        links.assert_not_called()
 
     def test_a_global_parameter_is_the_projects(self):
         win = self.window()
@@ -1016,7 +1025,7 @@ class ReadOnlyLayersTests(WindowTest):
 
     def test_a_layer_of_a_trimmed_group_is_dimmed_by_its_groups_time(self):
         p = make()
-        inner = compound("g", [text("g1", S), dict(text("g2", S), start_us=2 * S)], 4 * S, canvas="parent")
+        inner = compound("g", [text("g1", S), dict(text("g2", 2 * S), start_us=2 * S)], 4 * S, canvas="parent")
         p["compounds"]["g"] = inner
         p["tracks"][1]["clips"].append({"id": "grp", "type": "group", "name": "g", "start_us": 20 * S, "duration_us": 2 * S,
                                         "source_start_us": S, "compound_id": "g",

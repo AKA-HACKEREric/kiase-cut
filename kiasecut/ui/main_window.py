@@ -3282,7 +3282,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
 
         def done(media):
             self.status.task_done(job)
-            backtoclip.into(self, kid, "RAW 沖洗", lambda _root, level: raw.set_raw(level, cid, media))
+            backtoclip.into(self, kid, N_("RAW 沖洗"), lambda _root, level: raw.set_raw(level, cid, media))
 
         def failed(m):
             self.status.task_done(job)

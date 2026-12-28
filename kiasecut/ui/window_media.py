@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox, Q
 
 from .. import (assets, camera, edit, features, library, lights, mesh, models, project, relink, textpresets, userlib,
                 workspace)
-from ..i18n import tr
+from ..i18n import N_, tr
 from ..importers import kdesign
 from . import ask as questions, backtoclip, inplace
 from .relink_dialog import DONT_OPEN, RelinkDialog
@@ -368,7 +368,7 @@ class MediaWindow:
             self.panels.show("library")
             if items and place is not None:
                 ids = [it["id"] for it in items]
-                clips = backtoclip.into(self, kid, label or "匯入素材並加入時間軸", lambda proj, level: add_and_place(proj, level, ids),
+                clips = backtoclip.into(self, kid, label or N_("匯入素材並加入時間軸"), lambda proj, level: add_and_place(proj, level, ids),
                                         select=lambda cs: cs[-1]["id"])
                 name = backtoclip.where(self, kid) if clips else None
                 if name is None:
@@ -712,7 +712,7 @@ class MediaWindow:
                 return [edit.new_model(lvl, params, path, kept, size, round(start_us), track_id or None, name)
                         for name, kept, size in good]
             if good:
-                backtoclip.into(self, kid, "匯入模型", lambda _root, level: add(level), select=lambda cs: cs[-1]["id"])
+                backtoclip.into(self, kid, N_("匯入模型"), lambda _root, level: add(level), select=lambda cs: cs[-1]["id"])
                 if not camera.on(self.view().get("camera")) and not camera.has_clips(self.view()["tracks"]):
                     self.statusBar().showMessage(tr("模型在 3D 場景裡才看得到：先放一台相機，或進入一個 3D 場景"), 5000)
                 else:
