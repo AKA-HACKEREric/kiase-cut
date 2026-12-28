@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401  (a home of its own: tests/apart.py)
 from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QColor, QContextMenuEvent, QDragEnterEvent, QDropEvent, QImage, QKeySequence, QMouseEvent  # noqa: E402
+from PySide6.QtGui import QColor, QContextMenuEvent, QDragEnterEvent, QDropEvent, QImage, QKeyEvent, QKeySequence, QMouseEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QListWidget, QMenu, QMessageBox, QPushButton  # noqa: E402
 
@@ -929,25 +929,132 @@ class ReadOnlyLayersTests(WindowTest):
         e = QMouseEvent(kind, at, at, Qt.LeftButton, Qt.NoButton if kind == QEvent.MouseButtonRelease else Qt.LeftButton, Qt.NoModifier)
         (pv.mousePressEvent if kind == QEvent.MouseButtonPress else pv.mouseReleaseEvent)(e)
 
-    def test_a_path_half_drawn_is_kept(self):
-        for then in ("finish", "another tab"):
-            with self.subTest(then=then):
-                win = self.begin()
-                self.assertTrue(win.preview.pen_begin())
-                for x, y in ((0.2, 0.2), (0.8, 0.2)):
-                    self.press(win, x, y)
-                    self.press(win, x, y, QEvent.MouseButtonRelease)
-                win.set_page(DRAW)
-                self.assertIsNotNone(win.preview.pen)
-                self.press(win, 0.8, 0.8)                                      # (it goes on)
-                self.press(win, 0.8, 0.8, QEvent.MouseButtonRelease)
-                if then == "finish":
-                    win.select_tool()
-                else:
+    def drawing(self, win, *points):
+        self.assertTrue(win.preview.pen_begin())
+        for x, y in points or ((0.2, 0.2), (0.8, 0.2), (0.8, 0.8)):
+            self.press(win, x, y)
+            self.press(win, x, y, QEvent.MouseButtonRelease)
+
+    def drawn(self, win):
+        """Where there are drawn paths: {the compound's id: how many points each has}."""
+        out = {}
+        for kid, comp in win.proj["compounds"].items():
+            for t in comp["tracks"] if kid != win.proj["active_timeline"] else win.proj["tracks"]:
+                for c in t["clips"]:
+                    if (c.get("asset") or {}).get("family") == "path":
+                        out.setdefault(kid, []).append(len(c["asset"]["paths"][0]["nodes"]))
+        return out
+
+    def test_a_path_half_drawn_is_put_in_where_it_was_drawn(self):
+        """Whatever ends it: it goes into the level it was begun in, or it is said that it is not kept."""
+        def back(win):
+            win.leave_compound()
+
+        def esc(win):
+            win.preview.pen_key(QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))()
+
+        def another_page(win):
+            win.set_page(EDIT if win.retouch_open else DRAW)
+            self.assertIsNotNone(win.preview.pen)                              # (it goes on)
+            esc(win)
+
+        def another_tab(win):
+            win.open_in_tab("comp")
+
+        def tab_closed(win):
+            win.close_timeline(win.current_tab())
+
+        def another_project(win):
+            with mock.patch("kiasecut.ui.window_project.QMessageBox.question", return_value=QMessageBox.Discard) as asked, \
+                    mock.patch("kiasecut.ui.closedwindows.answer", return_value=None):
+                win.new_project()                                              # (given up in its window: the project is still open)
+            asked.assert_called_once()                                         # (the path is a change that is not saved)
+
+        def exported(win):
+            with mock.patch.object(win, "export_despite_missing", return_value=False):
+                win.export()
+
+        for page, ref, scene in ((DRAW, "still", True), (DRAW, "still", False), (EDIT, "plain", False), (EDIT, "still", True)):
+            for end in (back, esc, another_page, another_tab, tab_closed, another_project, exported):
+                if scene and end is tab_closed:
+                    continue                                                   # (not in a tab of its own)
+                with self.subTest(page=page, ref=ref, scene=scene, end=end.__name__):
+                    win = self.begin()
+                    win.open_in_tab(win.proj["active_timeline"] if scene else ref)
+                    win.set_page(page)
+                    if scene:                                                  # (gone into from the timeline, as 3D 視角 does)
+                        win.enter_scene(edit.find(win.container(), "u2")[1])
+                    self.assertEqual(win.level_key(), ref)
+                    win.set_page(page)
+                    self.drawing(win)
+                    with mock.patch.object(win.page_rules, "say_refused") as said:
+                        end(win)
+                    said.assert_not_called()
+                    self.assertIsNone(win.preview.pen)
+                    self.assertEqual(self.drawn(win), {ref: [3]})
+
+    def test_a_path_whose_level_goes_is_not_kept_and_that_is_said(self):
+        def undone(win):
+            win.do_undo()
+
+        def deleted(win):
+            win.apply_root("刪除", lambda root: edit.delete_compound(root, "fresh", force=True))
+
+        def project_replaced(win):
+            win.dirty = False
+            win.set_project(make())
+
+        def closed(win):
+            with mock.patch.object(win, "maybe_save", return_value=True):
+                win.close_project()
+
+        for page in (EDIT, DRAW):
+            for gone in (undone, deleted, project_replaced, closed):
+                with self.subTest(page=page, gone=gone.__name__):
+                    win = self.begin()
                     win.open_in_tab(win.proj["active_timeline"])
-                self.assertIsNone(win.preview.pen)
-                made = [c for t in win.proj["compounds"]["plain"]["tracks"] for c in t["clips"] if (c.get("asset") or {}).get("family") == "path"]
-                self.assertEqual([len(c["asset"]["paths"][0]["nodes"]) for c in made], [3])
+                    win.apply_root("新增", lambda root: root["compounds"].update(
+                        fresh=dict(json.loads(json.dumps(root["compounds"]["still"], default=str)), name="fresh")))
+                    win.open_in_tab("fresh")
+                    win.set_page(page)
+                    self.drawing(win)
+                    bar = win.statusBar()
+                    with mock.patch.object(bar, "showMessage", wraps=bar.showMessage) as said:
+                        gone(win)
+                    self.assertIsNone(win.preview.pen)
+                    self.assertTrue(any("沒有留下" in c.args[0] for c in said.call_args_list), said.call_args_list)
+                    if win.proj:
+                        self.assertEqual(self.drawn(win), {})
+
+    def test_an_undo_that_keeps_the_level_keeps_the_path(self):
+        win = self.begin()
+        win.set_page(DRAW)
+        win.open_in_tab("still")
+        win.apply("改名", lambda level: edit.find(level, "b1")[1].update(name="other"))
+        self.drawing(win)
+        win.do_undo()
+        self.assertEqual(len(win.preview.pen["paths"][0]["nodes"]), 3)
+        win.preview._pen_finish()
+        self.assertEqual(self.drawn(win), {"still": [3]})
+
+    def test_a_stroke_or_shape_being_drawn_does_not_go_into_another_level(self):
+        for tool in ("shape", "pencil"):
+            with self.subTest(tool=tool):
+                win = self.begin()
+                win.set_page(DRAW)
+                win.open_in_tab("still")
+                clips = {k: len([1 for t in c["tracks"] for _ in t["clips"]]) for k, c in win.proj["compounds"].items()}
+                pv = win.preview
+                pv.shape_begin("rect") if tool == "shape" else pv.pencil_begin()
+                self.press(win, 0.2, 0.2)
+                bar = win.statusBar()
+                with mock.patch.object(bar, "showMessage", wraps=bar.showMessage) as said:
+                    win.open_in_tab("stillcomp")
+                self.press(win, 0.8, 0.8, QEvent.MouseButtonRelease)
+                pv.shape_end()
+                pv.pencil_end()
+                self.assertEqual({k: len([1 for t in c["tracks"] for _ in t["clips"]]) for k, c in win.proj["compounds"].items()}, clips)
+                self.assertTrue(any("沒有留下" in c.args[0] for c in said.call_args_list), said.call_args_list)
 
     def test_a_drawing_tool_begins_nothing(self):
         for ref, may in (("plain", False), ("still", True)):

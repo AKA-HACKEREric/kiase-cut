@@ -521,17 +521,17 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.preview.selectionPicked.connect(lambda ids, primary: self.timeline.set_selection(ids, primary))
         self.preview.movesCommitted.connect(self.on_preview_moves)
         self.preview.guidesCommitted.connect(self.on_guides)
-        let = self.page_rules.allow                      # (a path is only begun where it can be put in: may_draw)
-        self.preview.may_draw = lambda: not self.page_rules.refuse()
-        self.preview.penFinished.connect(let(self.on_pen_finished))
-        self.preview.penFinishedIn.connect(let(lambda paths, gid: self.add_path_clip(paths, "鋼筆路徑", into=gid)))
-        self.preview.maskPathDrawn.connect(let(lambda cid, paths: self.apply("畫遮罩路徑", lambda lvl: edit.set_mask_path(lvl, cid, paths))))
+        drawn = self.page_rules.drawn                    # (a path is only begun where it can be put in: may_draw)
+        self.preview.may_draw = self.page_rules.drawing_begins
+        self.preview.penFinished.connect(drawn(self.on_pen_finished))
+        self.preview.penFinishedIn.connect(drawn(lambda paths, gid: self.add_path_clip(paths, "鋼筆路徑", into=gid)))
+        self.preview.maskPathDrawn.connect(drawn(lambda cid, paths: self.apply("畫遮罩路徑", lambda lvl: edit.set_mask_path(lvl, cid, paths))))
         self.preview.contextRequested.connect(self.preview_menu)
         self.preview.penToggled.connect(self.on_pen_toggled)
         self.preview.pencilToggled.connect(self.on_pencil_toggled)
-        self.preview.pencilFinished.connect(lambda paths: self.add_path_clip(paths, "鉛筆路徑"))
-        self.preview.pencilFinishedIn.connect(lambda paths, gid: self.add_path_clip(paths, "鉛筆路徑", into=gid))
-        self.preview.shapeDrawn.connect(self.on_shape_drawn)
+        self.preview.pencilFinished.connect(drawn(lambda paths: self.add_path_clip(paths, "鉛筆路徑")))
+        self.preview.pencilFinishedIn.connect(drawn(lambda paths, gid: self.add_path_clip(paths, "鉛筆路徑", into=gid)))
+        self.preview.shapeDrawn.connect(drawn(self.on_shape_drawn))
         self.preview.movesLive.connect(self.live_moves)
         self.preview.dupLive.connect(self.live_dup)
         self.preview.grabCancelled.connect(lambda: self.cancel_live("preview"))
@@ -2017,7 +2017,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self._update_timeline_tabs()
             return
         self.settle()                                    # (... and of the level it was typed in)
-        self.page_rules.tab_left()
+        self.page_rules.leaving()
         self.page_rules.forget()
         if not cur.startswith(BLANK_PREFIX) and not force:
             self.tl_views[cur] = self.level_view()
@@ -2282,6 +2282,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             inner = 0.0
         else:
             inner = c.get("source_start_us", 0) + (self.playhead_us() - c["start_us"]) * project.speed(c)
+        self.page_rules.leaving()
         self.path_ids = list(self.path_ids) + [c["id"]]
         self._switch_level(max(0, round(inner / US * self.fps)))
         self.page_rules.picture_opened()
@@ -2621,6 +2622,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self._session(autosave=None)
         self.path_ids = []
         self.drops.forget()
+        self.page_rules.level_gone()
         self.open_tls = None
         self.page_rules.forget()
         self.nodes.reset_tabs()
@@ -2867,6 +2869,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self._props_shown = shown                       # (refresh_inspector above filled the panels for just this)
         self.sound_meter.request()
         self.page_rules.list_again()
+        self.page_rules.level_gone()
         if self.audio_page_open():                       # (an undo can turn the open compound into a picture)
             self.page_rules.leave_picture()
 

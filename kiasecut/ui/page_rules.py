@@ -57,6 +57,7 @@ class PageRules:
         self.letting = 0                       # inside allowed(): how many of them
         self.begun_in = None                   # while work that is done writes what it made: the id of the level it was begun in
         self.landed = False                    # (it wrote something in a level that is not the open one)
+        self.drawn_in = None                   # what is being drawn on the preview: (the project, the id of the level) it was begun in
         self.stamp = None, None, 0             # layers_stamp: (the level, the compounds as they were then, what was said)
         self.list_waits = False                # the list is as it was before an edit (list_again)
         self.words = {}                        # the widget 只讀 flashes over -> its FlashWord
@@ -220,12 +221,69 @@ class PageRules:
                 self.win.history.now()
             self.win._update_layers()
 
-    def tab_left(self):
-        """Another tab is about to be opened. On the 製圖 page a path that is being drawn is put in where it was drawn: it could not be in
-        what has time."""
+    # A path, a stroke or a shape that is being drawn is of the level it was begun in: it is put in there before that level is left
+    # (leaving), and never into another one (drawn).
+    def _drawn_where(self):
+        return self.win.proj, self.win.level_key()
+
+    def _is_open(self, where):
+        proj, level = self._drawn_where()
+        return proj is where[0] and level == where[1]
+
+    def drawing_begins(self):
+        """Whether something can be drawn on what is open (Preview.may_draw: the first point of it is about to be put)."""
+        if self.refuse():
+            return False
+        self.drawn_in = self._drawn_where()
+        return True
+
+    def drawn(self, fn):
+        """fn, what puts a drawn path or shape in: let through on a page that was opened meanwhile, but only in the level it was drawn on."""
+        def run(*args):
+            where, self.drawn_in = self.drawn_in, None
+            if where is None:
+                return fn(*args)
+            if not self._is_open(where):
+                return self._say_not_drawn()
+            with self.allowed():
+                return fn(*args)
+        return run
+
+    def _say_not_drawn(self):
+        self.win.statusBar().showMessage(tr("正在畫的東西沒有留下：它所在的時間線或複合片段已經不在畫面上了"), 8000)
+
+    def leaving(self):
+        """The open level is about to be left (another tab, back out of it, another project): the path that is being drawn is put in.
+        (A stroke or a shape is drawn with the button held: it cannot be ended here, and is let go of.)"""
         pv = self.win.preview
-        if self.drawing() and pv.pen is not None and pv.pen["edit"] is None:
-            pv._pen_finish()
+        pen = pv.pen
+        if pen is not None and pen["edit"] is None:
+            if any(p["nodes"] for p in pen["paths"]) or pen.get("mask_for"):
+                pv._pen_finish()
+            else:
+                pen["into"] = None             # (the tool stays; the group a path would have gone into is not here any more)
+        elif pen is not None and pen["cur"] is not None:
+            pv._pen_finish()                   # (points being added to a path that is edited: into its clip)
+        self._let_go()
+
+    def _let_go(self):
+        pv = self.win.preview
+        if pv.pencil is not None and pv.pencil["pts"] is not None:
+            pv.pencil["pts"] = None
+            self._say_not_drawn()
+        if pv.shape_tool is not None and pv.shape_tool["a"] is not None:
+            pv.shape_tool.update(a=None, b=None)
+            self._say_not_drawn()
+
+    def level_gone(self):
+        """After an edit, an undo, another project: what was being drawn on a level that is not there any more cannot be put in."""
+        if self.drawn_in is None or self._is_open(self.drawn_in):
+            return
+        pv, self.drawn_in = self.win.preview, None
+        if pv.pen is not None and pv.pen["edit"] is None:
+            pv.pen_end()
+            self._say_not_drawn()
+        self._let_go()
 
     def layers_listed(self):
         return self.win.editing_static() or self.reading_layers()

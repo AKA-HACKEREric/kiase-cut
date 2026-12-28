@@ -433,6 +433,7 @@ class LiveWindow(MainWindow):
         return True
 
     def maybe_save(self):
+        self.page_rules.leaving()          # (a path that is being drawn is one of the changes)
         if self.waits:
             return super().maybe_save()    # (looking at it is no reason to write it: ask)
         if self._dirty and not self.save_project():

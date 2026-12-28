@@ -26,6 +26,7 @@ from .window_common import newer_note, repaired_note, too_new_box
 
 class ProjectWindow:
     def maybe_save(self):
+        self.page_rules.leaving()                          # (a path that is being drawn is one of the changes)
         if not self.dirty:
             return True
         ans = QMessageBox.question(self, tr("尚未儲存"), tr("專案有未儲存的修改，要先儲存嗎？"),
@@ -216,6 +217,7 @@ class ProjectWindow:
         self._autosaved = self.new_location = self.pending_seek = None
         self.path_ids, self.open_tls, self.tl_views = [], None, {}
         self.drops.forget()
+        self.page_rules.level_gone()
         self.nodes.reset_tabs()
         self.blank_tab = None
         self.level_zoom, self._level_key, self.timebases, self.tb_key = {}, None, {}, None

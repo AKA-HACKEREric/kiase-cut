@@ -78,6 +78,7 @@ class CompoundsWindow:
             tl = self.proj["active_timeline"]
             self.open_tab(tl, force=self.current_tab() == tl)
             return
+        self.page_rules.leaving()
         cid = self.path_ids.pop()
         _, c = edit.find(self.container(), cid)
         if project.is_static(c):                         # (its time does not map onto the outer one)
