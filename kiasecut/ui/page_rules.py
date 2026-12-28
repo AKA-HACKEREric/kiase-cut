@@ -203,6 +203,7 @@ class PageRules:
         if isinstance(box, (QLineEdit, QPlainTextEdit)) and w.inspector.isAncestorOf(box):
             box.clearFocus()                   # (a box that is typed in keeps its words while it has the focus)
         w._show_as_it_is()
+        w.compounds.set_project(w.proj, w.path_ids)      # (it had what the edit had made of them)
         w.refresh_inspector()
         w.rebuild()
 
