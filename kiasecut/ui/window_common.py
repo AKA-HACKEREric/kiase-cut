@@ -53,16 +53,6 @@ def _adds_clips(fn):
     return run
 
 
-def _changes_open(fn):
-    """A MainWindow method that changes what is open, and writes files (or asks) before it does: not begun where that can only be looked at
-    (page_rules.py; an edit alone needs none of this, MainWindow.apply sees to it)."""
-    @functools.wraps(fn)
-    def run(self, *a, **k):
-        rules = getattr(self, "page_rules", None)       # (tests run these methods on stand-ins of the window)
-        return None if rules is not None and rules.refuse() else fn(self, *a, **k)
-    return run
-
-
 def _unplaced(graph):
     return dict(graph, nodes={nid: {k: v for k, v in n.items() if k not in ("x", "y")} for nid, n in graph["nodes"].items()})
 

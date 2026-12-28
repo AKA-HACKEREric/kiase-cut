@@ -9,7 +9,7 @@ from .. import assets, edit, fx, library, project, render, textvars, userlib, ve
 from ..i18n import tr
 from ..importers import svg as svgfile
 from . import pentool
-from .window_common import _changes_open, many
+from .window_common import many
 
 
 class PathsWindow:
@@ -39,7 +39,6 @@ class PathsWindow:
         if getattr(self, "tool_strip", None) is not None:
             self.tool_strip.sync()
 
-    @_changes_open
     def on_shape_drawn(self, key, rect):
         """A shape dragged out on the picture (形狀工具): a new shape clip of that size, where it was drawn, at the playhead."""
         if not self.ensure_project():
@@ -80,7 +79,6 @@ class PathsWindow:
         of a clip it takes the place of, on that clip's track - paths in the canvas of the level or group that clip is in)."""
         self.add_path_clips([(paths, color, look)], label, remove, keep, blend, into, swap)
 
-    @_changes_open
     def add_path_clips(self, items, label, remove=(), keep=None, blend=None, into=None, swap=None):
         """add_path_clip of every (paths, color, look) of items, in one undo step (the last one selected)."""
         if not self.ensure_project():
@@ -313,7 +311,6 @@ class PathsWindow:
         self.show_library_category("shapes")
         self.statusBar().showMessage(tr("已存到 Library > 向量圖形：{v}").format(v=name.strip()), 4000)
 
-    @_changes_open
     def place_library_shape(self, path, track_id="", start_us=None):
         """A 向量圖形 of the Library as a new 路徑 clip, in the middle of the canvas."""
         try:

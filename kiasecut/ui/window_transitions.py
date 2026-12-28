@@ -9,11 +9,9 @@ from PySide6.QtWidgets import QInputDialog, QMessageBox
 from .. import assets, edit, library, project, transitions, userlib, workspace
 from ..i18n import tr
 from . import ask as questions
-from .window_common import _changes_open
 
 
 class TransitionsWindow:
-    @_changes_open
     def on_transition_dropped(self, ref, cid):
         """A transition of the Library dropped on the junction clip cid starts at."""
         look = self.transition_look() if isinstance(ref, str) and ref.startswith(transitions.BUILTIN) else None

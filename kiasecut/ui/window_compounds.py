@@ -8,7 +8,7 @@ from ..session import OPEN_PREFIX
 from . import ask as questions, closedwindows, inplace
 from .project_dialogs import CompoundSizeDialog
 from .timeline import US
-from .window_common import _adds_clips, _changes_open, static_label
+from .window_common import _adds_clips, static_label
 
 
 class CompoundsWindow:
@@ -283,7 +283,6 @@ class CompoundsWindow:
         self.apply("凍結幀" if on else "取消凍結幀",
                    lambda lvl: [edit.set_freeze(lvl, cid, on, srcs[cid]) for cid in ids])
 
-    @_changes_open
     def place_library_compound(self, path, track_id, start_us):
         """A compound saved in the Library: into the project (once per version of the file) and
         onto the open level, as a compound clip."""

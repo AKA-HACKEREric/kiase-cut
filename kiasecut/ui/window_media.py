@@ -9,12 +9,12 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox, Q
 
 from .. import (assets, camera, edit, features, library, lights, mesh, models, project, relink, textpresets, userlib,
                 workspace)
-from ..i18n import N_, tr
+from ..i18n import tr
 from ..importers import kdesign
-from . import ask as questions, backtoclip, inplace
+from . import ask as questions, inplace
 from .relink_dialog import DONT_OPEN, RelinkDialog
 from .timeline import US
-from .window_common import _adds_clips, _changes_open
+from .window_common import _adds_clips
 
 
 class MediaWindow:
@@ -277,8 +277,6 @@ class MediaWindow:
         and the timeline too when dropped there
         (place = (track id, start us, across): stacked, or one after another with Alt)."""
         if place is not None:
-            if self.page_rules.refuse():                 # (before anything of them is kept)
-                return
             self.watch_added()
         designs = [p for p in paths if features.has_design() and kdesign.is_file(p) and os.path.isfile(p)]
         if designs:                                   # KiaseDesign files: their artboards as linked static compounds
@@ -312,9 +310,9 @@ class MediaWindow:
     def import_files(self, files, folder, place=None, label=None):
         """Add the files to the library (in `folder`) where they are, without copying them (the
         library's copy button does that later) and, with place, to the timeline."""
-        if place is not None and self.page_rules.refuse() or not self.ensure_project():
+        if not self.ensure_project():
             return
-        root, kid = self.root, self.level_key()
+        root = self.root
         self.statusBar().showMessage(tr("匯入 {n} 個檔案…").format(n=len(files)))
         job = object()
         self.status.task(job, tr("匯入中"), 0.0)
@@ -344,9 +342,9 @@ class MediaWindow:
                         bad.append(os.path.basename(f))
             return probes, bad
 
-        def add_and_place(proj, level, ids):
+        def add_and_place(proj, ids):
             track_id, start, across = place
-            return library.place_items(level, [library.item(proj, iid) for iid in ids],
+            return library.place_items(self.container(proj), [library.item(proj, iid) for iid in ids],
                                        track_id or None, start, across)
 
         def done(result):
@@ -367,14 +365,8 @@ class MediaWindow:
             self.request_sync(300)                     # files already in Media go to their own folder
             self.panels.show("library")
             if items and place is not None:
-                ids = [it["id"] for it in items]
-                clips = backtoclip.into(self, kid, label or N_("匯入素材並加入時間軸"), lambda proj, level: add_and_place(proj, level, ids),
-                                        select=lambda cs: cs[-1]["id"])
-                name = backtoclip.where(self, kid) if clips else None
-                if name is None:
-                    self._select_new(clips)
-                else:
-                    self.statusBar().showMessage(tr("素材匯入好了，放在「{name}」裡").format(name=name), 8000)
+                self._select_new(self.apply_root(label or "匯入素材並加入時間軸", add_and_place, [it["id"] for it in items],
+                                                 select=lambda cs: cs[-1]["id"]))
             elif items:
                 new = len({id(i) for i in items}) - had
                 self.statusBar().showMessage(tr("已匯入 {new} 個素材").format(new=new) + (tr("（{had} 個已經在素材庫裡，沒有重複加入）").format(had=had) if had else ""),
@@ -568,7 +560,6 @@ class MediaWindow:
         """The (empty) picture an Audio Visualizer clip stands on, in Media/.內建素材."""
         return assets.viz_file(self.asset_media_dir())
 
-    @_changes_open
     def add_visualizer(self, kind, track_id=None, start_us=None):
         """新增 Audio Visualizer: at start_us (the playhead), on track_id when it has room, listening to the first
         track with sound (else nothing yet: 屬性 chooses)."""
@@ -605,7 +596,6 @@ class MediaWindow:
         path = self.store_asset(params)
         return (params, path) if path else None
 
-    @_changes_open
     @_adds_clips
     def place_asset(self, ident, track_id, start_us):
         if ident.startswith(textpresets.PREFIX):           # a text preset of the 內建素材 tab: a new text clip with those looks
@@ -676,7 +666,6 @@ class MediaWindow:
             return c
         self.apply("加入內建素材", fn, select=lambda c: c["id"])
 
-    @_changes_open
     def import_models(self, files, track_id, start_us):
         """OBJ / glTF files: each is kept in the project as one .kmodel file (models.convert: its textures in it) and put on the
         timeline at start_us."""
@@ -686,7 +675,7 @@ class MediaWindow:
         if made is None:
             return
         params, path = made
-        root, kid, folder = self.root, self.level_key(), os.path.join(self.asset_media_dir(), assets.MODEL_FOLDER)
+        root, folder = self.root, os.path.join(self.asset_media_dir(), assets.MODEL_FOLDER)
         self.statusBar().showMessage(tr("讀取 {n} 個模型…").format(n=len(files)))
         job = object()
         self.status.task(job, tr("讀取模型"), 0.0)
@@ -712,7 +701,7 @@ class MediaWindow:
                 return [edit.new_model(lvl, params, path, kept, size, round(start_us), track_id or None, name)
                         for name, kept, size in good]
             if good:
-                backtoclip.into(self, kid, N_("匯入模型"), lambda _root, level: add(level), select=lambda cs: cs[-1]["id"])
+                self.apply("匯入模型", add, select=lambda cs: cs[-1]["id"])
                 if not camera.on(self.view().get("camera")) and not camera.has_clips(self.view()["tracks"]):
                     self.statusBar().showMessage(tr("模型在 3D 場景裡才看得到：先放一台相機，或進入一個 3D 場景"), 5000)
                 else:
@@ -731,7 +720,6 @@ class MediaWindow:
 
         self.run_task(tr("匯入模型"), work, done, failed, progressed)
 
-    @_changes_open
     def replace_source(self, ident, cid):
         """Media dropped on a clip with Alt held: the clip shows (or plays) it instead, keeping
         its place, length, look and keyframes. Dropped on one of several selected clips, every

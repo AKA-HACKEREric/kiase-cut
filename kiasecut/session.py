@@ -18,6 +18,8 @@ Signals tell the views: `projectChanged` (another project), `levelChanged` (anot
 Core (LIB.md): QtCore only, no widget. A window that does more round an edit (KiaseCut: its live values, the status
 bar, every panel refreshed) wraps run() / undo() / redo() and does it there.
 """
+import contextlib
+
 from PySide6.QtCore import QObject, Signal
 
 from . import camera, components, edit, project
@@ -211,6 +213,15 @@ class Session(QObject):
 
     def container(self, root=None):
         return container_of(self._proj if root is None else root, self._path_ids)
+
+    @contextlib.contextmanager
+    def within(self, kid):
+        """Compound (or timeline) kid as the open level for an edit that is not of the open one: nobody is told, nothing shows it."""
+        path, self._path_ids = self._path_ids, [OPEN_PREFIX + kid]
+        try:
+            yield
+        finally:
+            self._path_ids = path
 
     def view(self):
         return level_view(self._proj, self._path_ids, self.container() if self._path_ids else None)

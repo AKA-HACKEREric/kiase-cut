@@ -77,7 +77,7 @@ from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
-from . import backtoclip, closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste, waitend
+from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste, waitend
 from .. import cachelimit, pathfollow, upright
 from .. import vector
 from .node_editor import NodeEditor
@@ -101,7 +101,7 @@ from .userlib_panel import UserLibraryPanel
 from .browsers import LazyPage, MinePage, SourceBrowser
 from .vfx_panel import VfxPanel
 from .vfxnodes import VfxNodePanel
-from .window_common import _changes_open, BLANK_PREFIX, many, OVERFLOW, RETOUCH, same_group
+from .window_common import BLANK_PREFIX, many, OVERFLOW, RETOUCH, same_group
 from .window_nodes import NodesWindow
 from .window_compounds import CompoundsWindow
 from .window_layers import LayersWindow
@@ -346,6 +346,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         QTimer.singleShot(6000, self.make_wiki_demos)
         self.session = Session()         # the project, its history, the open level, the selection (session.py)
         self.page_rules = PageRules(self)        # what each page shows of what is open (page_rules.py)
+        self.page_rules.watch_beginnings()       # (before any of them is connected to anything)
         self.sync = LiveSync(self)       # the values being changed right now (livesync.py)
         self.proj = None
         self.history = None
@@ -2801,9 +2802,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self._show_as_it_is()
             self.rebuild()
             return None
-        if select is not None:
+        if select is not None and not self.page_rules.elsewhere():
             self.timeline.selected_id = select(result)
         self.after_edit(label)
+        self.page_rules.say_where()
         return result
 
     def _show_as_it_is(self):
@@ -3056,8 +3058,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if not self.proj or not ids:
             self.statusBar().showMessage(tr("先在時間軸上選取片段"), 3000)
             return
-        if cut and self.page_rules.refuse():             # (what is on the clipboard stays there)
-            return
         self.clipboard = edit.copy_clips(self.container(), ids, self.proj)
         systempaste.mark_clips(self._layers_for_design(self.clipboard) if features.has_design() else None)
         self.statusBar().showMessage((tr("已剪下 {n} 個片段") if cut else tr("已複製 {n} 個片段")).format(n=len(ids)), 3000)
@@ -3077,7 +3077,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return sysclip.from_kiasecut(payload, size, sets, tracks)
         return make
 
-    @_changes_open
     def paste_design(self, payload):
         """Ctrl+V of what was copied in KiaseDesign: each artboard - or the copied layers together - as one 靜態複合片段 at
         the playhead, on a new track on top (kiasedesign/sysclip.into_kiasecut). Not linked to any .kdesign file."""
@@ -3139,7 +3138,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         got = box.clickedButton()
         return ("vector" if got is vector else "text" if got is text else None), again.isChecked()
 
-    @_changes_open
     def paste_svg(self, svg, kind, words, linked=False):
         """Ctrl+V of an SVG drawing (copied from a drawing program or a browser, or its source copied as words). Words and
         picture are two ways to paste it: asked each time until 不再詢問 is ticked (the choice made then is kept as the
@@ -3169,7 +3167,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         else:
             self.paste_outside("text", words)
 
-    @_changes_open
     def paste_vector(self, svg):
         """An SVG drawing as a picture at the playhead: the same as importing an .svg file (an image clip, drawn sharp at
         any size), the file written among the project's media first."""
@@ -3203,7 +3200,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             else:
                 self.statusBar().showMessage(tr("剪貼簿裡的 SVG 沒有文字可以貼"), 3000)
 
-    @_changes_open
     def paste_outside(self, kind, got):
         """Ctrl+V of what another program put on the clipboard, at the playhead: words as a text clip, files imported
         (one after another), a picture saved as a PNG among the project's media and imported."""
@@ -3250,10 +3246,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.apply("反轉排序", edit.reverse_rows, ids)
 
     def _select_new(self, clips):
-        if clips:
+        if clips and not self.page_rules.elsewhere():
             self.timeline.set_selection({c["id"] for c in clips}, clips[-1]["id"])
 
-    @_changes_open
     def develop_raw(self, cid):
         """RAW 沖洗…: the clip's RAW photo developed again with the settings of the dialog (raw_dialog.py) - a new picture in the
         project's RAW/ folder, put on the clip as one undo step; the RAW file itself is never changed."""
@@ -3276,13 +3271,13 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         settings = closedwindows.answer(dlg, lambda d: d.settings())
         if settings is None:
             return
-        folder, kid = self.root or self.cache_dir(), self.level_key()
+        folder = self.root or self.cache_dir()
         job = object()
         self.status.task(job, tr("沖洗 RAW"), 0.0)
 
         def done(media):
             self.status.task_done(job)
-            backtoclip.into(self, kid, N_("RAW 沖洗"), lambda _root, level: raw.set_raw(level, cid, media))
+            self.apply("RAW 沖洗", raw.set_raw, cid, media)
 
         def failed(m):
             self.status.task_done(job)
@@ -3866,8 +3861,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                 self.apply("新增軌道", edit.add_track, action.split(":", 1)[1])
             return
         t = edit.track_by_id(self.container(), tid)
-        if action == "rename" and self.page_rules.refuse():      # (before a name is asked for)
-            return
         if action == "rename":
             name, ok = inplace.ask_name(self, t.get("name") or t["kind"], self.track_anchor(tid, name=True))
             if ok:
@@ -3975,8 +3968,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                                 for c in sorted(sel, key=lambda c: c["start_us"]) if project.is_static(c)])
             return
         if action.startswith("summon:"):                   # 轉場's own tab: A / B back (召回)
-            if self.page_rules.refuse():                 # (its pictures are copied into the project first)
-                return
             self.apply("召回 A／B", edit.restore_slot, action[7:], self.transition_look())
             return
         if action == "slot_preview":                        # 轉場's A / B: a picture or a video to look at while it is made
@@ -4065,8 +4056,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.open_in_tab(project.ref_of(c))
         elif action == "save_library":
             self.save_compound_to_library(c.get("compound_id"), clip=c)
-        elif action == "rename" and self.page_rules.refuse():     # (before a name is asked for)
-            return
         elif action == "rename":                             # a multi-selection: all get the one name
             sel = self.timeline.selected_ids
             ids = sorted(sel) if cid in sel else [cid]
@@ -4598,6 +4587,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """fn(progress) on a thread of its own; then done(its result) or failed(why). what: what the user knows it by - leaving waits for it."""
         if self.closing:                                 # (closed: nothing would take the result, and a thread
             return                                       # still running as the window goes takes the program down)
+        done = self.page_rules.goes_back(done)
         th, task = QThread(self), Task(fn, what)
         task.moveToThread(th)
         th.started.connect(task.run)
@@ -4646,8 +4636,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return
         anchor = self.timeline.marker_rect(mid)
         anchor = (self.timeline, anchor) if anchor is not None else None
-        if action == "rename" and self.page_rules.refuse():
-            return
         if action == "rename":
             name, ok = inplace.ask_name(self, m["name"], anchor)
             if ok:

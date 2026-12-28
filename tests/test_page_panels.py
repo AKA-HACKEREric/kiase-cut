@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 import wave
 from unittest import mock
@@ -695,8 +696,12 @@ class ReadOnlyLayersTests(WindowTest):
     def test_nothing_is_asked_or_imported_for_nothing(self):
         win = self.window()
         win.set_page(DRAW)
-        with mock.patch("kiasecut.ui.inplace.ask_name") as ask, mock.patch.object(type(win), "drop_files") as files:
+        with mock.patch("kiasecut.ui.inplace.ask_name") as ask, mock.patch.object(win, "drop_files") as files:
             win.on_clip_action("rename", "u1")
+            win.on_track_action("rename", "t1")
+            win.timeline.set_selection({"u1"}, "u1")
+            win.layers.list.setFocus()
+            win.do_rename()
             win.preview_drop([], ["/somewhere/a.png"], 0, 0, "")
         ask.assert_not_called()
         files.assert_not_called()
@@ -778,21 +783,24 @@ class ReadOnlyLayersTests(WindowTest):
         return [c["id"] for t in win.proj["compounds"]["plain"]["tracks"] for c in t["clips"]]
 
     def begin(self):
-        """The window on the 剪輯 page in the plain compound, with a folder for what is imported; what was asked to run behind it is
-        held in .waiting until finish()."""
+        """The window on the 剪輯 page in the plain compound. What it is asked to do behind it (run_task) waits for finish()."""
         win = self.window()
         win.open_in_tab("plain")
-        self.waiting = []
-        for name, new in (("run_task", lambda _s, _what, fn, done, *_a: self.waiting.append((fn, done))), ("ensure_project", lambda _s: True)):
+        self.held = threading.Event()
+        self.addCleanup(self.held.set)
+        real = MainWindow.run_task
+
+        def run_task(w, what, fn, *more):
+            return real(w, what, lambda progress, held=self.held: (held.wait(60), fn(progress))[1], *more)
+        for name, new in (("run_task", run_task), ("ensure_project", lambda _s: True)):
             p = mock.patch.object(MainWindow, name, new)
             p.start()
             self.addCleanup(p.stop)
         return win
 
     def finish(self):
-        for fn, done in self.waiting:
-            done(fn(lambda _p: None))
-        self.waiting.clear()
+        self.held.set()
+        self.assertTrue(until(lambda: not WindowTest.win.tasks))
 
     def picture(self, name="a.png"):
         where = tempfile.mkdtemp(dir=HOME)
@@ -826,6 +834,24 @@ class ReadOnlyLayersTests(WindowTest):
         win.open_in_tab(win.proj["active_timeline"])
         self.finish()
         self.assertEqual([c["transform"]["x"] for c in win.proj["tracks"][1]["clips"]], [0.0] * 4)
+
+    def test_where_they_were_to_go_is_gone(self):
+        win = self.begin()
+        win.drop_files([self.picture()], None, ("", 0, False))
+        win.open_in_tab(win.proj["active_timeline"])
+        win.apply_root("刪除複合片段", lambda root: edit.delete_compound(root, "plain", force=True))
+        clips = [c["id"] for t in win.proj["tracks"] for c in t["clips"]]
+        self.finish()
+        self.assertEqual([c["id"] for t in win.proj["tracks"] for c in t["clips"]], clips)
+        self.assertEqual(len(win.proj["library"]["items"]), 1)                 # (kept in the project's media, at least)
+
+    def test_words_in_a_field_can_be_cut(self):
+        win = self.window()
+        win.set_page(DRAW)
+        with mock.patch.object(win, "_typing_widget") as field, mock.patch.object(win.page_rules, "say_refused") as said:
+            win.do_copy(cut=True)
+        field.return_value.cut.assert_called_once()
+        said.assert_not_called()
 
     def test_a_model_being_read_still_goes_in(self):
         win = self.begin()
@@ -953,6 +979,9 @@ class ReadOnlyLayersTests(WindowTest):
         there = lambda: sorted(os.path.join(d, f) for top in (HOME, where) for d, _s, fs in os.walk(top) for f in fs)
         kept = lambda: (there(), json.dumps(win.proj, default=str, sort_keys=True), win.dirty, len(win.history.undo_stack), str(win.clipboard))
         image = QImage(path)
+        self.held.set()
+        until(lambda: not win.tasks)
+        tasks = 0
         win.dirty = False
         win.clipboard = "what was copied"
         win.timeline.set_selection({"a1"}, "a1")
@@ -981,7 +1010,7 @@ class ReadOnlyLayersTests(WindowTest):
                 do()
                 self.assertTrue(said.called)
                 self.assertEqual(kept(), was)
-                self.assertEqual((win.group_drop_at, win.added_watch, self.waiting), (None, None, []))
+                self.assertEqual((win.group_drop_at, win.added_watch, len(win.tasks)), (None, None, tasks))
         ask.assert_not_called()
         with mock.patch.object(win, "design_links") as links, mock.patch("kiasecut.ui.window_media.kdesign.is_file", return_value=True), \
                 mock.patch("kiasecut.ui.window_media.features.has_design", return_value=True):

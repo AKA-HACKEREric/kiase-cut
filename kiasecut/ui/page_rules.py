@@ -11,6 +11,7 @@
 A window without the three pages (KiaseLive: MainWindow.HAS_PAGES) is always as on the 製圖 page, and none of the 聲音 page's part is for it.
 """
 import contextlib
+import functools
 import os
 
 from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit
 from .. import clipstore, edit, layouts, project
 from ..i18n import tr
 from ..session import is_static_level
-from . import dockmodel
+from . import backtoclip, dockmodel
 from .flashword import FlashWord
 
 
@@ -26,10 +27,35 @@ class Refused(edit.EditError):
     """An edit of something that can only be looked at on this page."""
 
 
+def _always(_win, *_a, **_k):
+    return True
+
+
+def _onto_the_timeline(_win, _files, _folder, place=None, **_k):
+    return place is not None
+
+
+def _asks_first(_win, action, _ident):
+    """A menu of the timeline: what asks for a name, or copies something into the project (召回), before it edits."""
+    return action == "rename" or action.startswith("summon:")
+
+
+# the window's methods that do something before their edit (PageRules.watch_beginnings): {name: whether this call of it is for what is open}
+BEGINNINGS = {
+    **dict.fromkeys(("place_asset", "place_library_compound", "place_library_shape", "import_models", "add_visualizer", "replace_source",
+                     "paste_design", "paste_svg", "paste_vector", "paste_outside", "develop_raw", "on_shape_drawn", "add_path_clips",
+                     "on_node_media", "on_transition_dropped", "group_drop"), _always),
+    "drop_files": _onto_the_timeline, "import_files": _onto_the_timeline,
+    "on_clip_action": _asks_first, "on_track_action": _asks_first, "on_marker_action": _asks_first,
+    "do_copy": lambda win, cut=False: cut and win._typing_widget() is None,          # (剪下: what is on the clipboard stays; words in a field are cut)
+}
+
+
 class PageRules:
     def __init__(self, win):
         self.win = win
         self.letting = 0                       # inside allowed(): how many of them
+        self.begun_in = None                   # while work that is done writes what it made: the id of the level it was begun in
         self.stamp = None, None, 0             # layers_stamp: (the level, the compounds as they were then, what was said)
         self.list_waits = False                # the list is as it was before an edit (list_again)
         self.words = {}                        # the widget 只讀 flashes over -> its FlashWord
@@ -75,6 +101,64 @@ class PageRules:
         self.say_refused()
         return True
 
+    # What a method of the window does before its edit - a file written into the project, a name asked for, a photo read - is not begun for
+    # an edit that would be refused. The methods themselves know nothing of pages: the window's own copies of them are put behind this,
+    # whoever calls them (a menu, a drop, a key, another method).
+    def watch_beginnings(self):
+        for name, when in BEGINNINGS.items():
+            setattr(self.win, name, self._begins(getattr(self.win, name), when))
+
+    def _begins(self, fn, when):
+        @functools.wraps(fn)
+        def run(*args, **more):
+            return None if when(self.win, *args, **more) and self.refuse() else fn(*args, **more)
+        return run
+
+    # What was begun (MainWindow.run_task: files being read, a photo being developed) goes into the level it was asked for in, whichever
+    # page or level is open when it is done.
+    def goes_back(self, done):
+        """done, the end of work that begins now: what it edits is edited where the user is now."""
+        w, proj = self.win, self.win.proj
+        kid = w.level_key() if proj is not None else None
+
+        def run(result):
+            if kid is None or w.proj is not proj:
+                return done(result)
+            was, self.begun_in = self.begun_in, kid
+            try:
+                with self.allowed():
+                    return done(result)
+            finally:
+                self.begun_in = was
+        return run
+
+    def elsewhere(self):
+        """Whether what is edited now is another level than the open one."""
+        return self.begun_in is not None and self.begun_in != self.win.level_key()
+
+    def _there(self, fn):
+        """fn, run with the level it was begun in as the open one."""
+        w, kid = self.win, self.begun_in
+        w.layer_drop_at = w.centre_drop = w.group_drop_at = None      # (where a drop on the picture or a group is to go: in that level)
+
+        def run(root, *args):
+            level = root["compounds"].get(kid)
+            if level is None:
+                raise edit.EditError(tr("原本的時間線或複合片段已經不在了"))
+            with w.session.within(kid):
+                out = fn(root, *args)
+            if level.get("static"):                      # (as Session.run does for the open one)
+                edit.flatten_static(level, root["fps"])
+            else:
+                level["duration_us"] = max(level.get("duration_us") or 0, project.end_us(level["tracks"]))
+            return out
+        return run
+
+    def say_where(self):
+        if self.elsewhere():
+            w = self.win
+            w.statusBar().showMessage(tr("素材匯入好了，放在「{name}」裡").format(name=backtoclip.where(w, self.begun_in)), 8000)
+
     def say_refused(self):
         w = self.win
         over = next((x for x in (w.layers.list, w.preview) if x.isVisible()), w.preview)
@@ -91,6 +175,8 @@ class PageRules:
     def guarded(self, fn):
         """fn (an edit of the whole project), refused when it turns out to have changed what is open: a new picture, a folder, a global
         parameter are no edit of it. Its name and the folder it is in are not its content."""
+        if self.elsewhere():
+            return self._there(fn)
         if not self.protects():
             return fn
         w = self.win

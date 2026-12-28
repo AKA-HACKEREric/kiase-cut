@@ -16,7 +16,7 @@ from .library import dropped_paths
 from .timeline import MEDIA_MIME, US
 from .vfx_panel import dropped_fx
 from .vfxnodes import dropped_vfx
-from .window_common import _changes_open, static_label, unplaced
+from .window_common import static_label, unplaced
 
 
 class LayersWindow:
@@ -449,7 +449,6 @@ class LayersWindow:
             self.timeline._layout()
             self.timeline.update()
 
-    @_changes_open
     def group_drop(self, idents, paths, gid, track_id, start):
         """Media dropped on an open group's lane: placed, then moved into the group there."""
         if not self.proj:
