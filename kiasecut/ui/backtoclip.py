@@ -20,7 +20,8 @@ def put(win, kid, then, label, fn, gone, changed):
         return False, gone
     if not project.shows_the_same(then, now, win.proj["fps"]):
         return False, changed
-    return win.apply_root(label, lambda root: fn(level_of(root, kid))) is not None, ""
+    with win.page_rules.allowed():                       # (it was begun where the clip could be changed)
+        return win.apply_root(label, lambda root: fn(level_of(root, kid))) is not None, ""
 
 
 def where(win, kid):

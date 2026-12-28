@@ -296,7 +296,7 @@ class RecordControl(QObject):
 
     def start(self):
         win = self.win
-        if win.proj is None:
+        if win.proj is None or win.page_rules.refuse():
             return
         if not win.timeline.armed:
             win.statusBar().showMessage(tr("先按聲音軌道上的 R，選要錄在哪一條"), 5000)

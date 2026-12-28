@@ -616,6 +616,7 @@ TEXTS = {
     "轉回靜態片段": "Back to still clip",
     "轉回複合片段": "Back to compound",
     "轉為元件": "Turn into component",
+    "只讀": "READ ONLY",
     "轉為靜態元件": "Turn into still component",
     "存到 Library…": "Save to Library…",
     "展開到時間線": "Expand onto timeline",

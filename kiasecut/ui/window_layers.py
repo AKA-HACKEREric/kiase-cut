@@ -295,6 +295,8 @@ class LayersWindow:
         if self.editing_static():
             self.layer_drop(idents, paths, 0, (x, y), group or None)
             return
+        if self.page_rules.refuse():                     # (before its files are imported)
+            return
         before = {c["id"] for c in project.walk_clips(self.container()["tracks"])}
         self.centre_drop = (before, (x, y), time.monotonic())
         start = self.edge_us()

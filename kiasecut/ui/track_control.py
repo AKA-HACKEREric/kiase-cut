@@ -185,7 +185,7 @@ class TrackControl(QObject):
     # -- tracking -----------------------------------------------------------------------------------
     def start(self, direction, one):
         c = self.clip()
-        if c is None or self.task is not None:
+        if c is None or self.task is not None or self.win.page_rules.refuse():
             return
         t0 = self.frame_time(c)
         step = US / self.win.fps

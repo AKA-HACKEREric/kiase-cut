@@ -11,13 +11,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401  (a home of its own: tests/apart.py)
-from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QContextMenuEvent  # noqa: E402
+from PySide6.QtCore import QEventLoop, QMimeData, QPoint, QPointF, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QContextMenuEvent, QDragEnterEvent, QDropEvent, QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMenu, QPushButton  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QListWidget, QMenu, QMessageBox, QPushButton  # noqa: E402
 
-from kiasecut import edit, layouts, project  # noqa: E402
-from kiasecut.ui.layers import ROLE  # noqa: E402
+from kiasecut import assets, edit, layouts, project  # noqa: E402
+from kiasecut.ui import backtoclip  # noqa: E402
+from kiasecut.ui.layers import MEDIA_MIME, ROLE, LayerRow  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -471,20 +472,20 @@ class ReadOnlyLayersTests(WindowTest):
         return [win.layers.list.item(i).data(ROLE) for i in range(win.layers.list.count())]
 
     def attempts(self, win):
-        """Everything the list can be asked to change, tried; {what was tried: what was asked for, or that the project changed}."""
+        """Everything the list can be asked to change, tried: {what was tried: whether 只讀 was said, whether the project changed}."""
         lp, lst = win.layers, win.layers.list
-        asked, out = [], {}
-        signals = (lp.actionRequested, lp.renameRequested, lp.flagToggled, lp.flagsToggled, lp.mediaDropped, lp.dropped, lp.shapeRequested)
-        fn = lambda *a: asked.append(a)
+        out = {}
         now = lambda: json.dumps([win.proj["tracks"], win.proj["compounds"]], sort_keys=True, default=str)
+        said = mock.Mock(wraps=win.page_rules.say_refused)
 
         def attempt(what, do):
-            win.timeline.set_selection({lst.item(0).data(ROLE)}, lst.item(0).data(ROLE))
-            del asked[:]
+            cid = lst.item(1 if lst.count() > 1 else 0).data(ROLE)
+            win.timeline.set_selection({cid}, cid)
+            row = next(k for k in range(lst.count()) if lst.item(k).data(ROLE) == cid)
+            said.reset_mock()
             was = now()
-            do(lst.visualItemRect(lst.item(0)).center(), lp.row_of(lst.item(0)))
-            if asked or was != now():
-                out[what] = asked[0] if asked else "changed"
+            do(lst.visualItemRect(lst.item(row)).center(), lp.row_of(lst.item(row)))
+            out[what] = said.called, was != now()
             if was != now():
                 win.do_undo()
                 self.assertEqual(now(), was)
@@ -493,31 +494,55 @@ class ReadOnlyLayersTests(WindowTest):
             QTest.mouseClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, at)
             QTest.mouseDClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, at)
 
-        for s in signals:
-            s.connect(fn)
+        def key(name):
+            combo = QKeySequence(name)[0]
+
+            def press(_at, _row):
+                lst.setFocus()
+                QTest.keyClick(lst, combo.key(), combo.keyboardModifiers())
+            return press
+
+        def drop_in(mime, data):
+            def do(at, _row):
+                md = QMimeData()
+                md.setData(mime, data)
+                for kind in (QDragEnterEvent, QDropEvent):
+                    e = kind(at if kind is QDragEnterEvent else QPointF(at), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+                    e.ignore()
+                    APP.sendEvent(lst.viewport(), e)
+                    if not e.isAccepted():
+                        break
+            return do
         win.raise_()
         win.activateWindow()
         self.assertTrue(until(win.isActiveWindow))        # (else no key reaches the window's shortcuts)
-        lst.setFocus()
-        menu = mock.Mock(side_effect=lambda *_a: asked.append(("menu",)) or mock.MagicMock())
-        with mock.patch("kiasecut.ui.layers.Menu", menu), mock.patch("kiasecut.ui.layers.shortcuts.hint"), \
-                mock.patch("kiasecut.ui.inplace.ask_name", lambda *_a, **_k: (asked.append(("name",)), ("", False))[1]):
+        win.do_copy()
+        with mock.patch.object(win.page_rules, "say_refused", said), \
+                mock.patch("kiasecut.ui.inplace.ask_name", lambda *_a, **_k: ("another name", True)), \
+                mock.patch("kiasecut.ui.layers.Menu") as menu, mock.patch("kiasecut.ui.layers.shortcuts.hint"):
+            attempt("copy", lambda *_a: win.do_copy())
             attempt("double click", double_click)
             attempt("menu", lambda at, _row: APP.sendEvent(lst.viewport(), QContextMenuEvent(QContextMenuEvent.Mouse, at,
                                                                                             lst.viewport().mapToGlobal(at))))
+            out["menu"] = out["menu"][0], menu.called
             attempt("eye", lambda _at, row: row.eye.click())
             attempt("lock", lambda _at, row: row.lock.click())
-            for b in lp.bar_box.findChildren(QPushButton):
-                if b.menu() is None:
+            with mock.patch.object(QListWidget, "startDrag") as drag:
+                attempt("drag", lambda *_a: lst.startDrag(Qt.MoveAction))
+            out["drag"] = out["drag"][0], drag.called
+            attempt("media", drop_in(MEDIA_MIME, self.shape().encode()))
+            for b in lp.findChildren(QPushButton):
+                if b.text() in self.BUTTONS:
                     attempt(b.text(), lambda _at, _row, b=b: b.click())
-            for name, key, mod in (("F2", Qt.Key_F2, Qt.NoModifier), ("Shift+D", Qt.Key_D, Qt.ShiftModifier),
-                                   ("Ctrl+G", Qt.Key_G, Qt.ControlModifier), ("H", Qt.Key_H, Qt.NoModifier),
-                                   ("Ctrl+X", Qt.Key_X, Qt.ControlModifier), ("Delete", Qt.Key_Delete, Qt.NoModifier)):
-                lst.setFocus()
-                attempt(name, lambda _at, _row, key=key, mod=mod: QTest.keyClick(lst, key, mod))
-        for s in signals:
-            s.disconnect(fn)
+            for name in self.KEYS:
+                attempt(name, key(name))
         return out
+
+    def shape(self):
+        return assets.ident(next(a.key for a in assets.ASSETS if a.cat == "shape"), "#ffffff", "#000000")
+
+    BUTTONS = ("文字", "上移", "下移", "群組", "複製", "刪除")
+    KEYS = ("F2", "Shift+D", "Alt+D", "Ctrl+Shift+C", "Ctrl+G", "H", "Ctrl+Up", "Ctrl+X", "Ctrl+V", "Ctrl+T", "Alt+G", "Delete")
 
     def test_what_has_time_cannot_be_changed_in_the_list(self):
         win = self.window()
@@ -528,12 +553,9 @@ class ReadOnlyLayersTests(WindowTest):
                 run_for()
                 self.assertTrue(win.layers.list.isVisible())
                 self.assertEqual(self.rows(win), rows)
-                lst = win.layers.list
-                self.assertFalse(lst.dragEnabled() or lst.acceptDrops() or lst.viewport().acceptDrops())
-                self.assertFalse(win.layers.bar_box.isEnabled())
-                row = win.layers.row_of(lst.item(0))
-                self.assertFalse(row.eye.isEnabled() or row.lock.isEnabled())
-                self.assertEqual(self.attempts(win), {})
+                got = self.attempts(win)
+                self.assertEqual(got.pop("copy"), (False, False))              # (looking, and taking a copy along)
+                self.assertEqual({k: v for k, v in got.items() if v != (True, False)}, {})
 
     def test_a_picture_is_edited_there_as_ever(self):
         win = self.window()
@@ -541,10 +563,182 @@ class ReadOnlyLayersTests(WindowTest):
         win.open_in_tab("plain")
         win.open_in_tab("still")
         run_for()
-        lst = win.layers.list
-        self.assertTrue(lst.dragEnabled() and lst.acceptDrops() and win.layers.bar_box.isEnabled())
-        self.assertEqual(set(self.attempts(win)), {"double click", "menu", "eye", "lock", "文字", "下移", "群組", "複製", "刪除", "上移",
-                                                   "F2", "Shift+D", "Ctrl+G", "H", "Ctrl+X", "Delete"})
+        got = self.attempts(win)
+        self.assertEqual((got.pop("copy"), got.pop("下移")), ((False, False),) * 2)       # (the lowest one is picked)
+        self.assertEqual({k: v for k, v in got.items() if v != (False, True)}, {})
+
+    # what the menus ask of the window: every item of the menu bar, on what is selected - but for those that open another project or
+    # another window, and two that are no edit and take gigabytes (every effect compiled, every font read)
+    LEFT_OUT = {"結束", "關閉專案", "新專案…", "開啟專案…", "專案管理器…", "儲存專案", "另存新檔…", "全螢幕預覽", "復原", "重做", "返回上一層", "關閉目前分頁",
+                "錄音", "新增分頁", "檢查所有效果", "重新掃描字體"}
+
+    def menu_items(self, win):
+        out, todo = [], [a for a in win.menuBar().actions()]
+        while todo:
+            a = todo.pop(0)
+            if a.menu() is not None:
+                if a.menu() in (win.layout_menu,):
+                    continue
+                todo += a.menu().actions()
+            elif a.text() and a.isEnabled() and not a.isCheckable() and a.text() not in self.LEFT_OUT:
+                out.append(a)
+        return out
+
+    def sweep(self, win, cid):
+        """{menu item: whether 只讀 was said} of those that changed what is open or were refused, each on clip cid."""
+        now = lambda: json.dumps(win.proj["compounds"]["plain"]["tracks"], sort_keys=True, default=str)
+        changed, refused = set(), set()
+        said = mock.Mock(wraps=win.page_rules.say_refused)
+        nothing = mock.Mock(return_value=0)
+        with mock.patch.object(win.page_rules, "say_refused", said), mock.patch("kiasecut.ui.inplace.ask_name", lambda *_a, **_k: ("n", True)), \
+                mock.patch.object(QDialog, "exec", nothing), mock.patch.object(QMessageBox, "exec", nothing), \
+                mock.patch.object(QDialog, "open", nothing), mock.patch.object(QDialog, "show", nothing), \
+                mock.patch.object(QFileDialog, "getOpenFileName", lambda *_a, **_k: ("", "")), \
+                mock.patch.object(QFileDialog, "getOpenFileNames", lambda *_a, **_k: ([], "")), \
+                mock.patch.object(QFileDialog, "getSaveFileName", lambda *_a, **_k: ("", "")), \
+                mock.patch.object(QFileDialog, "getExistingDirectory", lambda *_a, **_k: ""), \
+                mock.patch.object(QInputDialog, "getText", lambda *_a, **_k: ("n", True)), \
+                mock.patch.object(QInputDialog, "getInt", lambda *_a, **_k: (1, False)), \
+                mock.patch.object(QMessageBox, "warning", nothing), mock.patch.object(QMessageBox, "information", nothing), \
+                mock.patch.object(QMessageBox, "question", nothing), mock.patch.object(QMessageBox, "critical", nothing), \
+                mock.patch.object(type(win), "open_wiki", nothing), mock.patch.object(type(win), "show_project_manager", nothing):
+            for a in self.menu_items(win):
+                win.open_in_tab("plain")                                       # (自己做縮圖 opens another)
+                win.timeline.set_selection({cid}, cid)
+                said.reset_mock()
+                was, steps = now(), len(win.history.undo_stack)
+                a.trigger()
+                if now() != was:
+                    changed.add(a.text())
+                if said.called:
+                    refused.add(a.text())
+                while len(win.history.undo_stack) > steps:
+                    win.do_undo()
+        return changed, refused
+
+    def test_nothing_in_the_menus_changes_it(self):
+        win = self.window()
+        win.open_in_tab("plain")
+        self.go_to(win, 60)
+        win.timeline.set_selection({"a1"}, "a1")
+        win.do_copy()
+        changes, refused = self.sweep(win, "a1")                               # (on the 剪輯 page: what there is to refuse)
+        self.assertEqual(refused, set())
+        self.assertGreater(len(changes), 12)
+        win.set_page(DRAW)
+        changed, refused = self.sweep(win, "a1")
+        self.assertEqual(changed, set())
+        self.assertEqual(changes - refused, set())
+
+    def test_the_panels_and_the_preview_change_nothing(self):
+        win = self.window()
+        win.set_page(DRAW)
+        win.open_in_tab("plain")
+        win.timeline.set_selection({"a1"}, "a1")
+        run_for()
+        was = json.dumps(win.container()["tracks"], sort_keys=True, default=str)
+        for what, do in (("inspector", lambda: win.inspector.paramEdited.emit(["a1"], "transform", "x", 0.5)),
+                         ("preview", lambda: win.on_preview_params("a1", "transform", {"x": 0.25})),
+                         ("effect", lambda: win.on_filter_dropped("blur", "a1", "", 0)),
+                         ("drop on the preview", lambda: win.preview_drop([self.shape()], [], 0, 0, "")),
+                         ("a picture used in it deleted", lambda: win.apply_root("刪除複合片段", lambda r: edit.delete_compound(r, "still", force=True)))):
+            with self.subTest(what), mock.patch.object(win.page_rules, "say_refused", wraps=win.page_rules.say_refused) as said:
+                do()
+                self.assertTrue(said.called)
+                self.assertEqual(json.dumps(win.container()["tracks"], sort_keys=True, default=str), was)
+                self.assertEqual(win.history.undo_stack, [])
+
+    def test_nothing_is_asked_or_imported_for_nothing(self):
+        win = self.window()
+        win.set_page(DRAW)
+        with mock.patch("kiasecut.ui.inplace.ask_name") as ask, mock.patch.object(type(win), "drop_files") as files:
+            win.on_clip_action("rename", "u1")
+            win.preview_drop([], ["/somewhere/a.png"], 0, 0, "")
+        ask.assert_not_called()
+        files.assert_not_called()
+
+    def test_a_value_typed_is_taken_back(self):
+        win = self.window()
+        win.set_page(DRAW)
+        win.open_in_tab("plain")
+        win.timeline.set_selection({"a1"}, "a1")
+        run_for()
+        box = win.inspector.widgets["content"]
+        box.setFocus()
+        box.setPlainText("typed")
+        win.settle()
+        self.assertEqual(edit.find(win.container(), "a1")[1]["text"]["content"], "a1")
+        self.assertEqual(box.toPlainText(), "a1")
+
+    def test_a_value_typed_before_is_kept(self):
+        win = self.window()
+        win.open_in_tab("plain")
+        win.timeline.set_selection({"a1"}, "a1")
+        run_for()
+        win.inspector.widgets["content"].setPlainText("typed")                       # (not an edit yet when the page is changed)
+        win.set_page(DRAW)
+        self.assertEqual(edit.find(win.container(), "a1")[1]["text"]["content"], "typed")
+
+    def test_what_is_no_edit_of_it_goes_through(self):
+        win = self.window()
+        win.set_page(DRAW)
+        with mock.patch.object(win.page_rules, "say_refused") as said:
+            win.apply_root("新增靜態複合片段", lambda root: root["compounds"].update(more=compound("more", [], FRAME, static=True)))
+            win.apply_root("新資料夾", edit.add_compound_folder, "f", None)
+            win.open_in_tab("plain")
+            win.apply_root("重新命名複合片段", edit.rename_compound, "plain", "its name is not its content")
+            win.apply_root("重新命名複合片段", edit.rename_compound, "still", "another")
+            win.do_undo()
+            win.do_redo()
+        said.assert_not_called()
+        self.assertIn("more", win.proj["compounds"])
+        self.assertEqual(win.proj["compounds"]["still"]["name"], "another")
+        win.open_in_tab("still")                                               # (a picture: edited as ever)
+        win.apply("刪除", edit.delete, "b1")
+        self.assertEqual([c["id"] for t in win.container()["tracks"] for c in t["clips"]], ["b2"])
+        win.open_in_tab(win.proj["active_timeline"])
+        win.do_undo()                                                          # (an undo is no edit, wherever it was made)
+        self.assertEqual(len(win.proj["compounds"]["still"]["tracks"]), 2)
+
+    def test_a_components_parameters_can_be_changed(self):
+        win = self.window()
+        win.set_page(DRAW)
+        win.open_in_tab("comp")
+        run_for()
+        with mock.patch.object(win.page_rules, "say_refused") as said, \
+                mock.patch("kiasecut.ui.window_numbers.QInputDialog.getText", lambda *_a, **_k: ("p", True)):
+            win.layers.paramAdd.emit("text")
+            pid = win.proj["compounds"]["comp"]["params"][0]["id"]
+            win.layers.paramAction.emit("delete", pid)
+        said.assert_not_called()
+        self.assertEqual(win.proj["compounds"]["comp"]["params"], [])
+        self.assertFalse(win.page_rules.letting)
+
+    def test_work_begun_before_still_comes_in(self):
+        win = self.window()
+        win.open_in_tab("plain")
+        then = json.loads(json.dumps(edit.find(win.container(), "a1")[1]))
+        win.set_page(DRAW)
+        done, _why = backtoclip.put(win, "plain", then, "防手震", lambda level: edit.set_param(level, "a1", "transform", "x", 0.5) or True, "", "")
+        self.assertTrue(done)
+        self.assertEqual(edit.find(win.container(), "a1")[1]["transform"]["x"], 0.5)
+
+    def test_the_word_shows_and_goes(self):
+        win = self.window()
+        win.set_page(DRAW)
+        run_for()
+        win.page_rules.words.clear()
+        win.timeline.set_selection({"u1"}, "u1")
+        win.do_delete()
+        word = win.page_rules.words[win.layers.list]
+        self.assertTrue(word.isVisible())
+        self.assertEqual((word.word, word.size()), ("只讀", win.layers.list.size()))
+        self.assertTrue(word.testAttribute(Qt.WA_TransparentForMouseEvents))
+        self.assertEqual(win.timeline.selected_ids, {"u1"})
+        self.assertTrue(until(lambda: word.level < 1.0))
+        win.do_delete()                                                        # (again: whole again)
+        self.assertEqual(word.level, 1.0)
+        self.assertTrue(until(lambda: not word.isVisible()))
 
     def test_a_layer_picked_there_shows_its_properties(self):
         win = self.window()
@@ -561,9 +755,9 @@ class ReadOnlyLayersTests(WindowTest):
 
     def test_the_list_follows_an_edit(self):
         win = self.window()
+        win.apply("刪除", lambda level: edit.delete(level, "u1"))
         win.set_page(DRAW)
         run_for()
-        win.apply("刪除", lambda level: edit.delete(level, "u1"))
         self.assertEqual(self.rows(win), ["u2", "u3", "u4"])
         win.do_undo()
         self.assertEqual(self.rows(win), ["u1", "u2", "u3", "u4"])

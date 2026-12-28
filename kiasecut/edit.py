@@ -88,6 +88,10 @@ class History:
         project.refresh_duration(self.proj)
         return result
 
+    def before_and_now(self):
+        """Asked by an edit that do() is running, at its end: the states before it and as it leaves the project."""
+        return self._now[1], self.store.scan(self.proj)
+
     def set_limit(self, limit):
         """Keep at most limit undo steps from now on; the oldest ones beyond it go now."""
         self.limit = max(1, int(limit))

@@ -74,6 +74,7 @@ class LayerList(QListWidget):
     fxDropped = Signal(str, str, int)            # effect ref, the layer it was dropped on ("": between), layers above
     menuRequested = Signal(object)               # global position of a right-click on the selection
     replaceDropped = Signal(str, str)            # media ident, layer it was Alt-dropped on: 替換素材
+    refused = Signal()                           # (read_only) a drag of layers, or of something over the list
     dropped = Signal(list, str, list)            # (nested) layer ids, the group they go into ("": the level), its layers' ids then
 
     # nested: KiaseDesign's drop, as Lunacy's / Figma's list has it - rows dragged within the list go where a line (or a box
@@ -88,6 +89,7 @@ class LayerList(QListWidget):
     def __init__(self):
         super().__init__()
         self.replacing = []             # rows an Alt-drag would give its media to (lit while dragging)
+        self.read_only = False          # nothing is dragged in it or dropped on it
         self.hint = None                # (nested) where a drag in the list would go: ("line", y, x) or ("box", rect)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setDragDropMode(QAbstractItemView.InternalMove)
@@ -170,8 +172,17 @@ class LayerList(QListWidget):
             out.setdefault(it.data(PARENT) or "", []).append(it.data(ROLE))
         return out
 
+    def startDrag(self, actions):
+        if self.read_only:
+            self.refused.emit()
+            return
+        super().startDrag(actions)
+
     def dragEnterEvent(self, e):
-        if self._outside(e):
+        if self.read_only:
+            e.ignore()
+            self.refused.emit()
+        elif self._outside(e):
             e.setDropAction(Qt.CopyAction)
             e.accept()
         else:
@@ -533,6 +544,7 @@ class LayerPanel(QWidget):
     paramExpr = Signal(str, str, str)              # parameter id, layer id, prop: edit the expression it sets that through
     paramAdd = Signal(str)                         # kind: a parameter made by hand
     componentRequested = Signal()                  # 轉為元件: the open static compound becomes a component
+    refused = Signal()                             # (read_only) what was begun would change a layer
     rowsMade = Signal()                            # rows that were not made yet were made (LAZY_ROWS): as set_layers makes them
 
     def __init__(self, parent=None):
@@ -581,11 +593,12 @@ class LayerPanel(QWidget):
         self.list.fxDropped.connect(self.fxDropped)
         self.list.replaceDropped.connect(self.replaceDropped)
         self.list.menuRequested.connect(self._menu)
-        DuplicateKey(self.list, lambda: self.list.selectedItems() and not self.read_only and self.actionRequested.emit("copy"))
+        self.list.refused.connect(self.refused)
+        DuplicateKey(self.list, lambda: self.list.selectedItems() and self.actionRequested.emit("copy"))
         self.list.verticalScrollBar().valueChanged.connect(lambda _v: self._make_rows())
         self.list.verticalScrollBar().rangeChanged.connect(lambda _a, _b: self._make_rows())
         lay.addWidget(self.list, 1)
-        self.bar_box = bar_box = QWidget()           # (the buttons wrap in a narrow panel)
+        bar_box = QWidget()                          # (the buttons wrap in a narrow panel)
         bar = FlowLayout(bar_box)
 
         def button(text, tip, action):
@@ -635,18 +648,12 @@ class LayerPanel(QWidget):
         self.params_box.setMaximumHeight(self.params_box.layout().sizeHint().height() if low else 16777215)
 
     def set_read_only(self, on):
-        """Layers of something edited elsewhere (page_rules.py): no dragging or dropping, no renaming, no menu; the switches and the
-        buttons are greyed. Picking layers and opening groups still work."""
-        if on == self.read_only:
-            return
-        self.read_only = on
-        self.list.setDragDropMode(QAbstractItemView.NoDragDrop if on else QAbstractItemView.InternalMove)
-        self.bar_box.setEnabled(not on)
+        """Layers of something that cannot be changed here (page_rules.py). The list looks and is picked in as ever; what the window
+        would refuse once it is done - a drag, a name typed, a menu's item - is refused as it begins (refused)."""
+        self.read_only = self.list.read_only = on
 
     def rename_current(self):
         """F2: rename the one selected layer; False otherwise."""
-        if self.read_only:
-            return True                              # (nothing: the window would rename the same clip)
         items = self.list.selectedItems()
         if len(items) != 1:
             return False
@@ -656,6 +663,7 @@ class LayerPanel(QWidget):
     def _rename(self, it):
         """Rename a layer, the name field over its name in the row."""
         if self.read_only:
+            self.refused.emit()
             return
         row = self.row_of(it)
         if isinstance(row, LayerRow):
@@ -673,6 +681,7 @@ class LayerPanel(QWidget):
     def _menu(self, where):
         """Right-click on the selected layers: what the buttons do, and rename / hide / lock."""
         if self.read_only:
+            self.refused.emit()
             return
         items = self.list.selectedItems()
         menu = Menu(self)
@@ -935,8 +944,6 @@ class LayerPanel(QWidget):
         row = LayerRow(c, t, shown, depth, self.thumb(c, level) if self.thumb else None, opened, mask, bound.get(c["id"], ()))
         row.eye.clicked.connect(lambda _=False, t=t: self.flagToggled.emit(t["id"], "hidden", not t.get("hidden")))
         row.lock.clicked.connect(lambda _=False, t=t: self.flagToggled.emit(t["id"], "locked", not t.get("locked")))
-        for b in (row.eye, row.lock):
-            b.setEnabled(not self.read_only)
         if row.arrow is not None:
             row.arrow.clicked.connect(lambda _=False, g=c["id"]: self.toggle_group(g))
         return row

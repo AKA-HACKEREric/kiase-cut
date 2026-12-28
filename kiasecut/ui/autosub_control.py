@@ -27,6 +27,8 @@ class AutoSubtitles(QObject):
         if self.dialog is not None:
             self.ask_to_stop()
             return
+        if win.page_rules.refuse():
+            return
         clips = [c for c in win.timeline.selected_clips_primary_first() if edit.has_sound(c) and c.get("media")]
         if not win.proj or not clips:
             self.say(tr("先在時間軸上選取有聲音的片段"), 3000)
@@ -84,7 +86,8 @@ class AutoSubtitles(QObject):
             if node is not root:
                 node["duration_us"] = max(node.get("duration_us") or 0, project.end_us(node["tracks"]))
             return made
-        made = win.apply_root("自動字幕", add)
+        with win.page_rules.allowed():                   # (as backtoclip.put)
+            made = win.apply_root("自動字幕", add)
         if made and kid == win.level_key():
             win.subtitles_made(made)
         elif made:

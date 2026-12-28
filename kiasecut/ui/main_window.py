@@ -86,7 +86,7 @@ from .inspector import Inspector
 from .library import LibraryPanel
 from .library_move import LibraryMove
 from .layers import LayerPanel
-from .page_rules import PageRules
+from .page_rules import PageRules, Refused
 from .latefill import LateFill
 from .layervideos import LayerVideos
 from .toolstrip import ToolStrip
@@ -1148,11 +1148,11 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.tl_params.setMinimumWidth(160)
         self.tl_params.setVisible(False)
         self.tl_params.selectionPicked.connect(lambda ids, primary: self.timeline.set_selection(ids, primary))
-        self.tl_params.paramUnbind.connect(self.unbind_params)
-        self.tl_params.paramAction.connect(self.layer_param_action)
-        self.tl_params.defaultDropped.connect(self.param_default_dropped)
-        self.tl_params.paramExpr.connect(self.layer_param_expr)
-        self.tl_params.paramAdd.connect(self.layer_param_add)
+        self.tl_params.paramUnbind.connect(self.page_rules.allow(self.unbind_params))
+        self.tl_params.paramAction.connect(self.page_rules.allow(self.layer_param_action))
+        self.tl_params.defaultDropped.connect(self.page_rules.allow(self.param_default_dropped))
+        self.tl_params.paramExpr.connect(self.page_rules.allow(self.layer_param_expr))
+        self.tl_params.paramAdd.connect(self.page_rules.allow(self.layer_param_add))
         self.tl_params.picture_of = self.dropped_picture
         self.tl_split.addWidget(self.tl_params)
         self.tl_split.setStretchFactor(0, 1)
@@ -1191,11 +1191,13 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lp.expands_svg = lp.lays_out = True
         lp.offers_component = not self.HAS_PAGES     # (轉為元件: right-click in the compound browser or on the timeline)
         lp.paramBind.connect(self.layer_param_bind)
-        lp.paramUnbind.connect(self.unbind_params)
-        lp.paramAction.connect(self.layer_param_action)
-        lp.defaultDropped.connect(self.param_default_dropped)
-        lp.paramExpr.connect(self.layer_param_expr)
-        lp.paramAdd.connect(self.layer_param_add)
+        let = self.page_rules.allow                  # (a component's parameters can be changed where its layers cannot)
+        lp.paramUnbind.connect(let(self.unbind_params))
+        lp.paramAction.connect(let(self.layer_param_action))
+        lp.defaultDropped.connect(let(self.param_default_dropped))
+        lp.paramExpr.connect(let(self.layer_param_expr))
+        lp.paramAdd.connect(let(self.layer_param_add))
+        lp.refused.connect(self.page_rules.refuse)
         lp.params_box.picture_of = self.dropped_picture
         lp.componentRequested.connect(lambda: self.open_kid() and self.component_kind(self.open_kid(), True))
         lp.shapeRequested.connect(lambda key: self.place_asset(assets.ident(key, *self.assets.colors), "", 0))
@@ -1822,8 +1824,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return True
         if self.preview.text_box is not None and (w is self.preview or self.preview.isAncestorOf(w)):
             return False
-        if self.layers.read_only and self.layers.isAncestorOf(w):
-            return False
         for ok in (self.timeline, self.preview, self.layers):
             if w is ok or ok.isAncestorOf(w):
                 return not isinstance(w, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit, QComboBox))
@@ -1840,10 +1840,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if e.type() != QEvent.ShortcutOverride or QApplication.activeModalWidget() is not None \
                 or w is None or w.window() is not self:  # (not another window's keys: a floating panel, another editor window)
             return False
-        keys = self.CLIP_REMOVING
-        if self.layers.read_only and (w is self.layers.list or self.layers.list.isAncestorOf(w)):
-            keys += tuple(self.layers.menu_keys.values())        # (nor what its menu would do: rename, group, hide, lock)
-        if not any(shortcuts.matches(cid, e.key(), e.modifiers()) for cid in keys):
+        if not any(shortcuts.matches(cid, e.key(), e.modifiers()) for cid in self.CLIP_REMOVING):
             return False
         if not self.clip_keys_here():
             e.accept()                                   # (the focus widget takes it as a key press, the action does not fire)
@@ -2014,6 +2011,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if key == cur and not force:
             self._update_timeline_tabs()
             return
+        self.settle()                                    # (... and of the level it was typed in)
         self.page_rules.forget()
         if not cur.startswith(BLANK_PREFIX) and not force:
             self.tl_views[cur] = self.level_view()
@@ -2753,6 +2751,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     # -- editing ----------------------------------------------------------------------------------
     def apply(self, label, fn, *args, merge=None, select=None):
         """Run fn(open level, *args) through the undo history; refresh views and preview."""
+        if self.page_rules.refuse():
+            return None
         return self._do(label, lambda root, *a: fn(self.container(root), *a), args, merge, select)
 
     def apply_root(self, label, fn, *args, merge=None, select=None):
@@ -2783,7 +2783,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.history.vouched = self._looked is not None and self._looked == self.content_stamp()
         try:                                             # (a static level is flattened; a compound may grow: session.run)
             with layoutrun.playhead(self.playhead_us()):
-                result = self.session.run(label, fn, args, merge)
+                result = self.session.run(label, self.page_rules.guarded(fn), args, merge)
+        except Refused:
+            self.page_rules.say_refused()
+            return None
         except edit.EditError as exc:
             self.statusBar().showMessage(tr("{label}：{exc}").format(label=tr(label, "undo"), exc=exc), 4000)
             self._show_as_it_is()
@@ -2994,6 +2997,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return
         if self.timeline.picked_transition:                  # 轉場: its block is picked - it goes, the clips stay
             self.apply("移除轉場", edit.remove_transition, self.timeline.picked_transition)
+            return
+        if self.timeline.selected_clips() and self.page_rules.refuse():      # (before they are let go of)
             return
         if ripple and self.timeline.selected_clips():
             ids = [c["id"] for c in self.timeline.selected_clips()]
@@ -3309,6 +3314,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                      if c["type"] in ("image", "video") and c.get("media") and not c.get("asset") and not c.get("viz") and not c.get("obs")), None)
         if not self.proj or clip is None:
             self.statusBar().showMessage(tr("先在時間軸上選取一個圖片或影片片段"), 3000)
+            return
+        if self.page_rules.refuse():
             return
         self.watch_downloads()
         cid = clip["id"]
@@ -3847,6 +3854,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                 self.apply("新增軌道", edit.add_track, action.split(":", 1)[1])
             return
         t = edit.track_by_id(self.container(), tid)
+        if action == "rename" and self.page_rules.refuse():      # (before a name is asked for)
+            return
         if action == "rename":
             name, ok = inplace.ask_name(self, t.get("name") or t["kind"], self.track_anchor(tid, name=True))
             if ok:
@@ -4042,6 +4051,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.open_in_tab(project.ref_of(c))
         elif action == "save_library":
             self.save_compound_to_library(c.get("compound_id"), clip=c)
+        elif action == "rename" and self.page_rules.refuse():     # (before a name is asked for)
+            return
         elif action == "rename":                             # a multi-selection: all get the one name
             sel = self.timeline.selected_ids
             ids = sorted(sel) if cid in sel else [cid]
@@ -4244,6 +4255,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         last left; leaving it puts back the layout the 剪輯 page had. `tab`: the page tab to show then."""
         if on == self.retouch_open:
             return
+        if self.proj is not None:
+            self.settle()                                # (a value just typed is an edit made on the page it was typed on)
         if on and self.audio_page_open():
             self.set_audio_page(False)
         self.retouch_open = on
@@ -4619,6 +4632,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return
         anchor = self.timeline.marker_rect(mid)
         anchor = (self.timeline, anchor) if anchor is not None else None
+        if action == "rename" and self.page_rules.refuse():
+            return
         if action == "rename":
             name, ok = inplace.ask_name(self, m["name"], anchor)
             if ok:
