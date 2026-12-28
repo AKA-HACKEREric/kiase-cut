@@ -248,6 +248,31 @@ class Drawn(unittest.TestCase):
         self.assertEqual(rows_of(v, "a").tolist(), rows_of(view_of(made(box("a", x=EASED))), "a").tolist())
 
 
+class Camera(unittest.TestCase):
+    """A level is a scene when the renderers draw it as one."""
+
+    def test_as_the_renderer_has_it(self):
+        for cam in (None, {"on": False}, {"on": True}, {"on": keys((0, True), (S // 2, False), (S, True))}, "object"):
+            for grouped in (False, True):
+                clips = [box("a", x=EASED), box("b")]
+                if cam == "object":
+                    clips.append(dict(box("cam", S, S), camera={"fov": 40.0}))
+                p = made(*clips)
+                holder = edit.make_group(p, p, [c["id"] for c in clips]) if grouped else p
+                if isinstance(cam, dict):
+                    holder["camera"] = cam
+                v = view_of(p)
+                tr = motiontrail.Trails(v)
+                for n in range(3):
+                    tr.fill({"a"}, n)
+                r, scene = render.Renderer(None), render.Renderer.draw_scene
+                for f in (0, 10, 20, 40):
+                    drawn = []
+                    with mock.patch.object(render.Renderer, "draw_scene", lambda me, *a: (drawn.append(1), scene(me, *a))):
+                        r.render(v, f, W, H)
+                    self.assertEqual(tr.in_scene("a", f), bool(drawn), (cam, grouped, f))
+
+
 class Still(unittest.TestCase):
     def test_no_way(self):
         moving = {"rotation": keys((0, 0.0), (S, 90.0)), "opacity": keys((0, 0.0), (S, 1.0))}
@@ -481,20 +506,192 @@ class Window(unittest.TestCase):
             self.assertAlmostEqual(self.line("a")[0].at(0).y(), H / 2 - 0.25 * H / 2)
             self.win.do_undo()
 
-    def test_a_dragged_value_leaves_it_until_it_is_let_go(self):
-        self.go(45)
-        self.select("a")
-        shapes = self.trail.shapes
-        self.win.preview.paramsLive.emit("a", "transform", {"x": 0.9})
+    # -- while something is dragged
+    def ways(self):
+        """What is drawn, as numbers."""
+        return {cid: ([([(q.x(), q.y()) for q in line], [(t.x1(), t.y1(), t.x2(), t.y2()) for t in across]) for line, across in runs],
+                      [(q.x(), q.y()) for q in dots]) for cid, (runs, dots) in self.trail.shapes.items()}
+
+    def dragged(self, frame, ids, live, let_go, *more):
+        """The ways drawn before a drag, while it is held and once it is let go: live() and let_go() do it, more: values to go through first."""
+        self.go(frame)
+        self.select(*ids)
+        before = self.ways()
+        for step in (*more, None):
+            live(step)
         self.settle()
         self.assertTrue(self.win.sync.holds.values)
-        self.assertEqual(self.trail.shapes, shapes)
-        self.win.preview.paramsCommitted.emit("a", "transform", {"x": 0.9})
+        self.assertTrue(self.trail.trails.over)
+        held = self.ways()
+        let_go()
         self.settle()
-        line, _across, dots = self.line("a")
-        self.assertAlmostEqual(line.at(45).x(), W / 2 + 0.9 * W / 2, delta=0.01)
-        self.assertEqual(len(dots), 3)
+        self.assertFalse(self.win.sync.holds.values)
+        self.assertIsNone(self.trail.trails.over)
+        after = self.ways()
         self.win.do_undo()
+        self.settle()
+        self.assertEqual(self.ways(), before)
+        self.assertEqual(held.keys(), after.keys())
+        for cid in held:                                               # (point by point, ticks and dots too)
+            self.assertEqual(held[cid], after[cid], cid)
+        return before, held
+
+    def drag_one(self, frame, cid, group="transform", ids=None, **values):
+        pv = self.win.preview
+        return self.dragged(frame, ids or (cid,), lambda step: pv.paramsLive.emit(cid, group, values if step is None else step),
+                            lambda: pv.paramsCommitted.emit(cid, group, values), {k: v / 2 for k, v in values.items()})
+
+    def drag_moves(self, frame, ids, moves):
+        pv = self.win.preview
+        return self.dragged(frame, ids, lambda _step: pv.movesLive.emit(moves), lambda: pv.movesCommitted.emit(moves))
+
+    def edit(self, fn):
+        self.win.apply("x", fn)
+        self.addCleanup(self.win.do_undo)
+        self.settle()
+
+    def test_dragged_between_two_keys(self):
+        before, held = self.drag_one(45, "a", x=0.9, y=0.3)
+        self.assertEqual((len(before["a"][1]), len(held["a"][1])), (2, 3))        # (a key more, at the playhead)
+        self.assertEqual(before["a"][0][0][0][:31], [(x, y + 0.3 * H / 2) for x, y in held["a"][0][0][0][:31]])
+
+    def test_dragged_at_a_key(self):
+        before, held = self.drag_one(30, "a", x=0.2)
+        self.assertEqual((len(before["a"][1]), len(held["a"][1])), (2, 2))
+        self.assertEqual(held["a"][1][1][0], W / 2 + 0.2 * W / 2)
+
+    def test_several_dragged(self):
+        before, held = self.drag_moves(45, ("a", "b", "still"), {"a": {"x": 0.3, "y": 0.1}, "b": {"x": -0.2, "y": 0.5}})
+        self.assertEqual(set(held), {"a", "b"})
+        self.assertNotEqual(before["b"], held["b"])
+
+    def test_a_parent_dragged_takes_its_children_along(self):
+        self.edit(lambda level: parenting.bind(level["tracks"], "still", "a", 0, W, H))
+        before, held = self.drag_one(45, "a", ids=("a", "still"), x=0.1, y=-0.4)
+        self.assertEqual(set(held), {"a", "still"})
+        self.assertNotEqual(before["still"], held["still"])
+        before, held = self.drag_one(45, "still", x=0.4)               # (the child by itself: its parent goes as it went)
+        self.assertNotEqual(before["still"], held["still"])
+
+    def test_a_path_dragged_takes_along_what_follows_it(self):
+        def prep(level):
+            path = edit.find(level, "b")[1]
+            path["asset"], _at = assets.path_params([{"nodes": [[0, 0, 0, 0, 0, 0], [300, 0, 0, 0, 0, 0]], "closed": False}])
+            edit.set_path_follow(level, "a", "b")
+            edit.find(level, "a")[1]["transform"].update(x=0.0, path_progress=keys((0, 0.0), (4 * S, 1.0)))
+        self.edit(prep)
+        before, held = self.drag_one(45, "b", ids=("b", "a"), y=0.8)
+        self.assertNotEqual(before["a"], held["a"])
+        self.drag_one(45, "a", path_progress=0.9)                      # (slid along it)
+
+    def test_in_a_group_that_is_dragged(self):
+        made = []
+
+        def prep(level):
+            g = edit.make_group(level, level, ["a", "still"])
+            g["transform"].update(x=keys((0, 0.0), (3 * S, 0.4)), rotation=20.0)
+            made.append(g["id"])
+        self.edit(prep)
+        gid, = made
+        before, held = self.drag_one(45, gid, ids=(gid, "a"), x=-0.3)
+        self.assertEqual(set(held), {gid, "a"})
+        self.assertNotEqual(before["a"], held["a"])
+        self.drag_one(45, "a", x=0.5)                                  # (and what is in it)
+
+    def test_given_up_it_is_as_it_was(self):
+        self.go(45)
+        self.select("a")
+        before = self.ways()
+        self.win.preview.paramsLive.emit("a", "transform", {"x": 0.9})
+        self.settle()
+        self.assertNotEqual(self.ways(), before)
+        self.win.cancel_live("preview")
+        self.settle()
+        self.assertEqual(self.ways(), before)
+
+    def test_what_a_drag_costs_the_interface(self):
+        n = 40
+        self.go(45)
+        self.select("a", "b")
+        was, trail, pv = self.trail.trails, self.trail, self.win.preview
+        jobs, threads, fill = [], set(), motiontrail.Trails.fill
+        interface = threading.main_thread()
+        counted = {}
+
+        def count(name, fn):
+            def got(*a, **k):
+                if threading.current_thread() is interface:
+                    counted[name] = counted.get(name, 0) + 1
+                return fn(*a, **k)
+            return got
+
+        def slow(me, ids, part):
+            threads.add(threading.current_thread())
+            time.sleep(0.005)
+            return fill(me, ids, part)
+        work = trail.worker.work
+        with mock.patch.object(motiontrail.Trails, "fill", slow), \
+                mock.patch.object(trail.worker, "work", lambda *job: (jobs.append(job[0]), work(*job))), \
+                mock.patch.object(edit.History, "private_copy", count("copy of the project", edit.History.private_copy)), \
+                mock.patch.object(type(self.win), "snapshot", count("snapshot", type(self.win).snapshot)), \
+                mock.patch.object(motiontrail, "goes_by", count("goes_by", motiontrail.goes_by)), \
+                mock.patch.object(motiontrail, "own_piece", count("own_piece", motiontrail.own_piece)), \
+                mock.patch.object(motiontrail, "laid_over", count("laid_over", motiontrail.laid_over)), \
+                mock.patch.object(trail, "_as_held", count("as held", trail._as_held)), \
+                mock.patch.object(motion_trail, "Piece", count("piece", motion_trail.Piece)):
+            seen = set()
+            for i in range(n):
+                pv.paramsLive.emit("a", "transform", {"x": 0.9 - i / 100})
+                pv.repaint()
+                self.wait(0.01)
+                seen.add(id(trail.shapes["a"]))
+            self.addCleanup(self.win.cancel_live, "preview")
+            during = len(jobs)
+            pieces = counted.get("piece", 0)
+            self.settle()
+        self.assertGreater(len(seen), 3)                               # (it goes along: it does not wait for the mouse to rest)
+        self.assertLess(during, n)                                     # (those in between are dropped)
+        self.assertLessEqual(pieces, during * 10 + 10)                 # (10 parts are shown: made once for each way that was done, of a alone)
+        self.assertNotIn(interface, threads)
+        self.assertEqual(counted["copy of the project"], n)            # (the player's own, one a move: none more)
+        self.assertEqual(counted["snapshot"], n)
+        self.assertEqual((counted["goes_by"], counted["own_piece"]), (1, 1))      # (once a drag, of the one clip)
+        self.assertLessEqual(counted["as held"], 2 * n)
+        self.assertNotIn("laid_over", counted)
+        self.assertEqual(trail.trails.touched, {"a"})
+        for key, rows in was.parts.items():                            # (the one that is not dragged is not worked out again)
+            if key[0] == "b":
+                self.assertIs(trail.trails.parts[key], rows)
+
+    # -- 3D
+    def test_seen_through_a_camera_there_is_none(self):
+        self.go(45)
+        self.select("a")
+        self.assertIn("a", self.trail.shapes)
+        cam = dict(box("cam", dur=20 * S), camera={"fov": 40.0})
+        cam["transform"].update(z=-3.0, x=keys((0, 0.0), (S, 0.5)))
+        for name, change in (("the level's", lambda level: level.update(camera={"on": True})),
+                             ("switched on by a key", lambda level: level.update(camera={"on": keys((0, False), (S, True))})),
+                             ("an object", lambda level: level["tracks"].append({"id": "tc", "kind": "video", "name": "v", "clips": [cam]}))):
+            with self.subTest(name):
+                self.win.apply("x", change)
+                self.settle()
+                self.assertEqual(self.trail.shapes, {})
+                with_, without = self.bare()
+                self.assertEqual(with_, without)
+                self.win.preview.paramsLive.emit("a", "transform", {"x": 0.9})    # (nor while it is dragged)
+                self.settle()
+                self.assertEqual(self.trail.shapes, {})
+                self.win.cancel_live("preview")
+                self.win.do_undo()                                     # (without it the way is back)
+                self.settle()
+                self.assertIn("a", self.trail.shapes)
+
+    def test_a_camera_that_is_off_changes_nothing(self):
+        self.edit(lambda level: level.update(camera={"on": False}))
+        self.go(45)
+        self.select("a")
+        self.assertIn("a", self.trail.shapes)
 
     def test_asked_for_once_while_it_is_worked_out(self):
         go_on = threading.Event()

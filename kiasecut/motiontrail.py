@@ -4,17 +4,22 @@ its way through (ui/motion_trail.py). For looking only: no picture, export or OB
 A place is worked out as the renderers work it out, from the very view they are given (its followers and children already placed by
 pathfollow.resolve), with their own steps: propexpr.at (expressions, LFOs, links), project.stepped (降低幀數, 凍結), and for a clip inside
 groups render.group_content (自動排版), project.anchored (中心點跟隨最下層物件), project.source_time (變速) and canvasgeo.group_xf, group by
-group. What moves the picture round its 位置 - a turn about its pivot, a camera, a transition - is not in it.
+group. What moves the picture round its 位置 - a turn about its pivot, a transition - is not in it. A level seen through a camera
+(render.level_camera, as the renderers ask) has no way at all: the canvas's frames do not go by the perspective either.
+
+While a value is dragged the view has it at every time (liveedit.Holds.apply) and what follows it is placed by that: goes_by() says which
+clips that touches, and Trails(view, over) puts those as the edit will make them into a view of its own and places them again.
 
 The frames are the project's (play_fps), not the editor's finer ones (時間線精度). They are worked out half a second at a time (parts) and
 kept while the view is the same object: a view is never written into once it is handed to the player."""
+import copy
 from array import array
 
 import numpy as np
 from PySide6.QtCore import QPointF
 from PySide6.QtGui import QTransform
 
-from . import camera, canvasgeo, curves, layoutrun, layoutslide, project, propexpr, rack, render, textvars
+from . import camera, canvasgeo, curves, layoutrun, layoutslide, pathfollow, project, propexpr, rack, render, textvars
 
 US = 1_000_000
 PART_S = 0.5                    # how long a part is
@@ -22,6 +27,7 @@ KEPT = 400_000                  # frames kept, of all clips together (24 bytes e
 SAME_PX = 1e-6                  # places nearer than this are one (the groups' transforms are not exact to the last digit)
 SLACK_US = 2                    # a keyframe this near a frame is on it (starts and keys are whole us)
 NOWHERE = (float("nan"),) * 3
+IN_SCENE = (float("nan"), float("nan"), float("inf"))       # a frame at which a level it is in is seen through a camera
 
 
 def can_move(c):
@@ -45,11 +51,79 @@ def key_times(c):
     return sorted({k[0] for name in ("x", "y", "lay_x", "lay_y") if curves.is_animated(tf.get(name)) for k in tf[name]["keys"]})
 
 
+# -- while something is dragged ------------------------------------------------------------------------------------------------
+def follows(c):
+    """The ids of what clip c's place is worked out from (pathfollow, parenting)."""
+    return [k for k in (c.get("parent"), (c.get("transform") or {}).get("path_id"), (c.get("text") or {}).get("on_path")) if k]
+
+
+def goes_by(tracks, ids):
+    """({clip id: the ids of all that its place goes by, itself too} of clips ids, {id: clip}) in a level as the project has it: what it
+    follows, the groups it is in, and in a group that places its clips by each other (自動排版, 中心點跟隨最下層物件) those."""
+    clips, above, inside = {}, {}, {}
+
+    def walk(tracks, groups):
+        for track in tracks:
+            for c in track["clips"]:
+                clips[c["id"]], above[c["id"]] = c, groups
+                if project.is_group(c):
+                    walk(c["tracks"], (*groups, c["id"]))
+                    if layoutrun.on(c.get("compound")) or project.group_anchor(c):
+                        inside[c["id"]] = [k["id"] for track in project.all_tracks(c["tracks"]) for k in track["clips"]]
+    walk(tracks, ())
+    out = {}
+    for cid in ids:
+        got, todo = set(), [cid]
+        while todo:
+            k = todo.pop()
+            if k in got or k not in clips:
+                continue
+            got.add(k)
+            todo += [*follows(clips[k]), *above[k], *(j for g in above[k] for j in inside.get(g, ()))]
+        out[cid] = got
+    return out, clips
+
+
+def own_piece(c):
+    """What of clip c, as the project has it, its place is worked out from, copied for another thread: laid over the view's copy of it."""
+    out = {"transform": copy.deepcopy(c.get("transform")), "expr": copy.deepcopy(c.get("expr")), "parent": c.get("parent")}
+    if (c.get("text") or {}).get("on_path"):
+        out["text"] = dict(c["text"])
+    return out
+
+
+def laid_over(view, over):
+    """view with the clips of over ({clip id: fields}, own_piece's) as those have them, and placed again (pathfollow.resolve): new lists and
+    clips along the way to them, everything else the view's own."""
+    def walk(tracks):
+        out = []
+        for track in tracks:
+            clips = []
+            for c in track["clips"]:
+                new = c
+                if project.is_group(c):
+                    inner = walk(c["tracks"])
+                    if inner is not c["tracks"]:
+                        new = dict(c, tracks=inner)
+                if c["id"] in over:
+                    new = {k: v for k, v in new.items() if k not in ("_bound", "expr", "parent")}
+                    new.update((k, dict(v) if k in ("transform", "expr", "text") else v) for k, v in over[c["id"]].items() if v is not None)
+                clips.append(new)
+            out.append(dict(track, clips=clips) if any(a is not b for a, b in zip(clips, track["clips"])) else track)
+        return out if any(a is not b for a, b in zip(out, tracks)) else tracks
+    out = dict(view, tracks=walk(view["tracks"]))
+    pathfollow.resolve(out)
+    return out
+
+
 class Trails:
     """The places of the clips of one view."""
 
-    def __init__(self, view):
-        self.view = view
+    def __init__(self, view, over=None):
+        """over: {clip id: fields} laid over the view first (laid_over; on the working thread)."""
+        self.source, self.over = view, over
+        self.view = view                   # (what the places are worked out from)
+        self.keys = {}                     # {clip id: key_times} (the interface's)
         self.fps = float(view.get("play_fps") or view["fps"])
         self.frames = max(1, round((view.get("duration_us") or 0) * self.fps / US))
         self.step = max(1, round(self.fps * PART_S))       # frames in a part
@@ -57,14 +131,19 @@ class Trails:
         self.layouts = layoutslide.Kept()
         self.parts = {}                    # (clip id, part number) -> its frames' x, y (canvas px) and the clip's own time (us), one after another
         self.still = set()                 # the clips (their ids) that never move, or have no place: nothing is kept of them
+        self.stamp, self.touched = None, set()       # (the interface's: the project it is of, the clips a drag touches)
         self.failed = False                # an error stopped the work: it is not begun again for this view
         self.worked = 0                    # frames worked out so far, of all clips together
+        self.scenes = {}                   # {the way to a level: whether it has a 相機 object}
         self._ways = None                  # {clip id: [(its track's number, its number in it)], the outermost group first}
 
     # -- which frames --------------------------------------------------------------------------------------------------
+    def frame(self, t_us):
+        return min(max(0, round(t_us * self.fps / US)), self.frames - 1)
+
     def window(self, t_us, seconds):
         """(first, last) frame shown when the playhead is at t_us: `seconds` either side of it."""
-        at, reach = min(max(0, round(t_us * self.fps / US)), self.frames - 1), max(1, round(seconds * self.fps))
+        at, reach = self.frame(t_us), max(1, round(seconds * self.fps))
         return max(0, at - reach), min(self.frames - 1, at + reach)
 
     def parts_of(self, lo, hi):
@@ -81,6 +160,10 @@ class Trails:
         parts = self.parts_of(lo, hi)
         rows = np.concatenate([np.frombuffer(self.parts[cid, n]) for n in parts]).reshape(-1, 3)
         return rows[lo - parts[0] * self.step:][:hi - lo + 1]
+
+    def in_scene(self, cid, f):
+        """Whether clip cid is seen through a camera at frame f (worked out already)."""
+        return cid not in self.still and bool(np.isinf(self.points(cid, f, f)[0, 2]))
 
     # -- working them out (on a thread of its own) ----------------------------------------------------------------------
     def fill(self, ids, n):
@@ -120,6 +203,8 @@ class Trails:
     def _way(self, cid):
         """Where clip cid is in the view, or None when it is not there, has no place or never moves."""
         if self._ways is None:
+            if self.over:
+                self.view = laid_over(self.view, self.over)
             self._ways = {}
             self.level = project.level_tracks(self.view)
             self._walk(self.view["tracks"], (), True)
@@ -135,11 +220,13 @@ class Trails:
                     self._walk(c["tracks"], here, holds and _holds(c, True))
 
     def place(self, way, t_us, names):
-        """(x, y, its own time) of the clip at `way` when the level is at t_us, or None when it does not show then."""
+        """(x, y, its own time) of the clip at `way` when the level is at t_us, IN_SCENE, or None when it does not show then."""
         view = self.view
         W, H, fps = view["width"], view["height"], view["fps"]
         tracks, group, xf = view["tracks"], None, None
         for depth, (i, j) in enumerate(way):
+            if self._through_a_camera((view if group is None else group).get("camera"), tracks, way[:depth], t_us, names):
+                return IN_SCENE
             track = tracks[i]
             c = track["clips"][j]
             if track["kind"] == "audio" or not project.visible(track, self.level) or not render.on_frame(c, t_us, fps):
@@ -163,6 +250,14 @@ class Trails:
             tracks = group["tracks"]
 
 
+    def _through_a_camera(self, cam, tracks, way, t_us, names):
+        """Whether the renderers draw the level at `way` through a camera at its time t_us."""
+        scene = self.scenes.get(way)
+        if scene is None:
+            scene = self.scenes[way] = camera.has_clips(tracks)
+        return camera.on(render.level_camera(cam, tracks, self.view["fps"], t_us, self.level, names, scene), t_us)
+
+
 def moves(rows):
     """Whether rows (Trails.points) are not all one place."""
     seen = rows[~np.isnan(rows[:, 0]), :2]
@@ -173,7 +268,7 @@ def key_places(rows, times):
     """[(which row, x, y)] of rows (Trails.points) where the clip's own time is one of `times`; between two frames: on the line from one to
     the other, the row a fraction. (A clip in a group that plays backwards, or holds, is at one of them more than once, or for a while.)"""
     out = []
-    t = rows[:, 2]
+    t = np.where(np.isnan(rows[:, 0]), np.nan, rows[:, 2])
     if not len(times) or np.isnan(t).all():
         return out
     lo, hi = np.nanmin(t) - SLACK_US, np.nanmax(t) + SLACK_US
