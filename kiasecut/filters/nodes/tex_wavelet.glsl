@@ -62,7 +62,8 @@ float wavelet(vec2 p, int ch) {
 float sparse(vec2 p, int s) {
     ivec2 i = ivec2(floor(p));
     float sum = 0.0;
-    int n = int(ceil(density));
+    float many = min(density, 16.0);                  // (never past the parameter's 16: a linked number can be infinite)
+    int n = int(ceil(many));
     for (int y = -1; y <= 1; y++)
         for (int x = -1; x <= 1; x++) {
             ivec2 c = i + ivec2(x, y);
@@ -70,12 +71,12 @@ float sparse(vec2 p, int s) {
                 vec4 h = hash4(ivec4(c, s, k));
                 float r = length(p - vec2(c) - h.xy);
                 if (r < 1.0) {
-                    float w = k < n - 1 ? 1.0 : clamp(density - float(n - 1), 0.0, 1.0);
+                    float w = k < n - 1 ? 1.0 : clamp(many - float(n - 1), 0.0, 1.0);
                     sum += w * (h.z < 0.5 ? -1.0 : 1.0) * (0.5 + 0.5 * cos(3.14159265359 * r));
                 }
             }
         }
-    return sum / sqrt(density) * 0.5;
+    return sum / sqrt(many) * 0.5;
 }
 
 float noise(vec2 p, int s, int ch) {

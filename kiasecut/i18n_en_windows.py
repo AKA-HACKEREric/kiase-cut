@@ -1132,6 +1132,7 @@ TEXTS = {
     "編碼（x264 / CPU）": "Encoding (x264 / CPU)",
     "匯出失敗": "Export failed",
     "沒有寫出檔案：{out}": "No file was written: {out}",
+    "MLT 沒有把檔案寫完：{out}": "MLT did not finish writing the file: {out}",
     "有檔案讀不到": "Files cannot be read",
     "這次匯出用到的檔案有 {n} 個讀不到。仍然匯出的話，下面這幾段會是空的：": "{n} of the files this export uses cannot be read. If you export anyway, these parts will be empty:",
     "仍然匯出": "Export anyway",

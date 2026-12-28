@@ -71,6 +71,7 @@ class Param:
         self.step = None                         # @step: how much one step of the number box is (None: by the size of the range)
         self.px = None                           # @px: the number is a length in px - "canvas" (canvas px) or "1080" (px of a 1080-high
                                                  # canvas) - that 解析度… (edit.resize_compound) scales with the content; None: it is not
+        self.kept = False                        # a node keeps it and never shows a row for it (what a drag on the preview wrote): nothing links to it
 
     def __repr__(self):
         return f"Param({self.name}, {self.type}, {self.default})"
@@ -887,12 +888,49 @@ def label(ref):
 
 
 def menu_index(p, v):
-    """Index of choice v of menu parameter p (a choice that is not there: the default's)."""
+    """Index of choice v of menu parameter p (a choice that is not there, or what is not a number: the default's). A number past
+    the ends is the first or the last, an infinite one too."""
     if isinstance(v, str) and v in p.items:
         return p.items.index(v)
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return min(max(int(round(v)), 0), len(p.items) - 1)
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v:
+        return int(round(min(max(v, 0), len(p.items) - 1)))         # (kept inside first: an infinite number cannot be rounded)
     return p.items.index(p.default) if p.default in p.items else 0          # (no usable default: the first choice)
+
+
+INT_LEAST, INT_MOST = -2 ** 31, 2 ** 31 - 1      # the whole numbers a shader holds
+
+
+def past_all(p, v):
+    """What whole-number parameter p is for v, a number no whole number stands for: the largest it goes to for plus infinity, the
+    smallest for minus infinity (no further than a shader's whole numbers: a user's filter may say `inf`), its default for what is
+    not a number."""
+    if v != v:
+        return int(round(p.default))
+    if v > 0:
+        return math.floor(p.hi) if p.hi <= INT_MOST else INT_MOST          # (a range that is not a number: the shader's too)
+    return math.ceil(p.lo) if p.lo >= INT_LEAST else INT_LEAST
+
+
+def whole_uniform(p, v):
+    """v as the shader's whole number for parameter p. One its 32 bits do not hold is as an infinite one (past_all); any other
+    stays, past the parameter's range too."""
+    n = int(round(v)) if math.isfinite(v) else None
+    return n if n is not None and INT_LEAST <= n <= INT_MOST else past_all(p, v)
+
+
+def finite(p, v):
+    """What parameter p (a number, or two or three of them: a list) is for v, for what cannot draw an infinite number or one that is not a
+    number: the largest it goes to, the smallest or its default, each of several numbers by itself. Any other number stays, past the
+    parameter's range too."""
+    if p.type in ("vec2", "vec3"):
+        return [_finite(x, d, p.lo, p.hi) for x, d in zip(v, p.default)]
+    if p.type == "int":
+        return v if math.isfinite(v) else past_all(p, v)
+    return _finite(v, p.default, p.lo, p.hi)
+
+
+def _finite(v, default, lo, hi):
+    return v if math.isfinite(v) else default if v != v else hi if v > 0 else lo
 
 
 GRADIENT_N = 32                  # most colour stops a gradient parameter has (Blender's colour ramp has as many)
@@ -1038,7 +1076,7 @@ def uniform_value(p, stored, t):
     if p.type == "float":
         return float(v)
     if p.type == "int":
-        return int(round(v))
+        return whole_uniform(p, v)
     if p.type == "bool":
         return bool(v)
     if p.type == "color":
@@ -1518,6 +1556,16 @@ class Prog:
                 self[name].value = v
                 self.last[name] = key
 
+    def put_array(self, name, v, width=1):
+        """put() for an array: v its numbers, one after the other, width of them to an element. Only as many as the program holds are
+        given to it: a driver may cut an array after the last element the shader reads (Mesa keeps 65 of a curve's 128 where only
+        its middle is read), and moderngl takes no other length."""
+        key = tuple(v)
+        if name in self.names and self.last.get(name, _UNSET) != key:
+            u = self[name]
+            u.write(np.array(key[:u.array_length * width], "f4").tobytes())
+            self.last[name] = key
+
     def forget(self, name):
         self.last.pop(name, None)
 
@@ -1808,9 +1856,8 @@ class Engine:
             for p in d.params:
                 if p.type == "gradient" and p.name in values:
                     pos, col, n = values[p.name]
-                    for u, v in ((p.name + "_p", np.array(pos, "f4")), (p.name + "_c", np.array(col, "f4"))):
-                        if u in prog:
-                            prog[u].write(v.tobytes())
+                    prog.put_array(p.name + "_p", pos)
+                    prog.put_array(p.name + "_c", col, 4)
                     prog.put(p.name + "_n", n)
                 elif p.type == "lut":
                     tex, table = self.lut_texture(values.get(p.name) or "")
@@ -1821,6 +1868,8 @@ class Engine:
                         prog.put(p.name + "_lo_", table.lo)
                         prog.put(p.name + "_hi_", table.hi)
                         prog.put(p.name + "_n_", float(table.size))
+                elif p.type == "curve" and p.name in values:
+                    prog.put_array(p.name, values[p.name])
                 elif p.name in values:
                     prog.put(p.name, values[p.name])
             prog.put("source", 0)

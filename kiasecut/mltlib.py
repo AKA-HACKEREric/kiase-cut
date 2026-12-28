@@ -132,6 +132,12 @@ class Profile(C.Structure):
                 ("colorspace", C.c_int), ("is_explicit", C.c_int)]
 
 
+class EventData(C.Structure):
+    """mlt_event_data: a union of an int and a pointer in a struct (ctypes takes no union by value; the pointer alone is passed the same way)."""
+    _fields_ = [("p", C.c_void_p)]
+
+
+LISTENER = C.CFUNCTYPE(None, P, P, EventData)          # mlt_listener: (the object, the listener's data, the event's)
 IMAGE_RGBA = 2          # mlt_image_rgba
 AUDIO_S16 = 1           # mlt_audio_s16
 
@@ -182,6 +188,8 @@ class Mlt:
         self.consumer_stop = fn("mlt_consumer_stop", C.c_int, P)
         self.consumer_is_stopped = fn("mlt_consumer_is_stopped", C.c_int, P)
         self.consumer_close = fn("mlt_consumer_close", None, P)
+        self.events_listen = fn("mlt_events_listen", P, P, P, C.c_char_p, LISTENER)
+        self.event_block = fn("mlt_event_block", None, P)
         if not self.factory_init(loc["repository"].encode() if loc["repository"] else None):
             raise RuntimeError("mlt_factory_init failed")
 

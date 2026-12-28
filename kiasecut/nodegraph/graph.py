@@ -459,6 +459,7 @@ def _dash_params():
 def _hidden(p):
     """Parameter p that a node keeps but never shows a row for (what a drag on the preview wrote)."""
     p.show = [("edits", False, ["\x00"])]
+    p.kept = True
     return p
 
 
@@ -1108,8 +1109,8 @@ EXPOSE = "expose."
 
 def has_socket(p):
     """Whether parameter p can be fed by a link: a picture (a number or colour) or a bound effect parameter (all that a
-    curve or a gradient takes) - not a LUT's file, which is only picked."""
-    return p.type != "lut"
+    curve or a gradient takes) - not a LUT's file, which is only picked, nor what the node keeps to itself."""
+    return p.type != "lut" and not p.kept
 
 
 def expose_key(name):

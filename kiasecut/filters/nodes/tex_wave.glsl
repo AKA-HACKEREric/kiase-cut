@@ -819,7 +819,8 @@ vec4 effect(vec2 uv) {
     vec4 c;
     float f;
     node_tex_wave(vector_in(uv), num(has_input_in_scale(), input_in_scale(uv), tex_scale), num(has_input_in_distortion(), input_in_distortion(uv), distortion),
-                  num(has_input_in_detail(), input_in_detail(uv), detail), num(has_input_in_dscale(), input_in_dscale(uv), detail_scale),
+                  min(num(has_input_in_detail(), input_in_detail(uv), detail), 15.0),      // (as many layers as the parameter goes to: a linked number can be infinite)
+                  num(has_input_in_dscale(), input_in_dscale(uv), detail_scale),
                   num(has_input_in_droughness(), input_in_droughness(uv), detail_roughness), num(has_input_in_phase(), input_in_phase(uv), phase),
                   float(wave_type), float(bands_dir), float(rings_dir), float(wave_profile), c, f);
     return output_index == 1 ? grey(f) : c;
