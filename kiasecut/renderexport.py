@@ -235,11 +235,15 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
             temps += [w for _, w in stem_wavs]
         if fmt.has_video:
             sounds = ([("混音", wav)] if wav else []) + (stem_wavs if multitrack else [])
-            stage(tr("繪製與編碼畫面"))
-            errors = _pictures(view, out, fmt, bool(spec.get("alpha")) and fmt.can_alpha, size, fps, first, last,
-                               opts, sounds, progress, cancelled, os.path.join(cache, "export-profile.log"), cache,
-                               on_picture)
-            encoder = formats.encoder_name(fmt, size)
+            card = formats.on_card(fmt, size)
+
+            def encode(on_card):
+                stage(tr("繪製與編碼畫面") if on_card or not card else tr("顯示卡編碼失敗，改用 {encoder} 重新編碼").format(encoder=formats.encoder_name(fmt, size, False)))
+                return _pictures(view, out, fmt, bool(spec.get("alpha")) and fmt.can_alpha, size, fps, first, last,
+                                 opts, sounds, progress, cancelled, os.path.join(cache, "export-profile.log"), cache,
+                                 on_picture, on_card)
+            errors, on_card = gpu.card_first(card, encode, lambda exc: isinstance(exc, NotEncoded) and formats.on_cpu(fmt))
+            encoder = formats.encoder_name(fmt, size, on_card)
         else:
             stage(tr("編碼聲音"))
             _run([ffmpeg, "-y", "-v", "error", "-i", wav, *formats.audio_args(fmt.audio), out])
@@ -465,10 +469,14 @@ class SidePicture:
         self.thread.join(20)
 
 
+class NotEncoded(RuntimeError):
+    """ffmpeg did not make the file of the pictures it was given."""
+
+
 def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progress, cancelled, log=None, cache=None,
-              on_picture=None):
+              on_picture=None, card=True):
     """Draw frames first..last and pipe them to ffmpeg with the sound streams sounds
-    [(title, WAV path)], encoded as fmt; the clips the renderer could not draw."""
+    [(title, WAV path)], encoded as fmt (card False: not by the card); the clips the renderer could not draw."""
     W, H = size
     total = last - first + 1
     video = _Video(fps, W, H)
@@ -497,7 +505,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
         target = os.path.join(folder, os.path.basename(folder) + "_%05d.png")
     container = ["-movflags", "+faststart"] if fmt.ext in (".mp4", ".mov") else []
     cmd = [find_ffmpeg(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}",
-           "-r", f"{fps:g}", "-i", "-", *inputs, *maps, *formats.video_args(fmt, opts, (W, H), alpha), *audio,
+           "-r", f"{fps:g}", "-i", "-", *inputs, *maps, *formats.video_args(fmt, opts, (W, H), alpha, card), *audio,
            *container, target]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
     frames = queue.Queue(maxsize=3)        # drawn, not yet written (None: no more)
@@ -545,7 +553,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
             proc.stdin.close()
         err = proc.stderr.read().decode(errors="replace")
         if proc.wait() != 0 or broke:
-            raise RuntimeError(tr("ffmpeg：{v}").format(v=err.strip()[-400:] or broke[0]))
+            raise NotEncoded(tr("ffmpeg：{v}").format(v=err.strip()[-400:] or broke[0]))
     except Exception:
         proc.kill()
         if writer.is_alive():

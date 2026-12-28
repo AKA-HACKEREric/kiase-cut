@@ -301,27 +301,22 @@ class ExportWindow:
                 side.stop()
 
         def mlt_encode(xml, enc, progress):
-            for attempt in ([enc] if enc else []) + [None]:          # NVENC first; x264 if it fails
-                check()
-                stage(tr("編碼（NVENC / GPU）") if attempt else tr("編碼（x264 / CPU）"))
+            def encode(on_card):
+                stage(tr("編碼（NVENC / GPU）") if on_card else tr("編碼（x264 / CPU）"))
                 eng = EngineClient(16, 16)        # its own process; the preview stays usable
                 running["engine"] = eng
                 try:
                     check()                       # (取消 while the engine was starting)
-                    r = eng.export(xml, target[0], progress, threads=os.cpu_count() or 4,
-                                   **{"in": first, "out": last}, **dict(opts, **(attempt or {})))
-                except unread.Unread:             # (x264 reads no more than NVENC)
-                    raise
-                except RuntimeError:
-                    check()                       # a killed engine is a 取消, not a reason to try x264
-                    if attempt is None:
-                        raise
-                    continue
+                    return eng.export(xml, target[0], progress, threads=os.cpu_count() or 4,
+                                      **{"in": first, "out": last}, **dict(opts, **(enc if on_card else {})))
                 finally:
                     running["engine"] = None
                     eng.close()
-                if attempt is None or (os.path.exists(target[0]) and os.path.getsize(target[0]) > 1024):
-                    return dict(r, encoder="NVENC (GPU)" if attempt else "x264 (CPU)")
+
+            # (x264 reads no more files than NVENC; a killed engine is a 取消, not a reason to try x264: check)
+            r, on_card = gpu.card_first(enc, encode, lambda exc: not isinstance(exc, unread.Unread), check,
+                                        lambda: os.path.exists(target[0]) and os.path.getsize(target[0]) > 1024)
+            return dict(r, encoder="NVENC (GPU)" if on_card else "x264 (CPU)")
 
         def failed(m):
             self.end_export()

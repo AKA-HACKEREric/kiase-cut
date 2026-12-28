@@ -120,18 +120,32 @@ def bt709(args):
     return [*args[:i], "-vf", how, *args[i:], *BT709]
 
 
-def video_args(fmt, opts, size, alpha):
-    """ffmpeg arguments that encode the picture (rgba frames in) as fmt; alpha: keep transparency."""
-    return bt709(_video_args(fmt, opts, size, alpha))
+def video_args(fmt, opts, size, alpha, card=True):
+    """ffmpeg arguments that encode the picture (rgba frames in) as fmt; alpha: keep transparency; card False: not with the card's encoder."""
+    return bt709(_video_args(fmt, opts, size, alpha, card))
 
 
-def _video_args(fmt, opts, size, alpha):
+def on_card(fmt, size):
+    """Whether the card's encoder makes the picture of fmt here (video_args)."""
+    return fmt.key in ON_CPU and gpu.nvenc_for(size, "h264" if fmt.key == "mp4_h264" else "hevc")
+
+
+def on_cpu(fmt):
+    """Whether this ffmpeg has the CPU's encoder of a format the card may make."""
+    have = encoders()
+    return have is None or ON_CPU[fmt.key] in have
+
+
+ON_CPU = {"mp4_h264": "libx264", "mp4_h265": "libx265"}
+
+
+def _video_args(fmt, opts, size, alpha, card=True):
     crf = int(opts.get("crf", 18))
     k = fmt.key
     if k == "mp4_h264":
-        return gpu.ffmpeg_video_args(opts, size)
+        return gpu.ffmpeg_video_args(opts, size, card)
     if k == "mp4_h265":
-        if gpu.nvenc_for(size, "hevc"):
+        if card and gpu.nvenc_for(size, "hevc"):
             return ["-c:v", "hevc_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", str(gpu.cq(crf) + 2),
                     "-b:v", "0", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"]
         return ["-c:v", "libx265", "-crf", str(crf + 4), "-preset", opts.get("preset", "medium"),
@@ -159,10 +173,10 @@ def _video_args(fmt, opts, size, alpha):
     raise ValueError(f"not a picture format: {k}")
 
 
-def encoder_name(fmt, size):
-    """For the export's report: which encoder made the picture."""
+def encoder_name(fmt, size, card=True):
+    """For the export's report: which encoder made the picture; card False: the card's did not."""
     if fmt.key == "mp4_h264":
-        return "NVENC (GPU)" if gpu.nvenc_for(size) else "x264 (CPU)"
+        return "NVENC (GPU)" if card and gpu.nvenc_for(size) else "x264 (CPU)"
     if fmt.key == "mp4_h265":
-        return "NVENC HEVC (GPU)" if gpu.nvenc_for(size, "hevc") else "x265 (CPU)"
+        return "NVENC HEVC (GPU)" if card and gpu.nvenc_for(size, "hevc") else "x265 (CPU)"
     return tr(fmt.label).split("（")[0].split(" (")[0]
