@@ -18,7 +18,7 @@ from PySide6.QtGui import QColor, QContextMenuEvent, QDragEnterEvent, QDropEvent
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QListWidget, QMenu, QMessageBox, QPushButton  # noqa: E402
 
-from kiasecut import assets, components, edit, layouts, project  # noqa: E402
+from kiasecut import assets, components, edit, layouts, project, userlib  # noqa: E402
 from kiasecut.ui import backtoclip  # noqa: E402
 from kiasecut.ui.layers import MEDIA_MIME, NAME, ROLE, LayerPanel, LayerRow  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
@@ -699,6 +699,8 @@ class ReadOnlyLayersTests(WindowTest):
         with mock.patch("kiasecut.ui.inplace.ask_name") as ask, mock.patch.object(win, "drop_files") as files:
             win.on_clip_action("rename", "u1")
             win.on_track_action("rename", "t1")
+            win.proj["markers"] = [{"id": "m1", "t_us": 0, "name": "m"}]
+            win.on_marker_action("rename", "m1")
             win.timeline.set_selection({"u1"}, "u1")
             win.layers.list.setFocus()
             win.do_rename()
@@ -1026,6 +1028,35 @@ class ReadOnlyLayersTests(WindowTest):
                     if win.proj:
                         self.assertEqual(self.drawn(win), {})
 
+    def test_a_path_is_put_in_before_a_picture_is_gone_into(self):
+        win = self.begin()
+        tl = win.proj["active_timeline"]
+        win.open_in_tab(tl)
+        self.drawing(win)
+        win.enter_scene(edit.find(win.container(), "u2")[1])
+        self.assertIsNone(win.preview.pen)
+        self.assertEqual((win.level_key(), self.drawn(win)), ("still", {tl: [3]}))
+
+    def test_a_path_never_goes_into_another_level(self):
+        """Even where the level changes without a word to the pen."""
+        win = self.begin()
+        self.drawing(win)
+        with mock.patch.object(win.page_rules, "leaving"):
+            win.open_in_tab("still")
+        win.preview._pen_finish()
+        self.assertEqual(self.drawn(win), {})
+
+    def test_a_tool_that_is_only_chosen_stays(self):
+        win = self.begin()
+        win.preview.shape_begin("shape.rect")
+        self.press(win, 0.2, 0.2)                                              # (begun, and given up)
+        win.preview.shape_end()
+        win.open_in_tab("still")
+        self.assertTrue(win.preview.pen_begin())
+        win.apply("改名", lambda level: edit.find(level, "b1")[1].update(name="other"))
+        self.assertIsNotNone(win.preview.pen)
+        win.preview.pen_end()
+
     def test_an_undo_that_keeps_the_level_keeps_the_path(self):
         win = self.begin()
         win.set_page(DRAW)
@@ -1045,11 +1076,12 @@ class ReadOnlyLayersTests(WindowTest):
                 win.open_in_tab("still")
                 clips = {k: len([1 for t in c["tracks"] for _ in t["clips"]]) for k, c in win.proj["compounds"].items()}
                 pv = win.preview
-                pv.shape_begin("rect") if tool == "shape" else pv.pencil_begin()
+                pv.shape_begin("shape.rect") if tool == "shape" else pv.pencil_begin()
                 self.press(win, 0.2, 0.2)
                 bar = win.statusBar()
                 with mock.patch.object(bar, "showMessage", wraps=bar.showMessage) as said:
                     win.open_in_tab("stillcomp")
+                self.assertIsNone(pv.shape_tool["a"] if tool == "shape" else pv.pencil["pts"])      # (nothing half drawn is shown there)
                 self.press(win, 0.8, 0.8, QEvent.MouseButtonRelease)
                 pv.shape_end()
                 pv.pencil_end()
@@ -1065,7 +1097,7 @@ class ReadOnlyLayersTests(WindowTest):
                     win.open_in_tab(ref)
                     pv = win.preview
                     pv.set_scene(win.preview_view(), 0, None)
-                    {"shape": lambda: pv.shape_begin("rect"), "pencil": pv.pencil_begin, "pen": pv.pen_begin}[tool]()
+                    {"shape": lambda: pv.shape_begin("shape.rect"), "pencil": pv.pencil_begin, "pen": pv.pen_begin}[tool]()
                     with mock.patch.object(win.page_rules, "say_refused") as said:
                         self.press(win, 0.3, 0.3)
                     self.assertEqual(said.called, not may)                     # (as the button goes down, not once it is drawn)
@@ -1087,6 +1119,7 @@ class ReadOnlyLayersTests(WindowTest):
         there = lambda: sorted(os.path.join(d, f) for top in (HOME, where) for d, _s, fs in os.walk(top) for f in fs)
         kept = lambda: (there(), json.dumps(win.proj, default=str, sort_keys=True), win.dirty, len(win.history.undo_stack), str(win.clipboard))
         image = QImage(path)
+        shape = userlib.save_shape(tempfile.mkdtemp(dir=HOME), "s", assets.path_params([{"nodes": [[0] * 6, [90] * 6], "closed": False}], "#ffffff")[0])
         self.held.set()
         win.dirty = False
         win.clipboard = "what was copied"
@@ -1101,13 +1134,16 @@ class ReadOnlyLayersTests(WindowTest):
                          ("from KiaseDesign", lambda: win.paste_design({})), ("cut", lambda: win.do_copy(cut=True)),
                          ("files dropped", lambda: win.drop_files([path], None, ("", 0, False))),
                          ("a model", lambda: win.import_models(["/x/m.obj"], "", 0)), ("a shape", lambda: win.place_asset(self.shape(), "", 0)),
-                         ("a shape drawn", lambda: win.on_shape_drawn("rect", QRectF(0, 0, 9, 9))),
+                         ("a shape drawn", lambda: win.on_shape_drawn("shape.rect", QRectF(0, 0, 9, 9))),
                          ("a path", lambda: win.add_path_clip([{"nodes": [[0] * 6, [9] * 6], "closed": False}], "x")),
                          ("a visualizer", lambda: win.add_visualizer("wave")), ("media replaced", lambda: win.replace_source(self.shape(), "a1")),
                          ("a transition", lambda: win.on_transition_dropped("builtin:fade", "a1")),
                          ("a group's lane", lambda: win.group_drop([], [path], "g", "", 0)),
                          ("a compound of the Library", lambda: win.place_library_compound(path, "", 0)),
                          ("A and B back", lambda: win.on_clip_action("summon:a", "a1")),
+                         ("a shape of the Library", lambda: win.place_library_shape(shape)),
+                         ("dropped on the nodes", lambda: win.on_node_media("", [assets.TEST_PREFIX + "x"], [path], 0, 0)),
+                         ("files for the timeline", lambda: win.import_files([path], None, ("", 0, False))),
                          ("a RAW photo", lambda: win.develop_raw("a1")), ("a recording", lambda: win.record.start())):
             with self.subTest(what), mock.patch.object(win, "ask_paste_svg", ask), \
                     mock.patch.object(win.page_rules, "say_refused", wraps=win.page_rules.say_refused) as said:
