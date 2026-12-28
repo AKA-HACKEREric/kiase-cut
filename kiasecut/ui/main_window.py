@@ -1230,10 +1230,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
 
         self.rack_panel = RackPanel()                  # 全局參數架 (rack.py)
         rp = self.rack_panel
-        rp.action.connect(self.on_rack_action)
+        rp.action.connect(self.page_rules.allow(self.on_rack_action))      # (the project's, not what is open: its names are followed everywhere)
         rp.addRequested.connect(self.add_rack_param)
         rp.set_fonts(getattr(self, "fonts", None) or [])
-        rp.importRequested.connect(self.import_rack)
+        rp.importRequested.connect(self.page_rules.allow(self.import_rack))
         rp.exportRequested.connect(self.export_rack)
         # every panel is a dock: moved, put in tabs, split, floated freely (docks.py); a layout
         # (佈局) is one arrangement of them (layouts.py)
@@ -2860,6 +2860,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.rebuild(changed=False)
         self._props_shown = shown                       # (refresh_inspector above filled the panels for just this)
         self.sound_meter.request()
+        self.page_rules.list_again()
         if self.audio_page_open():                       # (an undo can turn the open compound into a picture)
             self.page_rules.leave_picture()
 

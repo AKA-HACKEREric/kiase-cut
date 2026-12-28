@@ -617,6 +617,7 @@ TEXTS = {
     "轉回複合片段": "Back to compound",
     "轉為元件": "Turn into component",
     "只讀": "READ ONLY",
+    "「{page}」頁已經有叫「{name}」的佈局，請換一個名稱": "The {page} page already has a layout called \"{name}\"; pick another name",
     "素材匯入好了，放在「{name}」裡": "The files are imported and placed in \"{name}\"",
     "轉為靜態元件": "Turn into still component",
     "存到 Library…": "Save to Library…",

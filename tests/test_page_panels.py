@@ -386,6 +386,23 @@ class LayoutTests(WindowTest):
             self.assert_untouched(k)
         self.assertEqual(win.settings().value("layout"), "user:cut")           # (the next start is on the 剪輯 page)
 
+    def test_a_name_the_other_page_has_is_not_written_over(self):
+        win = self.window()
+        win.use_layout("builtin:edit", keep=False, fresh=True)
+        self.saved(win, "我的佈局", win.panels.state(), win.panels.closed())
+        kept = self.as_before(win, "我的佈局")
+        win.set_page(DRAW)
+        for name in ("我的佈局", None):                                         # (typed; the one that is offered)
+            with mock.patch("kiasecut.ui.window_layouts.QInputDialog.getText", lambda *_a, **k: (name or k["text"], True)), \
+                    mock.patch("kiasecut.ui.window_layouts.QMessageBox.warning") as told, \
+                    mock.patch("kiasecut.ui.window_layouts.questions.question", return_value=True):
+                win.save_layout_as()
+            self.assertEqual(told.called, name is not None)
+            self.assert_untouched(kept)
+        self.addCleanup(os.remove, layouts.path_of(win.layout_dir(), "我的佈局 2"))
+        self.assertEqual(win.layout_key, "user:我的佈局 2")
+        self.assertEqual(self.offered(win), ["製圖", "我的佈局 2"])
+
     def test_a_design_layout_keeps_its_layers(self):
         win = self.window()
         win.set_page(DRAW)
@@ -955,6 +972,59 @@ class ReadOnlyLayersTests(WindowTest):
                 self.assertEqual(kept(), was)
                 self.assertEqual((win.group_drop_at, win.added_watch, self.waiting), (None, None, []))
         ask.assert_not_called()
+
+    def test_a_global_parameter_is_the_projects(self):
+        win = self.window()
+        rid = win.apply_root("新增全局參數", edit.add_rack_param, "amount", 0.5)["id"]
+        win.open_in_tab("plain")
+        win.apply("表達式", lambda level: edit.find(level, "a1")[1].update(expr={"transform.x": "amount * 2"}))
+        win.set_page(DRAW)
+        with mock.patch("kiasecut.ui.window_numbers.QInputDialog.getText", lambda *_a, **_k: ("other", True)), \
+                mock.patch.object(win.page_rules, "say_refused") as said:
+            win.rack_panel.action.emit(rid, "rename", None)
+        said.assert_not_called()
+        self.assertEqual(win.proj["rack"][0]["name"], "other")
+        self.assertIn("other", edit.find(win.container(), "a1")[1]["expr"]["transform.x"])
+
+    def test_the_list_is_gone_through_only_when_a_clip_changed(self):
+        win = self.window()
+        rid = win.apply_root("新增全局參數", edit.add_rack_param, "amount", 0.5)["id"]
+        win.open_in_tab("plain")
+        win.apply("名稱", edit.rename_clip, "a1", "one")
+        counts = {}
+        for page in (EDIT, DRAW):
+            win.set_page(page)
+            run_for()
+            with mock.patch.object(LayerPanel, "_item_of", side_effect=LayerPanel._item_of) as rows, \
+                    mock.patch.object(type(win.history.store), "scan", autospec=True, side_effect=type(win.history.store).scan) as reads:
+                for v in (0.6, 0.7, 0.8):
+                    win.rack_panel.action.emit(rid, "value", v)
+                win.timeline.set_selection({"a2"}, "a2")
+                counts[page] = rows.call_count, reads.call_count
+                if page == DRAW:
+                    self.assertEqual(rows.call_count, 0)
+                    for _ in range(4):                                         # (the three values, then the name)
+                        win.do_undo()
+                    self.assertEqual(rows.call_count, 3)                       # (one time through its three layers)
+        self.assertEqual(counts[DRAW], counts[EDIT])                           # (nor are the clips read more often than on the 剪輯 page)
+
+    def test_a_layer_of_a_trimmed_group_is_dimmed_by_its_groups_time(self):
+        p = make()
+        inner = compound("g", [text("g1", S), dict(text("g2", S), start_us=2 * S)], 4 * S, canvas="parent")
+        p["compounds"]["g"] = inner
+        p["tracks"][1]["clips"].append({"id": "grp", "type": "group", "name": "g", "start_us": 20 * S, "duration_us": 2 * S,
+                                        "source_start_us": S, "compound_id": "g",
+                                        "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}})
+        p["duration_us"] = 24 * S
+        win = self.window(project.link(p))
+        win.set_page(DRAW)
+        win.layers.opened.add("grp")
+        win.layers.set_layers(win.container(), set(), None)
+        there = {}
+        for t in (0, 20 * S, 20 * S + S // 2, 21 * S, 21 * S + S // 2, 22 * S):       # (from its second second on: g1 is over, g2 from 21 s)
+            win.layers.set_time(t)
+            there[t] = [e[0]["id"] for e, on in zip(win.layers._entries, win.layers._there) if on and e[0]["id"] in ("g1", "g2", "grp")]
+        self.assertEqual(there, {0: [], 20 * S: ["grp"], 20 * S + S // 2: ["grp"], 21 * S: ["grp", "g2"], 21 * S + S // 2: ["grp", "g2"], 22 * S: []})
 
     def test_the_word_shows_and_goes(self):
         win = self.window()

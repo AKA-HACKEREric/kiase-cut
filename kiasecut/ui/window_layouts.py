@@ -93,13 +93,17 @@ class LayoutsWindow:
         self._write_layout(name)
 
     def save_layout_as(self):
-        name, ok = QInputDialog.getText(self, tr("另存為新佈局"), tr("佈局名稱"), text=tr("我的佈局"))
+        name, ok = QInputDialog.getText(self, tr("另存為新佈局"), tr("佈局名稱"), text=self.page_rules.free_layout_name(tr("我的佈局")))
         if not ok:
             return
         try:
             name = layouts.clean_name(name)
         except ValueError as exc:
             QMessageBox.warning(self, tr("另存為新佈局"), str(exc))
+            return
+        if self.page_rules.other_pages_layout(name):
+            QMessageBox.warning(self, tr("另存為新佈局"), tr("「{page}」頁已經有叫「{name}」的佈局，請換一個名稱").format(
+                page=tr("剪輯") if self.page_rules.drawing() else tr("製圖"), name=name))
             return
         if name in layouts.list_user(self.layout_dir()) and not questions.question(
                 self, "overwrite_layout", tr("另存為新佈局"), tr("已經有叫「{name}」的佈局，要覆寫它嗎？").format(name=name)):

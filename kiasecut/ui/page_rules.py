@@ -30,8 +30,8 @@ class PageRules:
     def __init__(self, win):
         self.win = win
         self.letting = 0                       # inside allowed(): how many of them
-        self.no_clip_changed = False           # the edit just made went by every clip (guarded)
-        self.stamp = None, 0                   # layers_stamp: (the project as it was then, what was said)
+        self.stamp = None, None, 0             # layers_stamp: (the level, the compounds as they were then, what was said)
+        self.list_waits = False                # the list is as it was before an edit (list_again)
         self.words = {}                        # the widget 只讀 flashes over -> its FlashWord
         self.pages = {}                        # (a layout file, its time, its size) -> the page it is of (layout_names)
         self.left = None                       # the picture the 聲音 page closed: (its tab, its path, the tab and path shown instead)
@@ -52,8 +52,8 @@ class PageRules:
 
     @contextlib.contextmanager
     def allowed(self):
-        """Edits that are let through: a component's parameters, what was begun before (a stabilised clip that is done now), what puts the
-        whole project right (a font that is missing)."""
+        """Edits that are let through: a component's parameters, the global ones, what was begun before (a recording, files being read, a
+        stabilised clip: backtoclip.py), what puts the whole project right (a font that is missing)."""
         self.letting += 1
         try:
             yield
@@ -90,7 +90,7 @@ class PageRules:
 
     def guarded(self, fn):
         """fn (an edit of the whole project), refused when it turns out to have changed what is open: a new picture, a folder, a global
-        parameter's value are no edit of it. Its name and the folder it is in are not its content."""
+        parameter are no edit of it. Its name and the folder it is in are not its content."""
         if not self.protects():
             return fn
         w = self.win
@@ -98,21 +98,36 @@ class PageRules:
 
         def run(root, *args):
             out = fn(root, *args)
-            before, now = w.history.before_and_now()
-            if not clipstore.same_compounds(before, now, ids, ("name", "folder")):
+            if not clipstore.same_compounds(*w.history.before_and_now(), ids, ("name", "folder")):
                 raise Refused()
-            self.no_clip_changed = clipstore.same_compounds(before, now, {*before.comps, *now.comps})
             return out
         return run
 
+    # The list of layers is gone through again (a timeline can have thousands) when the project's clips are not what they were: told by the
+    # state the undo history keeps, whose pieces are the very same ones where nothing changed. After an edit that is read as the preview gets
+    # the project (rebuild) - the list waits for it (list_again) instead of having every clip read once more.
+    def _comps(self):
+        """The compounds of the project's state as last read, or None: something was edited since."""
+        h = self.win.history
+        return h._now[1].comps if h is not None and h._now is not None and h._now[0] == h.version else None
+
     def layers_stamp(self):
-        """The same as last time while no clip of the project changed: the list of layers is not gone through again then (a global
-        parameter dragged, with thousands of clips open)."""
-        now, none = self.win.project_stamp(), self.no_clip_changed
-        self.no_clip_changed = False
-        if now != self.stamp[0]:
-            self.stamp = now, self.stamp[1] if none else self.stamp[1] + 1
-        return self.stamp[1]
+        """The same as last time while the list shows what is open."""
+        w = self.win
+        level, comps = (id(w.proj), w.level_key(), tuple(w.path_ids)), self._comps()
+        was, seen, n = self.stamp
+        self.list_waits = comps is None
+        if level != was or comps is not None and comps != seen:
+            n += 1
+        self.stamp = level, seen if comps is None else comps, n
+        return n
+
+    def list_again(self):
+        """After an edit, the project read."""
+        if self.list_waits and self.reading_layers():
+            if self._comps() is None:
+                self.win.history.now()
+            self.win._update_layers()
 
     def tab_left(self):
         """Another tab is about to be opened. On the 製圖 page a path that is being drawn is put in where it was drawn: it could not be in
@@ -176,6 +191,18 @@ class PageRules:
                 out.append(name)
         self.pages = seen
         return out
+
+    def other_pages_layout(self, name):
+        """Whether name is a layout of the other page: its file is not written over from here, where it is not even listed."""
+        same = [n for n in layouts.list_user(self.win.layout_dir()) if n.casefold() == name.casefold()]    # (one file on Windows)
+        return bool(set(same) - set(self.layout_names()))
+
+    def free_layout_name(self, name):
+        """name, or with a number when it is a layout of the other page."""
+        if not self.other_pages_layout(name):
+            return name
+        taken = {n.casefold() for n in layouts.list_user(self.win.layout_dir())}
+        return next(n for n in (name if i < 2 else f"{name} {i}" for i in range(1, len(taken) + 3)) if n.casefold() not in taken)
 
     def layout_here(self, state, closed):
         """A saved layout (docks.Panels.state(), closed()) as the page that is open takes it: the 剪輯 page without the 圖層 panel."""
