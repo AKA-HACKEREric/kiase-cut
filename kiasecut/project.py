@@ -86,6 +86,8 @@ clip     {id, type: image | video | audio | text | compound, name,
                      clip plays, of one that was cut or trimmed (curve_window)
           frame_interp                                      videos, optional: 補格 between frames
                      ("nearest", "blend", "flow"; FRAME_INTERPS)
+          media.keep_fields                                 videos, optional: 不去交錯 - an
+                     interlaced file's pictures as they are stored
           freeze: {on, src_us}                              the same clips, optional: with on,
                      the source holds at source time src_us for the whole clip (凍結幀; a
                      frozen clip makes no sound)

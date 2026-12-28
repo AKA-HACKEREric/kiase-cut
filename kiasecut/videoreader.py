@@ -97,6 +97,7 @@ SCRUB_READ_ON = 12            # while dragging, or for a clip to come (Readers.e
 CHECK_S = 1.0                 # info() looks whether a file is still the one it knows no more often than this (it is asked for every frame)
 
 _info = {}                    # path -> [what info() says, the file's size and time then, when that was looked at last]
+_fields = {}                  # path with upright.FIELDS -> (what info() says of the path, what it says of this name)
 _info_lock = threading.Lock()
 
 
@@ -111,13 +112,24 @@ def info(path):
     there on); late: how long after that its first picture begins. fps: the average; uneven: the rate varies (framecount.py), sure: and that is
     known of the whole file (settled). unlisted: its container has no list of its key frames (framecount.py). interlaced: its
     pictures are two fields each (framecount.interlaced), which are read without their comb. A name with upright.AS_STORED:
-    w, h are the size as it is stored, which its pictures are squeezed into."""
+    w, h are the size as it is stored, which its pictures are squeezed into. One with upright.FIELDS (不去交錯), of an interlaced file:
+    fields is there, and interlaced is not - it is read as a file that is not, but for what would take its comb away or might
+    (the MLT engine, a card)."""
     if path.endswith(upright.AS_STORED):
-        inf = info(upright.path_of(path))
+        inf = info(path.removesuffix(upright.AS_STORED))
         if not inf or not inf.get("turn"):
             return inf
         w, h = upright.size(inf["w"], inf["h"], inf["turn"])
         return dict(inf, w=w, h=h)
+    if path.endswith(upright.FIELDS):
+        inf = info(upright.path_of(path))
+        if not inf or not inf.get("interlaced"):
+            return inf
+        with _info_lock:
+            known = _fields.get(path)
+            if known is None or known[0] is not inf:         # (the same object for as long as the file's is: Readers.through_proxy)
+                known = _fields[path] = (inf, dict(inf, interlaced=False, fields=True))
+        return known[1]
     now = time.monotonic()
     with _info_lock:
         known = _info.get(path)
@@ -131,6 +143,13 @@ def info(path):
     with _info_lock:
         _info[path] = [res, stamp, now]
     return res
+
+
+def known_info(path):
+    """What info(path) said when it was last asked, without a look at the file; None: nothing yet."""
+    with _info_lock:
+        got = _info.get(path)
+    return got[0] if got is not None else None
 
 
 def settled(path, folder=None):
@@ -425,7 +444,7 @@ class Stream:
         file, begins, odd = upright.path_of(path), inf.get("start", 0), inf.get("unlisted", False)
         cw, ch = upright.size(w, h, turn)
         comb = (UNCOMB if first is not None else UNCOMB_ALONE) + "," if inf.get("interlaced") and not hw else ""
-        early = early_us(inf) if comb and first else 0
+        early = early_us(inf) if first and not hw else 0
         if hw:
             cmd.append("-noautorotate")
         if hw == "cuda":
@@ -968,12 +987,12 @@ class Readers:
                     self._part_ahead(src, src_us, w, h, yuv)
                 return img
         if not follows and ENGINE and not proxy and not self.lean and upright.mlt_can(path, inf.get("turn"), True) \
-                and not inf.get("unlisted") and not inf.get("interlaced") and self._even(path):
+                and not inf.get("unlisted") and not inf.get("interlaced") and not inf.get("fields") and self._even(path):
             # a jump: the engine is quicker for one picture (a proxy starts in 50 ms). Not where the rate varies, or may: it takes another
             # picture than the stream (in_engine). Nor in an export: the next one starts a stream anyway, and the engine has other colours for
             # some files - so the first frame after a cut depended on whether its stream had been opened in time. And never of a file without a
             # list of its key frames (framecount.unlisted): it goes to a key frame after the place there as often as not. Nor of an interlaced one:
-            # its picture is not the stream's
+            # its picture is not the stream's (and has no comb where that is to stay)
             return None
         if self.preview and inf.get("unlisted"):
             scrub.times(upright.path_of(path), self.proxy_dir, True)             # (read in the background: where the next jumps begin is known then)
@@ -1059,8 +1078,9 @@ class Readers:
                 self.kept.put((run.path, run.w, run.h, bool(run.yuv), "key"), self._frame(run.inf, us), img)
 
     def _card(self, path, inf, w):
-        """How the card decodes the file at width w (gpu.decode_on_gpu); None or False: the CPU does (an interlaced file always: framecount.UNCOMB)."""
-        return (path not in self.no_gpu and not inf.get("interlaced") and upright.on_card(inf.get("turn", 0))
+        """How the card decodes the file at width w (gpu.decode_on_gpu); None or False: the CPU does (an interlaced file always: framecount.UNCOMB; also
+        one whose comb stays, which a card's scaler may take for two pictures)."""
+        return (path not in self.no_gpu and not inf.get("interlaced") and not inf.get("fields") and upright.on_card(inf.get("turn", 0))
                 and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
 
     def _key(self, path, us, w, h, inf, yuv):

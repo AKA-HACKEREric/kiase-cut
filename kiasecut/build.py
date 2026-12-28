@@ -614,10 +614,11 @@ class Builder:
             os.replace(out + ".tmp", out)
         return out.replace("\\", "/")
 
-    def media_producer(self, path, kind, track, stream=0):
+    def media_producer(self, path, kind, track, stream=0, fields=False):
         """One producer per media file per track (and sound stream); entries cut it with
-        in/out. Opening a long recording once per clip made loading take ~30 s."""
-        key = (path, kind, track, stream)
+        in/out. Opening a long recording once per clip made loading take ~30 s. fields: 不去交錯 - MLT is told that
+        the file is not interlaced, and leaves its pictures as they are."""
+        key = (path, kind, track, stream, fields)
         if key not in self._shared:
             pid = self.new_id("m")
             props = {"mlt_service": "qimage" if kind == "image" else "avformat", "resource": path}
@@ -625,6 +626,8 @@ class Builder:
                 props.update(length=2147483647, ttl=1)
             if kind == "audio":
                 props["video_index"] = -1
+            if fields:
+                props["force_progressive"] = 1
             if stream:                                       # (MLT counts all the file's streams)
                 props["audio_index"] = audio_streams(path)[stream]["index"]
             self.xml.append(f'<producer id="{pid}">' + self.props(props) + "</producer>")
@@ -691,7 +694,7 @@ class Builder:
         if t in ("video", "audio"):
             m = c["media"]
             src_in = self.fr(c["source_start_us"]) + head
-            pid = self.media_producer(m["path"], t, track, audio_stream(c))
+            pid = self.media_producer(m["path"], t, track, audio_stream(c), t == "video" and bool(m.get("keep_fields")))
             fx = self.audio(c, f0, f1, s_us, src_in)
             if t == "video":
                 fit = min(self.W / m["width"], self.H / m["height"])

@@ -66,6 +66,7 @@ from .scopes_panel import ScopesPanel
 from .. import scopes
 from .group_pivot_control import GroupPivotControl
 from .group_sound_control import GroupSoundControl
+from .fields_control import FieldsControl
 from .layout_control import LayoutControl
 from .text_nodes import TextNodes
 from .track_control import TrackControl
@@ -1256,6 +1257,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.stabilizing = Stabilizing(self)
         self.text_nodes = TextNodes(self, self.inspector)
         self.layout_control = LayoutControl(self, self.inspector)
+        self.fields_control = FieldsControl(self, self.inspector)
         self.group_pivot_control = GroupPivotControl(self, self.inspector)
         self.group_sound = GroupSoundControl(self)
         self.record = RecordControl(self)
