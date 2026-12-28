@@ -780,6 +780,20 @@ sys.exit(waitend.leave(app.exec()) or 3)
         self.assertTrue(there(b))
         os.kill(b, 9)
 
+    @unittest.skipUnless(sys.platform.startswith("linux") and find_ffmpeg(), "Linux (Windows ends them by itself: winjob.py)")
+    def test_an_ffmpeg_that_was_only_just_started_goes_too(self):
+        """For a moment the system does not say what it is: on a busy computer one in thirty was missed. That moment is made here."""
+        r = self.run_it("import io, subprocess\nfrom kiasecut.build import find_ffmpeg\n"
+                        "p = subprocess.Popen([find_ffmpeg(), '-v', 'error', '-re', '-f', 'lavfi', '-i', 'testsrc', '-f', 'null', '-'], stdin=subprocess.DEVNULL)\n"
+                        "asked = []\n"
+                        "def nameless(path, *a, **k):\n"
+                        "    if path == f'/proc/{p.pid}/cmdline' and len(asked) < 3:\n        asked.append(path)\n        return io.BytesIO()\n"
+                        "    return open(path, *a, **k)\n"
+                        "waitend.open = nameless\n"
+                        "waitend._end_ffmpegs()\n"
+                        "try:\n    print('ended', p.wait(5), len(asked), flush=True)\nexcept subprocess.TimeoutExpired:\n    p.kill()")
+        self.assertEqual(r.stdout.split("\n")[0], "ended -9 3", r.stderr[-800:])
+
     def test_as_ever_without(self):
         r = self.run_it("")
         self.assertEqual((r.returncode, r.stdout.strip()), (3, "at the end"), r.stderr[-800:])
