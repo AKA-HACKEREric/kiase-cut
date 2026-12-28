@@ -101,11 +101,16 @@ class Keeper:
         self.sizes = {it: n for it, n in self.sizes.items() if id(it) in stay}
         self.seen, self.start = set(), 0
 
+    def drawn_from(self):
+        """What every node's values come from, as they are now (stamp: as they were when the nodes were drawn last)."""
+        ed = self.view.editor
+        return (self.view.look, ed.t, repr(ed.params), repr(ed.sources), id(ed.media), id(ed.sounds), repr(ed.vfx_users),
+                id(ed.thumbs), ed.show_thumbs, getattr(ed, "viewed", None), ed.eid, id(ed.graph))
+
     def begin(self):
         self.seen = set()
         ed = self.view.editor
-        stamp = (self.view.look, ed.t, repr(ed.params), repr(ed.sources), id(ed.media), id(ed.sounds), repr(ed.vfx_users),
-                 id(ed.thumbs), ed.show_thumbs, getattr(ed, "viewed", None), ed.eid, id(ed.graph))
+        stamp = self.drawn_from()
         if stamp != self.stamp:
             self.stamp, self.stamp_no = stamp, self.stamp_no + 1
             self.held = (ed.media, ed.sounds, ed.thumbs, ed.graph)       # (kept alive: an id() in the stamp is never given to another object meanwhile)

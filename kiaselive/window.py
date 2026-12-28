@@ -14,7 +14,7 @@ from kiasecut.session import OPEN_PREFIX
 from kiasecut.ui.main_window import MainWindow
 from kiasecut.ui.window_common import too_new_box
 
-from . import feeds, follow, pack, scenes, show, texts
+from . import feeds, follow, pace, pack, scenes, show, texts
 from .editor import server_name
 
 WRITE_MS = 250                             # an edit is written this long after the last one
@@ -33,7 +33,7 @@ TIME_PANELS = {"curves", "beats", "subtitles", "timeline", "keysheet", "subtitle
 class LiveSettings:
     """KiaseCut's settings (theme, keys, habits: the same here), but for what is about this window: that is kept apart, so that neither
     program moves the other's panels."""
-    OWN = ("layout", "recent", "project_dir", "preview_", "play_", "show_", "still_spec", "export_spec", "node_export_spec")
+    OWN = ("layout", "recent", "project_dir", "preview_", "play_", "show_", "obs_", "still_spec", "export_spec", "node_export_spec")
 
     def __init__(self, shared, own):
         self.shared, self.own = shared, own
@@ -72,6 +72,7 @@ class LiveWindow(MainWindow):
     _sizer = None
 
     def __init__(self, *args, **more):
+        self.paces = pace.Paces(self)      # (how much of the card is left to OBS's picture)
         self.teller = follow.Teller(self)  # (what is being changed, to OBS at once; before the window is made: it may ask for a picture)
         super().__init__(*args, **more)
 
@@ -110,6 +111,9 @@ class LiveWindow(MainWindow):
         self.editing_action.setChecked(str(self.settings().value("show_editing", "true")).lower() in ("true", "1"))
         self.editing_action.toggled.connect(self.show_editing)
         view.insertAction(view.actions()[0], self.editing_action)
+        sub = QMenu(tr("OBS 來不及時的預覽"), view)
+        self.paces.fill(sub)
+        view.insertMenu(view.actions()[1], sub)
         self.teller.show(self.editing_action.isChecked())
         self.teller.watch(self.preview)
         for menu in [a.menu() for a in self.menuBar().actions() if a.menu()]:
@@ -477,6 +481,10 @@ class LiveWindow(MainWindow):
                     self.teller.add(s)
                 else:                      # (an OBS still open from before an update)
                     s.disconnectFromServer()
+                return
+            if "pace" in ask:              # (a helper: whether OBS gets its frames in time)
+                s.readyRead.disconnect(read)
+                self.paces.add(s, ask)
                 return
             s.write(b"ok\n")
             s.flush()

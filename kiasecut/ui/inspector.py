@@ -480,6 +480,9 @@ class CatForm:
         return None
 
 
+OWN = "own"                              # (Inspector._form_key: the form is one clip's alone)
+
+
 class Inspector(QWidget):
     pivot_units = None                              # (clip, clip time) -> (x, y): what shows a stored 中心點 in widths / heights
     pk, pk_text = {}, False
@@ -586,6 +589,7 @@ class Inspector(QWidget):
         self.shape = None                 # what the form was built for
         self.kept_forms = {}              # form key -> FORM_STATE of a form built before, hidden (_put_form)
         self.form_key = None              # the open form's key (None: it is not kept)
+        self.stamp = None                 # () -> something else whenever what is in a clip may have changed (the window says)
         theme.on_change(self._rebuild)
         self.streams = []                 # the labels of the clips' file's sound streams (when several)
         self.curve_rows = False           # the form has 曲線變速's editor (every clip has a curve)
@@ -627,11 +631,13 @@ class Inspector(QWidget):
 
     def _form_key(self, shape, clips, c):
         """What a form that is kept can be put back for, or None: this one is always built. Next to what tells the open form
-        from the one needed (shape), all a builder asks a clip about: which fields it has. Not for a clip whose form is made
-        of the clip's own content (a compound, a group, variables of a text, …)."""
-        if c is None or c["type"] in ("compound", "group") or any(c.get(k) for k in ("viz", "camera", "light", "layout")) \
-                or textvars.variables(c.get("text") or {}):
+        from the one needed (shape), all a builder asks a clip about: which fields it has. The form of a clip that is made of
+        the clip's own content (a compound, a group, variables of a text, …) is for that clip alone, until the next edit."""
+        if c is None:
             return None
+        if c["type"] in ("compound", "group") or any(c.get(k) for k in ("viz", "camera", "light", "layout")) \
+                or textvars.variables(c.get("text") or {}):
+            return None if self.stamp is None else (OWN, self.stamp(), shape, tuple(k["id"] for k in clips), self.use_categories)
         return (shape, tuple(sorted(k for k, v in c.items() if v and k not in FORM_FREE)), bool((c.get("mask") or {}).get("hair")),
                 len(clips) == 1 and curves.is_animated((c.get("text") or {}).get("content")), self.use_categories)
 
@@ -652,7 +658,8 @@ class Inspector(QWidget):
 
     def _put_form(self, key, c):
         """The form for c: one kept, or built. The one that was there is kept if it can be."""
-        was = {k: self.__dict__[k] for k in self.FORM_STATE if k in self.__dict__} if self.form_key is not None else None
+        stays = self.form_key is not None and (self.form_key[0] != OWN or self.form_key[1] == self.stamp())
+        was = {k: self.__dict__[k] for k in self.FORM_STATE if k in self.__dict__} if stays else None
         was_key = (self.form_key, self._switches())
         state = self.kept_forms.pop((key, self._switches()), None) if key is not None else None
         if state is None:
