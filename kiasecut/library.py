@@ -12,6 +12,7 @@ import itertools
 import json
 import os
 import shutil
+import stat
 import subprocess
 import uuid
 
@@ -412,9 +413,18 @@ def _copied(src, dst):
             shutil.copy2(src, part)
             yield part
         except BaseException:
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(part)
+            _remove_own(part)
             raise
+
+
+def _remove_own(part):
+    """Remove the file _copied made. It is read-only when its original is, and Windows removes no such file."""
+    with contextlib.suppress(FileNotFoundError):
+        try:
+            os.remove(part)
+        except PermissionError:
+            os.chmod(part, stat.S_IWRITE | stat.S_IREAD)
+            os.remove(part)
 
 
 def _rename_new(old, new):

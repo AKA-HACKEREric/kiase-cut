@@ -4671,6 +4671,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         rescale = []                                     # (界面縮放 changed: the offer to restart waits for the dialog to close)
         dlg.applied.connect(lambda v: rescale.append(self.apply_settings(v, offer_restart=False)))   # (確定, and 套用 with the dialog still open)
         self.library_move.stayed.connect(dlg.library_stays)
+        self.library_move.elsewhere.connect(dlg.library_elsewhere)
         dlg.exec()
         dlg.deleteLater()
         if any(rescale):

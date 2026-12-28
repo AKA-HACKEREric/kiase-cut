@@ -9,13 +9,14 @@ Files whose content is the same, byte for byte, are not in each other's way: the
 A folder that cannot be the Library is refused at the start (CannotMove). So are two that lie in one another, however they are spelled or
 linked: what is copied would be found again as something to copy, without end.
 
-Links of the old Library that lead nowhere are found before the copying too, and left out (Move.dead). When it fails half way, what was
-copied stays: nothing here removes it, Move.copied and Move.made say what it is, and moving there again copies the rest."""
+Links of the old Library that lead nowhere are found before the copying too, and left out (Move.dead). So is what copies that were cut off
+left there (unfinished.py; Move.left): it stays where it is. When it fails half way, what was copied stays: nothing here removes it, Move.copied and
+Move.made say what it is, and moving there again copies the rest."""
 import json
 import os
 import re
 
-from . import library, project, relink, userlib
+from . import library, project, relink, unfinished, userlib
 from .i18n import tr
 
 CHUNK = 1 << 20
@@ -85,6 +86,7 @@ class Move:
         self.stop = False                                # (set from the window's thread: check() raises Stopped)
         self.kept = set()                                # the relative paths the user knows of
         self.dead = set()                                # those of the links that lead nowhere: not copied
+        self.left = set()                                # those of what copies that were cut off left: not copied
         self.copied, self.made = [], []                  # those of the files and the folders put in the new folder
         self.at = ""                                     # the one that is being looked at or copied (where it went wrong)
         self.same = {}                                   # {relative path: the stamp of the file there that was found to be the same}
@@ -123,6 +125,8 @@ class Move:
         names = []
         with os.scandir(old) as found:
             for e in found:
+                if unfinished.left_by_copy(e.path, folders=not rel):
+                    continue
                 if is_folder(e):
                     names.append(e.name)
                 elif not os.path.exists(e.path):
@@ -159,6 +163,9 @@ class Move:
                 raise Stopped()
             r = f"{rel}/{e.name}" if rel else e.name
             if r == userlib.INDEX or r in self.dead:     # (the index: what was found out about the files, by their full paths, no use elsewhere)
+                continue
+            if unfinished.left_by_copy(e.path, folders=not rel):
+                self.left.add(r)
                 continue
             self.at = r
             dst = os.path.join(self.new, r)
@@ -220,6 +227,13 @@ def used(proj, texts, root):
     for text in texts:
         found.update(map(json.loads, held.findall(text)))
     return {library.slash(p)[len(root) + 1:] for p in found if library.within(p, root)}
+
+
+def touches(proj, texts, root):
+    """Whether a project, or its undo history, names any file under root: those of used(), or a picture the program drew itself."""
+    held = []
+    library.map_paths(proj, lambda p, _role, _clip: (held.append(p), p)[1])
+    return any(library.within(p, root) for p in held if p) or bool(used(proj, texts, root))
 
 
 def measured(new, rels):
