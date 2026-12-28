@@ -45,11 +45,14 @@ class Held(WindowTest):
         path = os.path.join(tempfile.mkdtemp(dir=HOME), name)
         im = QImage(20, 10, QImage.Format_ARGB32)
         im.fill(QColor("red"))
-        im.save(path)
+        self.assertTrue(im.save(path, "PNG"))
         return path
 
     def new(self, win, level, was):
         return [c for c in project.walk_clips(level["tracks"]) if c["id"] not in was]
+
+    def on(self, level):
+        return [(c["id"], c["start_us"]) for t in level["tracks"] for c in t["clips"]]
 
     def ids(self, level):
         return {c["id"] for c in project.walk_clips(level["tracks"])}
@@ -121,6 +124,135 @@ class DropTests(Held):
         was = json.dumps(win.proj["tracks"], default=str)
         self.finish()
         self.assertEqual((win.path_ids, json.dumps(win.proj["tracks"], default=str)), ([], was))
+
+
+class ProjectTests(Held):
+    """Work that was begun in a project (or a level of it) that is not open any more when it is done."""
+
+    def model(self):
+        path = os.path.join(tempfile.mkdtemp(dir=HOME), "m.obj")
+        with open(path, "w") as fh:
+            fh.write("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+        return path
+
+    def raw(self, win):
+        path = self.picture("a.dng")
+        edit.find(win.container(), "b1")[1].update(type="image", media={"path": path, "width": 20, "height": 10, "raw": {"source": path, "settings": {}}})
+        return path
+
+    def start(self, win, kind):
+        """-> the file the user gave"""
+        if kind == "files":
+            path = self.picture()
+            win.drop_files([path], None, ("", 0, False))
+        elif kind == "a model":
+            path = self.model()
+            win.import_models([path], "", 0)
+        else:
+            path = self.raw(win)
+            new = {"path": path + "2", "width": 20, "height": 10, "raw": {"source": path, "settings": {"exposure": 1}}}
+            for p in (mock.patch("kiasecut.raw.available", return_value=True), mock.patch("kiasecut.raw.media_of", return_value=new),
+                      mock.patch("kiasecut.ui.raw_dialog.RawDialog"), mock.patch("kiasecut.ui.closedwindows.answer", return_value={"exposure": 1})):
+                p.start()
+                self.addCleanup(p.stop)
+            win.develop_raw("b1")
+        return path
+
+    def content(self, win):
+        return json.dumps([win.proj[k] for k in ("tracks", "compounds", "library")], default=str, sort_keys=True)
+
+    def said(self, win):
+        return mock.patch.object(win.statusBar(), "showMessage", wraps=win.statusBar().showMessage)
+
+    def test_another_project_gets_none_of_it(self):
+        for kind in ("files", "a model", "a RAW photo"):
+            for page in (0, 2):
+                for then in ("new", "opened"):                                 # (opened: the same one again, whose clips have the same ids)
+                    with self.subTest(kind=kind, page=page, then=then):
+                        win = self.begin("still")
+                        path = self.start(win, kind)
+                        win.dirty = False
+                        win.set_project(project.new(640, 360, 30.0) if then == "new" else make())
+                        win.set_page(page)
+                        was = self.content(win)
+                        with self.said(win) as said:
+                            self.finish()
+                        self.assertEqual((self.content(win), win.dirty, win.history.undo_stack), (was, False, []))
+                        self.assertTrue(os.path.exists(path))
+                        self.assertTrue(any(os.path.dirname(path).replace("\\", "/") in c.args[0] for c in said.call_args_list), said.call_args_list)
+
+    def test_no_project_is_open_any_more(self):
+        for kind in ("files", "a model", "a RAW photo"):
+            with self.subTest(kind=kind):
+                win = self.begin("still")
+                path = self.start(win, kind)
+                win.dirty = False
+                self.assertTrue(win.close_project())
+                with self.said(win) as said:
+                    self.finish()
+                self.assertIsNone(win.proj)
+                self.assertTrue(os.path.exists(path))
+                self.assertTrue(any(os.path.dirname(path).replace("\\", "/") in c.args[0] for c in said.call_args_list), said.call_args_list)
+
+    def test_saved_meanwhile_it_is_the_same_project(self):
+        win = self.begin("plain")
+        had = self.ids(win.container())
+        self.start(win, "files")
+        win.root = tempfile.mkdtemp(dir=HOME)                                  # (儲存: the project has a folder now)
+        self.addCleanup(setattr, win, "root", None)
+        self.finish()
+        self.assertEqual(len(self.new(win, win.container(), had)), 1)
+
+    def test_the_tab_was_closed(self):
+        for kind in ("files", "a model"):
+            with self.subTest(kind=kind):
+                win = self.begin("plain")
+                level = lambda: win.proj["compounds"]["plain"]
+                had = self.ids(level())
+                self.start(win, kind)
+                win.close_timeline(win.current_tab())
+                self.assertNotEqual(win.level_key(), "plain")
+                was = self.on(win.proj)
+                with self.said(win) as said:
+                    self.finish()
+                self.assertEqual(len(self.new(win, level(), had)), 1)
+                self.assertEqual(self.on(win.proj), was)
+                self.assertIn("plain", said.call_args.args[0])                 # (said where it went, last)
+
+    def test_the_level_is_gone(self):
+        for kind in ("files", "a model"):
+            for gone in ("deleted", "undone"):
+                with self.subTest(kind=kind, gone=gone):
+                    win = self.begin(None)
+                    win.apply_root("新增", lambda root: root["compounds"].update(
+                        fresh=dict(json.loads(json.dumps(root["compounds"]["comp"], default=str)), name="fresh", component=False)))
+                    win.open_in_tab("fresh")
+                    path = self.start(win, kind)
+                    if gone == "undone":
+                        win.do_undo()
+                    else:
+                        win.apply_root("刪除", lambda root: edit.delete_compound(root, "fresh", force=True))
+                    self.assertNotIn("fresh", win.proj["compounds"])
+                    was = json.dumps([win.proj["tracks"], win.proj["compounds"]], default=str, sort_keys=True)
+                    with self.said(win) as said:
+                        self.finish()
+                    self.assertEqual(json.dumps([win.proj["tracks"], win.proj["compounds"]], default=str, sort_keys=True), was)
+                    self.assertTrue(os.path.exists(path))
+                    self.assertIn("已經不在了", said.call_args.args[0])
+
+    def test_a_recording_of_another_project(self):
+        win = self.begin("plain")
+        path = self.picture("r.wav")
+        r = win.record
+        r.proj, r.loop = win.proj, None
+        win.dirty = False
+        win.set_project(project.new(640, 360, 30.0))
+        was = self.content(win)
+        with mock.patch.object(r.rec, "stop", return_value=[("t1", path, 2 * S)]), self.said(win) as said:
+            r.stop()
+        self.assertEqual((self.content(win), win.dirty), (was, False))
+        self.assertTrue(os.path.exists(path))
+        self.assertIn(os.path.dirname(path).replace("\\", "/"), said.call_args.args[0])
 
 
 if __name__ == "__main__":

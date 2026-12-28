@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QLabel
 
 from .. import library, recording
 from ..i18n import tr
-from . import habits
+from . import backtoclip, habits
 
 US = 1_000_000
 TICK_MS = 66                         # the red clip and the header meters grow this often
@@ -212,6 +212,7 @@ class RecordControl(QObject):
         self.rec = Recorder(self)
         self.rec.failed.connect(lambda m: win.statusBar().showMessage(m, 8000))
         self.start_us = 0
+        self.proj = None                       # (the project it is recorded in)
         self.counting = 0
         self.loop = None
         self.tick = QTimer(self)
@@ -337,7 +338,7 @@ class RecordControl(QObject):
         level = win.container()
         names = {t["id"]: t.get("name") or "audio" for t in level["tracks"]}
         self.start_us = round(win.playhead_us())
-        self.root = win.root
+        self.proj = win.proj
         try:
             self.rec.start(folder, names)
         except OSError as exc:
@@ -361,7 +362,8 @@ class RecordControl(QObject):
         win.timeline.recording = {}
         self.arm()
         win.statusBar().clearMessage()
-        if win.proj is None or win.root != self.root:
+        if win.proj is None or win.proj is not self.proj:
+            backtoclip.say_other_project(win, [path for _tid, path, dur in got if dur >= recording.SHORTEST_US])
             return
         kept = []
         for tid, path, dur in got:

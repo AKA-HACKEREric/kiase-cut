@@ -886,7 +886,7 @@ class ReadOnlyLayersTests(WindowTest):
         with wave.open(wav, "wb") as fh:
             fh.setparams((1, 2, 8000, 0, "NONE", ""))
             fh.writeframes(bytes(32000))
-        r.start_us, r.root, r.loop = 0, win.root, None
+        r.start_us, r.proj, r.loop = 0, win.proj, None
         win.set_page(DRAW)
         with mock.patch.object(r.rec, "stop", return_value=[("rec", wav, 2 * S)]):
             r.stop()

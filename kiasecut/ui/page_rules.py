@@ -56,6 +56,7 @@ class PageRules:
         self.win = win
         self.letting = 0                       # inside allowed(): how many of them
         self.begun_in = None                   # while work that is done writes what it made: the id of the level it was begun in
+        self.landed = False                    # (it wrote something in a level that is not the open one)
         self.stamp = None, None, 0             # layers_stamp: (the level, the compounds as they were then, what was said)
         self.list_waits = False                # the list is as it was before an edit (list_again)
         self.words = {}                        # the widget 只讀 flashes over -> its FlashWord
@@ -124,10 +125,13 @@ class PageRules:
         def run(result):
             if kid is None or w.proj is not proj:
                 return done(result)
-            was, self.begun_in = self.begun_in, kid
+            was, self.begun_in, self.landed = self.begun_in, kid, False
             try:
                 with self.allowed():
-                    return done(result)
+                    out = done(result)
+                if self.landed:
+                    self.say_where()
+                return out
             finally:
                 self.begun_in = was
         return run
@@ -151,12 +155,13 @@ class PageRules:
                 edit.flatten_static(level, root["fps"])
             else:
                 level["duration_us"] = max(level.get("duration_us") or 0, project.end_us(level["tracks"]))
+            self.landed = True
             return out
         return run
 
     def say_where(self):
+        w = self.win
         if self.elsewhere():
-            w = self.win
             w.statusBar().showMessage(tr("素材匯入好了，放在「{name}」裡").format(name=backtoclip.where(w, self.begun_in)), 8000)
 
     def say_refused(self):

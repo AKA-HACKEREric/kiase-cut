@@ -78,7 +78,7 @@ from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
-from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste, waitend
+from . import backtoclip, closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste, waitend
 from .. import cachelimit, pathfollow, upright
 from .. import vector
 from .node_editor import NodeEditor
@@ -2809,7 +2809,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if select is not None and not self.page_rules.elsewhere():
             self.timeline.selected_id = select(result)
         self.after_edit(label)
-        self.page_rules.say_where()
         return result
 
     def _show_as_it_is(self):
@@ -3276,12 +3275,15 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         settings = closedwindows.answer(dlg, lambda d: d.settings())
         if settings is None:
             return
-        folder = self.root or self.cache_dir()
+        proj, folder = self.proj, self.root or self.cache_dir()
         job = object()
         self.status.task(job, tr("沖洗 RAW"), 0.0)
 
         def done(media):
             self.status.task_done(job)
+            if self.proj is not proj:
+                backtoclip.say_other_project(self, [info["source"]])
+                return
             self.apply("RAW 沖洗", raw.set_raw, cid, media)
 
         def failed(m):

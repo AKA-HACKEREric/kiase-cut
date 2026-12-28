@@ -434,7 +434,7 @@ class AssetTests(unittest.TestCase):
             empty = assets.make(assets.get("empty.small"), "#ffffff", "#000000", 1920, 1080)
             level, said = proj(), []
             h = types.SimpleNamespace(
-                ensure_project=lambda: True, root="r", status=mock.MagicMock(), assets=AssetsPanel(), new_asset=lambda ident: (empty, "e.png"),
+                ensure_project=lambda: True, proj=level, status=mock.MagicMock(), assets=AssetsPanel(), new_asset=lambda ident: (empty, "e.png"),
                 asset_media_dir=lambda: d, view=lambda: {"tracks": [], "camera": {"on": True}},
                 statusBar=lambda: types.SimpleNamespace(showMessage=lambda text, *a: said.append(text)),
                 run_task=lambda _what, work, done, failed, progress=None: done(work(lambda p: None)),
