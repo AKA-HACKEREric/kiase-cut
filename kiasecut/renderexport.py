@@ -11,6 +11,7 @@ MOVs, WebM, GIF, picture sequences, sound alone; and the stems: each track's sou
 file of its own, or as one more sound stream of the video.
 """
 import contextlib
+import errno
 import json
 import os
 import queue
@@ -251,7 +252,8 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
                 return _pictures(view, out, fmt, bool(spec.get("alpha")) and fmt.can_alpha, size, fps, first, last,
                                  opts, sounds, progress, cancelled, os.path.join(cache, "export-profile.log"), cache,
                                  on_picture, on_card)
-            errors, on_card = gpu.card_first(card, encode, lambda exc: isinstance(exc, NotEncoded) and formats.on_cpu(fmt))
+            errors, on_card = gpu.card_first(card, encode, lambda exc: isinstance(exc, NotEncoded) and formats.on_cpu(fmt) and not _full(exc, out),
+                                             made=lambda: os.path.isfile(out) and os.path.getsize(out) > 0)
             encoder = formats.encoder_name(fmt, size, on_card)
         else:
             stage(tr("編碼聲音"))
@@ -480,6 +482,19 @@ class SidePicture:
 
 class NotEncoded(RuntimeError):
     """ffmpeg did not make the file of the pictures it was given."""
+
+
+FULL_BYTES = 1 << 20       # a disk with less than this left is full
+
+
+def _full(exc, out):
+    """Whether ffmpeg failed because there was no room for the file out: another encoder has none either."""
+    if os.strerror(errno.ENOSPC) in str(exc) or "No space left on device" in str(exc):
+        return True
+    try:
+        return shutil.disk_usage(os.path.dirname(out) or ".").free < FULL_BYTES
+    except OSError:
+        return False
 
 
 def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progress, cancelled, log=None, cache=None,

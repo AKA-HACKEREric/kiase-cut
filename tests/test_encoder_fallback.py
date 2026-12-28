@@ -123,6 +123,32 @@ class RendererTests(unittest.TestCase):
         self.assertEqual(drawn[-25:], list(range(25)))
         self.assertGreater(len(drawn), 25)
 
+    def test_a_full_disk(self):
+        """... is as full for the CPU's encoder: it is not tried, and the disk is what is told of."""
+        tried, says = [], renderexport.NotEncoded("ffmpeg：av_interleaved_write_frame(): No space left on device")
+        self.patch(renderexport, "_pictures", lambda *a: tried.append(a[-1]) or (_ for _ in ()).throw(says))
+        with self.assertRaisesRegex(RuntimeError, "No space left"):
+            self.export()
+        self.assertEqual(tried, [True])
+        says, free = renderexport.NotEncoded("ffmpeg：Conversion failed!"), mock.Mock(free=1000)          # (it does not always say why)
+        with mock.patch.object(renderexport.shutil, "disk_usage", return_value=free), self.assertRaises(renderexport.NotEncoded):
+            self.export()
+        self.assertEqual(tried, [True, True])
+
+    def test_an_empty_file(self):
+        """ffmpeg ended well with the card's encoder and left nothing."""
+        real, tried = renderexport._pictures, []
+
+        def pictures(*args):
+            tried.append(args[-1])
+            r = real(*args[:-1], False)
+            if args[-1]:
+                open(self.out, "wb").close()
+            return r
+        self.patch(renderexport, "_pictures", pictures)
+        r, _stages = self.export()
+        self.assertEqual((tried, r["encoder"], coded(self.out)), ([True, False], "x264 (CPU)", "h264,25"))
+
     def test_the_card_that_works_is_named(self):
         self.patch(gpu, "ffmpeg_video_args", lambda opts, size, card=True: REAL(opts, size, False))
         self.assertEqual(self.export()[0]["encoder"], "NVENC (GPU)")
