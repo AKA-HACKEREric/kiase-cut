@@ -124,31 +124,31 @@ _sounds = {}
 
 
 def sound_info(p, stream=0):
-    """{start, began, end, channels, unlisted} of the file's stream-th sound, in seconds, cached. began: the time the file itself begins at,
+    """{start, began, channels, timed, read} of the file's stream-th sound, in seconds, cached. began: the time the file itself begins at,
     which source times are counted from, as they are for its pictures (videoreader.info's start) - an MPEG-PS begins at half a second or
     at any time at all. 0 for a file of sound alone, whose own time is what counts: an MP3's sound begins after its encoder delay. start: when
-    the sound begins, end: when it ends (None: not known), both counted from there. unlisted: framecount.unlisted of its container."""
+    the sound begins, counted from there. timed: it is read by the file's own times (sound_input). read: ffprobe found something in the file, sound or not."""
     key = (p, stream)
     if key not in _sounds:
-        got = {"start": 0.0, "began": 0.0, "end": None, "channels": 0, "unlisted": False}
+        got = {"start": 0.0, "began": 0.0, "channels": 0, "timed": False, "read": False}
         try:
-            r = subprocess.run([find_ffprobe(), "-v", "error", "-show_entries", "stream=codec_type,channels,start_time,duration:"
-                                "stream_disposition=attached_pic:format=start_time,duration,format_name", "-of", "json", p],
+            r = subprocess.run([find_ffprobe(), "-v", "error", "-show_entries", "stream=codec_type,channels,start_time:"
+                                "stream_disposition=attached_pic:format=start_time,format_name", "-of", "json", p],
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             said = json.loads(r.stdout or "{}")
             file, streams = said.get("format") or {}, said.get("streams") or []
-            got["unlisted"] = unlisted(file.get("format_name"))
+            got["read"] = bool(streams)
+            odd = unlisted(file.get("format_name"))
             pictures = any(s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic") for s in streams)
-            if pictures or got["unlisted"]:
+            if pictures or odd:
                 got["began"] = _number(file.get("start_time")) or 0.0
+            got["timed"] = odd or got["began"] > 0
             sounds = [s for s in streams if s.get("codec_type") == "audio"]
             if stream < len(sounds):
                 s = sounds[stream]
                 got["start"] = (_number(s.get("start_time")) or 0.0) - got["began"] if s.get("start_time") not in (None, "N/A") else 0.0
                 got["channels"] = int(s.get("channels") or 0)
-                long = _number(s.get("duration"))
-                got["end"] = got["start"] + long if long else _number(file.get("duration"))
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             print(f"kiasecut: {p}: when its sound begins could not be found out ({exc}); it is taken to begin with the file", file=sys.stderr)
         _sounds[key] = got
@@ -163,13 +163,30 @@ def _number(text):
         return None
 
 
+def sound_between(p, stream, start, seconds):
+    """Whether the file has sound of its stream-th sound between source times start and start + seconds, by its packets. (What it says of
+    its length does not tell: MKV and WebM say only how long the whole file is, an MPEG-PS guesses, and a sound can stop and begin again.) False
+    too when ffprobe cannot be asked."""
+    hair = min(0.1, seconds / 4)
+    a, b = (t + sound_info(p, stream)["began"] for t in (start + hair, start + seconds - hair))
+    try:
+        r = subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", f"a:{stream}", "-read_intervals", f"{a:.6f}%{b:.6f}", "-show_entries",
+                            "packet=pts_time,flags", "-of", "json", p], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        packets = json.loads(r.stdout or "{}").get("packets") or []
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f"kiasecut: {p}: whether it has sound at {start:.1f} s could not be found out ({exc})", file=sys.stderr)
+        return False
+    return any(a <= t <= b and "D" not in (x.get("flags") or "") for x in packets if (t := _number(x.get("pts_time"))) is not None)
+
+
 def media_start(p, stream=0):
     """The source time in seconds the file's stream-th sound begins at (sound_info: an MP3's encoder delay, or how much later than its
     pictures a recording's sound begins). MLT honours it like Jianying does."""
     return sound_info(p, stream)["start"]
 
 
-SOUND_BEFORE_S = 2.0          # an unlisted() file is read from this long before the place: the sound of a time is not beside the pictures of that time in it
+SOUND_BEFORE_S = 2.0          # a file read by its times is read from this long before the place: the sound of a time is not beside the pictures of that time in it
 SOUND_APART_S = 0.02          # its sound is put right once it is this far from the time the file gives it (half a picture of 25 a second)
 
 
@@ -183,12 +200,13 @@ def sound_input(p, stream=0, start=None, seconds=None, rate=48000, folded=False)
     From a file without a list of its key frames (framecount.unlisted: .ts, .mpg ...) each piece of sound is put at the time the file gives it,
     as its pictures are (videoreader.Stream.command): a recording that was interrupted has times with nothing at them, and read one after
     the other all that came after such a hole was heard too early. (-copyts: ffmpeg otherwise closes a hole of more than 10 s itself.) The first
-    sample is the one at `start` exactly: the place ffmpeg finds in such a file is only near it.
+    sample is the one at `start` exactly: the place ffmpeg finds in such a file is only near it. So is a file read whose times do not begin at 0,
+    whatever it is: sent to its beginning ffmpeg goes to its first picture, and the sound before that one was left out and the rest moved up.
 
     folded: sound of more than two channels comes as stereo, at 1 / sound_scale() of its level."""
     inf = sound_info(p, stream)
     fold = f"aformat=sample_fmts=flt:channel_layouts=stereo,volume={1 / FOLDED}:precision=float" if folded and inf["channels"] > 2 else ""
-    if not inf["unlisted"]:
+    if not inf["timed"]:
         return [*(["-ss", f"{start:.6f}"] if start is not None else []), *(["-t", f"{seconds:.6f}"] if seconds is not None else []),
                 "-i", p, "-map", f"0:a:{stream}", "-vn", *(["-af", fold] if fold else [])]
     first = inf["start"] if start is None else start

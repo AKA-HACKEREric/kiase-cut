@@ -24,7 +24,7 @@ import time
 import numpy as np
 
 from . import cachelimit, curves, normalize, project, soundfx, soundgraph, stretch, transitions
-from .build import audio_stream, audio_streams, find_ffmpeg, media_start, sound_info, sound_input, sound_scale
+from .build import audio_stream, audio_streams, find_ffmpeg, media_start, sound_between, sound_info, sound_input, sound_scale
 
 RATE, CHANNELS = 48000, 2
 RETRY_S = 30.0                   # a file found to have no sound is tried again this long after (Mixer.failed)
@@ -78,7 +78,7 @@ def _prefix(key):
     path, _src, _dur, stream = key
     st, inf = os.stat(path), sound_info(path, stream)
     # (sound kept of these files by an earlier version was read from another place, without its gaps, or 5.1 turned down)
-    again = ("by the file's times",) if inf["unlisted"] or inf["began"] > 0 else ()
+    again = ("by the file's times",) if inf["timed"] else ()
     again += ("folded",) if inf["channels"] > 2 else ()
     return hashlib.sha1(repr((path, st.st_size, st.st_mtime) + ((stream,) if stream else ()) + again).encode()).hexdigest()[:16]
 
@@ -469,11 +469,10 @@ def sources(tracks, offset_us=0, win=(0, float("inf")), gain=1.0, only=None, rat
     return out
 
 
-def _sounds_there(key):
-    """Whether a source range (key_of) has sound in it, by what the file says of its length (half a second near the end does not count)."""
-    path, src_us, dur_us, stream = key
-    inf = sound_info(path, stream)
-    return inf["end"] is not None and src_us / US + 0.5 < inf["end"] and (src_us + dur_us) / US > inf["start"] + 0.5
+def _heard(s):
+    """Whether source s can be heard at all: its volume is not 0 all along."""
+    v = s.clip.get("volume", 1.0)
+    return curves.is_animated(v) or v > 0
 
 
 def _stamp(path):
@@ -623,8 +622,8 @@ class Mixer:
             except Exception as exc:                    # silent for now; the next set_view tries again...
                 path = s.key()[0]
                 mute = os.path.exists(path) and not audio_streams(path)     # ...but not a file that has no sound in it
-                if os.path.exists(path) and (not mute or s.clip["type"] == "audio"):
-                    self._tell_unheard(path, str(exc).strip() or type(exc).__name__)
+                if os.path.exists(path) and (not mute or (s.clip["type"] == "audio" and not sound_info(path)["read"])):
+                    self._tell_unheard(s, str(exc).strip() or type(exc).__name__)
                 with self.lock:
                     if mute:
                         self.failed[s.dkey()] = (_stamp(path), time.monotonic())
@@ -632,8 +631,8 @@ class Mixer:
                         if o.pcm is None:
                             o.pcm, o.offset = np.zeros((0, CHANNELS), np.int16), 0
                 continue
-            if not len(pcm) and _sounds_there(s.key()):
-                self._tell_unheard(s.key()[0], "ffmpeg gave nothing of it")
+            if not len(pcm) and sound_between(s.key()[0], s.key()[3], s.key()[1] / US, s.key()[2] / US):
+                self._tell_unheard(s, "ffmpeg gave nothing of it")
             normalize.remember(s.key(), pcm, s.clip)
             if s.pitched:                               # 保持音高: stretched to the clip's pace once
                 pcm, offset = at_own_pitch(s.clip, pcm, offset)
@@ -642,9 +641,13 @@ class Mixer:
                 for o in self._sharing(s):
                     o.pcm, o.offset = pcm, offset
 
-    def _tell_unheard(self, path, why):
-        """Sound that should be there is silent: said once a file, and an export says it in the end (renderexport.export)."""
-        if path not in self.unheard:
+    def _tell_unheard(self, s, why):
+        """Source s has sound that should be there and is silent: said once a file, and an export says it in the end (renderexport._unheard).
+        Not when no clip that plays it can be heard."""
+        path = s.key()[0]
+        with self.lock:
+            heard = any(map(_heard, self._sharing(s, also=True)))
+        if heard and path not in self.unheard:
             self.unheard[path] = why
             print(f"kiasecut: {path}: its sound could not be read, it is silent: {why}", file=sys.stderr)
 

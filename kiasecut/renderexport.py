@@ -24,7 +24,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, mltlib, project, render, soundfx, soundmeter, startsahead, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, upright, videoreader, workspace
+from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, mltlib, project, render, soundfx, soundmeter, startsahead, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, unread, upright, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -101,6 +101,12 @@ def _sound(mix, view, path, fps, first, last, cancelled, only=None, on_progress=
                     on_progress((i + 1) / total)
 
 
+def _unheard(mix, view, fps, first, last):
+    """What an export says of the files whose sound mix could not read, of those that frames first..last use."""
+    used = {u.path for u in unread.uses(view, fps, first, last)} if mix.unheard else ()
+    return [tr("讀不到聲音：{v}").format(v=os.path.basename(p)) for p in sorted(mix.unheard) if p in used]
+
+
 def _safe(name):
     """A name Windows accepts as a file name."""
     return "".join("_" if ch in '<>:"/\\|?*' or ord(ch) < 32 else ch for ch in name).strip(" .") or "track"
@@ -175,16 +181,19 @@ def remove_stage(folder):
         time.sleep(0.05)
 
 
-def stems(proj, out, fps, first, last, ext, cache_dir=None, cancelled=lambda: False):
+def stems(proj, out, fps, first, last, ext, cache_dir=None, cancelled=lambda: False, errors=None):
     """Each sounding track's sound, frames first..last, as an ext file in out's stems folder
-    (after an export that went through MLT); their paths."""
+    (after an export that went through MLT); their paths. errors: a list that gets what could not be read."""
     view = dict(proj, fps=float(fps))
     cache = cache_dir or os.path.dirname(out)
     os.makedirs(cache, exist_ok=True)
     soundmeter.require(view, cache, cancelled)
     wavs = []
     try:
-        wavs = _stem_wavs(audiomix.Mixer(cache), view, cache, fps, first, last, cancelled)
+        mix = audiomix.Mixer(cache)
+        wavs = _stem_wavs(mix, view, cache, fps, first, last, cancelled)
+        if errors is not None:
+            errors += _unheard(mix, view, fps, first, last)
         return _encode_stems(wavs, out, ext)
     finally:
         _remove([w for _, w in wavs])
@@ -253,7 +262,7 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
         files = _encode_stems(stem_wavs, out, spec["stems"]) if spec.get("stems") else []
     finally:
         _remove(temps)
-    errors = [tr("讀不到聲音：{v}").format(v=os.path.basename(p)) for p in sorted(mix.unheard)] + errors
+    errors = _unheard(mix, view, fps, first, last) + errors
     return {"done": sequence_dir(out) if fmt.kind == "sequence" else out, "elapsed": time.time() - t0,
             "errors": errors, "encoder": encoder, "stems": files}
 

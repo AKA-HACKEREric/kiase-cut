@@ -62,7 +62,7 @@ class Peaks:
     def _decode(self, path, stream=0):
         st, inf = os.stat(path), sound_info(path, stream)
         name = hashlib.sha1(repr((path, st.st_size, st.st_mtime, BIN_S, RATE, FORMAT)
-                                 + ((stream,) if stream else ()) + (("by the file's times",) if inf["unlisted"] else ())
+                                 + ((stream,) if stream else ()) + (("by the file's times",) if inf["timed"] else ())
                                  + (("folded",) if inf["channels"] > 2 else ())).encode()).hexdigest()[:16]
         cached = os.path.join(self.dir, name + ".npy")
         start = media_start(path, stream)

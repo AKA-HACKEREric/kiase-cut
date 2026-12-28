@@ -275,7 +275,7 @@ def render(args, proj, say=lambda text: print(text, file=sys.stderr, flush=True)
                                                             "allow_errors": args.allow_errors},
                                      on_stage=say)
         if result["errors"]:
-            text = "有片段畫不出來：\n  " + "\n  ".join(result["errors"])
+            text = "有片段畫不出來，或聲音讀不到：\n  " + "\n  ".join(result["errors"])
             if not args.allow_errors:
                 raise CliError(text + "\n（要照樣輸出就加 --allow-errors）")
             say(text)

@@ -275,8 +275,9 @@ class ExportWindow:
             r = written(UnreadFiles(self, fps, first, last, cancelled, stop).run(snapshot, lambda files: mlt_export(progress, files)))
             if spec.get("stems"):
                 stage(tr("分軌音檔"))
+                errors = list(r.get("errors") or [])
                 r = dict(r, stems=renderexport.stems(snapshot, out, fps, first, last, spec["stems"], cache,
-                                                     cancelled))
+                                                     cancelled, errors), errors=errors)
             return r
 
         def mlt_export(progress, files):

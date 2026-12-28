@@ -18,7 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tests  # noqa: E402,F401
 import numpy as np  # noqa: E402
 
-from kiasecut import audiomix, autosub, renderexport, waveform  # noqa: E402
+from kiasecut import audiomix, autosub, cli, project, renderexport, waveform  # noqa: E402
 from kiasecut.build import find_ffmpeg, find_ffprobe  # noqa: E402
 
 S, RATE, FPS, LONG = 1_000_000, audiomix.RATE, 25, 8
@@ -128,6 +128,18 @@ class SoundTimesTests(SoundFiles):
                 self.assertEqual(len(at), LONG)
                 pcm, start = autosub._decode(path, 0)
                 self.assertBeeps([(k, t + start) for k, t in beeps(np.asarray(pcm)[:, None], autosub.RATE)], want, name)
+
+    def test_sound_a_little_before_the_picture(self):
+        """... in a file whose times are not from 0 on: what comes before the first picture is not lost, and the rest is not moved up."""
+        for name in ("before.mkv", "before.ts"):
+            for early in (0.063, 0.6):
+                with self.subTest(name, early=early):
+                    path = os.path.join(self.dir, f"{early} {name}")
+                    self.ffmpeg("-itsoffset", str(early), *PICTURE, *BEEPS, *H264, "-output_ts_offset", "5", path)
+                    late = self.late(path)
+                    self.assertGreater(late, early - 0.03)
+                    self.assertBeeps(beeps(self.mixed(path, [(0, 0, 5)])), [(k, k + late - early) for k in range(5)], "from100.mkv")
+                    self.assertBeeps(beeps(self.mixed(path, [(0, 2.5, 2)])), [(k, k - 2.5 + late - early) for k in (3, 4)], "from100.mkv")
 
     def test_an_mp3s_delay_is_as_it_was(self):
         """A file of sound alone counts from its own time: the encoder delay an MP3 says stays."""
@@ -273,6 +285,63 @@ class UnheardTests(SoundFiles):
         self.mixed(silent, [(0, 0, 1)], mix)
         self.mixed(self.path("plain.vob"), [(0, LONG + 1, 1)], mix)
         self.assertEqual(mix.unheard, {})
+
+    def exported(self, clips, kind="video", path=None):
+        """(what the renderer's export says, the exit code of `kiasecut render`, whether that left a file)."""
+        proj = project_of(path, clips, kind)
+        folder = tempfile.mkdtemp(dir=self.dir)
+        with contextlib.redirect_stderr(io.StringIO()):
+            said = renderexport.export(proj, os.path.join(folder, "a.wav"), (160, 90), 25.0, 0, 24, {}, cache_dir=folder, spec={"format": "wav"})["errors"]
+            whole, kept, out = project.new(160, 90, 25.0), os.path.join(folder, "p.kiasecut.json"), os.path.join(folder, "b.wav")
+            whole["tracks"][:] = json.loads(json.dumps(proj["tracks"]))
+            project.refresh_duration(whole)
+            project.save(whole, kept)
+            code = cli.main(["render", kept, "--out", out, "--format", "wav"])
+        return said, code, os.path.exists(out)
+
+    def test_after_the_end_of_the_sound(self):
+        """The picture goes on without it: silence that is right, whether the container says how long its sound is (MP4) or not (MKV, WebM)."""
+        for name, coded in (("short.mkv", H264), ("short.webm", ["-c:v", "libvpx-vp9", "-cpu-used", "8", "-deadline", "realtime", "-c:a", "libopus"]),
+                            ("short.mp4", H264), ("short.ts", H264), ("short.vob", MPEG2)):
+            with self.subTest(name):
+                path = os.path.join(self.dir, name)
+                self.ffmpeg(*PICTURE, *BEEPS, "-af", "atrim=end=3", *coded, path)
+                self.assertEqual(self.exported([(0, 3.6, 1)], path=path), ([], 0, True))
+
+    def test_in_a_hole_of_the_sound(self):
+        """It stops and begins again: a clip that lies in between is silent, by right."""
+        for name in ("hole.mkv", "hole.mp4", "hole.mov", "hole.ts"):
+            with self.subTest(name):
+                path = os.path.join(self.dir, "inside " + name)
+                self.ffmpeg(*PICTURE, *BEEPS, "-af", "aselect='lt(t,2)+gt(t,6)'", *H264, path)
+                self.assertEqual(self.exported([(0, 3, 1)], path=path), ([], 0, True))
+
+    def test_files_and_clips_without_sound(self):
+        """No sound stream at all (also as a clip of sound: a file put in place of another), a silent one, a clip after the file's end."""
+        silent, still = os.path.join(self.dir, "none.mkv"), os.path.join(self.dir, "zeros.mkv")
+        self.ffmpeg(*PICTURE, *H264[:-4], silent)
+        self.ffmpeg(*PICTURE, "-f", "lavfi", "-i", "anullsrc=d=8", *H264, still)
+        for path, clips, kind in ((silent, [(0, 0, 1)], "video"), (silent, [(0, 0, 1)], "audio"), (still, [(0, 0, 1)], "video"), (still, [(0, LONG + 2, 1)], "video")):
+            with self.subTest(path, clips=clips, kind=kind):
+                self.assertEqual(self.exported(clips, kind=kind, path=path), ([], 0, True))
+
+    def test_what_nobody_hears_is_not_said(self):
+        """Sound that cannot be read, of a clip whose volume is 0 or that is not in the exported frames."""
+        path = self.broken()
+        self.assertEqual(self.exported([(0, 0, 1)], kind="audio", path=path)[0], ["讀不到聲音：broken.wav"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            for clips, more in (([(0, 0, 1)], {"volume": 0.0}), ([(2, 0, 1)], {})):
+                proj = project_of(path, clips, "audio")
+                proj["tracks"][0]["clips"][0].update(more)
+                r = renderexport.export(proj, os.path.join(self.dir, "o.wav"), (160, 90), 25.0, 0, 24, {}, cache_dir=tempfile.mkdtemp(dir=self.dir), spec={"format": "wav"})
+                self.assertEqual(r["errors"], [])
+
+    def test_stem_files_say_it(self):
+        """The stem files made after an export through MLT have a mixer of their own."""
+        path, said = self.broken(), []
+        with contextlib.redirect_stderr(io.StringIO()):
+            renderexport.stems(project_of(path, [(0, 0, 1)], "audio"), os.path.join(self.dir, "s.mp4"), 25.0, 0, 24, "wav", tempfile.mkdtemp(dir=self.dir), errors=said)
+        self.assertEqual(said, ["讀不到聲音：broken.wav"])
 
     def test_an_export_says_it(self):
         path, out = self.broken(), os.path.join(self.dir, "o.wav")
