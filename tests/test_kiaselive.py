@@ -19,7 +19,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton  # noqa: E402
 
 from kiasecut import edit, lfo, project  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
@@ -261,7 +261,31 @@ class LiveUpdateTests(unittest.TestCase):
         self.assertTrue(w.retouch_open)
         self.assertFalse(w.panels.docks["timeline"].isVisibleTo(w))
         self.assertTrue(w.panels.docks["layers"].isVisibleTo(w))
-        self.assertTrue(w.layers.to_component.isVisibleTo(w.layers))
+        self.assertNotIn("轉為元件", [b.text() for b in w.layers.findChildren(QPushButton)])
+
+    def test_what_has_time_can_only_be_looked_at(self):
+        w = self.win
+        w.show_scene(self.ask)
+        w.apply("新增文字", edit.add_text, 0)
+        self.assertFalse(w.layers.read_only)
+        plain = {"name": "plain", "width": 640, "height": 360, "duration_us": 1_000_000,
+                 "tracks": [{"id": "pt", "kind": "video", "name": "", "clips": [clip("p1", 0, 1_000_000)]}]}
+        w.apply_root("新增複合片段", lambda root: root["compounds"].update(timed=plain, timedcomp=dict(plain, name="c", component=True, params=[])))
+        for ref in (w.proj["active_timeline"], "timed", "timedcomp"):          # (where Esc from a scene goes; a layer that is one, gone into)
+            with self.subTest(ref=ref):
+                w.open_in_tab(self.ask["scene"])
+                w.leave_compound() if ref == w.proj["active_timeline"] else w.open_in_tab(ref)
+                self.assertFalse(w.editing_static())
+                self.assertTrue(w.layers.list.isVisibleTo(w))
+                self.assertEqual(w.panels.docks["layers"].stack.currentIndex(), 0)       # (not the note)
+                self.assertTrue(w.layers.read_only)
+                self.assertEqual(w.layers.params_box.isVisibleTo(w), ref == "timedcomp")
+                was = len(w.history.undo_stack)
+                self.assertIsNone(w.apply("新增文字", edit.add_text, 0))
+                self.assertEqual(len(w.history.undo_stack), was)
+        w.show_scene(dict(self.ask, scene="live3", name="第三個"))              # (OBS asks for another scene from there)
+        self.assertEqual(w.current_tab(), "cmp:live3")
+        self.assertIsNotNone(w.apply("新增文字", edit.add_text, 0))
 
     def test_the_compound_list_has_scenes_only(self):
         w = self.win

@@ -194,7 +194,7 @@ class LiveWindow(MainWindow):
 
     def _size_obs(self):
         """A camera says how big it is only once it is on: its layer takes its size then."""
-        if not self.proj:
+        if not self.proj or self.page_rules.protects():  # (nobody asked for it: when its scene is open again)
             return
         todo = [c for t in self.container()["tracks"] for c in t["clips"]
                 if (c.get("obs") or {}).get("unsized") and (c["id"], c["obs"]["uuid"]) not in self._sized]

@@ -41,7 +41,7 @@ class PageRules:
     def reading_layers(self):
         """The 圖層 panel lists something that has time (a timeline, a plain compound, a component): to look at, not to edit."""
         w = self.win
-        return w.HAS_PAGES and w.retouch_open and w.proj is not None and not w.blank_tab and not w.editing_static()
+        return w.retouch_open and w.proj is not None and not w.blank_tab and not w.editing_static()
 
     # Everything that edits goes through MainWindow.apply / _do: that is where what has time is kept as it is, whatever asked for the
     # edit (a key, a menu, a drop, a panel, a handle on the preview). An undo or a redo is no edit: it goes on working.

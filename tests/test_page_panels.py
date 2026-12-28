@@ -443,7 +443,7 @@ class ComponentTests(WindowTest):
             win.set_page(page)
             run_for()
             self.assertTrue(win.layers.list.isVisible())
-            self.assertFalse(win.layers.to_component.isVisible())
+            self.assertNotIn("轉為元件", [b.text() for b in win.layers.findChildren(QPushButton)])
         menu = QMenu()                                                         # (the browser's menu still has it)
         win.compounds._item_actions(menu, ("def", "still"))
         self.assertIn("轉為元件", [a.text() for a in menu.actions()])
@@ -830,8 +830,6 @@ class TableTests(WindowTest):
                 out.add("read only")
         if win.tl_params.isVisible() or lp.params_box.isVisible():
             out.add("parameters")
-        if lp.to_component.isVisible():
-            out.add("轉為元件")
         return out
 
     def test_the_fifteen(self):

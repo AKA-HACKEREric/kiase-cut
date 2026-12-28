@@ -1066,8 +1066,6 @@ TEXTS = {
     "群組的遮罩：裁切它上面的圖層": "The group's mask: it clips the layers above",
     "（{n} 個）": " ({n})",
     "圖層": "Layers",
-    "變成元件：圖層的文字、顏色、圖片和顯示開關可以設成參數，每個使用它的片段在屬性裡設定自己的":
-        "Make it a component: layers' text, colors, pictures and show switches can become parameters, which each clip using it sets in the properties",
     "layers|文字": "Text",
     "在最上面加一個文字圖層": "Add a text layer on top",
     "形狀工具：按一下，再在預覽上拖曳畫出「{name}」（Shift 正方形、Alt 從中心畫；只按不拖是預設大小）；右鍵或按住往下拖選別的形狀":

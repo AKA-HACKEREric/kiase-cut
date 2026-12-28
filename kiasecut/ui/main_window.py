@@ -1189,7 +1189,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lp.renameRequested.connect(lambda cid: self.on_clip_action("rename", cid))
         lp.actionRequested.connect(self.layer_action)
         lp.expands_svg = lp.lays_out = True
-        lp.offers_component = not self.HAS_PAGES     # (轉為元件: right-click in the compound browser or on the timeline)
         lp.paramBind.connect(self.layer_param_bind)
         let = self.page_rules.allow                  # (a component's parameters can be changed where its layers cannot)
         lp.paramUnbind.connect(let(self.unbind_params))
@@ -1199,7 +1198,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lp.paramAdd.connect(let(self.layer_param_add))
         lp.refused.connect(self.page_rules.refuse)
         lp.params_box.picture_of = self.dropped_picture
-        lp.componentRequested.connect(lambda: self.open_kid() and self.component_kind(self.open_kid(), True))
         lp.shapeRequested.connect(lambda key: self.place_asset(assets.ident(key, *self.assets.colors), "", 0))
         tl_page = QWidget()
         tl_page.setLayout(tl_row)
