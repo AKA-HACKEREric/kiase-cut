@@ -292,6 +292,38 @@ class Still(unittest.TestCase):
         self.assertIsNotNone(rows_of(v, "a", 20, 80))
 
 
+class LaidOver(unittest.TestCase):
+    """What a drag changes, laid over a view (Trails with over)."""
+
+    def rows(self, p, view, cid, **values):
+        c = edit.find(p, cid)[1]
+        by = motiontrail.GoesBy(p["tracks"], frozenset({cid}))
+        piece = motiontrail.own_piece(c)
+        piece["transform"].update(values)
+        tr = motiontrail.Trails(view, {cid: piece}, by.ways)
+        for n in range(4):
+            tr.fill({cid}, n)
+        c["transform"].update(values)
+        return tr.points(cid, 0, 59), rows_of(dict(view_of(p), editing=view.get("editing")), cid, 0, 59)
+
+    def test_a_view_with_a_track_more(self):
+        """(顯示被遮住的部分 puts one in: main_window.add_mask_ghost)"""
+        p = made(box("b"), box("a", x=EASED))
+        view = view_of(p)
+        view["tracks"].insert(0, {"id": "~ghost", "kind": "video", "name": "", "clips": [box("b~ghost")]})
+        got, want = self.rows(p, view, "a", y=0.3)
+        np.testing.assert_array_equal(got, want)
+
+    def test_on_a_reference_track_in_a_group(self):
+        p = made(box("b"), box("a", x=EASED))
+        g = edit.make_group(p, p, ["b", "a"])
+        for track in g["tracks"]:
+            track["reference"] = True
+        got, want = self.rows(p, dict(view_of(p), editing=True), "a", y=0.3)
+        self.assertFalse(np.isnan(want).any())
+        np.testing.assert_array_equal(got, want)
+
+
 class Dots(unittest.TestCase):
     def places(self, p, cid="a"):
         rows = rows_of(view_of(p), cid)
@@ -614,6 +646,27 @@ class Window(unittest.TestCase):
         self.assertLess(sum(seen), 5 * 20)                             # (of 303 clips)
         self.assertIsNot(trail.worker.runner, main)
         self.win.cancel_live("preview")
+
+    def test_a_child_that_rests_on_a_parent_that_turns(self):
+        def prep(level):
+            tf = edit.find(level, "a")[1]["transform"]
+            tf.update(x=0.0, rotation=keys((0, 0.0), (3 * S, 90.0)))
+            edit.find(level, "still")[1]["transform"].update(x=0.5)
+            parenting.bind(level["tracks"], "still", "a", 0, W, H)
+        self.edit(prep)
+        before, held = self.drag_one(45, "still", x=0.3)
+        self.assertEqual(set(held), {"still"})
+        self.assertNotEqual(before["still"], held["still"])
+
+    def test_the_ring_of_a_group_whose_pivot_has_keyframes(self):
+        made = []
+
+        def prep(level):
+            g = edit.make_group(level, level, ["b", "still"])
+            g["transform"].update(pivot_x=keys((0, 0.0), (3 * S, 0.4)), pivot_y=0.0, rotation=keys((0, 0.0), (3 * S, 60.0)))
+            made.append(g["id"])
+        self.edit(prep)
+        self.drag_one(45, made[0], ids=(made[0], "b"), pivot_x=0.3, pivot_y=0.1)
 
     def test_a_parent_in_a_group_dragged(self):
         def prep(level):
