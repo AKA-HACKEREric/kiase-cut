@@ -1271,8 +1271,9 @@ class NodeEditorTests(unittest.TestCase):
         ed.show()
         self.addCleanup(ed.hide)
         painted = []
-        real = node_view.Keeper.begin                         # (each paintEvent of the view begins with it)
-        p = mock.patch.object(node_view.Keeper, "begin", lambda keeper: (painted.append(1), real(keeper)))
+        real = node_view.Keeper.begin                         # (each paintEvent of a view begins with it; this one's only: the editors of the tests before are still shown,
+        p = mock.patch.object(node_view.Keeper, "begin",      #  and one of them has a number that goes on hopping for half a second)
+                              lambda keeper: (painted.append(1) if keeper is ed.view.keeper else None, real(keeper)))
         p.start()
         self.addCleanup(p.stop)
 

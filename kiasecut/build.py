@@ -296,7 +296,7 @@ class Builder:
         self._raster = None
         self.smaller = {} if smaller is None else smaller
         self.files = None if files is None else {id(u.clip) for u in files}
-        self._shared = {}       # (media path, kind, track, sound stream) -> producer id
+        self._shared = {}       # (media path, kind, track, sound stream), or a background's colour -> producer id
 
     # -- helpers ------------------------------------------------------------------------------
     def fr(self, us):
@@ -606,6 +606,14 @@ class Builder:
             self._shared[key] = pid
         return self._shared[key]
 
+    def background(self, colour):
+        """The producer of a plain colour, one for everything that has it under its tracks: MLT keeps a picture of the frame's size for each,
+        and the engine has them all drawn before an export (Engine.paint_backgrounds)."""
+        if colour not in self._shared:
+            self._shared[colour] = pid = self.new_id("bg")
+            self.xml.append(f'<producer id="{pid}">' + self.props({"mlt_service": "color", "length": 2147483647, "resource": colour}) + "</producer>")
+        return self._shared[colour]
+
     def clip(self, c, offset_us, win, track):
         """Entry XML pieces for clip c placed at offset_us, cut to window win (frames)."""
         s_us = offset_us + c["start_us"]
@@ -676,10 +684,7 @@ class Builder:
     def tractor(self, tracks, offset_us, win, transparent=False):
         """Tracks placed at offset_us, cut to frames win -> tractor covering win (0-based)."""
         length = win[1] - win[0]
-        bg = self.new_id("bg")
-        self.xml.append(f'<producer id="{bg}" in="0" out="{length - 1}">' + self.props({
-            "mlt_service": "color", "length": length,
-            "resource": "#00000000" if transparent else "#ff000000"}) + "</producer>")
+        bg = self.background("#00000000" if transparent else "#ff000000")
         ids, kinds, hides = [], [], []
         bgpl = self.new_id("pl")
         self.xml.append(f'<playlist id="{bgpl}"><entry producer="{bg}" in="0" out="{length - 1}"/></playlist>')

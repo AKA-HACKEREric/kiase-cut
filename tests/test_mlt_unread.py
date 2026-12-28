@@ -4,6 +4,7 @@ file with a white picture in it.
 A picture its Qt has no reader for (TIFF and WebP where qt5-image-formats-plugins is not installed, as on Ubuntu) went to its reader of
 videos, which has a file of one frame decoded only when that frame is asked for before the others. Several threads ask at once: now
 and then every frame was white. So MLT is given only the kinds its Qt always reads, and the engine looks at who reads each file."""
+import json
 import os
 import re
 import shutil
@@ -22,7 +23,7 @@ import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
 import test_upright as files  # noqa: E402
-from kiasecut import build, project, sysmem, unread, upright  # noqa: E402
+from kiasecut import build, mltlib, project, sysmem, unread, upright  # noqa: E402
 from kiasecut.client import EngineClient  # noqa: E402
 from test_mlt_fit import mlt_works  # noqa: E402
 
@@ -354,6 +355,45 @@ class NotDrawn(Exports):
         p = project_of(track("a", clip("a", self.good)), track("b", clip("b", self.bad)))
         unread.leave_out(p, [self.bad])
         self.assertEqual([files.look(f) for f in self.frames(self.out(p, unread.uses(p, 10, 0, 3)))], [files.LOOK] * 4)
+
+
+class Backgrounds(Exports):
+    """What is under the tracks is drawn once, before the threads of an export ask for it: MLT's producer of colours hands out a picture that
+    another thread is still filling, and a frame with nothing on it was green now and then (Engine.paint_backgrounds)."""
+
+    LOOK_IN = """
+import json, sys
+from kiasecut import engine
+eng, seen = engine.Engine(), []
+start = eng.m.consumer_start
+
+
+def look():
+    seen.append([[eng.m.get(p, k) for k in ("resource", "_format", "_width", "_height")] for p in eng.m.files(eng.producer)
+                 if eng.m.get(p, "mlt_service") in ("color", "colour")])
+
+
+eng.m.consumer_start = lambda cons: (look(), start(cons))[1]
+eng.export(sys.argv[1], sys.argv[2], {}, lambda _said: None)
+look()
+print("SEEN" + json.dumps(seen))
+"""
+
+    def test_drawn_before_the_export_starts_and_never_again(self):
+        """(a gap, a picture that is see-through and a compound: each asks for what is under it in a way of its own)"""
+        S, clear = files.S, f"{self.tmp}/clear.png"
+        Image.new("RGBA", files.UP, (200, 100, 50, 128)).save(clear)
+        inner = compound("k", track("in", clip("b", clear, length=S // 5)), start=S // 2, length=S // 2)
+        p = project_of(track("a", clip("a", clear, length=S // 5), inner), track("b", compound("l", track("in", clip("c", clear)), start=S // 2, length=S // 5)))
+        xml = self.built(p)[0]
+        run = subprocess.run([sys.executable, "-c", self.LOOK_IN, xml, f"{self.tmp}/out.mp4"], capture_output=True, text=True, timeout=60,
+                             env=mltlib.env(), cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        said = [line[4:] for line in run.stdout.splitlines() if line.startswith("SEEN")]
+        self.assertEqual(len(said), 1, run.stderr)
+        before, after = json.loads(said[0])
+        w, h = map(str, files.UP)
+        self.assertEqual(sorted(before), [["#00000000", str(mltlib.IMAGE_RGBA), w, h], ["#ff000000", str(mltlib.IMAGE_RGBA), w, h]])
+        self.assertEqual(after, before)
 
 
 if __name__ == "__main__":
