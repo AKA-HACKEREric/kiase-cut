@@ -14,6 +14,7 @@ sys.path.insert(0, ROOT)
 from kiasecut import fx  # noqa: E402
 
 W, H = 64, 40
+TALL = 16, 1000               # (of 碎片: ten thousand strips have to be as thick as a card can tell apart, a 256th of a pixel, and more)
 MOST = 2 ** 31 - 1
 # (filter, output, the parameter, the most it does, a little more than that, what else is set). A little: a card without the limit is done with it at once
 CASES = (
@@ -23,7 +24,7 @@ CASES = (
     ("nodes/tex_wave", 0, "detail", 15.0, 18.0, {"distortion": 3.0, "detail_roughness": 1.0}),
     ("nodes/tex_wavelet", 0, "density", 16.0, 21.0, {"method": "稀疏卷積"}),
     ("nodes/tex_domain_warp", 0, "passes", 3, 5, {}),
-    ("pieces", 0, "count", 10000, 12000, {"amount": 50.0}),
+    ("pieces", 0, "count", 10000, 12000, {"amount": 50.0, "move": [6.0, 0.0]}),
 )
 # (those that had a limit before)
 OTHERS = (
@@ -49,12 +50,13 @@ def draw(eng, name, output, settings):
     d = fx.get("builtin:" + name)
     assert d.error is None, d.error
     vals = {p.name: fx.uniform_value(p, settings.get(p.name), 0) for p in d.params}
-    y, x = np.mgrid[0:H, 0:W]
-    pic = np.stack([x * 4, y * 6, (x + y) % 7 * 36, np.full_like(x, 255)], -1).astype(np.uint8)
+    w, h = TALL if name == "pieces" else (W, H)
+    y, x = np.mgrid[0:h, 0:w]
+    pic = np.stack([x * 4, y * 6 % 256, (x + y) % 7 * 36, np.full_like(x, 255)], -1).astype(np.uint8)
     with eng.ctx:
-        (ta, _), _, _ = eng._targets(W, H)
+        (ta, _), _, _ = eng._targets(w, h)
         ta.write(pic.tobytes())
-        return np.frombuffer(eng.run_tex(d, vals, ta, W, H, output=output, src_on=not name.startswith("nodes/tex_")).read(), np.uint8).reshape(H, W, 4).copy()
+        return np.frombuffer(eng.run_tex(d, vals, ta, w, h, output=output, src_on=not name.startswith("nodes/tex_")).read(), np.uint8).reshape(h, w, 4).copy()
 
 
 class LayerLimits(unittest.TestCase):
@@ -63,6 +65,7 @@ class LayerLimits(unittest.TestCase):
         for name, output, param, most, more, settings in CASES + OTHERS:
             with self.subTest(filter=name, param=param, output=output):
                 a, b = (draw(eng, name, output, {**settings, param: v}) for v in (most, more))
+                self.assertGreater(len(np.unique(a[..., :3])), 3)              # (something is drawn)
                 self.assertTrue((a == b).all())
 
     def test_less_is_still_less(self):
@@ -70,7 +73,7 @@ class LayerLimits(unittest.TestCase):
         eng = engine()
         for name, output, param, most, _more, settings in CASES:
             with self.subTest(filter=name, param=param, output=output):
-                a, b = (draw(eng, name, output, {**settings, param: v}) for v in (most, 9000 if name == "pieces" else most - 1))
+                a, b = (draw(eng, name, output, {**settings, param: v}) for v in (most, 5 if name == "pieces" else most - 1))
                 self.assertFalse((a == b).all())
 
     def test_an_infinite_number(self):
