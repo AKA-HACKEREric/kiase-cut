@@ -233,9 +233,14 @@ class RuleTests(unittest.TestCase):
                 cmd = videoreader.Stream.command("a.mp4", 2 * S - 1, 640, 360, 25.0, first=50)
                 self.assertEqual(cmd[cmd.index("-ss") + 1], "1.679999")
                 self.assertTrue(cmd[cmd.index("-vf") + 1].startswith("yadif=mode=send_frame"))
+                # (key frames read by themselves have no neighbours to look at)
+                cmd = videoreader.Stream.command("a.mp4", 2 * S - 1, 640, 360, 25.0)
+                self.assertTrue(cmd[cmd.index("-vf") + 1].startswith("estdif="))
         plain = proxies.command("a.mp4", "o.mp4", 25.0, 540, "auto", start=8.0, frames=100)
         self.assertNotIn("yadif", " ".join(plain))
         self.assertEqual(plain[plain.index("-ss") + 1], "7.999998")
+        part = proxies.command("a.mp4", "o.mp4", 25.0, 540, "auto", start=8.0, frames=100, early=320000)
+        self.assertEqual(part[part.index("-ss") + 1], "7.679998")
 
     def test_ffmpeg_says_it(self):
         """The names the rule goes by are ffprobe's."""

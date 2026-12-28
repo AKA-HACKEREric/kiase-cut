@@ -148,9 +148,11 @@ class RendererTests(unittest.TestCase):
 
     def test_hevc_where_only_the_card_has_it(self):
         self.patch(formats, "encoders", lambda: {"hevc_nvenc"})
-        self.patch(formats, "_video_args", lambda *a, **k: REFUSED)
+        tried = []
+        self.patch(formats, "_video_args", lambda fmt, opts, size, alpha, card=True: tried.append(card) or REFUSED)
         with self.assertRaises(renderexport.NotEncoded):
             self.export(spec={"format": "mp4_h265"})
+        self.assertEqual(tried, [True])                      # (what is said is why the card's failed, not that there is no x265)
 
 
 @unittest.skipUnless(find_ffmpeg() and window.mlt_works(), "no ffmpeg or MLT")

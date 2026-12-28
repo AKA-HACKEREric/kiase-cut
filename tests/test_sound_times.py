@@ -139,9 +139,10 @@ class SoundTimesTests(SoundFiles):
         self.assertEqual(audiomix.media_start(path, 0), start)
 
     def test_sound_kept_by_an_earlier_version_is_not_used(self):
-        """It was read from another place of the file; an MP4's is as it was, and is still used."""
+        """It was read from another place of the file, or 5.1 turned down; an MP4's is as it was, and is still used."""
         import hashlib
-        for name, used in (("plain.vob", False), ("plain.mp4", True)):
+        self.ffmpeg(*BEEPS, "-af", "aformat=channel_layouts=5.1", os.path.join(self.dir, "six.wav"))         # (its level is another now)
+        for name, used in (("plain.vob", False), ("plain.mp4", True), ("six.wav", False)):
             with self.subTest(name):
                 path, folder = self.path(name), tempfile.mkdtemp(dir=self.dir)
                 key, st = (path, 0, 2 * S, 0), os.stat(path)
