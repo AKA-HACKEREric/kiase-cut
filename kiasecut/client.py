@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from . import mltlib, unread, upright, videoreader
+from .i18n import tr
 
 
 class EngineClient:
@@ -78,9 +79,13 @@ class EngineClient:
             r = self._read()
             if r.get("unread"):
                 raise unread.Unread(r["unread"])
+            if r.get("unfinished"):
+                raise RuntimeError(tr("MLT 沒有把檔案寫完：{out}").format(out=dest))
             if "error" in r:
                 raise RuntimeError(r["error"])
             if "done" in r:
+                if not (os.path.isfile(dest) and os.path.getsize(dest)):          # (whatever the engine says: no file, no 匯出完成)
+                    raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=dest))
                 return r
             if on_progress:
                 on_progress(r["progress"])
