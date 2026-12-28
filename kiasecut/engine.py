@@ -11,7 +11,8 @@ Pixels go through shared memory, audio as base64 PCM (s16, stereo, 48 kHz).
   {"cmd": "media", "path": p, "us": t, "fps": f,
    "w": w, "h": h, "shm": name}                         -> {w, h}   one picture of a file ({w, h, too_big: bytes} when it does not fit shm)
   {"cmd": "export", "xml": path, "out": path,
-   "opts": {in, out, crf, preset, ...}}                 -> {progress} lines, then {done} ({error, unread: [paths]} when files cannot be read)
+   "opts": {in, out, crf, preset, ...}}                 -> {progress} lines, then {done} ({error, unread: [paths]} when files cannot be read,
+                                                           {error, unfinished} when the file was not written to its end)
   {"cmd": "quit"}
 """
 import base64
@@ -27,7 +28,7 @@ mltlib.preload_openssl()        # Windows: before shared_memory pulls in hashlib
 
 from multiprocessing import shared_memory  # noqa: E402
 
-from .mltlib import AUDIO_S16, IMAGE_RGBA, P, Mlt  # noqa: E402
+from .mltlib import AUDIO_S16, IMAGE_RGBA, LISTENER, P, Mlt  # noqa: E402
 
 RATE, CHANNELS = 48000, 2
 READERS = {"qimage": ("qimage", "pixbuf"), "avformat": ("avformat", "avformat-novalidate")}     # who may read what was meant for whom (unread)
@@ -50,6 +51,11 @@ class Unread(RuntimeError):
     def __init__(self, paths):
         super().__init__("MLT cannot read " + ", ".join(paths))
         self.paths = paths
+
+
+class Unfinished(RuntimeError):
+    def __init__(self, out):
+        super().__init__(f"MLT gave up writing {out}")
 
 
 class Engine:
@@ -163,6 +169,27 @@ class Engine:
         m.frame_close(fr)
         return {"w": cw.value, "h": ch.value}
 
+    def start(self, cons):
+        """Start the export of consumer cons. -> ({"stopped", "failed"}: what it says of itself from then on, what has to be kept meanwhile).
+
+        MLT (7.22, 7.42) starts the thread that writes the file first and marks the consumer as running afterwards. A thread that got to
+        its loop before that took itself for stopped: an empty file. One that had ended before that was marked as running for ever: the
+        export stayed at 0 %. So it is marked here, just before that thread is made (MLT puts the thread's handle into its property
+        "thread" then), and the end is what the thread itself says, not the mark."""
+        m, said = self.m, {"stopped": False, "failed": False}
+
+        def changed(_owner, _data, what):
+            if C.cast(what.p, C.c_char_p).value == b"thread":
+                m.set(cons, running=1)
+        listeners = {b"property-changed": LISTENER(changed), b"consumer-stopped": LISTENER(lambda *_: said.update(stopped=True)),
+                     b"consumer-fatal-error": LISTENER(lambda *_: said.update(failed=True))}
+        events = {name: m.events_listen(cons, None, name, f) for name, f in listeners.items()}
+        failed = m.consumer_start(cons)
+        m.event_block(events[b"property-changed"])     # (it is told of every value that changes)
+        if failed:
+            said.update(stopped=True, failed=True)
+        return said, listeners
+
     def export(self, xml, out, opts, emit):
         m = self.m
         info = self.load(xml)
@@ -183,14 +210,18 @@ class Engine:
         m.set(self.producer, **{"in": first, "out": last})
         m.producer_seek(self.producer, 0)              # positions count from the in point
         m.consumer_connect(cons, self.producer)
-        m.consumer_start(cons)
+        said, listeners = self.start(cons)
         t0 = time.time()
         span = last - first + 1
-        while not m.consumer_is_stopped(cons):
+        while not (said["stopped"] or m.consumer_is_stopped(cons)):
             time.sleep(0.25)
             emit({"progress": min(1.0, m.producer_position(self.producer) / span),
                   "elapsed": time.time() - t0})
-        m.consumer_close(cons)
+        m.consumer_stop(cons)                          # (the frames read ahead hold on to it: closed only, its threads went on drawing while
+        m.consumer_close(cons)                         #  the program ended, which crashed with a big picture)
+        del listeners                                  # (kept till here: MLT calls them)
+        if said["failed"]:
+            raise Unfinished(out)
         return {"done": out, "elapsed": time.time() - t0}
 
 
@@ -219,6 +250,8 @@ def main():
                 break
         except Unread as exc:
             emit({"error": str(exc), "unread": exc.paths})
+        except Unfinished as exc:
+            emit({"error": str(exc), "unfinished": True})
         except Exception as exc:            # report and keep serving
             emit({"error": f"{type(exc).__name__}: {exc}"})
 
