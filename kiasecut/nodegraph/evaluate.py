@@ -768,7 +768,9 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                     if p.type == "bool":
                         v = v > 0.5
                     elif p.type == "menu":
-                        v = p.items[min(max(int(round(v)), 0), len(p.items) - 1)] if p.items else v
+                        v = p.items[fx.menu_index(p, v)] if p.items else v
+                    elif p.type == "int" and not math.isfinite(v):          # (any other is rounded by what draws the node)
+                        v = fx.past_all(p, v)
                 key = param_key(to, p.name)
                 if _given is not None:
                     _given.setdefault(key, params.get(key, _MISSING))

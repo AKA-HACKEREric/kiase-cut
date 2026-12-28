@@ -246,7 +246,7 @@ class EvenNumbers(unittest.TestCase):
         one = {}
         for path in sorted(glob.glob(os.path.join(fx.PKG, "**", "*.glsl"), recursive=True)):
             ref = "builtin:" + os.path.relpath(path, fx.PKG)[:-5].replace(os.sep, "/")
-            if "_template" in ref or ref == "builtin:nodes/curve":     # (a curve constant is a setting for a curve, not a number; Mesa refuses to draw it - "invalid uniform size" - with or without this)
+            if "_template" in ref:
                 continue
             d = fx.get(ref)
             if not d.error and not fx.is_cpu_only(ref) and fuse.even(d):
