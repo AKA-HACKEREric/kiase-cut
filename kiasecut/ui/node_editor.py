@@ -765,9 +765,17 @@ class NodeEditor(QWidget):
             for it in self.view.items_by_id.values():
                 if getattr(it, "inline", None) or getattr(it, "spectrum", None) is not None:
                     it.refresh_inline()
-            self.view.viewport().update()                   # (the values only)
+            if self._redrawn():                             # (the values only)
+                self.view.viewport().update()
         if arriving and key in self.tab_views:
             self._put_view(self.tab_views[key])
+
+    def _redrawn(self):
+        """Whether the nodes, the graph being the same, look other than they were drawn last. The clip is shown again with every picture of
+        the preview and every step of a drag, mostly with nothing new here: drawing the nodes each time took 20 - 50 ms of it."""
+        if self.view.backdrop_visible or any(n["type"] in SOUND_NODES for n in self.graph["nodes"].values()):
+            return True                                     # (the clip's handles over the picture behind the nodes; what is heard now)
+        return self.view.keeper.drawn_from() != self.view.keeper.stamp
 
     # -- the tabs: one per graph opened for editing (a VFX Node, or a clip's own node effect), as the timeline's -----
     def _tab_view(self):

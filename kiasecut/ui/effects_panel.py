@@ -1238,6 +1238,10 @@ class EffectsPanel(QWidget):
         raises 'Internal C++ object already deleted' on every frame that follows."""
         return any(not all(isValid(x) for x in (w if isinstance(w, (tuple, list)) else (w,))) for w in self.widgets.values())
 
+    def at_work(self):
+        """Whether something here goes on that another selection ends: a number typed, a mask, a handle or a picture's place being edited."""
+        return bool(self.pending or self.mask_edit or self.gizmo_edit or self.source_edit or self.source_region)
+
     def show_clips(self, clips, t_us, fps):
         self._last = (clips, t_us, fps)
         if self.widgets and self._gone():

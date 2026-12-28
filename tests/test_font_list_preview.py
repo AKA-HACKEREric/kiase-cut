@@ -308,9 +308,10 @@ class GroupMenuPreview(unittest.TestCase):
         self.check(self.open_combo(self.win.inspector.widgets["blend"]), "clip", "blend")
 
     def test_filter_menu_in_the_effects_panel(self):
+        self.win.panels.show("effects")                       # (it is filled as it comes into view)
+        wait(0.1)
         w = self.win.effects.widgets
         group, key = next(k for k, box in w.items() if len(k) == 2 and k[0] == f"fx:{self.mix}" and box.property("kcGroups"))
-        self.win.effects.show()
         box = w[(group, key)]
         box.window().activateWindow()
         wait(0.1)
