@@ -13,7 +13,7 @@ import threading
 
 import numpy as np
 
-from .build import find_ffmpeg, media_start, sound_info, sound_input
+from .build import find_ffmpeg, media_start, sound_info, sound_input, sound_scale
 
 BIN_S = 0.001                 # 1000 bins per second: one per pixel up to 1000 px/s
 RATE = 24000
@@ -60,15 +60,16 @@ class Peaks:
                 self.on_ready(path)
 
     def _decode(self, path, stream=0):
-        st = os.stat(path)
+        st, inf = os.stat(path), sound_info(path, stream)
         name = hashlib.sha1(repr((path, st.st_size, st.st_mtime, BIN_S, RATE, FORMAT)
-                                 + ((stream,) if stream else ()) + (("by the file's times",) if sound_info(path, stream)["unlisted"] else ())).encode()).hexdigest()[:16]
+                                 + ((stream,) if stream else ()) + (("by the file's times",) if inf["unlisted"] else ())
+                                 + (("folded",) if inf["channels"] > 2 else ())).encode()).hexdigest()[:16]
         cached = os.path.join(self.dir, name + ".npy")
         start = media_start(path, stream)
         if os.path.exists(cached):
             return np.load(cached, mmap_mode="r"), start
         n = round(RATE * BIN_S)
-        proc = subprocess.Popen([find_ffmpeg(), "-v", "error", *sound_input(path, stream, rate=RATE), "-ac", "1", "-ar", str(RATE),
+        proc = subprocess.Popen([find_ffmpeg(), "-v", "error", *sound_input(path, stream, rate=RATE, folded=True), "-ac", "1", "-ar", str(RATE),
                                  "-f", "s16le", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         timer = threading.Timer(3600, proc.kill)
@@ -93,6 +94,8 @@ class Peaks:
                 proc.kill()
                 proc.wait()
         peaks = (np.concatenate(parts) if parts else np.zeros((0, 2), np.int16)).astype(np.float32) / 32768.0
+        if (k := sound_scale(path, stream)) != 1.0:
+            peaks = np.clip(peaks * np.float32(k), -1.0, 1.0)
         os.makedirs(self.dir, exist_ok=True)            # (the project's cache may have been cleared)
         np.save(cached, peaks)
         return peaks, start

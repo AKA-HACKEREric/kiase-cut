@@ -173,24 +173,38 @@ SOUND_BEFORE_S = 2.0          # an unlisted() file is read from this long before
 SOUND_APART_S = 0.02          # its sound is put right once it is this far from the time the file gives it (half a picture of 25 a second)
 
 
-def sound_input(p, stream=0, start=None, seconds=None, rate=48000):
+FOLDED = 4.0                  # what a folded sound is made smaller by: 7.1 adds up to 3.1 times full scale
+
+
+def sound_input(p, stream=0, start=None, seconds=None, rate=48000, folded=False):
     """ffmpeg's arguments that read the file's stream-th sound: from source time start (seconds) on, for so many seconds; None: all of it, from
     where it begins (media_start). They end where those of the output begin.
 
     From a file without a list of its key frames (framecount.unlisted: .ts, .mpg ...) each piece of sound is put at the time the file gives it,
     as its pictures are (videoreader.Stream.command): a recording that was interrupted has times with nothing at them, and read one after
     the other all that came after such a hole was heard too early. (-copyts: ffmpeg otherwise closes a hole of more than 10 s itself.) The first
-    sample is the one at `start` exactly: the place ffmpeg finds in such a file is only near it."""
+    sample is the one at `start` exactly: the place ffmpeg finds in such a file is only near it.
+
+    folded: sound of more than two channels comes as stereo, at 1 / sound_scale() of its level."""
     inf = sound_info(p, stream)
+    fold = f"aformat=sample_fmts=flt:channel_layouts=stereo,volume={1 / FOLDED}:precision=float" if folded and inf["channels"] > 2 else ""
     if not inf["unlisted"]:
         return [*(["-ss", f"{start:.6f}"] if start is not None else []), *(["-t", f"{seconds:.6f}"] if seconds is not None else []),
-                "-i", p, "-map", f"0:a:{stream}", "-vn"]
+                "-i", p, "-map", f"0:a:{stream}", "-vn", *(["-af", fold] if fold else [])]
     first = inf["start"] if start is None else start
     at = first - SOUND_BEFORE_S
     # (first_pts counts samples at the rate that comes in: the rate is changed before)
     timed = f"aresample={rate},aresample={rate}:async=1:min_hard_comp={SOUND_APART_S}:first_pts={round((inf['began'] + first) * rate)}"
     end = f",atrim=end_sample={round(seconds * rate)}" if seconds is not None else ""
-    return ["-noaccurate_seek", "-copyts", *(["-ss", f"{at:.6f}"] if at > 0 else []), "-i", p, "-map", f"0:a:{stream}", "-vn", "-af", timed + end]
+    return ["-noaccurate_seek", "-copyts", *(["-ss", f"{at:.6f}"] if at > 0 else []), "-i", p, "-map", f"0:a:{stream}", "-vn", "-af", (fold and fold + ",") + timed + end]
+
+
+def sound_scale(p, stream=0):
+    """What the samples of the file's folded sound (sound_input) are to be multiplied by. 5.1 and the like become stereo as in MLT, whose
+    filter_swresample.c leaves it to libswresample: the front channels as they are, the centre and the surrounds 3 dB down, no LFE - and, as MLT
+    asks for float samples (filter_volume.c), not turned down for all of them to fit, which is what ffmpeg does for 16 bits (5.1: 7.7 dB
+    quieter). They may go past full scale before the clip's volume, so they are kept smaller."""
+    return FOLDED if sound_info(p, stream)["channels"] > 2 else 1.0
 
 
 _streams = {}

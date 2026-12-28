@@ -24,7 +24,7 @@ import time
 import numpy as np
 
 from . import cachelimit, curves, normalize, project, soundfx, soundgraph, stretch, transitions
-from .build import audio_stream, audio_streams, find_ffmpeg, media_start, sound_info, sound_input
+from .build import audio_stream, audio_streams, find_ffmpeg, media_start, sound_info, sound_input, sound_scale
 
 RATE, CHANNELS = 48000, 2
 RETRY_S = 30.0                   # a file found to have no sound is tried again this long after (Mixer.failed)
@@ -43,7 +43,7 @@ class Source:
         self.start_us = start_us              # clip start on the mixed timeline
         self.rate = rate                      # clip time per mixed time (compounds with a speed above it)
         self.win = win                        # (lo, hi) us where it may sound
-        self.pcm = None                       # int16 [n, 2] once decoded
+        self.pcm = None                       # int16 [n, 2] once decoded (build.sound_scale: what it is to be multiplied by)
         self.offset = 0                       # samples of leading silence (encoder delay)
         self.xfade = None                     # 轉場: the fades it is under, in mixed time (transitions.fades_of), or None
         sp = project.speed(clip)
@@ -68,12 +68,18 @@ def key_of(c):
             audio_stream(c))
 
 
+def scale_of(c):
+    """What the decoded samples of clip c are to be multiplied by (build.sound_scale)."""
+    return sound_scale(c["media"]["path"], audio_stream(c)) if c.get("media") else 1.0
+
+
 def _prefix(key):
     """What the cache names of every range of a source start with: the file as it is now, and the sound stream."""
     path, _src, _dur, stream = key
     st, inf = os.stat(path), sound_info(path, stream)
-    # (sound kept of these files by an earlier version was read from another place, or without its gaps)
+    # (sound kept of these files by an earlier version was read from another place, without its gaps, or 5.1 turned down)
     again = ("by the file's times",) if inf["unlisted"] or inf["began"] > 0 else ()
+    again += ("folded",) if inf["channels"] > 2 else ()
     return hashlib.sha1(repr((path, st.st_size, st.st_mtime) + ((stream,) if stream else ()) + again).encode()).hexdigest()[:16]
 
 
@@ -229,7 +235,7 @@ def decode(cache_dir, key):
         except (OSError, ValueError):                   # gone or half written: read from the file
             pass
     start = max(src_us / US, lead)
-    cmd = [find_ffmpeg(), "-v", "error", *sound_input(path, stream, start, dur_us / US + 0.1), "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
+    cmd = [find_ffmpeg(), "-v", "error", *sound_input(path, stream, start, dur_us / US + 0.1, folded=True), "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
     timeout = 120 + dur_us / US / 5                        # (an hour off a USB drive)
     cached = cache_path(cache_dir, key)
     long = dur_us > RAM_MAX_US
@@ -369,7 +375,7 @@ def decode_progressive(cache_dir, key, opened, where):
         opened(pcm, offset)
 
         def cmd_of(ss, t):
-            return [find_ffmpeg(), "-v", "error", *sound_input(path, stream, ss, t + 0.1), "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
+            return [find_ffmpeg(), "-v", "error", *sound_input(path, stream, ss, t + 0.1, folded=True), "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
         pieces = -(-n // (SEG_S * RATE))
         todo = set(range(pieces))
         with open(cached, "r+b", buffering=0) as fh:
@@ -739,7 +745,9 @@ def mix_window(srcs, n, t_us, master=1.0, plain=False):
             continue
         c = s.clip
         t = (t_frame - s.start_us) * s.rate         # time into the clip
-        g = curves.value(c.get("volume", 1.0), t) * s.gain
+        if not len(s.pcm):
+            continue
+        g = curves.value(c.get("volume", 1.0), t) * s.gain * scale_of(c)
         if normalize.target(c) is not None:         # 標準化: on top of 音量
             g *= normalize.clip_gain(c, s.key(), s.pcm)
         fi, fo, dur = c.get("fade_in_us", 0), c.get("fade_out_us", 0), c["duration_us"]

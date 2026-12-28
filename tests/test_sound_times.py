@@ -281,6 +281,7 @@ class UnheardTests(SoundFiles):
         self.assertEqual(r["errors"], ["讀不到聲音：broken.wav"])
 
 
+BaseTestCase = SoundFiles         # (for test_sound_channels.py; not run by itself: it has no tests)
 del SoundFiles
 if __name__ == "__main__":
     unittest.main()
