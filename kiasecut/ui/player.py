@@ -84,7 +84,7 @@ FrameStat = collections.namedtuple("FrameStat", "took cached w h gpu")
 
 
 def video_ranges(view):
-    """{path: [(from, to)]}: the source times, in microseconds, the view's clips show of each video file (proxies.used: what
+    """{path (its name: upright.picture): [(from, to)]}: the source times, in microseconds, the view's clips show of each video file (proxies.used: what
     is made a proxy of first)."""
     out = {}
     try:
@@ -92,7 +92,7 @@ def video_ranges(view):
             m = c.get("media") or {}
             if c.get("type") == "video" and m.get("path"):
                 a, b = project.source_window(c)
-                out.setdefault(m["path"], []).append((int(a), int(b)))
+                out.setdefault(upright.picture(m, m["path"]), []).append((int(a), int(b)))
     except Exception:                                    # (a clip this cannot read: the order proxies are made in is all that is lost)
         pass
     return out

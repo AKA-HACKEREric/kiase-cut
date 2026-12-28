@@ -9,7 +9,8 @@ they have then (and the turn itself), pictures are read by reader() / load(), vi
 becomes of the clips of such projects: the second half of this file.)
 
 A picture's name, as the renderers pass it round and keep what they made of it by, is its path - or named(path, True): its path
-with a mark, for the picture as it is stored."""
+with a mark, for the picture as it is stored. A video's name has another mark (named(path, fields=True)) where the clip has
+不去交錯 on: its pictures come as the file has them, an interlaced one's with both fields in them (videoreader.info)."""
 import concurrent.futures
 import json
 import math
@@ -20,6 +21,7 @@ import threading
 
 MIRROR = 360
 AS_STORED = "\0as stored"
+FIELDS = "\0fields kept"             # (before AS_STORED, where a name has both)
 _QT_TURNS = {0: 0, 1: MIRROR, 2: MIRROR + 180, 3: 180, 4: 90, 5: MIRROR + 90, 6: MIRROR + 270, 7: 270}     # QImageIOHandler.Transformation
 
 
@@ -34,12 +36,12 @@ def size(w, h, turn):
 
 
 # -- pictures ----------------------------------------------------------------------------------------------------------------------
-def named(path, as_stored):
-    return path + AS_STORED if as_stored else path
+def named(path, as_stored=False, fields=False):
+    return path + (FIELDS if fields else "") + (AS_STORED if as_stored else "")
 
 
 def path_of(name):
-    return name.removesuffix(AS_STORED)
+    return name.removesuffix(AS_STORED).removesuffix(FIELDS)
 
 
 def reader(name):
@@ -178,7 +180,7 @@ def as_stored(holder):
 
 def picture(holder, path):
     """The name (named) of the picture at path as `holder` shows it."""
-    return named(path, as_stored(holder) and not path.lower().endswith((".svg", ".svgz")))
+    return named(path, as_stored(holder) and not path.lower().endswith((".svg", ".svgz")), bool(holder.get("keep_fields")))
 
 
 def look(path, video):

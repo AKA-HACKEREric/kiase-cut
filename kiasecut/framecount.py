@@ -58,8 +58,9 @@ def interlaced(stream):
 def early_us(inf):
     """How long before a picture that UNCOMB makes the file is read from, in microseconds (inf: videoreader.info): a picture, or where the rate
     varies, and the one before may have begun long ago, a second. In a file with a list of its key frames some more: ffmpeg goes to the last
-    one decoded, not shown, before the place, and the pictures shown just before that one cannot be decoded from it (open GOPs)."""
-    if not inf.get("interlaced"):
+    one decoded, not shown, before the place, and the pictures shown just before that one cannot be decoded from it (open GOPs). One whose comb stays (inf["fields"]) is read from
+    there too: for those."""
+    if not inf.get("interlaced") and not inf.get("fields"):
         return 0
     return 1000000 if inf.get("uneven") else (1 if inf.get("unlisted") else 8) * 1000000 / inf["fps"]
 
