@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 
-from . import mltlib, upright, videoreader
+from . import mltlib, unread, upright, videoreader
 
 
 class EngineClient:
@@ -76,6 +76,8 @@ class EngineClient:
         self.proc.stdin.flush()
         while True:
             r = self._read()
+            if r.get("unread"):
+                raise unread.Unread(r["unread"])
             if "error" in r:
                 raise RuntimeError(r["error"])
             if "done" in r:

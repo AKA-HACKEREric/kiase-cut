@@ -27,10 +27,12 @@ import sys
 import numpy as np
 from PIL import Image
 
-from . import assets, curves, fonts, masks, normalize, project, svgimage, textlayout, textvars, upright
+from . import assets, curves, fonts, masks, normalize, project, svgimage, textlayout, textvars, unread, upright
 from .i18n import tr
 
 US = 1_000_000
+FFMPEG_MOST = 2 ** 31 // 8       # ffmpeg takes no picture of (width + 128) x (height + 128) pixels from here on
+BIG_PX = 100_000_000             # what a picture that big is made smaller to (11 500 x 8 700)
 TEXT_LAYOUT_FIELDS = ("color", "fill", "stroke_on", "stroke_color", "stroke", "stroke_align",
                "letter_spacing", "line_spacing", "italic_deg", "italic_each", "font_path", "align", "valign",
                       "box_w", "box_h", "path_offset") + tuple(textlayout.PATH) + tuple(textlayout.DECOR)
@@ -184,14 +186,16 @@ def audio_stream(c):
 
 
 class Builder:
-    def __init__(self, proj, cache_dir, mask_mode="native", preview=False, size=None, fps=None):
+    def __init__(self, proj, cache_dir, mask_mode="native", preview=False, size=None, fps=None, files=None, smaller=None):
         """mask_mode: "native" draws masks with MLT's rotoscoping filter (instant, follows
         the clip like Jianying's); "baked" rasterises screen-space mattes (reference).
         preview: use frame-sized proxies of larger images (exports use the originals).
         size / fps: render at another (width, height) or frame rate than the project's.
         Nothing in a project is in pixels or frames (positions are canvas fractions, text
         sizes follow the canvas height, times are microseconds), so this only changes the
-        output grid; size should keep the project's shape."""
+        output grid; size should keep the project's shape.
+        files: unread.uses() of what is exported; a clip with a file that is not in it is left out (None: all are written).
+        smaller: a dict that gets the pictures made smaller for MLT (readable), {path: (its size, the size given)}."""
         self.p = proj
         self.mask_mode = mask_mode
         self.preview = preview
@@ -203,6 +207,8 @@ class Builder:
         self.xml = []
         self.n = 0
         self._raster = None
+        self.smaller = {} if smaller is None else smaller
+        self.files = None if files is None else {id(u.clip) for u in files}
         self._shared = {}       # (media path, kind, track, sound stream) -> producer id
 
     # -- helpers ------------------------------------------------------------------------------
@@ -438,6 +444,42 @@ class Builder:
             os.replace(out + ".tmp.png", out)
         return out.replace("\\", "/")
 
+    def readable(self, path):
+        """Picture `path` as a file MLT's Qt always reads: a PNG or a JPEG is itself, anything else a PNG made of it, as the preview reads
+        it. TIFF and WebP are extras of Qt's (Ubuntu does not install them with MLT): MLT then has its reader of videos open them, which
+        gave white frames now and then, without a word. One that cannot be read is itself as well: the engine refuses it (Engine.unread).
+        One too big for ffmpeg, which MLT 7.22 converts pictures with at their full size, is made smaller: that export never ended."""
+        try:
+            st = os.stat(path)
+            with open(path, "rb") as fh:
+                head = fh.read(8)
+        except OSError:
+            return path
+        w, h = upright.picture_size(path) or (0, 0)
+        big = (w + 128) * (h + 128) >= FFMPEG_MOST
+        if head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) and not big:
+            return path
+        out = os.path.join(self.cache, "proxy", _hash("readable", path, st.st_size, st.st_mtime) + ".png")
+        k = math.sqrt(BIG_PX / (w * h)) if big else 1.0
+        to = (max(1, round(w * k)), max(1, round(h * k))) if big else None
+        if not os.path.exists(out):
+            im = upright.load_big(path, to)
+            if not im.isNull():
+                made = im.save(out + ".tmp.png", "PNG", 80)          # (80: little compression, quick)
+            else:                                                    # (a kind only Pillow reads)
+                try:
+                    with upright.pil(path) as im:
+                        im.save(out + ".tmp.png", compress_level=1)
+                    made = True
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    return path
+            if not made:
+                raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=out))
+            os.replace(out + ".tmp.png", out)
+        if big:
+            self.smaller[path] = ((w, h), to)
+        return out.replace("\\", "/")
+
     def svg_png(self, path, w, h, k):
         """An SVG drawn as a PNG at the size it is shown (k: px per SVG unit: its size on the
         frame times the clip's largest scale), so MLT gets a sharp picture."""
@@ -482,7 +524,7 @@ class Builder:
         s_us = offset_us + c["start_us"]
         f0 = max(self.fr(s_us), win[0])
         f1 = min(self.fr(s_us + c["duration_us"]), win[1])
-        if f1 <= f0:
+        if f1 <= f0 or (self.files is not None and unread.file_of(c) and id(c) not in self.files):
             return None
         length = f1 - f0
         head = f0 - self.fr(s_us)                 # frames cut off the clip's start
@@ -517,10 +559,13 @@ class Builder:
             if svgimage.is_svg(path):
                 tf = c.get("transform", {})
                 zoom = max(curves.max_abs(tf.get("scale", 1.0)), curves.max_abs(tf.get("scale_y", 1.0)))
-                w, h = svgimage.size(path)
+                try:
+                    w, h = svgimage.size(path)
+                except (OSError, ValueError) as exc:
+                    raise unread.Unread([path]) from exc
                 src = self.svg_png(path, w, h, bw / w * max(1.0, zoom))
             else:
-                src = self.proxy(m["path"], m["width"], m["height"])
+                src = self.readable(self.proxy(m["path"], m["width"], m["height"]))
             pid = self.media_producer(src, "image", track)
             return pid, 0, length, f0, self.visual(c, f0, f1, s_us, (bw, bh), (bw, bh))
         if t in ("video", "audio"):
@@ -617,10 +662,10 @@ class Builder:
                 f'{profile}\n' + "\n".join(self.xml) + "\n</mlt>\n")
 
 
-def build(proj, cache_dir, out_path, mask_mode="native", preview=False, size=None, fps=None):
+def build(proj, cache_dir, out_path, mask_mode="native", preview=False, size=None, fps=None, files=None, smaller=None):
     """Write the MLT XML for proj to out_path; returns out_path."""
     with textvars.rate_at(fps or proj["fps"]):
-        doc = Builder(proj, cache_dir, mask_mode, preview, size, fps).document()
+        doc = Builder(proj, cache_dir, mask_mode, preview, size, fps, files, smaller).document()
     tmp = out_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(doc)
