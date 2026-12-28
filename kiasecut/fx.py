@@ -1783,7 +1783,8 @@ class Engine:
                     src_on=True):
         """run_tex for several of the filter's @output pictures at once: outs [(output, dest)], each dest a
         (texture, framebuffer) of w x h (None: this engine's own, only for one); the textures holding the results,
-        in the same order. A filter that says @shared draws the passes before its last once for all of them (as Blender's
+        in the same order. (A dest of one pixel, for a picture that is the same everywhere: the filter is told the size w x h all
+        the same.) A filter that says @shared draws the passes before its last once for all of them (as Blender's
         nodes are worked out once, whichever of their outputs are used), and an @alone output is drawn by the last
         pass alone; any other is drawn all over again for every output."""
         types = {p.name: p.type for p in d.params}
@@ -1910,7 +1911,7 @@ class Engine:
                     continue
                 dst_tex, dst_fbo = self._level_target(d, d.slots.get(i, i), tw, th)
             elif dest is not None and i == d.passes - 1:
-                tw, th = w, h
+                tw, th = dest[0].size                  # (w x h - or one pixel, of a picture that is the same everywhere: nodegraph.single_pixels)
                 dst_tex, dst_fbo = dest
             else:
                 tw, th = w, h
