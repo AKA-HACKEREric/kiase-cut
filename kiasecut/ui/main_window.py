@@ -86,6 +86,7 @@ from .inspector import Inspector
 from .library import LibraryPanel
 from .library_move import LibraryMove
 from .layers import LayerPanel
+from .page_rules import PageRules
 from .layervideos import LayerVideos
 from .toolstrip import ToolStrip
 from .params import ParamList
@@ -335,12 +336,15 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                     ("text", "box_mode"): N_("文字框"), ("text", "box_w"): N_("文字框"), ("text", "box_h"): N_("文字框"), ("clip", "blend"): N_("混合模式"), ("clip", "static_live"): N_("讀取時間"),
                     ("mask", "kind"): N_("遮罩形狀"), ("mask", "invert"): N_("反轉遮罩")}
 
+    HAS_PAGES = True                     # 剪輯 / 聲音 / 製圖 (a window of layers alone, KiaseLive's, has none: page_rules.py)
+
     def __init__(self):
         super().__init__()
         theme.load_active(theme.folder_in(self.app_root()), self.settings())     # (主題: the colours in use, before the widgets take any)
         self.resize(1600, 940)
         QTimer.singleShot(6000, self.make_wiki_demos)
         self.session = Session()         # the project, its history, the open level, the selection (session.py)
+        self.page_rules = PageRules(self)        # what each page shows of what is open (page_rules.py)
         self.sync = LiveSync(self)       # the values being changed right now (livesync.py)
         self.proj = None
         self.history = None
@@ -1963,6 +1967,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.dirty = True
         self.open_tls = rest
         self._update_timeline_tabs()
+        if self.audio_page_open():                       # (the tab beside it may be a picture's)
+            self.page_rules.leave_picture()
 
     def _tab_switched(self, i):
         if not self._tabs_updating and i >= 0:
@@ -1988,6 +1994,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         elif key not in self.open_tls:
             self.open_tls.append(key)
         self.open_tab(key, force=bool(was_blank))
+        self.page_rules.picture_opened()
 
     def open_tab(self, key, force=False):
         """Show a tab: a timeline (as it was left), a compound opened by itself, or a blank tab."""
@@ -1997,6 +2004,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if key == cur and not force:
             self._update_timeline_tabs()
             return
+        self.page_rules.forget()
         if not cur.startswith(BLANK_PREFIX) and not force:
             self.tl_views[cur] = self.level_view()
         if key.startswith(BLANK_PREFIX):
@@ -2259,6 +2267,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             inner = c.get("source_start_us", 0) + (self.playhead_us() - c["start_us"]) * project.speed(c)
         self.path_ids = list(self.path_ids) + [c["id"]]
         self._switch_level(max(0, round(inner / US * self.fps)))
+        self.page_rules.picture_opened()
 
     def on_view3d_btn(self, on):
         """The 3D button: in a level that is not a scene but holds a group with its camera on, go into that group first (Esc comes back)."""
@@ -2594,6 +2603,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self._session(autosave=None)
         self.path_ids = []
         self.open_tls = None
+        self.page_rules.forget()
         self.nodes.reset_tabs()
         self.blank_tab = None
         self.tl_views = {}
@@ -2638,6 +2648,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if isinstance(cur_tab, str) and cur_tab.startswith(OPEN_PREFIX) and cur_tab in (self.open_tls or []):
             self.open_tab(cur_tab)                       # (the compound that was being edited)
         self.restore_workspace(saved.get("workspace"))
+        if self.audio_page_open():                       # (a project without a page of its own, opened on the 聲音 page)
+            self.page_rules.leave_picture()
         self._last_tick = time.monotonic()
         self.watch_media()
         self.unfinished.opened()
@@ -2829,6 +2841,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.rebuild(changed=False)
         self._props_shown = shown                       # (refresh_inspector above filled the panels for just this)
         self.sound_meter.request()
+        if self.audio_page_open():                       # (an undo can turn the open compound into a picture)
+            self.page_rules.leave_picture()
 
     def do_undo(self):
         self.settle()                                   # (what is still being typed is what is taken back)

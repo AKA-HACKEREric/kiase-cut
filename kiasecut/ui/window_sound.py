@@ -81,6 +81,8 @@ class SoundWindow:
             self.page_tabs.blockSignals(True)
             self.page_tabs.setCurrentIndex(int(on))
             self.page_tabs.blockSignals(False)
+        if on:
+            self.page_rules.leave_picture()
         tl = self.timeline
         self.layout_tabs.setVisible(not on and not self.retouch_open)    # (the editor's layouts: the 聲音 page has its own panels, in 視窗)
         self.layout_plus.setVisible(not on and not self.retouch_open)
@@ -108,6 +110,8 @@ class SoundWindow:
         if self.proj is not None:
             self.rebuild()                              # (the page's meters need the mix made channel by channel)
             self.seek(self.pos)
+        if not on:
+            self.page_rules.sound_page_left()
 
     def on_volume_line(self, cid, vol):
         """The timeline's volume line was dragged: the clip's whole volume (or its keyframes)."""

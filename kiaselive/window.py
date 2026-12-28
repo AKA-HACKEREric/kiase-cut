@@ -63,6 +63,7 @@ class LiveSettings:
 
 class LiveWindow(MainWindow):
     APP_ID = "KiaseCut.KiaseLive"          # (the task bar's: a program of its own)
+    HAS_PAGES = False
     MORE_TOOLS = (("time", "clock", N_("時間：加一個會自己走的時間（系統時間、持續時間）"), "time_menu"),       # (after the tool strip's 文字)
                   ("obs", "source", N_("OBS 物件：把 OBS 的來源（鏡頭、遊戲、視窗…）放進場景"), "obs_menu"))
     ask = None                             # what it is started with (editor.parse)

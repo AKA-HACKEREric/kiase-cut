@@ -1,4 +1,5 @@
 """The panels follow the page (剪輯 / 聲音 / 製圖), not the kind of compound that is open: page_rules.py, in a real window."""
+import json
 import os
 import sys
 import tempfile
@@ -9,10 +10,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401  (a home of its own: tests/apart.py)
-from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from kiasecut import project  # noqa: E402
+from kiasecut import edit, project  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -106,6 +108,137 @@ class LeaveTests(WindowTest):
             win.leave_compound()
             run_for()
             self.assertEqual((win.path_ids, win.pos), ([], 180), kid)
+
+
+class SoundPageTests(WindowTest):
+    """A picture is never open on the 聲音 page."""
+
+    def test_a_picture_is_left_for_the_timeline_and_come_back_to(self):
+        win = self.window()
+        tl = win.proj["active_timeline"]
+        for kid in ("still", "stillcomp"):
+            for back in (EDIT, DRAW):
+                with self.subTest(kid=kid, back=back):
+                    win.set_page(EDIT)
+                    win.open_in_tab(tl)
+                    self.go_to(win, 180)
+                    win.open_in_tab(kid)
+                    win.page_tabs.setCurrentIndex(SOUND)
+                    self.assertTrue(until(lambda: win.pos == 180))             # (the timeline as it was left, not its first frame)
+                    run_for()
+                    self.assertEqual((win.path_ids, win.pos, win.current_tab()), ([], 180, tl))
+                    self.assertTrue(win.audio_page_open())
+                    win.page_tabs.setCurrentIndex(back)
+                    run_for()
+                    self.assertEqual(win.open_kid(), kid)
+                    self.assertEqual(win.current_tab(), "cmp:" + kid)
+                    self.assertEqual((win.audio_page_open(), win.retouch_open), (False, back == DRAW))
+
+    def test_what_has_time_stays_open(self):
+        win = self.window()
+        for kid in ("plain", "comp"):
+            win.open_in_tab(kid)
+            win.set_page(SOUND)
+            self.assertEqual(win.open_kid(), kid)
+            win.set_page(EDIT)
+            self.assertEqual(win.open_kid(), kid)
+
+    def test_not_back_when_another_tab_was_opened(self):
+        win = self.window()
+        tl = win.proj["active_timeline"]
+        for there in (["plain"], ["plain", tl]):                              # (also when it is the timeline again in the end)
+            win.open_in_tab("still")
+            win.set_page(SOUND)
+            for ref in there:
+                win.open_in_tab(ref)
+            win.set_page(EDIT)
+            run_for()
+            self.assertEqual(win.current_tab(), tl if there[-1] == tl else "cmp:plain")
+
+    def test_not_back_to_a_picture_that_is_gone(self):
+        win = self.window()
+        win.open_in_tab("still")
+        win.set_page(SOUND)
+        win.apply_root("刪除複合片段", lambda root: edit.delete_compound(root, "still", force=True))
+        win.set_page(EDIT)
+        run_for()
+        self.assertEqual(win.path_ids, [])
+
+    def test_a_double_click_on_a_picture_there_opens_it_on_the_design_page(self):
+        win = self.window()
+        win.set_page(SOUND)
+        run_for()
+        tl = win.timeline
+        tl.set_view_state({"scroll_s": 0, "px_per_s": 30})
+        box = tl.clip_rect("u2")
+        QTest.mouseDClick(tl, Qt.LeftButton, Qt.NoModifier, QPoint(round(box.center().x()), round(box.center().y())))
+        run_for(0.3)
+        self.assertEqual(win.open_kid(), "still")
+        self.assertTrue(win.retouch_open)
+        self.assertFalse(win.audio_page_open())
+        self.assertEqual(win.page_tabs.currentIndex(), DRAW)
+        win.set_page(SOUND)                                                    # (one with time stays on the page)
+        win.enter_compound("u1")
+        self.assertEqual((win.open_kid(), win.audio_page_open()), ("plain", True))
+
+    def test_closing_a_tab_there_does_not_land_in_a_picture(self):
+        win = self.window()
+        win.open_in_tab("still")
+        win.open_in_tab("plain")
+        win.set_page(SOUND)
+        win.close_timeline("cmp:plain")
+        self.assertEqual((win.path_ids, win.audio_page_open()), ([], True))
+
+    def test_an_undo_there_does_not_leave_a_picture_open(self):
+        win = self.window()
+        win.open_in_tab("plain")
+        win.set_page(SOUND)
+        win.apply_root("轉為靜態複合片段", lambda root: root["compounds"]["plain"].update(static=True))
+        self.assertFalse(win.editing_static())
+        self.assertEqual(win.current_tab(), win.proj["active_timeline"])
+
+    def test_a_picture_gone_into_from_the_timeline_itself(self):
+        win = self.window()
+        win.enter_scene(edit.find(win.proj, "u2")[1])
+        self.assertTrue(win.editing_static())
+        win.set_page(SOUND)
+        self.assertEqual((win.path_ids, win.pos), ([], 150))                   # (where the clip that shows it starts)
+        win.set_page(DRAW)
+        self.assertEqual(win.path_ids, ["u2"])
+
+    def test_the_sound_graph_of_a_clip_in_a_picture(self):
+        p = make()
+        sound = dict(p["tracks"][0]["clips"][0], id="s2", duration_us=FRAME)
+        p["compounds"]["still"]["tracks"].insert(0, {"id": "a0", "kind": "audio", "name": "A1", "clips": [sound]})
+        win = self.window(p)
+        win.open_in_tab("still")
+        win.timeline.set_selection({"s2"}, "s2")
+        win.clip_sound.add_effect("graph", ("clip", "s2"))                     # (it opens on the 聲音 page, where that clip is not)
+        run_for()
+        self.assertEqual((win.audio_page_open(), win.path_ids), (True, []))
+        win.set_page(EDIT)
+        self.assertEqual(len(edit.find(win.container(), "s2")[1]["sound_effects"]), 1)
+
+    def test_a_project_kept_on_the_sound_page_with_a_picture_open(self):
+        win = self.window()
+        win.open_in_tab("still")
+        view = win.view_state()
+        view["workspace"]["page"] = "audio"                                    # (as the program before saved it)
+        p = make()
+        p["view"] = json.loads(json.dumps(view))
+        win.dirty = False
+        win.set_project(p)
+        run_for()
+        self.assertTrue(win.audio_page_open())
+        self.assertEqual(win.path_ids, [])
+        win.set_page(EDIT)
+        self.assertEqual(win.open_kid(), "still")
+        win.set_page(SOUND)
+        old = make()                                                           # (one from before the workspace was kept: the page stays)
+        old["view"] = {"tabs": [old["active_timeline"], "cmp:still"], "current": "cmp:still"}
+        win.dirty = False
+        win.set_project(old)
+        self.assertEqual((win.path_ids, win.audio_page_open()), ([], True))
 
 
 if __name__ == "__main__":
