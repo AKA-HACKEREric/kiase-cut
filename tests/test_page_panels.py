@@ -740,6 +740,27 @@ class ReadOnlyLayersTests(WindowTest):
         self.assertEqual(word.level, 1.0)
         self.assertTrue(until(lambda: not word.isVisible()))
 
+    def test_layers_are_dimmed_by_the_playhead(self):
+        win = self.window()
+        win.set_page(DRAW)
+        run_for()
+        lp, made = win.layers, []
+        bright = lambda: [lp.list.item(i).data(ROLE) for i in range(lp.list.count()) if lp.row_of(lp.list.item(i)).plain]
+        self.assertEqual(bright(), ["u1"])
+        for frame, there in ((160, ["u2"]), (280, []), (310, ["u3"]), (0, ["u1"])):
+            self.go_to(win, frame)
+            self.assertTrue(until(lambda: bright() == there), (frame, bright()))
+        rows = [lp.list.itemWidget(lp.list.item(i)) for i in range(lp.list.count())]
+        looked = mock.MagicMock(wraps=lp._spans)
+        looked.__getitem__.side_effect = lp._spans.__getitem__
+        with mock.patch.object(lp, "_spans", looked), \
+                mock.patch.object(LayerRow, "show_there", autospec=True, side_effect=lambda row, *_a: made.append(rows.index(row))):
+            for frame in range(0, 200):
+                win.after_frame(None, frame)
+        self.assertEqual(made, [0, 1])                                         # (u1 went at 120, u2 came at 150: nothing at the other frames)
+        self.assertLess(looked.__getitem__.call_count, 10)                     # (nor is any layer looked at)
+        self.assertEqual(rows, [lp.list.itemWidget(lp.list.item(i)) for i in range(lp.list.count())])
+
     def test_a_layer_picked_there_shows_its_properties(self):
         win = self.window()
         win.set_page(DRAW)

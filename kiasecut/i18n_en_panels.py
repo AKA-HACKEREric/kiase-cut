@@ -1058,6 +1058,7 @@ TEXTS = {
     # -- the layers ------------------------------------------------------------------------------------------------
     "顯示 / 隱藏這個圖層": "Show / hide this layer",
     "鎖定這個圖層（不能被選取或移動）": "Lock this layer (it cannot be selected or moved)",
+    "這個圖層不在播放頭的位置，所以看不到": "This layer is not there at the playhead, so it does not show",
     "這個圖層不在畫面的那一格（時間 0），所以看不到": "This layer is not there at the picture's frame (time 0), so it does not show",
     "收合群組": "Close the group",
     "展開群組：在清單裡顯示它的圖層": "Open the group: show its layers in the list",

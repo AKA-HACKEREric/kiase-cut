@@ -114,7 +114,7 @@ class LayersWindow:
         if listed:
             self.layers.set_read_only(not static)
             self.layers.set_layers(self.container(), self.timeline.selected_ids, self.timeline.selected_id,
-                                   None if static else self.project_stamp())
+                                   None if static else self.page_rules.layers_stamp(), 0 if static else round(self.playhead_us()))
             if self._layer_thumbs_due and not self.layer_thumb_timer.isActive():         # (video pictures that came while another level was open)
                 self.layer_thumb_timer.start()
 

@@ -29,6 +29,8 @@ class PageRules:
     def __init__(self, win):
         self.win = win
         self.letting = 0                       # inside allowed(): how many of them
+        self.no_clip_changed = False           # the edit just made went by every clip (guarded)
+        self.stamp = None, 0                   # layers_stamp: (the project as it was then, what was said)
         self.words = {}                        # the widget 只讀 flashes over -> its FlashWord
         self.left = None                       # the picture the 聲音 page closed: (its tab, its path, the tab and path shown instead)
 
@@ -97,8 +99,18 @@ class PageRules:
             before, now = w.history.before_and_now()
             if not clipstore.same_compounds(before, now, ids, ("name", "folder")):
                 raise Refused()
+            self.no_clip_changed = clipstore.same_compounds(before, now, {*before.comps, *now.comps})
             return out
         return run
+
+    def layers_stamp(self):
+        """The same as last time while no clip of the project changed: the list of layers is not gone through again then (a global
+        parameter dragged, with thousands of clips open)."""
+        now, none = self.win.project_stamp(), self.no_clip_changed
+        self.no_clip_changed = False
+        if now != self.stamp[0]:
+            self.stamp = now, self.stamp[1] if none else self.stamp[1] + 1
+        return self.stamp[1]
 
     def layers_listed(self):
         return self.win.editing_static() or self.reading_layers()
