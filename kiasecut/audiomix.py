@@ -24,7 +24,7 @@ import time
 import numpy as np
 
 from . import cachelimit, curves, normalize, project, soundfx, soundgraph, stretch, transitions
-from .build import audio_stream, audio_streams, find_ffmpeg, media_start, sound_info
+from .build import audio_stream, audio_streams, find_ffmpeg, media_start, sound_info, sound_input
 
 RATE, CHANNELS = 48000, 2
 RETRY_S = 30.0                   # a file found to have no sound is tried again this long after (Mixer.failed)
@@ -229,8 +229,7 @@ def decode(cache_dir, key):
         except (OSError, ValueError):                   # gone or half written: read from the file
             pass
     start = max(src_us / US, lead)
-    cmd = [find_ffmpeg(), "-v", "error", "-ss", f"{start:.6f}", "-t", f"{dur_us / US + 0.1:.6f}",
-           "-i", path, "-map", f"0:a:{stream}", "-vn", "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
+    cmd = [find_ffmpeg(), "-v", "error", *sound_input(path, stream, start, dur_us / US + 0.1), "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
     timeout = 120 + dur_us / US / 5                        # (an hour off a USB drive)
     cached = cache_path(cache_dir, key)
     long = dur_us > RAM_MAX_US
@@ -370,8 +369,7 @@ def decode_progressive(cache_dir, key, opened, where):
         opened(pcm, offset)
 
         def cmd_of(ss, t):
-            return [find_ffmpeg(), "-v", "error", "-ss", f"{ss:.6f}", "-t", f"{t + 0.1:.6f}", "-i", path, "-map", f"0:a:{stream}",
-                    "-vn", "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
+            return [find_ffmpeg(), "-v", "error", *sound_input(path, stream, ss, t + 0.1), "-f", "s16le", "-ac", str(CHANNELS), "-ar", str(RATE), "-"]
         pieces = -(-n // (SEG_S * RATE))
         todo = set(range(pieces))
         with open(cached, "r+b", buffering=0) as fh:

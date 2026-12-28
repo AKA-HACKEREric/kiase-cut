@@ -169,6 +169,30 @@ def media_start(p, stream=0):
     return sound_info(p, stream)["start"]
 
 
+SOUND_BEFORE_S = 2.0          # an unlisted() file is read from this long before the place: the sound of a time is not beside the pictures of that time in it
+SOUND_APART_S = 0.02          # its sound is put right once it is this far from the time the file gives it (half a picture of 25 a second)
+
+
+def sound_input(p, stream=0, start=None, seconds=None, rate=48000):
+    """ffmpeg's arguments that read the file's stream-th sound: from source time start (seconds) on, for so many seconds; None: all of it, from
+    where it begins (media_start). They end where those of the output begin.
+
+    From a file without a list of its key frames (framecount.unlisted: .ts, .mpg ...) each piece of sound is put at the time the file gives it,
+    as its pictures are (videoreader.Stream.command): a recording that was interrupted has times with nothing at them, and read one after
+    the other all that came after such a hole was heard too early. (-copyts: ffmpeg otherwise closes a hole of more than 10 s itself.) The first
+    sample is the one at `start` exactly: the place ffmpeg finds in such a file is only near it."""
+    inf = sound_info(p, stream)
+    if not inf["unlisted"]:
+        return [*(["-ss", f"{start:.6f}"] if start is not None else []), *(["-t", f"{seconds:.6f}"] if seconds is not None else []),
+                "-i", p, "-map", f"0:a:{stream}", "-vn"]
+    first = inf["start"] if start is None else start
+    at = first - SOUND_BEFORE_S
+    # (first_pts counts samples at the rate that comes in: the rate is changed before)
+    timed = f"aresample={rate},aresample={rate}:async=1:min_hard_comp={SOUND_APART_S}:first_pts={round((inf['began'] + first) * rate)}"
+    end = f",atrim=end_sample={round(seconds * rate)}" if seconds is not None else ""
+    return ["-noaccurate_seek", "-copyts", *(["-ss", f"{at:.6f}"] if at > 0 else []), "-i", p, "-map", f"0:a:{stream}", "-vn", "-af", timed + end]
+
+
 _streams = {}
 
 

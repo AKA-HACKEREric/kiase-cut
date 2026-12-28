@@ -28,10 +28,10 @@ H264 = ["-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-pix_fmt", "yuv4
 MPEG2 = ["-c:v", "mpeg2video", "-b:v", "1M", "-g", "12", "-c:a", "ac3", "-b:a", "192k"]
 KINDS = {"plain.mp4": H264, "plain.mkv": H264, "from100.mkv": [*H264, "-output_ts_offset", "100"], "from100.mp4": [*H264, "-output_ts_offset", "100"],
          "plain.mpg": MPEG2, "plain.vob": MPEG2, "from100.vob": [*MPEG2, "-output_ts_offset", "100"],
-         "plain.ts": H264, "plain.m2ts": H264, "wrapped.ts": [*H264, "-output_ts_offset", "95440"]}
+         "at44100.ts": [*H264, "-ar", "44100"], "plain.ts": H264, "plain.m2ts": H264, "wrapped.ts": [*H264, "-output_ts_offset", "95440"]}
 
 # (these say that their AAC begins 21 ms before it is heard - the encoder's delay, which ffmpeg leaves out - and that is not made up for: half a picture)
-NEAR = {"plain.mkv": 0.024, "from100.mkv": 0.024, "from100.mp4": 0.024, "plain.vob": 0.02, "from100.vob": 0.02}
+NEAR = {"plain.mkv": 0.024, "from100.mkv": 0.024, "from100.mp4": 0.024}
 
 
 def beeps(pcm, rate=RATE):
@@ -149,6 +149,93 @@ class SoundTimesTests(SoundFiles):
                 os.makedirs(os.path.dirname(old))
                 np.save(old, np.full((RATE * 2, 2), 7, np.int16))
                 self.assertEqual(bool((audiomix.decode(folder, key)[0] == 7).all()), used)
+
+
+class InterruptedTests(SoundFiles):
+    """Recordings (.ts) with a hole in them: what comes after it is heard at the time the file gives it, as its pictures are shown."""
+
+    @classmethod
+    def make(cls, name, path):
+        if name in KINDS:
+            return super().make(name, path)
+        whole = cls.path("plain.ts")
+        if name == "hole.ts":                                # (reception lost: every kind of packet of a while is missing)
+            with open(whole, "rb") as fh:
+                data = fh.read()
+            n = len(data) // 188
+            with open(path, "wb") as fh:
+                fh.write(data[:n * 42 // 100 * 188] + data[n * 60 // 100 * 188:])
+        elif name == "long hole.ts":                         # (more than 10 s, which ffmpeg closes by itself unless it is told not to)
+            parts = [os.path.join(cls.dir, p) for p in ("before.ts", "after.ts")]
+            cls.ffmpeg(*PICTURE, *BEEPS, "-t", "4", *H264, parts[0])
+            cls.ffmpeg(*PICTURE, *BEEPS, "-t", "4", *H264, "-output_ts_offset", "20", parts[1])
+            with open(path, "wb") as fh:
+                for p in parts:
+                    with open(p, "rb") as part:
+                        fh.write(part.read())
+        elif name == "late sound.ts":
+            cls.ffmpeg("-i", whole, "-itsoffset", "0.4", "-i", whole, "-map", "0:v", "-map", "1:a", "-c", "copy", path)
+        else:                                                # "late picture.ts": the sound before the first picture is there too
+            cls.ffmpeg("-itsoffset", "0.4", "-i", whole, "-i", whole, "-map", "0:v", "-map", "1:a", "-c", "copy", path)
+
+    @staticmethod
+    def holes(path):
+        """[(from, to)] of the stretches without sound, by the packets' own times, from the file's beginning on."""
+        said = json.loads(subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", "a:0", "-show_entries", "packet=pts_time:format=start_time",
+                                          "-of", "json", path], capture_output=True, text=True, timeout=60, check=True).stdout)
+        times = sorted(float(p["pts_time"]) - float(said["format"]["start_time"]) for p in said["packets"])
+        return [(a, b) for a, b in zip(times, times[1:]) if b - a > 0.05]
+
+    @staticmethod
+    def begins(path, stream):
+        return float(subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", stream, "-show_entries", "stream=start_time", "-of", "json", path],
+                                    capture_output=True, text=True, timeout=60, check=True).stdout.split('"start_time": "')[1].split('"')[0])
+
+    def test_after_a_hole(self):
+        path = self.path("hole.ts")
+        late, ((lost, back),) = self.late(path), self.holes(path)
+        self.assertGreater(back - lost, 0.5)
+        heard = [k for k in range(LONG) if k + late + 0.05 < lost or k + late > back]
+        self.assertLess(len(heard), LONG)
+        for name, clips in (("whole", [(0, 0, LONG)]), ("cut", [(0, 0, 2), (2, 2, 3.5), (5.5, 5.5, 2.5)])):
+            with self.subTest(name):
+                self.assertBeeps(beeps(self.mixed(path, clips)), [(k, k + late) for k in heard])
+        first = heard[-2]
+        self.assertBeeps(beeps(self.mixed(path, [(0, first - 0.3, 1)])), [(first, 0.3 + late)])
+
+    def test_after_a_long_hole(self):
+        path = self.path("long hole.ts")
+        late, again = self.late(path), self.begins(os.path.join(self.dir, "after.ts"), "v:0") - self.begins(path, "a:0")
+        self.assertGreater(again, 19)
+        self.assertBeeps(beeps(self.mixed(path, [(0, 0, 24)])), [(k, k + late) for k in range(4)] + [(k, k + again) for k in range(4)])
+        self.assertBeeps(beeps(self.mixed(path, [(0, 10, 12)])), [(k, k - 10 + again) for k in range(2)])
+
+    def test_filled_in_pieces(self):
+        """A long sound heard while it is being filled (decode_progressive): the same samples as in one go, over the hole too."""
+        path, got = self.path("hole.ts"), []
+        whole = audiomix.decode(tempfile.mkdtemp(dir=self.dir), (path, 0, LONG * S, 0))[0]
+        with mock.patch.object(audiomix, "SEG_S", 3):
+            pcm, offset = audiomix.decode_progressive(tempfile.mkdtemp(dir=self.dir), (path, 0, LONG * S, 0), lambda *a: got.append(a), lambda: 0)
+        self.assertEqual((len(got), offset), (1, 0))
+        n = min(len(whole), len(pcm))
+        self.assertLessEqual(np.abs(pcm[:n].astype(int) - whole[:n]).max(), 200)
+        self.assertBeeps(beeps(pcm), beeps(whole))
+
+    def test_one_of_them_begins_later(self):
+        for name, sound in (("late sound.ts", 0.4), ("late picture.ts", 0.0)):
+            with self.subTest(name):
+                path = self.path(name)
+                late = self.late(self.path("plain.ts")) + sound          # (that is where they were, before one of the two was moved)
+                self.assertBeeps(beeps(self.mixed(path, [(0, 0, 6)])), [(k, k + late) for k in range(6)])
+
+    def test_waveform_and_subtitles(self):
+        path = self.path("hole.ts")
+        want = beeps(self.mixed(path, [(0, 0, LONG)]))
+        peaks, start = waveform.Peaks(self.dir)._decode(path)
+        top, _low = waveform.columns(peaks, start, 0, LONG, LONG * 1000)
+        self.assertEqual([k for k, t in want if top[round(t * 1000) + 2:round(t * 1000) + 30].min() < 0.06], [])
+        pcm, start = autosub._decode(path, 0)
+        self.assertBeeps([(k, t + start) for k, t in beeps(np.asarray(pcm)[:, None], autosub.RATE)], want)
 
 
 class UnheardTests(SoundFiles):

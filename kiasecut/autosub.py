@@ -19,7 +19,7 @@ import wave
 
 import numpy as np
 
-from .build import android_program, audio_streams, find_ffmpeg, media_start
+from .build import android_program, audio_streams, find_ffmpeg, media_start, sound_input
 from .i18n import tr
 
 US = 1_000_000
@@ -130,8 +130,8 @@ def extract_wav(path, stream, src_us, dur_us, dst):
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise AutoSubError(tr("找不到 ffmpeg"))
-    r = subprocess.run([ffmpeg, "-y", "-v", "error", "-ss", f"{src_us / US:.6f}", "-t", f"{dur_us / US:.6f}", "-i", path,
-                        "-map", f"0:a:{stream}", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", dst],
+    r = subprocess.run([ffmpeg, "-y", "-v", "error", *sound_input(path, stream, src_us / US, dur_us / US, 16000),
+                        "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", dst],
                        capture_output=True, timeout=120 + dur_us / US / 5, creationflags=NO_WINDOW)
     if r.returncode != 0 or not os.path.exists(dst):
         raise AutoSubError(r.stderr.decode(errors="replace").strip()[-300:] or tr("讀不到聲音"))
@@ -329,7 +329,7 @@ def _decode(path, stream, cancelled=None):
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise AutoSubError(tr("找不到 ffmpeg"))
-    proc = subprocess.Popen([ffmpeg, "-v", "error", "-i", path, "-map", f"0:a:{stream}", "-vn", "-ac", "1", "-ar", str(RATE),
+    proc = subprocess.Popen([ffmpeg, "-v", "error", *sound_input(path, stream, rate=RATE), "-ac", "1", "-ar", str(RATE),
                              "-f", "s16le", "-"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
     while True:
         try:

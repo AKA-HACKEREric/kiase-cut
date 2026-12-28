@@ -42,7 +42,7 @@ from .i18n import tr
 RATE = 48000
 N, HOP = 2048, 512                      # the window a level is taken from, and the step between two (the engine's block)
 US = 1_000_000
-VERSION = 1                             # (of what a tap holds: raise it when the same project would sound different)
+VERSION = 2                             # (of what a tap holds: raise it when the same project would sound different)
 LO_HZ, HI_HZ = 20.0, 20000.0
 MIN_DB, MAX_DB = -90.0, 6.0
 MIN_SPAN_DB = 1.0
