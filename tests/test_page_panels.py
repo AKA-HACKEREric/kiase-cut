@@ -655,6 +655,9 @@ class ReadOnlyLayersTests(WindowTest):
                     refused.add(a.text())
                 while len(win.history.undo_stack) > steps:
                     win.do_undo()
+                for w in APP.topLevelWidgets():                                # (a tool's own window: 調色盤)
+                    if w is not win and w.isVisible():
+                        w.close()
         return changed, refused
 
     def test_nothing_in_the_menus_changes_it(self):
@@ -949,6 +952,10 @@ class ReadOnlyLayersTests(WindowTest):
         win.clipboard = "what was copied"
         win.timeline.set_selection({"a1"}, "a1")
         ask = mock.Mock(return_value=("vector", True))
+        win.raise_()
+        win.activateWindow()
+        self.assertTrue(until(win.isActiveWindow))
+        win.layers.list.setFocus()                                             # (not a box where words are typed: they are cut there)
         for what, do in (("a picture", lambda: win.paste_outside("image", image)), ("files", lambda: win.paste_outside("files", [path])),
                          ("a drawing", lambda: win.paste_vector("<svg/>")), ("a drawing or its words", lambda: win.paste_svg("<svg/>", "text", "<svg/>")),
                          ("from KiaseDesign", lambda: win.paste_design({})), ("cut", lambda: win.do_copy(cut=True)),
@@ -965,7 +972,6 @@ class ReadOnlyLayersTests(WindowTest):
             with self.subTest(what), mock.patch.object(win, "ask_paste_svg", ask), \
                     mock.patch.object(win.page_rules, "say_refused", wraps=win.page_rules.say_refused) as said:
                 win.timeline.set_selection({"a1"}, "a1")
-                win.layers.list.setFocus()                                     # (not a box where words are typed: they are cut there)
                 was = kept()
                 do()
                 self.assertTrue(said.called)
