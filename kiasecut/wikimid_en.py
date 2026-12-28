@@ -41,9 +41,9 @@ GUIDES_MID = {
 <li>Right-click an empty place on a picture track ▸ new blank still clip.</li>
 <li>Or select some picture, text and shape clips, then right-click ▸ Make still clip: they become one picture, as they look at the playhead; clips that do not show at that moment are left out.</li>
 </ul>
-<p>Double-click a still clip to edit it. The timeline's place then shows a <b>list of layers</b>: each clip is a layer, the top one in front; drag to reorder, hide or lock them. Esc goes back out.</p>
+<p>Double-click a still clip to edit it. The timeline's place then shows a <b>list of layers</b> (on the Design page, the Layers panel): each clip is a layer, the top one in front; drag to reorder, hide or lock them. Esc goes back out.</p>
 <h3>The Design page</h3>
-<p>Switch to Design at the bottom middle of the window: the preview gets big, with the tool bar, layers and properties beside it. With a still clip open, the layers come to the front; with none open, the timeline is there. Switching back to Edit puts the panels back as they were.</p>
+<p>Switch to Design at the bottom middle of the window: the preview gets big, with the tool bar, layers and properties beside it. Whatever is open shows as layers: a still clip can be edited in the Layers panel; of a timeline, a compound or a component it only lists the layers at the first frame, where you can select one to see its properties - to change it, go back to Edit. The Compound panel on this page lists still clips and still components only. Switching back to Edit puts the panels back as they were.</p>
 <p>The tool bar, from the top:</p>
 <ul>
 <li><b>Select</b> ({{key:preview.select|V}}): select, move, scale and turn layers in the preview; it also ends pen and mask editing.</li>
