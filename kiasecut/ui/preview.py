@@ -438,6 +438,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.selected_ids = set()               # the whole selection (with selected_id, the primary)
         self.interactive = interactive
         self.locked = False                              # 預覽鎖定: the picture is not renewed, and says so
+        self.may_draw = lambda: True                     # asked as a shape, a stroke or a path is begun (the window says when it cannot be)
         self.shape_tool = None                           # 形狀工具: {"key", "a", "b"} (canvas px) while a shape is chosen / being dragged out
         self.pen = None                                  # 鋼筆工具 (pentool.py): its state while it draws or edits a path
         self.pencil = None                               # 鉛筆工具 (pencil.py): {"pts" (the stroke being drawn), "into"} while it is on
@@ -2849,6 +2850,15 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 x, y = round(x), round(y)
         return QPointF(x, y)
 
+    def _begins_drawing(self, e):
+        """Whether press e begins something with a drawing tool - not when it goes on with a path that has points already."""
+        if e.button() != Qt.LeftButton:
+            return False
+        pen = self.pen
+        if self.shape_tool is not None or self.pencil is not None or pen is None:
+            return self.shape_tool is not None or self.pencil is not None
+        return pen["drag"] is None and (pen["edit"] is not None or not any(p["nodes"] for p in pen["paths"]))
+
     def shape_press(self, e):
         if e.button() == Qt.RightButton:
             self.shape_end()
@@ -2920,6 +2930,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self.setCursor(Qt.SizeVerCursor if zoom else Qt.ClosedHandCursor)
             return
         if self.track_view is not None and self.drag is None and self.track_press(e):
+            return
+        if self._begins_drawing(e) and not self.may_draw():
             return
         if self.shape_tool is not None:
             self.shape_press(e)
@@ -3826,6 +3838,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             return
         if not self.interactive:
             self.doubleClicked.emit()
+            return
+        if self._begins_drawing(e) and not self.may_draw():
             return
         if self.pencil is not None:
             self.pencil_press(e)                         # (a second press of a quick click is still a stroke)

@@ -101,7 +101,7 @@ from .userlib_panel import UserLibraryPanel
 from .browsers import LazyPage, MinePage, SourceBrowser
 from .vfx_panel import VfxPanel
 from .vfxnodes import VfxNodePanel
-from .window_common import BLANK_PREFIX, many, OVERFLOW, RETOUCH, same_group
+from .window_common import _changes_open, BLANK_PREFIX, many, OVERFLOW, RETOUCH, same_group
 from .window_nodes import NodesWindow
 from .window_compounds import CompoundsWindow
 from .window_layers import LayersWindow
@@ -1155,7 +1155,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.tl_params.defaultDropped.connect(self.page_rules.allow(self.param_default_dropped))
         self.tl_params.paramExpr.connect(self.page_rules.allow(self.layer_param_expr))
         self.tl_params.paramAdd.connect(self.page_rules.allow(self.layer_param_add))
-        self.tl_params.picture_of = self.dropped_picture
+        self.tl_params.picture_of = self.page_rules.allow(self.dropped_picture)
         self.tl_split.addWidget(self.tl_params)
         self.tl_split.setStretchFactor(0, 1)
         self.tl_split.setStretchFactor(1, 0)
@@ -1199,7 +1199,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lp.paramExpr.connect(let(self.layer_param_expr))
         lp.paramAdd.connect(let(self.layer_param_add))
         lp.refused.connect(self.page_rules.refuse)
-        lp.params_box.picture_of = self.dropped_picture
+        lp.params_box.picture_of = let(self.dropped_picture)
         lp.shapeRequested.connect(lambda key: self.place_asset(assets.ident(key, *self.assets.colors), "", 0))
         tl_page = QWidget()
         tl_page.setLayout(tl_row)
@@ -3055,6 +3055,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if not self.proj or not ids:
             self.statusBar().showMessage(tr("先在時間軸上選取片段"), 3000)
             return
+        if cut and self.page_rules.refuse():             # (what is on the clipboard stays there)
+            return
         self.clipboard = edit.copy_clips(self.container(), ids, self.proj)
         systempaste.mark_clips(self._layers_for_design(self.clipboard) if features.has_design() else None)
         self.statusBar().showMessage((tr("已剪下 {n} 個片段") if cut else tr("已複製 {n} 個片段")).format(n=len(ids)), 3000)
@@ -3074,6 +3076,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return sysclip.from_kiasecut(payload, size, sets, tracks)
         return make
 
+    @_changes_open
     def paste_design(self, payload):
         """Ctrl+V of what was copied in KiaseDesign: each artboard - or the copied layers together - as one 靜態複合片段 at
         the playhead, on a new track on top (kiasedesign/sysclip.into_kiasecut). Not linked to any .kdesign file."""
@@ -3135,6 +3138,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         got = box.clickedButton()
         return ("vector" if got is vector else "text" if got is text else None), again.isChecked()
 
+    @_changes_open
     def paste_svg(self, svg, kind, words, linked=False):
         """Ctrl+V of an SVG drawing (copied from a drawing program or a browser, or its source copied as words). Words and
         picture are two ways to paste it: asked each time until 不再詢問 is ticked (the choice made then is kept as the
@@ -3164,6 +3168,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         else:
             self.paste_outside("text", words)
 
+    @_changes_open
     def paste_vector(self, svg):
         """An SVG drawing as a picture at the playhead: the same as importing an .svg file (an image clip, drawn sharp at
         any size), the file written among the project's media first."""
@@ -3197,6 +3202,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             else:
                 self.statusBar().showMessage(tr("剪貼簿裡的 SVG 沒有文字可以貼"), 3000)
 
+    @_changes_open
     def paste_outside(self, kind, got):
         """Ctrl+V of what another program put on the clipboard, at the playhead: words as a text clip, files imported
         (one after another), a picture saved as a PNG among the project's media and imported."""
@@ -3246,6 +3252,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if clips:
             self.timeline.set_selection({c["id"] for c in clips}, clips[-1]["id"])
 
+    @_changes_open
     def develop_raw(self, cid):
         """RAW 沖洗…: the clip's RAW photo developed again with the settings of the dialog (raw_dialog.py) - a new picture in the
         project's RAW/ folder, put on the clip as one undo step; the RAW file itself is never changed."""
@@ -3967,6 +3974,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                                 for c in sorted(sel, key=lambda c: c["start_us"]) if project.is_static(c)])
             return
         if action.startswith("summon:"):                   # 轉場's own tab: A / B back (召回)
+            if self.page_rules.refuse():                 # (its pictures are copied into the project first)
+                return
             self.apply("召回 A／B", edit.restore_slot, action[7:], self.transition_look())
             return
         if action == "slot_preview":                        # 轉場's A / B: a picture or a video to look at while it is made

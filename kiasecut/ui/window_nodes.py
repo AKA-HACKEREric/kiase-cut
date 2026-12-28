@@ -17,7 +17,7 @@ from .menukeys import Menu
 from .timeline import US
 from .vfx_panel import dropped_fx
 from .vfxnodes import dropped_vfx
-from .window_common import many, same_group
+from .window_common import _changes_open, many, same_group
 
 
 class NodesWindow:
@@ -698,6 +698,7 @@ class NodesWindow:
         if made:
             self.nodes.carry(made)
 
+    @_changes_open
     def on_node_media(self, eid, ids, paths, x, y):
         """Pictures, videos and compounds dragged into the node editor: a source node each, showing it."""
         cid = self.node_clip()

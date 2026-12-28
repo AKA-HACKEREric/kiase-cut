@@ -897,6 +897,65 @@ class ReadOnlyLayersTests(WindowTest):
                 made = [c for t in win.proj["compounds"]["plain"]["tracks"] for c in t["clips"] if (c.get("asset") or {}).get("family") == "path"]
                 self.assertEqual([len(c["asset"]["paths"][0]["nodes"]) for c in made], [3])
 
+    def test_a_drawing_tool_begins_nothing(self):
+        for ref, may in (("plain", False), ("still", True)):
+            for tool in ("shape", "pencil", "pen"):
+                with self.subTest(ref=ref, tool=tool):
+                    win = self.begin()
+                    win.set_page(DRAW)
+                    win.open_in_tab(ref)
+                    pv = win.preview
+                    pv.set_scene(win.preview_view(), 0, None)
+                    {"shape": lambda: pv.shape_begin("rect"), "pencil": pv.pencil_begin, "pen": pv.pen_begin}[tool]()
+                    with mock.patch.object(win.page_rules, "say_refused") as said:
+                        self.press(win, 0.3, 0.3)
+                    self.assertEqual(said.called, not may)                     # (as the button goes down, not once it is drawn)
+                    begun = {"shape": lambda: pv.shape_tool["a"], "pencil": lambda: pv.pencil["pts"],
+                             "pen": lambda: pv.pen["paths"][0]["nodes"] or pv.pen["drag"]}[tool]()
+                    self.assertEqual(bool(begun), may)
+                    self.press(win, 0.3, 0.3, QEvent.MouseButtonRelease)
+                    pv.shape_end()
+                    pv.pencil_end()
+                    if pv.pen is not None:
+                        pv.pen_end()
+
+    # -- refused before anything is written ---------------------------------------------------------------
+    def test_nothing_is_written_for_what_is_refused(self):
+        win = self.begin()
+        path = self.picture()
+        win.set_page(DRAW)
+        where = win.asset_media_dir()
+        there = lambda: sorted(os.path.join(d, f) for top in (HOME, where) for d, _s, fs in os.walk(top) for f in fs)
+        kept = lambda: (there(), json.dumps(win.proj, default=str, sort_keys=True), win.dirty, len(win.history.undo_stack), str(win.clipboard))
+        image = QImage(path)
+        win.dirty = False
+        win.clipboard = "what was copied"
+        win.timeline.set_selection({"a1"}, "a1")
+        ask = mock.Mock(return_value=("vector", True))
+        for what, do in (("a picture", lambda: win.paste_outside("image", image)), ("files", lambda: win.paste_outside("files", [path])),
+                         ("a drawing", lambda: win.paste_vector("<svg/>")), ("a drawing or its words", lambda: win.paste_svg("<svg/>", "text", "<svg/>")),
+                         ("from KiaseDesign", lambda: win.paste_design({})), ("cut", lambda: win.do_copy(cut=True)),
+                         ("files dropped", lambda: win.drop_files([path], None, ("", 0, False))),
+                         ("a model", lambda: win.import_models(["/x/m.obj"], "", 0)), ("a shape", lambda: win.place_asset(self.shape(), "", 0)),
+                         ("a shape drawn", lambda: win.on_shape_drawn("rect", QRectF(0, 0, 9, 9))),
+                         ("a path", lambda: win.add_path_clip([{"nodes": [[0] * 6, [9] * 6], "closed": False}], "x")),
+                         ("a visualizer", lambda: win.add_visualizer("wave")), ("media replaced", lambda: win.replace_source(self.shape(), "a1")),
+                         ("a transition", lambda: win.on_transition_dropped("builtin:fade", "a1")),
+                         ("a group's lane", lambda: win.group_drop([], [path], "g", "", 0)),
+                         ("a compound of the Library", lambda: win.place_library_compound(path, "", 0)),
+                         ("A and B back", lambda: win.on_clip_action("summon:a", "a1")),
+                         ("a RAW photo", lambda: win.develop_raw("a1")), ("a recording", lambda: win.record.start())):
+            with self.subTest(what), mock.patch.object(win, "ask_paste_svg", ask), \
+                    mock.patch.object(win.page_rules, "say_refused", wraps=win.page_rules.say_refused) as said:
+                win.timeline.set_selection({"a1"}, "a1")
+                win.layers.list.setFocus()                                     # (not a box where words are typed: they are cut there)
+                was = kept()
+                do()
+                self.assertTrue(said.called)
+                self.assertEqual(kept(), was)
+                self.assertEqual((win.group_drop_at, win.added_watch, self.waiting), (None, None, []))
+        ask.assert_not_called()
+
     def test_the_word_shows_and_goes(self):
         win = self.window()
         win.set_page(DRAW)

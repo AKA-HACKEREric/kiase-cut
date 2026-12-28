@@ -14,7 +14,7 @@ from ..importers import kdesign
 from . import ask as questions, backtoclip, inplace
 from .relink_dialog import DONT_OPEN, RelinkDialog
 from .timeline import US
-from .window_common import _adds_clips
+from .window_common import _adds_clips, _changes_open
 
 
 class MediaWindow:
@@ -277,6 +277,8 @@ class MediaWindow:
         and the timeline too when dropped there
         (place = (track id, start us, across): stacked, or one after another with Alt)."""
         if place is not None:
+            if self.page_rules.refuse():                 # (before anything of them is kept)
+                return
             self.watch_added()
         designs = [p for p in paths if features.has_design() and kdesign.is_file(p) and os.path.isfile(p)]
         if designs:                                   # KiaseDesign files: their artboards as linked static compounds
@@ -310,7 +312,7 @@ class MediaWindow:
     def import_files(self, files, folder, place=None, label=None):
         """Add the files to the library (in `folder`) where they are, without copying them (the
         library's copy button does that later) and, with place, to the timeline."""
-        if not self.ensure_project():
+        if place is not None and self.page_rules.refuse() or not self.ensure_project():
             return
         root, kid = self.root, self.level_key()
         self.statusBar().showMessage(tr("匯入 {n} 個檔案…").format(n=len(files)))
@@ -566,6 +568,7 @@ class MediaWindow:
         """The (empty) picture an Audio Visualizer clip stands on, in Media/.內建素材."""
         return assets.viz_file(self.asset_media_dir())
 
+    @_changes_open
     def add_visualizer(self, kind, track_id=None, start_us=None):
         """新增 Audio Visualizer: at start_us (the playhead), on track_id when it has room, listening to the first
         track with sound (else nothing yet: 屬性 chooses)."""
@@ -602,6 +605,7 @@ class MediaWindow:
         path = self.store_asset(params)
         return (params, path) if path else None
 
+    @_changes_open
     @_adds_clips
     def place_asset(self, ident, track_id, start_us):
         if ident.startswith(textpresets.PREFIX):           # a text preset of the 內建素材 tab: a new text clip with those looks
@@ -672,6 +676,7 @@ class MediaWindow:
             return c
         self.apply("加入內建素材", fn, select=lambda c: c["id"])
 
+    @_changes_open
     def import_models(self, files, track_id, start_us):
         """OBJ / glTF files: each is kept in the project as one .kmodel file (models.convert: its textures in it) and put on the
         timeline at start_us."""
@@ -726,6 +731,7 @@ class MediaWindow:
 
         self.run_task(tr("匯入模型"), work, done, failed, progressed)
 
+    @_changes_open
     def replace_source(self, ident, cid):
         """Media dropped on a clip with Alt held: the clip shows (or plays) it instead, keeping
         its place, length, look and keyframes. Dropped on one of several selected clips, every

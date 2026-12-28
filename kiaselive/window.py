@@ -189,7 +189,7 @@ class LiveWindow(MainWindow):
 
     def do_obs(self, what):
         """新增 OBS 物件: a layer that shows this source of OBS (one of livepicture.sources())."""
-        if self.proj:
+        if self.proj and not self.page_rules.refuse():
             self.apply("新增 OBS 物件", edit.add_obs, what, self.viz_media(), self.edge_us(), select=lambda c: c["id"])
 
     def _size_obs(self):
