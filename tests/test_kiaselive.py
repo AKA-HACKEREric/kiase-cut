@@ -261,6 +261,7 @@ class LiveUpdateTests(unittest.TestCase):
         self.assertTrue(w.retouch_open)
         self.assertFalse(w.panels.docks["timeline"].isVisibleTo(w))
         self.assertTrue(w.panels.docks["layers"].isVisibleTo(w))
+        self.assertTrue(w.layers.to_component.isVisibleTo(w.layers))
 
     def test_the_compound_list_has_scenes_only(self):
         w = self.win

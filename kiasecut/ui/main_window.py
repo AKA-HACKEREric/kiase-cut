@@ -1188,6 +1188,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lp.renameRequested.connect(lambda cid: self.on_clip_action("rename", cid))
         lp.actionRequested.connect(self.layer_action)
         lp.expands_svg = lp.lays_out = True
+        lp.offers_component = not self.HAS_PAGES     # (轉為元件: right-click in the compound browser or on the timeline)
         lp.paramBind.connect(self.layer_param_bind)
         lp.paramUnbind.connect(self.unbind_params)
         lp.paramAction.connect(self.layer_param_action)

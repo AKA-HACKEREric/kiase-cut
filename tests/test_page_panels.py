@@ -417,5 +417,19 @@ class LayoutTests(WindowTest):
                 win.use_layout("builtin:edit", keep=False, fresh=True)
 
 
+class ComponentTests(WindowTest):
+    def test_no_make_component_button_over_the_layers(self):
+        win = self.window()
+        win.open_in_tab("still")
+        for page in (EDIT, DRAW):
+            win.set_page(page)
+            run_for()
+            self.assertTrue(win.layers.list.isVisible())
+            self.assertFalse(win.layers.to_component.isVisible())
+        menu = QMenu()                                                         # (the browser's menu still has it)
+        win.compounds._item_actions(menu, ("def", "still"))
+        self.assertIn("轉為元件", [a.text() for a in menu.actions()])
+
+
 if __name__ == "__main__":
     unittest.main()
