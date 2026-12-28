@@ -103,6 +103,56 @@ class ClashTests(unittest.TestCase):
         self.assertEqual((self.move.check(), self.move.copy()), ([], []))
         self.assertEqual(self.files(self.new), {".index.json": "theirs"})
 
+    def test_what_cut_off_copies_left_is_not_copied(self):
+        """Neither the files (anywhere) nor the folders right in the Library; what only looks alike is."""
+        for rel in ("videos/.kc-abcd1234.part", "compounds/.media/1f/.kc-abcd_234.part", ".kc-0123abcd.part/a.kcsfx"):
+            self.put(self.old, rel, "half")
+        self.put(self.old, "sounds/.kc-abcd1234.part", "half")
+        self.put(self.new, "sounds/.kc-abcd1234.part", "another half")
+        alike = {"videos/a.mp4.part": "1", "videos/.kc-mine.part": "2", "videos/.kc-abcd1234.part.mp4": "3", "videos/.kc-abcd1234.parts/a.mp4": "4",
+                 "videos/.kc-0123abcd.part/b.mp4": "5"}
+        for rel, words in alike.items():
+            self.put(self.old, rel, words)
+        before = self.files(self.old)
+        self.assertEqual((self.rels(self.move.check()), self.rels(self.move.copy())), ([], []))
+        self.assertEqual(self.files(self.new), {**alike, "sounds/.kc-abcd1234.part": "another half"})
+        self.assertEqual(sorted(self.move.copied), sorted(alike))
+        self.assertFalse(os.path.exists(self.new + "/.kc-0123abcd.part"))
+        self.assertEqual(self.files(self.old), before)
+
+    def test_links_in_a_folder_that_is_not_copied(self):
+        """They are neither told of nor in the way."""
+        part = self.old + "/.kc-0123abcd.part"
+        gone = self.old + "/gone"
+        for folder in (part, gone):
+            os.makedirs(folder)
+        link(gone, part + "/dead")
+        os.rmdir(gone)
+        link(part, part + "/loop")
+        self.put(self.old, "a", "ours")
+        self.assertEqual((self.move.check(), self.move.dead, self.move.copy()), ([], set(), []))
+        self.assertEqual((self.files(self.new), self.move.left), ({"a": "ours"}, {".kc-0123abcd.part"}))
+
+    def test_a_read_only_file_whose_place_is_taken_meanwhile(self):
+        """Windows removes no read-only file: the copy, read-only as its original, must go all the same, and the file there be told of."""
+        path = self.put(self.old, "a", "ours")
+        os.chmod(path, 0o444)
+        self.addCleanup(os.chmod, path, 0o644)
+        copy, remove = library.shutil.copy2, os.remove
+
+        def copying(src, dst):
+            copy(src, dst)
+            self.put(self.new, "a", "came later")
+
+        def removing(p):
+            if not os.stat(p).st_mode & 0o200:
+                raise PermissionError(13, "Access is denied", p)
+            remove(p)
+        with mock.patch.object(library.shutil, "copy2", copying), mock.patch.object(library.os, "remove", removing):
+            self.assertEqual(self.rels(self.move.copy()), ["a"])
+        self.assertEqual(self.files(self.new), {"a": "came later"})
+        self.assertEqual((self.files(self.old), os.stat(path).st_mode & 0o777), ({"a": "ours"}, 0o444))
+
     def test_kept_and_the_old_folder_is_as_it_was(self):
         """What was not copied is still there, as is everything else."""
         self.put(self.old, "a", "ours")

@@ -3,7 +3,7 @@ helper reads (show.py), has it only a moment after it is let go.
 
 The editor sends each helper, over its local server (editor.server_name), a line of JSON whenever it says something else than the last:
 
-    {"changes": [batch], "editing": null, or {"level", "canvas", "picture"}}
+    {"changes": [batch], "editing": null, or {"level", "canvas", "picture"}, "pace": 1}
 
 changes: everything that is not in the file yet. A batch is of one level (the scene, or a compound opened in it):
 
@@ -16,7 +16,9 @@ What was let go goes on being sent until a file has it, and the helper puts it o
 picture never goes back to where it was in between. When the editor is gone, only the file counts.
 
 editing (在 OBS 顯示編輯畫面): what the editor's preview draws over the picture - the frame, the handles, snap lines - as a QPicture
-(base64), in px of the canvas of the level that is open. The helper draws it over that level's own scene only."""
+(base64), in px of the canvas of the level that is open. The helper draws it over that level's own scene only.
+
+pace: this editor wants to know whether the helper keeps up (pace.py)."""
 import base64
 import json
 import os
@@ -208,7 +210,7 @@ class Teller(QObject):
         return {"level": self.win.open_kid(), "canvas": [self.win.preview.W, self.win.preview.H], "picture": base64.b64encode(got).decode()}
 
     def _line(self):
-        said = {"changes": [b for b, _at in self.let_go] + self.now, "editing": self._editing()}
+        said = {"changes": [b for b, _at in self.let_go] + self.now, "editing": self._editing(), "pace": 1}
         return json.dumps(said, ensure_ascii=False).encode("utf-8") + b"\n"
 
     def say(self):
@@ -260,6 +262,7 @@ class Listener:
 
     def __init__(self, path, heard):
         self.path, self.heard = path, heard
+        self.paced = False                 # whether the editor wants to know how the helper keeps up (pace.py)
         self._stop = threading.Event()
         threading.Thread(target=self._run, name="editor", daemon=True).start()
 
@@ -281,8 +284,11 @@ class Listener:
                 for line in lines:
                     if self._stop.is_set() or self.path() != path:
                         return
-                    self.heard(json.loads(line))
+                    said = json.loads(line)
+                    self.paced = bool(said.get("pace"))
+                    self.heard(said)
             finally:
+                self.paced = False
                 if not self._stop.is_set():
                     self.heard(NOTHING)
 

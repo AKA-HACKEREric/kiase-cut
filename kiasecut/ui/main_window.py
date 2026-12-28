@@ -87,6 +87,7 @@ from .library import LibraryPanel
 from .library_move import LibraryMove
 from .layers import LayerPanel
 from .page_rules import PageRules
+from .latefill import LateFill
 from .layervideos import LayerVideos
 from .toolstrip import ToolStrip
 from .params import ParamList
@@ -1265,6 +1266,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.group_sound = GroupSoundControl(self)
         self.record = RecordControl(self)
         self.library_move = LibraryMove(self)
+        self.effects_fill = LateFill(self, self.panels["effects"], self.effects.at_work)
+        self.inspector.stamp = self.content_stamp
         self.panels["track"].visibilityChanged.connect(lambda _on: self.track_control.refresh())
         for key in ("curves", "keysheet"):
             self.panels[key].visibilityChanged.connect(lambda on, k=key: on and self.fill_key_panels(k))
@@ -3363,14 +3366,18 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.inspector.set_compounds(comps)
         self.inspector.show_clips(clips, t, self.fps, [times[c["id"]] for c in clips])
         if self.proj is not None:
-            self.effects.set_media(images, videos, comps, tracks)
             self.nodes.set_media(images, videos, comps, tracks)
             self.nodes.set_transition(transitions.is_transition(self.container()))
         if self.proj is not None:
             sounds = self.node_sounds()
-            self.effects.set_sounds(sounds)
             self.nodes.set_sounds(sounds)
-        self.effects.show_clips(clips, t, self.fps)
+
+        def effects(there=self.proj is not None):
+            if there:
+                self.effects.set_media(images, videos, comps, tracks)
+                self.effects.set_sounds(sounds)
+            self.effects.show_clips(clips, t, self.fps)
+        self.effects_fill.put(effects)
         self.clip_sound.show_clips(clips)
         if self.proj is not None:
             self.mask_panel.set_compounds(comps)
@@ -4688,6 +4695,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         rescale = []                                     # (界面縮放 changed: the offer to restart waits for the dialog to close)
         dlg.applied.connect(lambda v: rescale.append(self.apply_settings(v, offer_restart=False)))   # (確定, and 套用 with the dialog still open)
         self.library_move.stayed.connect(dlg.library_stays)
+        self.library_move.elsewhere.connect(dlg.library_elsewhere)
         dlg.exec()
         dlg.deleteLater()
         if any(rescale):

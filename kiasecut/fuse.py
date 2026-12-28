@@ -17,6 +17,7 @@ from . import fx
 import os
 
 enabled = os.environ.get("KIASECUT_NOFUSE") != "1"                # (KIASECUT_NOFUSE=1: every node is drawn on its own, to compare)
+numbers_once = os.environ.get("KIASECUT_NUMBERS_WHOLE") != "1"      # (KIASECUT_NUMBERS_WHOLE=1: a number that is the same everywhere is drawn as a picture of the full size, to compare: nodegraph.single_pixels)
 bad = set()                                         # keys of fused filters that did not compile: those groups are drawn node by node
 MAX_NODES = 16                                      # nodes in a group (a longer chain is cut into groups)
 MAX_EXTERNAL = 6                                    # pictures from outside a group (a texture unit each)
@@ -85,44 +86,8 @@ def analyse(d):
     if m is None:
         return None
     uv = m.group(1)
-    funcs = {}                                                      # name -> (its vec2 parameter, start, end) of the functions that take only a uv
-    for f in _UVFUNC.finditer(code):
-        end = _match(code, f.end() - 1, "{", "}")
-        if end > 0:
-            funcs[f.group(1)] = (f.group(2), f.end() - 1, end)
-    if "effect" not in funcs:
+    if not _own_uv(code, _CALL):
         return None
-
-    def inside(pos):
-        """(name, parameter) of the one-uv function pos is in, or None."""
-        return next(((n, v[0]) for n, v in funcs.items() if v[1] <= pos < v[2]), None)
-
-    def arg_at(open_paren):
-        close = _match(code, open_paren, "(", ")")
-        return code[open_paren + 1:close - 1].strip() if close > 0 else None
-    reading = set()                                                 # the functions that read a picture, and the ones that call them: all at their own uv
-    todo = []
-    for c in _CALL.finditer(code):                                  # (every picture is read at the uv a function was given)
-        at = inside(c.start())
-        if at is None or arg_at(c.end() - 1) != at[1]:
-            return None
-        todo.append(at[0])
-    while todo:
-        name = todo.pop()
-        if name in reading:
-            continue
-        reading.add(name)
-        for c in re.finditer(r"(?<![\w.])%s\s*\(" % re.escape(name), code):
-            if re.search(r"\b(?:vec4|vec3|vec2|float|int|bool|void)\s+$", code[:c.start()]):
-                continue                                            # (its own definition)
-            at = inside(c.start())
-            if at is None or arg_at(c.end() - 1) != at[1]:
-                return None
-            todo.append(at[0])
-    for name in reading:                                            # (a uv that is changed is no longer the pixel's)
-        par, st, en = funcs[name]
-        if re.search(r"(?<![\w.])%s(\.\w+)?\s*[-+*/]?=(?!=)" % re.escape(par), code[st:en]):
-            return None
     top = re.sub(r"^\s*#.*$", ";", _top_level(code), flags=re.M)
     if _GLOBAL_IO.search(top):
         return None
@@ -135,6 +100,49 @@ def analyse(d):
     return d._fuse
 
 
+def _own_uv(code, calls):
+    """Whether every one of the calls that read a picture (a pattern up to the open bracket) in code is given the very uv of the pixel drawn."""
+    funcs = {}                                                      # name -> (its vec2 parameter, start, end) of the functions that take only a uv
+    for f in _UVFUNC.finditer(code):
+        end = _match(code, f.end() - 1, "{", "}")
+        if end > 0:
+            funcs[f.group(1)] = (f.group(2), f.end() - 1, end)
+    if "effect" not in funcs:
+        return False
+
+    def inside(pos):
+        """(name, parameter) of the one-uv function pos is in, or None."""
+        return next(((n, v[0]) for n, v in funcs.items() if v[1] <= pos < v[2]), None)
+
+    def arg_at(open_paren):
+        close = _match(code, open_paren, "(", ")")
+        return code[open_paren + 1:close - 1].strip() if close > 0 else None
+    reading = set()                                                 # the functions that read a picture, and the ones that call them: all at their own uv
+    todo = []
+    for c in calls.finditer(code):                                  # (every picture is read at the uv a function was given)
+        at = inside(c.start())
+        if at is None or arg_at(c.end() - 1) != at[1]:
+            return False
+        todo.append(at[0])
+    while todo:
+        name = todo.pop()
+        if name in reading:
+            continue
+        reading.add(name)
+        for c in re.finditer(r"(?<![\w.])%s\s*\(" % re.escape(name), code):
+            if re.search(r"\b(?:vec4|vec3|vec2|float|int|bool|void)\s+$", code[:c.start()]):
+                continue                                            # (its own definition)
+            at = inside(c.start())
+            if at is None or arg_at(c.end() - 1) != at[1]:
+                return False
+            todo.append(at[0])
+    for name in reading:                                            # (a uv that is changed is no longer the pixel's)
+        par, st, en = funcs[name]
+        if re.search(r"(?<![\w.])%s(\.\w+)?\s*[-+*/]?=(?!=)" % re.escape(par), code[st:en]):
+            return False
+    return True
+
+
 def uniforms(d):
     """Uniform slots the parameters of filter d take in a group (an array's every element is one)."""
     return sum(fx.CURVE_N if p.type == "curve" else 2 * fx.GRADIENT_N + 1 if p.type == "gradient" else 1 for p in d.params)
@@ -145,6 +153,62 @@ CPU_FILTERS = ("builtin:ai_denoise",)       # (worked out on the CPU by the prog
 
 def can_fuse(d):
     return getattr(d, "ref", None) not in CPU_FILTERS and not d.bakes and not any(p.type == "lut" for p in d.params) and analyse(d) is not None    # (a baked setting is a constant of its own shader: nothing to fuse; a LUT's 3D texture is bound for one filter)
+
+
+_SIZED = re.compile(r"(?<![\w.])ov_margin_px\b")
+_PLACED = re.compile(r"(?<![\w.])(?:uv_|gl_\w+|frame_px_|dFd[xy]\w*|fwidth\w*)\b")          # what else than its uv tells a filter where it is
+
+
+def at_pixel(d):
+    """Whether filter d reads its pictures only at the pixel it draws and never asks how big they are: for it a picture that is one
+    colour everywhere can be one pixel."""
+    got = getattr(d, "_at_pixel", None)                             # (asked of every node at every frame)
+    if got is None:
+        got = d._at_pixel = getattr(d, "ref", None) not in CPU_FILTERS and analyse(d) is not None and not _SIZED.search(strip(d.code))
+    return got
+
+
+def input_at_pixel(d, name):
+    """Whether filter d reads its @input `name` only at the pixel it draws, whatever it does with its other pictures (旋轉's angle: its
+    main picture is read elsewhere). How big an @input is no filter is told, but one that asks its texture."""
+    got = d.__dict__.setdefault("_inputs_at_pixel", {})
+    if name not in got:
+        code = strip(d.code)
+        got[name] = getattr(d, "ref", None) not in CPU_FILTERS and not d.error and not d.particles and not d.levels and not _MACRO.search(code) and \
+            not re.search(r"\binp_%s_|\btextureSize\b" % re.escape(name), code) and \
+            _own_uv(code, re.compile(r"(?<![\w.])(input_%s)\s*\(" % re.escape(name)))
+    return got[name]
+
+
+def even(d):
+    """Whether what filter d draws depends on the place through its pictures alone: with pictures that are one colour everywhere
+    (or none), so is its own. From its code: the uv goes nowhere but into reading them. (In doubt: no.)"""
+    got = getattr(d, "_even", None)
+    if got is None:
+        got = d._even = at_pixel(d) and _even(strip(d.code))
+    return got
+
+
+def _even(code):
+    if _PLACED.search(code):
+        return False
+    funcs = {}                                                      # name -> (its vec2 parameter, its body) of the functions that take only a uv
+    for f in _UVFUNC.finditer(code):
+        end = _match(code, f.end() - 1, "{", "}")
+        if end < 0 or f.group(1) in funcs:
+            return False
+        funcs[f.group(1)] = (f.group(2), code[f.end() - 1:end])
+    macros = " ".join(re.findall(r"^\s*#\s*define\b((?:[^\n]*\\\n)*[^\n]*)", code, re.M))
+    if any(re.search(r"\b%s\b" % re.escape(par), macros) for par, _body in funcs.values()):
+        return False                                                # (a macro may say uv for it)
+    blind = set(funcs)                                              # the functions that do nothing with their uv but read pictures there, or hand it to another one
+    while True:
+        reads = re.compile(r"(?<![\w.])(?:src|input_\w+%s)\s*\(\s*(\w+)\s*\)" % "".join("|" + re.escape(n) for n in sorted(blind)))
+        seeing = {n for n in blind if re.search(r"(?<![\w.])%s\b" % re.escape(funcs[n][0]),
+                                                reads.sub(lambda m, par=funcs[n][0]: "" if m[1] == par else m[0], funcs[n][1]))}
+        if not seeing:
+            return "effect" in blind
+        blind -= seeing
 
 
 def _renames(d, i, names):

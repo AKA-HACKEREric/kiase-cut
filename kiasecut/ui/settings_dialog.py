@@ -729,11 +729,19 @@ class SettingsDialog(QDialog):
     def library_stays(self, asked, root):
         """The folder that was applied did not become the Library after all (the user let it be, the copying failed): root still is, and
         the folders applied along with it are what they were. A field changed again since then keeps that."""
+        self._library_is(asked, root, self._folders_were)
+
+    def library_elsewhere(self, asked, root):
+        """Another folder than the one that was applied became the Library (it could not be used, and the user chose root)."""
+        self._library_is(asked, root, {})
+
+    def _library_is(self, asked, root, others):
+        """The Library is root and not asked; others: {field: what it goes back to}."""
         i = self.keys.index("folders")
         fields = self._fields(i)
         if not self._folders_were or library.norm(self._baseline[i][fields.index(self.library)]) != library.norm(asked):
             return
-        back = {**self._folders_were, self.library: root}
+        back = {**others, self.library: root}
         untouched = [edit_ for edit_ in back if edit_.text() == self._baseline[i][fields.index(edit_)]]
         self.old_library = root
         for edit_ in untouched:                          # (根資料夾 first: the other two follow it)

@@ -102,7 +102,7 @@ class UnfinishedCopies(QObject):
 
         def work(_progress):
             unfinished.tidy()
-            return {key: unfinished.find(folder) if folder else [] for key, folder in folders.items()}
+            return {key: unfinished.find(folder, library=key == "mine") if folder else [] for key, folder in folders.items()}
 
         def done(found):
             self.busy = False

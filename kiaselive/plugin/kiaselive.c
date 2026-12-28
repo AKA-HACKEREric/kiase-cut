@@ -67,6 +67,7 @@ struct live {
 };
 
 static volatile long serial;
+static volatile uint32_t air = KLV_OFF_AIR; /* whether OBS is streaming or recording: told to every helper (wire.h) */
 
 #define now_ms() (os_gettime_ns() / 1000000)
 
@@ -333,6 +334,10 @@ static void on_frontend(enum obs_frontend_event event, void *unused)
 		loaded = true;
 	else if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING || event == OBS_FRONTEND_EVENT_EXIT)
 		loaded = false;
+	if (event == OBS_FRONTEND_EVENT_STREAMING_STARTED || event == OBS_FRONTEND_EVENT_STREAMING_STOPPED ||
+	    event == OBS_FRONTEND_EVENT_RECORDING_STARTED || event == OBS_FRONTEND_EVENT_RECORDING_STOPPED ||
+	    event == OBS_FRONTEND_EVENT_FINISHED_LOADING)
+		air = obs_frontend_streaming_active() || obs_frontend_recording_active() ? KLV_ON_AIR : KLV_OFF_AIR;
 	if (event == OBS_FRONTEND_EVENT_EXIT)
 		feeds_stop(); /* (while there are still graphics and sources) */
 }
@@ -476,6 +481,7 @@ static void live_tick(void *data, float seconds)
 	struct klv_header *h = s->head;
 	if (!h)
 		return;
+	h->air = air;
 	s->now = frame_now(s);
 	if (!obs_source_showing(s->source)) {
 		h->want = -1; /* (hidden: the helper rests) */

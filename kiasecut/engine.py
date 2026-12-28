@@ -11,7 +11,7 @@ Pixels go through shared memory, audio as base64 PCM (s16, stereo, 48 kHz).
   {"cmd": "media", "path": p, "us": t, "fps": f,
    "w": w, "h": h, "shm": name}                         -> {w, h}   one picture of a file ({w, h, too_big: bytes} when it does not fit shm)
   {"cmd": "export", "xml": path, "out": path,
-   "opts": {in, out, crf, preset, ...}}                 -> {progress} lines, then {done}
+   "opts": {in, out, crf, preset, ...}}                 -> {progress} lines, then {done} ({error, unread: [paths]} when files cannot be read)
   {"cmd": "quit"}
 """
 import base64
@@ -19,6 +19,7 @@ import ctypes as C
 import json
 import sys
 import time
+import xml.etree.ElementTree as ET
 from fractions import Fraction
 
 from . import mltlib
@@ -29,6 +30,7 @@ from multiprocessing import shared_memory  # noqa: E402
 from .mltlib import AUDIO_S16, IMAGE_RGBA, P, Mlt  # noqa: E402
 
 RATE, CHANNELS = 48000, 2
+READERS = {"qimage": ("qimage", "pixbuf"), "avformat": ("avformat", "avformat-novalidate")}     # who may read what was meant for whom (unread)
 ENCODER_KEYS = ("rc", "cq", "vb", "tune")      # more encoder settings passed through (NVENC's)
 
 
@@ -42,6 +44,12 @@ def attach(name):
         mem = shared_memory.SharedMemory(name=name)
         resource_tracker.unregister(mem._name, "shared_memory")
         return mem
+
+
+class Unread(RuntimeError):
+    def __init__(self, paths):
+        super().__init__("MLT cannot read " + ", ".join(paths))
+        self.paths = paths
 
 
 class Engine:
@@ -64,6 +72,23 @@ class Engine:
         pr = self.profile.contents
         return {"length": m.producer_get_length(self.producer),
                 "fps": pr.frame_rate_num / pr.frame_rate_den, "width": pr.width, "height": pr.height}
+
+    def unread(self, xml):
+        """The files of the loaded project that MLT did not read as they were meant to be. It says nothing of them: one that nobody reads is
+        white from end to end, and a picture that ends up with avformat is white now and then (only its first frame can be decoded, and
+        the threads of an export do not always ask for that one first)."""
+        meant = {}
+        for _, el in ET.iterparse(xml):
+            if el.tag == "producer":
+                said = {p.get("name"): p.text or "" for p in el.findall("property")}
+                if said.get("mlt_service") in READERS:
+                    meant[el.get("id")] = said
+        out = []
+        for producer in self.m.files(self.producer):
+            said = meant.get(self.m.get(producer, "id"))
+            if said and self.m.get(producer, "mlt_service") not in READERS[said["mlt_service"]] and said["resource"] not in out:
+                out.append(said["resource"])
+        return out
 
     def frame(self, pos, w, h, audio, shm):
         m = self.m
@@ -125,6 +150,9 @@ class Engine:
     def export(self, xml, out, opts, emit):
         m = self.m
         info = self.load(xml)
+        unread = self.unread(xml)
+        if unread:
+            raise Unread(unread)
         cons = m.factory_consumer(self.profile, b"avformat", out.encode())
         m.set(cons, vcodec=opts.get("vcodec", "libx264"), crf=opts.get("crf", 18),
               preset=opts.get("preset", "medium"), acodec=opts.get("acodec", "aac"),
@@ -172,6 +200,8 @@ def main():
                 emit(eng.export(req["xml"], req["out"], req.get("opts", {}), emit))
             elif cmd == "quit":
                 break
+        except Unread as exc:
+            emit({"error": str(exc), "unread": exc.paths})
         except Exception as exc:            # report and keep serving
             emit({"error": f"{type(exc).__name__}: {exc}"})
 

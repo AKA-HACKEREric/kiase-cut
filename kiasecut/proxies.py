@@ -45,7 +45,7 @@ import time
 
 from . import gpu
 from .build import find_ffmpeg, find_ffprobe
-from .framecount import CARD, INPUT, counted
+from .framecount import CARD, INPUT, INPUT_UNLISTED, before_middle, counted
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LOW_PRIORITY = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
@@ -69,16 +69,17 @@ _focus = [0]                  # counts lookups: the Job looked at last goes firs
 _used = {}                    # path -> [(from, to)] source times in microseconds the timeline shows (used())
 
 
-def key(path, turn=0, uneven=False):
+def key(path, turn=0, uneven=False, unlisted=False):
     st = os.stat(path)
     turned = f"|{turn}" if turn else ""                  # (those made of a turned file before its turn was looked at are not upright)
     turned += "|counted" if uneven else ""               # (those made of a file whose rate varies before framecount.py show other pictures than it)
+    turned += "|unlisted" if unlisted else ""            # (nor do those of a file without a list of its key frames: a frame late, or a key frame's picture)
     return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}{turned}".encode("utf-8")).hexdigest()[:16]
 
 
-def proxy_path(proxy_dir, path, turn=0, uneven=False):
+def proxy_path(proxy_dir, path, turn=0, uneven=False, unlisted=False):
     try:
-        return os.path.join(proxy_dir, f"video-{key(path, turn, uneven)}.mp4")
+        return os.path.join(proxy_dir, f"video-{key(path, turn, uneven, unlisted)}.mp4")
     except OSError:
         return None
 
@@ -189,12 +190,13 @@ def recipes(inf):
     return ways
 
 
-def command(path, out, fps, lines, matrix, start=None, frames=None, way=(None, "libx264"), size=None, codec="h264", parts=None):
+def command(path, out, fps, lines, matrix, start=None, frames=None, way=(None, "libx264"), size=None, codec="h264", parts=None, unlisted=None):
     """The ffmpeg command making the proxy: same frame rate and times, each frame the picture the file itself shows there
     (framecount.py), a key frame every GOP_FRAMES frames. start (seconds),
     frames: only that many frames of it, from the frame at `start` on; way: one of recipes(); size: the proxy's (w, h), needed
     with a card; codec: the file's (Quick Sync's decoder wants it named). parts (a part's frames, the first one's number, the
-    file listing the finished ones): written as parts, `out` being their pattern (%d: the number), each with times from 0."""
+    file listing the finished ones): written as parts, `out` being their pattern (%d: the number), each with times from 0.
+    unlisted: of a file without a list of its key frames (framecount.unlisted), the time it begins at, in microseconds."""
     kind, enc = way
     cmd = [find_ffmpeg(), "-v", "error", "-nostdin", "-y"]
     to709 = f"in_color_matrix={matrix}:out_color_matrix=bt709:out_range=tv"
@@ -216,10 +218,14 @@ def command(path, out, fps, lines, matrix, start=None, frames=None, way=(None, "
         cmd += ["-vaapi_device", _vaapi_device()]
         vf += ",hwupload"
     first = round((start or 0) * fps)
-    cmd += [*(CARD if kind else []), *INPUT]
-    if start is not None:
+    cmd += [*(CARD if kind else []), *(INPUT if unlisted is None else INPUT_UNLISTED)]
+    if unlisted is not None:
+        from . import scrub                              # (it imports this module)
+        at = scrub.begin(path, before_middle(fps, first), unlisted)
+        cmd += ["-ss", f"{at / 1e6:.6f}"] if at > 0 else []
+    elif start is not None:
         cmd += ["-ss", f"{max(0.0, first / fps - 0.000002):.6f}"]
-    vf = f"{counted(fps, first)},setpts=N,{vf}"          # (its times are from 0 on, a part's too)
+    vf = f"{counted(fps, first, unlisted or 0)},setpts=N,{vf}"          # (its times are from 0 on, a part's too)
     cmd += ["-i", path, "-map", "0:v:0", "-an", "-sn", "-dn"]
     if frames is not None:
         cmd += ["-frames:v", str(frames)]
@@ -242,6 +248,7 @@ class Job:
     def __init__(self, path, out, inf, lines, size):
         self.path, self.out, self.inf, self.lines, self.size = path, out, inf, lines, size
         self.fps = inf["fps"]
+        self.unlisted = inf["start"] if inf.get("unlisted") else None                 # (command)
         self.frames = max(1, round(CHUNK_S * self.fps / GOP_FRAMES)) * GOP_FRAMES     # a part's frames: whole GOPs, a part starts with a key frame
         self.count = None                                        # how many parts (None: the file has not been looked at yet)
         self.done = {}                                           # part -> the way it was made ("vaapi/h264_vaapi", "cpu/libx264", ...)
@@ -408,7 +415,8 @@ def _make_whole(job):
     part = job.out + ".part"
     while True:
         way = job.ways[0]
-        cmd = command(job.path, part, job.fps, job.lines, job.inf["matrix"], way=way, size=job.size, codec=job.inf.get("codec", "h264"))
+        cmd = command(job.path, part, job.fps, job.lines, job.inf["matrix"], way=way, size=job.size, codec=job.inf.get("codec", "h264"),
+                      unlisted=job.unlisted)
         try:
             ok = _run(cmd) and os.path.getsize(part) > 0
         except (OSError, subprocess.SubprocessError):
@@ -452,6 +460,8 @@ def _make_parts(job, first):
             if made[0] == 0 and n < job.count - 1 and _frames(seg) != job.frames:
                 bad[0] = True                            # (an encoder that does not cut where it is told: its parts are no use)
                 return
+            if n == job.count - 1 and not _frames(seg):
+                return                                   # (a file without a picture in it: the length said more than the pictures give. The original is read there)
             try:
                 os.replace(seg, job.part(n))
             except OSError:
@@ -477,7 +487,7 @@ def _make_parts(job, first):
         _remove(old)
     frames = (last - first + 1) * job.frames             # (the file's last picture may be there for a frame more than its length says: no part of its own)
     cmd = command(job.path, pattern, job.fps, job.lines, job.inf["matrix"], job.start(first), frames, way, job.size,
-                  job.inf.get("codec", "h264"), (job.frames, first, listing))
+                  job.inf.get("codec", "h264"), (job.frames, first, listing), job.unlisted)
     try:
         _run(cmd, watch)
     except (OSError, subprocess.SubprocessError):
@@ -602,7 +612,7 @@ def _ask(proxy_dir, path, inf):
     file is worth one and there is none (once per file and session)."""
     if not enabled or not proxy_dir or not inf:
         return None, None, None
-    out = proxy_path(proxy_dir, path, inf.get("turn", 0), inf.get("uneven", False))
+    out = proxy_path(proxy_dir, path, inf.get("turn", 0), inf.get("uneven", False), inf.get("unlisted", False))
     if out is None:
         return None, None, None
     lines, size = _size(inf)

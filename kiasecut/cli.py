@@ -120,7 +120,7 @@ def parser():
     p.add_argument("--alpha", action=argparse.BooleanOptionalAction, help="透明背景（不給：看格式的預設）")
     p.add_argument("--no-audio", action="store_true", help="不要聲音")
     p.add_argument("--crf", type=int, default=18, help="畫質，越小越好，預設 %(default)s")
-    p.add_argument("--allow-errors", action="store_true", help="素材找不到或有片段畫不出來也照樣輸出")
+    p.add_argument("--allow-errors", action="store_true", help="素材找不到、讀不到或有片段畫不出來也照樣輸出")
     return ap
 
 
@@ -206,7 +206,7 @@ def _place(made, out, sequence):
 
 
 def render(args, proj, say=lambda text: print(text, file=sys.stderr, flush=True)):
-    from . import pathfollow, renderexport, soundmeter
+    from . import pathfollow, renderexport, soundmeter, unread
     from .build import find_ffmpeg
 
     view, marks = level(proj, args.compound)
@@ -220,6 +220,13 @@ def render(args, proj, say=lambda text: print(text, file=sys.stderr, flush=True)
             raise CliError(text + "\n（要照樣輸出就加 --allow-errors）")
         say(text)
         view["missing"] = missing                       # (their pictures are drawn as missing)
+    broken = unread.unreadable(unread.uses(view, fps, first, last))
+    if broken:
+        text = "有素材檔案讀不到，這幾段會是空的：\n  " + "\n  ".join(unread.lines(broken, lambda f: f"{f / fps:.3f}s"))
+        if not args.allow_errors:
+            raise CliError(text + "\n（要照樣輸出就加 --allow-errors）")
+        say(text)
+        unread.leave_out(view, {u.path for u in broken})
 
     fmt = formats.get(args.format)
     if not find_ffmpeg():

@@ -67,7 +67,7 @@ from PySide6.QtGui import QImage
 
 from . import gpu, mltlib, proxies, scrub, sysmem, upright
 from .build import find_ffmpeg, find_ffprobe
-from .framecount import CARD, INPUT, LOOKED_AT, counted, irregular, uneven
+from .framecount import CARD, INPUT, INPUT_UNLISTED, LOOKED_AT, before_middle, counted, irregular, uneven, unlisted
 
 US = 1_000_000
 STALL_S = 20.0                # ffmpeg sending no picture this long is taken as stopped (a card's decoder that hangs)
@@ -100,7 +100,7 @@ _info_lock = threading.Lock()
 
 
 def info(path):
-    """{w, h, turn, fps, uneven, sure, codec, pix, matrix, space, full, alpha, start, late} of a video file's first picture stream (cached), or None. w, h: the
+    """{w, h, turn, fps, uneven, sure, codec, pix, matrix, space, full, alpha, start, late, unlisted} of a video file's first picture stream (cached), or None. w, h: the
     right way up; turn: how its pictures are turned for that (upright.py; ffmpeg does it, a card's decoder does not). pix: ffmpeg's
     name of its pixel format ("yuv420p", "yuv420p10le", ...); space: the file's own colour matrix tag ("" without one); full: its
     values use the whole range (0-255) instead of video levels (16-235).
@@ -108,7 +108,8 @@ def info(path):
     lines up and BT.601 below, as MLT (the engine and the export) decides. alpha: a WebM
     stream carries transparency (its alpha_mode tag). start: the time the file itself begins at, in microseconds (source times are from
     there on); late: how long after that its first picture begins. fps: the average; uneven: the rate varies (framecount.py), sure: and that is
-    known of the whole file (settled). A name with upright.AS_STORED: w, h are the size as it is stored, which its pictures are squeezed into."""
+    known of the whole file (settled). unlisted: its container has no list of its key frames (framecount.py). A name with upright.AS_STORED:
+    w, h are the size as it is stored, which its pictures are squeezed into."""
     if path.endswith(upright.AS_STORED):
         inf = info(upright.path_of(path))
         if not inf or not inf.get("turn"):
@@ -138,7 +139,7 @@ def settled(path, folder=None):
     if inf is None or inf.get("sure", True):
         return inf
     whole = upright.path_of(path)
-    varied = scrub.varies(whole, inf["fps"], folder)
+    varied = scrub.varies(whole, inf["fps"], folder, inf.get("unlisted", False))
     if varied is None:
         return None
     with _info_lock:
@@ -165,7 +166,7 @@ def _probe(path):
     try:
         r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", *([] if counts else ["-read_intervals", f"%+#{LOOKED_AT}"]), "-show_entries",
                             "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range,start_time,duration:"
-                            "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix:format=start_time,duration" + ("" if counts else ":packet=pts_time"),
+                            "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix:format=start_time,duration,format_name" + ("" if counts else ":packet=pts_time"),
                             "-of", "json", path],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
         said = json.loads(r.stdout)
@@ -193,7 +194,7 @@ def _probe(path):
         res = {"w": w, "h": h, "turn": turn, "fps": fps, "codec": s.get("codec_name", ""),
                "pix": s.get("pix_fmt", ""), "space": s.get("color_space") if tagged else "",
                "full": s.get("color_range") == "pc" or str(s.get("pix_fmt", "")).startswith("yuvj"), "matrix": matrix, "alpha": (s.get("tags") or {}).get("alpha_mode") == "1",
-               "start": round(start * US), "late": max(0, round((number(s.get("start_time"), start) - start) * US)),
+               "unlisted": unlisted(file.get("format_name")), "start": round(start * US), "late": max(0, round((number(s.get("start_time"), start) - start) * US)),
                "uneven": (uneven(average, base, number(s.get("duration"), file.get("duration")))
                           or irregular([float(p["pts_time"]) for p in said.get("packets") or [] if p.get("pts_time") not in (None, "N/A")], fps))}
         res["sure"] = counts or res["uneven"]
@@ -416,7 +417,9 @@ class Stream:
         pictures of that one and the next ones (counted); without it the first is one that begins after start_us."""
         hw = "cuda" if hw is True else (hw or None)
         cmd = [find_ffmpeg(), "-v", "error", "-nostdin"]
-        turn = (info(path) or {}).get("turn", 0) if hw else 0          # (the CPU's pictures ffmpeg turns itself)
+        inf = info(path) or {}
+        turn = inf.get("turn", 0) if hw else 0          # (the CPU's pictures ffmpeg turns itself)
+        file, begins, odd = upright.path_of(path), inf.get("start", 0), inf.get("unlisted", False)
         cw, ch = upright.size(w, h, turn)
         if hw:
             cmd.append("-noautorotate")
@@ -427,9 +430,20 @@ class Stream:
         if decoder:
             cmd += ["-c:v", decoder]
         if first is not None:
-            cmd += [*(CARD if hw else []), *INPUT]
-        cmd += [*little_probing(path, codec), "-ss", f"{max(0, start_us) / US:.6f}", "-i", upright.path_of(path), "-an", "-sn", "-dn"]
-        count, rate = ("", ["-fps_mode", "cfr", "-r", f"{fps:.6f}"]) if first is None else (counted(fps, first) + ",", ["-fps_mode", "passthrough"])
+            cmd += CARD if hw else []
+        if odd:
+            at = scrub.begin(file, max(0, start_us) if first is None else before_middle(fps, first), begins)
+            cmd += [*INPUT_UNLISTED, *(["-ss", f"{at / US:.6f}"] if at > 0 else [])]
+        else:
+            cmd += [*(INPUT if first is not None else []), *little_probing(path, codec), "-ss", f"{max(0, start_us) / US:.6f}"]
+        cmd += ["-i", file, "-an", "-sn", "-dn"]
+        rate = ["-fps_mode", "passthrough"]
+        if first is not None:
+            count = counted(fps, first, begins if odd else 0) + ","
+        elif odd:
+            count = f"select=gte(t\\,{(begins + start_us) / US - 0.0005:.6f}),"
+        else:
+            count, rate = "", ["-fps_mode", "cfr", "-r", f"{fps:.6f}"]
         if yuv:
             rng = "pc" if yuv["full"] else "tv"
             vf = (upright.after_card(f"scale_cuda=w={cw}:h={ch}:format=nv12,hwdownload,format=nv12", turn) if hw == "cuda"
@@ -585,13 +599,13 @@ class KeyRun:
     @staticmethod
     def command(path, us, n, w, h, inf, yuv):
         cmd = Stream.command(path, us, w, h, inf["fps"], None, inf["matrix"], None, inf["codec"], yuv)
-        at = cmd.index("-ss")
+        at = cmd.index("-i")
         cmd[at:at] = ["-threads", "1", "-skip_frame", "nokey", "-noaccurate_seek"]
         cmd[cmd.index("-v") + 1] = "info"                        # (showinfo tells which time each picture is of)
         cmd[1:1] = ["-hide_banner", "-nostats"]
         cmd[cmd.index("-vf") + 1] += ",showinfo=checksum=0"
         at = cmd.index("-fps_mode")                              # (no picture made up for the frames left out)
-        cmd[at:at + 4] = ["-fps_mode", "passthrough", "-frames:v", str(n)]
+        cmd[at:cmd.index("-f")] = ["-fps_mode", "passthrough", "-frames:v", str(n)]
         return cmd
 
     def _work(self):
@@ -648,7 +662,7 @@ class KeyRun:
                 at = said.get()                                  # (said before the picture is handed over)
                 if at is None:
                     return
-                us = self.times[first] + at * US
+                us = at * US + (-self.inf["start"] if self.inf.get("unlisted") else self.times[first])
                 i = bisect.bisect_left(self.times, us - half)
                 if not first <= i < end or abs(self.times[i] - us) > half:
                     continue                                     # (no key frame the file's index names)
@@ -948,11 +962,15 @@ class Readers:
                 if proxy and path not in self.proxied.get(src, ()):
                     self._part_ahead(src, src_us, w, h, yuv)
                 return img
-        if not follows and ENGINE and not proxy and not self.lean and upright.mlt_can(path, inf.get("turn"), True) and self._even(path):
+        if not follows and ENGINE and not proxy and not self.lean and upright.mlt_can(path, inf.get("turn"), True) \
+                and not inf.get("unlisted") and self._even(path):
             # a jump: the engine is quicker for one picture (a proxy starts in 50 ms). Not where the rate varies, or may: it takes another
             # picture than the stream (in_engine). Nor in an export: the next one starts a stream anyway, and the engine has other colours for
-            # some files - so the first frame after a cut depended on whether its stream had been opened in time
+            # some files - so the first frame after a cut depended on whether its stream had been opened in time. And never of a file without a
+            # list of its key frames (framecount.unlisted): it goes to a key frame after the place there as often as not
             return None
+        if self.preview and inf.get("unlisted"):
+            scrub.times(upright.path_of(path), self.proxy_dir, True)             # (read in the background: where the next jumps begin is known then)
         return self._start(path, us, sw, sh, inf, yuv)
 
     def _even(self, path):
@@ -1011,7 +1029,7 @@ class Readers:
                     s.used = self.clock
                     self.kept.put(group, frame, img)
                     return img, True
-        key_us = scrub.before(upright.path_of(path), us, self.proxy_dir)
+        key_us = scrub.before(upright.path_of(path), us, self.proxy_dir, inf.get("unlisted", False))
         if key_us is None:                                   # (the file's key frames are being read: a moment later)
             return None
         first = self._frame(inf, key_us)
@@ -1044,7 +1062,7 @@ class Readers:
         the file (it is quick), or when that key frame did not come."""
         if path in self.no_keys or alpha_decoder(inf) or self._card(path, inf, w):
             return None
-        times = scrub.times(upright.path_of(path), self.proxy_dir)
+        times = scrub.times(upright.path_of(path), self.proxy_dir, inf.get("unlisted", False))
         if not times:
             return None
         i = min(bisect.bisect_left(times, us), len(times) - 1)
@@ -1078,7 +1096,7 @@ class Readers:
         cmd = Stream.command(path, us, w, h, inf["fps"], hw, inf["matrix"], decoder, inf["codec"], yuv)
         cmd[cmd.index("-f"):cmd.index("-f")] = ["-frames:v", "1"]
         if not hw:                                           # (decoding on many threads, ffmpeg gives its first picture only once each has one:
-            cmd[cmd.index("-ss"):cmd.index("-ss")] = ["-threads", "1"]       # a tablet 260 ms, this way 190)
+            cmd[cmd.index("-i"):cmd.index("-i")] = ["-threads", "1"]       # a tablet 260 ms, this way 190)
         size = YuvImage.size(w, h) if yuv else w * h * 4
         try:
             raw = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20,

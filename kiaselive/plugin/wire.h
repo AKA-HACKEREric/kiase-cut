@@ -10,6 +10,7 @@
 #define KLV_PIXELS 4096
 
 enum { KLV_STARTING = 0, KLV_READY = 1, KLV_FAILED = 2 };
+enum { KLV_OFF_AIR = 1, KLV_ON_AIR = 2 };
 
 struct klv_slot {
 	volatile uint64_t seq; /* odd: being written; 0: never written */
@@ -31,6 +32,8 @@ struct klv_header {
 	char request[3072];
 	/* plugin: one more before and after it writes another request (odd: being written). A plugin of before this has 0 there. */
 	volatile uint32_t asks;
+	/* plugin: KLV_OFF_AIR or KLV_ON_AIR (OBS is streaming or recording). A plugin of before this has 0 there: not known. */
+	volatile uint32_t air;
 };
 
 /* (tests/test_kiaselive.py compares these with wire.py's) */
@@ -40,4 +43,5 @@ _Static_assert(offsetof(struct klv_header, slot) == 80, "slot");
 _Static_assert(offsetof(struct klv_header, message) == 176, "message");
 _Static_assert(offsetof(struct klv_header, request) == 688, "request");
 _Static_assert(offsetof(struct klv_header, asks) == 3760, "asks");
+_Static_assert(offsetof(struct klv_header, air) == 3764, "air");
 _Static_assert(sizeof(struct klv_header) <= KLV_PIXELS, "header");

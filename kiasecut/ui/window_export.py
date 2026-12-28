@@ -10,7 +10,7 @@ import time
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
-from .. import build, gpu, pathfollow, project, relink, renderexport, soundmeter, sysmem, workspace
+from .. import build, gpu, pathfollow, project, relink, renderexport, soundmeter, sysmem, unread, workspace
 from ..client import EngineClient
 from ..i18n import tr
 from ..session import OPEN_PREFIX
@@ -18,6 +18,7 @@ from . import closedwindows
 from .export_dialog import ExportDialog, ExportProgress, InputLock, QUALITY
 from .still_dialog import StillDialog
 from .timeline import clock_code, US
+from .unread_dialog import UnreadFiles
 from .window_common import BLANK_PREFIX, EXPORT_PICTURE_S
 
 
@@ -270,17 +271,19 @@ class ExportWindow:
                 # filters, blend modes, the other formats, transparency: our own renderer
                 return written(renderexport.export(snapshot, target[0], (fmt["width"], fmt["height"]), fps, first, last, opts,
                                                    progress, cache, cancelled, spec, stage, on_picture))
-            r = written(mlt_export(progress))
+            # (it leaves the files the user does without out of snapshot, which the stem files are made from too)
+            r = written(UnreadFiles(self, fps, first, last, cancelled, stop).run(snapshot, lambda files: mlt_export(progress, files)))
             if spec.get("stems"):
                 stage(tr("分軌音檔"))
                 r = dict(r, stems=renderexport.stems(snapshot, out, fps, first, last, spec["stems"], cache,
                                                      cancelled))
             return r
 
-        def mlt_export(progress):
+        def mlt_export(progress, files):
             stage(tr("建立 MLT 文件"))
+            smaller = {}
             xml = build.build(snapshot, cache, os.path.join(cache, "export.mlt"),   # originals, no proxies
-                              size=(fmt["width"], fmt["height"]), fps=fps)
+                              size=(fmt["width"], fmt["height"]), fps=fps, files=files, smaller=smaller)
             enc = gpu.mlt_video_opts(opts, (fmt["width"], fmt["height"]))
             reached = [0.0]
 
@@ -293,7 +296,7 @@ class ExportWindow:
                                             lambda: first + min(count - 1, int(reached[0] * count)),
                                             lambda: not self.preview_lock.on, send_picture, cache)
             try:
-                return mlt_encode(xml, enc, encoded)
+                return dict(mlt_encode(xml, enc, encoded), smaller=smaller)
             finally:
                 side.stop()
 
@@ -307,6 +310,8 @@ class ExportWindow:
                     check()                       # (取消 while the engine was starting)
                     r = eng.export(xml, target[0], progress, threads=os.cpu_count() or 4,
                                    **{"in": first, "out": last}, **dict(opts, **(attempt or {})))
+                except unread.Unread:             # (x264 reads no more than NVENC)
+                    raise
                 except RuntimeError:
                     check()                       # a killed engine is a 取消, not a reason to try x264
                     if attempt is None:
@@ -333,6 +338,9 @@ class ExportWindow:
         def done(r):
             self.end_export()
             extra = ("\n\n" + "\n".join(r["errors"])) if r.get("errors") else ""
+            if r.get("smaller"):
+                extra += "\n\n" + tr("這些圖片太大，縮小後才匯出：") + "".join(
+                    f"\n{path}\n    {w}×{h} → {to_w}×{to_h}" for path, ((w, h), (to_w, to_h)) in r["smaller"].items())
             enc = tr("，{encoder}").format(encoder=r['encoder']) if r.get("encoder") else ""
             what = (tr("{width}×{height}，{fps:g} fps{enc}").format(width=fmt['width'], height=fmt['height'], fps=fps, enc=enc) if f.has_video
                     else enc.lstrip(tr("，", "list")))

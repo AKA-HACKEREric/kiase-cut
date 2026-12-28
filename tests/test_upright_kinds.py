@@ -101,7 +101,7 @@ class Pictures(Case):
                         self.assertEqual(size, UP)
                         self.assertEqual(seen, LOOK)
                     out = [files.look(x) for x in self.exported(view)]
-                    # (once, on the CI, MLT 7.22's first picture of a TIFF was all white, which is what it gives where it could not read one)
+                    # (white is what MLT gives where it could not read a picture: test_mlt_unread.py)
                     self.assertEqual(out[0], seen, f"exported by {'the program' if renderexport.needs_renderer(view) else 'MLT'}, frame by frame: {out}")
 
     def test_one_that_mlt_can_do_is_left_to_it(self):

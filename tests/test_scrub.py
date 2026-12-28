@@ -231,14 +231,14 @@ class ScrubTests(unittest.TestCase):
 
     def test_a_file_without_all_of_its_times(self):
         """MPEG-PS gives a time only to some packets: they are not taken for all of its pictures."""
-        said = "".join(f"packet,{'N/A' if i % 3 else i * 3600},{'K__' if i % 12 == 0 else '___'}\n" for i in range(40)) + "stream,1/90000\nformat,0.000000\n"
+        said = "".join(f"packet,{'N/A' if i % 3 else i * 3600},{i * 3600},{'K__' if i % 12 == 0 else '___'}\n" for i in range(40)) + "stream,1/90000\nformat,0.000000\n"
         with mock.patch.object(scrub.subprocess, "run", return_value=mock.Mock(stdout=said)):
             self.assertEqual(scrub.read("x.mpg", 25.0), ([0, 480_000, 960_000, 1_440_000], False))
 
     def test_the_times_of_a_turned_file(self):
         """ffprobe 6.1 puts a comma after the time base of a stream that has more to it (how it is turned)."""
         for comma in ("", ","):
-            said = f"packet,0,K__{comma}\npacket,1024,___{comma}\npacket,30720,K__{comma}\nstream,1/15360{comma}\nformat,0.000000\n"
+            said = f"packet,0,-1024,K__{comma}\npacket,1024,0,___{comma}\npacket,30720,29696,K__{comma}\nstream,1/15360{comma}\nformat,0.000000\n"
             with self.subTest(comma), mock.patch.object(scrub.subprocess, "run", return_value=mock.Mock(stdout=said)):
                 self.assertEqual(scrub.read("x.mp4")[0], [0, 2_000_000])
 
