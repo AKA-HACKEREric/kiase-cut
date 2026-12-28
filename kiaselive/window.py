@@ -3,7 +3,7 @@ import json
 import os
 import zipfile
 
-from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QSettings, QTimer
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtGui import QAction, QCursor
 from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
@@ -128,17 +128,6 @@ class LiveWindow(MainWindow):
         for a in self.page_bar.actions():                # (one page: 製圖)
             if self.page_bar.widgetForAction(a) is self.page_tabs:
                 a.setVisible(False)
-        self.compounds._create_actions = self._create_scene_actions
-        fill = self.compounds.set_project
-
-        def filled(proj, open_path=()):
-            fill(proj, open_path)
-            tree = self.compounds.tree
-            for i in range(tree.topLevelItemCount()):    # (the timeline every project has: nothing is on it here)
-                it = tree.topLevelItem(i)
-                if self.is_fit((it.data(0, Qt.UserRole) or (None, None))[1]):
-                    it.setHidden(True)
-        self.compounds.set_project = filled
 
     def _fill_times(self, menu):
         for source in textvars.RUNNING:
@@ -213,10 +202,6 @@ class LiveWindow(MainWindow):
             if s:
                 self._sized.add((c["id"], c["obs"]["uuid"]))       # (once: undone, it stays undone)
                 self.apply("新增 OBS 物件", edit.set_obs_size, c["id"], s["width"], s["height"])
-
-    def _create_scene_actions(self, menu):
-        for text, kind in ((N_("新增靜態複合片段"), "static"), (N_("新增靜態元件"), "static_component")):
-            menu.addAction(tr(text), lambda k=kind: self.create_from_panel(k))
 
     def _fill_panel_actions(self):
         super()._fill_panel_actions()

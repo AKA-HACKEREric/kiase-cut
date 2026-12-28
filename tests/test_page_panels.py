@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tests  # noqa: E402,F401  (a home of its own: tests/apart.py)
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 from kiasecut import edit, project  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
@@ -239,6 +239,52 @@ class SoundPageTests(WindowTest):
         win.dirty = False
         win.set_project(old)
         self.assertEqual((win.path_ids, win.audio_page_open()), ([], True))
+
+
+def listed(win):
+    return sorted(it.data(0, Qt.UserRole)[1] for it in win.compounds._items())
+
+
+def offered(win):
+    menu = QMenu()
+    win.compounds._create_actions(menu)
+    return [a.text() for a in menu.actions() if not a.isSeparator()]
+
+
+class BrowserTests(WindowTest):
+    """The compound browser: on the 製圖 page the static ones alone."""
+    ALL = ["新增時間線", "新增複合片段", "新增靜態複合片段", "新增元件", "新增靜態元件"]
+    STATIC = ["新增靜態複合片段", "新增靜態元件"]
+
+    def test_the_design_page_lists_and_makes_pictures_only(self):
+        win = self.window()
+        every = sorted([win.proj["active_timeline"], "plain", "still", "comp", "stillcomp"])
+        self.assertEqual((listed(win), offered(win)), (every, self.ALL))
+        win.set_page(DRAW)
+        self.assertEqual((listed(win), offered(win)), (["still", "stillcomp"], self.STATIC))
+        for kid in ("plain", "comp"):                                          # (the open one is no exception)
+            win.open_in_tab(kid)
+            self.assertEqual(listed(win), ["still", "stillcomp"])
+        win.apply_root("新增靜態複合片段", lambda root: root["compounds"].update(more=compound("more", [], FRAME, static=True)))
+        self.assertEqual(listed(win), ["more", "still", "stillcomp"])          # (an edit there)
+        win.set_page(EDIT)
+        self.assertEqual((listed(win), offered(win)), (sorted(every + ["more"]), self.ALL))
+        win.set_page(DRAW)
+        win.set_page(SOUND)
+        self.assertEqual(listed(win), sorted(every + ["more"]))
+
+    def test_a_project_without_pictures_can_get_one_there(self):
+        p = make()
+        p["tracks"][1]["clips"][:] = []
+        for kid in ("still", "stillcomp"):
+            del p["compounds"][kid]
+        p["compounds"]["plain"]["tracks"].pop()
+        win = self.window(p)
+        win.set_page(DRAW)
+        run_for()
+        self.assertEqual(listed(win), [])
+        self.assertTrue(win.compounds.tree.isVisible())                        # (what the right-click for a new one is made on)
+        self.assertFalse(win.compounds.empty.isVisible())                      # (there are compounds: it would not be true)
 
 
 if __name__ == "__main__":

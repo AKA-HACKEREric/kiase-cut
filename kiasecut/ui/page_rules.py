@@ -1,5 +1,6 @@
 """What a page (剪輯 / 聲音 / 製圖) shows of what is open: the panels follow the page, not the kind of compound.
 
+- 製圖: pictures are made there. The compound browser lists the static ones only, and offers only them new.
 - 聲音: a picture (a static compound) has no sound, so none is open there. Coming to the page with one open goes to the project's timeline;
   leaving the page goes back to that picture, unless another tab was opened meanwhile. One opened on the page shows on the 製圖 page.
 
@@ -12,6 +13,14 @@ class PageRules:
     def __init__(self, win):
         self.win = win
         self.left = None                       # the picture the 聲音 page closed: (its tab, its path, the tab and path shown instead)
+
+    # -- the 製圖 page ------------------------------------------------------------------------------
+    def drawing(self):
+        return self.win.retouch_open or not self.win.HAS_PAGES
+
+    def page_changed(self):
+        """The 製圖 page was opened or left (or the window is new)."""
+        self.win.compounds.set_pictures_only(self.drawing())
 
     # -- the 聲音 page ------------------------------------------------------------------------------
     def forget(self):

@@ -434,6 +434,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.vfxnodes.folderRenameRequested.connect(self.rename_vfx_folder)
         self.vfxnodes.folderDeleteRequested.connect(self.delete_vfx_folder)
         self.compounds = CompoundPanel()
+        self.page_rules.page_changed()
         self.compounds.showRequested.connect(self.show_compound)
         self.compounds.openRequested.connect(self.open_compound_path)
         self.compounds.renameRequested.connect(self.rename_compound)
@@ -4246,6 +4247,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.layout_tabs.setVisible(not on)
         self.layout_plus.setVisible(not on)
         self._layers_shown = False
+        self.page_rules.page_changed()
         self._update_timeline_tabs()
         self._update_layers()                            # (the layers: a panel here, the timeline's place on the 剪輯 page)
 

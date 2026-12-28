@@ -17,8 +17,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 from kiasecut import edit, lfo, project  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
@@ -260,6 +261,18 @@ class LiveUpdateTests(unittest.TestCase):
         self.assertTrue(w.retouch_open)
         self.assertFalse(w.panels.docks["timeline"].isVisibleTo(w))
         self.assertTrue(w.panels.docks["layers"].isVisibleTo(w))
+
+    def test_the_compound_list_has_scenes_only(self):
+        w = self.win
+        w.show_scene(self.ask)
+        w.apply_root("新增複合片段", lambda root: root["compounds"].update(
+            plain={"name": "plain", "width": 640, "height": 360, "duration_us": 1_000_000, "tracks": []}))
+        listed = [it.data(0, Qt.UserRole)[1] for it in w.compounds._items()]
+        self.assertIn(self.ask["scene"], listed)
+        self.assertEqual([k for k in listed if not w.proj["compounds"][k].get("static")], [])
+        menu = QMenu()
+        w.compounds._create_actions(menu)
+        self.assertEqual([a.text() for a in menu.actions()], ["新增靜態複合片段", "新增靜態元件"])
 
     def scene(self, name, layers, fps=60.0, **more):
         """A project of one scene with these clips, each on a track of its own."""
