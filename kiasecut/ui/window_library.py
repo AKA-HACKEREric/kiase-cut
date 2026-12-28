@@ -26,12 +26,9 @@ class LibraryWindow:
         self.mine_pages[where].show_category(key)
 
     # -- the user's Library -----------------------------------------------------------------------
-    def apply_library_root(self, root):
-        def attempt(folder):
-            os.makedirs(folder, exist_ok=True)
-            userlib.ensure_layout(folder)
-
-        root = missing_folder.settle(self, "Library", library.norm(root), attempt)
+    def apply_library_root(self, root, ready=False):
+        """The Library is folder root from now on, or the one 選擇其他目錄… chose when it cannot be used. ready: userlib.make has made it one."""
+        root = library.norm(root) if ready else missing_folder.settle(self, "Library", library.norm(root), userlib.make)
         if root is None:
             return False
         if root != library.norm(self.library_root()):        # (another folder chosen: it becomes the Library)
