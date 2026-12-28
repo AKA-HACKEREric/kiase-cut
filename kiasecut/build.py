@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import numpy as np
 from PIL import Image
@@ -120,23 +121,47 @@ def find_ffmpeg():
     return _ffmpeg[0] if _ffmpeg else None
 
 
+class Stopped(Exception):
+    """The user stopped what a program was asked for (run)."""
+
+
+def run(cmd, cancelled=None, timeout=None):
+    """Run cmd to its end: (its exit code, what it wrote, what it said), as bytes. cancelled(): asked every few tenths of a second; once it is
+    true the program is ended and Stopped raised. One that takes longer than timeout seconds is ended too (subprocess.TimeoutExpired)."""
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    end = None if timeout is None else time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                out, said = proc.communicate(timeout=0.3)
+                return proc.returncode, out, said
+            except subprocess.TimeoutExpired:            # (hours of sound take a while, and a drive may not answer)
+                if cancelled and cancelled():
+                    raise Stopped() from None
+                if end is not None and time.monotonic() > end:
+                    raise
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+
 _sounds = {}
 
 
-def sound_info(p, stream=0):
+def sound_info(p, stream=0, cancelled=None):
     """{start, began, channels, timed, read} of the file's stream-th sound, in seconds, cached. began: the time the file itself begins at,
     which source times are counted from, as they are for its pictures (videoreader.info's start) - an MPEG-PS begins at half a second or
     at any time at all. 0 for a file of sound alone, whose own time is what counts: an MP3's sound begins after its encoder delay. start: when
-    the sound begins, counted from there. timed: it is read by the file's own times (sound_input). read: ffprobe found something in the file, sound or not."""
+    the sound begins, counted from there. timed: it is read by the file's own times (sound_input). read: ffprobe found something in the file, sound or not. cancelled: run()'s."""
     key = (p, stream)
     if key not in _sounds:
         got = {"start": 0.0, "began": 0.0, "channels": 0, "timed": False, "read": False}
         try:
-            r = subprocess.run([find_ffprobe(), "-v", "error", "-show_entries", "stream=codec_type,channels,start_time:"
-                                "stream_disposition=attached_pic:format=start_time,format_name", "-of", "json", p],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            said = json.loads(r.stdout or "{}")
+            _code, out, _err = run([find_ffprobe(), "-v", "error", "-show_entries", "stream=codec_type,channels,start_time:"
+                                    "stream_disposition=attached_pic:format=start_time,format_name", "-of", "json", p], cancelled, 30)
+            said = json.loads(out.decode("utf-8", "replace") or "{}")
             file, streams = said.get("format") or {}, said.get("streams") or []
             got["read"] = bool(streams)
             odd = unlisted(file.get("format_name"))
@@ -193,7 +218,7 @@ SOUND_APART_S = 0.02          # its sound is put right once it is this far from 
 FOLDED = 4.0                  # what a folded sound is made smaller by: 7.1 adds up to 3.1 times full scale
 
 
-def sound_input(p, stream=0, start=None, seconds=None, rate=48000, folded=False):
+def sound_input(p, stream=0, start=None, seconds=None, rate=48000, folded=False, cancelled=None):
     """ffmpeg's arguments that read the file's stream-th sound: from source time start (seconds) on, for so many seconds; None: all of it, from
     where it begins (media_start). They end where those of the output begin.
 
@@ -203,8 +228,8 @@ def sound_input(p, stream=0, start=None, seconds=None, rate=48000, folded=False)
     sample is the one at `start` exactly: the place ffmpeg finds in such a file is only near it. So is a file read whose times do not begin at 0,
     whatever it is: sent to its beginning ffmpeg goes to its first picture, and the sound before that one was left out and the rest moved up.
 
-    folded: sound of more than two channels comes as stereo, at 1 / sound_scale() of its level."""
-    inf = sound_info(p, stream)
+    folded: sound of more than two channels comes as stereo, at 1 / sound_scale() of its level. cancelled: run()'s (the file is looked at first)."""
+    inf = sound_info(p, stream, cancelled)
     fold = f"aformat=sample_fmts=flt:channel_layouts=stereo,volume={1 / FOLDED}:precision=float" if folded and inf["channels"] > 2 else ""
     if not inf["timed"]:
         return [*(["-ss", f"{start:.6f}"] if start is not None else []), *(["-t", f"{seconds:.6f}"] if seconds is not None else []),

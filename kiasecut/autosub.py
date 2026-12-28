@@ -19,7 +19,7 @@ import wave
 
 import numpy as np
 
-from .build import android_program, audio_streams, find_ffmpeg, media_start, sound_input
+from .build import Stopped, android_program, audio_streams, find_ffmpeg, media_start, run, sound_input
 from .i18n import tr
 
 US = 1_000_000
@@ -329,18 +329,12 @@ def _decode(path, stream, cancelled=None):
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise AutoSubError(tr("找不到 ffmpeg"))
-    proc = subprocess.Popen([ffmpeg, "-v", "error", *sound_input(path, stream, rate=RATE), "-ac", "1", "-ar", str(RATE),
-                             "-f", "s16le", "-"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
-    while True:
-        try:
-            sound, said = proc.communicate(timeout=0.3)
-            break
-        except subprocess.TimeoutExpired:                # (hours of sound take a while)
-            if cancelled and cancelled():
-                proc.kill()
-                proc.communicate()
-                raise Cancelled(tr("已取消"))
-    if proc.returncode != 0 and not sound:
+    try:
+        code, sound, said = run([ffmpeg, "-v", "error", *sound_input(path, stream, rate=RATE, cancelled=cancelled), "-ac", "1", "-ar", str(RATE),
+                                 "-f", "s16le", "-"], cancelled)
+    except Stopped:
+        raise Cancelled(tr("已取消")) from None
+    if code != 0 and not sound:
         raise AutoSubError(said.decode(errors="replace").strip()[-300:] or tr("讀不到聲音"))
     return np.frombuffer(sound, np.int16), media_start(path, stream)
 
@@ -356,7 +350,7 @@ def mix_wav(clips, stream, dst, cancelled=None):
         if cancelled and cancelled():
             raise Cancelled(tr("已取消"))
         path = c["media"]["path"]
-        n = stream if stream < max(len(audio_streams(path)), 1) else 0     # (a file with fewer sounds: its first)
+        n = stream if stream and stream < len(audio_streams(path)) else 0     # (a file with fewer sounds: its first)
         if (path, n) not in whole:
             whole[path, n] = _decode(path, n, cancelled)
         pcm, lead = whole[path, n]

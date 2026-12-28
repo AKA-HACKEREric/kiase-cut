@@ -18,7 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import tests  # noqa: E402,F401
 import numpy as np  # noqa: E402
 
-from kiasecut import audiomix, autosub, cli, project, renderexport, waveform  # noqa: E402
+from kiasecut import audiomix, autosub, build, cli, project, renderexport, waveform  # noqa: E402
 from kiasecut.build import find_ffmpeg, find_ffprobe  # noqa: E402
 
 S, RATE, FPS, LONG = 1_000_000, audiomix.RATE, 25, 8
@@ -249,6 +249,33 @@ class InterruptedTests(SoundFiles):
         self.assertEqual([k for k, t in want if top[round(t * 1000) + 2:round(t * 1000) + 30].min() < 0.06], [])
         pcm, start = autosub._decode(path, 0)
         self.assertBeeps([(k, t + start) for k, t in beeps(np.asarray(pcm)[:, None], autosub.RATE)], want)
+
+
+class StopTests(SoundFiles):
+    """Looking at a file before its sound is read is ended by 停止 as reading it is (a drive that does not answer)."""
+
+    def test_each_program_is_ended(self):
+        path, real, asked = self.path("plain.mp4"), subprocess.Popen, []
+        hangs = lambda cmd, **kw: asked.append((os.path.basename(cmd[0]), real([sys.executable, "-c", "import time; time.sleep(60)"], **kw))) or asked[-1][1]
+        for known in (False, True):                          # (ffprobe hangs; then ffmpeg, once the file is known)
+            with self.subTest(known=known):
+                asked.clear()
+                build._sounds.pop((path, 0), None)
+                if known:
+                    build.sound_info(path)
+                with mock.patch.object(build.subprocess, "Popen", hangs), self.assertRaises(autosub.Cancelled):
+                    autosub._decode(path, 0, lambda: bool(asked))
+                self.assertEqual([name.split(".")[0] for name, _p in asked], ["ffmpeg" if known else "ffprobe"])
+                self.assertIsNotNone(asked[0][1].returncode)             # (it is gone)
+                self.assertEqual((path, 0) in build._sounds, known)      # (and what was not found out is asked again)
+
+    def test_one_that_does_not_answer(self):
+        """Nobody stops it: it is given up after its time, and ended."""
+        real, made = subprocess.Popen, []
+        with mock.patch.object(build.subprocess, "Popen", lambda cmd, **kw: made.append(real([sys.executable, "-c", "import time; time.sleep(60)"], **kw)) or made[-1]):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                build.run(["ffprobe"], timeout=0)
+        self.assertIsNotNone(made[0].returncode)
 
 
 class UnheardTests(SoundFiles):
