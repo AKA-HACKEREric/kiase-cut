@@ -203,7 +203,7 @@ class EvenNumbers(unittest.TestCase):
     def test_a_broken_filter_hands_on_a_number_as_a_whole_picture(self):
         """What a filter that does not compile was given goes on: as big as it was, the same kind of floats, the same bytes."""
         for between, g, values, ids in before_a_broken_one(self):
-            for v in (0.4, 596.9, -286.2, 1 / 3, 70000.0, 1e-42, float("inf")):
+            for v in (0.4, 596.9, -286.2, 1 / 3, 70000.0, 1e-42, float("inf"), float("-inf"), float("nan")):
                 values[ids["c"] + ".value"] = v
                 for overscan in (None, "auto", 25):
                     with self.subTest(between=between, v=v, overscan=overscan):

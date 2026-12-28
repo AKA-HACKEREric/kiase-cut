@@ -965,8 +965,12 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
         if tex is None or tex is src_tex or tex.size != (1, 1) or (w, h) == (1, 1):
             return None
         dest = alloc(w, h, tex.dtype)
-        if _run(eng, fx.get(OVERSCAN_OUT), {}, tex, w, h, [(0, dest)], time, prog, frame, unit, None, None, errors):
-            return dest
+        was, tex.filter = tex.filter, (eng.mgl.NEAREST, eng.mgl.NEAREST)      # (its value as it is: Mesa makes no number of an infinite one between two)
+        try:
+            if _run(eng, fx.get(OVERSCAN_OUT), {}, tex, w, h, [(0, dest)], time, prog, frame, unit, None, None, errors):
+                return dest
+        finally:
+            tex.filter = was
         free(dest)
         return None
 
