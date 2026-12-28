@@ -44,7 +44,7 @@ def _asks_first(_win, action, _ident):
 BEGINNINGS = {
     **dict.fromkeys(("place_asset", "place_library_compound", "place_library_shape", "import_models", "add_visualizer", "replace_source",
                      "paste_design", "paste_svg", "paste_vector", "paste_outside", "develop_raw", "on_shape_drawn", "add_path_clips",
-                     "on_node_media", "on_transition_dropped", "group_drop"), _always),
+                     "on_node_media", "on_transition_dropped", "group_drop", "expand_svg"), _always),
     "drop_files": _onto_the_timeline, "import_files": _onto_the_timeline,
     "on_clip_action": _asks_first, "on_track_action": _asks_first, "on_marker_action": _asks_first,
     "do_copy": lambda win, cut=False: cut and win._typing_widget() is None,          # (剪下: what is on the clipboard stays; words in a field are cut)
