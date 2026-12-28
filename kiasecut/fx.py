@@ -1518,6 +1518,16 @@ class Prog:
                 self[name].value = v
                 self.last[name] = key
 
+    def put_array(self, name, v, width=1):
+        """put() for an array: v its numbers, one after the other, width of them to an element. Only as many as the program holds are
+        given to it: a driver may cut an array after the last element the shader reads (Mesa keeps 65 of a curve's 128 where only
+        its middle is read), and moderngl takes no other length."""
+        key = tuple(v)
+        if name in self.names and self.last.get(name, _UNSET) != key:
+            u = self[name]
+            u.write(np.array(key[:u.array_length * width], "f4").tobytes())
+            self.last[name] = key
+
     def forget(self, name):
         self.last.pop(name, None)
 
@@ -1808,9 +1818,8 @@ class Engine:
             for p in d.params:
                 if p.type == "gradient" and p.name in values:
                     pos, col, n = values[p.name]
-                    for u, v in ((p.name + "_p", np.array(pos, "f4")), (p.name + "_c", np.array(col, "f4"))):
-                        if u in prog:
-                            prog[u].write(v.tobytes())
+                    prog.put_array(p.name + "_p", pos)
+                    prog.put_array(p.name + "_c", col, 4)
                     prog.put(p.name + "_n", n)
                 elif p.type == "lut":
                     tex, table = self.lut_texture(values.get(p.name) or "")
@@ -1821,6 +1830,8 @@ class Engine:
                         prog.put(p.name + "_lo_", table.lo)
                         prog.put(p.name + "_hi_", table.hi)
                         prog.put(p.name + "_n_", float(table.size))
+                elif p.type == "curve" and p.name in values:
+                    prog.put_array(p.name, values[p.name])
                 elif p.name in values:
                     prog.put(p.name, values[p.name])
             prog.put("source", 0)
