@@ -60,6 +60,7 @@ from .colorpick import pick_color
 from . import ask as questions
 from .compounds import CompoundPanel
 from .docks import Dock, Panels
+from .drops import PendingDrops
 from .curve_editor import CurveEditor
 from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
@@ -370,6 +371,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.added_watch = None         # clips are being added and the playhead goes to their end after (加入片段後播放頭): (clips before, when)
         self.layer_drop_at = None       # media dropped on the layer list: (layers above, layers before, when, where, group)
         self.group_drop_at = None       # media dropped on a group's lane: (group, its track, start, clips before, when)
+        self.drops = PendingDrops(self)  # (these four, of each level)
         self.autosave_dir = None        # recovery: the autosave folder once this program's session began
         self._autosaved = None          # the project as last autosaved (not written again unchanged)
         self.sync_busy = False
@@ -2300,6 +2302,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.level_zoom[self._level_key] = {k: v for k, v in self.timeline.view_state().items()
                                                 if k in ("scroll_s", "px_per_s")}
         self._level_key = (self.current_tab(), tuple(self.path_ids))
+        self.drops.follow()
         self.timeline.set_project(self.view())
         if self._level_key in self.level_zoom:
             self.timeline.set_view_state(self.level_zoom[self._level_key])
@@ -2617,6 +2620,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.dirty = turned
         self._session(autosave=None)
         self.path_ids = []
+        self.drops.forget()
         self.open_tls = None
         self.page_rules.forget()
         self.nodes.reset_tabs()
@@ -2829,11 +2833,12 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def after_edit(self, label):
         self.edits_done = getattr(self, "edits_done", 0) + 1
         self.dirty = True
+        self.session.keep_level()                        # (an undo, or a delete, may have removed an open compound)
+        self.drops.follow()
         self._place_dropped_layers()
         self._centre_dropped()
         self.after_added()
         self._place_into_group()
-        self.session.keep_level()                        # (an undo, or a delete, may have removed an open compound)
         self.show_master()
         sel, ids = self.timeline.selected_id, set(self.timeline.selected_ids)
         self.timeline.set_project(self.view(), keep_view=True)

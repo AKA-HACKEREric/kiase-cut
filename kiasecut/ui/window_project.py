@@ -215,6 +215,7 @@ class ProjectWindow:
         self._session(autosave=None)
         self._autosaved = self.new_location = self.pending_seek = None
         self.path_ids, self.open_tls, self.tl_views = [], None, {}
+        self.drops.forget()
         self.nodes.reset_tabs()
         self.blank_tab = None
         self.level_zoom, self._level_key, self.timebases, self.tb_key = {}, None, {}, None

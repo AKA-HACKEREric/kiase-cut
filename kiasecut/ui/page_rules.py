@@ -139,7 +139,6 @@ class PageRules:
     def _there(self, fn):
         """fn, run with the level it was begun in as the open one."""
         w, kid = self.win, self.begun_in
-        w.layer_drop_at = w.centre_drop = w.group_drop_at = None      # (where a drop on the picture or a group is to go: in that level)
 
         def run(root, *args):
             level = root["compounds"].get(kid)
@@ -147,6 +146,7 @@ class PageRules:
                 raise edit.EditError(tr("原本的時間線或複合片段已經不在了"))
             with w.session.within(kid):
                 out = fn(root, *args)
+                w.drops.land(kid)
             if level.get("static"):                      # (as Session.run does for the open one)
                 edit.flatten_static(level, root["fps"])
             else:
