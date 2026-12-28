@@ -3314,6 +3314,19 @@ def set_frame_interp(proj, clip_id, mode):
     return c
 
 
+def set_keep_fields(proj, clip_id, on):
+    """不去交錯: an interlaced video's pictures are shown as the file has them, both fields in one (off: without the comb that leaves).
+    For files that say they are interlaced and are not."""
+    _, c = find(proj, clip_id)
+    if c["type"] != "video" or not c.get("media"):
+        raise EditError(tr("只有影片片段可以設定不去交錯"))
+    if on:
+        c["media"]["keep_fields"] = True
+    else:
+        c["media"].pop("keep_fields", None)
+    return c
+
+
 def set_keep_pitch(proj, clip_id, on):
     """保持音高: a clip played faster or slower keeps its sound's pitch (off: it follows the speed)."""
     _, c = find(proj, clip_id)
