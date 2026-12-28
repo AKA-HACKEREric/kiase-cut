@@ -10,6 +10,7 @@ Every export format but MP4 / H.264 comes here too (formats.py): HEVC, ProRes, t
 MOVs, WebM, GIF, picture sequences, sound alone; and the stems: each track's sound in a
 file of its own, or as one more sound stream of the video.
 """
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -43,14 +44,26 @@ def _blend_or_mask_keys(c):
     return any(curves.is_animated(m.get(k)) for k in ("kind", "invert", "enabled")) or m.get("kind") in ("compound", "image", "video", "track", "path")
 
 
-def needs_renderer(proj):
+def _searched(proj, frames):
+    """Whether a video whose container has no list of its key frames (framecount.unlisted: MPEG-TS, MPEG-PS) is seen in the frames exported.
+    MLT goes to a later key frame than it is asked for in such a file, or shows it a frame late. (What each file is, is known where the
+    preview has shown it; any other is asked about once, several at a time, and that is kept for whoever draws it.)"""
+    fps, first, last = frames or (float(proj["fps"]), 0, max(0, round(project.end_us(proj["tracks"]) * proj["fps"] / US) - 1))
+    paths = startsahead.videos(dict(proj, fps=float(fps)), first, last)
+    if not paths:
+        return False
+    with concurrent.futures.ThreadPoolExecutor(8, "what kind of file") as pool:
+        return any((inf or {}).get("unlisted") for inf in pool.map(videoreader.info, paths))
+
+
+def needs_renderer(proj, frames=None):
     """Whether the project needs this export rather than MLT's: a clip has an effect, is a
     filter clip or a static clip, has a blend mode, a keyframed mask shape / invert or a
     compound mask, a speed or a frozen frame, is a group, is a text with a mask (build.py fits a
     text's picture in its own way), or is a built-in asset with keyframes or an outline
     reaching out of its frame or 0 wide or high (MLT divides by its size), or a component's clip with values of its own (MLT would show
-    the component's), or has rounded corners (圓角), or is 只當遮罩 (MLT would draw it). Also when
-    files are missing (proj["missing"]): only this one draws the picture that stands for them."""
+    the component's), or has rounded corners (圓角), or is 只當遮罩 (MLT would draw it). Also when a
+    .ts or .mpg video is seen in it (_searched; frames: (fps, first, last) of what is exported, else all of it), and when files are missing (proj["missing"]): only this one draws the picture that stands for them."""
     if proj.get("missing") or stillspans.shows_clock(proj):      # (the clock runs on from when the export began: _pictures)
         return True
     if soundfx.used(proj):                      # processed sound: only audiomix makes it
@@ -68,7 +81,7 @@ def needs_renderer(proj):
                or (c["type"] == "text" and (project.active_mask(c) or textnodes.is_on(c["text"])))     # (文字節點: every frame the preview's own)
                or (c.get("asset") and 0 in assets.size_at(c["asset"], 0))
                or assets.animated(c.get("asset")) or (c.get("asset") and (assets.overflow(assets.at(c["asset"], 0)) or assets.fade_distance(assets.at(c["asset"], 0))))
-               for c in project.all_clips(proj))
+               for c in project.all_clips(proj)) or _searched(proj, frames)
 
 
 def uses_mlt(spec):

@@ -24,6 +24,7 @@ LEAD_BIG_S = 1.0                  # ... played, of a file of more than BIG_PX: i
 BIG_PX = 1920 * 1088              # export is not done sooner by it: it waits for the decoding, not for the opening)
 MOST_S = 4.0                      # and never further ahead than this (of the timeline)
 PACE_FRAMES = 30                  # the pace is that of the last so many frames
+WALK_S = 10.0                     # videos() looks at so much of the timeline at a time
 DEPTH = 6                         # groups inside groups that are looked into (as render.AHEAD_DEPTH)
 
 Start = collections.namedtuple("Start", "frame path us w h big")            # big: a file of more than BIG_PX
@@ -38,6 +39,17 @@ def _between(clips, lo, hi):
         return [c for c in clips if c["start_us"] <= hi and c["start_us"] + c["duration_us"] >= lo]
     i = bisect.bisect_left(clips, lo, key=lambda c: c["start_us"] + c["duration_us"])
     return clips[i:bisect.bisect_right(clips, hi, lo=i, key=lambda c: c["start_us"])]
+
+
+def videos(view, first, last):
+    """The names (upright.named) of the video files whose pictures frames first..last of view (at its fps) show, in compounds too."""
+    walk, out, step = StartsAhead(), {}, max(1, round(WALK_S * view["fps"]))
+    walk.view = view
+    for lo in range(first, last + 1, step):                  # (a stretch at a time: each clip that begins is held against those that end)
+        found = []
+        walk._walk(found, view["tracks"], view["width"], view["height"], 1.0, 0.0, 1.0, (first, last + 1), lo, min(lo + step, last + 1), -math.inf)
+        out.update(dict.fromkeys(f.path for f in found))
+    return list(out)
 
 
 class StartsAhead:

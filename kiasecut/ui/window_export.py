@@ -160,7 +160,7 @@ class ExportWindow:
         if not heard:
             pathfollow.resolve(snapshot)
         cache = self.cache_dir()
-        own = follows or renderexport.needs_renderer(snapshot) or not renderexport.uses_mlt(spec)
+        own = follows or not renderexport.uses_mlt(spec) or renderexport.needs_renderer(snapshot, (fps, first, last))
         desc = [tr(f.label)]
         if f.has_video:
             desc += [f"{fmt['width']}×{fmt['height']}", f"{fps:g} fps"]

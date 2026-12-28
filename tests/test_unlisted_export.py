@@ -1,6 +1,6 @@
 """An export from the window, answered as it opens (MP4 / H.264), of a project that is nothing but cuts into a file of test_unlisted_files.py
-(.ts, .mpg). MLT makes that one, and searches such a file its own way: its pictures are other ones than the preview's. That is KNOWN and not
-mended (test_cuts_alone); a project the program's own renderer makes, and an MP4 either way, have the right ones.
+(.ts, .mpg). MLT makes that one of any other file, and searches such a file its own way: its pictures were other ones than the preview's. So
+the program's own renderer makes it where such a file is seen (renderexport.needs_renderer), and only there. From the command line too.
 (Skipped without ffmpeg, OpenGL or MLT.)"""
 import math
 import os
@@ -19,15 +19,17 @@ APP = QApplication.instance() or QApplication([])
 
 from PySide6.QtWidgets import QDialog, QMessageBox  # noqa: E402
 
-from kiasecut import gpu, renderexport  # noqa: E402
+from kiasecut import cli, gpu, project, renderexport, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
-from kiasecut.ui import main_window  # noqa: E402
+from kiasecut.client import EngineClient  # noqa: E402
+from kiasecut.ui import main_window, window_export  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 from tests import test_export_yuv as yuv, test_unlisted_files as files  # noqa: E402
 
 S, W, H, FPS = yuv.S, yuv.W, yuv.H, yuv.FPS
 AT = (0.5, 2.9, 1.7, 3.2)                       # seconds of the file: four cuts, not in order, of 5 frames
 FRAMES = 5 * len(AT)
+TS, OWN = "TS, 2.5 s between key frames", "KiaseCut 渲染器"
 
 
 @unittest.skipUnless(find_ffmpeg() and yuv.HAVE_GL and yuv.mlt_works(), "needs ffmpeg, OpenGL 3.3 and MLT")
@@ -70,32 +72,107 @@ class WindowExportTests(files.Unlisted):
             time.sleep(0.01)
         return until()
 
-    def wrong(self, name, **more):
-        """[(the frame, the picture the file has there, the one in the export)] where they are not the same; more: of each clip."""
-        path, inf, want, light = self.of(name)
-        proj = self.project([dict(self.clip(i, path, 5 * i, 5, **more), source_start_us=round(t * S)) for i, t in enumerate(AT)])
-        self.assertEqual(renderexport.needs_renderer(proj), bool(more))
+    def cuts(self, name, i=0, **more):
+        """Four cuts into the file, one after the other; more: of each clip."""
+        return [dict(self.clip(f"{i}{n}", self.files[name], 5 * n, 5, **more), source_start_us=round(t * S)) for n, t in enumerate(AT)]
+
+    def exported(self, *tracks, frames=(0, FRAMES - 1)):
+        """(who made it: what its window said, what the one at the end says) of the project exported from the window."""
+        proj, said, real = self.project(*tracks), [], window_export.ExportProgress
         self.win.set_project(proj)
-        self.win.export()
-        self.assertTrue(self.pump(lambda: self.win.export_panel is None and self.boxes))
+        self.boxes.clear()
+        if os.path.exists(self.out):
+            os.remove(self.out)                          # (asked whether to write over it, the window would wait)
+        with mock.patch.object(main_window.ExportDialog, "frames", lambda dlg: frames), \
+                mock.patch.object(window_export, "ExportProgress", lambda host, out, text, *a: said.append(text) or real(host, out, text, *a)), \
+                mock.patch.object(EngineClient, "export", autospec=True, side_effect=EngineClient.export) as mlt, \
+                mock.patch.object(renderexport, "export", side_effect=renderexport.export) as own:
+            self.win.export()
+            self.assertTrue(self.pump(lambda: self.win.export_panel is None and self.boxes))
         self.assertEqual([kind for kind, _text in self.boxes], ["information"], self.boxes)
-        got = [self.nearest(y, light) for y, _c in yuv.planes(self.out)]
-        right = [want[math.floor((round(t * S) + round(i * S / FPS)) * inf["fps"] / S + 1e-3)] for t in AT for i in range(5)]
+        by = said[0].rsplit(" · ", 1)[-1]
+        self.assertEqual((mlt.called, own.called), (by == "MLT", by == OWN))       # (what it says is what it did)
+        return by, self.boxes[0][1]
+
+    def right(self, name, out):
+        """Whether every frame of the file out is the picture the cuts have there: [(the frame, that one, the one there)] of the others."""
+        path, inf, want, light = self.of(name)
+        got = [self.nearest(y, light) for y, _c in yuv.planes(out)]
+        there = [want[math.floor((round(t * S) + round(i * S / FPS)) * inf["fps"] / S + 1e-3)] for t in AT for i in range(5)]
         self.assertEqual(len(got), FRAMES)
-        return [(i, a, b) for i, (a, b) in enumerate(zip(right, got)) if a != b]
+        return [(i, a, b) for i, (a, b) in enumerate(zip(there, got)) if a != b]
 
-    def test_an_mp4(self):
-        """The same cuts into an MP4 are right, so what is wrong below is the file's kind."""
-        self.assertEqual(self.wrong("MP4"), [])
-
-    def test_with_an_effect(self):
-        self.assertEqual(self.wrong("TS, 2.5 s between key frames", effects=[{"id": "e", "filter": "builtin:blur", "params": {"radius": 0.0}, "enabled": True}]), [])
-
-    @unittest.expectedFailure
     def test_cuts_alone(self):
-        """KNOWN: MLT's pictures of such a file are a frame late, or a later key frame's. An unexpected success: it is mended - take this mark
-        away, and say so in CHANGELOG.md."""
-        self.assertEqual(self.wrong("TS, 2.5 s between key frames"), [])
+        """Such a file: the pictures the preview shows. An MP4: MLT's, as ever, which are right."""
+        for name, by in ((TS, OWN), ("MPG", OWN), ("MP4", "MLT")):
+            with self.subTest(name):
+                made, told = self.exported(self.cuts(name))
+                self.assertEqual((made, self.right(name, self.out)), (by, []))
+                self.assertIn("x264 (CPU)", told)
+
+    def test_where_it_is_not_seen(self):
+        """Such a file on a hidden or a 參考 track, before or after the frames exported, or as sound: MLT's as if it were not there."""
+        mp4, ts = self.cuts("MP4"), self.cuts(TS, 1)
+        proj = lambda *more: self.project(mp4, *more)
+        late = [dict(c, start_us=c["start_us"] + 2 * S) for c in ts]
+        for what, tracks, flag, frames, by in (("on a track over it", (mp4, ts), None, (0, FRAMES - 1), OWN), ("hidden", (mp4, ts), "hidden", (0, FRAMES - 1), "MLT"),
+                                               ("reference", (mp4, ts), "reference", (0, FRAMES - 1), "MLT"), ("after it", (mp4 + late,), None, (0, FRAMES - 1), "MLT"),
+                                               ("before it", (ts + [dict(c, start_us=c["start_us"] + 2 * S) for c in mp4],), None, (60, 60 + FRAMES - 1), "MLT"),
+                                               ("its last frame", (ts + [dict(c, start_us=c["start_us"] + 2 * S) for c in mp4],), None, (FRAMES - 1, 70), OWN)):
+            p = self.project(*tracks)
+            if flag:
+                p["tracks"][1][flag] = True
+            with self.subTest(what):
+                self.assertEqual(renderexport.needs_renderer(p, (FPS, *frames)), by == OWN)
+        p = proj()
+        p["tracks"].append({"id": "a", "kind": "audio", "name": "a", "clips": [dict(c, type="audio") for c in ts]})
+        self.assertFalse(renderexport.needs_renderer(p, (FPS, 0, FRAMES - 1)))
+        self.assertEqual(self.exported(mp4 + late)[0], "MLT")                       # (the window hands on the frames it exports)
+        self.assertEqual(self.exported(ts + [dict(c, start_us=c["start_us"] + 2 * S) for c in mp4], frames=(60, 60 + FRAMES - 1))[0], "MLT")
+
+    def test_anywhere_in_a_long_one(self):
+        """Far from the beginning, in frames of the export's own rate; without a range all of the project counts."""
+        p = self.project(self.cuts("MP4") + [dict(c, start_us=c["start_us"] + 25 * S) for c in self.cuts(TS, 1)])
+        for frames, own in (((FPS, 0, 25 * FPS - 1), False), ((FPS, 0, 25 * FPS), True), ((60, 0, 25 * 60 - 1), False), ((60, 25 * 60, 25 * 60), True), ((10, 0, 249), False),
+                            ((10, 250, 250), True), ((FPS, 26 * FPS, 27 * FPS), False), (None, True)):
+            with self.subTest(frames):
+                self.assertEqual(renderexport.needs_renderer(p, frames), own)
+        self.assertFalse(renderexport.needs_renderer(self.project([])))
+
+    def test_inside_compounds(self):
+        """In a compound, however deep, for as long as that shows it."""
+        inner = {"id": "k0", "name": "k", "width": W, "height": H, "tracks": [{"id": "x", "kind": "video", "name": "x", "clips": self.cuts("MP4") + [
+            dict(c, start_us=c["start_us"] + 2 * S) for c in self.cuts(TS, 1)]}]}
+        for depth in (1, 9):
+            p, comp = self.project([]), inner
+            for n in range(depth):
+                holder = {"id": f"c{n}", "type": "compound", "name": "c", "start_us": 0, "duration_us": 3 * S, "source_start_us": 0, "compound_id": comp["id"], "compound": comp,
+                          "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+                comp = {"id": f"k{n + 1}", "name": "k", "width": W, "height": H, "tracks": [{"id": f"y{n}", "kind": "video", "name": "y", "clips": [holder]}]}
+            p["tracks"][0]["clips"] = [holder]
+            with self.subTest(depth=depth):
+                self.assertEqual([renderexport.needs_renderer(p, (FPS, *frames)) for frames in ((0, 59), (0, 60), (60, 70))], [False, True, True])
+            holder["duration_us"] = 2 * S
+            self.assertFalse(renderexport.needs_renderer(p, (FPS, 0, 90)))
+
+    def test_no_file_is_asked_about_again(self):
+        """What kind of file each is, is known from the preview."""
+        p = self.project(self.cuts(TS), self.cuts("MP4", 1))
+        for name in (TS, "MP4"):
+            videoreader.info(self.files[name])
+        with mock.patch.object(videoreader.subprocess, "run", side_effect=AssertionError("asked again")), \
+                mock.patch.object(videoreader.subprocess, "Popen", side_effect=AssertionError("asked again")):
+            self.assertTrue(renderexport.needs_renderer(p, (FPS, 0, FRAMES - 1)))
+            p["tracks"][0]["hidden"] = True
+            self.assertFalse(renderexport.needs_renderer(p, (FPS, 0, FRAMES - 1)))
+
+    def test_from_the_command_line(self):
+        """It has always been made by the program's own renderer there, whatever the files are."""
+        proj, file, out = self.project(self.cuts(TS)), os.path.join(self.dir, "cuts.kcp"), os.path.join(self.dir, "line.mp4")
+        project.save(proj, file)
+        with mock.patch.object(EngineClient, "export", side_effect=AssertionError("MLT")):
+            self.assertEqual(cli.main(["render", file, "--out", out, "--crf", "12"]), 0)
+        self.assertEqual(self.right(TS, out), [])
 
 
 if __name__ == "__main__":
