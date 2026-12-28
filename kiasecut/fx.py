@@ -887,11 +887,12 @@ def label(ref):
 
 
 def menu_index(p, v):
-    """Index of choice v of menu parameter p (a choice that is not there: the default's)."""
+    """Index of choice v of menu parameter p (a choice that is not there, or what is not a number: the default's). A number past
+    the ends is the first or the last, an infinite one too."""
     if isinstance(v, str) and v in p.items:
         return p.items.index(v)
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return min(max(int(round(v)), 0), len(p.items) - 1)
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v:
+        return int(round(min(max(v, 0), len(p.items) - 1)))         # (kept inside first: an infinite number cannot be rounded)
     return p.items.index(p.default) if p.default in p.items else 0          # (no usable default: the first choice)
 
 
