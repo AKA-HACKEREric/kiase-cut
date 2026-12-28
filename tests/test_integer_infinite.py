@@ -32,6 +32,31 @@ class IntegerInfinite(unittest.TestCase):
                 got = fx.uniform_value(p, v, 0)
                 self.assertEqual((got, type(got)), (want, int))
 
+    def test_a_range_the_shader_cannot_hold(self):
+        """A user's own filter whose parameter goes to `inf` or past 32 bits: as far as the shader's whole numbers go."""
+        most, least = 2 ** 31 - 1, -2 ** 31
+        for said, hi, lo in (("2 -inf inf", most, least), ("2 -1e10 1e10", most, least), ("2 0 inf", most, 0), ("2 -inf 9", 9, least), ("2 nan nan", most, least)):
+            d = fx.parse(OWN.replace("2 -3 7", said), "test:own")
+            self.assertFalse(d.error)
+            for v, want in ((math.inf, hi), (-math.inf, lo), (math.nan, 2), (1e30, hi), (-1e30, lo), (50, 50)):
+                with self.subTest(range=said, v=v):
+                    got = fx.uniform_value(d.params[0], v, 0)
+                    self.assertEqual((got, type(got)), (want, int))
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            path = os.path.join(tmp, "own.glsl")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(OWN.replace("2 -3 7", "2 -inf inf").replace("0.1 * float(n + 3)", f"n == {most} ? 0.9 : n < {-most} ? 0.6 : 0.3"))
+            for name, grey in (("inf", 0.9), ("minus", 0.6), ("nan", 0.3), ("huge", 0.9), ("minus_huge", 0.6)):
+                with self.subTest(fed_by=name):
+                    for pic in self.shown(*self.fed(path, name)):
+                        self.assertLessEqual(abs(pic[H // 2, W // 2, :3].astype(int) - grey * 255).max(), 1)
+
+    def fed(self, path, name):
+        """(graph, values): the number `name` of menus.NUMBERS or HUGE into parameter n of the filter at path."""
+        g, values, _ids = build({**menus.NUMBERS, **HUGE, "own": path}, menus.LINKS + [
+            ("huge", "minus_huge", "src"), (name, "own", ng.PARAM + "n"), ("own", "output", "src")], **menus.SETTINGS, **HUGE_SET)
+        return g, values
+
     def test_a_filter(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             path = os.path.join(tmp, "own.glsl")
@@ -39,9 +64,7 @@ class IntegerInfinite(unittest.TestCase):
                 f.write(OWN)
             for name, n in WANTED.items():
                 with self.subTest(fed_by=name):
-                    g, values, _ids = build({**menus.NUMBERS, **HUGE, "own": path}, menus.LINKS + [
-                        ("huge", "minus_huge", "src"), (name, "own", ng.PARAM + "n"), ("own", "output", "src")], **menus.SETTINGS, **HUGE_SET)
-                    for pic in self.shown(g, values):
+                    for pic in self.shown(*self.fed(path, name)):
                         px = pic[H // 2, W // 2].astype(int)
                         self.assertEqual(px[3], 255)
                         self.assertLessEqual(abs(px[:3] - 0.1 * (n + 3) * 255).max(), 1)
