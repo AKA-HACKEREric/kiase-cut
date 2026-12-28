@@ -837,13 +837,14 @@ class ReadOnlyLayersTests(WindowTest):
 
     def test_where_they_were_to_go_is_gone(self):
         win = self.begin()
-        win.drop_files([self.picture()], None, ("", 0, False))
+        path = self.picture()
+        win.drop_files([path], None, ("", 0, False))
         win.open_in_tab(win.proj["active_timeline"])
         win.apply_root("刪除複合片段", lambda root: edit.delete_compound(root, "plain", force=True))
         clips = [c["id"] for t in win.proj["tracks"] for c in t["clips"]]
         self.finish()
         self.assertEqual([c["id"] for t in win.proj["tracks"] for c in t["clips"]], clips)
-        self.assertEqual(len(win.proj["library"]["items"]), 1)                 # (kept in the project's media, at least)
+        self.assertIn(os.path.basename(path), json.dumps(win.proj["library"]["items"], default=str))    # (kept in the project's media, at least)
 
     def test_words_in_a_field_can_be_cut(self):
         win = self.window()
@@ -980,8 +981,6 @@ class ReadOnlyLayersTests(WindowTest):
         kept = lambda: (there(), json.dumps(win.proj, default=str, sort_keys=True), win.dirty, len(win.history.undo_stack), str(win.clipboard))
         image = QImage(path)
         self.held.set()
-        until(lambda: not win.tasks)
-        tasks = 0
         win.dirty = False
         win.clipboard = "what was copied"
         win.timeline.set_selection({"a1"}, "a1")
@@ -1006,11 +1005,12 @@ class ReadOnlyLayersTests(WindowTest):
             with self.subTest(what), mock.patch.object(win, "ask_paste_svg", ask), \
                     mock.patch.object(win.page_rules, "say_refused", wraps=win.page_rules.say_refused) as said:
                 win.timeline.set_selection({"a1"}, "a1")
+                self.assertTrue(until(lambda: not win.tasks), [t.what for _th, t in win.tasks])    # (the window's own work, begun as it was activated)
                 was = kept()
                 do()
                 self.assertTrue(said.called)
                 self.assertEqual(kept(), was)
-                self.assertEqual((win.group_drop_at, win.added_watch, len(win.tasks)), (None, None, tasks))
+                self.assertEqual((win.group_drop_at, win.added_watch, [t.what for _th, t in win.tasks]), (None, None, []))
         ask.assert_not_called()
         with mock.patch.object(win, "design_links") as links, mock.patch("kiasecut.ui.window_media.kdesign.is_file", return_value=True), \
                 mock.patch("kiasecut.ui.window_media.features.has_design", return_value=True):
