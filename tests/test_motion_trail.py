@@ -385,6 +385,11 @@ class Window(unittest.TestCase):
 
     def setUp(self):
         self.trail = self.win.motion_trail
+        self.went_wrong = []                                           # (an error only takes the way off: here it is a failure of the test)
+        keep = mock.patch.object(motion_trail.crashreport, "write_exception", lambda what, kind, exc, *a: self.went_wrong.append(repr(exc)))
+        keep.start()
+        self.addCleanup(lambda: self.assertEqual(self.went_wrong, []))
+        self.addCleanup(keep.stop)
         self.addCleanup(habits.state.update, dict(habits.state))
         self.select()
         self.go(0)
@@ -565,6 +570,109 @@ class Window(unittest.TestCase):
         self.assertEqual(set(held), {"a", "b"})
         self.assertNotEqual(before["b"], held["b"])
 
+    def test_one_that_rests_dragged_with_one_that_moves(self):
+        before, held = self.drag_moves(45, ("a", "still"), {"a": {"x": 0.3, "y": 0.1}, "still": {"x": 0.4, "y": 0.2}})
+        self.assertEqual(set(held), {"a"})
+        self.assertNotEqual(before["a"], held["a"])
+        self.edit(lambda level: edit.find(level, "still")[1]["transform"].update(rotation=keys((0, 0.0), (S, 90.0))))
+        self.assertEqual(set(self.drag_moves(45, ("still", "a"), {"a": {"x": 0.3}, "still": {"x": 0.4}})[1]), {"a"})
+
+    def test_only_one_that_rests_dragged_asks_for_nothing(self):
+        def more(level):
+            for i in range(300):
+                level["tracks"].append({"id": f"m{i}", "kind": "video", "name": "v", "clips": [box(f"m{i}", 30 * S, S)]})
+        self.edit(more)
+        self.go(45)
+        self.select("still")
+        trail, looked = self.trail, []
+        holds = motiontrail._holds
+        with mock.patch.object(trail.worker, "submit", side_effect=AssertionError("asked")) as asked, \
+                mock.patch.object(motiontrail, "_holds", lambda *a: looked.append(1) or holds(*a)), \
+                mock.patch.object(motiontrail, "GoesBy", wraps=motiontrail.GoesBy) as goes_by:
+            for i in range(20):
+                self.win.preview.paramsLive.emit("still", "transform", {"x": i / 40})
+                self.win.preview.repaint()
+            self.assertEqual((asked.call_count, goes_by.call_count, trail.shapes), (0, 1, {}))
+            self.assertEqual(len(looked), 20)                          # (itself, once a move)
+        self.win.cancel_live("preview")
+
+    def test_a_drag_looks_only_at_what_it_touches(self):
+        def more(level):
+            for i in range(300):
+                level["tracks"].append({"id": f"m{i}", "kind": "video", "name": "v", "clips": [box(f"m{i}", 30 * S, S)]})
+        self.edit(more)
+        self.go(45)
+        self.select("a")
+        trail, main, seen = self.trail, threading.main_thread(), []
+        is_group, has_clips = project.is_group, motiontrail.camera.has_clips
+        with mock.patch.object(project, "is_group", lambda c: (threading.current_thread() is trail.worker.runner and seen.append(1)) or is_group(c)), \
+                mock.patch.object(motiontrail.camera, "has_clips",
+                                  lambda tracks: (threading.current_thread() is trail.worker.runner and seen.append(1000)) or has_clips(tracks)):
+            for i in range(5):
+                self.win.preview.paramsLive.emit("a", "transform", {"x": i / 10})
+                self.settle()
+        self.assertLess(sum(seen), 5 * 20)                             # (of 303 clips)
+        self.assertIsNot(trail.worker.runner, main)
+        self.win.cancel_live("preview")
+
+    def test_a_parent_in_a_group_dragged(self):
+        def prep(level):
+            edit.make_group(level, level, ["a", "still"])
+            parenting.bind(level["tracks"], "still", "a", 0, W, H)
+        self.edit(prep)
+        before, held = self.drag_one(45, "a", ids=("a", "still"), x=0.1, y=-0.4)
+        self.assertEqual(set(held), {"a", "still"})
+        self.assertNotEqual(before["still"], held["still"])
+
+    def test_the_handles_that_change_the_place_as_well(self):
+        """中心點, 錨點, size and turn, of a clip and of a group whose place has keyframes: the way is what it will be when they are let go."""
+        made = []
+
+        def prep(level):
+            g = edit.make_group(level, level, ["b", "still"])
+            g["transform"].update(x=keys((0, 0.0), (3 * S, 0.4)), rotation=keys((0, 0.0), (3 * S, 60.0)), scale=keys((0, 1.0), (3 * S, 0.7)))
+            edit.find(level, "a")[1]["transform"].update(rotation=keys((0, 0.0), (3 * S, 60.0)))
+            made.append(g["id"])
+        self.edit(prep)
+        gid, = made
+        for what, values in (("pivot", {"pivot_x": 0.3, "pivot_y": 0.1}), ("anchor", {"anchor_x": 0.2, "anchor_y": -0.1, "x": 0.25, "y": 0.05}),
+                             ("size", {"scale": 1.4, "x": 0.1, "y": 0.2}), ("turn", {"rotation": 80.0}), ("both", {"rotation": 80.0, "scale": 0.5})):
+            for cid, ids in (("a", ("a",)), (gid, (gid, "b"))):
+                with self.subTest(what, cid=cid):
+                    before, held = self.drag_one(45, cid, ids=ids, **values)
+                    if what == "pivot" and cid == gid:                 # (its keyframes go along: there is not one more)
+                        self.assertEqual(len(before[gid][1]), len(held[gid][1]))
+                        self.assertNotEqual(before[gid], held[gid])
+
+    def test_the_playhead_goes_on_while_it_is_held(self):
+        self.go(45)
+        self.select("a")
+        self.win.preview.paramsLive.emit("a", "transform", {"x": 0.9})
+        self.settle()
+        held = self.trail.trails
+        with mock.patch.object(type(self.win), "settle", lambda win: None):         # (the mouse is still down)
+            self.go(70)
+        self.assertTrue(self.win.sync.holds.values)
+        self.assertIsNot(self.trail.trails, held)
+        self.assertEqual(self.trail.trails.keys["a"], [0, S, round(70 / FPS * S - 0.5), 20 * S])
+        self.win.cancel_live("preview")
+
+    def test_a_curve_changed_faster_than_it_is_worked_out_goes_along(self):
+        self.go(45)
+        self.select("a")
+        fill, seen = motiontrail.Trails.fill, set()
+        with mock.patch.object(motiontrail.Trails, "fill", lambda *a: (time.sleep(0.004), fill(*a))):
+            for i in range(40):
+                self.win.sync.hold_whole([("a", "transform", "y", keys((0, 0.0), (S, i / 80), (2 * S, 0.0)))], "curves")
+                self.win.push_view()
+                self.win.show_held()
+                self.win.preview.repaint()
+                self.wait(0.01)
+                seen.add(id(self.trail.shapes["a"]))
+        self.win.cancel_live("curves")
+        self.settle()
+        self.assertGreater(len(seen), 3)
+
     def test_a_parent_dragged_takes_its_children_along(self):
         self.edit(lambda level: parenting.bind(level["tracks"], "still", "a", 0, W, H))
         before, held = self.drag_one(45, "a", ids=("a", "still"), x=0.1, y=-0.4)
@@ -667,7 +775,7 @@ class Window(unittest.TestCase):
                 mock.patch.object(trail.worker, "work", lambda *job: (jobs.append(job[0]), work(*job))), \
                 mock.patch.object(edit.History, "private_copy", count("copy of the project", edit.History.private_copy)), \
                 mock.patch.object(type(self.win), "snapshot", count("snapshot", type(self.win).snapshot)), \
-                mock.patch.object(motiontrail, "goes_by", count("goes_by", motiontrail.goes_by)), \
+                mock.patch.object(motiontrail, "GoesBy", count("goes_by", motiontrail.GoesBy)), \
                 mock.patch.object(motiontrail, "own_piece", count("own_piece", motiontrail.own_piece)), \
                 mock.patch.object(motiontrail, "laid_over", count("laid_over", motiontrail.laid_over)), \
                 mock.patch.object(trail, "_as_held", count("as held", trail._as_held)), \
@@ -796,6 +904,8 @@ class Window(unittest.TestCase):
             self.assertEqual(self.trail.shapes, {})
             with_, without = self.bare()
             self.assertEqual(with_, without)
+        self.assertEqual(self.went_wrong, ["RuntimeError('no')"])
+        self.went_wrong.clear()
 
     def bare(self):
         """The preview's picture with and without the hook."""

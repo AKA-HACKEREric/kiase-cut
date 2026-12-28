@@ -30,8 +30,8 @@ class Worker(NewestJob):
         """ids: the clips; shown: the parts that are shown; ahead: those that come next."""
         try:
             for n in (*shown, *ahead):
-                if self.waiting is not None and not (trails.over and n in shown):     # (a drag's is seen through: with a new
-                    return                                                              #  one for each mouse move none would ever end)
+                if self.waiting is not None and not (trails.live and n in shown):     # (what is being changed is seen through:
+                    return                                                              #  with a new one for each mouse move none would ever end)
                 trails.fill(ids, n)
                 if n == shown[-1]:
                     self._tell(trails)
@@ -99,7 +99,7 @@ class MotionTrail(QObject):
         self.trails = None                 # motiontrail.Trails of the view the places are of
         self.ids = frozenset()             # the clips selected
         self.late = None                   # Trails of a moment ago in a drag, worked out by now
-        self.raw = None                    # what of the project the ways go by: (its stamp, the clips, motiontrail.goes_by, {id: own_piece})
+        self.raw = None                    # what of the project the ways go by: (its stamp, the clips, motiontrail.GoesBy, {id: own_piece})
         self.asked = None                  # what the worker was asked for last
         self.pieces = {}                   # {(clip id, part number): (the places of the part, of the one before and after it, key times, Piece)}
         self.pieces_of = None              # ... and the canvas px per screen px they were made for
@@ -133,30 +133,35 @@ class MotionTrail(QObject):
             return trails
         stamp = self.win.project_stamp()
         if self.raw is None or self.raw[:2] != (stamp, self.ids):                    # (once a drag: the project stays as it is)
-            by, clips = motiontrail.goes_by(self.win.container()["tracks"], self.ids)
-            self.raw = stamp, self.ids, by, clips, {}
-        _stamp, _ids, by, clips, own = self.raw
+            self.raw = stamp, self.ids, motiontrail.GoesBy(self.win.container()["tracks"], self.ids), {}
+        _stamp, _ids, by, own = self.raw
+        clips = by.clips
         held = {n[0] for n in holds.values}
-        touched = {cid for cid, needs in by.items() if not needs.isdisjoint(held)}
+        touched = {cid for cid, needs in by.needs.items() if not needs.isdisjoint(held)}
         over = {}
-        for k in set().union(*(by[cid] for cid in touched)):
+        for k in set().union(*(by.needs[cid] for cid in touched)):
             if k in held or motiontrail.follows(clips[k]):
                 if k not in own:
                     own[k] = motiontrail.own_piece(clips[k])
                 over[k] = self._as_held(k, clips[k], own[k]) if k in held else own[k]
-        trails = motiontrail.Trails(view, over)
-        trails.stamp, trails.touched = stamp, touched
+        trails = motiontrail.Trails(view, over, by.ways)
+        trails.stamp, trails.touched, trails.at_us = stamp, touched, self.win.playhead_us()
+        trails.still = {cid for cid in self.ids if cid not in clips} | {cid for cid in touched if by.rests(cid, over)}
         trails.keys = {cid: motiontrail.key_times(over[cid]) for cid in touched if cid in over}
         was = self.trails
         if was is not None and was.stamp == stamp:                                   # (the others go as they went)
             same = self.ids - touched - was.touched
-            trails.still = same & was.still
+            trails.still |= same & was.still
+            trails.scenes = {way: is_one for way, is_one in list(was.scenes.items()) if way == ()}       # (it goes through every clip of the level)
             trails.parts = {key: rows for key, rows in list(was.parts.items()) if key[0] in same}
         return trails
 
     def _as_held(self, cid, c, own):
         """own (own_piece of clip c) with the values being changed, as the edit will make them."""
         now = self.win.sync.holds.clip(dict(c, **own), self.win.clip_time(cid))
+        pivot = self.win.group_pivot_control.shown(cid)
+        if pivot is not None:
+            now = dict(now, transform=pivot)
         return {**{k: v for k, v in now.items() if v is not c.get(k)}, **{k: now.get(k) for k in own}}
 
     def forget(self):
@@ -167,7 +172,7 @@ class MotionTrail(QObject):
     def _done(self, trails):
         if trails is self.trails:
             self.preview.update()
-        elif trails.over and not trails.failed and self.trails is not None and self.trails.over:
+        elif trails.live and not trails.failed and self.trails is not None and self.trails.live:
             self.late = trails
             self.preview.update()
 
@@ -181,14 +186,14 @@ class MotionTrail(QObject):
             return
         if self.ids != ids:
             self.ids = frozenset(ids)
-        if self.trails is None or self.trails.source is not view:
+        if self.trails is None or self.trails.source is not view or self._elsewhere():
             self.trails = self._begin(view)
         trails = self.trails
         if not self.ids <= trails.keys.keys():
             holds = self.win.sync.holds if view.get("laying") else None        # (a curve being changed: with the keys it has now)
             for c in self.win.timeline.selected_clips():
                 if c["id"] not in trails.keys:
-                    trails.keys[c["id"]] = motiontrail.key_times(holds.clip(c, 0) if holds is not None and not trails.over else c)
+                    trails.keys[c["id"]] = motiontrail.key_times(holds.clip(c, 0) if holds is not None and trails.over is None else c)
             trails.keys.update({cid: [] for cid in self.ids.difference(trails.keys)})
         lo, hi = trails.window(pv.t_us, habits.state["trail_s"])
         made_from = (trails, self.ids, lo, hi, pv._k())
@@ -215,6 +220,11 @@ class MotionTrail(QObject):
             self.shapes_of = None
         elif self.canvas != (pv.W, pv.H):          # (not there yet: what was drawn stays, on the same canvas)
             self.shapes, self.shapes_of = {}, None
+
+    def _elsewhere(self):
+        """Whether the playhead went on while a value is held: it is a keyframe at another time then."""
+        sync = self.win.sync
+        return self.trails.over is not None and bool(sync.holds.values) and not sync.recording and self.trails.at_us != self.win.playhead_us()
 
     def _show(self, trails, lo, hi, shown):
         pv = self.preview

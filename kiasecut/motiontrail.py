@@ -7,8 +7,9 @@ groups render.group_content (自動排版), project.anchored (中心點跟隨最
 group. What moves the picture round its 位置 - a turn about its pivot, a transition - is not in it. A level seen through a camera
 (render.level_camera, as the renderers ask) has no way at all: the canvas's frames do not go by the perspective either.
 
-While a value is dragged the view has it at every time (liveedit.Holds.apply) and what follows it is placed by that: goes_by() says which
-clips that touches, and Trails(view, over) puts those as the edit will make them into a view of its own and places them again.
+While a value is dragged the view has it at every time (liveedit.Holds.apply) and what follows it is placed by that: GoesBy says which
+clips that touches, and Trails(view, over, ways) puts those as the edit will make them into a view of its own and places them again - without
+going through the rest of the project.
 
 The frames are the project's (play_fps), not the editor's finer ones (時間線精度). They are worked out half a second at a time (parts) and
 kept while the view is the same object: a view is never written into once it is handed to the player."""
@@ -57,31 +58,41 @@ def follows(c):
     return [k for k in (c.get("parent"), (c.get("transform") or {}).get("path_id"), (c.get("text") or {}).get("on_path")) if k]
 
 
-def goes_by(tracks, ids):
-    """({clip id: the ids of all that its place goes by, itself too} of clips ids, {id: clip}) in a level as the project has it: what it
-    follows, the groups it is in, and in a group that places its clips by each other (自動排版, 中心點跟隨最下層物件) those."""
-    clips, above, inside = {}, {}, {}
+class GoesBy:
+    """What the places of clips ids go by, in a level as the project has it: looked through once for a drag.
+    needs: {clip id: the ids of all that its place goes by, itself too} - what it follows, the groups it is in, and in a group that places
+    its clips by each other (自動排版, 中心點跟隨最下層物件) those; clips: {id: clip}, ways: {id: its way (Trails.place)} of all of them."""
 
-    def walk(tracks, groups):
-        for track in tracks:
-            for c in track["clips"]:
-                clips[c["id"]], above[c["id"]] = c, groups
-                if project.is_group(c):
-                    walk(c["tracks"], (*groups, c["id"]))
-                    if layoutrun.on(c.get("compound")) or project.group_anchor(c):
-                        inside[c["id"]] = [k["id"] for track in project.all_tracks(c["tracks"]) for k in track["clips"]]
-    walk(tracks, ())
-    out = {}
-    for cid in ids:
-        got, todo = set(), [cid]
-        while todo:
-            k = todo.pop()
-            if k in got or k not in clips:
-                continue
-            got.add(k)
-            todo += [*follows(clips[k]), *above[k], *(j for g in above[k] for j in inside.get(g, ()))]
-        out[cid] = got
-    return out, clips
+    def __init__(self, tracks, ids):
+        clips, above, inside, ways = {}, {}, {}, {}
+
+        def walk(tracks, groups, way):
+            for i, track in enumerate(tracks):
+                for j, c in enumerate(track["clips"]):
+                    clips[c["id"]], above[c["id"]], ways[c["id"]] = c, groups, (*way, (i, j))
+                    if project.is_group(c):
+                        walk(c["tracks"], (*groups, c["id"]), (*way, (i, j)))
+                        if layoutrun.on(c.get("compound")) or project.group_anchor(c):
+                            inside[c["id"]] = [k["id"] for track in project.all_tracks(c["tracks"]) for k in track["clips"]]
+        walk(tracks, (), ())
+        self.needs = {}
+        for cid in ids:
+            got, todo = set(), [cid]
+            while todo:
+                k = todo.pop()
+                if k in got or k not in clips:
+                    continue
+                got.add(k)
+                todo += [*follows(clips[k]), *above[k], *(j for g in above[k] for j in inside.get(g, ()))]
+            self.needs[cid] = got
+        every = set().union(ids & clips.keys(), *self.needs.values())
+        self.clips, self.ways = {k: clips[k] for k in every}, {k: ways[k] for k in every}
+
+    def rests(self, cid, over):
+        """Whether clip cid certainly stays where it is with over ({id: fields}) laid over: so does all that its place goes by."""
+        def now(k):
+            return {**self.clips[k], **over.get(k, {})}
+        return not can_move(self.clips[cid]) or all(_holds(now(k), k != cid or bool(follows(now(k)))) for k in self.needs[cid])
 
 
 def own_piece(c):
@@ -92,36 +103,88 @@ def own_piece(c):
     return out
 
 
-def laid_over(view, over):
-    """view with the clips of over ({clip id: fields}, own_piece's) as those have them, and placed again (pathfollow.resolve): new lists and
-    clips along the way to them, everything else the view's own."""
-    def walk(tracks):
-        out = []
-        for track in tracks:
-            clips = []
-            for c in track["clips"]:
-                new = c
-                if project.is_group(c):
-                    inner = walk(c["tracks"])
-                    if inner is not c["tracks"]:
-                        new = dict(c, tracks=inner)
-                if c["id"] in over:
-                    new = {k: v for k, v in new.items() if k not in ("_bound", "expr", "parent")}
-                    new.update((k, dict(v) if k in ("transform", "expr", "text") else v) for k, v in over[c["id"]].items() if v is not None)
-                clips.append(new)
-            out.append(dict(track, clips=clips) if any(a is not b for a, b in zip(clips, track["clips"])) else track)
-        return out if any(a is not b for a, b in zip(out, tracks)) else tracks
-    out = dict(view, tracks=walk(view["tracks"]))
-    pathfollow.resolve(out)
+def _fits(tracks, ways):
+    """Whether each clip of ways {id: way} is there in tracks."""
+    for cid, way in ways.items():
+        level = tracks
+        for i, j in way:
+            if i >= len(level) or j >= len(level[i]["clips"]):
+                return False
+            c = level[i]["clips"][j]
+            level = c.get("tracks") or ()
+        if c["id"] != cid:
+            return False
+    return True
+
+
+def ways_in(tracks, ids, way=()):
+    """{clip id: its way} of clips ids, looked for."""
+    out = {}
+    for i, track in enumerate(tracks):
+        for j, c in enumerate(track["clips"]):
+            if c["id"] in ids:
+                out[c["id"]] = (*way, (i, j))
+            if project.is_group(c):
+                out.update(ways_in(c["tracks"], ids, (*way, (i, j))))
     return out
+
+
+def laid_over(view, over, ways):
+    """view with the clips of over ({clip id: fields}, own_piece's) as those have them, and placed again (pathfollow.resolve): new lists and
+    clips along the ways ({id: way}: all that their places go by) to them, everything else the view's own and not looked at."""
+    tree = {}                                      # {(track, clip): the same of what is in it}
+    for way in ways.values():
+        at = tree
+        for step in way:
+            at = at.setdefault(step, {})
+
+    def few(tracks, tree):
+        """Only the clips of the ways, those of over laid over: what is to be placed."""
+        rows = {}
+        for (i, j), sub in sorted(tree.items()):
+            c = tracks[i]["clips"][j]
+            new = dict(c)
+            if c["id"] in over:
+                new = {k: v for k, v in c.items() if k not in ("_bound", "expr", "parent")}
+                new.update((k, dict(v) if k in ("transform", "expr", "text") else v) for k, v in over[c["id"]].items() if v is not None)
+            if project.is_group(c):
+                new["tracks"] = few(c["tracks"], sub)
+                new["compound"] = dict(c.get("compound") or {}, tracks=new["tracks"])        # (parenting goes by the compound's)
+            rows.setdefault(i, []).append(new)
+        return [dict(tracks[i], clips=clips) for i, clips in rows.items()]
+
+    def whole(tracks, tree, placed):
+        """tracks with the placed clips where they belong."""
+        out = list(tracks)
+        rows = {}
+        for i, j in sorted(tree):
+            rows.setdefault(i, []).append(j)
+        for (i, js), got in zip(rows.items(), placed):
+            clips = list(tracks[i]["clips"])
+            for j, new in zip(js, got["clips"]):
+                if project.is_group(new):
+                    c = clips[j]
+                    new = dict(new, tracks=whole(c["tracks"], tree[i, j], new["tracks"]))
+                    new.update((k, c[k]) for k in ("compound",) if k in c)
+                    if "compound" not in c:
+                        del new["compound"]
+                clips[j] = new
+            out[i] = dict(tracks[i], clips=clips)
+        return out
+    placed = dict(view, tracks=few(view["tracks"], tree), compounds={})
+    pathfollow.resolve(placed, lambda T: rack.values(view, T))
+    return dict(view, tracks=whole(view["tracks"], tree, placed["tracks"]))
 
 
 class Trails:
     """The places of the clips of one view."""
 
-    def __init__(self, view, over=None):
-        """over: {clip id: fields} laid over the view first (laid_over; on the working thread)."""
-        self.source, self.over = view, over
+    def __init__(self, view, over=None, ways=None):
+        """over: {clip id: fields} laid over the view first (laid_over; on the working thread); ways: {id: way} of all that is looked at then
+        (GoesBy.ways)."""
+        self.source, self.over, self.given = view, over, ways
+        self.at_us = 0                     # (the interface's: where the playhead was when over was made)
+        self.live = bool(view.get("laying"))         # a value is being changed: another one is on its way
         self.view = view                   # (what the places are worked out from)
         self.keys = {}                     # {clip id: key_times} (the interface's)
         self.fps = float(view.get("play_fps") or view["fps"])
@@ -203,12 +266,31 @@ class Trails:
     def _way(self, cid):
         """Where clip cid is in the view, or None when it is not there, has no place or never moves."""
         if self._ways is None:
-            if self.over:
-                self.view = laid_over(self.view, self.over)
-            self._ways = {}
-            self.level = project.level_tracks(self.view)
-            self._walk(self.view["tracks"], (), True)
+            if self.over is not None:
+                ways = self.given
+                if not _fits(self.view["tracks"], ways):         # (the view has a track more than the project: 顯示被遮住的部分)
+                    ways = ways_in(self.view["tracks"], ways.keys())
+                    self.scenes = {}
+                self.view = laid_over(self.view, self.over, ways)
+                self.level = self._levels_on(ways)
+                self._ways = ways
+            else:
+                self.level = project.level_tracks(self.view)
+                self._ways = {}
+                self._walk(self.view["tracks"], (), True)
         return self._ways.get(cid)
+
+    def _levels_on(self, ways):
+        """project.level_tracks of the levels on the ways only."""
+        if not self.view.get("editing"):
+            return frozenset()
+        out = {id(t) for t in self.view["tracks"]}
+        for way in {way[:n] for way in ways.values() for n in range(1, len(way))}:
+            tracks = self.view["tracks"]
+            for i, j in way:
+                tracks = tracks[i]["clips"][j]["tracks"]
+            out.update(map(id, tracks))
+        return out
 
     def _walk(self, tracks, way, holds):
         for i, track in enumerate(tracks):
