@@ -17,13 +17,14 @@ import math
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 
 import numpy as np
 
 from . import cachelimit, curves, normalize, project, soundfx, soundgraph, stretch, transitions
-from .build import audio_stream, audio_streams, find_ffmpeg, media_start
+from .build import audio_stream, audio_streams, find_ffmpeg, media_start, sound_info
 
 RATE, CHANNELS = 48000, 2
 RETRY_S = 30.0                   # a file found to have no sound is tried again this long after (Mixer.failed)
@@ -70,8 +71,10 @@ def key_of(c):
 def _prefix(key):
     """What the cache names of every range of a source start with: the file as it is now, and the sound stream."""
     path, _src, _dur, stream = key
-    st = os.stat(path)
-    return hashlib.sha1(repr((path, st.st_size, st.st_mtime) + ((stream,) if stream else ())).encode()).hexdigest()[:16]
+    st, inf = os.stat(path), sound_info(path, stream)
+    # (sound kept of these files by an earlier version was read from another place, or without its gaps)
+    again = ("by the file's times",) if inf["unlisted"] or inf["began"] > 0 else ()
+    return hashlib.sha1(repr((path, st.st_size, st.st_mtime) + ((stream,) if stream else ()) + again).encode()).hexdigest()[:16]
 
 
 def cache_path(cache_dir, key):
@@ -462,6 +465,13 @@ def sources(tracks, offset_us=0, win=(0, float("inf")), gain=1.0, only=None, rat
     return out
 
 
+def _sounds_there(key):
+    """Whether a source range (key_of) has sound in it, by what the file says of its length (half a second near the end does not count)."""
+    path, src_us, dur_us, stream = key
+    inf = sound_info(path, stream)
+    return inf["end"] is not None and src_us / US + 0.5 < inf["end"] and (src_us + dur_us) / US > inf["start"] + 0.5
+
+
 def _stamp(path):
     """(size, modified) of a file - what tells one file at a path from the next - or None when there is none."""
     try:
@@ -486,6 +496,7 @@ class Mixer:
         self.decoded = {}                     # key -> (pcm, offset)
         self.stamps = {}                      # key -> its file's stamp when it was read
         self.failed = {}                      # key -> (its file's stamp, when) of the sources whose file has no sound (a silent video)
+        self.unheard = {}                     # path -> why the sound of a file that has some could not be read (it is silent)
         self.sources = []
         self.by_key = {}                      # dkey -> the sources of self.sources with it (one decoded sound feeds them all)
         self.lock = threading.Lock()
@@ -605,9 +616,11 @@ class Mixer:
                     normalize.remember(s.key(), pcm, s.clip)
                     continue
                 pcm, offset = self._decode(s)
-            except Exception:                           # silent for now; the next set_view tries again...
+            except Exception as exc:                    # silent for now; the next set_view tries again...
                 path = s.key()[0]
                 mute = os.path.exists(path) and not audio_streams(path)     # ...but not a file that has no sound in it
+                if os.path.exists(path) and (not mute or s.clip["type"] == "audio"):
+                    self._tell_unheard(path, str(exc).strip() or type(exc).__name__)
                 with self.lock:
                     if mute:
                         self.failed[s.dkey()] = (_stamp(path), time.monotonic())
@@ -615,6 +628,8 @@ class Mixer:
                         if o.pcm is None:
                             o.pcm, o.offset = np.zeros((0, CHANNELS), np.int16), 0
                 continue
+            if not len(pcm) and _sounds_there(s.key()):
+                self._tell_unheard(s.key()[0], "ffmpeg gave nothing of it")
             normalize.remember(s.key(), pcm, s.clip)
             if s.pitched:                               # 保持音高: stretched to the clip's pace once
                 pcm, offset = at_own_pitch(s.clip, pcm, offset)
@@ -622,6 +637,12 @@ class Mixer:
                 self._take_in(s.dkey(), (pcm, offset), stamp)
                 for o in self._sharing(s):
                     o.pcm, o.offset = pcm, offset
+
+    def _tell_unheard(self, path, why):
+        """Sound that should be there is silent: said once a file, and an export says it in the end (renderexport.export)."""
+        if path not in self.unheard:
+            self.unheard[path] = why
+            print(f"kiasecut: {path}: its sound could not be read, it is silent: {why}", file=sys.stderr)
 
     def _decode(self, s):
         k = s.key()

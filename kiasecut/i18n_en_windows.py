@@ -492,6 +492,7 @@ TEXTS = {
     "顏色要寫成 #rrggbb": "A color is written as #rrggbb",
     "沒有畫面可以存成縮圖": "There is no picture to save as a thumbnail",
     "讀不到影片畫面：{v}": "Cannot read the video frame: {v}",
+    "讀不到聲音：{v}": "Cannot read the sound: {v}",
     "；": "; ",
     "色卡檔要是顏色字串的陣列，例如 [\"#ff0000\", \"#00ff00\"]": "A color card file must be a list of color strings, for example [\"#ff0000\", \"#00ff00\"]",
     "檔案裡沒有 #rrggbb 這樣的顏色": "The file has no color written like #rrggbb",

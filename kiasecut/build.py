@@ -28,6 +28,7 @@ import numpy as np
 from PIL import Image
 
 from . import assets, curves, fonts, masks, normalize, project, svgimage, textlayout, textvars, unread, upright
+from .framecount import unlisted
 from .i18n import tr
 
 US = 1_000_000
@@ -119,23 +120,53 @@ def find_ffmpeg():
     return _ffmpeg[0] if _ffmpeg else None
 
 
-_starts = {}
+_sounds = {}
+
+
+def sound_info(p, stream=0):
+    """{start, began, end, channels, unlisted} of the file's stream-th sound, in seconds, cached. began: the time the file itself begins at,
+    which source times are counted from, as they are for its pictures (videoreader.info's start) - an MPEG-PS begins at half a second or
+    at any time at all. 0 for a file of sound alone, whose own time is what counts: an MP3's sound begins after its encoder delay. start: when
+    the sound begins, end: when it ends (None: not known), both counted from there. unlisted: framecount.unlisted of its container."""
+    key = (p, stream)
+    if key not in _sounds:
+        got = {"start": 0.0, "began": 0.0, "end": None, "channels": 0, "unlisted": False}
+        try:
+            r = subprocess.run([find_ffprobe(), "-v", "error", "-show_entries", "stream=codec_type,channels,start_time,duration:"
+                                "stream_disposition=attached_pic:format=start_time,duration,format_name", "-of", "json", p],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            said = json.loads(r.stdout or "{}")
+            file, streams = said.get("format") or {}, said.get("streams") or []
+            got["unlisted"] = unlisted(file.get("format_name"))
+            pictures = any(s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic") for s in streams)
+            if pictures or got["unlisted"]:
+                got["began"] = _number(file.get("start_time")) or 0.0
+            sounds = [s for s in streams if s.get("codec_type") == "audio"]
+            if stream < len(sounds):
+                s = sounds[stream]
+                got["start"] = (_number(s.get("start_time")) or 0.0) - got["began"] if s.get("start_time") not in (None, "N/A") else 0.0
+                got["channels"] = int(s.get("channels") or 0)
+                long = _number(s.get("duration"))
+                got["end"] = got["start"] + long if long else _number(file.get("duration"))
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            print(f"kiasecut: {p}: when its sound begins could not be found out ({exc}); it is taken to begin with the file", file=sys.stderr)
+        _sounds[key] = got
+    return _sounds[key]
+
+
+def _number(text):
+    """What ffprobe said, as a number (None: "N/A", or nothing)."""
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
 
 
 def media_start(p, stream=0):
-    """First audio timestamp (an MP3's encoder delay) of the file's stream-th sound. MLT
-    honours it like Jianying does."""
-    key = (p, stream)
-    if key not in _starts:
-        try:
-            r = subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", f"a:{stream}", "-show_entries",
-                                "stream=start_time", "-of", "csv=p=0", p],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            _starts[key] = float(r.stdout.strip() or 0)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            _starts[key] = 0.0
-    return _starts[key]
+    """The source time in seconds the file's stream-th sound begins at (sound_info: an MP3's encoder delay, or how much later than its
+    pictures a recording's sound begins). MLT honours it like Jianying does."""
+    return sound_info(p, stream)["start"]
 
 
 _streams = {}

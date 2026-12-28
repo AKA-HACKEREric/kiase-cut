@@ -249,6 +249,7 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
         files = _encode_stems(stem_wavs, out, spec["stems"]) if spec.get("stems") else []
     finally:
         _remove(temps)
+    errors = [tr("讀不到聲音：{v}").format(v=os.path.basename(p)) for p in sorted(mix.unheard)] + errors
     return {"done": sequence_dir(out) if fmt.kind == "sequence" else out, "elapsed": time.time() - t0,
             "errors": errors, "encoder": encoder, "stems": files}
 
