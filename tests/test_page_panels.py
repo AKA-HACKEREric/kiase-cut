@@ -336,8 +336,8 @@ class LayoutTests(WindowTest):
         self.assertIs(win.layers.parent(), win.layers_dock)
         win.set_page(EDIT)
 
-    def saved(self, win, name, state, closed):
-        layouts.write(win.layout_dir(), name, state, closed)
+    def saved(self, win, name, state, closed, page=layouts.EDIT):
+        layouts.write(win.layout_dir(), name, state, closed, page)
         path = layouts.path_of(win.layout_dir(), name)
         self.addCleanup(os.remove, path)
         self.addCleanup(win.settings().remove, "layout_live/" + layouts.user_key(name))
@@ -363,33 +363,85 @@ class LayoutTests(WindowTest):
         self.assert_edit_page(win)
         self.assert_untouched(kept)
 
-    def test_a_layout_saved_on_the_design_page(self):
-        win = self.window()
-        win.set_page(DRAW)
-        kept = self.saved(win, "drawn", win.panels.state(), win.panels.closed())
-        self.assertIsNotNone(win.panels.layout.group_of("layers"))
-        self.assertIn("timeline", win.panels.closed())
-        win.set_page(EDIT)
-        win.use_layout("user:drawn")
-        self.assert_edit_page(win)
-        self.assertTrue(win.panels.docks["tools"].isVisible())                 # (the rest as it was saved)
-        win.reset_layout("user:drawn")                                         # 重設為檔案裡的排法
-        self.assert_edit_page(win)
-        self.assert_untouched(kept)
+    def as_before(self, win, name):
+        """The file without the page it is of, as the program before wrote it."""
+        path = layouts.path_of(win.layout_dir(), name)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        del data["page"]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        with open(path, "rb") as fh:
+            return path, fh.read(), os.stat(path).st_mtime_ns
 
-    def test_a_layout_with_the_layers_in_a_window_of_their_own(self):
+    def offered(self, win):
+        win._fill_layout_menu()
+        return [a.text() for a in win.layout_menu.actions() if not a.isSeparator()]
+
+    def test_a_layout_is_offered_on_its_own_page(self):
+        win = self.window()
+        with mock.patch("kiasecut.ui.window_layouts.QInputDialog.getText", lambda *_a, **k: (name, True)):
+            for page, name in ((EDIT, "cut"), (DRAW, "drawn")):
+                win.set_page(page)
+                win.save_layout_as()
+                self.addCleanup(os.remove, layouts.path_of(win.layout_dir(), name))
+        for before in (False, True):                                           # (as written now; without the page in it)
+            if before:
+                kept = [self.as_before(win, n) for n in ("cut", "drawn")]
+            win.set_page(EDIT)
+            self.assertEqual(self.offered(win), ["一般剪片", "cut"])
+            win.set_page(DRAW)
+            self.assertEqual(self.offered(win), ["製圖", "drawn"])
+            for _ in range(3):                                                 # 下一個佈局: round this page's
+                win.step_layout(1)
+                self.assertTrue(win.panels.docks["layers"].isVisible())
+        for k in kept:
+            self.assert_untouched(k)
+        self.assertEqual(win.settings().value("layout"), "user:cut")           # (the next start is on the 剪輯 page)
+
+    def test_a_design_layout_keeps_its_layers(self):
         win = self.window()
         win.set_page(DRAW)
-        win.use_layout("builtin:edit")                                         # (視窗 ▸ 佈局 there)
+        self.saved(win, "drawn", win.panels.state(), win.panels.closed(), layouts.DESIGN)
+        for page in (DRAW, EDIT, DRAW):
+            win.set_page(page)
+            if page == DRAW:
+                win.use_layout("user:drawn")
+                run_for()
+                self.assertTrue(win.panels.docks["layers"].isVisible())
+                self.assertTrue(win.panels.docks["timeline"].user_closed)
+                win.panels.close("tools")
+        win.use_layout("builtin:design")
+        win.use_layout("user:drawn")
+        self.assertTrue(win.panels.docks["tools"].user_closed)                 # (as last left)
+        win.reset_layout("user:drawn")
+        self.assertTrue(win.panels.docks["layers"].isVisible() and win.panels.docks["tools"].isVisible())
+
+    def with_layers(self, win):
+        """The 剪輯 page's arrangement with the 圖層 panel in it, as the program before could be brought to have it."""
+        g = win.panels.layout.group_of("timeline")
+        g.panels.append(g.panels.pop(g.panels.index("timeline")))              # (its tab dragged behind the others)
+        win.panels.rebuild()
         win.panels.show("layers")
-        win.panels.float_dock(win.panels.docks["layers"])
-        kept = self.saved(win, "floating", win.panels.state(), win.panels.closed())
-        win.set_page(EDIT)
-        win.use_layout("user:floating")
-        self.assert_edit_page(win)
-        self.assertEqual(win.panels.layout.floats, [])
-        self.assertEqual([w for w in win.panels.windows.values() if w.isVisible()], [])
-        self.assert_untouched(kept)
+
+    def test_an_edit_layout_with_the_layers_in_it(self):
+        win = self.window()
+        for floating in (False, True):
+            with self.subTest(floating=floating):
+                self.with_layers(win)
+                if floating:
+                    win.panels.float_dock(win.panels.docks["layers"])
+                    win.panels.show("timeline")
+                name = f"layers{floating}"
+                self.saved(win, name, win.panels.state(), win.panels.closed())
+                kept = self.as_before(win, name)
+                win.use_layout("builtin:edit", keep=False, fresh=True)
+                win.use_layout("user:" + name)
+                self.assert_edit_page(win)
+                self.assertEqual(win.panels.layout.floats, [])
+                self.assertEqual([w for w in win.panels.windows.values() if w.isVisible()], [])
+                self.assert_untouched(kept)
+                win.use_layout("builtin:edit", keep=False, fresh=True)
 
     def test_a_timeline_closed_on_purpose_stays_closed(self):
         win = self.window()
@@ -400,26 +452,13 @@ class LayoutTests(WindowTest):
         self.assertTrue(win.panels.docks["timeline"].user_closed)
         win.use_layout("builtin:edit", keep=False, fresh=True)
 
-    def test_the_layers_opened_in_an_edit_layout_on_the_design_page(self):
-        win = self.window()
-        win.set_page(DRAW)
-        win.use_layout("builtin:edit")
-        g = win.panels.layout.group_of("timeline")
-        g.panels.append(g.panels.pop(g.panels.index("timeline")))              # (its tab dragged behind the others)
-        win.panels.rebuild()
-        win.panels.show("layers")
-        win.set_page(EDIT)
-        self.assert_edit_page(win)
-        self.assertEqual(win.layout_key, "builtin:edit")
-
     def test_projects_whose_edit_page_was_the_design_layout(self):
         win = self.window()
         win.set_page(DRAW)
         drawn = layouts.pack(win.panels.state(), win.panels.closed())
         win.set_page(EDIT)
-        before = win.panels.state()
         for ws in ({"layout": "builtin:design", "panels": drawn}, {"layout": "builtin:design", "panels": drawn, "maximized": "layers"},
-                   {"layout": "builtin:edit", "panels": drawn}, {"panels": drawn}):
+                   {"layout": "builtin:edit", "panels": drawn}, {"panels": drawn}, {"layout": "user:drawn", "panels": drawn}):
             with self.subTest(layout=ws.get("layout"), maximized=ws.get("maximized")):
                 p = make()
                 p["view"] = {"workspace": ws}
@@ -427,9 +466,7 @@ class LayoutTests(WindowTest):
                 win.set_project(p)
                 self.assert_edit_page(win)
                 self.assertFalse(win.retouch_open)
-                if ws.get("layout") == "builtin:design":
-                    self.assertEqual(json.loads(win.panels.state())["root"]["split"], json.loads(before)["root"]["split"])
-                    self.assertTrue(win.panels.docks["tools"].user_closed)
+                self.assertEqual(set(win.panels.layout.keys()), TableTests.PANELS[EDIT])
                 self.assert_design_page_has_layers(win)
                 self.assert_edit_page(win)
                 win.use_layout("builtin:edit", keep=False, fresh=True)

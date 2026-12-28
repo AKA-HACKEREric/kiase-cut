@@ -2120,10 +2120,11 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         key = ws.get("layout")
         if isinstance(key, str) and key in self.layout_keys() and key != self.layout_key:
             self.use_layout(key)
-        if isinstance(ws.get("panels"), dict) and (key != layouts.builtin_key(RETOUCH) or not self.HAS_PAGES):
-            # (that one: from when 製圖 was a layout of the 剪輯 page - it is a page now, and the 剪輯 page keeps the layout it has)
+        if isinstance(ws.get("panels"), dict):
             try:
-                self.panels.restore(*self.page_rules.layout_here(*layouts.unpack(ws["panels"])))
+                got = layouts.unpack(ws["panels"])
+                if self.page_rules.fits(*got):           # (not the 製圖 page's panels, from when 製圖 was a layout of the 剪輯 page: that keeps the one it has)
+                    self.panels.restore(*self.page_rules.layout_here(*got))
             except ValueError:
                 pass
         if isinstance(ws.get("retouch"), dict):          # the 製圖 page's panels, as this project left them

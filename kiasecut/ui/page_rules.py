@@ -3,18 +3,19 @@
 - 製圖: pictures are made there. The compound browser lists the static ones only, and offers only them new.
   Whatever is open shows as layers in the 圖層 panel, as it is at its first frame; what has time can only be looked at there
   (but a component's parameters can be changed): any edit of it is refused, and 只讀 flashes over the list.
-- 剪輯: no 圖層 panel. A picture's layers take the timeline's place there, inside the 時間線 panel; a layout that has the panel (made on
-  the 製圖 page, or before the panel was that page's) is put up without it. The layout's own file stays as it is.
+- 剪輯: no 圖層 panel. A picture's layers take the timeline's place there, inside the 時間線 panel; a layout that has the panel is
+  put up without it (its file stays as it is). The 製圖 page's layouts are not offered here, nor this page's there.
 - 聲音: a picture (a static compound) has no sound, so none is open there. Coming to the page with one open goes to the project's timeline;
   leaving the page goes back to that picture, unless another tab was opened meanwhile. One opened on the page shows on the 製圖 page.
 
 A window without the three pages (KiaseLive: MainWindow.HAS_PAGES) is always as on the 製圖 page, and none of the 聲音 page's part is for it.
 """
 import contextlib
+import os
 
 from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit
 
-from .. import clipstore, edit, project
+from .. import clipstore, edit, layouts, project
 from ..i18n import tr
 from ..session import is_static_level
 from . import dockmodel
@@ -32,6 +33,7 @@ class PageRules:
         self.no_clip_changed = False           # the edit just made went by every clip (guarded)
         self.stamp = None, 0                   # layers_stamp: (the project as it was then, what was said)
         self.words = {}                        # the widget 只讀 flashes over -> its FlashWord
+        self.pages = {}                        # (a layout file, its time, its size) -> the page it is of (layout_names)
         self.left = None                       # the picture the 聲音 page closed: (its tab, its path, the tab and path shown instead)
 
     # -- the 製圖 page ------------------------------------------------------------------------------
@@ -120,22 +122,62 @@ class PageRules:
         self.win.compounds.set_pictures_only(self.drawing())
 
     # -- layouts ------------------------------------------------------------------------------------
+    # A layout is one page's: the 製圖 page's are offered and put up there only, the 剪輯 page's on that one. A layout file says which
+    # it is (layouts.write). One from before that did: the 製圖 page's when it has the 圖層 panel and no timeline, as that page's own
+    # arrangement and no other - with a timeline (or without layers) it is the 剪輯 page's, as every layout was then.
+    def page(self):
+        return layouts.DESIGN if self.drawing() else layouts.EDIT
+
+    def first_layout(self):
+        """The built-in layout of the page that is open."""
+        return layouts.builtin_key(self.page())
+
+    def _tree(self, state):
+        try:
+            return dockmodel.loads(bytes(state), set(self.win.panels.docks))
+        except ValueError:                     # (not a tree: Panels.restore says what is wrong with it)
+            return None
+
+    def page_of(self, state, closed):
+        """Whose arrangement of panels this is, by what is in it."""
+        lay = self._tree(state)
+        there = set(lay.keys()) - set(closed) if lay is not None else set()
+        return layouts.DESIGN if "layers" in there and "timeline" not in there else layouts.EDIT
+
+    def fits(self, state, closed):
+        return not self.win.HAS_PAGES or self.page_of(state, closed) == self.page()
+
+    def layout_names(self):
+        """The user's layouts of the page that is open. (A file is read again only when it changed.)"""
+        where, seen, out = self.win.layout_dir(), {}, []
+        for name in layouts.list_user(where):
+            path = layouts.path_of(where, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue                       # (gone since the folder was listed)
+            key = path, st.st_mtime_ns, st.st_size
+            if key not in self.pages:
+                try:
+                    self.pages[key] = layouts.page(where, name) or self.page_of(*layouts.read(where, name))
+                except ValueError:
+                    self.pages[key] = layouts.EDIT     # (one that cannot be read: listed where it always was, and said when it is chosen)
+            seen[key] = page = self.pages[key]
+            if page == self.page():
+                out.append(name)
+        self.pages = seen
+        return out
+
     def layout_here(self, state, closed):
-        """A saved layout (docks.Panels.state(), closed()) as the page that is open takes it."""
+        """A saved layout (docks.Panels.state(), closed()) as the page that is open takes it: the 剪輯 page without the 圖層 panel."""
         if self.drawing():
             return state, closed
-        closed = set(closed)
-        try:
-            lay = dockmodel.loads(bytes(state), set(self.win.panels.docks))
-        except ValueError:                     # (Panels.restore says what is wrong with it)
-            lay = None
-        g = lay.group_of("layers") if lay is not None and "layers" not in closed else None
-        if g is not None:
-            closed.discard("timeline")         # (the 製圖 page's arrangement has the layers instead of the timeline: here that is the main panel)
-            if g.current == "layers" and "timeline" in g.panels:
-                g.current = "timeline"         # (the tab in front goes: the timeline's is wanted, not just any beside it)
-                state = dockmodel.dumps(lay)
-        return state, sorted(closed | {"layers"})
+        lay = self._tree(state)
+        g = lay.group_of("layers") if lay is not None else None
+        if g is not None and g.current == "layers" and "timeline" in g.panels:
+            g.current = "timeline"             # (the tab in front goes: the timeline's is wanted, not just any beside it)
+            state = dockmodel.dumps(lay)
+        return state, sorted({*closed, "layers"})
 
     # -- the 聲音 page ------------------------------------------------------------------------------
     def forget(self):
