@@ -11,7 +11,7 @@ from .. import (assets, camera, edit, features, library, lights, mesh, models, p
                 workspace)
 from ..i18n import tr
 from ..importers import kdesign
-from . import ask as questions, inplace
+from . import ask as questions, backtoclip, inplace
 from .relink_dialog import DONT_OPEN, RelinkDialog
 from .timeline import US
 from .window_common import _adds_clips
@@ -312,7 +312,7 @@ class MediaWindow:
         library's copy button does that later) and, with place, to the timeline."""
         if not self.ensure_project():
             return
-        root = self.root
+        root, kid = self.root, self.level_key()
         self.statusBar().showMessage(tr("匯入 {n} 個檔案…").format(n=len(files)))
         job = object()
         self.status.task(job, tr("匯入中"), 0.0)
@@ -342,9 +342,9 @@ class MediaWindow:
                         bad.append(os.path.basename(f))
             return probes, bad
 
-        def add_and_place(proj, ids):
+        def add_and_place(proj, level, ids):
             track_id, start, across = place
-            return library.place_items(self.container(proj), [library.item(proj, iid) for iid in ids],
+            return library.place_items(level, [library.item(proj, iid) for iid in ids],
                                        track_id or None, start, across)
 
         def done(result):
@@ -365,8 +365,14 @@ class MediaWindow:
             self.request_sync(300)                     # files already in Media go to their own folder
             self.panels.show("library")
             if items and place is not None:
-                self._select_new(self.apply_root(label or "匯入素材並加入時間軸", add_and_place, [it["id"] for it in items],
-                                                 select=lambda cs: cs[-1]["id"]))
+                ids = [it["id"] for it in items]
+                clips = backtoclip.into(self, kid, label or "匯入素材並加入時間軸", lambda proj, level: add_and_place(proj, level, ids),
+                                        select=lambda cs: cs[-1]["id"])
+                name = backtoclip.where(self, kid) if clips else None
+                if name is None:
+                    self._select_new(clips)
+                else:
+                    self.statusBar().showMessage(tr("素材匯入好了，放在「{name}」裡").format(name=name), 8000)
             elif items:
                 new = len({id(i) for i in items}) - had
                 self.statusBar().showMessage(tr("已匯入 {new} 個素材").format(new=new) + (tr("（{had} 個已經在素材庫裡，沒有重複加入）").format(had=had) if had else ""),
@@ -675,7 +681,7 @@ class MediaWindow:
         if made is None:
             return
         params, path = made
-        root, folder = self.root, os.path.join(self.asset_media_dir(), assets.MODEL_FOLDER)
+        root, kid, folder = self.root, self.level_key(), os.path.join(self.asset_media_dir(), assets.MODEL_FOLDER)
         self.statusBar().showMessage(tr("讀取 {n} 個模型…").format(n=len(files)))
         job = object()
         self.status.task(job, tr("讀取模型"), 0.0)
@@ -701,7 +707,7 @@ class MediaWindow:
                 return [edit.new_model(lvl, params, path, kept, size, round(start_us), track_id or None, name)
                         for name, kept, size in good]
             if good:
-                self.apply("匯入模型", add, select=lambda cs: cs[-1]["id"])
+                backtoclip.into(self, kid, "匯入模型", lambda _root, level: add(level), select=lambda cs: cs[-1]["id"])
                 if not camera.on(self.view().get("camera")) and not camera.has_clips(self.view()["tracks"]):
                     self.statusBar().showMessage(tr("模型在 3D 場景裡才看得到：先放一台相機，或進入一個 3D 場景"), 5000)
                 else:

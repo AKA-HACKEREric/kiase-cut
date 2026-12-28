@@ -114,6 +114,13 @@ class PageRules:
             self.stamp = now, self.stamp[1] if none else self.stamp[1] + 1
         return self.stamp[1]
 
+    def tab_left(self):
+        """Another tab is about to be opened. On the 製圖 page a path that is being drawn is put in where it was drawn: it could not be in
+        what has time."""
+        pv = self.win.preview
+        if self.drawing() and pv.pen is not None and pv.pen["edit"] is None:
+            pv._pen_finish()
+
     def layers_listed(self):
         return self.win.editing_static() or self.reading_layers()
 

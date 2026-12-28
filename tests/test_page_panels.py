@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+import wave
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -11,14 +12,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401  (a home of its own: tests/apart.py)
-from PySide6.QtCore import QEventLoop, QMimeData, QPoint, QPointF, Qt, QTimer  # noqa: E402
-from PySide6.QtGui import QContextMenuEvent, QDragEnterEvent, QDropEvent, QKeySequence  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QColor, QContextMenuEvent, QDragEnterEvent, QDropEvent, QImage, QKeySequence, QMouseEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QListWidget, QMenu, QMessageBox, QPushButton  # noqa: E402
 
-from kiasecut import assets, edit, layouts, project  # noqa: E402
+from kiasecut import assets, components, edit, layouts, project  # noqa: E402
 from kiasecut.ui import backtoclip  # noqa: E402
-from kiasecut.ui.layers import MEDIA_MIME, ROLE, LayerRow  # noqa: E402
+from kiasecut.ui.layers import MEDIA_MIME, ROLE, LayerPanel, LayerRow  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -732,6 +733,10 @@ class ReadOnlyLayersTests(WindowTest):
                 mock.patch("kiasecut.ui.window_numbers.QInputDialog.getText", lambda *_a, **_k: ("p", True)):
             win.layers.paramAdd.emit("text")
             pid = win.proj["compounds"]["comp"]["params"][0]["id"]
+            win.page_rules.allow(win.layer_param_bind)(pid, "content", ["d1"])
+            self.assertTrue(components.bound(win.container()))
+            win.layers.paramUnbind.emit([(cid, prop) for cid, got in components.bound(win.container()).items() for _p, prop in got])
+            self.assertFalse(components.bound(win.container()))
             win.layers.paramAction.emit("delete", pid)
         said.assert_not_called()
         self.assertEqual(win.proj["compounds"]["comp"]["params"], [])
@@ -745,6 +750,152 @@ class ReadOnlyLayersTests(WindowTest):
         done, _why = backtoclip.put(win, "plain", then, "防手震", lambda level: edit.set_param(level, "a1", "transform", "x", 0.5) or True, "", "")
         self.assertTrue(done)
         self.assertEqual(edit.find(win.container(), "a1")[1]["transform"]["x"], 0.5)
+
+    def timed(self, win):
+        return [c["id"] for t in win.proj["compounds"]["plain"]["tracks"] for c in t["clips"]]
+
+    def begin(self):
+        """The window on the 剪輯 page in the plain compound, with a folder for what is imported; what was asked to run behind it is
+        held in .waiting until finish()."""
+        win = self.window()
+        win.open_in_tab("plain")
+        self.waiting = []
+        for name, new in (("run_task", lambda _s, _what, fn, done, *_a: self.waiting.append((fn, done))), ("ensure_project", lambda _s: True)):
+            p = mock.patch.object(MainWindow, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+        return win
+
+    def finish(self):
+        for fn, done in self.waiting:
+            done(fn(lambda _p: None))
+        self.waiting.clear()
+
+    def picture(self, name="a.png"):
+        where = tempfile.mkdtemp(dir=HOME)
+        path = os.path.join(where, name)
+        im = QImage(20, 10, QImage.Format_ARGB32)
+        im.fill(QColor("red"))
+        im.save(path)
+        return path
+
+    # -- begun on the 剪輯 page, done on the 製圖 page ----------------------------------------------------
+    def test_files_being_imported_still_go_in(self):
+        for page, elsewhere in ((DRAW, None), (DRAW, "still"), (DRAW, "timeline"), (EDIT, None)):
+            with self.subTest(page=page, elsewhere=elsewhere):
+                win = self.begin()
+                had, others = len(self.timed(win)), json.dumps(win.proj["compounds"]["still"], default=str)
+                win.drop_files([self.picture()], None, ("", 0, False))
+                win.set_page(page)
+                if elsewhere:                                                  # (and something else opened meanwhile: not into that)
+                    win.open_in_tab(win.proj["active_timeline"] if elsewhere == "timeline" else elsewhere)
+                self.finish()
+                self.assertEqual(len(self.timed(win)), had + 1)
+                self.assertEqual(json.dumps(win.proj["compounds"]["still"], default=str), others)
+                self.assertEqual([c["id"] for c in win.proj["tracks"][1]["clips"]], ["u1", "u2", "u3", "u4"])
+
+    def test_a_drop_on_the_picture_moves_nothing_of_another_level(self):
+        win = self.begin()
+        win.preview_drop([], [self.picture()], 0.5, 0.5, "")
+        win.set_page(DRAW)
+        win.open_in_tab("still")
+        self.finish()
+        self.assertEqual({c["transform"]["x"] for t in win.proj["compounds"]["still"]["tracks"] for c in t["clips"]}, {0.0})
+
+    def test_a_model_being_read_still_goes_in(self):
+        win = self.begin()
+        had = len(self.timed(win))
+        with mock.patch("kiasecut.models.convert", return_value=("/x/m.kmodel", [1.0, 1.0, 1.0])):
+            win.import_models(["/x/m.obj"], "", 0)
+            win.set_page(DRAW)
+            self.finish()
+        self.assertEqual(len(self.timed(win)), had + 1)
+
+    def test_a_raw_photo_being_developed_still_goes_in(self):
+        win = self.begin()
+        path = os.path.join(tempfile.mkdtemp(dir=HOME), "a.dng")
+        with open(path, "wb"):
+            pass
+        clip = edit.find(win.container(), "a1")[1]
+        clip.update(type="image", media={"path": path, "width": 20, "height": 10, "raw": {"source": path, "settings": {}}})
+        new = {"path": path + "2", "width": 20, "height": 10, "raw": {"source": path, "settings": {"exposure": 1}}}
+        with mock.patch("kiasecut.raw.available", return_value=True), mock.patch("kiasecut.raw.media_of", return_value=new), \
+                mock.patch("kiasecut.ui.raw_dialog.RawDialog"), mock.patch("kiasecut.ui.closedwindows.answer", return_value={"exposure": 1}):
+            win.develop_raw("a1")
+            win.set_page(DRAW)
+            self.finish()
+        self.assertEqual(edit.find(win.proj["compounds"]["plain"], "a1")[1]["media"]["path"], path + "2")
+
+    def test_a_recording_still_goes_in(self):
+        win = self.begin()
+        win.proj["compounds"]["plain"]["tracks"].insert(0, {"id": "rec", "kind": "audio", "name": "A", "clips": []})
+        r = win.record
+        wav = os.path.join(tempfile.mkdtemp(dir=HOME), "r.wav")
+        with wave.open(wav, "wb") as fh:
+            fh.setparams((1, 2, 8000, 0, "NONE", ""))
+            fh.writeframes(bytes(32000))
+        r.start_us, r.root, r.loop = 0, win.root, None
+        win.set_page(DRAW)
+        with mock.patch.object(r.rec, "stop", return_value=[("rec", wav, 2 * S)]):
+            r.stop()
+        self.assertEqual([c["duration_us"] for c in win.proj["compounds"]["plain"]["tracks"][0]["clips"]], [2 * S])
+
+    def test_what_is_worked_out_behind_the_window_still_goes_in(self):
+        win = self.begin()
+        win.set_page(DRAW)
+        win.auto_subtitles.put("plain", [(0, S, "words")], None)
+        self.assertEqual(len(self.timed(win)), 4)
+        win.replace_fonts({"": "/f.ttf"})
+        with mock.patch.object(win.page_rules, "say_refused") as said, mock.patch("kiasecut.edit.replace_fonts") as fonts:
+            fonts.side_effect = lambda root, _swaps: edit.set_param(root["compounds"]["plain"], "a1", "transform", "x", 0.5) or 1
+            win.replace_fonts({"a": "b"})
+            plan = mock.MagicMock(up=[1], kept=[])
+            plan.__bool__.return_value = True
+            plan.apply.side_effect = lambda: edit.set_param(win.proj["compounds"]["plain"], "a1", "transform", "y", 0.5)
+            with mock.patch("kiasecut.upright.waiting", return_value=True), mock.patch("kiasecut.upright.plan", return_value=plan):
+                win.uprights.found()
+        said.assert_not_called()
+        tf = edit.find(win.proj["compounds"]["plain"], "a1")[1]["transform"]
+        self.assertEqual((tf["x"], tf["y"]), (0.5, 0.5))
+
+    def test_a_subject_being_cut_out_still_goes_in(self):
+        win = self.begin()
+        path = self.picture()
+        edit.find(win.container(), "a1")[1].update(type="image", media={"path": path, "width": 20, "height": 10})
+        win.timeline.set_selection({"a1"}, "a1")
+        with mock.patch("kiasecut.ui.main_window.matting_dialog.MattingDialog") as dlg, mock.patch("kiasecut.edit.set_mask_cut") as cut:
+            cut.side_effect = lambda level, cid, *_a: edit.set_param(level, cid, "transform", "x", 0.5) or True
+            win.do_ai_cut()
+            win.set_page(DRAW)
+            dlg.return_value.cutReady.connect.call_args[0][0]({"mode": "frame", "paths": [], "t_us": 0, "feather": 0})
+        self.assertEqual(edit.find(win.container(), "a1")[1]["transform"]["x"], 0.5)
+
+    def press(self, win, x, y, kind=QEvent.MouseButtonPress):
+        pv = win.preview
+        r = pv._rect()
+        at = QPointF(r.x() + x * r.width(), r.y() + y * r.height())
+        e = QMouseEvent(kind, at, at, Qt.LeftButton, Qt.NoButton if kind == QEvent.MouseButtonRelease else Qt.LeftButton, Qt.NoModifier)
+        (pv.mousePressEvent if kind == QEvent.MouseButtonPress else pv.mouseReleaseEvent)(e)
+
+    def test_a_path_half_drawn_is_kept(self):
+        for then in ("finish", "another tab"):
+            with self.subTest(then=then):
+                win = self.begin()
+                self.assertTrue(win.preview.pen_begin())
+                for x, y in ((0.2, 0.2), (0.8, 0.2)):
+                    self.press(win, x, y)
+                    self.press(win, x, y, QEvent.MouseButtonRelease)
+                win.set_page(DRAW)
+                self.assertIsNotNone(win.preview.pen)
+                self.press(win, 0.8, 0.8)                                      # (it goes on)
+                self.press(win, 0.8, 0.8, QEvent.MouseButtonRelease)
+                if then == "finish":
+                    win.select_tool()
+                else:
+                    win.open_in_tab(win.proj["active_timeline"])
+                self.assertIsNone(win.preview.pen)
+                made = [c for t in win.proj["compounds"]["plain"]["tracks"] for c in t["clips"] if (c.get("asset") or {}).get("family") == "path"]
+                self.assertEqual([len(c["asset"]["paths"][0]["nodes"]) for c in made], [3])
 
     def test_the_word_shows_and_goes(self):
         win = self.window()

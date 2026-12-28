@@ -407,10 +407,13 @@ class RecordControl(QObject):
         if not all(tid in here for tid, _, _ in kept):     # (its track went, or another level is open): kept in the library only
             win.statusBar().showMessage(tr("錄音已放進素材庫的「錄音」資料夾"), 6000)
             return
-        clips = win.apply_root("錄音", place)
-        if clips:
-            win._select_new(clips)
-            win.seek(round((start + max(d for _, _, d in kept)) / US * win.fps))   # (the playhead where the take ended)
+        with win.page_rules.allowed():                     # (it was begun where the track could be recorded on)
+            clips = win.apply_root("錄音", place)
+        if not clips:
+            win.statusBar().showMessage(tr("錄音已放進素材庫的「錄音」資料夾"), 6000)
+            return
+        win._select_new(clips)
+        win.seek(round((start + max(d for _, _, d in kept)) / US * win.fps))   # (the playhead where the take ended)
         win.statusBar().showMessage(tr("已錄下 {s:.1f} 秒").format(s=max(d for _, _, d in kept) / US), 4000)
 
     def _tick(self):

@@ -77,7 +77,7 @@ from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
-from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste, waitend
+from . import backtoclip, closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste, waitend
 from .. import cachelimit, pathfollow, upright
 from .. import vector
 from .node_editor import NodeEditor
@@ -518,9 +518,11 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.preview.selectionPicked.connect(lambda ids, primary: self.timeline.set_selection(ids, primary))
         self.preview.movesCommitted.connect(self.on_preview_moves)
         self.preview.guidesCommitted.connect(self.on_guides)
-        self.preview.penFinished.connect(self.on_pen_finished)
-        self.preview.penFinishedIn.connect(lambda paths, gid: self.add_path_clip(paths, "鋼筆路徑", into=gid))
-        self.preview.maskPathDrawn.connect(lambda cid, paths: self.apply("畫遮罩路徑", lambda lvl: edit.set_mask_path(lvl, cid, paths)))
+        let = self.page_rules.allow                      # (a path is only begun where it can be put in: may_draw)
+        self.preview.may_draw = lambda: not self.page_rules.refuse()
+        self.preview.penFinished.connect(let(self.on_pen_finished))
+        self.preview.penFinishedIn.connect(let(lambda paths, gid: self.add_path_clip(paths, "鋼筆路徑", into=gid)))
+        self.preview.maskPathDrawn.connect(let(lambda cid, paths: self.apply("畫遮罩路徑", lambda lvl: edit.set_mask_path(lvl, cid, paths))))
         self.preview.contextRequested.connect(self.preview_menu)
         self.preview.penToggled.connect(self.on_pen_toggled)
         self.preview.pencilToggled.connect(self.on_pencil_toggled)
@@ -2012,6 +2014,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self._update_timeline_tabs()
             return
         self.settle()                                    # (... and of the level it was typed in)
+        self.page_rules.tab_left()
         self.page_rules.forget()
         if not cur.startswith(BLANK_PREFIX) and not force:
             self.tl_views[cur] = self.level_view()
@@ -3265,13 +3268,13 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         settings = closedwindows.answer(dlg, lambda d: d.settings())
         if settings is None:
             return
-        folder = self.root or self.cache_dir()
+        folder, kid = self.root or self.cache_dir(), self.level_key()
         job = object()
         self.status.task(job, tr("沖洗 RAW"), 0.0)
 
         def done(media):
             self.status.task_done(job)
-            self.apply("RAW 沖洗", raw.set_raw, cid, media)
+            backtoclip.into(self, kid, "RAW 沖洗", lambda _root, level: raw.set_raw(level, cid, media))
 
         def failed(m):
             self.status.task_done(job)
@@ -3336,7 +3339,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             if done is not None:                                       # (the path is open for the pen: adjusting it by hand is next)
                 self.timeline.selected_id = cid
                 QTimer.singleShot(0, lambda: (self.mask_panel.set_mask_edit(True), self.preview.pen_edit_mask()))
-        dlg.cutReady.connect(cut)
+        dlg.cutReady.connect(self.page_rules.allow(cut))     # (it can be done long after: 在背景下載)
         dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
         dlg.exec()
         if not dlg.behind:                                             # (在背景下載: it deletes itself once that is done)

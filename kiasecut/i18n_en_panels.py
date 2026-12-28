@@ -617,6 +617,7 @@ TEXTS = {
     "轉回複合片段": "Back to compound",
     "轉為元件": "Turn into component",
     "只讀": "READ ONLY",
+    "素材匯入好了，放在「{name}」裡": "The files are imported and placed in \"{name}\"",
     "轉為靜態元件": "Turn into still component",
     "存到 Library…": "Save to Library…",
     "展開到時間線": "Expand onto timeline",
