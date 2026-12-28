@@ -43,7 +43,7 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*run)(v
 }
 """
 ENGINE = """
-import json, sys, time
+import ctypes as C, json, sys, time
 from kiasecut import engine
 eng = engine.Engine()
 start = eng.m.consumer_start
@@ -58,9 +58,16 @@ def late(cons):
     return failed
 
 
-eng.m.consumer_start = late
+def closed(cons):
+    held.append(count(cons))
+    close(cons)
+
+
+held, close, count = [], eng.m.consumer_close, eng.m.lib.mlt_properties_ref_count
+count.argtypes = [C.c_void_p]
+eng.m.consumer_start, eng.m.consumer_close = late, closed
 try:
-    print("SAID" + json.dumps(eng.export(sys.argv[1], sys.argv[2], {"in": 0, "out": 3}, lambda _said: None)))
+    print("SAID" + json.dumps(dict(eng.export(sys.argv[1], sys.argv[2], {"in": 0, "out": 3}, lambda _said: None), held=held[0])))
 except engine.Unfinished as exc:
     print("SAID" + json.dumps({"unfinished": str(exc)}))
 """
@@ -98,6 +105,10 @@ class Start(unittest.TestCase):
     def test_marked_as_running_after_its_end(self):
         self.assertIn("done", self.said(True))
         self.assertEqual(self.frames(), 4)
+
+    def test_its_threads_have_ended_when_it_is_closed(self):
+        """The frames read ahead hold on to it: with one of them left, closing it does nothing, and its threads draw on while the program ends."""
+        self.assertEqual(self.said(False)["held"], 1)
 
     def test_a_file_that_cannot_be_written_is_told(self):
         """(it was 'done', like one that was)"""

@@ -217,7 +217,8 @@ class Engine:
             time.sleep(0.25)
             emit({"progress": min(1.0, m.producer_position(self.producer) / span),
                   "elapsed": time.time() - t0})
-        m.consumer_close(cons)
+        m.consumer_stop(cons)                          # (the frames read ahead hold on to it: closed only, its threads went on drawing while
+        m.consumer_close(cons)                         #  the program ended, which crashed with a big picture)
         del listeners                                  # (kept till here: MLT calls them)
         if said["failed"]:
             raise Unfinished(out)
