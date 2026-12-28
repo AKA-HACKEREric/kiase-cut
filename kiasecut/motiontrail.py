@@ -108,11 +108,12 @@ class Trails:
             self.parts[cid, n] = rows
 
     def trim(self, ids, parts):
-        """Keep no more than KEPT frames; what is asked for now (parts of ids) stays."""
+        """Keep no more than KEPT frames; what is asked for now (parts of ids) stays. (Called where points() is read, not on the working
+        thread, which only adds: nothing goes between missing() and points().)"""
         over = len(self.parts) - KEPT // self.step
         if over > 0:
             mid = (parts[0] + parts[-1]) / 2
-            others = [key for key in self.parts if key[0] not in ids or key[1] not in parts]
+            others = [key for key in list(self.parts) if key[0] not in ids or key[1] not in parts]
             for key in sorted(others, key=lambda key: -abs(key[1] - mid))[:over]:
                 del self.parts[key]
 
@@ -191,7 +192,7 @@ def key_places(rows, times):
 
 def ticks(rows):
     """(n, 2) unit vectors across the way at each of rows (all of them places): from the frame before to the one after; where it stands
-    still, as at the nearest frame that moves."""
+    still, as at the nearest frame that moves. None when none does."""
     xy = rows[:, :2]
     way = np.empty_like(xy)
     way[1:-1] = xy[2:] - xy[:-2]
@@ -199,7 +200,7 @@ def ticks(rows):
     size = np.hypot(way[:, 0], way[:, 1])
     moving = np.flatnonzero(size > SAME_PX)
     if not len(moving):
-        return np.tile((0.0, 1.0), (len(xy), 1))
+        return None
     way = way[moving] / size[moving, None]
     i = np.arange(len(xy))
     after = np.minimum(np.searchsorted(moving, i), len(moving) - 1)

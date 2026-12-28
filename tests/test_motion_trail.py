@@ -21,12 +21,12 @@ os.environ.setdefault("KIASECUT_NO_WIKI_DEMOS", "1")
 from unittest import mock  # noqa: E402
 
 import numpy as np  # noqa: E402
-from PySide6.QtCore import QSettings  # noqa: E402
+from PySide6.QtCore import QPointF, QSettings  # noqa: E402
 from PySide6.QtGui import QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import assets, canvasgeo, curves, edit, layoutrun, lfo, library, motiontrail, parenting, pathfollow, project, render, workspace  # noqa: E402
-from kiasecut.ui import habits, settings_dialog  # noqa: E402
+from kiasecut.ui import habits, motion_trail, settings_dialog  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 S = 1_000_000
@@ -236,6 +236,11 @@ class Drawn(unittest.TestCase):
         seen = np.flatnonzero(~np.isnan(rows[:, 0]))
         self.assertEqual((seen[0], seen[-1]), (30, 59))
 
+    def test_a_hidden_track_has_none(self):
+        p = made(box("a", x=EASED))
+        p["tracks"][0]["hidden"] = True
+        self.assertIsNone(rows_of(view_of(p), "a"))
+
     def test_the_projects_frames_not_the_editors_finer_ones(self):
         v = view_of(made(box("a", x=EASED)))
         v["play_fps"], v["fps"] = 30, 120
@@ -280,6 +285,9 @@ class Dots(unittest.TestCase):
         self.assertAlmostEqual(x, a + (b - a) * (510_000 - 500_000) / (S / 30), delta=1e-6)
         self.assertAlmostEqual(self.at[1], 15.3)
 
+    def test_the_keys_of_a_place_in_a_layout(self):
+        self.assertEqual(motiontrail.key_times(box("a", lay_x=keys((0, 0.0), (S, 0.1)), lay_y=keys((5, 0.0)))), [0, 5, S])
+
     def test_out_of_the_window_there_is_none(self):
         rows = rows_of(view_of(made(box("a", x=EASED))), "a", 5, 20)
         self.assertEqual(motiontrail.key_places(rows, [0, S]), [])
@@ -297,6 +305,17 @@ class Dots(unittest.TestCase):
         self.assertTrue(np.allclose(np.hypot(*got.T), 1))
         self.assertTrue(np.allclose(np.abs(got[[0, 1, 2]]), (0, 1)))
         self.assertTrue(np.allclose(np.abs(got[5]), (1, 0)))
+        self.assertIsNone(motiontrail.ticks(rows[:2]))
+
+    def test_the_parts_join(self):
+        """Pieces of parts, made beside each other, are the way as it is made in one."""
+        times, rows = [0, 510_000, S], rows_of(view_of(made(box("a", x=keys((0, 0.0), (510_000, 0.4), (S, 0.0)), y=EASED))), "a")
+        whole = motion_trail.shape_of([motion_trail.Piece(0, rows, None, None, times, 1.0)], 0, 3, 28)
+        edges = range(0, len(rows), 15)
+        parts = [motion_trail.Piece(i, rows[i:i + 15], rows[i - 1:i] if i else None, rows[i + 15:i + 16] if i + 15 < len(rows) else None, times, 1.0)
+                 for i in edges]
+        self.assertEqual(motion_trail.shape_of(parts, 0, 3, 28), whole)
+        self.assertEqual((len(whole[0][0][1]), len(whole[1])), (26, 1))
 
 
 class Kept(unittest.TestCase):
@@ -514,11 +533,11 @@ class Window(unittest.TestCase):
 
     def test_an_error_is_said_and_not_tried_again(self):
         with mock.patch.object(motiontrail.Trails, "place", side_effect=RuntimeError("no")) as place, \
-                mock.patch("traceback.print_exc") as said:
+                mock.patch("traceback.print_exception") as said, mock.patch("kiasecut.crashreport.write_exception") as kept:
             self.select("a")
             for f in (40, 41, 100):
                 self.go(f)
-        self.assertEqual((place.call_count, said.call_count, self.trail.shapes), (1, 1, {}))
+        self.assertEqual((place.call_count, said.call_count, kept.call_count, self.trail.shapes), (1, 1, 1, {}))
 
     def test_it_slides_along_as_it_plays(self):
         self.go(300)
@@ -535,6 +554,18 @@ class Window(unittest.TestCase):
         self.assertIs(self.trail.trails, trails)
         self.assertLessEqual(trails.worked - before, moved + 2 * trails.step)
         self.assertEqual(self.line("a")[0].size(), 181)
+
+    def test_after_an_error_the_way_from_before_does_not_stay(self):
+        self.go(45)
+        self.select("a")
+        self.assertIn("a", self.trail.shapes)
+        with mock.patch.object(motiontrail.Trails, "place", side_effect=RuntimeError("no")), mock.patch("traceback.print_exception"):
+            self.win.apply("x", lambda level: edit.set_param(level, "a", "transform", "y", 0.25))
+            self.addCleanup(self.win.do_undo)
+            self.settle()
+            self.assertEqual(self.trail.shapes, {})
+            with_, without = self.bare()
+            self.assertEqual(with_, without)
 
     def bare(self):
         """The preview's picture with and without the hook."""
@@ -557,10 +588,132 @@ class Window(unittest.TestCase):
         self.assertAlmostEqual(self.line("a")[1][0].length() / pv._k(), size, delta=1e-6)       # (a tick is as long on the screen)
         with_, without = self.bare()
         self.assertNotEqual(with_, without)
-        for name, value in (("show_guides", False), ("mask_mode", True), ("interactive", False)):
-            with mock.patch.object(pv, name, value):
+        for name, value in (("show_guides", False), ("mask_mode", True), ("interactive", False), ("pen", {"edit": None})):
+            with mock.patch.object(pv, name, value), mock.patch.object(pv, "paint_pen", lambda *a: None), \
+                    mock.patch.object(pv, "update_penbar", None, create=True):
                 with_, without = self.bare()
                 self.assertEqual(with_, without, name)
+
+    def drawn(self):
+        """changed(x, y): whether the way changes the preview's picture at widget point x, y."""
+        with_, without = self.bare()
+        dpr = with_.devicePixelRatio()
+        return lambda x, y: with_.pixel(int(x * dpr), int(y * dpr)) != without.pixel(int(x * dpr), int(y * dpr))
+
+    def along_a_line(self, *more):
+        """Clip a goes straight across in its first second, high over the others, and rests there; the preview's points of frames 0 - 24."""
+        def prep(level):
+            tf = edit.find(level, "a")[1]["transform"]
+            tf.update(x=keys((0, -0.8), *more, (S, 0.8)), y=0.7)
+        self.win.apply("x", prep)
+        self.addCleanup(self.win.do_undo)
+        self.settle()
+        self.go(60)
+        self.select("a")
+        pv = self.win.preview
+        line, _across, _dots = self.line("a")
+        return [pv.canvas_to_widget(line.at(i).x(), line.at(i).y()) for i in range(25)]
+
+    def test_a_tick_at_every_frame_in_the_picture(self):
+        at = self.along_a_line()
+        changed = self.drawn()
+        gap = at[1].x() - at[0].x()
+        self.assertGreater(gap, 8)
+        for y in (-2, 2):                                              # (2 px off the line: only the ticks reach there)
+            row = [changed(x, at[0].y() + y) for x in range(int(at[1].x() - gap / 2), int(at[24].x() + gap / 2))]
+            starts = [i for i, on in enumerate(row) if on and (i == 0 or not row[i - 1])]
+            self.assertEqual(len(starts), 24)
+            for i, start in enumerate(starts):
+                self.assertLess(abs(int(at[1].x() - gap / 2) + start + 0.5 - at[i + 1].x()), 1.6)
+        self.assertFalse(any(changed(q.x(), q.y() + 5) for q in at[1:]))      # (and no further)
+
+    def test_a_dot_at_every_key_in_the_picture(self):
+        at = self.along_a_line((S // 2, 0.0))
+        changed = self.drawn()
+        dots = [i for i, q in enumerate(at) if all(changed(q.x() + dx, q.y() + dy) for dx in (-1.6, 1.6) for dy in (-1.6, 1.6))]
+        self.assertEqual(dots, [0, 15])                                # (a tick is 1 px wide: it does not reach the corners)
+
+    def test_the_preview_paints_itself_when_it_is_worked_out(self):
+        go_on, was = threading.Event(), motiontrail.Trails.fill
+        painted, paint = [], self.trail.paint
+        with mock.patch.object(motiontrail.Trails, "fill", lambda me, ids, n: go_on.wait(20) and was(me, ids, n)), \
+                mock.patch.object(self.win.preview, "paint_over", lambda p: (paint(p), painted.append(bool(self.trail.shapes)))):
+            self.win.timeline.set_selection({"a"}, "a")
+            self.wait(0.5)                                             # (whatever else paints it is over)
+            self.assertNotIn(True, painted)
+            n = len(painted)
+            go_on.set()
+            end = time.monotonic() + 10
+            while len(painted) == n and time.monotonic() < end:        # (nobody asks it to: no grab, no update)
+                self.wait(0.02)
+        self.assertEqual(painted[n:n + 1], [True])
+
+    def test_painted_again_nothing_is_made_again(self):
+        self.go(300)
+        self.select("a", "b")
+        pv, trail = self.win.preview, self.trail
+        self.addCleanup(pv.view_fit)
+        with mock.patch.object(motion_trail, "Piece", wraps=motion_trail.Piece) as piece, \
+                mock.patch.object(motion_trail, "shape_of", wraps=motion_trail.shape_of) as shape, \
+                mock.patch.object(trail, "_draw", wraps=trail._draw) as draw:
+            def count():
+                got = piece.call_count, shape.call_count, draw.call_count
+                for m in (piece, shape, draw):
+                    m.reset_mock()
+                return got
+            for _ in range(10):
+                pv.grab()
+            self.assertEqual(count(), (0, 0, 0))
+            pv.pan += QPointF(15, 0)                                   # (moved: only its picture)
+            pv.grab()
+            pv.grab()
+            self.assertEqual(count(), (0, 0, 1))
+            self.go(301)                                               # (the next frame: the window slides, once)
+            self.assertEqual(count()[:2], (0, 2))
+            for f in range(302, 317):                                  # (half a second on: the part that comes in, for each of the two,
+                self.go(f)                                             #  and the one before it, whose neighbour is there now)
+            self.assertLessEqual(count()[0], 2 * 2)
+            pv.zoom_to(2.0)                                            # (the ticks are as long on the screen: all of them)
+            self.settle()
+            pieces, shapes, _drawn = count()
+            self.assertGreaterEqual(pieces, 2 * 13)
+            self.assertGreaterEqual(shapes, 2)
+            pv.grab()
+            self.assertEqual(count(), (0, 0, 0))
+
+    def test_the_picture_is_of_the_way_there_is_now(self):
+        self.go(300)
+        self.select("a")
+        pv, trail = self.win.preview, self.trail
+        for change in (lambda: self.go(330), lambda: self.win.apply("x", lambda level: edit.set_param(level, "a", "transform", "y", 0.25))):
+            before = trail.picture
+            change()
+            self.settle()
+            img, at = trail.picture
+            now, there = trail._draw([trail.shapes["a"]], pv.canvas_rect(), pv.devicePixelRatioF())
+            self.assertEqual((img, at), (now, there))
+            self.assertNotEqual((img, at), before)
+        self.win.do_undo()
+
+    def test_the_ticks_where_two_parts_meet(self):
+        self.win.apply("x", lambda level: edit.find(level, "a")[1]["transform"].update(y=EASED))
+        self.addCleanup(self.win.do_undo)
+        self.go(20)
+        self.select("a")
+        trails = self.trail.trails
+        whole = motion_trail.Piece(0, trails.points("a", 0, 110), None, None, (), self.win.preview._k())
+        across = self.line("a")[1]
+        self.assertEqual(across[:31], whole.across[:31])
+
+    def test_a_screen_of_two_px_to_one(self):
+        self.go(45)
+        self.select("a")
+        pv = self.win.preview
+        one, two = (self.trail._draw([self.trail.shapes["a"]], pv.canvas_rect(), dpr) for dpr in (1.0, 2.0))
+        self.assertEqual(two[0].devicePixelRatio(), 2.0)
+        size = two[0].deviceIndependentSize()
+        self.assertLess(abs(size.width() - one[0].width()) + abs(size.height() - one[0].height()), 4)
+        self.assertLess((two[1] - one[1]).manhattanLength(), 1.01)
 
     def test_what_is_off_the_canvas_is_drawn(self):
         self.win.apply("x", lambda level: edit.find(level, "a")[1]["transform"].update(x=keys((0, -3.0), (S, 0.0))))
@@ -609,6 +762,38 @@ class Window(unittest.TestCase):
         self.assertEqual(self.win.preview.image(), shown)
         v = self.win.snapshot()
         self.assertEqual(render.Renderer(None).render(v, 45, W, H), plain)
+
+
+class Jobs(unittest.TestCase):
+    """What the scopes and this share (ui/newestjob.py)."""
+
+    def test_only_the_newest_waits_and_it_is_busy_until_done(self):
+        from kiasecut.ui import newestjob
+        begun, go_on, did = threading.Event(), threading.Event(), []
+
+        class Job(newestjob.NewestJob):
+            def work(self, n):
+                did.append(n)
+                begun.set()
+                go_on.wait(20)
+        with mock.patch.object(newestjob, "IDLE_S", 0.05):
+            job = Job()
+            self.assertTrue(job.idle())
+            job.submit(1)
+            self.assertTrue(begun.wait(20))
+            self.assertFalse(job.idle())
+            for n in (2, 3, 4):
+                job.submit(n)
+            thread = job.runner
+            go_on.set()
+            thread.join(20)
+            self.assertFalse(thread.is_alive())                        # (nothing to do: it ends)
+            self.assertEqual((did, job.idle(), job.runner), ([1, 4], True, None))
+            job.submit(5)
+            end = time.monotonic() + 20
+            while len(did) < 3 and time.monotonic() < end:
+                time.sleep(0.005)
+            self.assertEqual(did, [1, 4, 5])
 
 
 class Elsewhere(unittest.TestCase):
