@@ -255,7 +255,11 @@ class Session(QObject):
                     # (made before stills were one frame from the start: what did not show in it goes on not showing)
                     edit.still_frame(root, level["tracks"], 0, (level.get("width") or 1920, level.get("height") or 1080), keep=True)
                 out = inner(root, *a)
-                edit.flatten_static(self.container(root), self._proj["fps"])
+                try:
+                    level = self.container(root)
+                except (edit.EditError, KeyError):       # (the edit removed it: keep_level goes back up)
+                    return out
+                edit.flatten_static(level, self._proj["fps"])
                 return out
         result = self.history.do(label, fn, *args, merge=merge)
         self.live = None
