@@ -430,6 +430,22 @@ class ComponentTests(WindowTest):
         win.compounds._item_actions(menu, ("def", "still"))
         self.assertIn("轉為元件", [a.text() for a in menu.actions()])
 
+    def test_parameters_are_shown_for_components_only(self):
+        win = self.window()
+        tl = win.proj["active_timeline"]
+        for ref, beside_timeline, beside_layers in ((tl, False, False), ("plain", False, False), ("still", False, False),
+                                                    ("comp", True, False), ("stillcomp", False, True), ("plain", False, False)):
+            win.open_in_tab(ref)
+            run_for()
+            self.assertEqual((win.tl_params.isVisible(), win.layers.params_box.isVisible()), (beside_timeline, beside_layers), ref)
+        self.assertFalse(win.panels.docks["rack"].user_closed)                 # (全局參數架 is the project's: always there)
+        win.apply_root("轉為元件", edit.make_component, "plain")
+        run_for()
+        self.assertTrue(win.tl_params.isVisible())
+        win.do_undo()
+        run_for()
+        self.assertFalse(win.tl_params.isVisible())
+
 
 if __name__ == "__main__":
     unittest.main()

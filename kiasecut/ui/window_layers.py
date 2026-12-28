@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QApplication
 
-from .. import assets, curves, edit, fonts, gpu, library, project, render, textpresets, userlib
+from .. import assets, components, curves, edit, fonts, gpu, library, project, render, textpresets, userlib
 from ..i18n import tr
 from . import habits, pentool
 from .compounds import PREFIX as COMPOUND_PREFIX
@@ -83,7 +83,7 @@ class LayersWindow:
         static = self.editing_static()
         kid = self.open_kid()
         comp = self.proj["compounds"].get(kid) if kid and self.proj else None
-        live = comp is not None and not static               # (a plain compound too: a parameter added there makes it a component)
+        live = components.is_component(comp) and not static  # (only a component has parameters; a static one's are beside its layers)
         self.tl_params.setVisible(live)
         if live:
             self.tl_params.set_component(comp)
