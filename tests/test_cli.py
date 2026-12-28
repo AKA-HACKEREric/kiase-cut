@@ -114,7 +114,6 @@ class CliTests(unittest.TestCase):
         with open(self.path, "rb") as fh:
             self.assertEqual(fh.read(), before)
 
-    @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
     def with_pictures(self, *tracks):
         """The project with [(track's name, picture file, start, more of the track)] under its text."""
         p = project.load(self.path)
@@ -162,6 +161,52 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertNotIn("bad.png", text)
 
+    def component(self, *shown):
+        """A component whose picture cannot be read, on the timeline once for each of shown: its own value of the picture (None: it has none)."""
+        bad = self.picture("bad.png", whole=False)
+        p = project.load(self.path)
+        p["tracks"][:0] = [{"id": "x", "kind": "video", "name": "圖", "clips": [
+            {"id": "xc", "type": "image", "name": "x", "start_us": 0, "duration_us": S, "source_start_us": 0,
+             "media": {"path": bad, "width": 160, "height": 90}, "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}]}]
+        inst = edit.make_compound(p, p, ["xc"], 0, component=True)
+        pid = edit.add_param(p, inst["compound_id"], "image", "圖", [("xc", "source")])["id"]
+        track = next(t for t in p["tracks"] if any(c["id"] == inst["id"] for c in t["clips"]))
+        track["clips"] = [dict(inst, id=f"i{i}", start_us=i * S, params={} if own is None else {pid: own}) for i, own in enumerate(shown)]
+        project.refresh_duration(p)
+        project.save(p, self.path)
+        return bad
+
+    def corners(self, name):
+        return [Image.open(os.path.join(self.dir, name, n)).convert("RGBA").getpixel((2, 2)) for n in self.frames(name)]
+
+    @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
+    def test_a_component_s_broken_picture_that_a_clip_replaces_does_not_matter(self):
+        self.component(self.picture("good.png"))
+        for more in ((), ("--allow-errors",)):
+            with self.subTest(more):
+                code, text = self.render("seq", "-f", "png_seq", *more)
+                self.assertEqual(code, 0, text)
+                self.assertNotIn("bad.png", text)
+                self.assertEqual({px[:3] for px in self.corners("seq")[:10]}, {(0, 0, 230)})
+
+    @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
+    def test_only_the_clips_that_show_a_component_s_broken_picture_are_empty(self):
+        """0 - 1 s a picture of its own, 1 - 2 s the component's, 2 - 3 s its own in the second half."""
+        good = self.picture("good.png")
+        bad = self.component(good, None, {"keys": [[0, "", 0, 0, 0, 0], [S // 2, good, 0, 0, 0, 0]]})
+        code, text = self.render("seq", "-f", "png_seq")
+        self.assertEqual(code, 1, text)
+        self.assertNotIn(" 0.000s", text)
+        self.assertIn(" 1.000s – 2.000s", text)
+        self.assertIn(" 2.000s – 2.500s", text)
+        code, text = self.render("seq", "-f", "png_seq", "--allow-errors")
+        self.assertEqual(code, 0, text)
+        self.assertIn(bad, text)
+        got = self.corners("seq")
+        self.assertEqual({px[:3] for px in got[:10] + got[25:]}, {(0, 0, 230)})
+        self.assertTrue(all(px[3] == 0 or px[:3] == (0, 0, 0) for px in got[10:25]), got[10:25])
+
+    @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
     def test_missing_media_keeps_the_old_output(self):
         p = project.load(self.path)
         p["tracks"][0]["clips"].append({"id": "gone", "type": "image", "name": "gone", "start_us": 3 * S,

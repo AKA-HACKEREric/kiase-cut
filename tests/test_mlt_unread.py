@@ -264,6 +264,32 @@ class Used(unittest.TestCase):
         # (one that plays at another speed: its time is not the timeline's, so all it holds counts for as long as it shows)
         self.assertEqual([u[:4] for u in self.uses(track("out", compound("k", inner, speed=2.0)))], [("a.png", "out ▸ in", 0, 10), ("b.png", "out ▸ in", 0, 10)])
 
+    def component(self, cid, params, *tracks, binds, **more):
+        """Compound clip cid as a component whose parameters are binds {id: (kind, layer, prop)}, with values of its own."""
+        c = compound(cid, *tracks, params=params, **more)
+        c["compound"].update(component=True, params=[{"id": pid, "name": pid, "kind": kind, "binds": [[layer, prop]]} for pid, (kind, layer, prop) in binds.items()])
+        return c
+
+    def test_what_a_clip_puts_into_its_component(self):
+        """Its own picture, one it does not show, one handed on to a component inside: as drawn, not as the component has it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            new = f"{tmp}/new.png"
+            Image.new("RGB", (32, 18)).save(new)
+            layer, binds = track("in", clip("a", "a.png")), {"pic": ("image", "a", "source"), "eye": ("visible", "a", "visible")}
+            paths = lambda c, **frames: [u[:1] + u[2:4] for u in self.uses(track("out", c), **frames)]
+            at = lambda *keys: {"keys": [[int(t * files.S), v, 0, 0, 0, 0] for t, v in keys]}
+            self.assertEqual(paths(self.component("k", {}, layer, binds=binds)), [("a.png", 0, 10)])
+            self.assertEqual(paths(self.component("k", {"pic": new}, layer, binds=binds)), [(new, 0, 10)])
+            self.assertEqual(paths(self.component("k", {"eye": False}, layer, binds=binds)), [])
+            self.assertEqual(paths(self.component("k", {"eye": at((0, True), (0.3, False), (0.6, True))}, layer, binds=binds)), [("a.png", 0, 3), ("a.png", 6, 10)])
+            swapped = {"pic": at((0, ""), (0.5, new))}
+            self.assertEqual(paths(self.component("k", swapped, layer, binds=binds)), [("a.png", 0, 5), (new, 5, 10)])
+            self.assertEqual(paths(self.component("k", swapped, layer, binds=binds), first=6), [(new, 6, 10)])
+            # (inside one at another speed the time is not the timeline's: each of its pictures counts)
+            self.assertEqual(paths(compound("fast", track("mid", self.component("k", swapped, layer, binds=binds)), speed=2.0)), [("a.png", 0, 10), (new, 0, 10)])
+            outer = self.component("o", {"top": new}, track("mid", self.component("k", {}, layer, binds=binds)), binds={"top": ("image", "k", "inst:image:pic")})
+            self.assertEqual(paths(outer), [(new, 0, 10)])
+
     def test_left_out_everywhere(self):
         p = project_of(track("t", clip("a", "a.png"), clip("b", "b.png", start=files.S)), track("u", compound("k", track("in", clip("c", "a.png")))))
         unread.leave_out(p, ["a.png"])

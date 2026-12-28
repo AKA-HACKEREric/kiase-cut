@@ -6,7 +6,7 @@ sounds counts: a broken file on a hidden or 參考 track, or outside the frames 
 import collections
 import os
 
-from . import project, svgimage, upright
+from . import assets, components, curves, project, svgimage, upright
 from .i18n import tr
 
 US = 1_000_000
@@ -28,6 +28,43 @@ def file_of(c):
     return (c.get("media") or {}).get("path") or None
 
 
+def _own(c):
+    """The values of its own with which clip c picks the files its component shows: pictures, what is visible, the variant."""
+    comp = components.of_clip(c)
+    if comp is None:
+        return {}
+    kinds = {p["id"]: p["kind"] for p in components.params(comp)}
+    return {pid: v for pid, v in (c.get("params") or {}).items() if pid == components.VARIANT or kinds.get(pid) in ("image", "visible")}
+
+
+def _contents(c, time, a, b, still):
+    """[(tracks, first, end)] of what compound clip c shows from frame a to b, as the renderer has it: a component with the clip's own
+    pictures in it. time(frame): the time in the clip."""
+    own = _own(c)
+    if not own:
+        return [(c["compound"]["tracks"], a, b)]
+    c, made = dict(c, params=own, places={}), {}
+
+    def at(t):
+        key = tuple(curves.value(v, t) for v in own.values())
+        if key not in made:
+            made[key] = components._content(c, t)["tracks"]
+        return made[key]
+    moving = [v for v in own.values() if curves.is_animated(v)]
+    if not moving:
+        return [(at(0), a, b)]
+    if still:
+        return [(tracks, a, b) for tracks in {id(x): x for x in (at(k[0]) for v in moving for k in v["keys"])}.values()]
+    out = []
+    for f in range(a, b):                                            # (they hold until the next keyframe, and can repeat)
+        tracks = at(time(f))
+        if out and out[-1][0] is tracks:
+            out[-1][2] = f + 1
+        else:
+            out.append([tracks, f, f + 1])
+    return out
+
+
 def uses(proj, fps, first, last):
     """[Use] of frames first..last of the project exported at fps, compounds and groups looked into."""
     out = []
@@ -47,10 +84,12 @@ def uses(proj, fps, first, last):
                 if b <= a:
                     continue
                 where = inside + [tr_.get("name") or tr_["kind"]]
-                kids = c.get("tracks") if project.is_group(c) else (c.get("compound") or {}).get("tracks") if c["type"] == "compound" else None
-                if kids:
+                compound = c["type"] == "compound" and c.get("compound")
+                if compound or project.is_group(c):
                     stands = still or project.speed(c) != 1.0 or bool(c.get("speed_curve")) or project.frozen(c) is not None or project.is_static(c)
-                    walk(kids, s - (c.get("source_start_us") or 0), a, b, see, hear, where, stands)
+                    shown_ = _contents(c, lambda f: int(round(f * US / fps)) - s, a, b, still) if compound else [(c["tracks"], a, b)]
+                    for kids, x, y in shown_:
+                        walk(kids, s - (c.get("source_start_us") or 0), x, y, see, hear, where, stands)
                     continue
                 path = file_of(c)
                 if path and {"image": see, "audio": hear}.get(c["type"], True):
@@ -60,18 +99,32 @@ def uses(proj, fps, first, last):
 
 
 def leave_out(proj, paths):
-    """Take the clips made of these files out of proj (an export's own copy): nothing is where they were."""
+    """Take the clips made of these files out of proj (an export's own copy): nothing is where they were. A layer whose picture clips give
+    their component a picture for stays, with nothing in it: theirs is still put into it."""
     paths = set(paths)
+    swapped = any(_own(c) for c in project.all_clips(proj))          # (none in an export through MLT: renderexport.needs_renderer)
 
-    def strip(tracks):
+    def strip(tracks, given=(), size=None):
         for t in tracks:
-            t["clips"] = [c for c in t["clips"] if file_of(c) not in paths]
+            clips = []
             for c in t["clips"]:
-                strip(c.get("tracks") or ())
-                strip((c.get("compound") or {}).get("tracks") or ())
+                if file_of(c) not in paths:
+                    clips.append(c)
+                elif c["id"] in given:
+                    w, h = project.picture_size(c, *size)
+                    clips.append(dict(c, asset=assets.normalize({"family": "empty", "w": w, "h": h})))
+            t["clips"] = clips
+            for c in clips:
+                strip(c.get("tracks") or (), given, size)
+                for comp in [c.get("compound"), *(c.get("variant_comps") or {}).values()]:
+                    inside(comp or {})
+
+    def inside(comp):
+        given = {cid for cid, binds in components.bound(comp).items() if swapped and any(prop == "source" for _p, prop in binds)}
+        strip(comp.get("tracks") or (), given, (comp.get("width") or proj["width"], comp.get("height") or proj["height"]))
     strip(proj["tracks"])
     for comp in (proj.get("compounds") or {}).values():
-        strip(comp["tracks"])
+        inside(comp)
 
 
 def lines(found, stamp):
