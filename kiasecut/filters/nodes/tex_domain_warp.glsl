@@ -78,7 +78,7 @@ vec4 effect(vec2 uv) {
     float z = num(has_input_in_evolution(), input_in_evolution(uv), evolution);
     vec2 p = vector_in(uv).xy * sc + offset;
     vec2 w = vec2(0.0), first = vec2(0.0);
-    for (int i = 0; i < passes; i++) {
+    for (int i = 0; i < min(passes, 3); i++) {
         vec2 q = p + k * w;
         float lay = min(detail, 2.0);       // (the push is smoother than the picture: fine detail in it would only tear the picture up)
         w = vec2(fbm(q + vec2(1.7, 9.2) * float(i + 1), z, seed + 101 + i * 2, lay), fbm(q + vec2(8.3, 2.8) * float(i + 1), z, seed + 102 + i * 2, lay));
