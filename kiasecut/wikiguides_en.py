@@ -34,7 +34,7 @@ GUIDES_EDIT = {
 <li>A panel's ✕ closes it; the Window menu lists every panel, ticked when open, and reopens closed ones.</li>
 </ul>
 <h3>Layouts</h3>
-<p>How the panels are arranged is a <b>layout</b>, picked under Window ▸ Layouts. Each layout keeps the arrangement you left it in, so switching away and back finds it as you arranged it.</p>
+<p>How the panels are arranged is a <b>layout</b>, picked under Window ▸ Layouts. Each layout keeps the arrangement you left it in, so switching away and back finds it as you arranged it. The Edit and Design pages have layouts of their own: one can be picked only on the page it was saved on.</p>
 <ul>
 <li>Window ▸ Save as new layout…: keeps the arrangement as a layout with a name.</li>
 <li>Window ▸ Save current layout: overwrites your own layout (a built-in one is saved as a new one instead).</li>

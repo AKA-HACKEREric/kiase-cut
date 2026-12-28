@@ -43,7 +43,7 @@ GUIDES_MID = {
 </ul>
 <p>Double-click a still clip to edit it. The timeline's place then shows a <b>list of layers</b> (on the Design page, the Layers panel): each clip is a layer, the top one in front; drag to reorder, hide or lock them. Esc goes back out.</p>
 <h3>The Design page</h3>
-<p>Switch to Design at the bottom middle of the window: the preview gets big, with the tool bar, layers and properties beside it. Whatever is open shows as layers: a still clip can be edited in the Layers panel; of a timeline, a compound or a component it only lists the layers at the first frame, where you can select one to see its properties - to change it, go back to Edit. The Compound panel on this page lists still clips and still components only. Switching back to Edit puts the panels back as they were.</p>
+<p>Switch to Design at the bottom middle of the window: the preview gets big, with the tool bar, layers and properties beside it. Whatever is open shows as layers: a still clip can be edited in the Layers panel; a timeline, a compound or a component can only be looked at, with the layers that are not at the playhead dimmed. Select a layer to see its properties; anything that would change it shows READ ONLY - to change it, go back to Edit (a component's parameters can be changed here). The Compound panel on this page lists still clips and still components only. Switching back to Edit puts the panels back as they were.</p>
 <p>The tool bar, from the top:</p>
 <ul>
 <li><b>Select</b> ({{key:preview.select|V}}): select, move, scale and turn layers in the preview; it also ends pen and mask editing.</li>
