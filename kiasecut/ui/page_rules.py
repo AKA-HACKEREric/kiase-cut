@@ -120,6 +120,8 @@ class PageRules:
     def page_changed(self):
         """The 製圖 page was opened or left (or the window is new)."""
         self.win.compounds.set_pictures_only(self.drawing())
+        if self.win.blank_tab:
+            self.win._refresh_blank_page()
 
     # -- layouts ------------------------------------------------------------------------------------
     # A layout is one page's: the 製圖 page's are offered and put up there only, the 剪輯 page's on that one. A layout file says which

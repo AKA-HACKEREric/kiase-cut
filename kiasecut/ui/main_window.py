@@ -1898,13 +1898,14 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.blank_list.clear()
         if not self.proj:
             return
-        for k, tl in project.timelines(self.proj):
+        still = self.page_rules.drawing()                # (the 製圖 page: only pictures are opened there)
+        for k, tl in () if still else project.timelines(self.proj):
             it = QListWidgetItem("🎬 " + (tl.get("name") or tr("時間線")))
             it.setData(Qt.UserRole, k)
             self.blank_list.addItem(it)
         hidden = project.group_compounds(self.proj)
         comps = sorted(((k, v) for k, v in (self.proj.get("compounds") or {}).items()
-                        if k not in hidden and not v.get("fit")),
+                        if k not in hidden and not v.get("fit") and (v.get("static") or not still)),
                        key=lambda kv: kv[1].get("name") or "")
         for k, comp in comps:
             prefix = components.ICON + " " if components.is_component(comp) else "◧ " if comp.get("static") else "▣ "

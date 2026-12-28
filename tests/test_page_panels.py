@@ -798,6 +798,16 @@ class ReadOnlyLayersTests(WindowTest):
         self.assertLess(looked.__getitem__.call_count, 10)                     # (nor is any layer looked at)
         self.assertEqual(rows, [lp.list.itemWidget(lp.list.item(i)) for i in range(lp.list.count())])
 
+    def test_the_blank_tab_offers_pictures_only(self):
+        win = self.window()
+        listed = lambda: [win.blank_list.item(i).data(Qt.UserRole) for i in range(win.blank_list.count())]
+        win.add_blank_tab()
+        self.assertEqual(set(listed()), {win.proj["active_timeline"], "plain", "still", "comp", "stillcomp"})
+        win.set_page(DRAW)
+        self.assertEqual(set(listed()), {"still", "stillcomp"})
+        win.set_page(EDIT)
+        self.assertEqual(len(listed()), 5)
+
     def test_a_layer_picked_there_shows_its_properties(self):
         win = self.window()
         win.set_page(DRAW)
