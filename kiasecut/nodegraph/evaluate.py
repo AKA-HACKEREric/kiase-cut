@@ -958,6 +958,18 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
         tex, owner = made[f] if f in made else (empty(), None)
         put(n, tex, owner, o)
 
+    def spread(f):
+        """A new picture of the full size of the number that was drawn as one pixel for f, the same kind of floats; None when f's
+        picture is no such pixel (its size says: a 繞線 or a muted node hands one on too) or that could not be drawn."""
+        tex = made[f][0] if f in made else None
+        if tex is None or tex is src_tex or tex.size != (1, 1) or (w, h) == (1, 1):
+            return None
+        dest = alloc(w, h, tex.dtype)
+        if _run(eng, fx.get(OVERSCAN_OUT), {}, tex, w, h, [(0, dest)], time, prog, frame, unit, None, None, errors):
+            return dest
+        free(dest)
+        return None
+
     def filter_node(n, node):
         d = fx.for_node(node)
         main = feed.get((n, "src"))
@@ -988,13 +1000,14 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
             dests = [surface(n) for _ in wanted]
             if not _run(eng, d, vals, take(n, "src") or empty(), w, h, [(k, dest) for (k, _o), dest in zip(wanted, dests)], time,
                         prog, frame, unit, srcs, ins, errors, src_on=take(n, "src") is not None):
-                for dest, (_k, o) in zip(dests, wanted):
-                    if main in made and main[0] in single and n not in single and \
-                            _run(eng, fx.get(OVERSCAN_OUT), {}, made[main][0], w, h, [(0, dest)], time, prog, frame, unit, None, None, errors):
-                        put(n, dest.tex, dest, o)                     # (the number it was given goes on - as a whole picture: it may be the result)
-                        continue
+                for dest in dests:
                     free(dest)
-                    alias(n, main, o)
+                whole = spread(main) if n not in single else None     # (the picture it was given goes on - a number as a whole one: this may be the result)
+                for _k, o in wanted:
+                    if whole is None:
+                        alias(n, main, o)
+                    else:
+                        put(n, whole.tex, whole, o)
             else:                                                 # (one run for all of them: see Engine.run_outputs)
                 for dest, (_k, o) in zip(dests, wanted):
                     put(n, dest.tex, None if keep(n, o, dest) else dest, o)

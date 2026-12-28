@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from kiasecut import edit, fuse, fx, glrender, nodegraph as ng, project, render, renderexport  # noqa: E402
 from kiaselive import show  # noqa: E402
 from test_compound_mask import HAVE_GL  # noqa: E402
-from test_even_numbers import scene  # noqa: E402
+from test_even_numbers import before_a_broken_one, scene  # noqa: E402
 from test_svg_out import H, W, shape  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -76,13 +76,13 @@ class Rendered(unittest.TestCase):
         for i, (a, b) in enumerate(zip(old, new)):
             self.assertTrue(np.array_equal(a, b), f"picture {i}: {int((a != b).sum()) if a.shape == b.shape else (a.shape, b.shape)}")
 
-    def rendered(self, make, view, sizes=SIZES, **kw):
+    def rendered(self, make, view, sizes=SIZES, fails=False, **kw):
         """The pictures of some moments by a renderer of its own (its cache starts empty and goes from one to the next)."""
         def draw():
             r = make()
             try:
                 out = [pixels(r.render(view, f, w, h, alpha=True, **kw)) for w, h in sizes for f in FRAMES]
-                self.assertEqual(r.errors, [])
+                self.assertEqual(bool(r.errors), fails, r.errors)
                 return out
             finally:
                 r.close()
@@ -131,6 +131,17 @@ class Rendered(unittest.TestCase):
             view = project.link(json.loads(project.dumps(project.link(project_of(overscan)[0]))))
             with self.subTest(overscan=overscan):
                 self.twice(self.rendered(render.Renderer, view, SIZES[:2]))
+
+    def test_a_filter_that_does_not_compile(self):
+        """The number it was given covers the whole picture still (the CPU renderer reads the effect's picture back as it is)."""
+        for make in ([glrender.make] if HAVE_GL else []) + [render.Renderer]:
+            for between, g, values, ids in before_a_broken_one(self):
+                for overscan in (0, "auto", 25):
+                    p, e, _ids = project_of(overscan)
+                    e["graph"], e["params"] = g, {**values, ids["c"] + ".value": 0.7}
+                    view = project.link(json.loads(project.dumps(project.link(p))))
+                    with self.subTest(make=make.__name__, between=between, overscan=overscan):
+                        self.twice(self.rendered(make, view, SIZES[:1], fails=True))
 
     @unittest.skipUnless(HAVE_GL, "no OpenGL")
     def test_an_export(self):

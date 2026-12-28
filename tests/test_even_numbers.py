@@ -5,6 +5,7 @@ import glob
 import math
 import os
 import sys
+import tempfile
 import unittest
 
 import numpy as np
@@ -17,11 +18,12 @@ P = ng.PARAM
 
 
 def build(nodes, links, **params):
-    """nodes {name: filter name or "lfo"}, links [(from, to, socket[, output])]; "input" and "output" are the graph's own."""
+    """nodes {name: filter name, "lfo", "reroute" or a filter file's path}, links [(from, to, socket[, output])]; "input" and "output" are the graph's own."""
     g = ng.new_graph()
     ids = {k: next(i for i, n in g["nodes"].items() if n["type"] == t) for k, t in (("input", ng.INPUT), ("output", ng.OUTPUT))}
     for name, ref in nodes.items():
-        node = {"type": ng.LFO, "lfo": lfo.make()} if ref == "lfo" else {"type": ng.FILTER, "ref": "builtin:" + ref}
+        node = {"type": ng.LFO, "lfo": lfo.make()} if ref == "lfo" else {"type": ng.REROUTE} if ref == "reroute" else \
+            {"type": ng.FILTER, "ref": ref if ref.endswith(".glsl") else "builtin:" + ref}
         ids[name] = ng.add_node(g, node, base=name)
     for f, t, sock, *out in links:
         ng.connect(g, ids[f], ids[t], sock, out[0] if out else None)
@@ -30,6 +32,30 @@ def build(nodes, links, **params):
         name, p = key.split("__")
         values[ids[name] + "." + p] = v
     return g, values, ids
+
+
+def written(case, code):
+    """The path of a filter file of the test's own."""
+    tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    case.addCleanup(tmp.cleanup)
+    path = os.path.join(tmp.name, "own.glsl")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("// @filter own\n" + code)
+    return path
+
+
+BROKEN = "vec4 effect(vec2 uv) { return src(uv) * no_such_name; }"          # (reads its picture at the pixel: the node before it may be one pixel)
+
+
+def before_a_broken_one(case):
+    """(what is between, graph, values): a number -> nothing / a 繞線 / a node turned off / both -> a filter whose shader does not compile -> output."""
+    path = written(case, BROKEN)
+    for between in ((), ("reroute",), ("off",), ("off", "reroute")):
+        chain = ["m", *between, "bad", "output"]
+        g, values, ids = build({"c": "nodes/value", "m": "nodes/math", "reroute": "reroute", "off": "nodes/math", "bad": path},
+                               [("c", "m", "src")] + [(a, b, "src") for a, b in zip(chain, chain[1:])], m__op="相乘", m__value=1.0)
+        g["nodes"][ids["off"]]["mute"] = True
+        yield between, g, values, ids
 
 
 def heard(t):
@@ -63,7 +89,7 @@ class EvenNumbers(unittest.TestCase):
             return real(d, values, src, w, h, outs, *a, **k)
         cls.eng.run_outputs = counted
 
-    def draw(self, g, values, w=64, h=36, once=True, fused=True, overscan=None, pool=None, **kw):
+    def draw(self, g, values, w=64, h=36, once=True, fused=True, overscan=None, pool=None, fails=False, **kw):
         """(the bytes of the output's picture, its kind of number, its size); what was drawn is in self.drawn."""
         pool, errors = pool or ng.Pool(self.eng), []
         kw.setdefault("heard", heard(kw.get("t", 0)))
@@ -82,7 +108,7 @@ class EvenNumbers(unittest.TestCase):
                 src.release()
         finally:
             fuse.enabled, fuse.numbers_once = was
-        self.assertEqual(errors, [])
+        self.assertEqual(bool(errors), fails, errors)
         return got
 
     def same(self, g, values, **kw):
@@ -163,6 +189,26 @@ class EvenNumbers(unittest.TestCase):
         self.assertNotIn((1, 1), self.same(g, values))
         self.assertEqual(self.draw(g, values)[2], (64, 36))
 
+    def test_a_filter_that_asks_how_big_its_picture_is_gets_the_whole_one(self):
+        for code in ("vec4 effect(vec2 uv) { return vec4(src_px * 100.0, src(uv).r, 1.0); }",
+                     "// @input a \"a\"\nvec4 effect(vec2 uv) { return vec4(vec2(textureSize(inp_a_, 0)) / 1000.0, input_a(uv).r, 1.0); }"):
+            path = written(self, code)
+            self.assertEqual(fx.get(path).error or "", "")
+            g, values, _ = build({"c": "nodes/value", "m": "nodes/math", "n": path},
+                                 [("c", "m", "src"), ("m", "n", "a" if "@input" in code else "src"), ("n", "output", "src")], c__value=0.4)
+            for overscan in (None, "auto", 25):
+                with self.subTest(code=code, overscan=overscan):
+                    self.same(g, values, overscan=overscan)
+
+    def test_a_broken_filter_hands_on_a_number_as_a_whole_picture(self):
+        """What a filter that does not compile was given goes on: as big as it was, the same kind of floats, the same bytes."""
+        for between, g, values, ids in before_a_broken_one(self):
+            for v in (0.4, 596.9, -286.2, 1 / 3, 70000.0, 1e-42, float("inf")):
+                values[ids["c"] + ".value"] = v
+                for overscan in (None, "auto", 25):
+                    with self.subTest(between=between, v=v, overscan=overscan):
+                        self.assertIn((1, 1), self.same(g, values, overscan=overscan, fails=True))
+
     def test_the_viewer_and_the_thumbnails_show_what_they_showed(self):
         g, values, ids = scene()
         v = ng.add_node(g, {"type": ng.VIEWER})
@@ -200,7 +246,7 @@ class EvenNumbers(unittest.TestCase):
         one = {}
         for path in sorted(glob.glob(os.path.join(fx.PKG, "**", "*.glsl"), recursive=True)):
             ref = "builtin:" + os.path.relpath(path, fx.PKG)[:-5].replace(os.sep, "/")
-            if "_template" in ref or ref == "builtin:nodes/curve":     # (a curve constant is handed on as a setting, not drawn; Mesa cuts its array to the part the shader reads)
+            if "_template" in ref or ref == "builtin:nodes/curve":     # (a curve constant is a setting for a curve, not a number; Mesa refuses to draw it - "invalid uniform size" - with or without this)
                 continue
             d = fx.get(ref)
             if not d.error and not fx.is_cpu_only(ref) and fuse.even(d):
