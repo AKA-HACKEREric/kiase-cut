@@ -896,6 +896,19 @@ def menu_index(p, v):
     return p.items.index(p.default) if p.default in p.items else 0          # (no usable default: the first choice)
 
 
+def past_all(p, v):
+    """What whole-number parameter p is for v, a number no whole number stands for: the largest it goes to for plus infinity, the
+    smallest for minus infinity, its default for what is not a number."""
+    return int(round(p.default)) if v != v else math.floor(p.hi) if v > 0 else math.ceil(p.lo)
+
+
+def whole_uniform(p, v):
+    """v as the shader's whole number for parameter p. One its 32 bits do not hold is as an infinite one (past_all); any other
+    stays, past the parameter's range too."""
+    n = int(round(v)) if math.isfinite(v) else None
+    return n if n is not None and -2 ** 31 <= n < 2 ** 31 else past_all(p, v)
+
+
 GRADIENT_N = 32                  # most colour stops a gradient parameter has (Blender's colour ramp has as many)
 CURVE_N = 128                    # a curve parameter reaches the shader as this many samples
 
@@ -1039,7 +1052,7 @@ def uniform_value(p, stored, t):
     if p.type == "float":
         return float(v)
     if p.type == "int":
-        return int(round(v))
+        return whole_uniform(p, v)
     if p.type == "bool":
         return bool(v)
     if p.type == "color":
