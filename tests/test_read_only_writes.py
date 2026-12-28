@@ -132,10 +132,16 @@ class WriteTests(WindowTest):
         g = edit.make_group(p, plain, ["in1"])
         g["id"] = "group"
         self.lane = g["tracks"][0]["id"]
-        win = self.window(project.link(p))
-        win.path, win.root = os.path.join(self.root, "p.kcut"), self.root
+        win = WindowTest.win or self.window()
         self.addCleanup(lambda: setattr(win, "root", None) or setattr(win, "path", None))
+        # (as a project is opened: its path first. Opened under the folder of the one before, 整理素材庫 - on a thread, done sooner or later -
+        #  found that one's files of the same names and put them in the place of this one's)
+        win.path = os.path.join(self.root, "p.kcut")
+        self.window(project.link(p))
+        self.assertEqual(win.root, self.root)
         self.assertTrue(win.save_project())
+        self.assertTrue(until(lambda: not win.tasks and not win.sync_timer.isActive()))
+        self.assertEqual(self.media(win), sorted((self.svg, self.png, self.wav)))
         self.to(win, DRAW)
         self.assertTrue(win.page_rules.protects())
         self.go_to(win, 45)
@@ -202,7 +208,7 @@ class WriteTests(WindowTest):
         for i, word in enumerate(path):
             a = next((a for a in menu.actions() if words_of(a.text()) == word and (a.menu() is not None) == (i < len(path) - 1)), None)
             if a is None:
-                raise Gone(path)
+                raise Gone(path, "not among", [words_of(a.text()) for a in menu.actions()])
             if a.menu() is not None:
                 menu = a.menu()
                 menu.aboutToShow.emit()
@@ -317,9 +323,9 @@ class WriteTests(WindowTest):
         for where, words, ids, fn in what:
             self.to(win, page)
             self.pick(win, ids)
-            win.sync_timer.stop()                                              # (what the one before put into Media is not found just now)
             steps = len(win.history.undo_stack)
-            yield where, words, fn
+            with mock.patch.object(win, "request_sync"):                       # (整理素材庫 would find what one before put into Media, at any moment)
+                yield where, words, fn
             while len(win.history.undo_stack) > steps:
                 win.do_undo()
             for w in QApplication.topLevelWidgets():
@@ -331,7 +337,10 @@ class WriteTests(WindowTest):
 
     def do(self, win, fn, *of):
         with self.answered():
-            fn()
+            try:
+                fn()
+            except Gone as exc:
+                raise Gone(*of, *exc.args, "in the library:", self.media(win)) from exc
             self.assertTrue(until(lambda: not win.tasks), of)
 
     def tried(self, win, what):
