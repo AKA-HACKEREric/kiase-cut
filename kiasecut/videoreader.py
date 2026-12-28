@@ -139,7 +139,7 @@ def settled(path, folder=None):
     if inf is None or inf.get("sure", True):
         return inf
     whole = upright.path_of(path)
-    varied = scrub.varies(whole, inf["fps"], folder)
+    varied = scrub.varies(whole, inf["fps"], folder, inf.get("unlisted", False))
     if varied is None:
         return None
     with _info_lock:
@@ -970,7 +970,7 @@ class Readers:
             # list of its key frames (framecount.unlisted): it goes to a key frame after the place there as often as not
             return None
         if self.preview and inf.get("unlisted"):
-            scrub.times(upright.path_of(path), self.proxy_dir)                   # (read in the background: where the next jumps begin is known then)
+            scrub.times(upright.path_of(path), self.proxy_dir, True)             # (read in the background: where the next jumps begin is known then)
         return self._start(path, us, sw, sh, inf, yuv)
 
     def _even(self, path):
@@ -1029,7 +1029,7 @@ class Readers:
                     s.used = self.clock
                     self.kept.put(group, frame, img)
                     return img, True
-        key_us = scrub.before(upright.path_of(path), us, self.proxy_dir)
+        key_us = scrub.before(upright.path_of(path), us, self.proxy_dir, inf.get("unlisted", False))
         if key_us is None:                                   # (the file's key frames are being read: a moment later)
             return None
         first = self._frame(inf, key_us)
@@ -1062,7 +1062,7 @@ class Readers:
         the file (it is quick), or when that key frame did not come."""
         if path in self.no_keys or alpha_decoder(inf) or self._card(path, inf, w):
             return None
-        times = scrub.times(upright.path_of(path), self.proxy_dir)
+        times = scrub.times(upright.path_of(path), self.proxy_dir, inf.get("unlisted", False))
         if not times:
             return None
         i = min(bisect.bisect_left(times, us), len(times) - 1)

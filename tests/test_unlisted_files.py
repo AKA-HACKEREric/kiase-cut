@@ -192,20 +192,113 @@ class ReadTests(Unlisted):
         with mock.patch.object(scrub, "_packets", side_effect=AssertionError("asked again")):
             self.assertEqual([scrub.begin(path, us, start) for us in (3 * S, 2 * S)], [at[0], scrub.begin(path, S, start)])
 
-    def test_recordings_put_one_after_the_other(self):
-        """Its times go back: a place cannot be searched for. Once that is known it is said, the file is read from the beginning for every
-        place, and nothing of it is kept that would make the next run forget it."""
-        path, folder = os.path.join(self.dir, "joined.ts"), tempfile.mkdtemp(dir=self.dir)
+    def joined(self):
+        """Two recordings put one after the other: the times go back on the way."""
+        path = os.path.join(self.dir, "joined.ts")
         with open(path, "wb") as f:
             for name in ("TS", "TS, 2.5 s between key frames"):
                 with open(self.files[name], "rb") as part:
                     f.write(part.read())
-        said = io.StringIO()
-        with contextlib.redirect_stderr(said):
-            scrub.times(path, folder)
+        return path
+
+    def another_run(self, path, folder):
+        """(what is said, how many programs are started) while a program just started reads what is to be known of the file."""
+        self.forget()
+        videoreader.info(path)
+        said, ran, run = io.StringIO(), [], subprocess.run
+        with contextlib.redirect_stderr(said), mock.patch.object(scrub.subprocess, "run", lambda *a, **k: ran.append(a) or run(*a, **k)):
+            scrub.times(path, folder, True)
             self.assertTrue(same.wait_for(lambda: not scrub.busy()))
-        self.assertIn(path, said.getvalue())
-        self.assertEqual((scrub.begin(path, 3 * S, videoreader.info(path)["start"]), os.listdir(folder)), (0, []))
+        return said.getvalue(), len(ran)
+
+    def test_recordings_put_one_after_the_other(self):
+        """A place cannot be searched for in them. Once that is known it is said, and the file is read from the beginning for every place; the
+        next run knows it too."""
+        path, folder = self.joined(), tempfile.mkdtemp(dir=self.dir)
+        for reads in (1, 0):
+            said, ran = self.another_run(path, folder)
+            self.assertIn(path, said)
+            self.assertEqual((ran, scrub.begin(path, 3 * S, videoreader.info(path)["start"])), (reads, 0))
+
+    def test_what_an_older_version_kept(self):
+        """It kept the key frames' times alone, which do not say that they go back, nor where a stream is to begin: the file is read again. What
+        it kept of the others is still read."""
+        path, folder = self.joined(), tempfile.mkdtemp(dir=self.dir)
+        old = os.path.join(folder, f"keys-{proxies.key(path)}.json")
+        kept = {"keys": scrub.read(path)[0], "varies": False}
+        for older in (kept, kept["keys"]):
+            with open(old, "w", encoding="utf-8") as f:
+                json.dump(older, f)
+            for reads in (1, 0):                     # (once)
+                said, ran = self.another_run(path, folder)
+                self.assertIn(path, said)
+                self.assertEqual((ran, scrub.begin(path, 3 * S, videoreader.info(path)["start"])), (reads, 0))
+        with open(os.path.join(folder, f"keys-{proxies.key(self.colour)}.json"), "w", encoding="utf-8") as f:
+            json.dump(kept, f)
+        self.forget()
+        with mock.patch.object(scrub.subprocess, "run", side_effect=AssertionError("read again")):
+            self.assertIsNone(scrub.times(self.colour, folder))
+            self.assertTrue(same.wait_for(lambda: not scrub.busy()))
+            self.assertEqual(scrub.times(self.colour, folder), kept["keys"])
+
+    def test_the_next_run_asks_nothing(self):
+        """What was read of a file is kept: jumps in it start no ffprobe in the next run of the program, and begin where they did."""
+        for name in ("TS, 2.5 s between key frames", "MPG", "TS, its times begin again at 0 on the way"):
+            path, folder, places = self.files[name], tempfile.mkdtemp(dir=self.dir), [round(t * S) for t in (0.7, 1.9, 2.6, 3.3, 3.9)]
+            got = []
+            for reads in (1, 0):
+                self.assertEqual(self.another_run(path, folder), ("", reads))
+                start = videoreader.info(path)["start"]
+                with self.subTest(name, reads=reads), mock.patch.object(scrub.subprocess, "run", side_effect=AssertionError("asked again")):
+                    got.append([scrub.begin(path, us, start) for us in places])
+            self.assertEqual(got[0], got[1])
+            self.assertGreater(len(set(got[0])), 1)
+
+    def test_a_jump_has_the_file_read(self):
+        """The preview's first jump into such a file has all of its key frames read in the background; an export does not."""
+        path = self.files["TS"]
+        for preview in (False, True):
+            self.forget()
+            r = videoreader.Readers(preview=preview)
+            self.addCleanup(r.close)
+            with mock.patch.object(scrub, "times", wraps=scrub.times) as asked:
+                self.assertIsNotNone(r.get(path, 2 * S, W, H))
+            self.assertEqual(asked.called, preview)
+
+    def test_another_file_of_that_name(self):
+        """What was known of the one before does not count, however it was found out; nor what was read while it changed."""
+        path, a, b = os.path.join(self.dir, "changing.ts"), self.files["TS"], self.files["TS, 2.5 s between key frames"]
+        start = videoreader.info(b)["start"]
+        right = scrub.begin(b, 2 * S, start)
+        for whole in (False, True):
+            shutil.copy(a, path)
+            self.forget()
+            if whole:
+                self.read(path)
+            self.assertNotEqual(scrub.begin(path, 2 * S, start), right)
+            shutil.copy(b, path)
+            self.assertEqual(scrub.begin(path, 2 * S, start), right)
+        shutil.copy(a, path)
+        self.forget()
+        real = scrub._packets
+
+        def meanwhile(*args, **kw):
+            got = real(*args, **kw)
+            shutil.copy(b, path)
+            return got
+        with mock.patch.object(scrub, "_packets", meanwhile):
+            self.read(path)
+        self.assertEqual(scrub.begin(path, 2 * S, start), right)
+
+    def test_no_further_back_than_it_has_to(self):
+        """A frame whose picture is a key frame that begins after the frame does (but before its middle) is read from that one on."""
+        path, inf, want, light = self.of("MPG")
+        self.read(path)
+        k = 24
+        key, dts = next((t, d) for t, d in scrub._begins[path][1][0][2] if want[k] == round(t * inf["fps"] / S - 0.27))
+        self.assertGreater(key, k * S / inf["fps"])
+        cmd = videoreader.Stream.command(path, round(k * S / inf["fps"]), W, H, inf["fps"], first=k)
+        self.assertEqual(float(cmd[cmd.index("-ss") + 1]), dts / S)
 
 
 @unittest.skipUnless(find_ffmpeg() and yuv.HAVE_GL, "needs ffmpeg and OpenGL 3.3")
@@ -261,6 +354,14 @@ class ProxyTests(Unlisted):
                 self.made(name)
                 self.assertEqual(self.differing(name, whole=True), [], name)
 
+    def test_a_short_one_made_in_one_go(self):
+        with mock.patch.object(proxies, "CHUNK_S", 100.0), mock.patch.object(proxies, "_make_parts", side_effect=AssertionError("in parts")):
+            for name in ("TS", "MPG"):
+                self.assertTrue(same.wait_for(lambda: videoreader.settled(self.files[name])))
+                self.made(name)
+                self.assertEqual(self.differing(name, whole=True), [], name)
+                shutil.rmtree(self.folder(name))
+
     def test_those_made_before_are_not_read(self):
         """A proxy made of such a file before this was looked at shows other pictures: it is made again."""
         path = self.files["TS"]
@@ -285,6 +386,49 @@ class ProxyTests(Unlisted):
 
 
 class RuleTests(unittest.TestCase):
+    """(ffprobe is made up: a key frame every second, decoded a tenth before.)"""
+
+    def setUp(self):
+        self.asked, self.meanwhile = [], lambda: None
+        scrub._begins.clear()
+        self.addCleanup(scrub._begins.clear)
+        for name, value in (("_packets", self.packets), ("_stamp", lambda path: 1)):
+            p = mock.patch.object(scrub, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def packets(self, path, span=None, idle=False, wait=600):
+        self.asked.append(wait)
+        self.meanwhile()
+        a, b = span or (0, 600)
+        return [(t * S, "K__", t * S - S // 10) for t in range(math.ceil(a), math.floor(b) + 1)], "mpegts"
+
+    def test_how_much_is_kept(self):
+        """So many places of a file, and so many bytes of all files. That the times of one go back is never let go."""
+        for n in range(200):
+            self.assertEqual(scrub.begin("a.ts", (3 * n + 2) * S), (3 * n + 2) * S - S // 10)
+        self.assertEqual((len(self.asked), len(scrub._begins["a.ts"][1])), (200, scrub.SPANS))
+        scrub._know("joined.ts", 1, 0, math.inf, [])
+        with mock.patch.object(scrub, "BEGINS_BYTES", 1500 * scrub.KEY_BYTES):
+            for name in "bcdef":
+                scrub._read(name + ".ts")            # (601 key frames each)
+        self.assertEqual(list(scrub._begins), ["joined.ts", "e.ts", "f.ts"])
+
+    def test_read_whole_while_a_place_is_looked_for(self):
+        """What the look finds does not take the place of what the whole file says."""
+        self.meanwhile = lambda: scrub._know("a.ts", 1, 0, math.inf, [(S, 1), (5 * S, 5)])
+        scrub.begin("a.ts", 5 * S)
+        self.assertEqual((len(self.asked), scrub.begin("a.ts", 9 * S), scrub.begin("a.ts", 2 * S), len(self.asked)), (1, 5, 1, 1))
+
+    def test_an_ffprobe_that_does_not_answer(self):
+        """A picture is waited for: it is not waited for long, once, and it is said. The file is read from the beginning then."""
+        said = io.StringIO()
+        with mock.patch.object(scrub, "_packets", lambda path, span, wait: self.asked.append(wait) or (None, "")), contextlib.redirect_stderr(said):
+            self.assertEqual(scrub.begin("a.ts", 500 * S), 0)
+        self.assertEqual(self.asked, [scrub.LOOK_WAIT_S])
+        self.assertLess(scrub.LOOK_WAIT_S, videoreader.STALL_S)
+        self.assertIn("a.ts", said.getvalue())
+
     def test_which_containers(self):
         """By what ffprobe says the file is, not by its name; all others are read as before."""
         self.assertEqual([framecount.unlisted(n) for n in ("mpegts", "mpeg", "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "avi", "", None)], [True, True] + [False] * 5)

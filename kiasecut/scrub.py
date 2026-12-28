@@ -38,7 +38,7 @@ _lock = threading.Lock()
 _times = {}                   # path -> sorted key frame times in microseconds / None (could not be read)
 _varies = {}                  # (path, its size and date) -> whether its rate varies: varies()
 _begins = {}                  # path -> (its size and date, [(from, to, [(time, decoding time)] of the key frames there)]): begin()
-_queue = []                   # [(path, folder, its rate or None: only the key frames are asked for)] to be read
+_queue = []                   # [(path, folder, its rate or None: only the key frames are asked for, whether its container lists none)] to be read
 _pending = set()              # (path, whether its rate is asked about too): asked for and not read yet
 _running = [False]
 
@@ -50,19 +50,19 @@ def _file(folder, path):
         return None
 
 
-def _packets(path, span=None, idle=False):
+def _packets(path, span=None, idle=False, wait=600):
     """([(time, flags, decoding time)] of the packets of the file's picture stream, in the order they are in the file; ffprobe's name of its
-    container). Times are as ffmpeg's -ss takes them: microseconds from the file's start, each rounded up from the packet's own time - a time just under it would have ffmpeg start from
-    the key frame before, and decode a whole GOP for the same picture. flags: ffprobe's ("K..": a key frame, ".D.": not to be shown).
+    container). Times are as ffmpeg's -ss takes them: microseconds from the file's start, each rounded up from the packet's own time - a time
+    just under it would have ffmpeg start from the key frame before, and decode a whole GOP for the same picture. flags: ffprobe's ("K..": a key frame, ".D.": not to be shown).
     span: only from the key frame at or before one time (as far as the file can be searched) to another, in seconds as the file itself
-    counts them. idle: leave the processor to others. A time is None where the file has none for that packet (MPEG-PS, AVI). (None, ""):
+    counts them. idle: leave the processor to others. wait: seconds, at most. A time is None where the file has none for that packet (MPEG-PS, AVI). (None, ""):
     ffprobe could not."""
     cmd = [find_ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,dts,flags:stream=time_base:format=format_name,start_time",
            "-of", "csv=p=1", *(["-read_intervals", "%.6f%%%.6f" % span] if span else []), path]
     if idle and shutil.which("nice"):
         cmd = ["nice", "-n", "15"] + cmd
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, creationflags=NO_WINDOW)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=wait, creationflags=NO_WINDOW)
     except (OSError, subprocess.SubprocessError, TypeError):
         return None, ""
     ticks, num, den, start, container = [], 1, 0, 0, ""         # (the unit of time comes after the packets: without it, ffprobe was ended half way)
@@ -90,14 +90,20 @@ def read(path, rate=None):
     """(the times of the key frames of the file's picture stream, in order (_packets), or None: ffprobe could not; whether the pictures of the
     file are not `rate` a second all through, None without one). A file that could not be read is taken for one that varies: what follows
     from that is slower, but right for either. One that does not give every picture a time tells nothing: not varying, as its first ones said."""
+    return _read(path, rate)[:2]
+
+
+def _read(path, rate=None):
+    """read(), and begin()'s key frames of a file whose container does not list them (else None), which it knows from now on."""
     stamp, (got, container) = _stamp(path), _packets(path, idle=True)
-    if got and unlisted(container):
-        _note(path, stamp, 0, math.inf, got)
+    begins = _seekable(got) if got and unlisted(container) else None
+    if begins is not None:
+        _know_all(path, stamp, begins)
     keys = sorted({us for us, flags, _dts in got or () if us is not None and flags.startswith("K")}) or None
     if rate is None:
-        return keys, None
+        return keys, None, begins
     shown = [us for us, flags, _dts in got or () if "D" not in flags]
-    return keys, not shown or (None not in shown and irregular([us / US for us in shown], rate))
+    return keys, not shown or (None not in shown and irregular([us / US for us in shown], rate)), begins
 
 
 LAST_S = 10.0                 # pictures this long after a place: it is not near the end of them
@@ -125,50 +131,58 @@ def last(path, us, start=0):
 
 LOOK_S = 3.0                  # begin() looks for a key frame this far before the place first
 FRONT_S = 0.5                 # up to here a file is read from its beginning: that is as quick as looking
-
-
-def _note(path, stamp, since, to, packets):
-    """The key frames among the packets, which are all there are from the first of them (or since) to `to`, are known to begin(). Returns them."""
-    keys = sorted((t, dts) for t, flags, dts in packets if flags.startswith("K") and t is not None and dts is not None and t <= to)
-    if keys:
-        with _lock:
-            known = _begins.get(path)
-            if known is None or known[0] != stamp:
-                known = _begins[path] = (stamp, [])
-            if to == math.inf:                               # (all of the file's)
-                known[1].clear()
-                if _go_back(packets):
-                    print(f"kiasecut: {path}: its times go back on the way (recordings put one after the other?). It is read from the beginning for every "
-                          "place in it, and what has a time that was there before is left out", file=sys.stderr)
-                    keys = []
-            if not any(end == math.inf for _since, end, _keys in known[1]):                  # (else more is known than these)
-                known[1].insert(0, (since if since <= 0 else keys[0][0], to, keys))          # (none: from the beginning)
-                del known[1][SPANS:]
-    return keys
-
-
-def _unsaved(path):
-    """Whether what was read of the file is not to be kept for the next run: that has to find out again that its times go back."""
-    with _lock:
-        known = _begins.get(path)
-        return known is not None and any(not keys for _since, _to, keys in known[1])
-
-
-def _go_back(packets):
-    """Whether a key frame is shown before one that comes earlier in the file: a place cannot be searched for by its time then."""
-    times = [t for t, flags, _dts in packets if flags.startswith("K") and t is not None]
-    return any(b < a for a, b in zip(times, times[1:]))
-
-
+LOOK_WAIT_S = 10.0            # ... and waits no longer than this for an answer: a picture is waited for
 SPANS = 64                    # so many places of a file are kept
+BEGINS_BYTES = 16 << 20       # what is known of all files together takes no more than this ...
+KEY_BYTES = 128               # ... a key frame (two numbers) being so many bytes
+
+
+def _seekable(packets):
+    """[(time, decoding time)] of the key frames among all of a file's packets, in order, for begin(). None at all where a key frame is shown
+    before one that comes earlier in the file: a place cannot be searched for by its time then. (None: there is no key frame.)"""
+    keys = [(t, dts) for t, flags, dts in packets if flags.startswith("K") and t is not None and dts is not None]
+    if not keys:
+        return None
+    return [] if any(b[0] < a[0] for a, b in zip(keys, keys[1:])) else sorted(keys)
+
+
+def _know(path, stamp, since, to, keys):
+    """begin() knows from now on that keys are all the key frames from since to `to` (math.inf: all of the file's; none: it is read from the
+    beginning for every place)."""
+    with _lock:
+        known = _begins.pop(path, None)
+        if known is None or known[0] != stamp:
+            known = (stamp, [])
+        _begins[path] = known                                # (the one asked about last is the last)
+        if to == math.inf:
+            known[1][:] = [(since, to, keys)]
+        elif not any(end == math.inf for _since, end, _keys in known[1]):        # (else more is known than these)
+            known[1].insert(0, (since, to, keys))
+            del known[1][SPANS:]
+        # (of a file whose times go back nothing is let go: it takes no room, and would not be found out again)
+        big = {p: n for p, (_stamp, spans) in _begins.items() if (n := sum(len(ks) for _s, _t, ks in spans) * KEY_BYTES)}
+        total = sum(big.values())
+        for p, n in big.items():
+            if total <= BEGINS_BYTES:
+                break
+            if p != path:
+                del _begins[p]
+                total -= n
+
+
+def _know_all(path, stamp, keys):
+    if not keys:
+        print(f"kiasecut: {path}: its times go back on the way (recordings put one after the other?). It is read from the beginning for every "
+              "place in it, and what has a time that was there before is left out", file=sys.stderr)
+    _know(path, stamp, 0, math.inf, keys)
 
 
 def begin(path, us, start=0):
     """Where ffmpeg is to be sent (-ss) in a file whose container does not list its key frames (framecount.unlisted) for its pictures from
     source time us on: the decoding time of the last key frame that is shown at or before us - that is what such a file is searched by, and
     from there on that key frame is read whole. 0: from the beginning, also when nothing can be found out: slow in a long file, but
-    right. start: the time the file itself begins at. Known once the file has been read for its key frames (times(), varies()); until then
-    the packets before us are looked at (60 ms), once for each place."""
+    right. start: the time the file itself begins at. Known once the file has been read for its key frames (times(), varies()), in this run
+    or an earlier one; until then the packets before us are looked at (60 ms), once for each place."""
     if us <= FRONT_S * US:
         return 0
     stamp, back = _stamp(path), LOOK_S * US
@@ -180,13 +194,34 @@ def begin(path, us, start=0):
                 return keys[i][1] if i >= 0 else 0
     while True:
         since = max(0, us - back)
-        got, _container = _packets(path, ((since + start) / US, (us + start) / US + 0.001))      # (up to the packet at us, that one too)
-        keys = _note(path, stamp, since, us, got or ())
+        got, _container = _packets(path, ((since + start) / US, (us + start) / US + 0.001), wait=LOOK_WAIT_S)      # (up to the packet at us, that one too)
+        if got is None:
+            print(f"kiasecut: {path}: where its key frames are could not be found out; it is read from the beginning", file=sys.stderr)
+            return 0
+        keys = sorted((t, dts) for t, flags, dts in got if flags.startswith("K") and t is not None and dts is not None and t <= us)
         if keys:
+            _know(path, stamp, since if since <= 0 else keys[0][0], us, keys)
             return keys[-1][1]
         if since <= 0:
             return 0
         back *= 4
+
+
+def _load(keep, unlisted_):
+    """(the key frames' times, whether the rate varies, begin()'s key frames) kept in the file by an earlier run; None for what is not there -
+    and nothing at all of a file whose container lists none, kept before begin()'s were with it: that is read again."""
+    try:
+        with open(keep, encoding="utf-8") as fh:
+            said = json.load(fh)
+        varied = begins = None
+        if isinstance(said, dict):                           # (before varies() there were only the times in it)
+            varied = said["varies"]
+            if unlisted_:
+                begins = [(int(t), int(dts)) for t, dts in said["begins"]]
+            said = said["keys"]
+        return [int(t) for t in said], varied, begins
+    except (OSError, ValueError, TypeError, KeyError):
+        return None, None, None
 
 
 def _work():
@@ -195,25 +230,21 @@ def _work():
             if not _queue:
                 _running[0] = False
                 return
-            path, folder, rate = _queue.pop(0)
+            path, folder, rate, unlisted_ = _queue.pop(0)
         keep, stamp = _file(folder, path), _stamp(path)
-        got = varied = None
+        got = varied = begins = None
         if keep:
-            try:
-                with open(keep, encoding="utf-8") as fh:
-                    said = json.load(fh)
-                if isinstance(said, dict):                   # (before varies() there were only the times in it)
-                    said, varied = said["keys"], said["varies"]
-                got = [int(t) for t in said]
-            except (OSError, ValueError, TypeError, KeyError):
-                got = None
-        if got is None or (rate is not None and varied is None):
-            got, varied = read(path, rate)
-            if got and keep and not _unsaved(path):
+            got, varied, begins = _load(keep, unlisted_)
+        if begins is not None:
+            _know_all(path, stamp, begins)
+        if got is None or (rate is not None and varied is None) or (unlisted_ and begins is None):
+            got, varied, begins = _read(path, rate)
+            if got and keep:
+                said = {"keys": got, "varies": varied, "begins": begins} if unlisted_ else got if varied is None else {"keys": got, "varies": varied}
                 try:
                     os.makedirs(os.path.dirname(keep), exist_ok=True)
                     with open(keep + ".part", "w", encoding="utf-8") as fh:
-                        json.dump(got if varied is None else {"keys": got, "varies": varied}, fh)
+                        json.dump(said, fh)
                     os.replace(keep + ".part", keep)
                 except OSError:
                     pass
@@ -232,41 +263,42 @@ def _stamp(path):
     return st.st_size, st.st_mtime_ns
 
 
-def _ask(path, folder, rate=None):
+def _ask(path, folder, rate=None, unlisted_=False):
     """Have the file read in the background (_lock is held)."""
     if (path, rate is not None) not in _pending:
         _pending.add((path, rate is not None))
-        _queue.append((path, folder, rate))
+        _queue.append((path, folder, rate, unlisted_))
     if not _running[0]:
         _running[0] = True
         threading.Thread(target=_work, name="key-frames", daemon=True).start()
 
 
-def times(path, folder=None):
+def times(path, folder=None, unlisted_=False):
     """The file's key frame times (microseconds, in order), or None while they are not known: they are read in the background
-    the first time they are asked for (folder: where they are kept between runs)."""
+    the first time they are asked for (folder: where they are kept between runs; unlisted_: videoreader.info's word on
+    the file's container)."""
     with _lock:
         if path in _times:
             return _times[path]
-        _ask(path, folder)
+        _ask(path, folder, None, unlisted_)
     return None
 
 
-def varies(path, rate, folder=None):
+def varies(path, rate, folder=None, unlisted_=False):
     """Whether the file's pictures are not `rate` a second all through it (framecount.irregular), or None while that is not known: all of its
     packets are read for it, in the background, with the key frames' times."""
     stamp = _stamp(path)
     with _lock:
         if (path, stamp) not in _varies:
-            _ask(path, folder, rate)
+            _ask(path, folder, rate, unlisted_)
             return None
         return _varies[path, stamp]
 
 
-def before(path, us, folder=None):
+def before(path, us, folder=None, unlisted_=False):
     """The time of the key frame at or before source time us (the first one for a time before it), or None while the file's key
     frames are not known."""
-    ts = times(path, folder)
+    ts = times(path, folder, unlisted_)
     if not ts:
         return None
     return ts[max(0, bisect.bisect_right(ts, us) - 1)]
