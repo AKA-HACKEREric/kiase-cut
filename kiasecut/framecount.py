@@ -8,21 +8,39 @@ for many frames, and others are left out."""
 HAIR_S = 0.00002
 DRIFT = 0.5                      # frames: a rate that is said two ways is a constant one while the two come no further apart than this
 AWAY = 0.3                       # ... and no picture further than this from its place at that rate (whole milliseconds are 0.06 of a 60th off)
+UNLISTED = {"mpegts", "mpeg"}       # ffprobe's names of the containers (.ts, .m2ts; .mpg, .vob) that have no list of their key frames (unlisted())
 LOOKED_AT = 60                   # pictures at the beginning of a file whose container does not count them (irregular())
 
 
-def counted(fps, first):
+def unlisted(container):
+    """Whether a file of that container (ffprobe's format_name) says nowhere where its key frames are. Sent to a place in one (-ss), ffmpeg goes
+    to the packet there, whatever it is, and gives no picture (of HEVC: a broken one) before the next key frame. It has to be sent to a
+    key frame that is before the place (scrub.begin). And its times are not from the file's beginning on with -start_at_zero: of these alone
+    ffmpeg takes for that the beginning of what it reads, the pictures without the sound that begins before them. So they are left as
+    they are (-copyts alone), and `start`, where the file begins, is counted in here."""
+    return container in UNLISTED
+
+
+def counted(fps, first, start=0):
     """The ffmpeg filter that makes a file's pictures into frames first, first + 1, ... of fps, whatever place the file is read from.
     It goes by the file's own times (-copyts, -start_at_zero) and is given the pictures from the key frame on (-noaccurate_seek; INPUT):
     -ss drops every picture that begins before it, and the one to be
     shown there often does - by a third of a millisecond where an MKV's times, whole milliseconds, were copied into an MP4, by as long as it
     is shown where the rate varies. The stream then began with the next one, up to 16 frames too early.
     (ffmpeg rounds the start to the file's own unit of time, and with it the middles of all frames: in microseconds, and a hair early, a
-    picture that begins in the very middle is the next frame's from every start.)"""
-    return f"settb=1/1000000,fps={fps:.6f}:start_time={first / fps - HAIR_S:.6f}:eof_action=pass"
+    picture that begins in the very middle is the next frame's from every start.) start: the time the file itself begins at, in microseconds,
+    where the times are left as they are (unlisted())."""
+    return f"settb=1/1000000,fps={fps:.6f}:start_time={start / 1000000 + first / fps - HAIR_S:.6f}:eof_action=pass"
+
+
+def before_middle(fps, first):
+    """A source time in microseconds just before the middle of frame first: a stream that begins with a key frame shown at or before it has the
+    picture of that frame, and of every one after it."""
+    return (first + 0.49) * 1000000 / fps
 
 
 INPUT = ["-noaccurate_seek", "-copyts", "-start_at_zero"]            # what counted() needs before -i ...
+INPUT_UNLISTED = ["-noaccurate_seek", "-copyts"]                      # ... of an unlisted() file ...
 CARD = ["-extra_hw_frames", "3"]                                    # ... and before that when a card decodes (it holds two pictures back, on the card)
 
 
