@@ -103,13 +103,19 @@ def true_peak(x, chunk=1 << 16, pad=256):
     return top
 
 
+def _scale(key):
+    """What the decoded range key's samples are to be multiplied by (build.sound_scale)."""
+    from .build import sound_scale                       # (it imports this module)
+    return sound_scale(key[0], key[3])
+
+
 def measured(key, pcm):
     """(integrated loudness LUFS or None, true peak) of the decoded range key (int16 pcm), worked out once."""
     with _lock:
         got = _loud.get(key)
     if got is None:
         from .audiomix import RATE
-        x = pcm[:round(key[2] / 1_000_000 * RATE)].astype(np.float32) / 32768
+        x = pcm[:round(key[2] / 1_000_000 * RATE)].astype(np.float32) / 32768 * _scale(key)
         got = (loudness(x, RATE), true_peak(x))
         with _lock:
             _loud[key] = got
@@ -149,7 +155,7 @@ def peak(key, pcm):
     with _lock:
         if key not in _peaks:
             from .audiomix import RATE
-            _peaks[key] = peak_of(pcm[:round(key[2] / 1_000_000 * RATE)])
+            _peaks[key] = peak_of(pcm[:round(key[2] / 1_000_000 * RATE)]) * _scale(key)
         return _peaks[key]
 
 

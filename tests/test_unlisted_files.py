@@ -91,7 +91,7 @@ class Unlisted(yuv.ExportCase):
     def forget(self):
         """As in a program just started."""
         self.assertTrue(same.wait_for(lambda: not scrub.busy()))
-        for known in (scrub._begins, scrub._times, scrub._varies, videoreader._ends, videoreader._info):
+        for known in (scrub._begins, scrub._late, scrub._times, scrub._varies, videoreader._ends, videoreader._info):
             known.clear()
 
     def read(self, path):
@@ -390,8 +390,9 @@ class RuleTests(unittest.TestCase):
 
     def setUp(self):
         self.asked, self.meanwhile = [], lambda: None
-        scrub._begins.clear()
-        self.addCleanup(scrub._begins.clear)
+        for known in (scrub._begins, scrub._late):
+            known.clear()
+            self.addCleanup(known.clear)
         for name, value in (("_packets", self.packets), ("_stamp", lambda path: 1)):
             p = mock.patch.object(scrub, name, value)
             p.start()
@@ -428,6 +429,37 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(self.asked, [scrub.LOOK_WAIT_S])
         self.assertLess(scrub.LOOK_WAIT_S, videoreader.STALL_S)
         self.assertIn("a.ts", said.getvalue())
+
+    def test_one_that_did_not_answer_is_not_asked_at_every_cut(self):
+        """Each place would wait as long again. After a while, and when it is another file, it is asked again."""
+        now, stamp = [1000.0], [1]
+        with mock.patch.object(scrub, "_packets", lambda path, span, wait: self.asked.append(path) or (None, "")), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch.object(scrub.time, "monotonic", lambda: now[0]), mock.patch.object(scrub, "_stamp", lambda path: stamp[0]):
+            self.assertEqual([scrub.begin("a.ts", t * S) for t in (500, 20, 300)], [0, 0, 0])
+            self.assertEqual(self.asked, ["a.ts"])
+            scrub.begin("b.ts", 20 * S)
+            stamp[0] = 2
+            scrub.begin("a.ts", 20 * S)
+            now[0] += scrub.LATE_S + 1
+            scrub.begin("a.ts", 20 * S)
+        self.assertEqual(self.asked, ["a.ts", "b.ts", "a.ts", "a.ts"])
+
+    def test_the_file_being_played_is_not_the_one_let_go(self):
+        """What is known of a file is used again and again without being found out anew: it is the last to go all the same."""
+        with mock.patch.object(scrub, "BEGINS_BYTES", 1500 * scrub.KEY_BYTES):
+            for name in "abcd":
+                scrub._read(name + ".ts")                    # (601 key frames each: room for two)
+                scrub.begin("a.ts", 300 * S)
+            self.assertEqual(sorted(scrub._begins), ["a.ts", "d.ts"])
+
+    def test_a_kept_list_with_an_infinity_in_it(self):
+        """It is read again, like any other that is damaged: the thread that reads them must not end over it."""
+        with tempfile.TemporaryDirectory() as folder:
+            keep = os.path.join(folder, "keys.json")
+            for text in ('{"keys": [Infinity], "varies": false, "begins": []}', '{"keys": [0], "varies": false, "begins": [[Infinity, 0]]}'):
+                with open(keep, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assertEqual(scrub._load(keep, True), (None, None, None))
 
     def test_which_containers(self):
         """By what ffprobe says the file is, not by its name; all others are read as before."""

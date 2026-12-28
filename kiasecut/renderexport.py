@@ -11,6 +11,7 @@ MOVs, WebM, GIF, picture sequences, sound alone; and the stems: each track's sou
 file of its own, or as one more sound stream of the video.
 """
 import contextlib
+import errno
 import json
 import os
 import queue
@@ -24,7 +25,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, mltlib, project, render, soundfx, soundmeter, startsahead, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, upright, videoreader, workspace
+from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, mltlib, project, render, soundfx, soundmeter, startsahead, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, unread, upright, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -101,6 +102,12 @@ def _sound(mix, view, path, fps, first, last, cancelled, only=None, on_progress=
                     on_progress((i + 1) / total)
 
 
+def _unheard(mix, view, fps, first, last):
+    """What an export says of the files whose sound mix could not read, of those that frames first..last use."""
+    used = {u.path for u in unread.uses(view, fps, first, last)} if mix.unheard else ()
+    return [tr("讀不到聲音：{v}").format(v=os.path.basename(p)) for p in sorted(mix.unheard) if p in used]
+
+
 def _safe(name):
     """A name Windows accepts as a file name."""
     return "".join("_" if ch in '<>:"/\\|?*' or ord(ch) < 32 else ch for ch in name).strip(" .") or "track"
@@ -175,16 +182,19 @@ def remove_stage(folder):
         time.sleep(0.05)
 
 
-def stems(proj, out, fps, first, last, ext, cache_dir=None, cancelled=lambda: False):
+def stems(proj, out, fps, first, last, ext, cache_dir=None, cancelled=lambda: False, errors=None):
     """Each sounding track's sound, frames first..last, as an ext file in out's stems folder
-    (after an export that went through MLT); their paths."""
+    (after an export that went through MLT); their paths. errors: a list that gets what could not be read."""
     view = dict(proj, fps=float(fps))
     cache = cache_dir or os.path.dirname(out)
     os.makedirs(cache, exist_ok=True)
     soundmeter.require(view, cache, cancelled)
     wavs = []
     try:
-        wavs = _stem_wavs(audiomix.Mixer(cache), view, cache, fps, first, last, cancelled)
+        mix = audiomix.Mixer(cache)
+        wavs = _stem_wavs(mix, view, cache, fps, first, last, cancelled)
+        if errors is not None:
+            errors += _unheard(mix, view, fps, first, last)
         return _encode_stems(wavs, out, ext)
     finally:
         _remove([w for _, w in wavs])
@@ -235,11 +245,16 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
             temps += [w for _, w in stem_wavs]
         if fmt.has_video:
             sounds = ([("混音", wav)] if wav else []) + (stem_wavs if multitrack else [])
-            stage(tr("繪製與編碼畫面"))
-            errors = _pictures(view, out, fmt, bool(spec.get("alpha")) and fmt.can_alpha, size, fps, first, last,
-                               opts, sounds, progress, cancelled, os.path.join(cache, "export-profile.log"), cache,
-                               on_picture)
-            encoder = formats.encoder_name(fmt, size)
+            card = formats.on_card(fmt, size)
+
+            def encode(on_card):
+                stage(tr("繪製與編碼畫面") if on_card or not card else tr("顯示卡編碼失敗，改用 {encoder} 重新編碼").format(encoder=formats.encoder_name(fmt, size, False)))
+                return _pictures(view, out, fmt, bool(spec.get("alpha")) and fmt.can_alpha, size, fps, first, last,
+                                 opts, sounds, progress, cancelled, os.path.join(cache, "export-profile.log"), cache,
+                                 on_picture, on_card)
+            errors, on_card = gpu.card_first(card, encode, lambda exc: isinstance(exc, NotEncoded) and formats.on_cpu(fmt) and not _full(exc, out),
+                                             made=lambda: os.path.isfile(out) and os.path.getsize(out) > 0)
+            encoder = formats.encoder_name(fmt, size, on_card)
         else:
             stage(tr("編碼聲音"))
             _run([ffmpeg, "-y", "-v", "error", "-i", wav, *formats.audio_args(fmt.audio), out])
@@ -249,6 +264,7 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
         files = _encode_stems(stem_wavs, out, spec["stems"]) if spec.get("stems") else []
     finally:
         _remove(temps)
+    errors = _unheard(mix, view, fps, first, last) + errors
     return {"done": sequence_dir(out) if fmt.kind == "sequence" else out, "elapsed": time.time() - t0,
             "errors": errors, "encoder": encoder, "stems": files}
 
@@ -464,10 +480,27 @@ class SidePicture:
         self.thread.join(20)
 
 
+class NotEncoded(RuntimeError):
+    """ffmpeg did not make the file of the pictures it was given."""
+
+
+FULL_BYTES = 1 << 20       # a disk with less than this left is full
+
+
+def _full(exc, out):
+    """Whether ffmpeg failed because there was no room for the file out: another encoder has none either."""
+    if os.strerror(errno.ENOSPC) in str(exc) or "No space left on device" in str(exc):
+        return True
+    try:
+        return shutil.disk_usage(os.path.dirname(out) or ".").free < FULL_BYTES
+    except OSError:
+        return False
+
+
 def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progress, cancelled, log=None, cache=None,
-              on_picture=None):
+              on_picture=None, card=True):
     """Draw frames first..last and pipe them to ffmpeg with the sound streams sounds
-    [(title, WAV path)], encoded as fmt; the clips the renderer could not draw."""
+    [(title, WAV path)], encoded as fmt (card False: not by the card); the clips the renderer could not draw."""
     W, H = size
     total = last - first + 1
     video = _Video(fps, W, H)
@@ -496,7 +529,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
         target = os.path.join(folder, os.path.basename(folder) + "_%05d.png")
     container = ["-movflags", "+faststart"] if fmt.ext in (".mp4", ".mov") else []
     cmd = [find_ffmpeg(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}",
-           "-r", f"{fps:g}", "-i", "-", *inputs, *maps, *formats.video_args(fmt, opts, (W, H), alpha), *audio,
+           "-r", f"{fps:g}", "-i", "-", *inputs, *maps, *formats.video_args(fmt, opts, (W, H), alpha, card), *audio,
            *container, target]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
     frames = queue.Queue(maxsize=3)        # drawn, not yet written (None: no more)
@@ -544,7 +577,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
             proc.stdin.close()
         err = proc.stderr.read().decode(errors="replace")
         if proc.wait() != 0 or broke:
-            raise RuntimeError(tr("ffmpeg：{v}").format(v=err.strip()[-400:] or broke[0]))
+            raise NotEncoded(tr("ffmpeg：{v}").format(v=err.strip()[-400:] or broke[0]))
     except Exception:
         proc.kill()
         if writer.is_alive():
