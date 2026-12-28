@@ -1483,7 +1483,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         add(m, N_("用形狀切開"), self.cut_by_shapes)
         sub = m.addMenu(tr("路徑運算"))
         for name, op in pentool.OPS:
-            add(sub, name, lambda op=op, name=name: self.path_boolean(op, name))
+            add(sub, name, lambda _=False, op=op, name=name: self.path_boolean(op, name))
         m.addSeparator()
         add(m, N_("分割"), self.do_split)
         add(m, N_("波紋向左裁剪（後面的片段補上）"), lambda: self.do_trim_to_playhead("start", True))
