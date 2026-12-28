@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QLabel
 
 from .. import library, recording
 from ..i18n import tr
-from . import habits
+from . import backtoclip, habits
 
 US = 1_000_000
 TICK_MS = 66                         # the red clip and the header meters grow this often
@@ -212,6 +212,7 @@ class RecordControl(QObject):
         self.rec = Recorder(self)
         self.rec.failed.connect(lambda m: win.statusBar().showMessage(m, 8000))
         self.start_us = 0
+        self.proj = None                       # (the project it is recorded in)
         self.counting = 0
         self.loop = None
         self.tick = QTimer(self)
@@ -296,7 +297,7 @@ class RecordControl(QObject):
 
     def start(self):
         win = self.win
-        if win.proj is None:
+        if win.proj is None or win.page_rules.refuse():
             return
         if not win.timeline.armed:
             win.statusBar().showMessage(tr("先按聲音軌道上的 R，選要錄在哪一條"), 5000)
@@ -337,7 +338,7 @@ class RecordControl(QObject):
         level = win.container()
         names = {t["id"]: t.get("name") or "audio" for t in level["tracks"]}
         self.start_us = round(win.playhead_us())
-        self.root = win.root
+        self.proj = win.proj
         try:
             self.rec.start(folder, names)
         except OSError as exc:
@@ -361,7 +362,8 @@ class RecordControl(QObject):
         win.timeline.recording = {}
         self.arm()
         win.statusBar().clearMessage()
-        if win.proj is None or win.root != self.root:
+        if win.proj is None or win.proj is not self.proj:
+            backtoclip.say_other_project(win, [path for _tid, path, dur in got if dur >= recording.SHORTEST_US])
             return
         kept = []
         for tid, path, dur in got:
@@ -407,10 +409,13 @@ class RecordControl(QObject):
         if not all(tid in here for tid, _, _ in kept):     # (its track went, or another level is open): kept in the library only
             win.statusBar().showMessage(tr("錄音已放進素材庫的「錄音」資料夾"), 6000)
             return
-        clips = win.apply_root("錄音", place)
-        if clips:
-            win._select_new(clips)
-            win.seek(round((start + max(d for _, _, d in kept)) / US * win.fps))   # (the playhead where the take ended)
+        with win.page_rules.allowed():                     # (it was begun where the track could be recorded on)
+            clips = win.apply_root("錄音", place)
+        if not clips:
+            win.statusBar().showMessage(tr("錄音已放進素材庫的「錄音」資料夾"), 6000)
+            return
+        win._select_new(clips)
+        win.seek(round((start + max(d for _, _, d in kept)) / US * win.fps))   # (the playhead where the take ended)
         win.statusBar().showMessage(tr("已錄下 {s:.1f} 秒").format(s=max(d for _, _, d in kept) / US), 4000)
 
     def _tick(self):

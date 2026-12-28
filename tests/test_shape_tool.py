@@ -45,8 +45,12 @@ class ShapeToolTests(unittest.TestCase):
         self.win.relink = lambda pr: True
         self.win.resize(1500, 950)
         self.win.show()
-        self.win.set_project(make())
+        p = make()
+        p["compounds"]["pic"] = {"name": "pic", "width": p["width"], "height": p["height"], "duration_us": 1, "static": True,
+                                 "tracks": [{"id": "i0", "kind": "video", "name": "v", "clips": []}]}
+        self.win.set_project(p)
         self.win.page_tabs.setCurrentIndex(2)
+        self.win.open_in_tab("pic")                              # (what has time can only be looked at on that page)
         run_for(0.4)
         self.pv, self.strip = self.win.preview, self.win.tool_strip
 

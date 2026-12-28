@@ -3,7 +3,9 @@
 Two are built in, arranged by code (ui/docks.py): 一般剪片 and 製圖. The user's own are files
 
     Documents/KiaseCut/preset/layout/<name>.json
-        {"kiasecut_layout": 1, "name": ..., "state": ..., "closed": [...]}
+        {"kiasecut_layout": 1, "name": ..., "page": "edit" / "design", "state": ..., "closed": [...]}
+
+page: the page it was saved on, the only one it is offered on (a file from before this was kept has none: ui/page_rules.py).
 
 state: QMainWindow.saveState() in base64 (where every panel is, floating ones included);
 closed: the panels closed on purpose (others may be hidden only because the selection has
@@ -20,6 +22,7 @@ SUBDIR = os.path.join("KiaseCut", "preset", "layout")
 EXT = ".json"
 FORMAT = 1
 BUILTIN = (("edit", N_("一般剪片")), ("design", N_("製圖")))
+EDIT, DESIGN = "edit", "design"                  # the pages (剪輯, 製圖), each with the built-in layout of its name
 BAD_CHARS = '\\/:*?"<>|'
 
 
@@ -83,8 +86,7 @@ def unpack(data):
         raise ValueError(tr("佈局資料有誤：{exc}").format(exc=exc)) from exc
 
 
-def read(where, name):
-    """(state bytes, closed panel keys) of the user's layout, or ValueError."""
+def _data(where, name):
     try:
         with open(path_of(where, name), encoding="utf-8") as fh:
             data = json.load(fh)
@@ -92,12 +94,23 @@ def read(where, name):
         raise ValueError(tr("讀不到佈局「{name}」：{exc}").format(name=name, exc=exc)) from exc
     if not isinstance(data, dict) or data.get("kiasecut_layout") != FORMAT:
         raise ValueError(tr("「{name}」不是 KiaseCut 的佈局檔").format(name=name))
-    return unpack(data)
+    return data
 
 
-def write(where, name, state, closed):
+def read(where, name):
+    """(state bytes, closed panel keys) of the user's layout, or ValueError."""
+    return unpack(_data(where, name))
+
+
+def page(where, name):
+    """EDIT or DESIGN: the page the user's layout says it is of; None when it does not say (or ValueError)."""
+    said = _data(where, name).get("page")
+    return said if said in (EDIT, DESIGN) else None
+
+
+def write(where, name, state, closed, page=EDIT):
     os.makedirs(where, exist_ok=True)
-    data = {"kiasecut_layout": FORMAT, "name": name, **pack(state, closed)}
+    data = {"kiasecut_layout": FORMAT, "name": name, "page": page, **pack(state, closed)}
     path = path_of(where, name)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:

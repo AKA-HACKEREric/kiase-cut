@@ -96,6 +96,7 @@ class ExportWindow:
             while self.path_ids:
                 self.leave_compound()
         else:
+            self.page_rules.leaving()
             self.path_ids = [tab]
             self._switch_level(self.pos)
         level = comp or self.proj

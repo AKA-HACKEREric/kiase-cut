@@ -18,6 +18,8 @@ Signals tell the views: `projectChanged` (another project), `levelChanged` (anot
 Core (LIB.md): QtCore only, no widget. A window that does more round an edit (KiaseCut: its live values, the status
 bar, every panel refreshed) wraps run() / undo() / redo() and does it there.
 """
+import contextlib
+
 from PySide6.QtCore import QObject, Signal
 
 from . import camera, components, edit, project
@@ -212,6 +214,15 @@ class Session(QObject):
     def container(self, root=None):
         return container_of(self._proj if root is None else root, self._path_ids)
 
+    @contextlib.contextmanager
+    def within(self, kid):
+        """Compound (or timeline) kid as the open level for an edit that is not of the open one: nobody is told, nothing shows it."""
+        path, self._path_ids = self._path_ids, [OPEN_PREFIX + kid]
+        try:
+            yield
+        finally:
+            self._path_ids = path
+
     def view(self):
         return level_view(self._proj, self._path_ids, self.container() if self._path_ids else None)
 
@@ -231,9 +242,16 @@ class Session(QObject):
         return False
 
     # -- edits ------------------------------------------------------------------------------------
-    def run(self, label, fn, args=(), merge=None):
+    def run(self, label, fn, args=(), merge=None, at=None):
         """fn(project, *args) as one undo step; raises what the edit raises (the history has put the project back).
-        A static compound is one frame: what comes in fills it. A compound's content may outgrow it."""
+        A static compound is one frame: what comes in fills it. A compound's content may outgrow it.
+        at: the id of the compound (or timeline) it is for, when that is not the open one."""
+        with self.within(at) if at is not None else contextlib.nullcontext():
+            result = self._run(label, fn, args, merge)
+        self.edited.emit(label)
+        return result
+
+    def _run(self, label, fn, args, merge):
         static = self.editing_static()
         if static:
             inner = fn
@@ -244,7 +262,11 @@ class Session(QObject):
                     # (made before stills were one frame from the start: what did not show in it goes on not showing)
                     edit.still_frame(root, level["tracks"], 0, (level.get("width") or 1920, level.get("height") or 1080), keep=True)
                 out = inner(root, *a)
-                edit.flatten_static(self.container(root), self._proj["fps"])
+                try:
+                    level = self.container(root)
+                except (edit.EditError, KeyError):       # (the edit removed it: keep_level goes back up)
+                    return out
+                edit.flatten_static(level, self._proj["fps"])
                 return out
         result = self.history.do(label, fn, *args, merge=merge)
         self.live = None
@@ -254,7 +276,6 @@ class Session(QObject):
             node = None                                  #  The error said the edit had failed and nothing was changed)
         if node is not None:
             node["duration_us"] = max(node.get("duration_us") or 0, project.end_us(node["tracks"]))
-        self.edited.emit(label)
         return result
 
     def apply(self, label, fn, *args, merge=None):

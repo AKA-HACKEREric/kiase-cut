@@ -23,6 +23,8 @@ class Stabilizing(QObject):
 
     def open(self, cid):
         win = self.win
+        if win.page_rules.refuse():
+            return
         try:
             clip = copy.deepcopy(edit.find(win.container(), cid)[1])
         except edit.EditError:

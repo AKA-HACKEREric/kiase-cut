@@ -223,15 +223,19 @@ class RetouchPage(unittest.TestCase):
         win.resize(1500, 950)
         win.show()
         p, inner, outer = boolean_scene()
-        win.set_project(p)
+        # (in a picture: what has time can only be looked at on that page)
+        p["compounds"]["pic"] = {"name": "pic", "width": p["width"], "height": p["height"], "duration_us": 1, "static": True, "tracks": p["tracks"][:]}
+        p["tracks"][:] = [{"id": "empty", "kind": "video", "name": "", "clips": []}]
+        win.set_project(project.link(p))
         win.set_retouch_page(True)
+        win.open_in_tab("pic")
         run_for(0.3)
         pv = win.preview
-        pv.set_scene(win.container(), win.pos, "a")
+        pv.set_scene(win.view(), win.pos, "a")
         b = pv.selected_box()
         start = b.cmap(QPointF(b.cx, b.cy))
         x0 = edit.find(win.container(), "a")[1]["transform"]["x"]
-        pv.set_scene(win.container(), win.pos, None)
+        pv.set_scene(win.view(), win.pos, None)
         click(pv, start)
         run_for(0.1)
         self.assertEqual(pv.selected_id, edit.find(win.container(), outer["id"])[1]["id"])
