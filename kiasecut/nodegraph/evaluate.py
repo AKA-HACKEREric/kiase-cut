@@ -762,15 +762,15 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                     v = [float(c[0]), float(c[1]), float(c[2]), 1.0]
                 elif p.type in VECTOR_TYPES:                  # (a number gives the same to X and Y: 縮放 / 移動（矢量）)
                     c = _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
-                    v = [float(x) for x in c[:2 if p.type == "vec2" else 3]]
+                    v = fx.finite(p, [float(x) for x in c[:2 if p.type == "vec2" else 3]])
                 else:
                     v = _control(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
                     if p.type == "bool":
                         v = v > 0.5
                     elif p.type == "menu":
                         v = p.items[fx.menu_index(p, v)] if p.items else v
-                    elif p.type == "int" and not math.isfinite(v):          # (any other is rounded by what draws the node)
-                        v = fx.past_all(p, v)
+                    else:                                     # (a whole number is rounded by what draws the node)
+                        v = fx.finite(p, v)
                 key = param_key(to, p.name)
                 if _given is not None:
                     _given.setdefault(key, params.get(key, _MISSING))

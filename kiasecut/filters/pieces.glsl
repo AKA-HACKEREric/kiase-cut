@@ -41,15 +41,20 @@ float R(int i, float salt) {
     return rand(vec2(float(i) * 0.6180339 + seed * 3.7 + salt * 11.3, salt * 5.11 + 0.5));
 }
 
+int wanted() { return clamp(count, 1, 10000); }     // (no more than there are particles)
+
 ivec2 grid_n() {                                    // columns, rows of the grid / the glass's seeds: about square cells
-    int c = max(1, count);
+    // the most columns whose cells are no more than 10000, counted down from the first number that is surely too many
+    // (c columns are at least c (c tall - 0.5) cells)
+    float tall = resolution.y / resolution.x;
+    int c = min(wanted(), int(min((0.5 + sqrt(0.25 + 40000.0 * tall)) / (2.0 * tall), 10000.0)) + 2);
     int r = max(1, int(floor(float(c) * resolution.y / resolution.x + 0.5)));
     while (c * r > 10000) { c = max(1, c - 1); r = max(1, int(floor(float(c) * resolution.y / resolution.x + 0.5))); }
     return ivec2(c, r);
 }
 
 int pieces_n() {
-    if (cut == 0) return clamp(count, 1, 10000);
+    if (cut == 0) return wanted();
     ivec2 g = grid_n();
     return g.x * g.y;
 }
@@ -80,7 +85,7 @@ void piece(int i, out vec2 home, out vec2 half_, out float a) {
     if (cut == 0) {
         a = strip_a();
         vec2 box = strips_box();
-        float w = box.y / float(max(1, count));
+        float w = box.y / float(wanted());
         home = resolution * 0.5 + rot2(vec2(0.0, -box.y * 0.5 + (float(i) + 0.5) * w), a);
         half_ = vec2(box.x * 0.5, w * 0.5);
         return;
@@ -103,8 +108,8 @@ int owner(vec2 p) {
     if (cut == 0) {
         vec2 box = strips_box();
         vec2 v = rot2(p - resolution * 0.5, -strip_a());
-        float w = box.y / float(max(1, count));
-        return clamp(int(floor((v.y + box.y * 0.5) / w)), 0, max(1, count) - 1);
+        float w = box.y / float(wanted());
+        return clamp(int(floor((v.y + box.y * 0.5) / w)), 0, wanted() - 1);
     }
     ivec2 g = grid_n();
     vec2 cs = resolution / vec2(g);

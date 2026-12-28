@@ -71,6 +71,7 @@ class Param:
         self.step = None                         # @step: how much one step of the number box is (None: by the size of the range)
         self.px = None                           # @px: the number is a length in px - "canvas" (canvas px) or "1080" (px of a 1080-high
                                                  # canvas) - that 解析度… (edit.resize_compound) scales with the content; None: it is not
+        self.kept = False                        # a node keeps it and never shows a row for it (what a drag on the preview wrote): nothing links to it
 
     def __repr__(self):
         return f"Param({self.name}, {self.type}, {self.default})"
@@ -915,6 +916,21 @@ def whole_uniform(p, v):
     stays, past the parameter's range too."""
     n = int(round(v)) if math.isfinite(v) else None
     return n if n is not None and INT_LEAST <= n <= INT_MOST else past_all(p, v)
+
+
+def finite(p, v):
+    """What parameter p (a number, or two or three of them: a list) is for v, for what cannot draw an infinite number or one that is not a
+    number: the largest it goes to, the smallest or its default, each of several numbers by itself. Any other number stays, past the
+    parameter's range too."""
+    if p.type in ("vec2", "vec3"):
+        return [_finite(x, d, p.lo, p.hi) for x, d in zip(v, p.default)]
+    if p.type == "int":
+        return v if math.isfinite(v) else past_all(p, v)
+    return _finite(v, p.default, p.lo, p.hi)
+
+
+def _finite(v, default, lo, hi):
+    return v if math.isfinite(v) else default if v != v else hi if v > 0 else lo
 
 
 GRADIENT_N = 32                  # most colour stops a gradient parameter has (Blender's colour ramp has as many)
