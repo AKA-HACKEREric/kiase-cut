@@ -77,10 +77,10 @@ class WindowTests(Base):
         self.assertTrue(w.side.isVisible())
         lp = w.layers_page.panel
         for _ in range(2):
-            lp.set_layers(w.session.level(), set(), None)          # (KiaseCut's list shows 轉為元件 for a static compound)
+            lp.set_layers(w.session.level(), set(), None)
             w.refresh()
             shots.settle()
-            self.assertFalse(lp.to_component.isVisible())
+            self.assertNotIn("轉為元件", [b.text() for b in w.findChildren(QPushButton)])
 
     def test_preview_shows_the_picture_alone_and_edits_nothing(self):
         w = self.window(*document.demo())

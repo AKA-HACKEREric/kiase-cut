@@ -568,6 +568,7 @@ class Inspector(QWidget):
         self.tracks = []                  # [(id, name)] tracks of the open level a 軌道 mask can use
         self.picture_of = lambda md: None  # the picture a drag carries (dropped on an image picker)
         self.layout_control = None         # the 自動排版 sections (layout_control.py; set by the window)
+        self.fields_control = None         # the 不去交錯 row of interlaced videos (fields_control.py; set by the window)
         self.pivot_control = None          # 中心點移到內容中央 (group_pivot_control.py; set by the window)
         self.text_nodes = None             # the 文字節點 row (text_nodes.py; set by the window)
         self.component_of = lambda: None   # the component being edited (its content), or None
@@ -1286,6 +1287,8 @@ class Inspector(QWidget):
             interp.activated.connect(lambda i: self._emit_now(self.frameInterpChosen, interp.itemData(i)))
             self.widgets["frame_interp"] = interp
             form.addRow(tr("補格", "inspector"), interp)
+            if self.fields_control is not None:
+                self.fields_control.build(form)
         row = QWidget()
         lay = QHBoxLayout(row)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -3141,7 +3144,8 @@ class Inspector(QWidget):
             k.get("fx_through") or project.backdrop_inside(k.get("compound")) for k in clips)
         shape = shape and shape + (through, bool(c and self.scene_check and self.scene_check(c)),
                                    self.layout_control.shape(clips) if self.layout_control is not None else None,
-                                   bool(clips) and all(layoutrun.relative(k) for k in clips))
+                                   self.fields_control is not None and self.fields_control.shape(clips),
+                                   bool(clips) and all(layoutrun.relative(k) for k in clips))          # (the last one: _build)
         ids = [k["id"] for k in clips]
         if shape != self.shape or ids != self.clip_ids:
             self._flush()                                # (to the clips it was typed for)
@@ -3255,6 +3259,8 @@ class Inspector(QWidget):
                 self._show_switch(w[name], group, key, clips, ts)
         if self.layout_control is not None:
             self.layout_control.show(clips)
+        if self.fields_control is not None:
+            self.fields_control.show(clips)
         if "parent" in w and not w["parent"].view().isVisible():
             self._fill_parents(w["parent"], clips)
         if "light_shadow" in w:

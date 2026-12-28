@@ -88,6 +88,10 @@ class History:
         project.refresh_duration(self.proj)
         return result
 
+    def before_and_now(self):
+        """Asked by an edit that do() is running, at its end: the states before it and as it leaves the project."""
+        return self._now[1], self.store.scan(self.proj)
+
     def set_limit(self, limit):
         """Keep at most limit undo steps from now on; the oldest ones beyond it go now."""
         self.limit = max(1, int(limit))
@@ -3311,6 +3315,19 @@ def set_frame_interp(proj, clip_id, mode):
         c.pop("frame_interp", None)
     else:
         c["frame_interp"] = mode
+    return c
+
+
+def set_keep_fields(proj, clip_id, on):
+    """不去交錯: an interlaced video's pictures are shown as the file has them, both fields in one (off: without the comb that leaves).
+    For files that say they are interlaced and are not."""
+    _, c = find(proj, clip_id)
+    if c["type"] != "video" or not c.get("media"):
+        raise EditError(tr("只有影片片段可以設定不去交錯"))
+    if on:
+        c["media"]["keep_fields"] = True
+    else:
+        c["media"].pop("keep_fields", None)
     return c
 
 

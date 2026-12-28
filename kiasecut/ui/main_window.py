@@ -60,12 +60,14 @@ from .colorpick import pick_color
 from . import ask as questions
 from .compounds import CompoundPanel
 from .docks import Dock, Panels
+from .drops import PendingDrops
 from .curve_editor import CurveEditor
 from .keysheet import KeySheet
 from .scopes_panel import ScopesPanel
 from .. import scopes
 from .group_pivot_control import GroupPivotControl
 from .group_sound_control import GroupSoundControl
+from .fields_control import FieldsControl
 from .layout_control import LayoutControl
 from .text_nodes import TextNodes
 from .track_control import TrackControl
@@ -77,7 +79,7 @@ from .beat_panel import BeatPanel
 from .effects_panel import EffectsPanel
 from . import node_editor, node_style
 from .. import clipstore, gpuselect, proxies, sharedgl, vfxtree
-from . import closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste, waitend
+from . import backtoclip, closedwindows, inputstate, pentool, qtlang, sound_follow, splash, statusbar, systempaste, waitend
 from .. import cachelimit, pathfollow, upright
 from .. import vector
 from .node_editor import NodeEditor
@@ -86,6 +88,7 @@ from .inspector import Inspector
 from .library import LibraryPanel
 from .library_move import LibraryMove
 from .layers import LayerPanel
+from .page_rules import PageRules, Refused
 from .latefill import LateFill
 from .layervideos import LayerVideos
 from .toolstrip import ToolStrip
@@ -337,12 +340,16 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
                     ("text", "box_mode"): N_("文字框"), ("text", "box_w"): N_("文字框"), ("text", "box_h"): N_("文字框"), ("clip", "blend"): N_("混合模式"), ("clip", "static_live"): N_("讀取時間"),
                     ("mask", "kind"): N_("遮罩形狀"), ("mask", "invert"): N_("反轉遮罩")}
 
+    HAS_PAGES = True                     # 剪輯 / 聲音 / 製圖 (a window of layers alone, KiaseLive's, has none: page_rules.py)
+
     def __init__(self):
         super().__init__()
         theme.load_active(theme.folder_in(self.app_root()), self.settings())     # (主題: the colours in use, before the widgets take any)
         self.resize(1600, 940)
         QTimer.singleShot(6000, self.make_wiki_demos)
         self.session = Session()         # the project, its history, the open level, the selection (session.py)
+        self.page_rules = PageRules(self)        # what each page shows of what is open (page_rules.py)
+        self.page_rules.watch_beginnings()       # (before any of them is connected to anything)
         self.sync = LiveSync(self)       # the values being changed right now (livesync.py)
         self.proj = None
         self.history = None
@@ -366,6 +373,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.added_watch = None         # clips are being added and the playhead goes to their end after (加入片段後播放頭): (clips before, when)
         self.layer_drop_at = None       # media dropped on the layer list: (layers above, layers before, when, where, group)
         self.group_drop_at = None       # media dropped on a group's lane: (group, its track, start, clips before, when)
+        self.drops = PendingDrops(self)  # (these four, of each level)
         self.autosave_dir = None        # recovery: the autosave folder once this program's session began
         self._autosaved = None          # the project as last autosaved (not written again unchanged)
         self.sync_busy = False
@@ -432,6 +440,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.vfxnodes.folderRenameRequested.connect(self.rename_vfx_folder)
         self.vfxnodes.folderDeleteRequested.connect(self.delete_vfx_folder)
         self.compounds = CompoundPanel()
+        self.page_rules.page_changed()
         self.compounds.showRequested.connect(self.show_compound)
         self.compounds.openRequested.connect(self.open_compound_path)
         self.compounds.renameRequested.connect(self.rename_compound)
@@ -514,15 +523,17 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.preview.selectionPicked.connect(lambda ids, primary: self.timeline.set_selection(ids, primary))
         self.preview.movesCommitted.connect(self.on_preview_moves)
         self.preview.guidesCommitted.connect(self.on_guides)
-        self.preview.penFinished.connect(self.on_pen_finished)
-        self.preview.penFinishedIn.connect(lambda paths, gid: self.add_path_clip(paths, "鋼筆路徑", into=gid))
-        self.preview.maskPathDrawn.connect(lambda cid, paths: self.apply("畫遮罩路徑", lambda lvl: edit.set_mask_path(lvl, cid, paths)))
+        drawn = self.page_rules.drawn                    # (a path is only begun where it can be put in: may_draw)
+        self.preview.may_draw = self.page_rules.drawing_begins
+        self.preview.penFinished.connect(drawn(self.on_pen_finished))
+        self.preview.penFinishedIn.connect(drawn(lambda paths, gid: self.add_path_clip(paths, "鋼筆路徑", into=gid)))
+        self.preview.maskPathDrawn.connect(drawn(lambda cid, paths: self.apply("畫遮罩路徑", lambda lvl: edit.set_mask_path(lvl, cid, paths))))
         self.preview.contextRequested.connect(self.preview_menu)
         self.preview.penToggled.connect(self.on_pen_toggled)
         self.preview.pencilToggled.connect(self.on_pencil_toggled)
-        self.preview.pencilFinished.connect(lambda paths: self.add_path_clip(paths, "鉛筆路徑"))
-        self.preview.pencilFinishedIn.connect(lambda paths, gid: self.add_path_clip(paths, "鉛筆路徑", into=gid))
-        self.preview.shapeDrawn.connect(self.on_shape_drawn)
+        self.preview.pencilFinished.connect(drawn(lambda paths: self.add_path_clip(paths, "鉛筆路徑")))
+        self.preview.pencilFinishedIn.connect(drawn(lambda paths, gid: self.add_path_clip(paths, "鉛筆路徑", into=gid)))
+        self.preview.shapeDrawn.connect(drawn(self.on_shape_drawn))
         self.preview.movesLive.connect(self.live_moves)
         self.preview.dupLive.connect(self.live_dup)
         self.preview.grabCancelled.connect(lambda: self.cancel_live("preview"))
@@ -1144,12 +1155,12 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.tl_params.setMinimumWidth(160)
         self.tl_params.setVisible(False)
         self.tl_params.selectionPicked.connect(lambda ids, primary: self.timeline.set_selection(ids, primary))
-        self.tl_params.paramUnbind.connect(self.unbind_params)
-        self.tl_params.paramAction.connect(self.layer_param_action)
-        self.tl_params.defaultDropped.connect(self.param_default_dropped)
-        self.tl_params.paramExpr.connect(self.layer_param_expr)
-        self.tl_params.paramAdd.connect(self.layer_param_add)
-        self.tl_params.picture_of = self.dropped_picture
+        self.tl_params.paramUnbind.connect(self.page_rules.allow(self.unbind_params))
+        self.tl_params.paramAction.connect(self.page_rules.allow(self.layer_param_action))
+        self.tl_params.defaultDropped.connect(self.page_rules.allow(self.param_default_dropped))
+        self.tl_params.paramExpr.connect(self.page_rules.allow(self.layer_param_expr))
+        self.tl_params.paramAdd.connect(self.page_rules.allow(self.layer_param_add))
+        self.tl_params.picture_of = self.page_rules.allow(self.dropped_picture)
         self.tl_split.addWidget(self.tl_params)
         self.tl_split.setStretchFactor(0, 1)
         self.tl_split.setStretchFactor(1, 0)
@@ -1186,13 +1197,14 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lp.actionRequested.connect(self.layer_action)
         lp.expands_svg = lp.lays_out = True
         lp.paramBind.connect(self.layer_param_bind)
-        lp.paramUnbind.connect(self.unbind_params)
-        lp.paramAction.connect(self.layer_param_action)
-        lp.defaultDropped.connect(self.param_default_dropped)
-        lp.paramExpr.connect(self.layer_param_expr)
-        lp.paramAdd.connect(self.layer_param_add)
-        lp.params_box.picture_of = self.dropped_picture
-        lp.componentRequested.connect(lambda: self.open_kid() and self.component_kind(self.open_kid(), True))
+        let = self.page_rules.allow                  # (a component's parameters can be changed where its layers cannot)
+        lp.paramUnbind.connect(let(self.unbind_params))
+        lp.paramAction.connect(let(self.layer_param_action))
+        lp.defaultDropped.connect(let(self.param_default_dropped))
+        lp.paramExpr.connect(let(self.layer_param_expr))
+        lp.paramAdd.connect(let(self.layer_param_add))
+        lp.refused.connect(self.page_rules.refuse)
+        lp.params_box.picture_of = let(self.dropped_picture)
         lp.shapeRequested.connect(lambda key: self.place_asset(assets.ident(key, *self.assets.colors), "", 0))
         tl_page = QWidget()
         tl_page.setLayout(tl_row)
@@ -1223,10 +1235,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
 
         self.rack_panel = RackPanel()                  # 全局參數架 (rack.py)
         rp = self.rack_panel
-        rp.action.connect(self.on_rack_action)
+        rp.action.connect(self.page_rules.allow(self.on_rack_action))      # (the project's, not what is open: its names are followed everywhere)
         rp.addRequested.connect(self.add_rack_param)
         rp.set_fonts(getattr(self, "fonts", None) or [])
-        rp.importRequested.connect(self.import_rack)
+        rp.importRequested.connect(self.page_rules.allow(self.import_rack))
         rp.exportRequested.connect(self.export_rack)
         # every panel is a dock: moved, put in tabs, split, floated freely (docks.py); a layout
         # (佈局) is one arrangement of them (layouts.py)
@@ -1258,6 +1270,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.stabilizing = Stabilizing(self)
         self.text_nodes = TextNodes(self, self.inspector)
         self.layout_control = LayoutControl(self, self.inspector)
+        self.fields_control = FieldsControl(self, self.inspector)
         self.group_pivot_control = GroupPivotControl(self, self.inspector)
         self.group_sound = GroupSoundControl(self)
         self.record = RecordControl(self)
@@ -1474,7 +1487,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         add(m, N_("用形狀切開"), self.cut_by_shapes)
         sub = m.addMenu(tr("路徑運算"))
         for name, op in pentool.OPS:
-            add(sub, name, lambda op=op, name=name: self.path_boolean(op, name))
+            add(sub, name, lambda _=False, op=op, name=name: self.path_boolean(op, name))
         m.addSeparator()
         add(m, N_("分割"), self.do_split)
         add(m, N_("波紋向左裁剪（後面的片段補上）"), lambda: self.do_trim_to_playhead("start", True))
@@ -1894,13 +1907,14 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.blank_list.clear()
         if not self.proj:
             return
-        for k, tl in project.timelines(self.proj):
+        still = self.page_rules.drawing()                # (the 製圖 page: only pictures are opened there)
+        for k, tl in () if still else project.timelines(self.proj):
             it = QListWidgetItem("🎬 " + (tl.get("name") or tr("時間線")))
             it.setData(Qt.UserRole, k)
             self.blank_list.addItem(it)
         hidden = project.group_compounds(self.proj)
         comps = sorted(((k, v) for k, v in (self.proj.get("compounds") or {}).items()
-                        if k not in hidden and not v.get("fit")),
+                        if k not in hidden and not v.get("fit") and (v.get("static") or not still)),
                        key=lambda kv: kv[1].get("name") or "")
         for k, comp in comps:
             prefix = components.ICON + " " if components.is_component(comp) else "◧ " if comp.get("static") else "▣ "
@@ -1968,6 +1982,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.dirty = True
         self.open_tls = rest
         self._update_timeline_tabs()
+        if self.audio_page_open():                       # (the tab beside it may be a picture's)
+            self.page_rules.leave_picture()
+            self.page_rules.forget()                     # (nobody was looking at it)
 
     def _tab_switched(self, i):
         if not self._tabs_updating and i >= 0:
@@ -1993,6 +2010,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         elif key not in self.open_tls:
             self.open_tls.append(key)
         self.open_tab(key, force=bool(was_blank))
+        self.page_rules.picture_opened()
 
     def open_tab(self, key, force=False):
         """Show a tab: a timeline (as it was left), a compound opened by itself, or a blank tab."""
@@ -2002,6 +2020,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if key == cur and not force:
             self._update_timeline_tabs()
             return
+        self.settle()                                    # (... and of the level it was typed in)
+        self.page_rules.leaving()
+        self.page_rules.forget()
         if not cur.startswith(BLANK_PREFIX) and not force:
             self.tl_views[cur] = self.level_view()
         if key.startswith(BLANK_PREFIX):
@@ -2113,7 +2134,9 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.use_layout(key)
         if isinstance(ws.get("panels"), dict):
             try:
-                self.panels.restore(*layouts.unpack(ws["panels"]))
+                got = layouts.unpack(ws["panels"])
+                if self.page_rules.fits(*got):           # (not the 製圖 page's panels, from when 製圖 was a layout of the 剪輯 page: that keeps the one it has)
+                    self.panels.restore(*self.page_rules.layout_here(*got))
             except ValueError:
                 pass
         if isinstance(ws.get("retouch"), dict):          # the 製圖 page's panels, as this project left them
@@ -2127,7 +2150,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         elif ws.get("page") == "audio":
             self.set_page(1)
         full = ws.get("maximized")
-        if isinstance(full, str) and full in self.panels.docks and full not in self.panels.spec.bars:
+        if isinstance(full, str) and full in self.panels.docks and full not in self.panels.spec.bars \
+                and (full != "layers" or self.page_rules.drawing()):
             self.panels.toggle_fullscreen(full)
         ids = ws.get("selected")
         if isinstance(ids, list) and ids:
@@ -2262,8 +2286,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             inner = 0.0
         else:
             inner = c.get("source_start_us", 0) + (self.playhead_us() - c["start_us"]) * project.speed(c)
+        self.page_rules.leaving()
         self.path_ids = list(self.path_ids) + [c["id"]]
         self._switch_level(max(0, round(inner / US * self.fps)))
+        self.page_rules.picture_opened()
 
     def on_view3d_btn(self, on):
         """The 3D button: in a level that is not a scene but holds a group with its camera on, go into that group first (Esc comes back)."""
@@ -2281,6 +2307,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self.level_zoom[self._level_key] = {k: v for k, v in self.timeline.view_state().items()
                                                 if k in ("scroll_s", "px_per_s")}
         self._level_key = (self.current_tab(), tuple(self.path_ids))
+        self.drops.follow()
         self.timeline.set_project(self.view())
         if self._level_key in self.level_zoom:
             self.timeline.set_view_state(self.level_zoom[self._level_key])
@@ -2598,7 +2625,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.dirty = turned
         self._session(autosave=None)
         self.path_ids = []
+        self.drops.forget()
+        self.page_rules.level_gone()
         self.open_tls = None
+        self.page_rules.forget()
         self.nodes.reset_tabs()
         self.blank_tab = None
         self.tl_views = {}
@@ -2643,6 +2673,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if isinstance(cur_tab, str) and cur_tab.startswith(OPEN_PREFIX) and cur_tab in (self.open_tls or []):
             self.open_tab(cur_tab)                       # (the compound that was being edited)
         self.restore_workspace(saved.get("workspace"))
+        if self.audio_page_open():                       # (a project without a page of its own, opened on the 聲音 page)
+            self.page_rules.leave_picture()
         self._last_tick = time.monotonic()
         self.watch_media()
         self.unfinished.opened()
@@ -2734,6 +2766,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     # -- editing ----------------------------------------------------------------------------------
     def apply(self, label, fn, *args, merge=None, select=None):
         """Run fn(open level, *args) through the undo history; refresh views and preview."""
+        if self.page_rules.refuse():
+            return None
         return self._do(label, lambda root, *a: fn(self.container(root), *a), args, merge, select)
 
     def apply_root(self, label, fn, *args, merge=None, select=None):
@@ -2756,15 +2790,19 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             label=name, kind=type(exc).__name__, exc=exc), 12000)
 
     def _do(self, label, fn, args, merge, select):
-        self.sync.finish()                               # (a recording is a step of its own, before this one)
-        self.sound_auto.finish()
+        with self.page_rules.aside():
+            self.sync.finish()                           # (a recording is a step of its own, before this one)
+            self.sound_auto.finish()
         if not self.history:
             return None
         # (nothing has touched the project since rebuild() last looked through it: the history need not read every clip again)
         self.history.vouched = self._looked is not None and self._looked == self.content_stamp()
         try:                                             # (a static level is flattened; a compound may grow: session.run)
             with layoutrun.playhead(self.playhead_us()):
-                result = self.session.run(label, fn, args, merge)
+                result = self.session.run(label, self.page_rules.guarded(fn), args, merge, at=self.page_rules.elsewhere())
+        except Refused:
+            self.page_rules.say_refused()
+            return None
         except edit.EditError as exc:
             self.statusBar().showMessage(tr("{label}：{exc}").format(label=tr(label, "undo"), exc=exc), 4000)
             self._show_as_it_is()
@@ -2775,7 +2813,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self._show_as_it_is()
             self.rebuild()
             return None
-        if select is not None:
+        if select is not None and self.page_rules.elsewhere() is None:
             self.timeline.selected_id = select(result)
         self.after_edit(label)
         return result
@@ -2801,14 +2839,17 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def after_edit(self, label):
         self.edits_done = getattr(self, "edits_done", 0) + 1
         self.dirty = True
+        self.session.keep_level()                        # (an undo, or a delete, may have removed an open compound)
+        self.drops.follow()
         self._place_dropped_layers()
         self._centre_dropped()
         self.after_added()
         self._place_into_group()
-        self.session.keep_level()                        # (an undo, or a delete, may have removed an open compound)
         self.show_master()
-        sel, ids = self.timeline.selected_id, set(self.timeline.selected_ids)
+        sel, ids, drag = self.timeline.selected_id, set(self.timeline.selected_ids), self.timeline.drag
         self.timeline.set_project(self.view(), keep_view=True)
+        if self.page_rules.elsewhere() is not None:      # (files landed in another level: what is dragged here goes on)
+            self.timeline.drag = drag
         there = {c["id"] for c in self.timeline.level_clips()}          # (those inside groups too)
         alive = there - self.timeline.locked_ids()
         if sel and sel not in alive:                     # a track just locked lets go of its clips; an undo (or an edit) took
@@ -2834,6 +2875,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.rebuild(changed=False)
         self._props_shown = shown                       # (refresh_inspector above filled the panels for just this)
         self.sound_meter.request()
+        self.page_rules.list_again()
+        self.page_rules.level_gone()
+        if self.audio_page_open():                       # (an undo can turn the open compound into a picture)
+            self.page_rules.leave_picture()
 
     def do_undo(self):
         self.settle()                                   # (what is still being typed is what is taken back)
@@ -2973,6 +3018,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return
         if self.timeline.picked_transition:                  # 轉場: its block is picked - it goes, the clips stay
             self.apply("移除轉場", edit.remove_transition, self.timeline.picked_transition)
+            return
+        if self.timeline.selected_clips() and self.page_rules.refuse():      # (before they are let go of)
             return
         if ripple and self.timeline.selected_clips():
             ids = [c["id"] for c in self.timeline.selected_clips()]
@@ -3213,7 +3260,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.apply("反轉排序", edit.reverse_rows, ids)
 
     def _select_new(self, clips):
-        if clips:
+        if clips and self.page_rules.elsewhere() is None:
             self.timeline.set_selection({c["id"] for c in clips}, clips[-1]["id"])
 
     def develop_raw(self, cid):
@@ -3238,12 +3285,15 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         settings = closedwindows.answer(dlg, lambda d: d.settings())
         if settings is None:
             return
-        folder = self.root or self.cache_dir()
+        proj, folder = self.proj, self.root or self.cache_dir()
         job = object()
         self.status.task(job, tr("沖洗 RAW"), 0.0)
 
         def done(media):
             self.status.task_done(job)
+            if self.proj is not proj:
+                backtoclip.say_other_project(self, [info["source"]])
+                return
             self.apply("RAW 沖洗", raw.set_raw, cid, media)
 
         def failed(m):
@@ -3289,6 +3339,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if not self.proj or clip is None:
             self.statusBar().showMessage(tr("先在時間軸上選取一個圖片或影片片段"), 3000)
             return
+        if self.page_rules.refuse():
+            return
         self.watch_downloads()
         cid = clip["id"]
         at = min(max(self.clip_time(cid), 0), max(clip["duration_us"] - 1, 0))
@@ -3307,7 +3359,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             if done is not None:                                       # (the path is open for the pen: adjusting it by hand is next)
                 self.timeline.selected_id = cid
                 QTimer.singleShot(0, lambda: (self.mask_panel.set_mask_edit(True), self.preview.pen_edit_mask()))
-        dlg.cutReady.connect(cut)
+        dlg.cutReady.connect(self.page_rules.allow(cut))     # (it can be done long after: 在背景下載)
         dlg.note.connect(lambda text: self.statusBar().showMessage(text, 8000))
         dlg.exec()
         if not dlg.behind:                                             # (在背景下載: it deletes itself once that is done)
@@ -4223,6 +4275,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         last left; leaving it puts back the layout the 剪輯 page had. `tab`: the page tab to show then."""
         if on == self.retouch_open:
             return
+        if self.proj is not None:
+            self.settle()                                # (a value just typed is an edit made on the page it was typed on)
         if on and self.audio_page_open():
             self.set_audio_page(False)
         self.retouch_open = on
@@ -4241,6 +4295,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.layout_tabs.setVisible(not on)
         self.layout_plus.setVisible(not on)
         self._layers_shown = False
+        self.page_rules.page_changed()
         self._update_timeline_tabs()
         self._update_layers()                            # (the layers: a panel here, the timeline's place on the 剪輯 page)
 
@@ -4549,6 +4604,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """fn(progress) on a thread of its own; then done(its result) or failed(why). what: what the user knows it by - leaving waits for it."""
         if self.closing:                                 # (closed: nothing would take the result, and a thread
             return                                       # still running as the window goes takes the program down)
+        done = self.page_rules.goes_back(done)
         th, task = QThread(self), Task(fn, what)
         task.moveToThread(th)
         th.started.connect(task.run)

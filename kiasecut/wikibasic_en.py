@@ -98,6 +98,8 @@ GUIDES_BASIC = {
 <li><b>Mix</b>: the two frames cross-fade: smoother, but fast movement leaves a ghost.</li>
 <li><b>Optical flow</b>: the motion is worked out and both frames are moved to the place in between: the smoothest, and each frame takes longer (what was worked out is remembered). Computers without OpenCV (Android, for example) mix instead.</li>
 </ul>
+<h3>Interlaced videos</h3>
+<p>Television recordings, DVDs and old camcorders are often interlaced; KiaseCut deinterlaces them by itself, so there are no comb lines. Some files are only marked as interlaced while their pictures are whole (25p from some cameras, films shown on television), and deinterlacing makes those a little softer: tick <b>Don't deinterlace</b> in the inspector and the clip shows the file as it is. Only videos marked as interlaced have this option. An exported MLT / Kdenlive project file does not carry it: other programs still deinterlace the clip.</p>
 <h3>Freeze frame: holding one frame</h3>
 <p>Tick <b>Freeze frame</b> and the whole clip stays on one frame, like a picture (with no sound). The frame box beside it picks which frame, or put the playhead on the picture you want and press Playhead.</p>
 <p>To stop a video halfway: split it with {{key:edit.split|Ctrl+B}} where it should stop and freeze the second half.</p>

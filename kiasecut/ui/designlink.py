@@ -175,7 +175,8 @@ class DesignLinks(QObject):
 
             def fn(root):
                 return [kdesign.merge(root, kid, doc, media, keep) for kid, doc, _w in todo if kid in root["compounds"]]
-            reports = win.apply_root("更新 KiaseDesign 設計檔", fn)
+            with win.page_rules.allowed():               # (its file changed: nobody edits what is open)
+                reports = win.apply_root("更新 KiaseDesign 設計檔", fn)
             if reports is None:
                 return 0
             names = "、".join(win.proj["compounds"][kid].get("name") or "" for kid, _d, _w in todo if kid in win.proj["compounds"])

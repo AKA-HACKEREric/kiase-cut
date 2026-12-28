@@ -40,7 +40,8 @@ class ClipSound(QObject):
         """A node effect is edited on the 聲音 page."""
         target = self.target
         self.win.set_audio_page(True)
-        self.win.audio_page.select(target, effect_id)
+        if self.win.page_rules.left is None:    # (a clip in a picture: the page has left it for the timeline, page_rules.py)
+            self.win.audio_page.select(target, effect_id)
 
     def refresh(self):
         self.chain.refresh()

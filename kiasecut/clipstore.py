@@ -111,6 +111,19 @@ class State:
         return json.dumps(self.data(), ensure_ascii=False)
 
 
+def same_compounds(a, b, ids, but=()):
+    """Whether the compounds ids are in state b as they are in a (but: their own values that are not looked at)."""
+    def own(meta):
+        return {k: v for k, v in load(meta).items() if k not in but}
+    for kid in ids:
+        one, two = a.comps.get(kid), b.comps.get(kid)
+        if (one is None) != (two is None):
+            return False
+        if one is not None and (own(one[0]) != own(two[0]) or State(b"", {kid: (b"", one[1])}) != State(b"", {kid: (b"", two[1])})):
+            return False
+    return True
+
+
 SHARED, SHALLOW, OWN = 0, 1, 2
 
 

@@ -616,6 +616,13 @@ TEXTS = {
     "轉回靜態片段": "Back to still clip",
     "轉回複合片段": "Back to compound",
     "轉為元件": "Turn into component",
+    "只讀": "READ ONLY",
+    "正在畫的東西沒有留下：它所在的時間線或複合片段已經不在畫面上了": "What was being drawn is not kept: the timeline or compound it was on is not open any more",
+    "原本的專案已經關了，沒有放進時間線；檔案還在「{folder}」": "The project it was for is closed, so nothing was put on a timeline; the files are still in \"{folder}\"",
+    "原本的時間線或複合片段已經不在了": "The timeline or compound it was for is not there any more",
+    "「{page}」頁已經有叫「{name}」的佈局，請換一個名稱": "The {page} page already has a layout called \"{name}\"; pick another name",
+    "RAW 沖洗好了，片段在「{name}」裡": "The RAW photo is developed; its clip is in \"{name}\"",
+    "素材匯入好了，放在「{name}」裡": "The files are imported and placed in \"{name}\"",
     "轉為靜態元件": "Turn into still component",
     "存到 Library…": "Save to Library…",
     "展開到時間線": "Expand onto timeline",
@@ -1057,6 +1064,7 @@ TEXTS = {
     # -- the layers ------------------------------------------------------------------------------------------------
     "顯示 / 隱藏這個圖層": "Show / hide this layer",
     "鎖定這個圖層（不能被選取或移動）": "Lock this layer (it cannot be selected or moved)",
+    "這個圖層不在播放頭的位置，所以看不到": "This layer is not there at the playhead, so it does not show",
     "這個圖層不在畫面的那一格（時間 0），所以看不到": "This layer is not there at the picture's frame (time 0), so it does not show",
     "收合群組": "Close the group",
     "展開群組：在清單裡顯示它的圖層": "Open the group: show its layers in the list",
@@ -1064,8 +1072,6 @@ TEXTS = {
     "群組的遮罩：裁切它上面的圖層": "The group's mask: it clips the layers above",
     "（{n} 個）": " ({n})",
     "圖層": "Layers",
-    "變成元件：圖層的文字、顏色、圖片和顯示開關可以設成參數，每個使用它的片段在屬性裡設定自己的":
-        "Make it a component: layers' text, colors, pictures and show switches can become parameters, which each clip using it sets in the properties",
     "layers|文字": "Text",
     "在最上面加一個文字圖層": "Add a text layer on top",
     "形狀工具：按一下，再在預覽上拖曳畫出「{name}」（Shift 正方形、Alt 從中心畫；只按不拖是預設大小）；右鍵或按住往下拖選別的形狀":

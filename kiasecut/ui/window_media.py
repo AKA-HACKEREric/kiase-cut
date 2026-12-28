@@ -11,7 +11,7 @@ from .. import (assets, camera, edit, features, library, lights, mesh, models, p
                 workspace)
 from ..i18n import tr
 from ..importers import kdesign
-from . import ask as questions, inplace
+from . import ask as questions, backtoclip, inplace
 from .relink_dialog import DONT_OPEN, RelinkDialog
 from .timeline import US
 from .window_common import _adds_clips
@@ -312,7 +312,7 @@ class MediaWindow:
         library's copy button does that later) and, with place, to the timeline."""
         if not self.ensure_project():
             return
-        root = self.root
+        proj, root = self.proj, self.root
         self.statusBar().showMessage(tr("匯入 {n} 個檔案…").format(n=len(files)))
         job = object()
         self.status.task(job, tr("匯入中"), 0.0)
@@ -350,7 +350,8 @@ class MediaWindow:
         def done(result):
             self.status.task_done(job)
             probes, bad = result
-            if self.root != root:
+            if self.proj is not proj:
+                backtoclip.say_other_project(self, [raws[f]["source"] if f in raws else f for f in probes])
                 return
             before = {id(it) for it in library.lib(self.proj)["items"]}
             items = library.add_files(self.proj, list(probes), folder, probes, reuse=True)
@@ -675,7 +676,7 @@ class MediaWindow:
         if made is None:
             return
         params, path = made
-        root, folder = self.root, os.path.join(self.asset_media_dir(), assets.MODEL_FOLDER)
+        proj, folder = self.proj, os.path.join(self.asset_media_dir(), assets.MODEL_FOLDER)
         self.statusBar().showMessage(tr("讀取 {n} 個模型…").format(n=len(files)))
         job = object()
         self.status.task(job, tr("讀取模型"), 0.0)
@@ -694,15 +695,17 @@ class MediaWindow:
         def done(result):
             self.status.task_done(job)
             good, bad = result
-            if self.root != root:
+            if self.proj is not proj:
+                backtoclip.say_other_project(self, files)
                 return
 
             def add(lvl):
                 return [edit.new_model(lvl, params, path, kept, size, round(start_us), track_id or None, name)
                         for name, kept, size in good]
             if good:
-                self.apply("匯入模型", add, select=lambda cs: cs[-1]["id"])
-                if not camera.on(self.view().get("camera")) and not camera.has_clips(self.view()["tracks"]):
+                if self.apply("匯入模型", add, select=lambda cs: cs[-1]["id"]) is None:
+                    pass                               # (it said why)
+                elif not camera.on(self.view().get("camera")) and not camera.has_clips(self.view()["tracks"]):
                     self.statusBar().showMessage(tr("模型在 3D 場景裡才看得到：先放一台相機，或進入一個 3D 場景"), 5000)
                 else:
                     self.statusBar().showMessage(tr("已匯入 {n} 個模型").format(n=len(good)), 3000)
