@@ -540,7 +540,9 @@ class LayerPanel(QWidget):
         self._filling = False
         self.thumb = None               # thumb(clip, level) -> QPixmap or None: a layer's small picture
         self.opened = set()             # groups open in the list
+        self.read_only = False          # the layers can be looked at and picked, not changed (set_read_only)
         self._shown = None              # (level, selected ids, primary): what the list shows
+        self._stamp = None              # (what set_layers was told the level is, by its caller)
         self._row_sigs = []             # (what each row was made from: set_layers makes again only the rows that changed)
         self._todo = {}                 # row -> what it is made from, for the rows not made yet (LAZY_ROWS)
         self._around = []               # ... those of them round what is in sight, made when idle (_rows_around)
@@ -579,11 +581,11 @@ class LayerPanel(QWidget):
         self.list.fxDropped.connect(self.fxDropped)
         self.list.replaceDropped.connect(self.replaceDropped)
         self.list.menuRequested.connect(self._menu)
-        DuplicateKey(self.list, lambda: self.list.selectedItems() and self.actionRequested.emit("copy"))
+        DuplicateKey(self.list, lambda: self.list.selectedItems() and not self.read_only and self.actionRequested.emit("copy"))
         self.list.verticalScrollBar().valueChanged.connect(lambda _v: self._make_rows())
         self.list.verticalScrollBar().rangeChanged.connect(lambda _a, _b: self._make_rows())
         lay.addWidget(self.list, 1)
-        bar_box = QWidget()                          # (the buttons wrap in a narrow panel)
+        self.bar_box = bar_box = QWidget()           # (the buttons wrap in a narrow panel)
         bar = FlowLayout(bar_box)
 
         def button(text, tip, action):
@@ -632,8 +634,19 @@ class LayerPanel(QWidget):
         low = self.params_box.collapsed() and (orientation or self.split.orientation()) == Qt.Vertical
         self.params_box.setMaximumHeight(self.params_box.layout().sizeHint().height() if low else 16777215)
 
+    def set_read_only(self, on):
+        """Layers of something edited elsewhere (page_rules.py): no dragging or dropping, no renaming, no menu; the switches and the
+        buttons are greyed. Picking layers and opening groups still work."""
+        if on == self.read_only:
+            return
+        self.read_only = on
+        self.list.setDragDropMode(QAbstractItemView.NoDragDrop if on else QAbstractItemView.InternalMove)
+        self.bar_box.setEnabled(not on)
+
     def rename_current(self):
         """F2: rename the one selected layer; False otherwise."""
+        if self.read_only:
+            return True                              # (nothing: the window would rename the same clip)
         items = self.list.selectedItems()
         if len(items) != 1:
             return False
@@ -642,6 +655,8 @@ class LayerPanel(QWidget):
 
     def _rename(self, it):
         """Rename a layer, the name field over its name in the row."""
+        if self.read_only:
+            return
         row = self.row_of(it)
         if isinstance(row, LayerRow):
             inplace.hint(row.name)
@@ -657,6 +672,8 @@ class LayerPanel(QWidget):
 
     def _menu(self, where):
         """Right-click on the selected layers: what the buttons do, and rename / hide / lock."""
+        if self.read_only:
+            return
         items = self.list.selectedItems()
         menu = Menu(self)
         keys = self.menu_keys
@@ -728,11 +745,21 @@ class LayerPanel(QWidget):
             return None
         return out.getvalue()
 
-    def set_layers(self, level, selected_ids, primary):
+    def set_layers(self, level, selected_ids, primary, stamp=None):
         """Show the layers of level (a static compound's content), selection included. A row (its widget, its thumbnail)
         is made again only when what it shows changed: a pick only selects other rows, a move makes one row again. Every
-        row was made anew each time - a thousand layers took 2 s for a pick, and as long for a move."""
+        row was made anew each time - a thousand layers took 2 s for a pick, and as long for a move.
+        stamp: the same as last time when level has not changed (a timeline can hold thousands of clips: they are not all looked
+        through again for a pick)."""
         self._shown = (level, set(selected_ids), primary)
+        was, self._stamp = self._stamp, None if stamp is None else (stamp, self.read_only, fonts.map_key(), frozenset(self.opened))
+        if stamp is not None and was == self._stamp:
+            self._filling = True
+            try:
+                self._pick(selected_ids, primary)
+            finally:
+                self._filling = False
+            return
         comp = components.is_component(level)
         self.to_component.setVisible(self.offers_component and bool(level.get("static")) and not comp)
         self.params_box.setVisible(comp)                  # (only a component takes parameters: a plain compound, a timeline have no 參數)
@@ -755,7 +782,7 @@ class LayerPanel(QWidget):
                 if opened:                                  # (its clips' times are its own)
                     walk(c, depth + 1, c["id"], at_us - c["start_us"], lock)
         walk(level, 0, "", 0, False)
-        common = (level["width"], level["height"], fonts.map_key(), id(self.thumb))
+        common = (level["width"], level["height"], fonts.map_key(), id(self.thumb), self.read_only)
         sigs = [self._sig_of((common, c, {k: v for k, v in t.items() if k != "clips"}, depth, parent, lock, opened, shown, mask,
                               bound.get(c["id"], ()))) for c, t, depth, parent, lock, opened, shown, mask in entries]
         self._filling = True
@@ -779,18 +806,7 @@ class LayerPanel(QWidget):
                             self.list.setItemWidget(it, self._row(it, level, bound, *e))
                 self._row_sigs = sigs
                 self._make_rows(now=True)
-                current = None
-                for i, e in enumerate(entries):
-                    it = self.list.item(i)
-                    on = e[0]["id"] in selected_ids
-                    if it.isSelected() != on:
-                        it.setSelected(on)
-                    if e[0]["id"] == primary:
-                        current = it
-                if current is not None:
-                    self.list.setCurrentItem(current, QItemSelectionModel.NoUpdate)
-                else:
-                    self.list.selectionModel().setCurrentIndex(QModelIndex(), QItemSelectionModel.NoUpdate)
+                self._pick(selected_ids, primary)
                 return
             bar = self.list.verticalScrollBar().value()
             self._todo, self._todo_of = {}, (level, bound)
@@ -815,6 +831,21 @@ class LayerPanel(QWidget):
             self._make_rows(now=True)
         finally:
             self._filling = False
+
+    def _pick(self, selected_ids, primary):
+        """Select these rows of the list as it is."""
+        current = None
+        for i, e in enumerate(self._entries):
+            it = self.list.item(i)
+            on = e[0]["id"] in selected_ids
+            if it.isSelected() != on:
+                it.setSelected(on)
+            if e[0]["id"] == primary:
+                current = it
+        if current is not None:
+            self.list.setCurrentItem(current, QItemSelectionModel.NoUpdate)
+        else:
+            self.list.selectionModel().setCurrentIndex(QModelIndex(), QItemSelectionModel.NoUpdate)
 
     def _make_rows(self, also=(), now=False):
         """Make the rows not made yet that are in sight (and ROWS_AROUND round them), and rows also. (While set_layers fills
@@ -904,6 +935,8 @@ class LayerPanel(QWidget):
         row = LayerRow(c, t, shown, depth, self.thumb(c, level) if self.thumb else None, opened, mask, bound.get(c["id"], ()))
         row.eye.clicked.connect(lambda _=False, t=t: self.flagToggled.emit(t["id"], "hidden", not t.get("hidden")))
         row.lock.clicked.connect(lambda _=False, t=t: self.flagToggled.emit(t["id"], "locked", not t.get("locked")))
+        for b in (row.eye, row.lock):
+            b.setEnabled(not self.read_only)
         if row.arrow is not None:
             row.arrow.clicked.connect(lambda _=False, g=c["id"]: self.toggle_group(g))
         return row

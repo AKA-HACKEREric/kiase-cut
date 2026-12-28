@@ -1819,6 +1819,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return True
         if self.preview.text_box is not None and (w is self.preview or self.preview.isAncestorOf(w)):
             return False
+        if self.layers.read_only and self.layers.isAncestorOf(w):
+            return False
         for ok in (self.timeline, self.preview, self.layers):
             if w is ok or ok.isAncestorOf(w):
                 return not isinstance(w, (QLineEdit, QAbstractSpinBox, QPlainTextEdit, QTextEdit, QComboBox))
@@ -1835,7 +1837,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         if e.type() != QEvent.ShortcutOverride or QApplication.activeModalWidget() is not None \
                 or w is None or w.window() is not self:  # (not another window's keys: a floating panel, another editor window)
             return False
-        if not any(shortcuts.matches(cid, e.key(), e.modifiers()) for cid in self.CLIP_REMOVING):
+        keys = self.CLIP_REMOVING
+        if self.layers.read_only and (w is self.layers.list or self.layers.list.isAncestorOf(w)):
+            keys += tuple(self.layers.menu_keys.values())        # (nor what its menu would do: rename, group, hide, lock)
+        if not any(shortcuts.matches(cid, e.key(), e.modifiers()) for cid in keys):
             return False
         if not self.clip_keys_here():
             e.accept()                                   # (the focus widget takes it as a key press, the action does not fire)

@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -11,10 +12,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401  (a home of its own: tests/apart.py)
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QContextMenuEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMenu, QPushButton  # noqa: E402
 
 from kiasecut import edit, layouts, project  # noqa: E402
+from kiasecut.ui.layers import ROLE  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -28,6 +31,13 @@ def setUpModule():
     MainWindow.app_root = lambda self: HOME
     MainWindow.default_library_root = lambda self: os.path.join(HOME, "Library")
     MainWindow.show_project_manager = lambda self, *a, **k: None       # (a modal dialog would wait for a click)
+
+
+def tearDownModule():
+    if WindowTest.win is not None:
+        WindowTest.win.dirty = False
+        WindowTest.win.close()
+        WindowTest.win = None
 
 
 def run_for(seconds=0.1):
@@ -79,17 +89,24 @@ def make():
 
 
 class WindowTest(unittest.TestCase):
-    def window(self, proj=None):
-        win = MainWindow()
-        self.addCleanup(win.close)
-        self.addCleanup(setattr, win, "dirty", False)
-        win.relink = lambda pr: True
-        win.resize(1600, 950)
-        win.show()
-        win.set_project(proj or make())
-        run_for(0.3)
-        return win
+    win = None                               # one window for the whole file (each takes seconds to make)
 
+    def window(self, proj=None):
+        """The window on the 剪輯 page as it starts, with this project (make()'s) just opened."""
+        win = WindowTest.win
+        if win is None:
+            win = WindowTest.win = MainWindow()
+            win.relink = lambda pr: True
+            win.resize(1600, 950)
+            win.show()
+        win.set_page(EDIT)
+        win.settings().remove("layout_live/builtin:design")
+        win.use_layout("builtin:edit", keep=False, fresh=True)
+        win.dirty = False
+        win.length = 0                       # (go_to waits for this project's)
+        win.set_project(proj or make())
+        run_for()
+        return win
 
     def go_to(self, win, frame):
         self.assertTrue(until(lambda: win.length > frame))
@@ -445,6 +462,188 @@ class ComponentTests(WindowTest):
         win.do_undo()
         run_for()
         self.assertFalse(win.tl_params.isVisible())
+
+
+class ReadOnlyLayersTests(WindowTest):
+    """The 製圖 page lists the layers of what has time too: to look at and pick, not to change."""
+
+    def rows(self, win):
+        return [win.layers.list.item(i).data(ROLE) for i in range(win.layers.list.count())]
+
+    def attempts(self, win):
+        """Everything the list can be asked to change, tried; {what was tried: what was asked for, or that the project changed}."""
+        lp, lst = win.layers, win.layers.list
+        asked, out = [], {}
+        signals = (lp.actionRequested, lp.renameRequested, lp.flagToggled, lp.flagsToggled, lp.mediaDropped, lp.dropped, lp.shapeRequested)
+        fn = lambda *a: asked.append(a)
+        now = lambda: json.dumps([win.proj["tracks"], win.proj["compounds"]], sort_keys=True, default=str)
+
+        def attempt(what, do):
+            win.timeline.set_selection({lst.item(0).data(ROLE)}, lst.item(0).data(ROLE))
+            del asked[:]
+            was = now()
+            do(lst.visualItemRect(lst.item(0)).center(), lp.row_of(lst.item(0)))
+            if asked or was != now():
+                out[what] = asked[0] if asked else "changed"
+            if was != now():
+                win.do_undo()
+                self.assertEqual(now(), was)
+
+        def double_click(at, _row):
+            QTest.mouseClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, at)
+            QTest.mouseDClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, at)
+
+        for s in signals:
+            s.connect(fn)
+        win.raise_()
+        win.activateWindow()
+        self.assertTrue(until(win.isActiveWindow))        # (else no key reaches the window's shortcuts)
+        lst.setFocus()
+        menu = mock.Mock(side_effect=lambda *_a: asked.append(("menu",)) or mock.MagicMock())
+        with mock.patch("kiasecut.ui.layers.Menu", menu), mock.patch("kiasecut.ui.layers.shortcuts.hint"), \
+                mock.patch("kiasecut.ui.inplace.ask_name", lambda *_a, **_k: (asked.append(("name",)), ("", False))[1]):
+            attempt("double click", double_click)
+            attempt("menu", lambda at, _row: APP.sendEvent(lst.viewport(), QContextMenuEvent(QContextMenuEvent.Mouse, at,
+                                                                                            lst.viewport().mapToGlobal(at))))
+            attempt("eye", lambda _at, row: row.eye.click())
+            attempt("lock", lambda _at, row: row.lock.click())
+            for b in lp.bar_box.findChildren(QPushButton):
+                if b.menu() is None:
+                    attempt(b.text(), lambda _at, _row, b=b: b.click())
+            for name, key, mod in (("F2", Qt.Key_F2, Qt.NoModifier), ("Shift+D", Qt.Key_D, Qt.ShiftModifier),
+                                   ("Ctrl+G", Qt.Key_G, Qt.ControlModifier), ("H", Qt.Key_H, Qt.NoModifier),
+                                   ("Ctrl+X", Qt.Key_X, Qt.ControlModifier), ("Delete", Qt.Key_Delete, Qt.NoModifier)):
+                lst.setFocus()
+                attempt(name, lambda _at, _row, key=key, mod=mod: QTest.keyClick(lst, key, mod))
+        for s in signals:
+            s.disconnect(fn)
+        return out
+
+    def test_what_has_time_cannot_be_changed_in_the_list(self):
+        win = self.window()
+        win.set_page(DRAW)
+        for ref, rows in ((win.proj["active_timeline"], ["u1", "u2", "u3", "u4"]), ("plain", ["a3", "a2", "a1"]), ("comp", ["d1"])):
+            with self.subTest(ref=ref):
+                win.open_in_tab(ref)
+                run_for()
+                self.assertTrue(win.layers.list.isVisible())
+                self.assertEqual(self.rows(win), rows)
+                lst = win.layers.list
+                self.assertFalse(lst.dragEnabled() or lst.acceptDrops() or lst.viewport().acceptDrops())
+                self.assertFalse(win.layers.bar_box.isEnabled())
+                row = win.layers.row_of(lst.item(0))
+                self.assertFalse(row.eye.isEnabled() or row.lock.isEnabled())
+                self.assertEqual(self.attempts(win), {})
+
+    def test_a_picture_is_edited_there_as_ever(self):
+        win = self.window()
+        win.set_page(DRAW)
+        win.open_in_tab("plain")
+        win.open_in_tab("still")
+        run_for()
+        lst = win.layers.list
+        self.assertTrue(lst.dragEnabled() and lst.acceptDrops() and win.layers.bar_box.isEnabled())
+        self.assertEqual(set(self.attempts(win)), {"double click", "menu", "eye", "lock", "文字", "下移", "群組", "複製", "刪除", "上移",
+                                                   "F2", "Shift+D", "Ctrl+G", "H", "Ctrl+X", "Delete"})
+
+    def test_a_layer_picked_there_shows_its_properties(self):
+        win = self.window()
+        win.set_page(DRAW)
+        win.open_in_tab("plain")
+        run_for()
+        lst = win.layers.list
+        QTest.mouseClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, lst.visualItemRect(lst.item(1)).center())
+        run_for()
+        self.assertEqual(win.timeline.selected_ids, {"a2"})
+        self.assertEqual(win.inspector.clip_ids, ["a2"])
+        win.timeline.set_selection({"a1"}, "a1")                               # (and the other way round, the list as it is)
+        self.assertEqual([it.data(ROLE) for it in lst.selectedItems()], ["a1"])
+
+    def test_the_list_follows_an_edit(self):
+        win = self.window()
+        win.set_page(DRAW)
+        run_for()
+        win.apply("刪除", lambda level: edit.delete(level, "u1"))
+        self.assertEqual(self.rows(win), ["u2", "u3", "u4"])
+        win.do_undo()
+        self.assertEqual(self.rows(win), ["u1", "u2", "u3", "u4"])
+
+    def test_a_components_parameters_are_beside_its_layers(self):
+        win = self.window()
+        win.set_page(DRAW)
+        for ref, shown in (("comp", True), ("plain", False), ("stillcomp", True), ("still", False)):
+            win.open_in_tab(ref)
+            run_for()
+            self.assertEqual(win.layers.params_box.isVisible(), shown, ref)
+
+
+class TableTests(WindowTest):
+    """Every page with every kind of thing open: what is there and what is not."""
+    PANELS = {EDIT: {"library", "assets", "vfx", "compounds", "transitions", "soundlib", "preview", "inspector", "effects", "mask", "beats",
+                     "subtitles", "curves", "rack", "timeline", "nodes", "keysheet", "subtitle_list"},
+              DRAW: {"assets", "library", "vfx", "compounds", "tools", "preview", "nodes", "inspector", "effects", "mask", "rack", "layers"}}
+    # what is open at the end, and what shows then: the timeline, the layers (in the 時間線 panel's place / in their own / to look at only),
+    # a component's parameters
+    TABLE = {
+        (EDIT, "timeline"): ("timeline", {"timeline"}),
+        (EDIT, "plain"): ("plain", {"timeline"}),
+        (EDIT, "still"): ("still", {"layers in the timeline's place"}),
+        (EDIT, "comp"): ("comp", {"timeline", "parameters"}),
+        (EDIT, "stillcomp"): ("stillcomp", {"layers in the timeline's place", "parameters"}),
+        (SOUND, "timeline"): ("timeline", {"timeline", "mixer"}),
+        (SOUND, "plain"): ("plain", {"timeline", "mixer"}),
+        (SOUND, "still"): ("timeline", {"timeline", "mixer"}),
+        (SOUND, "comp"): ("comp", {"timeline", "mixer"}),
+        (SOUND, "stillcomp"): ("timeline", {"timeline", "mixer"}),
+        (DRAW, "timeline"): ("timeline", {"layers panel", "read only"}),
+        (DRAW, "plain"): ("plain", {"layers panel", "read only"}),
+        (DRAW, "still"): ("still", {"layers panel"}),
+        (DRAW, "comp"): ("comp", {"layers panel", "read only", "parameters"}),
+        (DRAW, "stillcomp"): ("stillcomp", {"layers panel", "parameters"}),
+    }
+
+    def shown(self, win):
+        lp = win.layers
+        out = set()
+        if win.timeline.isVisible():
+            out.add("timeline")
+        if win.audio_page_open():
+            return out | {"mixer"}                        # (it lies over the editor's panels: none of them is seen)
+        if lp.list.isVisible():
+            out.add("layers panel" if lp.parent() is win.layers_dock else "layers in the timeline's place")
+            if lp.read_only:
+                out.add("read only")
+        if win.tl_params.isVisible() or lp.params_box.isVisible():
+            out.add("parameters")
+        if lp.to_component.isVisible():
+            out.add("轉為元件")
+        return out
+
+    def test_the_fifteen(self):
+        self.assertEqual(len(self.TABLE), 15)
+        for page_first in (True, False):
+            win = self.window()
+            tl = win.proj["active_timeline"]
+            for (page, ref), (opened, shown) in self.TABLE.items():
+                if page_first and page == SOUND and ref.startswith("still"):
+                    continue                              # (opened there it goes to the 製圖 page: SoundPageTests)
+                with self.subTest(page=page, ref=ref, page_first=page_first):
+                    win.page_tabs.setCurrentIndex(EDIT)
+                    win.open_in_tab(tl)
+                    ident = tl if ref == "timeline" else ref
+                    if page_first:
+                        win.page_tabs.setCurrentIndex(page)
+                        win.open_in_tab(ident)
+                    else:
+                        win.open_in_tab(ident)
+                        win.page_tabs.setCurrentIndex(page)
+                    run_for()
+                    self.assertEqual(win.page_tabs.currentIndex(), page)
+                    self.assertEqual(win.open_kid() or "timeline", opened)
+                    self.assertEqual(self.shown(win), shown)
+                    if page != SOUND:
+                        self.assertEqual(set(win.panels.layout.keys()), self.PANELS[page])
+                    self.assertEqual(win.compounds.pictures_only, page == DRAW)
 
 
 if __name__ == "__main__":

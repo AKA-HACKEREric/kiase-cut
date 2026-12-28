@@ -1,6 +1,7 @@
 """What a page (剪輯 / 聲音 / 製圖) shows of what is open: the panels follow the page, not the kind of compound.
 
 - 製圖: pictures are made there. The compound browser lists the static ones only, and offers only them new.
+  Whatever is open shows as layers in the 圖層 panel, as it is at its first frame; what has time can only be looked at there.
 - 剪輯: no 圖層 panel. A picture's layers take the timeline's place there, inside the 時間線 panel; a layout that has the panel (made on
   the 製圖 page, or before the panel was that page's) is put up without it. The layout's own file stays as it is.
 - 聲音: a picture (a static compound) has no sound, so none is open there. Coming to the page with one open goes to the project's timeline;
@@ -20,6 +21,14 @@ class PageRules:
     # -- the 製圖 page ------------------------------------------------------------------------------
     def drawing(self):
         return self.win.retouch_open or not self.win.HAS_PAGES
+
+    def reading_layers(self):
+        """The 圖層 panel lists something that has time (a timeline, a plain compound, a component): to look at, not to edit."""
+        w = self.win
+        return w.HAS_PAGES and w.retouch_open and w.proj is not None and not w.blank_tab and not w.editing_static()
+
+    def layers_listed(self):
+        return self.win.editing_static() or self.reading_layers()
 
     def page_changed(self):
         """The 製圖 page was opened or left (or the window is new)."""
@@ -82,4 +91,4 @@ class PageRules:
         """Something was opened by hand: a picture opened on the 聲音 page shows on the 製圖 page."""
         w = self.win
         if w.HAS_PAGES and w.audio_page_open() and w.editing_static():
-            w.set_page(2)
+            w.page_tabs.setCurrentIndex(2)       # (as a click on it)
