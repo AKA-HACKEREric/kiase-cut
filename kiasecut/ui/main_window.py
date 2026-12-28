@@ -2786,15 +2786,16 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             label=name, kind=type(exc).__name__, exc=exc), 12000)
 
     def _do(self, label, fn, args, merge, select):
-        self.sync.finish()                               # (a recording is a step of its own, before this one)
-        self.sound_auto.finish()
+        with self.page_rules.aside():
+            self.sync.finish()                           # (a recording is a step of its own, before this one)
+            self.sound_auto.finish()
         if not self.history:
             return None
         # (nothing has touched the project since rebuild() last looked through it: the history need not read every clip again)
         self.history.vouched = self._looked is not None and self._looked == self.content_stamp()
         try:                                             # (a static level is flattened; a compound may grow: session.run)
             with layoutrun.playhead(self.playhead_us()):
-                result = self.session.run(label, self.page_rules.guarded(fn), args, merge)
+                result = self.session.run(label, self.page_rules.guarded(fn), args, merge, at=self.page_rules.elsewhere())
         except Refused:
             self.page_rules.say_refused()
             return None
@@ -2808,7 +2809,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             self._show_as_it_is()
             self.rebuild()
             return None
-        if select is not None and not self.page_rules.elsewhere():
+        if select is not None and self.page_rules.elsewhere() is None:
             self.timeline.selected_id = select(result)
         self.after_edit(label)
         return result
@@ -2841,8 +2842,10 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.after_added()
         self._place_into_group()
         self.show_master()
-        sel, ids = self.timeline.selected_id, set(self.timeline.selected_ids)
+        sel, ids, drag = self.timeline.selected_id, set(self.timeline.selected_ids), self.timeline.drag
         self.timeline.set_project(self.view(), keep_view=True)
+        if self.page_rules.elsewhere() is not None:      # (files landed in another level: what is dragged here goes on)
+            self.timeline.drag = drag
         there = {c["id"] for c in self.timeline.level_clips()}          # (those inside groups too)
         alive = there - self.timeline.locked_ids()
         if sel and sel not in alive:                     # a track just locked lets go of its clips; an undo (or an edit) took
@@ -3253,7 +3256,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.apply("反轉排序", edit.reverse_rows, ids)
 
     def _select_new(self, clips):
-        if clips and not self.page_rules.elsewhere():
+        if clips and self.page_rules.elsewhere() is None:
             self.timeline.set_selection({c["id"] for c in clips}, clips[-1]["id"])
 
     def develop_raw(self, cid):

@@ -1,7 +1,9 @@
 """Files are imported behind the window: what is opened, closed or edited meanwhile is not what they were dropped on. In a real window; only
 when the work behind it is done is up to the test (Held)."""
+import contextlib
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -13,10 +15,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401  (a home of its own: tests/apart.py)
-from PySide6.QtGui import QColor, QImage  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QPointF, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QColor, QImage, QMouseEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QLineEdit  # noqa: E402
 
-from kiasecut import edit, project  # noqa: E402
+from kiasecut import curves, edit, project, soundauto  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
+from kiasecut.ui.window_sound import MASTER_LANE  # noqa: E402
 from test_page_panels import HOME, S, WindowTest, make, setUpModule, tearDownModule, until  # noqa: E402,F401
 
 
@@ -115,15 +121,199 @@ class DropTests(Held):
                     if kind == "layers":
                         self.assertEqual([c["id"] for c in edit.layers(level())][1], made["id"])
 
+    def places(self, win):
+        return [(c["id"], c["start_us"], c.get("transform")) for t in win.proj["tracks"] for c in t["clips"]]
+
     def test_the_level_dropped_on_is_undone(self):
         win = self.begin(None)
         win.apply_root("新增", lambda root: root["compounds"].update(fresh=dict(json.loads(json.dumps(root["compounds"]["comp"], default=str)), name="fresh")))
         win.open_in_tab("fresh")
         self.drop(win, "picture")
+        was = self.places(win)
         win.do_undo()
-        was = json.dumps(win.proj["tracks"], default=str)
         self.finish()
-        self.assertEqual((win.path_ids, json.dumps(win.proj["tracks"], default=str)), ([], was))
+        self.assertEqual((win.path_ids, self.places(win)), ([], was))
+
+    def test_another_project_has_none_of_it(self):
+        win = self.begin()
+        self.drop(win, "picture")
+        win.dirty = False
+        win.set_project(make())
+        was = json.dumps(win.proj["tracks"], default=str)
+        win.apply_root("重新命名", lambda root: root["compounds"]["still2" if "still2" in root["compounds"] else "stillcomp"].update(folder=None))
+        self.assertEqual([c["transform"]["x"] for t in win.proj["tracks"] for c in t["clips"] if "transform" in c], [0.0] * 4, was)
+
+    def test_something_else_landing_first_does_not_take_the_place(self):
+        win = self.begin("still")
+        path = os.path.join(tempfile.mkdtemp(dir=HOME), "a.dng")
+        shutil.copy(self.picture(), path)
+        edit.find(win.container(), "b1")[1].update(type="image", media={"path": path, "width": 20, "height": 10, "raw": {"source": path, "settings": {}}})
+        level = lambda: win.proj["compounds"]["still"]
+        was, files = self.ids(level()), self.held
+        self.drop(win, "layers")
+        self.held = threading.Event()                                          # (the photo is let go by itself, first)
+        new = {"path": path + "2", "width": 20, "height": 10, "raw": {"source": path, "settings": {"exposure": 1}}}
+        with mock.patch("kiasecut.raw.available", return_value=True), mock.patch("kiasecut.raw.media_of", return_value=new), \
+                mock.patch("kiasecut.ui.raw_dialog.RawDialog"), mock.patch("kiasecut.ui.closedwindows.answer", return_value={"exposure": 1}):
+            win.develop_raw("b1")
+            win.open_in_tab(win.proj["active_timeline"])
+            bar = win.statusBar()
+            with mock.patch.object(bar, "showMessage", wraps=bar.showMessage) as said:
+                self.held.set()
+                self.assertTrue(until(lambda: edit.find(level(), "b1")[1]["media"]["path"] == path + "2"))
+            self.assertTrue([c for c in said.call_args_list if c.args[0].startswith("RAW") and "still" in c.args[0]], said.call_args_list)
+            files.set()
+            self.finish()
+        made, = self.new(win, level(), was)
+        self.assertEqual((made["transform"]["x"], made["transform"]["y"]), (0.5, 0.25))
+
+
+class MeanwhileTests(Held):
+    """What the user is in the middle of, on the level that is open, as files land in another one."""
+
+    def record(self, win, lane, path=()):
+        """A control of the sound being dragged while it plays: 邊播邊錄 has these points and is not done."""
+        auto = win.sound_auto
+        auto.path = list(path)
+        auto.values = {lane: 0.5}
+        auto.tracks = {lane: [(0, 1.0), (S, 0.5), (2 * S, 0.2)]}
+
+    def sound(self, win, level, lane):
+        return soundauto.get(win.proj, level, lane)
+
+    def test_an_automation_being_recorded_stays_where_it_is_recorded(self):
+        for lane in (MASTER_LANE, ("track", "t0", "gain")):
+            for gone in (False, True):
+                with self.subTest(lane=lane, gone=gone):
+                    win = self.begin("plain")
+                    win.drop_files([self.picture()], None, ("", 0, False))
+                    win.open_in_tab(win.proj["active_timeline"])
+                    if gone:
+                        win.apply_root("刪除", lambda root: edit.delete_compound(root, "plain", force=True))
+                    self.record(win, lane)
+                    with mock.patch.object(win.sound_auto, "sample"):          # (the control is held on: nothing but the files ends it)
+                        self.finish()
+                    self.assertEqual(win.sound_auto.tracks, {})
+                    self.assertTrue(curves.is_animated(self.sound(win, win.proj, lane)))
+                    if not gone:
+                        level = win.proj["compounds"]["plain"]
+                        self.assertEqual(len(level["tracks"]), 4)              # (and the picture went where it was dropped)
+                        self.assertNotIn("keys", json.dumps({k: v for k, v in level.items() if k != "tracks"}, default=str))
+                        win.do_undo()                                          # (a step of its own: the recording is not taken back with the files)
+                        self.assertTrue(curves.is_animated(self.sound(win, win.proj, lane)))
+                    win.do_undo()
+                    self.assertFalse(curves.is_animated(self.sound(win, win.proj, lane)))
+
+    def test_keyframes_being_recorded_stay_where_they_are_recorded(self):
+        for gone in (False, True):
+            with self.subTest(gone=gone):
+                win = self.begin("plain")
+                win.drop_files([self.picture()], None, ("", 0, False))
+                win.open_in_tab(win.proj["active_timeline"])
+                if gone:
+                    win.apply_root("刪除", lambda root: edit.delete_compound(root, "plain", force=True))
+                win.apply("關鍵幀", lambda level: edit.set_param(level, "u2", "transform", "x", {"keys": [[0, 0.0, 0, 0, 0, 0], [S, 0.1, 0, 0, 0, 0]]}))
+                name = ("u2", "transform", "x")
+                sync = win.sync
+                sync.holds.set(name, 0.5, "test")
+                sync.recording, sync.session, sync.path = True, {name}, []
+                sync.tracks = {name: [[0, 0.3], [S, 0.4], [2 * S, 0.5]]}
+                self.finish()
+                self.assertFalse(sync.recording)
+                x = edit.find(win.proj, "u2")[1]["transform"]["x"]
+                self.assertAlmostEqual(curves.value(x, 2 * S), 0.5, places=3)
+
+    def test_the_window_never_leaves_the_open_level(self):
+        """What is shown, picked, typed and dragged there goes on; the undo steps are one each."""
+        win = self.begin("plain")
+        win.drop_files([self.picture()], None, ("", 0, False))
+        win.open_in_tab(win.proj["active_timeline"])
+        self.go_to(win, 60)
+        win.timeline.set_selection({"u1", "u2"}, "u2")
+        tl = win.timeline
+        r = tl.clip_rect("u2")
+        at = QPointF(r.center())
+        QTest.mousePress(tl, Qt.LeftButton, Qt.NoModifier, at.toPoint())
+        move = QPointF(at.x() + 40, at.y())
+        tl.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, move, tl.mapToGlobal(move), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+        self.assertIsNotNone(tl.drag)
+        box = QLineEdit(win.inspector)
+        self.addCleanup(box.deleteLater)
+        box.show()
+        box.setText("half ty")
+        seen, steps = [], len(win.history.undo_stack)
+        look = lambda *_a, **_k: seen.append((list(win.path_ids), win.level_key()))
+        with contextlib.ExitStack() as stack:
+            for name in ("after_edit", "rebuild", "refresh_inspector", "_show_as_it_is"):
+                real = getattr(win, name)
+                stack.enter_context(mock.patch.object(win, name, side_effect=lambda *a, real=real, **k: (look(), real(*a, **k))[1]))
+            self.finish()
+        self.assertTrue(seen)
+        self.assertEqual([x for x in seen if x != ([], win.proj["active_timeline"])], [])
+        self.assertEqual((win.pos, tl.selected_id, tl.selected_ids, box.text()), (60, "u2", {"u1", "u2"}, "half ty"))
+        self.assertEqual({c["id"] for c in tl.level_clips()} & {"a1", "u2"}, {"u2"})       # (the timeline shows its own)
+        self.assertEqual(len(win.history.undo_stack), steps + 1)
+        self.assertIsNotNone(tl.drag)
+        QTest.mouseRelease(tl, Qt.LeftButton, Qt.NoModifier, move.toPoint())
+        self.assertNotEqual(edit.find(win.proj, "u2")[1]["start_us"], 5 * S)               # (what was dragged is put down there)
+
+    def test_an_edit_while_the_end_shows_a_message(self):
+        """部分檔案無法匯入 waits for a click: what is edited meanwhile - by a timer, another job - is no part of the files' own."""
+        bad = os.path.join(tempfile.mkdtemp(dir=HOME), "bad.png")
+        with open(bad, "w") as fh:
+            fh.write("no picture")
+        for page, files in ((0, [bad]), (0, [bad, None]), (2, [bad])):
+            with self.subTest(page=page, files=len(files)):
+                win = self.begin("plain")
+                win.drop_files([f or self.picture() for f in files], None, ("", 0, False))
+                win.open_in_tab(win.proj["active_timeline"])
+                win.set_page(page)
+                was = len(win.proj["compounds"]["plain"]["tracks"])
+                def warning(*_a):
+                    loop = QEventLoop()
+                    QTimer.singleShot(0, lambda: (win.apply("新增標記", edit.add_marker, S), loop.quit()))
+                    loop.exec()
+                with mock.patch("kiasecut.ui.window_media.QMessageBox.warning", side_effect=warning) as asked, \
+                        mock.patch.object(win.page_rules, "say_refused") as refused:
+                    self.finish()
+                asked.assert_called_once()
+                self.assertEqual(len(win.proj["compounds"]["plain"].get("markers") or []), 0)
+                self.assertEqual(len(edit.markers_of(win.proj)), 0 if page else 1)
+                self.assertEqual(refused.called, bool(page))
+                self.assertEqual(len(win.proj["compounds"]["plain"]["tracks"]), was + len(files) - 1)
+
+    def test_work_for_the_whole_project_is_of_no_level(self):
+        """整理素材庫 ends with an edit of every clip (照檔案方向轉正): not refused for the level that was open as it began."""
+        win = self.begin("plain")
+        def done(_r):
+            with win.page_rules.allowed():
+                win.apply_root("改名", lambda root: root["compounds"]["comp"].update(name="turned"))
+        win.run_task("整理素材庫", lambda _p: 1, done, self.fail)
+        win.open_in_tab(win.proj["active_timeline"])
+        win.apply_root("刪除", lambda root: edit.delete_compound(root, "plain", force=True))
+        with mock.patch.object(win.statusBar(), "showMessage", wraps=win.statusBar().showMessage) as said:
+            self.finish()
+        self.assertEqual(win.proj["compounds"]["comp"]["name"], "turned")
+        self.assertFalse([c for c in said.call_args_list if "放在" in c.args[0]])
+
+    def test_a_level_takes_what_lands_in_it_as_when_it_is_open(self):
+        for kid, long in (("plain", True), ("still", False)):
+            with self.subTest(kid=kid):
+                win = self.begin(kid)
+                had = self.ids(win.container())
+                win.drop_files([self.picture()], None, ("", 2 * S if long else 0, False))
+                win.open_in_tab(win.proj["active_timeline"])
+                win.timeline.set_selection({"u2"}, "u2")
+                self.finish()
+                level = win.proj["compounds"][kid]
+                made, = self.new(win, level, had)
+                if long:                                                       # (it ends after what was the end)
+                    self.assertGreater(made["start_us"] + made["duration_us"], 4 * S)
+                    self.assertEqual(level["duration_us"], made["start_us"] + made["duration_us"])
+                else:                                                          # (one frame, as all of a picture)
+                    self.assertEqual((made["start_us"], made["duration_us"]), (0, level["duration_us"]))
+                    self.assertLess(level["duration_us"], S / 20)
+                self.assertEqual((win.timeline.selected_id, win.timeline.selected_ids), ("u2", {"u2"}))
 
 
 class ProjectTests(Held):

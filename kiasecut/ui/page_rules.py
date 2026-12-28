@@ -14,10 +14,11 @@ import contextlib
 import functools
 import os
 
+from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit
 
 from .. import clipstore, edit, layouts, project
-from ..i18n import tr
+from ..i18n import N_, tr
 from ..session import is_static_level
 from . import backtoclip, dockmodel
 from .flashword import FlashWord
@@ -51,11 +52,22 @@ BEGINNINGS = {
 }
 
 
+# the methods that begin work which ends in the level it was begun in (PageRules.goes_back): {name: what is said when that is not the open one}
+WORK = {"import_files": N_("素材匯入好了，放在「{name}」裡"), "import_models": N_("素材匯入好了，放在「{name}」裡"),
+        "develop_raw": N_("RAW 沖洗好了，片段在「{name}」裡")}
+
+
+def _depth():
+    """How many event loops run inside each other: one more while a message is shown and waited for."""
+    return QThread.currentThread().loopLevel()
+
+
 class PageRules:
     def __init__(self, win):
         self.win = win
         self.letting = 0                       # inside allowed(): how many of them
-        self.begun_in = None                   # while work that is done writes what it made: the id of the level it was begun in
+        self.beginning = None                  # inside a method of WORK: (what is said when it is done, the depth of the event loop)
+        self.begun_in = None                   # as such work ends: (the id of the level it was begun in, the depth of the event loop)
         self.landed = False                    # (it wrote something in a level that is not the open one)
         self.drawn_in = None                   # what is being drawn on the preview: (the project, the id of the level) it was begun in
         self.stamp = None, None, 0             # layers_stamp: (the level, the compounds as they were then, what was said)
@@ -76,12 +88,12 @@ class PageRules:
     # Everything that edits goes through MainWindow.apply / _do: that is where what has time is kept as it is, whatever asked for the
     # edit (a key, a menu, a drop, a panel, a handle on the preview). An undo or a redo is no edit: it goes on working.
     def protects(self):
-        return self.reading_layers() and not self.letting
+        return self.reading_layers() and not self.letting and self.landing() is None
 
     @contextlib.contextmanager
     def allowed(self):
-        """Edits that are let through: a component's parameters, the global ones, what was begun before (a recording, files being read, a
-        stabilised clip: backtoclip.py), what puts the whole project right (a font that is missing)."""
+        """Edits that are let through: a component's parameters, the global ones, what was begun before (a recording, a stabilised
+        clip: backtoclip.py), what puts the whole project right (a font that is missing)."""
         self.letting += 1
         try:
             yield
@@ -107,6 +119,8 @@ class PageRules:
     # an edit that would be refused. The methods themselves know nothing of pages: the window's own copies of them are put behind this,
     # whoever calls them (a menu, a drop, a key, another method).
     def watch_beginnings(self):
+        for name, said in WORK.items():
+            setattr(self.win, name, self._begins_work(getattr(self.win, name), said))
         for name, when in BEGINNINGS.items():
             setattr(self.win, name, self._begins(getattr(self.win, name), when))
 
@@ -116,54 +130,68 @@ class PageRules:
             return None if when(self.win, *args, **more) and self.refuse() else fn(*args, **more)
         return run
 
-    # What was begun (MainWindow.run_task: files being read, a photo being developed) goes into the level it was asked for in, whichever
-    # page or level is open when it is done.
+    # Files being read, a photo being developed: what comes of it goes into the level it was asked for in, whichever page or level is open
+    # by then (WORK: the methods that begin such work with MainWindow.run_task). The window itself does not go there and come back - the
+    # user is in the middle of something in the level that is open. Only the project is written as if that level were open (Session.run),
+    # and only by the end of that work: not by what the user was doing, which an edit finishes first (aside), nor by anything that happens
+    # while the end of it shows a message and waits (the event loop is a deeper one then).
+    def _begins_work(self, fn, said):
+        @functools.wraps(fn)
+        def run(*args, **more):
+            was, self.beginning = self.beginning, (said, _depth())
+            try:
+                return fn(*args, **more)
+            finally:
+                self.beginning = was
+        return run
+
     def goes_back(self, done):
-        """done, the end of work that begins now: what it edits is edited where the user is now."""
+        """done, the end of work that begins now (MainWindow.run_task)."""
         w, proj = self.win, self.win.proj
-        kid = w.level_key() if proj is not None else None
+        if self.beginning is None or self.beginning[1] != _depth() or proj is None:
+            return done                        # (work for the whole project, or none: its edits are as any other)
+        said, kid = self.beginning[0], w.level_key()
 
         def run(result):
-            if kid is None or w.proj is not proj:
+            if w.proj is not proj:
                 return done(result)
-            was, self.begun_in, self.landed = self.begun_in, kid, False
+            was, self.begun_in, self.landed = self.begun_in, (kid, _depth()), False
             try:
-                with self.allowed():
-                    out = done(result)
+                out = done(result)
                 if self.landed:
-                    self.say_where()
+                    w.statusBar().showMessage(tr(said).format(name=backtoclip.where(w, kid)), 8000)
                 return out
             finally:
                 self.begun_in = was
         return run
 
+    def landing(self):
+        """The id of the level that is written now by work that was begun in it; None: it is the user who edits."""
+        return self.begun_in[0] if self.begun_in is not None and self.begun_in[1] == _depth() else None
+
     def elsewhere(self):
-        """Whether what is edited now is another level than the open one."""
-        return self.begun_in is not None and self.begun_in != self.win.level_key()
+        """The id of the level that is edited now when it is another than the open one, else None."""
+        kid = self.landing()
+        return None if kid is None or kid == self.win.level_key() else kid
 
-    def _there(self, fn):
-        """fn, run with the level it was begun in as the open one."""
-        w, kid = self.win, self.begun_in
+    @contextlib.contextmanager
+    def aside(self):
+        """What is edited meanwhile is the user's, in the level that is open."""
+        was, self.begun_in = self.begun_in, None
+        try:
+            yield
+        finally:
+            self.begun_in = was
 
+    def _there(self, fn, kid):
         def run(root, *args):
-            level = root["compounds"].get(kid)
-            if level is None:
+            if kid not in root["compounds"]:
                 raise edit.EditError(tr("原本的時間線或複合片段已經不在了"))
-            with w.session.within(kid):
-                out = fn(root, *args)
-                w.drops.land(kid)
-            if level.get("static"):                      # (as Session.run does for the open one)
-                edit.flatten_static(level, root["fps"])
-            else:
-                level["duration_us"] = max(level.get("duration_us") or 0, project.end_us(level["tracks"]))
+            out = fn(root, *args)
+            self.win.drops.land(kid)
             self.landed = True
             return out
         return run
-
-    def say_where(self):
-        w = self.win
-        if self.elsewhere():
-            w.statusBar().showMessage(tr("素材匯入好了，放在「{name}」裡").format(name=backtoclip.where(w, self.begun_in)), 8000)
 
     def say_refused(self):
         w = self.win
@@ -181,8 +209,9 @@ class PageRules:
     def guarded(self, fn):
         """fn (an edit of the whole project), refused when it turns out to have changed what is open: a new picture, a folder, a global
         parameter are no edit of it. Its name and the folder it is in are not its content."""
-        if self.elsewhere():
-            return self._there(fn)
+        kid = self.elsewhere()
+        if kid is not None:
+            return self._there(fn, kid)
         if not self.protects():
             return fn
         w = self.win
@@ -280,8 +309,8 @@ class PageRules:
         if self.drawn_in is None or self._is_open(self.drawn_in):
             return
         pv, self.drawn_in = self.win.preview, None
-        if pv.pen is not None and pv.pen["edit"] is None:
-            pv.pen_end()
+        if pv.pen is not None and pv.pen["edit"] is None and any(p["nodes"] for p in pv.pen["paths"]):
+            pv.pen_end()                       # (a tool that was only chosen stays)
             self._say_not_drawn()
         self._let_go()
 

@@ -621,6 +621,7 @@ TEXTS = {
     "原本的專案已經關了，沒有放進時間線；檔案還在「{folder}」": "The project it was for is closed, so nothing was put on a timeline; the files are still in \"{folder}\"",
     "原本的時間線或複合片段已經不在了": "The timeline or compound it was for is not there any more",
     "「{page}」頁已經有叫「{name}」的佈局，請換一個名稱": "The {page} page already has a layout called \"{name}\"; pick another name",
+    "RAW 沖洗好了，片段在「{name}」裡": "The RAW photo is developed; its clip is in \"{name}\"",
     "素材匯入好了，放在「{name}」裡": "The files are imported and placed in \"{name}\"",
     "轉為靜態元件": "Turn into still component",
     "存到 Library…": "Save to Library…",

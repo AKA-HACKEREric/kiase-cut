@@ -44,5 +44,8 @@ class PendingDrops:
             w._place_dropped_layers()
             w._centre_dropped()
             w._place_into_group()
+            left = self._take()
+            if left != NONE:                   # (it was something else that was put in: the files are still being read)
+                self.kept[level] = left
         finally:
             self._put(own)

@@ -242,9 +242,16 @@ class Session(QObject):
         return False
 
     # -- edits ------------------------------------------------------------------------------------
-    def run(self, label, fn, args=(), merge=None):
+    def run(self, label, fn, args=(), merge=None, at=None):
         """fn(project, *args) as one undo step; raises what the edit raises (the history has put the project back).
-        A static compound is one frame: what comes in fills it. A compound's content may outgrow it."""
+        A static compound is one frame: what comes in fills it. A compound's content may outgrow it.
+        at: the id of the compound (or timeline) it is for, when that is not the open one."""
+        with self.within(at) if at is not None else contextlib.nullcontext():
+            result = self._run(label, fn, args, merge)
+        self.edited.emit(label)
+        return result
+
+    def _run(self, label, fn, args, merge):
         static = self.editing_static()
         if static:
             inner = fn
@@ -269,7 +276,6 @@ class Session(QObject):
             node = None                                  #  The error said the edit had failed and nothing was changed)
         if node is not None:
             node["duration_us"] = max(node.get("duration_us") or 0, project.end_us(node["tracks"]))
-        self.edited.emit(label)
         return result
 
     def apply(self, label, fn, *args, merge=None):
