@@ -90,6 +90,22 @@ class Engine:
                 out.append(said["resource"])
         return out
 
+    def paint_backgrounds(self):
+        """The plain colours under the tracks of the loaded project, drawn before the threads of an export ask for them. MLT's producer of
+        colours keeps one picture for everybody and lets go of its lock before that is filled (7.22, and still so in 2026): the picture is
+        made anew whenever it is asked for in another format, and a thread that came at that moment got it empty, which is green, or half
+        filled. In one format, of the size every frame has, it is made once, here."""
+        m, pr = self.m, self.profile.contents
+        for producer in m.files(self.producer):
+            if m.get(producer, "mlt_service") not in ("color", "colour"):
+                continue
+            m.set(producer, mlt_image_format="rgba")
+            fr, buf = P(), C.POINTER(C.c_uint8)()
+            m.service_get_frame(producer, C.byref(fr), 0)
+            fmt, w, h = C.c_int(IMAGE_RGBA), C.c_int(pr.width), C.c_int(pr.height)
+            m.frame_get_image(fr, C.byref(buf), C.byref(fmt), C.byref(w), C.byref(h), 0)
+            m.frame_close(fr)
+
     def frame(self, pos, w, h, audio, shm):
         m = self.m
         m.producer_seek(self.producer, pos)
@@ -153,6 +169,7 @@ class Engine:
         unread = self.unread(xml)
         if unread:
             raise Unread(unread)
+        self.paint_backgrounds()
         cons = m.factory_consumer(self.profile, b"avformat", out.encode())
         m.set(cons, vcodec=opts.get("vcodec", "libx264"), crf=opts.get("crf", 18),
               preset=opts.get("preset", "medium"), acodec=opts.get("acodec", "aac"),
