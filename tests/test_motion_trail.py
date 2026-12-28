@@ -25,7 +25,7 @@ from PySide6.QtCore import QPointF, QSettings  # noqa: E402
 from PySide6.QtGui import QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from kiasecut import assets, canvasgeo, curves, edit, layoutrun, lfo, library, motiontrail, parenting, pathfollow, project, render, workspace  # noqa: E402
+from kiasecut import assets, canvasgeo, curves, edit, layoutrun, lfo, library, liveedit, motiontrail, parenting, pathfollow, project, render, workspace  # noqa: E402
 from kiasecut.ui import habits, motion_trail, settings_dialog  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -519,7 +519,7 @@ class Window(unittest.TestCase):
         before = self.ways()
         for step in (*more, None):
             live(step)
-        self.settle()
+            self.settle()                                              # (each is worked out: what is kept for the drag stays as it is)
         self.assertTrue(self.win.sync.holds.values)
         self.assertTrue(self.trail.trails.over)
         held = self.ways()
@@ -597,6 +597,39 @@ class Window(unittest.TestCase):
         self.assertEqual(set(held), {gid, "a"})
         self.assertNotEqual(before["a"], held["a"])
         self.drag_one(45, "a", x=0.5)                                  # (and what is in it)
+
+    def test_the_bottom_clip_of_a_group_that_goes_with_it(self):
+        def prep(level):
+            edit.make_group(level, level, ["a", "b"])["compound"]["anchor"] = True
+        self.edit(prep)
+        before, held = self.drag_one(45, "a", ids=("a", "b"), x=0.1, y=0.2)
+        self.assertNotEqual(before["b"], held["b"])
+
+    def test_what_is_recorded_or_a_parameter_leaves_it_until_let_go(self):
+        self.edit(lambda level: edit.find(level, "still")[1].update(expr={"transform.x": "k"}))
+        self.win.apply_root("x", lambda root: root.update(rack=[{"id": "r", "name": "k", "value": keys((0, -0.5), (3 * S, 0.5))}]))
+        self.addCleanup(self.win.do_undo)
+        self.settle()
+        self.go(45)
+        self.select("a", "still")
+        before = self.ways()
+        self.assertEqual(set(before), {"a", "still"})
+        sync = self.win.sync
+        self.addCleanup(self.win.cancel_live, "rack")
+        sync.change([(liveedit.RACK, "r", "value", 0.2)], "rack")
+        self.win.push_view()
+        self.win.show_held()
+        self.settle()
+        self.assertEqual(self.ways(), before)
+        self.win.cancel_live("rack")
+        self.settle()
+        with mock.patch.object(sync, "recording", True):
+            sync.holds.set(("a", "transform", "x"), 0.9, "preview")
+            self.win.push_view()
+            self.win.show_held()
+            self.settle()
+            self.assertEqual(self.ways(), before)
+        self.win.cancel_live("preview")
 
     def test_given_up_it_is_as_it_was(self):
         self.go(45)
