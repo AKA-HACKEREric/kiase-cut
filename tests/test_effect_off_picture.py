@@ -128,12 +128,67 @@ class OffPictureTests(unittest.TestCase):
         was = None
         for i in range(200):
             wt = QTransform().translate(W / 2 + i * 2, H / 2 + i).rotate(10)
-            room = render.room_round([both], 0, wt, (W, H), W, H, True) or (0, 0, 0, 0)
+            room = render.room_round([both], 0, wt, (W, H), W, H, 1.0, lambda: None) or (0, 0, 0, 0)
             size = (W + room[0] + room[2]) * (H + room[1] + room[3])
             self.assertLessEqual(size, render.ROOM * W * H)
             if was is not None:
                 self.assertGreater(size, was * 0.85, i)
             was = size
+
+    MOVES = {"scale": {"factor": [0.5, 0.6]}, "translate": {"offset": [90, -50]}, "transform": {"position": [60, 20], "factor": [0.7, 0.7], "rotation": 25.0},
+             "shake": {"amount": 30.0, "rotation": 10.0, "zoom": 1.0}, "blender_lens_distortion": {"distortion": -0.4}, "mirror": {"flip_x": True}}
+
+    def placed(self):
+        return {"a clip, bigger": self.arcs(scale=1.6), "a clip, turned": self.arcs(scale=1.6, rotation=30.0),
+                "a clip, to one side": self.arcs(scale=1.5, x=0.5, y=0.2), "a group, turned": self.group(self.arcs(scale=1.7), rotation=30.0)}
+
+    def as_with_all_of_it(self, effects, name, limit=0.004):
+        """The canvas is what it is with a margin so big that all of the clip is drawn."""
+        for where in self.placed():
+            for r in [render.Renderer()] + ([glrender.GLRenderer()] if HAVE_GL else []):
+                with self.subTest(name, where=where, renderer=type(r).__name__):
+                    c = self.placed()[where]
+                    c["effects"] = copy.deepcopy(effects)
+                    a = pixels(r.render(self.view(c), 9, W, H))
+                    b = pixels(r.render(self.view(c), 9, W, H, margin=1.0))[H:2 * H, W:2 * W]
+                    self.assertFalse(r.errors)
+                    self.assertGreater(b.max(), 100)
+                    self.assertLess((np.abs(a - b).max(axis=2) > 60).mean(), limit)
+
+    def test_each_effect_that_moves_the_picture(self):
+        for name, params in self.MOVES.items():
+            self.as_with_all_of_it([{"id": "e", "filter": "builtin:" + name, "params": params}], name)
+
+    def test_one_after_another(self):
+        chain = [{"id": n, "filter": "builtin:" + n, "params": self.MOVES[n]} for n in ("translate", "scale", "mirror")]
+        self.as_with_all_of_it(chain, "translate, scale, mirror")
+
+    def test_a_node_graph_that_moves_the_picture(self):
+        for ref, params in (("builtin:nodes/transform", {"n.pos_x": 70.0, "n.pos_y": 30.0, "n.zoom": 0.7}),
+                            ("builtin:translate", {"n.offset": [80, -40]}), ("builtin:scale", {"n.factor": [0.6, 0.6]})):
+            graph = {"nodes": {"input": {"type": "input", "x": 0, "y": 0}, "output": {"type": "output", "x": 9, "y": 0},
+                               "n": {"type": "filter", "ref": ref, "x": 5, "y": 0}},
+                     "links": [{"from": "input", "to": "n", "socket": "src"}, {"from": "n", "to": "output", "socket": "src"}]}
+            self.as_with_all_of_it([{"id": "g", "filter": fx.GRAPH, "graph": graph, "params": params}], ref)
+
+    def test_a_clip_that_fills_the_canvas_shakes_as_before(self):
+        """Its last px go on past its edge: nothing empty shows as it shakes, also a little bigger than the canvas, and as a group."""
+        im = QImage(W, H, QImage.Format_ARGB32_Premultiplied)
+        im.fill(QColor("#ffffff"))
+        path = os.path.join(self.dir, "white.png")
+        im.save(path)
+        shake = {"id": "e", "filter": "builtin:shake", "params": {"amount": 40.0, "zoom": 1.0, "rotation": 0.0}}
+        for r in [render.Renderer()] + ([glrender.GLRenderer()] if HAVE_GL else []):
+            for scale in (1.0, 1.01, 1.13):
+                for grouped in (False, True):
+                    with self.subTest(renderer=type(r).__name__, scale=scale, grouped=grouped):
+                        c = clip("c", 0, 2 * S)
+                        c["media"] = {"path": path, "width": W, "height": H}
+                        c["transform"]["scale"] = scale
+                        c = self.group(c) if grouped else c
+                        c["effects"] = [shake]
+                        for f in (3, 9, 17):
+                            self.assertGreater(pixels(r.render(self.view(c), f, W, H)).min(), 200)
 
     def test_an_effect_inside_keeps_its_frame(self):
         """What a clip in the group is drawn with does not change with the room its group is given."""
@@ -198,14 +253,14 @@ class RoomTests(unittest.TestCase):
                                          ("switched off", [flip(disabled=True)], self.middle(30), True),
                                          ("an effect that stays in place", [blur], self.middle(30), True)):
             with self.subTest(name):
-                self.assertIsNone(render.room_round(effects, 0, wt, whole, W, H, group))
+                self.assertIsNone(render.room_round(effects, 0, wt, whole, W, H, 1.0, (lambda: None) if group else None))
 
     def test_the_picture_has_a_limit(self):
         for turn, scale, x in ((30, 1, 0), (45, 1, 0), (10, 12, 0), (0, 60, 20)):
             for w, h in ((320, 180), (3840, 2160), (7680, 4320)):
                 with self.subTest(turn=turn, scale=scale, x=x, w=w):
                     wt = self.middle(turn, scale, w, h) * QTransform.fromTranslate(x * w, 0)
-                    room = render.room_round([flip()], 0, wt, (w, h), w, h, True)
+                    room = render.room_round([flip()], 0, wt, (w, h), w, h, 1.0, lambda: None)
                     if room:
                         W2, H2 = w + room[0] + room[2], h + room[1] + room[3]
                         self.assertLessEqual(W2 * H2, min(render.ROOM * w * h, render.ROOM_PX))
@@ -213,7 +268,7 @@ class RoomTests(unittest.TestCase):
 
     def test_the_same_part_of_the_clip_at_any_size_of_the_picture(self):
         """The preview and an export four times its size bring in as much."""
-        small, big = (render.room_round([flip()], 0, self.middle(35, 1.5, w, h), (w, h), w, h, True) for w, h in ((960, 540), (3840, 2160)))
+        small, big = (render.room_round([flip()], 0, self.middle(35, 1.5, w, h), (w, h), w, h, 1.0, lambda: None) for w, h in ((960, 540), (3840, 2160)))
         self.assertTrue(small and big)
         for a, b in zip(small, big):
             self.assertAlmostEqual(a * 4, b, delta=2 * 2160 / render.ROOM_STEPS)
@@ -222,17 +277,17 @@ class RoomTests(unittest.TestCase):
         """It has no room across; what it needs up and down it still gets."""
         for w, h in ((9000, 500), (500, 9000)):
             with self.subTest(w=w):
-                self.assertIsNone(render.room_round([flip()], 0, self.middle(w=w, h=h), (w, h), w, h, True))
+                self.assertIsNone(render.room_round([flip()], 0, self.middle(w=w, h=h), (w, h), w, h, 1.0, lambda: None))
                 room = render.room_round([flip(params={"flip_x": w < h, "flip_y": w > h})], 0,
-                                         self.middle(w=w, h=h) * QTransform.fromTranslate(60 * (w < h), 60 * (w > h)), (w, h), w, h, True)
+                                         self.middle(w=w, h=h) * QTransform.fromTranslate(60 * (w < h), 60 * (w > h)), (w, h), w, h, 1.0, lambda: None)
                 self.assertGreater(sum(room), 0)
 
     def test_only_the_way_it_is_flipped(self):
         wt = self.middle(0) * QTransform.fromTranslate(60, 30)
-        across = render.room_round([flip()], 0, wt, (W, H), W, H, True)
-        down = render.room_round([flip(params={"flip_x": False, "flip_y": True})], 0, wt, (W, H), W, H, True)
+        across = render.room_round([flip()], 0, wt, (W, H), W, H, 1.0, lambda: None)
+        down = render.room_round([flip(params={"flip_x": False, "flip_y": True})], 0, wt, (W, H), W, H, 1.0, lambda: None)
         self.assertEqual((across[1], across[3], down[0], down[2]), (0, 0, 0, 0))
-        self.assertIsNone(render.room_round([flip(params={"flip_x": False})], 0, wt, (W, H), W, H, True))
+        self.assertIsNone(render.room_round([flip(params={"flip_x": False})], 0, wt, (W, H), W, H, 1.0, lambda: None))
 
 
 if __name__ == "__main__":

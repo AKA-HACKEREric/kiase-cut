@@ -474,32 +474,11 @@ def takes_frame(graph):
         return False
 
 
-def _filters_of(e):
-    """The filters effect e runs: its own, or those of its node graph."""
-    if e.get("filter") != fx.GRAPH:
-        return [fx.get(e["filter"])]
-    return [fx.for_node(n) for n in ((e.get("graph") or {}).get("nodes") or {}).values() if n["type"] == FILTER]
-
-
-FLIPS = ("builtin:mirror", "builtin:kaleidoscope")            # (round the clip's own middle: frame_uv)
-
-
-def flips(e, t):
-    """The ways (across, down: -1 flipped) effect e shows the clip on its other side at clip time t: what lies off the picture
-    comes into it (render.room_round). Those of 鏡像 by its ticks; every way for the others and in a node graph."""
-    if e.get("filter") == FLIPS[0]:
-        d, params = fx.get(FLIPS[0]), e.get("params") or {}
-        on = {p.name for p in d.params if fx.uniform_value(p, params.get(p.name), t)}
-        across, down = bool(on & {"flip_x", "sym_x"}), bool(on & {"flip_y", "sym_y"})
-        return {way for way, need in (((-1, 1), across), ((1, -1), down), ((-1, -1), across and down)) if need}
-    return {(-1, 1), (1, -1), (-1, -1)} if any(d.ref in FLIPS for d in _filters_of(e)) else set()
-
-
-def minds_frame(e):
-    """Whether effect e can work on a picture whose frame is only a part of it (render.framed)."""
-    if e.get("filter") == fx.GRAPH:
-        return takes_frame(e.get("graph") or {})
-    return e.get("filter") != "builtin:ai_denoise" and not fx.by_place(fx.get(e["filter"]))
+def moves_picture(graph):
+    """Whether graph has a node that moves the picture (GEOMETRY_NODES, GEOMETRY_FILTERS)."""
+    refs = {n["ref"] for n in (graph.get("nodes") or {}).values() if n["type"] == FILTER}
+    return any(r.rpartition("/")[2] in GEOMETRY_NODES and r.startswith("builtin:nodes/") for r in refs) or \
+        any(r in ["builtin:" + f for f in GEOMETRY_FILTERS] for r in refs)
 
 
 def overscan_fraction(graph, setting="auto", params=None):
@@ -508,9 +487,7 @@ def overscan_fraction(graph, setting="auto", params=None):
     nodes = [n for n in (graph.get("nodes") or {}).values() if n["type"] == FILTER]
     if setting in (None, "auto"):
         refs = {n["ref"] for n in nodes}
-        moves = any(r.rpartition("/")[2] in GEOMETRY_NODES and r.startswith("builtin:nodes/") for r in refs) or \
-            any(r in ["builtin:" + f for f in GEOMETRY_FILTERS] for r in refs)
-        percent = 50 if moves and all(overscan_safe(fx.get(r)) for r in refs) else 0
+        percent = 50 if moves_picture(graph) and all(overscan_safe(fx.get(r)) for r in refs) else 0
     else:
         try:
             percent = float(setting)
