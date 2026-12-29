@@ -117,6 +117,8 @@ TEXTS = {
     "這已經是 VFX Node": "This is already a VFX Node",
     "這不是 VFX Node": "This is not a VFX Node",
     "路徑效果只能用在形狀、文字和 SVG 圖片上": "Path effects only work on shapes, texts and SVG pictures",
+    "這個檔案存壞了，缺輸入和輸出節點，沒辦法補：請在原本的專案重新存一次":
+        "This file was saved broken, without its input and output nodes, and cannot be put right: save it again from its project",
     "{why}：另外 {n} 個片段沒有加上": "{why}: {n} other clip(s) did not get it",
     "裡面有節點不能用在這種節點圖": "It holds nodes that do not work in this kind of node graph",
     "名字不能是空的": "The name cannot be empty",

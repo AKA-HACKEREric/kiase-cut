@@ -5632,7 +5632,7 @@ def only_outlines():
 def vfx_as_effect(proj, vid):
     """VFX Node vid as an effect that stands alone (what a 效果預設 file keeps): its graph, sources and the values uses start at."""
     m = _vfx(proj, vid)
-    if vfxtree.is_tree(m) and vfxtree.is_path(m):        # (a node group: with the 輸入 and the 輸出 it needs)
+    if vfxtree.is_tree(m):                               # (a node group: with the 輸入 and the 輸出 it needs)
         return _wrap_tree(proj, vid)
     e = fx.new_effect(vfxtree.filter_of(m), "")
     e.update(graph=m["graph"], sources=m.get("sources") or {})

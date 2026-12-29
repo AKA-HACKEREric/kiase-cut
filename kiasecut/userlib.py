@@ -505,6 +505,33 @@ def save_preset(folder, name, effects, root=None):
     return dst
 
 
+def _whole(e):
+    """Whether node effect e has an 輸出. A VFX Node that is a group was saved without its 輸入 and 輸出 (until 2026-12-30: only the nodes
+    inside it): they are put back when there is but one way, the one end that gives and the one picture input, if any, that is open."""
+    from . import nodegraph as ng
+    graph = e.get("graph")
+    if not graph or any(n["type"] == ng.OUTPUT for n in graph["nodes"].values()):
+        return True
+    nodes = {i: n for i, n in graph["nodes"].items() if not n.get("group") and n["type"] != ng.FRAME}
+    if any(n["type"] == ng.GROUP and n.get("vfx") and not any(m.get("group") == i for m in graph["nodes"].values()) for i, n in nodes.items()):
+        return False                                         # (a group inside it, whose nodes are nowhere)
+    fed, giving = {(l["to"], l["socket"]) for l in graph["links"]}, {l["from"] for l in graph["links"]}
+    ends = [(i, name) for i, n in nodes.items() if i not in giving for name, _label in ng.outputs(n)]
+    open_ = [] if any(n["type"] == ng.INPUT for n in nodes.values()) else [
+        (i, s) for i, n in nodes.items() for s, _label in ng.sockets(n)
+        if not s.startswith(ng.PARAM) and (i, s) not in fed and ng.takes_picture(graph, i, s)]
+    if len(ends) != 1 or len(open_) > 1:
+        return False
+    ends_of = ng.new_graph()["nodes"]
+    xs = [n.get("x", 0.0) for n in nodes.values()]
+    if open_:
+        graph["nodes"]["input"] = dict(ends_of["input"], x=min(xs) - 240.0)
+        ng.connect(graph, "input", *open_[0])
+    graph["nodes"]["output"] = dict(ends_of["output"], x=max(xs) + 240.0)
+    ng.connect(graph, ends[0][0], "output", "src", ends[0][1] or None)
+    return True
+
+
 def load_preset(path):
     """The effects of a .kcfx file, ready to go on a clip: every one complete (a filter's
     parameters it leaves out at their defaults) and its paths absolute."""
@@ -526,6 +553,8 @@ def load_preset(path):
         full = fx.new_effect(e["filter"], "")
         full["params"].update(e.get("params") or {})
         full.update({k: v for k, v in e.items() if k not in ("params", "id", "vfx")})     # (vfx: in files from before 2026-12-30)
+        if not _whole(full):
+            raise ValueError(tr("這個檔案存壞了，缺輸入和輸出節點，沒辦法補：請在原本的專案重新存一次"))
         out.append(full)
     if not out:
         raise ValueError(tr("這個預設沒有效果"))

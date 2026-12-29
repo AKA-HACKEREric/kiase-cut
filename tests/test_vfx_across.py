@@ -263,6 +263,61 @@ class Presets(Across):
         self.assertTrue(e["graph"]["nodes"])
 
 
+class GroupsKept(unittest.TestCase):
+    """存到 Library of a VFX Node that is a group: the file holds a whole node graph."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def put(self, effect):
+        p = empty(shape("s1"))
+        h = edit.History(p)
+        vid = h.do("import", edit.new_vfx_node, "x", effect["graph"], effect.get("sources") or {}, effect["params"])
+        h.do("use", edit.add_vfx_effect, "s1", vid)
+        return p
+
+    def test_saved_brought_in_and_used_it_draws(self):
+        for kind in ("visual group", "path group"):
+            with self.subTest(kind):
+                a, h, vid = source(kind)
+                h.do("one", edit.delete_many, ["s2"])
+                plain = picture(empty(shape("s1")))
+                [e] = userlib.load_preset(userlib.save_preset(self.dir, kind, [edit.vfx_as_effect(a, vid)]))
+                self.assertEqual(ng.validate.problems(e["graph"]), [])
+                got = picture(self.put(e))
+                self.assertNotEqual(got, plain)
+                if kind == "visual group":
+                    self.assertEqual(got, picture(a))
+
+    def broken(self, *nodes, links=()):
+        """The file such a group was saved as before: the nodes inside it alone."""
+        graph = {"nodes": {f"n{i}": dict(n, x=0.0, y=0.0) for i, n in enumerate(nodes)},
+                 "links": [{"from": a, "to": b, "socket": s} for a, b, s in links]}
+        file = os.path.join(self.dir, "old.kcfx")
+        with open(file, "w", encoding="utf-8") as fh:
+            json.dump({"format": "kiasecut-preset", "version": 23, "effects": [{"filter": fx.GRAPH, "params": ng.default_params(graph), "graph": graph}]}, fh)
+        return file
+
+    def test_a_file_saved_broken_is_put_right_when_there_is_one_way(self):
+        invert, pixelate = INVERT, {"type": ng.FILTER, "ref": "builtin:pixelate"}
+        whole = empty(shape("s1"))
+        e = edit.add_effect(whole, "s1", fx.GRAPH)
+        through(whole, "s1", e, dict(INVERT))
+        [one] = userlib.load_preset(self.broken(invert))
+        self.assertEqual(picture(self.put(one)), picture(whole))
+        [two] = userlib.load_preset(self.broken(invert, pixelate, links=[("n0", "n1", "src")]))
+        self.assertEqual({(l["from"], l["to"]) for l in two["graph"]["links"]}, {("input", "n0"), ("n0", "n1"), ("n1", "output")})
+        [made] = userlib.load_preset(self.broken({"type": ng.SOURCE, "kind": ng.VECTOR, "op": "line"}))      # (it takes nothing)
+        self.assertEqual({(l["from"], l["to"]) for l in made["graph"]["links"]}, {("n0", "output")})
+
+    def test_one_that_cannot_be_is_said(self):
+        for nodes in ((INVERT, INVERT), ({"type": ng.FILTER, "ref": "builtin:nodes/mix"},),
+                      ({"type": ng.GROUP, "vfx": "vn1", "label": "g", "inputs": [{"name": "in1", "label": ""}], "outputs": [{"name": "out1", "label": ""}]},)):
+            with self.assertRaisesRegex(ValueError, "重新存"):
+                userlib.load_preset(self.broken(*nodes))
+
+
 class Packed(Across):
     """Ways that keep no VFX Nodes: what uses one comes as effects of their own; only the groups are VFX Nodes again."""
 
