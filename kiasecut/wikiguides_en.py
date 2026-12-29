@@ -11,7 +11,7 @@ GUIDES_EDIT = {
 <tr><td colspan="2">The panels for browsing are split by <b>kind</b>, and each has Project / My Library / Built-in at its top: Project is what is in this project, My Library your own folder (usable in every project), Built-in what comes with KiaseCut.</td></tr>
 <tr><td>Media</td><td>Videos, pictures, sound. Project: the imported files (in folders if you like); My Library: the videos, pictures and sounds you keep in the Library. Drag them onto the timeline, or double-click to add at the playhead.</td></tr>
 <tr><td>Basic objects</td><td>Built-in: solid colours, gradients, shapes, text styles, Audio Visualizers, particles; My Library: the text styles you saved.</td></tr>
-<tr><td>VFX</td><td>Effects. Built-in: the effects list; Project: shared node effects (VFX Nodes); My Library: your own effects (.glsl) and effect presets. Drag one onto a clip to add it.</td></tr>
+<tr><td>VFX</td><td>Effects. Built-in: the effects list; Project: shared node effects and path effects (VFX Nodes); My Library: your own effects (.glsl) and effect presets. Drag one onto a clip to add it.</td></tr>
 <tr><td>Compound</td><td>The project's compounds and timelines (on the Design page, still clips and still components only).</td></tr>
 <tr><td>Sound effect presets</td><td>Ready-made sound effects (noise reduction and more); drag one onto a clip with sound.</td></tr>
 <tr><td>Preview</td><td>Shows the result. Click, drag, scale and rotate clips right here.</td></tr>
@@ -48,7 +48,7 @@ GUIDES_EDIT = {
 <li><b>Still clip</b>: a picture made in an editor by stacking layers, as in Photoshop.</li>
 <li><b>Component</b>: a compound with parameters (a title, transition or subtitle bar) that you fill in each time you use it.</li>
 <li><b>Effect</b>: processing applied to a clip, such as blur or grading. Each effect is really a small GPU program (a filter); a <b>node effect</b> is one built from nodes.</li>
-<li><b>VFX Node</b>: one node effect shared by several clips. The project's VFX Node list can have folders (right-click ▸ New folder; drag into one, or right-click ▸ Move to folder).</li>
+<li><b>VFX Node</b>: one node effect or path effect shared by several clips. The project's VFX Node list has two tabs, Visual and Path, and can have folders (right-click ▸ New folder; drag into one, or right-click ▸ Move to folder). A folder is on the tab of what it holds; an empty one is on both.</li>
 </ul>
 <h3>Try it yourself</h3>
 <ol>
