@@ -3,7 +3,8 @@
 A VFX Node of the group form is a record of proj["vfx_nodes"]:
 
     {"id", "name", "group": True, "graph": {nodes, links} (tree-local ids), "sources", "params": {"<local>.<p>": v},
-     "inputs": [{name, label, to: [[member, socket]]}], "outputs": [{name, label, from: member, out}]}
+     "inputs": [{name, label, to: [[member, socket]]}], "outputs": [{name, label, from: member, out}],
+     "path": True when it was made in a 路徑效果 (only then)}
 
 A group node of a graph that says node["vfx"] = id is an instance of it. For the evaluator and the editor an instance
 stays expanded in its graph, as a group always was (members tagged node["group"], ids "<group>/<local>" when the instance
@@ -12,7 +13,7 @@ reads an instance back (extract), writes the tree into an instance (materialise)
 an edit (sync) and turns the groups of old projects into trees (convert)."""
 import copy
 
-from . import nodegraph as ng
+from . import fx, nodegraph as ng
 from .i18n import tr
 
 PARAM = ng.PARAM
@@ -29,6 +30,45 @@ def is_tree(m):
 def tree_of(proj, vid):
     m = (proj.get("vfx_nodes") or {}).get(vid)
     return m if is_tree(m) else None
+
+
+def is_path(m):
+    """Whether VFX Node m is one of 路徑效果 (fx.PATHFX): its graph is a path graph, or it is a group made in one."""
+    return bool(m) and (bool(m.get("path")) or ng.is_path_graph(m.get("graph")))
+
+
+def filter_of(m):
+    """The filter of the effects that use VFX Node m."""
+    return fx.PATHFX if is_path(m) else fx.GRAPH
+
+
+def works_in(proj, vid, graph):
+    """Whether a group node of tree vid can work in graph, a node effect's or a 路徑效果's. Path nodes work in both (in a picture graph
+    they draw their outlines); a picture's nodes do not in a path graph, and a group that holds the 輸入 only does where it was made:
+    in the other kind the 輸入 gives something else."""
+    path = ng.is_path_graph(graph)
+    if is_path(tree_of(proj, vid)) == path:
+        return True
+    exp = expand(proj, vid)
+    if exp is None or any(n["type"] == ng.INPUT for n in exp["nodes"].values()):
+        return False
+    return not path or all(_works_on_paths(n) for n in exp["nodes"].values())
+
+
+def _works_on_paths(node):
+    """Whether a 路徑效果 offers this node (nodemenu.PATH_ROOT)."""
+    global _path_refs
+    if node["type"] == ng.FILTER:
+        if _path_refs is None:
+            from . import nodemenu
+            _path_refs = frozenset(nodemenu.placed(nodemenu.PATH_ROOT)) | {ng.LOOP_IN, ng.LOOP_OUT}
+        return node["ref"] in _path_refs
+    if node["type"] == ng.SOURCE:
+        return ng.is_vecop(node) or ng.is_text(node) or ng.is_asset(node) or node.get("kind") == "image" and bool(node.get("svg"))
+    return True
+
+
+_path_refs = None                                            # the filters among a 路徑效果's nodes, once asked for
 
 
 def is_bound(node):
@@ -219,6 +259,12 @@ def new_id(proj, want=None):
     return project.new_vfx_id(proj)
 
 
+def _new_tree(proj, vid, name, graph):
+    """An empty tree vid for a group of graph."""
+    rec = trees(proj)[vid] = {"id": vid, "name": name, "group": True, **({"path": True} if ng.is_path_graph(graph) else {})}
+    return rec
+
+
 def bind(proj, owner, params, gid, name=None, want=None):
     """Group node gid becomes an instance of a new tree made of it (the members stay as they are). Returns the tree's id, or None
     when it cannot (it holds a PARAMS or VIEWER node: it stays a group of its own)."""
@@ -227,7 +273,7 @@ def bind(proj, owner, params, gid, name=None, want=None):
     if ex is None:
         return None
     vid = new_id(proj, want)
-    rec = trees(proj)[vid] = {"id": vid, "name": name or node.get("label") or tr("群組", "name"), "group": True}
+    rec = _new_tree(proj, vid, name or node.get("label") or tr("群組", "name"), owner["graph"])
     _write(rec, ex)
     node["vfx"] = vid
     return vid
@@ -444,13 +490,12 @@ def adopt(proj, owner, paramsets, gid):
         node.pop("vfx", None)
     elif rec is None:
         vid = new_id(proj, node["vfx"])                      # (the id when it is free: an effect-form VFX Node may have it)
-        rec = trees(proj)[vid] = {"id": vid, "name": node.get("label") or tr("群組", "name"), "group": True}
+        rec = _new_tree(proj, vid, node.get("label") or tr("群組", "name"), graph)
         _write(rec, ex)
         node["vfx"] = vid
     elif not same(rec, ex):
         vid = new_id(proj)
-        trees(proj)[vid] = {"id": vid, "name": unique_name(proj, rec["name"]), "group": True}
-        _write(trees(proj)[vid], ex)
+        _write(_new_tree(proj, vid, unique_name(proj, rec["name"]), graph), ex)
         node["vfx"] = vid
 
 
@@ -462,6 +507,16 @@ def settle(proj):
         for gid in sorted(bound_ids(graph), key=lambda i: depth(graph, i)):
             if gid in graph["nodes"] and is_bound(graph["nodes"][gid]):
                 adopt(proj, owner, paramsets, gid)
+
+
+def mark_path_trees(proj):
+    """Loading a project from before trees said which kind they are: one that is used in 路徑效果 alone was made in one."""
+    inside = {True: set(), False: set()}
+    for owner, _ps in _holders(proj):
+        nodes = owner["graph"]["nodes"]
+        inside[ng.is_path_graph(owner["graph"])] |= {nodes[i]["vfx"] for i in bound_ids(owner["graph"])}
+    for vid in inside[True] - inside[False]:
+        trees(proj)[vid]["path"] = True
 
 
 def stripped(proj, e):

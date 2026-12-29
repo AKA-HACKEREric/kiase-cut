@@ -148,7 +148,7 @@ from kiasecut.i18n import tr
 
 FORMAT = "kiasecut"
 OLD_FORMATS = ("tesetoa",)        # the program's earlier name: those projects still open
-VERSION = 23                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window); 18: 滾動的捲動範圍、文字變數的時間來源 (source); 19: 路徑的線條端點 (stroke_line_cap); 20: 文字節點 (textnodes.py); 21: KiaseCut 的自動排版 (layoutrun.py); 22: 直拍的影片和照片是正的 (upright.py); 23: 標成隔行的影片不去交錯 (keep_fields)
+VERSION = 24                     # 2: shared compounds; 3: several timelines; 4: project folder; 5: Glare 光源位置 y up; 6: timelines are compounds; 7: sound effects and buses; 8: Glare 光散到透明區域; 9: 自動寬度文字的框貼緊文字; 10: 群組是 VFX Node（節點樹資料塊，群組節點只存 ID）; 11: 靜態片段的 LFO 只在讀取時間打開時擺動; 12: 轉場 (transitions.py); 13: 連結到 KiaseDesign 設計檔的複合片段 (importers/kdesign.py); 14: 靜態片段圖層的表達式讀的時間 (expr_clock); 15: LFO 的節拍單位、平滑、交給全局參數; 16: 開關的關鍵幀（遮罩啟用、效果開關、翻轉、群組遮罩…）; 17: 切過的曲線變速 (speed_curve 的 window); 18: 滾動的捲動範圍、文字變數的時間來源 (source); 19: 路徑的線條端點 (stroke_line_cap); 20: 文字節點 (textnodes.py); 21: KiaseCut 的自動排版 (layoutrun.py); 22: 直拍的影片和照片是正的 (upright.py); 23: 標成隔行的影片不去交錯 (keep_fields); 24: 路徑效果的 VFX Node，路徑效果裡做的群組記著自己是哪一種 (vfx_nodes 的 path)
 # The rule for the two numbers every saved project carries ("version", "min_reader"):
 #   adding optional data (a new key an older program can leave alone) bumps only VERSION;
 #   changing the meaning of existing data (an older program would misread it) also bumps MIN_READER to the new VERSION.
@@ -1774,11 +1774,14 @@ def normalize(p):
                 keep_old_scroll(e, (shared.get(e.get("vfx")) or {}).get("graph"))
         for m in shared.values():
             keep_old_scroll({"graph": m.get("graph"), "params": m.setdefault("params", {})})
-    lfo_moved = p.get("version", VERSION) < 11
+    lfo_moved, groups_untold = (p.get("version", VERSION) < v for v in (11, 24))
     stamp_version(p, who=False)                            # (a newer program's file keeps its numbers: its data is kept)
     if not newer(p):                                       # (written_by is said again at each save; a newer program's is kept
         p.pop("written_by", None)                          # to name it when the project opens)
     p = link(p)
+    if groups_untold:
+        from . import vfxtree
+        vfxtree.mark_path_trees(p)
     if lfo_moved:                                          # static clips' LFOs swung whatever 讀取時間 said: those that have any read the time
         from . import components
         for c in all_clips(p):

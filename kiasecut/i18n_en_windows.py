@@ -116,6 +116,8 @@ TEXTS = {
     "找不到這個 VFX Node": "This VFX Node was not found",
     "這已經是 VFX Node": "This is already a VFX Node",
     "這不是 VFX Node": "This is not a VFX Node",
+    "路徑效果只能用在形狀、文字和 SVG 圖片上": "Path effects only work on shapes, texts and SVG pictures",
+    "裡面有節點不能用在這種節點圖": "It holds nodes that do not work in this kind of node graph",
     "名字不能是空的": "The name cannot be empty",
     "這不是框架": "This is not a frame",
     "沒有這個節點": "There is no such node",

@@ -5601,15 +5601,37 @@ def _vfx(proj, vid):
     return m
 
 
-def new_vfx_node(proj, name=None, graph=None, sources=None, params=None):
-    """A VFX Node of the project: blank unless given a graph (and its sources, and the parameters new uses start at). Returns its id."""
+def new_vfx_node(proj, name=None, graph=None, sources=None, params=None, path=False):
+    """A VFX Node of the project: blank (path: a 路徑效果's) unless given a graph (and its sources, and the parameters new uses start at).
+    Returns its id."""
     nodes = proj.setdefault("vfx_nodes", {})
     vid = project.new_vfx_id(proj)
     nodes[vid] = {"id": vid, "name": (name or "").strip() or f"VFX Node {len(nodes) + 1}",
-                  "graph": graph if graph is not None else nodegraph.new_graph(), "sources": sources if sources is not None else {}}
+                  "graph": graph if graph is not None else nodegraph.new_graph(path=path), "sources": sources if sources is not None else {}}
     nodes[vid]["params"] = copy.deepcopy(params) if params is not None else nodegraph.default_params(nodes[vid]["graph"])
     vfxtree.adopt_effect(proj, nodes[vid])               # (group nodes of a preset meet this project's VFX Nodes)
     return vid
+
+
+def takes_vfx(proj, c, vid):
+    """Whether clip c can have VFX Node vid: one of 路徑效果 needs an outline to work on, the others only something to see."""
+    return c["type"] in VISUAL and (not vfxtree.is_path(_vfx(proj, vid)) or assets.has_outline(c))
+
+
+def only_outlines():
+    """Why something without outlines cannot have a 路徑效果, in words."""
+    return tr("路徑效果只能用在形狀、文字和 SVG 圖片上")
+
+
+def vfx_as_effect(proj, vid):
+    """VFX Node vid as an effect that stands alone (what a 效果預設 file keeps): its graph, sources and the values uses start at."""
+    m = _vfx(proj, vid)
+    if vfxtree.is_tree(m) and vfxtree.is_path(m):        # (a node group: with the 輸入 and the 輸出 it needs)
+        return _wrap_tree(proj, vid)
+    e = fx.new_effect(vfxtree.filter_of(m), "")
+    e.update(graph=m["graph"], sources=m.get("sources") or {})
+    e["params"].update(m.get("params") or {})
+    return e
 
 
 def add_vfx_effect(proj, clip_id, vid, index=None, level=None):
@@ -5619,12 +5641,14 @@ def add_vfx_effect(proj, clip_id, vid, index=None, level=None):
     _, c = find(level or proj, clip_id)
     if c["type"] not in VISUAL:
         raise EditError("filters go on pictures, videos, texts, compound clips and filter clips")
+    if not takes_vfx(proj, c, vid):
+        raise EditError(only_outlines())
     if vfxtree.is_tree(m):                               # (a node group: a node effect that is the input, the group and the output)
         e = _wrap_tree(proj, vid)
         es = c.setdefault("effects", [])
         es.insert(len(es) if index is None else max(0, min(index, len(es))), e)
         return e
-    e = fx.new_effect(fx.GRAPH, new_effect_id())
+    e = fx.new_effect(vfxtree.filter_of(m), new_effect_id())
     e["vfx"] = vid
     e["params"].update(copy.deepcopy(m.get("params") or {}))
     if not m.get("params"):                              # (a node made before it kept its settings: those of a use it already has)
@@ -5639,7 +5663,7 @@ def add_vfx_effect(proj, clip_id, vid, index=None, level=None):
 def _wrap_tree(proj, vid):
     """A node effect made of Input → the group node of VFX Node vid → Output (the first input and output sockets joined)."""
     m = proj["vfx_nodes"][vid]
-    e = nodegraph.new_effect(new_effect_id())
+    e = fx.new_effect(vfxtree.filter_of(m), new_effect_id())
     g = e["graph"]
     gid = nodegraph.add_node(g, {"type": nodegraph.GROUP, "label": m["name"], "vfx": vid, "inputs": [], "outputs": []}, 0.0, 0.0, base="group")
     e["params"] = {}
@@ -5659,6 +5683,8 @@ def _wrap_tree(proj, vid):
 def add_vfx_filter_clip(proj, vid, at_us, track_id=None, own_track=False, level=None):
     """A filter clip (add_filter_clip) whose one effect is a use of VFX Node vid, over what is below it while it lasts."""
     m = _vfx(proj, vid)
+    if vfxtree.is_path(m):
+        raise EditError(only_outlines())
     clip = add_filter_clip(level or proj, fx.GRAPH, at_us, track_id=track_id, own_track=own_track)
     if vfxtree.is_tree(m):
         e = _wrap_tree(proj, vid)
@@ -5673,10 +5699,10 @@ def add_vfx_filter_clip(proj, vid, at_us, track_id=None, own_track=False, level=
 
 
 def vfx_from_effect(proj, clip_id, effect_id, name=None, level=None):
-    """A node effect of a clip becomes a VFX Node (and this clip's use of it). Returns its id."""
+    """A node effect or a 路徑效果 of a clip becomes a VFX Node (and this clip's use of it). Returns its id."""
     _, c = find(level or proj, clip_id)
     e = _effect(c, effect_id)
-    if e.get("filter") != fx.GRAPH:
+    if e.get("filter") not in fx.GRAPHS:
         raise EditError(tr("這不是節點效果"))
     if e.get("vfx"):
         raise EditError(tr("這已經是 VFX Node"))
@@ -5970,6 +5996,8 @@ def add_vfx_group(proj, clip_id, effect_id, vid, x=0.0, y=0.0, group=None):
     rec = vfxtree.tree_of(root, vid)
     if rec is None:
         raise EditError(tr("找不到這個 VFX Node"))
+    if not vfxtree.works_in(root, vid, g):
+        raise EditError(tr("裡面有節點不能用在這種節點圖"))
     level = group if (g["nodes"].get(group) or {}).get("type") == nodegraph.GROUP else None
     _check_cycle(root, g, level, vid)
     node = {"type": nodegraph.GROUP, "label": rec["name"], "vfx": vid, "inputs": [], "outputs": [], **({"group": level} if level else {})}
