@@ -1,8 +1,8 @@
-"""PathVfx: the window's part for the VFX Nodes that are 路徑效果. One works on outlines, so it goes on shapes, texts and SVG pictures only
+"""PathVfx: the window's part for the VFX Nodes that are 路徑效果, and for the cards of path effects that are dragged. One works on outlines, so it goes on shapes, texts and SVG pictures only
 (edit.takes_path_effect): what else is selected is left out, and the status bar says so."""
 from PySide6.QtWidgets import QInputDialog
 
-from .. import edit, vfxtree
+from .. import edit, fx, vfxtree
 from ..i18n import tr
 from .window_common import many
 
@@ -18,9 +18,9 @@ class PathVfx:
     def say(self, words):
         self.win.statusBar().showMessage(words, 6000)
 
-    def refuses_empty(self, vid):
-        """Dropped on an empty place: a 路徑效果 has nothing to do in an effect clip."""
-        if not self.owns(vid):
+    def refuses_empty(self, vid="", ref=""):
+        """VFX Node vid, or an effect whose filter is ref, dropped on an empty place: a 路徑效果 has nothing to do in an effect clip."""
+        if ref != fx.PATHFX and not self.owns(vid):
             return False
         if not self.win.page_rules.refuse():
             self.say(edit.only_outlines())
@@ -28,7 +28,11 @@ class PathVfx:
 
     def add(self, ids, vid):
         """A use of VFX Node vid on those of clips ids that have outlines. Returns whether there were any."""
-        return self._add(ids, lambda _root: vid)
+        return self._add(ids, lambda root, level, cid: edit.add_vfx_effect(root, cid, vid, level=level))
+
+    def copy(self, ids, effect):
+        """A copy of path effect `effect` (its card was dragged) on those of clips ids that have outlines, as add."""
+        return self._add(ids, lambda _root, level, cid: edit.put_effect(level, cid, effect), tr("複製效果"))
 
     def add_new(self, ids):
         """新增效果 ▸ 新增 VFX Node of the 路徑 tab: a use of a new blank one, named first."""
@@ -37,9 +41,16 @@ class PathVfx:
             return
         name, ok = QInputDialog.getText(w, tr("新增 VFX Node"), tr("名稱"), text=f"VFX Node {len(w.proj.get('vfx_nodes') or {}) + 1}")
         if ok and name.strip():
-            self._add(ids, lambda root: edit.new_vfx_node(root, name, path=True))
+            made = []
 
-    def _add(self, ids, node):
+            def put(root, level, cid):
+                if not made:
+                    made.append(edit.new_vfx_node(root, name, path=True))
+                return edit.add_vfx_effect(root, cid, made[0], level=level)
+            self._add(ids, put)
+
+    def _add(self, ids, put, label=None):
+        """put(project, level, clip id) for those of clips ids that have outlines, one undo step."""
         w = self.win
         clips = [edit.find(w.container(), cid)[1] for cid in ids]
         can = [c["id"] for c in clips if edit.takes_path_effect(c)]
@@ -50,9 +61,9 @@ class PathVfx:
             return False
 
         def fn(root):
-            vid, level = node(root), w.container(root)
-            return [edit.add_vfx_effect(root, cid, vid, level=level) for cid in can]
-        if w.apply_root(tr("新增效果") + many(can), fn) is None:
+            level = w.container(root)
+            return [put(root, level, cid) for cid in can]
+        if w.apply_root((label or tr("新增效果")) + many(can), fn) is None:
             return False
         w.effects.show_category("path")
         if left:

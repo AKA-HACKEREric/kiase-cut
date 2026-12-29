@@ -52,7 +52,7 @@ class NodesWindow:
     def add_filter_clip(self, ref, track_id="", start_us=None, effect=None):
         """A filter as a clip of its own: it works on everything below it while it lasts (with
         effect: a copy of that one, settings and all)."""
-        if not self.proj:
+        if not self.proj or self.path_vfx.refuses_empty(ref=ref):
             return
         start = self.edge_us() if start_us is None else start_us
         self.apply("新增效果片段", lambda lvl: edit.add_filter_clip(lvl, ref, start, track_id=track_id or None,
@@ -87,6 +87,10 @@ class NodesWindow:
             ids = [cid]                                      # dropping on it must not do nothing)
         if vid:
             if self.add_vfx_to(ids, vid) is not False:
+                self.panels.show("effects")
+            return
+        if ref == fx.PATHFX:
+            if self.path_vfx.copy(ids, effect):
                 self.panels.show("effects")
             return
         self.apply("複製效果" if effect else "新增效果", lambda lvl: [edit.put_effect(lvl, k, effect or ref) for k in ids])

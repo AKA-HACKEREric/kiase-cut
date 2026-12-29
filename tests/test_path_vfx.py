@@ -490,6 +490,25 @@ class InTheWindow(WindowTest):
             self.assertIn(self.WHY, self.shown, cid)
         self.assertEqual(json.loads(project.dumps(w.proj)), before)
 
+    def test_the_card_of_a_path_effect_is_refused_where_its_vfx_node_is(self):
+        w = self.open()
+        self.node(w)
+        w.add_effects_to(["s2"], [WAVE])
+        for source in ("s1", "s2"):                                      # (one that is shared, one that is not)
+            card = lambda: json.dumps({"effect": self.effects(w, source)[0], "clip": source})
+            before = json.loads(project.dumps(w.proj))
+            for cid in ("photo", "video", ""):
+                w.statusBar().clearMessage()
+                self.shown.clear()
+                w.on_filter_dropped(card(), cid, "", 0)
+                self.assertIn(self.WHY, self.shown, (source, cid))
+            w.layer_fx_drop(card(), "", 0)
+            self.assertEqual(json.loads(project.dumps(w.proj)), before)
+        self.select(w, "s1", "photo")
+        w.on_filter_dropped(json.dumps({"effect": self.effects(w, "s2")[0], "clip": "s2"}), "photo", "", 0)
+        self.assertEqual([len(self.effects(w, c)) for c in ("s1", "photo")], [2, 0])
+        self.assertIn(self.WHY + "：另外 1 個片段沒有加上", self.shown)
+
     def test_of_several_those_that_can_get_it_and_the_rest_are_told(self):
         w = self.open()
         vid = self.node(w)
