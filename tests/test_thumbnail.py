@@ -98,6 +98,29 @@ class Draw(unittest.TestCase):
         self.assertEqual(renderer.errors, ["預覽自己的"])
 
 
+class Saved(unittest.TestCase):
+    def test_nothing_is_left_beside_the_project_when_it_cannot_be_saved(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "p.kcut")
+            img = QImage(8, 8, QImage.Format_RGB32)
+            img.fill(QColor("red"))
+            thumbnail.save_image(img, path)
+            out = workspace.thumbnail_file(path)
+            with open(out, "rb") as f:
+                before, there = f.read(), os.listdir(os.path.dirname(out))
+
+            def half(part, _kind):
+                with open(part, "wb") as f:
+                    f.write(b"half")
+                return False
+            for what in (mock.patch.object(QImage, "save", side_effect=half), mock.patch.object(thumbnail.os, "replace", side_effect=PermissionError)):
+                with self.subTest(what=str(what)), what, self.assertRaises(OSError):
+                    thumbnail.save_image(img, path)
+                self.assertEqual(os.listdir(os.path.dirname(out)), there)
+                with open(out, "rb") as f:
+                    self.assertEqual(f.read(), before)
+
+
 class InTheWindow(unittest.TestCase):
     def setUp(self):
         self.win = win = MainWindow()

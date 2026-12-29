@@ -17,6 +17,7 @@ thumbnail there was stays.
 it also leaves <project name>.thumbnail.off beside it (workspace.thumbnail_off_file), so saving
 does not draw the compound back - 套用縮圖 on the compound (in the editor) takes that away again.
 """
+import contextlib
 import json
 import os
 import pickle
@@ -43,9 +44,14 @@ def save_image(img, path):
         img = img.scaledToWidth(WIDTH, Qt.SmoothTransformation)
     out = workspace.thumbnail_file(path)
     part = out + ".tmp"                               # (the manager never reads half a picture)
-    if not img.save(part, "PNG"):
-        raise OSError(tr("無法寫入 {out}").format(out=out))
-    os.replace(part, out)
+    try:
+        if not img.save(part, "PNG"):
+            raise OSError(tr("無法寫入 {out}").format(out=out))
+        os.replace(part, out)
+    except OSError:
+        with contextlib.suppress(OSError):            # (our own half of one: the reason above is what is told)
+            os.remove(part)
+        raise
     return out
 
 
