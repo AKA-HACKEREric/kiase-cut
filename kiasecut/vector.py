@@ -4,6 +4,7 @@
 A drawing is a list of Layers: a QPainterPath in canvas px (the clip's frame, centred on 0, y down) with the paint it is
 drawn with (a fill and / or an outline). The built-in shapes, a text's glyphs and an SVG file give layers; 相加 puts the
 layers of its inputs together, 布林 combines the outlines of its inputs into one layer painted as the first input is."""
+import functools
 import hashlib
 import math
 import os
@@ -627,9 +628,10 @@ def _lines(path):
 class _Walk:
     """A flattened subpath to walk along: at(d) is the point d px from its start (a closed one comes back to its start)."""
 
-    def __init__(self, pts, closed):
+    def __init__(self, pts, closed, ways=None):
+        """ways: (N x 2) the direction (degrees) the outline has where each of its pieces begins and ends (_walks); None: that of the piece."""
         import numpy as np
-        self.closed = closed
+        self.closed, self.ways = closed, ways
         self.p = np.vstack([pts, pts[:1]]) if closed else pts
         self.cum = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(self.p, axis=0).T))))
         self.length = float(self.cum[-1])
@@ -647,6 +649,10 @@ class _Walk:
         import numpy as np
         d = min(max(d, 0.0), self.length)
         i = int(np.clip(np.searchsorted(self.cum, d, side="right") - 1, 0, len(self.p) - 2))
+        if self.ways is not None:
+            a, b = self.ways[i]
+            seg = self.cum[i + 1] - self.cum[i]
+            return float(a + ((b - a + 180.0) % 360.0 - 180.0) * ((d - self.cum[i]) / seg if seg > 0 else 0.0))
         v = self.p[i + 1] - self.p[i]
         return math.degrees(math.atan2(v[1], v[0]))
 
@@ -654,6 +660,63 @@ class _Walk:
         """The points of the outline from distance a to b (a <= b, both inside it)."""
         mid = [self.p[i] for i in range(len(self.p)) if a < self.cum[i] < b]
         return [self.at(a)] + mid + [self.at(b)]
+
+
+def _walks(path):
+    """A _Walk for each subpath of a QPainterPath that knows the direction of its curves: _lines' straight pieces are up to 1.5 degrees off
+    where a curve goes, and what stands on a point of it (放實例到點上) was seen to lean."""
+    import numpy as np
+    subs, i = [], 0
+    while i < path.elementCount():
+        e = path.elementAt(i)
+        if e.type == QPainterPath.MoveToElement:
+            subs.append([])
+        elif e.type == QPainterPath.LineToElement:
+            subs[-1].append(np.array([at, (e.x, e.y)], float))
+        else:
+            c2, e = path.elementAt(i + 1), path.elementAt(i + 2)
+            subs[-1].append(np.array([at, (path.elementAt(i).x, path.elementAt(i).y), (c2.x, c2.y), (e.x, e.y)], float))
+            i += 2
+        at = (e.x, e.y)
+        i += 1
+    out = []
+    for parts in subs:
+        lines, ways = [], []
+        for q in parts:
+            if len(q) == 2:
+                v = q[1] - q[0]
+                if abs(v[0]) + abs(v[1]) >= 0.05:                # (a hair of a line points anywhere)
+                    way = math.degrees(math.atan2(v[1], v[0]))
+                    lines.append(q)
+                    ways.append(np.array([[way, way]]))
+                continue
+            bend = float(np.abs(q[:-2] - 2 * q[1:-1] + q[2:]).max())
+            n = int(min(max(math.sqrt(bend * 6 / (8 * 0.02)), 6), 512)) + 1          # (so many that none is further than 0.02 px from the curve)
+            u, t = _steps(n)
+            p = (u ** 3) * q[0] + (3 * u * u * t) * q[1] + (3 * u * t * t) * q[2] + (t ** 3) * q[3]
+            v = (u * u) * (q[1] - q[0]) + (2 * u * t) * (q[2] - q[1]) + (t * t) * (q[3] - q[2])
+            size = np.abs(v).sum(axis=1)
+            if size.min() < 1e-6 * max(1.0, float(size.max())):          # (a handle on its own point: the way it sets out, or comes in)
+                still = size < 1e-6 * max(1.0, float(size.max()))
+                v[still] = np.gradient(p, axis=0)[still]
+            if np.abs(p[-1] - p[0]).sum() < 1e-9 and size.max() < 1e-9:
+                continue
+            way = np.degrees(np.arctan2(v[:, 1], v[:, 0]))
+            lines.append(p)
+            ways.append(np.stack([way[:-1], way[1:]], axis=1))
+        if not lines:
+            continue
+        line, turns = np.vstack([lines[0][:1]] + [p[1:] for p in lines]), np.vstack(ways)
+        closed = len(line) > 2 and bool(np.hypot(*(line[0] - line[-1])) < 0.05)
+        out.append(_Walk(line[:-1] if closed else line, closed, turns))
+    return out
+
+
+@functools.lru_cache(maxsize=512)
+def _steps(n):
+    import numpy as np
+    t = np.linspace(0.0, 1.0, n + 1)[:, None]
+    return 1.0 - t, t
 
 
 def _ink(layer):
@@ -704,8 +767,8 @@ def dotted(layers, count, start, end, size, spacing=0.0):
         path = QPainterPath()
         path.setFillRule(Qt.WindingFill)
         marks = []
-        for pts, closed in _lines(lay.path):
-            walk = _Walk(pts, closed)
+        for walk in _walks(lay.path):
+            closed = walk.closed
             if walk.length <= 0:
                 continue
             a, b = min(max(start, 0.0), 100.0) / 100.0 * walk.length, min(max(end, 0.0), 100.0) / 100.0 * walk.length
@@ -1098,10 +1161,10 @@ def bent(shapes, paths, stretch=True, offset=0.0, shift=0.0):
     shape's whole width over the whole path, else as long as it is; `offset` percent of the path along), what is up-down goes sideways
     from it (`shift` px more). The paint stays."""
     import numpy as np
-    lines = [ln for lay in paths for ln in _lines(lay.path)]
-    if not lines or not shapes:
+    walks = [walk for lay in paths for walk in _walks(lay.path)]
+    if not walks or not shapes:
         return []
-    walk = max((_Walk(*ln) for ln in lines), key=lambda w: w.length)
+    walk = max(walks, key=lambda w: w.length)
     if walk.length <= 0:
         return []
     box = bounds(shapes)

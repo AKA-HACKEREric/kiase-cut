@@ -1,5 +1,6 @@
 """路徑節點: 修剪路徑 (a stretch of every outline) and 沿路徑取點 (points spaced along it) - the geometry in vector.py, and the nodes that
 take their numbers (nodegraph, render.vector_layers)."""
+import math
 import os
 import sys
 import unittest
@@ -900,6 +901,54 @@ class MoreNodeTests(unittest.TestCase):
         self.assertAlmostEqual(width(half), 70, delta=1)
         box = vector.appearance([circle(50.0)], stroke=(0.0, 0.0, 1.0, 1.0), width=10.0)
         self.assertEqual([width(vector.appearance(box, align=a)) for a in ("inside", "center", "outside")], [100, 110, 120])
+
+
+class DirectionTests(unittest.TestCase):
+    """Which way an outline goes at a point of it: a curve's own tangent, not that of the short straight pieces it is walked along."""
+
+    def ring(self, r):
+        path = QPainterPath()
+        path.addEllipse(QRectF(-r, -r, 2 * r, 2 * r))
+        return vector.Layer(path, (1.0, 1.0, 1.0, 1.0), None, 0.0)
+
+    def test_points_on_a_circle(self):
+        for r in (5, 50, 600, 3000):
+            for n in (4, 7, 12):
+                with self.subTest(r=r, n=n):
+                    pts = vector.dotted([self.ring(r)], n, 0, 100, 6)[0].points
+                    self.assertEqual(len(pts), n)
+                    for i, (x, y, way, along) in enumerate(pts):
+                        a = math.degrees(math.atan2(y, x))
+                        self.assertLess(abs((way - a - 90 + 180) % 360 - 180), 0.1)          # (a curve is not quite a circle)
+                        self.assertLess(abs((a - 360 * i / n + 180) % 360 - 180), 0.05)
+                        self.assertAlmostEqual(math.hypot(x, y), r, delta=max(0.02, 0.0005 * r))
+                        self.assertAlmostEqual(along, i / n, places=6)
+
+    def test_corners_and_straight_lines_stay(self):
+        self.assertEqual([round(p[2] % 360, 6) for p in vector.dotted([square(100)], 8, 0, 100, 6)[0].points], [0, 0, 90, 90, 180, 180, 270, 270])
+        path = QPainterPath()                               # a straight line that goes on into a quarter of a circle
+        path.moveTo(0, 0)
+        path.lineTo(1000, 0)
+        path.arcTo(QRectF(900, 0, 200, 200), 90, -90)
+        pts = vector.dotted([vector.Layer(path, None, (1.0, 1.0, 1.0, 1.0), 2.0)], 12, 0, 100, 4)[0].points
+        self.assertEqual([p[2] for p in pts[:10]], [0.0] * 10)
+        self.assertAlmostEqual(pts[-1][2], 90.0, places=2)
+
+    def test_handles_on_their_own_points(self):
+        """A curve whose handle lies on its end has no slope there to ask for: the way it sets out."""
+        path = QPainterPath()
+        path.moveTo(0, 0)
+        path.cubicTo(0, 0, 100, 100, 100, 100)
+        path.lineTo(100, 100)
+        path.moveTo(5, 5)                                   # (and nothing after a move is no outline)
+        pts = vector.dotted([vector.Layer(path, None, (1.0, 1.0, 1.0, 1.0), 2.0)], 5, 0, 100, 4)[0].points
+        self.assertEqual([round(p[2], 3) for p in pts], [45.0] * 5)
+
+    def test_bent_round_a_circle(self):
+        """沿路徑變形: what is 20 px beside the outline is straight across from it."""
+        beside = vector.bent([line(0, 100)], [self.ring(600)], shift=20.0)[0].path.elementAt(0)
+        self.assertAlmostEqual(abs(600 - beside.x), 20.0, delta=0.01)
+        self.assertAlmostEqual(beside.y, 0.0, delta=0.01)
 
 
 if __name__ == "__main__":
