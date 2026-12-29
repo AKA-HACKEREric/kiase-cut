@@ -72,7 +72,7 @@ class ExportWindow:
         if not n:
             return True
         box = QMessageBox(QMessageBox.Warning, tr("素材找不到"),
-                          tr("有 {n} 個片段的素材找不到，匯出的影片裡它們的畫面會是「找不到素材」的圖，聲音會缺少。").format(n=n)
+                          tr("有 {n} 個片段的素材找不到。照樣匯出的話，片段自己的圖片和影片會是「找不到素材」的圖，聲音會缺少；遮罩、效果、填充或元件用的會讓片段變成空的。").format(n=n)
                           + "\n\n" + "\n".join(names[:SHOWN]) + ("\n…" if len(names) > SHOWN else ""), parent=self)
         find = box.addButton(tr("重新連結素材…"), QMessageBox.AcceptRole)
         anyway = box.addButton(tr("照樣匯出"), QMessageBox.DestructiveRole)

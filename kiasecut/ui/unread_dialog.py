@@ -51,7 +51,7 @@ class UnreadFiles:
         """What the end of the export says of the [Use] it went on without."""
         empty, idle = unread.parts(without)
         return ([tr("這幾段是空的，因為檔案讀不到：")] + self.lines(empty) if empty else []) + \
-            ([tr("這幾段的調整效果或混音效果沒有作用，因為檔案讀不到：")] + self.lines(idle) if idle else [])
+            ([tr("這幾段的調整效果沒有作用，混響沒有聲音，因為檔案讀不到：")] + self.lines(idle) if idle else [])
 
     def look(self, needed, stage):
         """For an export through KiaseCut's renderer, before it begins (MLT finds out by itself): unread.Unread when files of needed cannot be read.
@@ -82,10 +82,10 @@ class UnreadFiles:
     def show(self, found):
         empty, idle = unread.parts(found)
         n = len({u.path for u in found})
-        text = self.question(n) if empty else tr("這次匯出用到的檔案有 {n} 個讀不到。仍然匯出的話，下面這幾段的調整效果或混音效果不會作用：").format(n=n)
+        text = self.question(n) if empty else tr("這次匯出用到的檔案有 {n} 個讀不到。仍然匯出的話，下面這幾段的調整效果不會作用，混響會沒有聲音：").format(n=n)
         said = self.lines(empty or idle)
         if empty and idle:
-            said += ["", tr("這幾段的調整效果或混音效果不會作用：")] + self.lines(idle)
+            said += ["", tr("這幾段的調整效果不會作用，混響會沒有聲音：")] + self.lines(idle)
         box = self.box = QMessageBox(QMessageBox.Warning, tr("有檔案讀不到"),
                                      text + "\n\n" + "\n".join(said[:SHOWN]) + ("\n…" if len(said) > SHOWN else ""), parent=self.window)
         box.setTextFormat(Qt.PlainText)

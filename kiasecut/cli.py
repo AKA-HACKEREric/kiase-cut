@@ -224,7 +224,7 @@ def render(args, proj, say=lambda text: print(text, file=sys.stderr, flush=True)
     broken = unread.unreadable(needed)
     if broken:
         text = "\n".join(f"{title}\n  " + "\n  ".join(unread.lines(found, lambda f: f"{f / fps:.3f}s")) for title, found in zip(
-            ("有素材檔案讀不到，這幾段會是空的：", "有調整效果或混音效果用的檔案讀不到，那個效果不會作用："), unread.parts(broken)) if found)
+            ("有素材檔案讀不到，這幾段會是空的：", "有檔案讀不到，這幾段的調整效果不會作用，混響會沒有聲音："), unread.parts(broken)) if found)
         if not args.allow_errors:
             raise CliError(text + "\n（要照樣輸出就加 --allow-errors）")
         say(text)

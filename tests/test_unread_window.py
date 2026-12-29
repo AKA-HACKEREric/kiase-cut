@@ -220,8 +220,8 @@ class OwnRenderer(Window):
         self.export(p, GO_ON, own=True)
         (_title, text, _default, _buttons), = self.asked
         self.assertIn("有 2 個讀不到", text)
-        self.assertLess(text.index("bad.png"), text.index("不會作用"))
-        self.assertLess(text.index("不會作用"), text.index("unseen.png"))
+        self.assertLess(text.index("bad.png"), text.index("調整效果不會作用，混響會沒有聲音"))
+        self.assertLess(text.index("調整效果不會作用"), text.index("unseen.png"))
 
     def still(self, project, answer, start, **options):
         """A picture exported from the window by start(), its dialog answered with options."""
@@ -272,6 +272,7 @@ class OwnRenderer(Window):
         (title, text, _default, _buttons), = self.asked
         self.assertEqual(title, "素材找不到")
         self.assertIn(gone, text)
+        self.assertIn("元件用的會讓片段變成空的", text)
         self.assertLess(int(self.film()[5].max()), 20)
         self.asked.clear()
         self.told.clear()
