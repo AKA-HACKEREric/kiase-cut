@@ -7,12 +7,14 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+import shiboken6  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QComboBox, QListWidgetItem, QMainWindow, QMenu  # noqa: E402
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QListWidgetItem, QMainWindow, QMenu  # noqa: E402
 
 from kiasecut import fx, menugroups  # noqa: E402
-from kiasecut.ui import bigcombo, searchbox  # noqa: E402
+from kiasecut.ui import bigcombo, searchbox, winmenu  # noqa: E402
+from kiasecut.ui.dropdown import CLOSE_MS  # noqa: E402
 from kiasecut.ui.groupmenu import GroupMenu  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -103,6 +105,101 @@ class NoItemsTests(unittest.TestCase):
                         QTest.keyClick(combo.popup.search, Qt.Key_Return)
                     self.assertEqual((picked, seen), ([2], [before]))
                     win.close()
+
+
+class DialogTests(unittest.TestCase):
+    """A choice that opens a dialog: the list is asked for it in the middle of its own mouse or key event, and has to be there still when the
+    dialog closes and the event goes on (選擇字型檔…: the program ended there every time)."""
+
+    def setUp(self):
+        self.win = QMainWindow()
+        self.win.resize(700, 500)
+        self.win.show()
+        self.addCleanup(self.win.close)
+        QTest.qWait(20)
+
+    def running(self, do):
+        """do() as the program runs: from its event loop. (Outside of any, Qt deletes what is to be deleted later in the first one there is.)"""
+        loop, wrong = QEventLoop(), []
+
+        def run():
+            try:
+                do()
+            except BaseException as exc:
+                wrong.append(exc)
+            finally:
+                loop.quit()
+        QTimer.singleShot(0, run)
+        loop.exec()
+        if wrong:
+            raise wrong[0]
+
+    def dialog(self, *lists):
+        """Shown until everything that closes has long done so; then, whether each of the lists is still there."""
+        dlg = QDialog(self.win)
+        QTimer.singleShot(3 * CLOSE_MS + 200, dlg.reject)
+        dlg.exec()
+        self.there.append([shiboken6.isValid(w) for w in lists])
+
+    def test_from_a_combo_box(self):
+        for groups in (False, True):
+            for how in ("click",) if groups else ("click", "enter"):
+                with self.subTest(groups=groups, how=how):
+                    combo, self.there = QComboBox(self.win), []
+                    names = [f"item {i}" for i in range(40 if not groups else 5)]
+                    combo.addItems(names)
+                    combo.setGeometry(0, 0, 300, 26)
+                    if groups:
+                        combo.setProperty("kcGroups", [("all", names)])
+                    combo.show()
+                    bigcombo.watch(combo)
+                    QTest.keyClick(combo, Qt.Key_F4)
+                    pop = combo.popup
+                    lst = pop.lists[0] if groups else pop.list
+                    combo.activated.connect(lambda _i: self.dialog(pop, lst))
+                    QTest.qWait(400)
+                    at = lst.visualItemRect(lst.item(1)).center()
+                    self.running((lambda: QTest.mouseClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, at)) if how == "click" else
+                                 (lambda: QTest.keyClick(pop.search, Qt.Key_Return)))
+                    self.assertEqual(self.there, [[True, True]])
+                    QTest.qWait(CLOSE_MS + 400)
+                    self.assertFalse(shiboken6.isValid(pop))         # (and then it does go)
+
+    @unittest.skipUnless(winmenu.ENABLED, "the menus in the window are off")
+    def test_from_the_search_of_a_menu(self):
+        winmenu.install()
+        for how in ("click", "enter"):
+            with self.subTest(how=how):
+                self.there = []
+                menu = winmenu.Menu(self.win)
+                box = searchbox.SearchBox(menu, lambda _p: self.dialog(results, search, panel))
+                for name in ("mix", "multiply"):
+                    box.add("", name, name)
+                box.groups.append(menu.addAction("category"))
+                menu.popup(self.win.mapToGlobal(QPoint(200, 100)))
+                QTest.qWait(50)
+                results, search, panel = box.results, box.search, winmenu._session.panels[0]
+                search.setText("m")
+                QTest.qWait(50)
+                del menu, box
+                at = results.visualItemRect(results.item(1)).center()
+                self.running((lambda: QTest.mouseClick(results.viewport(), Qt.LeftButton, Qt.NoModifier, at)) if how == "click" else
+                             (lambda: QTest.keyClick(search, Qt.Key_Return)))
+                self.assertEqual(self.there, [[True, True, True]])
+
+    @unittest.skipUnless(winmenu.ENABLED, "the menus in the window are off")
+    def test_from_a_row_of_a_menu(self):
+        winmenu.install()
+        self.there = []
+        menu = winmenu.Menu(self.win)
+        menu.addAction("open...", lambda: self.dialog(panel))
+        menu.popup(self.win.mapToGlobal(QPoint(200, 100)))
+        QTest.qWait(300)
+        panel = winmenu._session.panels[0]
+        self.running(lambda: QTest.mouseClick(panel, Qt.LeftButton, Qt.NoModifier, QPoint(40, panel.rows[0].y + 8)))
+        self.assertEqual(self.there, [[True]])
+        QTest.qWait(CLOSE_MS + 400)
+        self.assertFalse(shiboken6.isValid(panel))
 
 
 class GroupTests(unittest.TestCase):

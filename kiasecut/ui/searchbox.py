@@ -106,8 +106,9 @@ class Steer(QObject):
     def eventFilter(self, _o, ev):
         if ev.type() == QEvent.FocusOut:
             QTimer.singleShot(0, self.box.take_focus)       # (the menu moved the focus off the box, to its list or itself: back at once)
-        if _o is self.box.menu:                             # a key the menu got because the focus was elsewhere: the box takes it
-            if ev.type() == QEvent.KeyPress and ev.key() not in (Qt.Key_Escape, Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Left, Qt.Key_Right) \
+        if _o is self.box.menu:                             # a key the menu got because the focus was elsewhere: the box takes it (while it is
+            # open: the Enter that chose what opened a dialog came by here from the box, the menu's again by then, and chose it once more, for ever)
+            if ev.type() == QEvent.KeyPress and self.box.search.isVisible() and ev.key() not in (Qt.Key_Escape, Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Left, Qt.Key_Right) \
                     and not ev.modifiers() & (Qt.ControlModifier | Qt.AltModifier) and not self.box.search.hasFocus():
                 self.box.take_focus()
                 QApplication.sendEvent(self.box.search, ev)

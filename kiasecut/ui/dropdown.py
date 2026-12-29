@@ -1,6 +1,6 @@
 """Dropdown: what opens from a widget inside the window - the unrolling animation every in-window menu has, and the panel (a combo box's
 groups, a long list with a search box) built on it. winmenu.py (menus) uses the same."""
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QVariantAnimation
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QThread, QTimer, QVariantAnimation
 from PySide6.QtGui import QPainter, QPen, QRegion
 from PySide6.QtWidgets import QApplication, QFrame, QWidget
 
@@ -55,6 +55,22 @@ class Unroll(QObject):
             self.widget.clearMask()
 
 
+def loop_level():
+    """How many event loops run inside one another here (a dialog's exec() is one more)."""
+    return QThread.currentThread().loopLevel()
+
+
+def delete_back_at(widget, level):
+    """widget.deleteLater(), but not before the program is back at that many event loops: what closed the widget may be a choice made in it
+    that opened a dialog. Deleted in the dialog's loop, it was gone when the dialog closed and its own mouse event went on: the program ended."""
+    if not shiboken6.isValid(widget):
+        return
+    if loop_level() > level:
+        QTimer.singleShot(100, lambda: delete_back_at(widget, level))
+    else:
+        widget.deleteLater()
+
+
 def host_for(menu, pos=None):
     """The window a menu opens in, or None (then the system's own menu does it)."""
     w = QApplication.activeModalWidget() or QApplication.activeWindow()
@@ -77,6 +93,7 @@ class Dropdown(QFrame):
         host = host_for(anchor) if anchor is not None else None
         super().__init__(host if host is not None else (anchor.window() if anchor is not None else None))
         self.fx, self.anim, self.closing = None, None, False
+        self.level = 0                                         # (loop_level when it was closed)
         self.setFocusPolicy(Qt.NoFocus)
 
     def paintEvent(self, e):
@@ -133,7 +150,7 @@ class Dropdown(QFrame):
     def close(self):
         if self.closing or not shiboken6.isValid(self):
             return True
-        self.closing = True
+        self.closing, self.level = True, loop_level()
         QApplication.instance().removeEventFilter(self)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         t0 = self.fx.t if self.fx is not None and shiboken6.isValid(self.fx) else 1.0
@@ -148,7 +165,7 @@ class Dropdown(QFrame):
     def _gone(self):
         if shiboken6.isValid(self):
             self.hide()
-            self.deleteLater()
+            delete_back_at(self, self.level)
 
     def eventFilter(self, obj, e):
         t = e.type()
