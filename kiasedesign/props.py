@@ -327,6 +327,8 @@ class DesignPanel(QWidget):
         was = typed.blockSignals(True)
         typed.clearFocus()
         typed.blockSignals(was)
+        if isinstance(typed, SpinBox):
+            typed.let_go()
 
     def _rebuild(self):
         self.fields = {}

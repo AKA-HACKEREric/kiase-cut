@@ -220,6 +220,30 @@ class EditTests(Base):
         self.assertEqual([edit.find(s.level(), i)[1]["transform"].get("rotation", 0.0) for i in (one, two)], [40.0, 0.0])
 
 
+    def test_a_number_half_typed_is_not_shown_for_the_layer_picked(self):
+        """Clicked into and typed, no Enter: the number is the first layer's; the box shows the next one's and follows it."""
+        design, _p, one, two = self.two_instances()
+        s = self.s
+        rotation = lambda i: edit.find(s.level(), i)[1]["transform"].get("rotation", 0.0)
+        s.apply("旋轉", lambda lvl: edit.set_param(lvl, two, "transform", "rotation", 7.0))
+        shots.settle()
+        box = design.fields["rotation"]
+        QTest.mouseClick(box.lineEdit(), Qt.LeftButton)
+        shots.settle()
+        self.assertTrue(box.editing)
+        box.lineEdit().selectAll()
+        QTest.keyClicks(box.lineEdit(), "55")
+        s.select({two}, two)
+        shots.settle()
+        box = design.fields["rotation"]
+        self.assertEqual((rotation(one), rotation(two)), (55.0, 7.0))
+        self.assertEqual(box.value(), 7.0)
+        self.assertFalse(box.busy())
+        s.apply("旋轉", lambda lvl: edit.set_param(lvl, two, "transform", "rotation", 20.0))
+        shots.settle()
+        self.assertEqual(box.value(), 20.0)
+
+
 class DrawAndFileTests(Base):
     def test_instances_keep_the_layer_pictures(self):
         s = self.s

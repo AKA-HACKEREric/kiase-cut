@@ -337,6 +337,11 @@ class SpinBox(QDoubleSpinBox):
             self._typed = False
             self.edited.emit(self.value())
 
+    def let_go(self):
+        """The typing is over without being reported: the box is about to show something else's number."""
+        self._typed = False
+        self._finished()
+
 
 FRAME_INTERP_NAMES = ((N_("最近幀"), "nearest"), (N_("混合"), "blend"), (N_("光流"), "flow"))      # 補格
 
