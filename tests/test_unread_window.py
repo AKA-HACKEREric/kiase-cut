@@ -230,13 +230,16 @@ class OwnRenderer(Window):
         out = options.get("out", f"{self.tmp}/still.png")
         self.patch(window_export.closedwindows, "answer", lambda *a: ("圖片", out, files.UP, True, None, 92, spec))
         self.answering(answer)
+        before = list(self.win.tasks)
         start()
+        ours = [t for t in self.win.tasks if t not in before]                # (the window has others, which begin when they like: 整理素材庫)
+        going = lambda: any(t in self.win.tasks for t in ours) or APP.activeModalWidget()
         end = time.monotonic() + 30
-        while (self.win.tasks or APP.activeModalWidget()) and time.monotonic() < end:
+        while going() and time.monotonic() < end:
             APP.processEvents()
             time.sleep(0.005)
         APP.processEvents()
-        self.assertEqual(self.win.tasks, [])
+        self.assertFalse(going())
         return out
 
     def test_a_still(self):

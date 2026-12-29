@@ -109,19 +109,35 @@ class RendererTests(unittest.TestCase):
         made, real, drawn = [], subprocess.Popen, []
 
         def popen(cmd, **kw):
-            made.append((real(cmd, **kw), cmd))
-            return made[-1][0]
+            proc = real(cmd, **kw)
+            if "rawvideo" in cmd:                      # (the encoder: other programs are started too, to find OpenGL)
+                made.append(proc)
+            return proc
 
         def picture(i, _img):
             drawn.append(i)
             if len(drawn) == 10:
-                made[-1][0].kill()
+                made[-1].kill()
         self.patch(gpu, "ffmpeg_video_args", lambda opts, size, card=True: REAL(opts, size, False))
         with mock.patch.object(renderexport.subprocess, "Popen", popen):
             r, _stages = self.export(on_picture=picture)
         self.assertEqual((r["encoder"], coded(self.out)), ("x264 (CPU)", "h264,25"))
         self.assertEqual(drawn[-25:], list(range(25)))
         self.assertGreater(len(drawn), 25)
+
+    def test_ended_without_a_word(self):
+        """It took every picture, and then ended with nothing said: made again as well."""
+        real, made = subprocess.Popen, []
+
+        def popen(cmd, **kw):
+            if "rawvideo" not in cmd:
+                return real(cmd, **kw)
+            made.append(cmd)
+            return real([sys.executable, "-c", "import os, sys; sys.stdin.buffer.read(); os._exit(3)"] if len(made) == 1 else cmd, **kw)
+        self.patch(gpu, "ffmpeg_video_args", lambda opts, size, card=True: REAL(opts, size, False))
+        with mock.patch.object(renderexport.subprocess, "Popen", popen):
+            r, _stages = self.export()
+        self.assertEqual((r["encoder"], coded(self.out)), ("x264 (CPU)", "h264,25"))
 
     def test_a_full_disk(self):
         """... is as full for the CPU's encoder: it is not tried, and the disk is what is told of."""
@@ -186,8 +202,8 @@ class WindowTests(window.Question):
     """The window's 匯出完成 names the encoder that made the file."""
 
     def told_of(self, own):
-        answers = iter((False, own))
-        self.patch(renderexport, "needs_renderer", lambda p: next(answers))
+        self.patch(renderexport, "needs_renderer", lambda p, frames=None: False)
+        self.patch(renderexport, "beyond_mlt", lambda p: own)
         with contextlib.redirect_stderr(io.StringIO()):
             self.export(window.project_of(window.track("主要", window.clip("a", self.good))), lambda box: None)
         (kind, title, text), = self.told
@@ -216,8 +232,7 @@ class WindowTests(window.Question):
         """x264 would not read it either."""
         self.patch(gpu, "mlt_video_opts", lambda opts, size: {"vcodec": "h264_nvenc"})
         self.patch(window_export.EngineClient, "export", mock.Mock(side_effect=unread.Unread([self.bad])))
-        self.patch(window_export.UnreadFiles, "run", lambda q, snapshot, export: export(None))
-        self.patch(renderexport, "needs_renderer", lambda p: False)
+        self.patch(window_export.UnreadFiles, "run", lambda q, snapshot, export, *more: export([]))
         self.export(window.project_of(window.track("主要", window.clip("a", self.good))), lambda box: None)
         self.assertEqual((window_export.EngineClient.export.call_count, self.told[0][:2]), (1, ("critical", "匯出失敗")))
 

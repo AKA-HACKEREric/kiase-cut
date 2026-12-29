@@ -363,7 +363,9 @@ class ExportProgress(QWidget):
         row = QHBoxLayout()
         foot.addLayout(row)
         row.addWidget(label(tr("匯出中　") + (os.path.basename(out) or out), "font-weight: bold;", out), 1)
-        row.addWidget(label(what, GREY, what), 1)
+        self.what = label("", GREY)
+        self.set_what(what)
+        row.addWidget(self.what, 1)
         self.stage = label(tr("準備中…"))
         foot.addWidget(self.stage)
         row = QHBoxLayout()
@@ -437,6 +439,10 @@ class ExportProgress(QWidget):
     def set_locked(self, on):
         self.picture.locked = bool(on)
         self.picture.update()
+
+    def set_what(self, text):
+        self.what.setText(text)
+        self.what.setToolTip(text)
 
     def set_stage(self, text):
         if not self.cancelling:

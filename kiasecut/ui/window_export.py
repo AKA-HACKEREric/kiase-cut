@@ -163,14 +163,16 @@ class ExportWindow:
         if not heard:
             pathfollow.resolve(snapshot)
         cache = self.cache_dir()
-        own = follows or renderexport.needs_renderer(snapshot) or not renderexport.uses_mlt(spec)
+        # whether KiaseCut's renderer makes it; None: its videos say, which are looked at on the export's thread (export_to)
+        own = True if follows or not renderexport.uses_mlt(spec) or renderexport.beyond_mlt(snapshot) else None
         desc = [tr(f.label)]
         if f.has_video:
             desc += [f"{fmt['width']}×{fmt['height']}", f"{fps:g} fps"]
         if f.quality:
             desc.append(tr(QUALITY[dlg.quality.currentIndex()][0]))
         # (the last of the dialog: it may be gone before the export ends - closedwindows.py -, so nothing below uses it)
-        desc.append(tr("KiaseCut 渲染器") if own else "MLT")
+        what = " · ".join(desc)
+        by = lambda own: f'{what} · {tr("KiaseCut 渲染器") if own else "MLT"}'
         cancel = threading.Event()
         running = {"engine": None, "why": None}   # the MLT engine process now exporting, killed on 取消;
                                                   # why it was stopped for the user (memory), None: by them
@@ -183,7 +185,7 @@ class ExportWindow:
                 eng.proc.kill()                   # MLT has no way to stop between frames: end its process
 
         count = last - first + 1
-        prog = ExportProgress(self.export_host(), out, " · ".join(desc), count if f.has_video else 0, stop)
+        prog = ExportProgress(self.export_host(), out, by(own) if own else what, count if f.has_video else 0, stop)
 
         def show_progress(p):
             prog.set_progress(p)
@@ -265,15 +267,20 @@ class ExportWindow:
                 renderexport.remove_stage(folder)
 
         def export_to(progress):
-            asks = UnreadFiles(self, fps, first, last, cancelled, stop)
-            if own:
-                # filters, blend modes, the other formats, transparency: our own renderer
-                return written(asks.run(snapshot, lambda files: own_export(progress, files, asks), unread.do_without,
-                                        (*renderexport.has(snapshot, spec), (fmt["width"], fmt["height"]) if f.has_video else None)))
-            measure()
-            # (it leaves the files the user does without out of snapshot, which the stem files are made from too)
-            r = written(asks.run(snapshot, lambda files: mlt_export(progress, files)))
-            if spec.get("stems"):
+            asks, ours = UnreadFiles(self, fps, first, last, cancelled, stop), own
+
+            def attempt(files):
+                nonlocal ours
+                if ours is None:
+                    ours = renderexport.searched(files, asks.tick(stage))
+                    self.taskCall.emit(prog.set_what, by(ours))
+                # filters, blend modes, the other formats, transparency, .ts and .mpg videos: our own renderer
+                return own_export(progress, files, asks) if ours else mlt_export(progress, files)
+
+            # (the files the user does without are left out of snapshot, which the stem files are made from too)
+            r = written(asks.run(snapshot, attempt, lambda view, found: (unread.do_without if ours else unread.leave_out)(view, found),
+                                 (*renderexport.has(snapshot, spec), (fmt["width"], fmt["height"]) if f.has_video else None)))
+            if spec.get("stems") and not ours:
                 stage(tr("分軌音檔"))
                 errors = list(r.get("errors") or [])
                 r = dict(r, stems=renderexport.stems(snapshot, out, fps, first, last, spec["stems"], cache,
@@ -293,6 +300,7 @@ class ExportWindow:
                                        progress, cache, cancelled, spec, stage, on_picture)
 
         def mlt_export(progress, files):
+            measure()
             stage(tr("建立 MLT 文件"))
             smaller = {}
             xml = build.build(snapshot, cache, os.path.join(cache, "export.mlt"),   # originals, no proxies
