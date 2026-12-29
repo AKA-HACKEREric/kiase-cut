@@ -10,11 +10,11 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
 
-from kiasecut import edit  # noqa: E402
+from kiasecut import assets, edit, fx, project  # noqa: E402
 from kiasedesign import boardpaint, document, freefile, kdesign, shots, vectorout  # noqa: E402
 from kiasedesign.props import ARTBOARD, on_board, set_board_paint  # noqa: E402
 
@@ -128,6 +128,23 @@ class BoardFxPanelTests(unittest.TestCase):
         w.session.undo()
         shots.settle()
         self.assertNotIn("design_effects", w.session.level())
+
+    def test_it_offers_nothing_that_nothing_listens_to(self):
+        """No VFX Nodes and no Library here: what is about them is KiaseCut's alone."""
+        w = self.w
+        s = w.session
+        star = next(c for c in project.walk_clips(s.level()["tracks"]) if assets.has_outline(c) and not project.is_group(c))
+        s.apply("fx", lambda lvl: [edit.put_effect(lvl, star["id"], ref) for ref in (fx.GRAPH, fx.PATHFX + ":wave")])
+        s.select([star["id"]])
+        shots.settle(10)
+        ef = w.design.effects
+        for kind in ("visual", "path"):
+            with self.subTest(kind):
+                ef._set_category(kind)
+                ef._fill_menu()
+                said = [a.text() for a in ef.add_btn.menu().actions()] + [b.text() for box in ef.boxes for b in box.findChildren(QPushButton)]
+                self.assertIn("開啟節點編輯器", said)
+                self.assertEqual([t for t in said if "VFX Node" in t or t.startswith(("存成預設", "我的預設", "節點效果", "選擇效果檔案"))], [])
 
     def test_another_artboard_with_effects_is_drawn_on_the_canvas(self):
         w = self.w

@@ -89,6 +89,7 @@ from .library import LibraryPanel
 from .library_move import LibraryMove
 from .layers import LayerPanel
 from .page_rules import PageRules, Refused
+from .path_vfx import PathVfx
 from .latefill import LateFill
 from .layervideos import LayerVideos
 from .toolstrip import ToolStrip
@@ -349,6 +350,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         QTimer.singleShot(6000, self.make_wiki_demos)
         self.session = Session()         # the project, its history, the open level, the selection (session.py)
         self.page_rules = PageRules(self)        # what each page shows of what is open (page_rules.py)
+        self.path_vfx = PathVfx(self)            # the VFX Nodes that are 路徑效果 (path_vfx.py)
         self.page_rules.watch_beginnings()       # (before any of them is connected to anything)
         self.sync = LiveSync(self)       # the values being changed right now (livesync.py)
         self.proj = None
@@ -427,7 +429,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         lb.filesDropped.connect(lambda paths, folder: self.drop_files(paths, folder))
         lb.collectRequested.connect(lambda: self.collect_external(ask=False))
 
-        self.vfxnodes = VfxNodePanel()
+        store = (lambda k, d: self.settings().value(k, d), lambda k, v: self.settings().setValue(k, v))
+        self.vfxnodes = VfxNodePanel(store)
         self.vfxnodes.applyRequested.connect(self.apply_vfx_to_selected)
         self.vfxnodes.selectRequested.connect(self.select_vfx_use)
         self.vfxnodes.renameRequested.connect(self.rename_vfx)
@@ -495,7 +498,6 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return MinePage([(k, (cats[k], ul[k])) for k in keys], self.open_settings)
         self.mine_pages = {"library": mine(("videos", "images", "sounds", "soundpresets")), "assets": mine(("textstyles", "shapes")),
                            "vfx": mine(("filters", "presets")), "compounds": mine(("compounds",))}
-        store = (lambda k, d: self.settings().value(k, d), lambda k, v: self.settings().setValue(k, v))
         self.browsers = {
             "library": SourceBrowser("library", {"project": self.library, "mine": self.mine_pages["library"]}, store, "project"),
             "assets": SourceBrowser("assets", {"mine": self.mine_pages["assets"], "builtin": self.assets_page}, store, "builtin"),
@@ -755,6 +757,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         ef.presetUseRequested.connect(lambda ids, path: self.use_preset_on(ids, path))
         ef.addRequested.connect(lambda ids, ref: self.add_effects_to(ids, [ref]))
         ef.vfxRequested.connect(self.add_vfx_to)
+        ef.pathVfxRequested.connect(self.path_vfx.add_new)
         nd.renameVfxRequested.connect(self.rename_vfx)
         nd.singleUserRequested.connect(lambda eid, gid: self.node_clip() and self.apply(
             "設為獨立", lambda lvl: edit.single_user_group(lvl, self.node_clip(), eid, gid)))
@@ -3444,8 +3447,8 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             return True
         if not clips:
             return False
-        vfx = {e.get("vfx") for e in clips[0].get("effects") or [] if e.get("filter") == fx.GRAPH and e.get("vfx")}
-        return bool(vfx) and all(vfx & {e.get("vfx") for e in c.get("effects") or [] if e.get("filter") == fx.GRAPH} for c in clips[1:])
+        vfx = {e.get("vfx") for e in clips[0].get("effects") or [] if e.get("filter") in fx.GRAPHS and e.get("vfx")}
+        return bool(vfx) and all(vfx & {e.get("vfx") for e in c.get("effects") or [] if e.get("filter") in fx.GRAPHS} for c in clips[1:])
 
     def _nodes_kept(self, clips):
         """The clip the node editor keeps showing when nothing is selected (a click on empty preview must not
@@ -3491,7 +3494,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         for vid, n in users.items():                                      # (a VFX Node of the group kind is used by group nodes)
             uses[vid] = list(uses.get(vid, ())) + [None] * n
         self.vfxnodes.set_project(p, uses)
-        self.effects.set_vfx_nodes(nodes)
+        self.effects.set_vfx_nodes(nodes, {vid for vid, m in p["vfx_nodes"].items() if vfxtree.is_path(m)} if nodes else ())
         self.nodes.vfx_names = dict(nodes)
         self.nodes.vfx_users = dict(users)
         self.nodes.vfx_trees = (p.get("vfx_nodes") or {}) if p else {}

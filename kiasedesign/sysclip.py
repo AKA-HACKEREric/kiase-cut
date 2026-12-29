@@ -42,12 +42,14 @@ VERSION = 1
 # -- the payload as JSON -------------------------------------------------------------------------------------------------
 def _stored_clips(p):
     """An edit.copy_clips payload without what only this program can use (the compounds themselves, the project they are from)."""
-    return dict({k: v for k, v in p.items() if k != "from"}, items=[dict(it, compound=None) for it in p["items"]], live={})
+    return dict({k: v for k, v in p.items() if k not in ("from", "vfx_of")}, items=[dict(it, compound=None) for it in p["items"]], live={})
 
 
 def to_json(payload, source=SOURCE):
     """payload (clipboard.py's: layers, artboards, a style) as bytes for the system clipboard."""
-    p = dict(payload)
+    p = {k: v for k, v in payload.items() if k != "vfx_of"}      # (a style's)
+    if p.get("masters"):
+        p["masters"] = {k: v for k, v in p["masters"].items() if k != "vfx_of"}
     if p.get("clips"):
         p["clips"] = _stored_clips(p["clips"])
     if p.get("boards"):
@@ -234,7 +236,8 @@ def from_kiasecut(clips, size, sets=None, tracks=None):
     kept = clips.get("compounds") or {}
     named = {k: v.get("name") or "" for k, v in kept.items() if components.is_component(v)}
     used = {(v.get("variant") or {}).get("set") for k, v in kept.items() if k in named}
-    masters = {"compounds": kept, "components": named, "sets": {k: v for k, v in (sets or {}).items() if k in used}} if named else None
+    masters = {"compounds": kept, "components": named, "sets": {k: v for k, v in (sets or {}).items() if k in used},
+               "vfx_nodes": clips.get("vfx_nodes")} if named else None
     return to_json({"kind": "layers", "doc": None, "level": None, "page": None, "size": [size[0], size[1]], "origin": [0, 0],
                     "pasteboard": False, "clips": clips, "flags": {}, "masters": masters}, KIASECUT)
 
@@ -304,7 +307,7 @@ def into_kiasecut(root, container, payload, at_us, media_dir):
         if name:
             comp["name"] = name
         if order:
-            p = _stored_clips(edit.copy_clips(lvl, [c["id"] for c in order]))
+            p = _stored_clips(edit.copy_clips(lvl, [c["id"] for c in order], s_root))
             (p,) = clipboard.bring_masters(root, [p], clipboard.masters_of(s_root, [p]), pages=False)
             made = edit.paste_clips(root, comp, p, 0)
             edit.flatten_static(comp, root["fps"])

@@ -807,7 +807,8 @@ def copy_clips(level, clip_ids, root=None):
     every compound the clips show (a group's content, the groups inside it ...), so that what was copied can still be pasted
     when that content is gone from the project (the group ungrouped, deleted, undone) or was changed since. "from": the project
     itself and which of its levels they are on (root: that project, outside of an edit) - when that is known, and not of a
-    KiaseDesign document (its groups do not say where their clips came from: make_group)."""
+    KiaseDesign document (its groups do not say where their clips came from: make_group). "vfx_nodes", "vfx_of": the VFX Nodes they
+    use and the project those are of (vfxtree.Bringer)."""
     items, compounds, live = [], {}, {}
     for cid in clip_ids:
         t, c = find(level, cid)
@@ -819,7 +820,9 @@ def copy_clips(level, clip_ids, root=None):
     items.sort(key=lambda i: i["clip"]["start_us"])
     root = root or _root(level)
     kid = _container_id(root, level) if "compounds" in root and "pages" not in root else None
+    nodes = vfxtree.used(root, [i["clip"] for i in items], compounds.values())
     return {"anchor_us": items[0]["clip"]["start_us"], "items": items, "compounds": compounds, "live": live,
+            **({"vfx_nodes": nodes, "vfx_of": root} if nodes else {}),
             **({"from": (root, kid)} if kid is not None else {})}
 
 
@@ -895,12 +898,12 @@ def _settle_homes(root, new, others, was, elsewhere):
                     t.pop("home")
 
 
-def _pasted_compound(root, payload, kid, made, was):
+def _pasted_compound(root, payload, kid, made, was, nodes):
     """The id of the compound a pasted copy shows where the copied clip showed kid: kid itself while the project has that
     compound (the copy shares the original's content as it is now; whether it had changed since the copy used to depend
     on an undo in between); gone, or its id now another compound's - the copy kept by copy_clips, as a compound of its
     own (new ids for its clips and tracks, and the same for the compounds it shows in turn). made: {kid: id} of this paste; was:
-    {new id: old one} of the clips and tracks of such copies."""
+    {new id: old one} of the clips and tracks of such copies; nodes: the payload's VFX Nodes (vfxtree.Bringer)."""
     if kid in made:
         return made[kid]
     comps = root.setdefault("compounds", {})
@@ -918,6 +921,7 @@ def _pasted_compound(root, payload, kid, made, was):
         for k in t["clips"]:
             renamed[k["id"]] = k["id"] = new_clip_id()
             _reid(k)
+    nodes.tracks(comp["tracks"])
     _repoint(comp["tracks"], renamed)
     was.update((new, old) for old, new in renamed.items())
     made[kid] = new = project.new_compound_id(root)
@@ -925,7 +929,7 @@ def _pasted_compound(root, payload, kid, made, was):
     for t in project.all_tracks(comp["tracks"], inline=False):
         for k in t["clips"]:
             if project.ref_of(k):
-                k["compound_id"] = _pasted_compound(root, payload, k["compound_id"], made, was)
+                k["compound_id"] = _pasted_compound(root, payload, k["compound_id"], made, was, nodes)
     return new
 
 
@@ -940,10 +944,12 @@ def paste_clips(root, level, payload, at_us, own=False):
     source = payload.get("from")
     elsewhere = source is not None and inside is not None and not (source[0] is root and source[1] == inside)
     new, shown, was = [], {}, {}
+    nodes = vfxtree.Bringer(root, payload.get("vfx_nodes"), payload.get("vfx_of") is root)
     for item in payload["items"]:
         c = copy.deepcopy(item["clip"])
+        nodes.tracks([{"clips": [c]}])
         if project.ref_of(c):
-            c["compound_id"] = _pasted_compound(root, payload, c["compound_id"], shown, was)
+            c["compound_id"] = _pasted_compound(root, payload, c["compound_id"], shown, was, nodes)
         ref = project.ref_of(c)
         if ref and inside is not None and project.contains(root, ref, inside):
             raise EditError("a timeline or compound cannot show itself")
@@ -5601,15 +5607,37 @@ def _vfx(proj, vid):
     return m
 
 
-def new_vfx_node(proj, name=None, graph=None, sources=None, params=None):
-    """A VFX Node of the project: blank unless given a graph (and its sources, and the parameters new uses start at). Returns its id."""
+def new_vfx_node(proj, name=None, graph=None, sources=None, params=None, path=False):
+    """A VFX Node of the project: blank (path: a 路徑效果's) unless given a graph (and its sources, and the parameters new uses start at).
+    Returns its id."""
     nodes = proj.setdefault("vfx_nodes", {})
     vid = project.new_vfx_id(proj)
     nodes[vid] = {"id": vid, "name": (name or "").strip() or f"VFX Node {len(nodes) + 1}",
-                  "graph": graph if graph is not None else nodegraph.new_graph(), "sources": sources if sources is not None else {}}
+                  "graph": graph if graph is not None else nodegraph.new_graph(path=path), "sources": sources if sources is not None else {}}
     nodes[vid]["params"] = copy.deepcopy(params) if params is not None else nodegraph.default_params(nodes[vid]["graph"])
     vfxtree.adopt_effect(proj, nodes[vid])               # (group nodes of a preset meet this project's VFX Nodes)
     return vid
+
+
+def takes_path_effect(c):
+    """Whether clip c has the outline a 路徑效果 works on."""
+    return c["type"] in VISUAL and assets.has_outline(c)
+
+
+def only_outlines():
+    """Why something without outlines cannot have a 路徑效果, in words."""
+    return tr("路徑效果只能用在形狀、文字和 SVG 圖片上")
+
+
+def vfx_as_effect(proj, vid):
+    """VFX Node vid as an effect that stands alone (what a 效果預設 file keeps): its graph, sources and the values uses start at."""
+    m = _vfx(proj, vid)
+    if vfxtree.is_tree(m):                               # (a node group: with the 輸入 and the 輸出 it needs)
+        return _wrap_tree(proj, vid)
+    e = fx.new_effect(vfxtree.filter_of(m), "")
+    e.update(graph=m["graph"], sources=m.get("sources") or {})
+    e["params"].update(m.get("params") or {})
+    return e
 
 
 def add_vfx_effect(proj, clip_id, vid, index=None, level=None):
@@ -5619,12 +5647,14 @@ def add_vfx_effect(proj, clip_id, vid, index=None, level=None):
     _, c = find(level or proj, clip_id)
     if c["type"] not in VISUAL:
         raise EditError("filters go on pictures, videos, texts, compound clips and filter clips")
+    if vfxtree.is_path(m) and not takes_path_effect(c):
+        raise EditError(only_outlines())
     if vfxtree.is_tree(m):                               # (a node group: a node effect that is the input, the group and the output)
         e = _wrap_tree(proj, vid)
         es = c.setdefault("effects", [])
         es.insert(len(es) if index is None else max(0, min(index, len(es))), e)
         return e
-    e = fx.new_effect(fx.GRAPH, new_effect_id())
+    e = fx.new_effect(vfxtree.filter_of(m), new_effect_id())
     e["vfx"] = vid
     e["params"].update(copy.deepcopy(m.get("params") or {}))
     if not m.get("params"):                              # (a node made before it kept its settings: those of a use it already has)
@@ -5639,7 +5669,7 @@ def add_vfx_effect(proj, clip_id, vid, index=None, level=None):
 def _wrap_tree(proj, vid):
     """A node effect made of Input → the group node of VFX Node vid → Output (the first input and output sockets joined)."""
     m = proj["vfx_nodes"][vid]
-    e = nodegraph.new_effect(new_effect_id())
+    e = fx.new_effect(vfxtree.filter_of(m), new_effect_id())
     g = e["graph"]
     gid = nodegraph.add_node(g, {"type": nodegraph.GROUP, "label": m["name"], "vfx": vid, "inputs": [], "outputs": []}, 0.0, 0.0, base="group")
     e["params"] = {}
@@ -5659,6 +5689,8 @@ def _wrap_tree(proj, vid):
 def add_vfx_filter_clip(proj, vid, at_us, track_id=None, own_track=False, level=None):
     """A filter clip (add_filter_clip) whose one effect is a use of VFX Node vid, over what is below it while it lasts."""
     m = _vfx(proj, vid)
+    if vfxtree.is_path(m):
+        raise EditError(only_outlines())
     clip = add_filter_clip(level or proj, fx.GRAPH, at_us, track_id=track_id, own_track=own_track)
     if vfxtree.is_tree(m):
         e = _wrap_tree(proj, vid)
@@ -5673,10 +5705,10 @@ def add_vfx_filter_clip(proj, vid, at_us, track_id=None, own_track=False, level=
 
 
 def vfx_from_effect(proj, clip_id, effect_id, name=None, level=None):
-    """A node effect of a clip becomes a VFX Node (and this clip's use of it). Returns its id."""
+    """A node effect or a 路徑效果 of a clip becomes a VFX Node (and this clip's use of it). Returns its id."""
     _, c = find(level or proj, clip_id)
     e = _effect(c, effect_id)
-    if e.get("filter") != fx.GRAPH:
+    if e.get("filter") not in fx.GRAPHS:
         raise EditError(tr("這不是節點效果"))
     if e.get("vfx"):
         raise EditError(tr("這已經是 VFX Node"))
@@ -5970,6 +6002,8 @@ def add_vfx_group(proj, clip_id, effect_id, vid, x=0.0, y=0.0, group=None):
     rec = vfxtree.tree_of(root, vid)
     if rec is None:
         raise EditError(tr("找不到這個 VFX Node"))
+    if not vfxtree.works_in(root, vid, g):
+        raise EditError(tr("裡面有節點不能用在這種節點圖"))
     level = group if (g["nodes"].get(group) or {}).get("type") == nodegraph.GROUP else None
     _check_cycle(root, g, level, vid)
     node = {"type": nodegraph.GROUP, "label": rec["name"], "vfx": vid, "inputs": [], "outputs": [], **({"group": level} if level else {})}

@@ -2157,7 +2157,7 @@ class DesignWindow(QMainWindow):
     def copy_style(self):
         clips = self.session.selected_clips()
         if clips:
-            self.style_clipboard = clipboard.copy_style(clips[0])
+            self.style_clipboard = clipboard.copy_style(clips[0], self.session.root)
             sysclip.put(self.style_clipboard)             # (another tab, another window of the program can paste it)
 
     def paste_style(self):

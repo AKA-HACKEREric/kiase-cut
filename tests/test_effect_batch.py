@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox  # noqa: E402
 
 from kiasecut import edit, fx  # noqa: E402
 from kiasecut.ui.effects_panel import EffectsPanel  # noqa: E402
+from kiasecut.ui.path_vfx import PathVfx  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 from kiasecut.ui.vfx_panel import FX_MIME, effect_mime  # noqa: E402
 from test_edit import proj  # noqa: E402
@@ -42,6 +43,7 @@ class EffectBatchTests(unittest.TestCase):
         h = types.SimpleNamespace(container=lambda: p, clip_time=lambda cid: 0, take_commit=lambda items, source: False,
                                   clip_times=lambda ids: {cid: 0 for cid in ids},
                                   apply=lambda name, fn, *a, merge=None: (self.names.append(name), fn(p, *a)))
+        h.path_vfx = PathVfx(h)
         for name in ("add_effects_to", "fx_targets", "fx_each", "on_fx_param_edited", "effect_dropped",
                      "effects_dropped", "on_backdrop_chosen"):
             setattr(h, name, getattr(MainWindow, name).__get__(h))

@@ -135,6 +135,7 @@ class Grip(QLabel):
 class EffectsPanel(QWidget):
     addRequested = Signal(list, str)                # clip ids, filter ref
     vfxRequested = Signal(list, str)                # clip ids, VFX Node id ("": a new one): a node effect that uses it
+    pathVfxRequested = Signal(list)                 # clip ids: a 路徑效果 that uses a new VFX Node
     browseRequested = Signal(list)                  # clip ids: pick a filter file
     # the effect edits name the clips they apply to and the main clip's effect id (the others'
     # are the same filter at the same place)
@@ -168,11 +169,15 @@ class EffectsPanel(QWidget):
     effectsDropped = Signal(list, str)              # clip ids whose effects are not alike, what FX_MIME carries
     effectSwapped = Signal(list, str, str)          # clip ids, effect id, what FX_MIME carries (Alt-drop on it)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, sharing=True):
+        """sharing: the window has the project's VFX Nodes, the Library's 效果預設 and effect files (KiaseDesign has none of them: nothing of
+        them is offered)."""
         super().__init__(parent)
+        self.sharing = sharing
         self.setMinimumWidth(300)
         self.user_filters = []                      # [(name, path)] from the user's Library
         self.vfx_nodes = []                         # [(id, name)] of the project's VFX Nodes
+        self.path_vfx = frozenset()                 # the ids of those that are 路徑效果
         self.path_presets = []                      # [(name, path)] of the Library's 效果預設 that hold a 路徑效果
         self.clip_id = None
         self.clip = None                            # the main clip of the form as last shown (what a drag copies)
@@ -257,6 +262,13 @@ class EffectsPanel(QWidget):
             self.category = key
             self.show_clips(*self._last)
 
+    def show_category(self, key):
+        """視覺 or 路徑, of the clips shown or (the panel is hidden: it shows them later) about to be."""
+        if self.outline:
+            self._set_category(key)
+        else:
+            self.category = key                     # (show_clips takes it back when they have but one kind)
+
     def _shown(self, e):
         """Whether effect e is listed in the category the form shows (a clip with only one kind lists them all)."""
         return not self.outline or (e["filter"] == fx.PATHFX) == (self.category == "path")
@@ -266,6 +278,9 @@ class EffectsPanel(QWidget):
         menu.clear()
         if self.outline and self.category == "path":            # (the path effects: one so far, its nodes are the choices)
             menu.addAction(tr("路徑效果（用節點編輯器組合）"), lambda: self._add(fx.PATHFX)).setToolTip(fx.words(fx.PATHFX_DEF, fx.PATHFX_DEF.description))
+            if self.sharing:
+                self._vfx_menu(menu, tr("路徑效果（VFX Node）"), [n for n in self.vfx_nodes if n[0] in self.path_vfx],
+                               lambda: self._to_targets(self.pathVfxRequested))
             menu.addSeparator()
             from .. import nodemenu
             box = searchbox.install(menu, self._add, tr("搜尋路徑效果…"))
@@ -274,11 +289,12 @@ class EffectsPanel(QWidget):
                 ref = f"{fx.PATHFX}:@{key}"
                 presets.addAction(tr(name), lambda _=False, ref=ref: self._add(ref))
                 box.add(tr("路徑預設"), tr(name), ref, also=("路徑預設", name))
-            mine = menu.addMenu(tr("我的預設（Library）"))
-            for name, path in self.path_presets:
-                mine.addAction(name, lambda _=False, path=path: self.targets() and (self.add_btn.menu().hide(), self.presetUseRequested.emit(self.targets(), path)))
-            if not self.path_presets:
-                mine.addAction(tr("（用效果框的「存成預設…」存一個）")).setEnabled(False)
+            if self.sharing:
+                mine = menu.addMenu(tr("我的預設（Library）"))
+                for name, path in self.path_presets:
+                    mine.addAction(name, lambda _=False, path=path: self.targets() and (self.add_btn.menu().hide(), self.presetUseRequested.emit(self.targets(), path)))
+                if not self.path_presets:
+                    mine.addAction(tr("（用效果框的「存成預設…」存一個）")).setEnabled(False)
             menu.addSeparator()
             direct = [o for o in nodegraph.SINGLE_OPS if o not in ("measure", "iteration", "loop_in", "loop_out", "for_in", "for_out", "point_count", "vertices")] + ["tile"]     # (平鋪 does with the pattern alone)
             for entry in nodemenu.VECTOR:
@@ -298,13 +314,10 @@ class EffectsPanel(QWidget):
             searchbox.finish(box)
             return
         box = searchbox.install(menu, self._add, tr("搜尋效果…"))
-        if self.vfx_nodes:                                      # (the project's VFX Nodes: a use of one, or a new one)
-            mine = menu.addMenu(tr("節點效果（VFX Node）"))
-            mine.addAction(tr("新增 VFX Node"), lambda: self._add_vfx(""))
-            mine.addSeparator()
-            for vid, name in self.vfx_nodes:
-                mine.addAction(name, lambda _=False, vid=vid: self._add_vfx(vid))
-        else:
+        nodes = [n for n in self.vfx_nodes if n[0] not in self.path_vfx]
+        if nodes and self.sharing:
+            self._vfx_menu(menu, tr("節點效果（VFX Node）"), nodes, lambda: self._add_vfx(""))
+        elif self.sharing:
             menu.addAction(tr("節點效果（用節點編輯器組合）"), lambda: self._add_vfx("")).setToolTip(fx.words(fx.GRAPH_DEF, fx.GRAPH_DEF.description))
         menu.addSeparator()
         cats = {}
@@ -325,8 +338,18 @@ class EffectsPanel(QWidget):
             box.add(tr("我的效果"), name, path, also=("我的效果", name))
         if not self.user_filters:
             mine.addAction(tr("（Library 的「效果」分頁還沒有檔案）")).setEnabled(False)
-        menu.addAction(tr("選擇效果檔案…"), lambda: self.targets() and self.browseRequested.emit(self.targets()))
+        if self.sharing:
+            menu.addAction(tr("選擇效果檔案…"), lambda: self.targets() and self.browseRequested.emit(self.targets()))
         searchbox.finish(box)
+
+    def _vfx_menu(self, menu, title, nodes, new):
+        """The project's VFX Nodes of one kind: a use of one, or a new one."""
+        mine = menu.addMenu(title)
+        mine.addAction(tr("新增 VFX Node"), new)
+        if nodes:
+            mine.addSeparator()
+        for vid, name in nodes:
+            mine.addAction(name, lambda _=False, vid=vid: self._add_vfx(vid))
 
     def targets(self):
         """The clips 新增效果 adds to: each picture clip of the selection."""
@@ -337,15 +360,17 @@ class EffectsPanel(QWidget):
             self.add_btn.menu().hide()
             self.addRequested.emit(self.targets(), ref)
 
-    def _add_vfx(self, vid):
+    def _to_targets(self, signal, *what):
         if self.targets():
             self.add_btn.menu().hide()
-            self.vfxRequested.emit(self.targets(), vid)
+            signal.emit(self.targets(), *what)
 
-    def set_vfx_nodes(self, nodes):
-        """The project's VFX Nodes, [(id, name)]: the 新增效果 menu lists them, and a node effect that uses one says which."""
-        nodes = list(nodes)
-        self.vfx_nodes = nodes
+    def _add_vfx(self, vid):
+        self._to_targets(self.vfxRequested, vid)
+
+    def set_vfx_nodes(self, nodes, path=()):
+        """The project's VFX Nodes, [(id, name)] (path: the ids of those that are 路徑效果): the 新增效果 menu lists them, and a node effect that uses one says which."""
+        self.vfx_nodes, self.path_vfx = list(nodes), frozenset(path)
 
     # -- the form ---------------------------------------------------------------------------------
     def _build(self, c, count=0):
@@ -454,7 +479,7 @@ class EffectsPanel(QWidget):
         fold.setToolTip(tr("摺疊／展開這個效果的屬性"))
         head.addWidget(fold)
         es = [k["effects"][index] for k in self.clips]           # this effect of each clip
-        on = QCheckBox((tr(e["name"]) if e.get("name") and e["filter"] == fx.PATHFX else fx.words(d, d.name)) + (tr("：{name}").format(name=dict(self.vfx_nodes).get(e["vfx"], "")) if e.get("vfx") else ""))
+        on = QCheckBox((tr(e["name"]) if e.get("name") and e["filter"] == fx.PATHFX and not e.get("vfx") else fx.words(d, d.name)) + (tr("：{name}").format(name=self._shared_as(e)) if e.get("vfx") else ""))
         set_checks(on, [project.effect_on(x) for x in es])
         on.setToolTip(fx.words(d, d.description) or tr("開／關這個效果"))
         on.clicked.connect(lambda _=False, eid=e["id"]: self._now(self.enabledChosen, eid, on.checkState() == Qt.Checked))
@@ -495,7 +520,8 @@ class EffectsPanel(QWidget):
             open_nodes.setToolTip(tr("在節點編輯器裡接路徑節點，改這個片段的輪廓"))
             open_nodes.clicked.connect(lambda _=False, eid=e["id"]: self.nodesRequested.emit(eid))
             lay.addWidget(open_nodes)
-            if len(self.clips) == 1:
+            self._share_button(lay, e)
+            if self.sharing and len(self.clips) == 1:
                 keep = QPushButton(tr("存成預設…"))
                 keep.setToolTip(tr("存進 Library 的效果預設：別的專案、別的形狀也能直接套用"))
                 keep.clicked.connect(lambda _=False, eid=e["id"]: self.presetRequested.emit(eid))
@@ -507,11 +533,7 @@ class EffectsPanel(QWidget):
             open_nodes.setToolTip(tr("在節點編輯器裡接這個效果的節點"))
             open_nodes.clicked.connect(lambda _=False, eid=e["id"]: self.nodesRequested.emit(eid))
             lay.addWidget(open_nodes)
-            if not e.get("vfx") and len(self.clips) == 1:
-                keep = QPushButton(tr("存成 VFX Node…"))
-                keep.setToolTip(tr("把這個節點效果變成專案的 VFX Node：之後可以從 VFX Node 面板拖到別的片段上共用"))
-                keep.clicked.connect(lambda _=False, eid=e["id"]: self.vfxSaveRequested.emit(eid))
-                lay.addWidget(keep)
+            self._share_button(lay, e)
             orow = QHBoxLayout()
             orow.addWidget(QLabel(tr("延伸範圍")))
             over = ComboBox()
@@ -633,6 +655,26 @@ class EffectsPanel(QWidget):
                     continue
                 lay.addLayout(self._number_row(mgroup, r[0], tr(r[1], "mask"), r[2], r[3], r[4], r[5], r[6]))
         return box
+
+    def _shared_as(self, e):
+        """The name of the VFX Node effect e uses, None when it is the clip's own."""
+        return next((name for vid, name in self.vfx_nodes if vid == e["vfx"]), "") if e.get("vfx") else None
+
+    @staticmethod
+    def _path_rows(e):
+        """What tells the rows of a 路徑效果 from another's (fx.def_of knows only that it is one)."""
+        if e["filter"] != fx.PATHFX:
+            return None
+        return tuple((x["name"], x["type"], x.get("label"), json.dumps([x.get(k) for k in ("lo", "hi", "items")])) for x in nodegraph.exposed(e["graph"]))
+
+    def _share_button(self, lay, e):
+        """存成 VFX Node… of an effect made of nodes, when it is not one yet."""
+        if not self.sharing or e.get("vfx") or len(self.clips) != 1:
+            return
+        keep = QPushButton(tr("存成 VFX Node…"))
+        keep.setToolTip(tr("把這個節點效果變成專案的 VFX Node：之後可以從 VFX Node 面板拖到別的片段上共用"))
+        keep.clicked.connect(lambda _=False, eid=e["id"]: self.vfxSaveRequested.emit(eid))
+        lay.addWidget(keep)
 
     def _params_of(self, e, d):
         """The parameters whose rows effect e shows: its filter's own; of a 路徑效果 (like a node effect) only the ones its 參數輸入 gives."""
@@ -1260,7 +1302,7 @@ class EffectsPanel(QWidget):
             shape = (len(clips), len(pics), self.outline, self.category)
         else:
             shape = (self.outline, self.category, len(clips) > 1, len(pics) > 1, len(pics) < len(clips),
-                     tuple((fx.def_of(e).key(), fx.def_of(e).error) for e in c.get("effects") or []),
+                     tuple((fx.def_of(e).key(), fx.def_of(e).error, self._shared_as(e), self._path_rows(e)) for e in c.get("effects") or []),
                      frozenset((k["type"] == "filter", bool(k.get("asset")),
                                 tuple((e["filter"], bool(e.get("disabled")), kind_tag(e.get("mask")),
                                        tuple(sorted((n, s.get("kind")) for n, s in (e.get("sources") or {}).items())))

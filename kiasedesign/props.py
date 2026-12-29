@@ -248,7 +248,7 @@ class DesignPanel(QWidget):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         lay.addWidget(self.scroll, 1)
         # KiaseCut's 效果 panel, made once and moved into each new 效果 card
-        self.effects = EffectsPanel()
+        self.effects = EffectsPanel(sharing=False)
         self.effects.setMinimumWidth(0)                     # (it asks for KiaseCut's side panel's width)
         self.effects.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.column = None
@@ -553,7 +553,7 @@ class DesignPanel(QWidget):
         ef.add_btn.setText("")                               # (its ＋ 新增效果: the card's ＋; the menu is KiaseCut's, every built-in effect)
         ef.add_btn.setIcon(drawn_icon("plus"))
         ef.add_btn.setAutoRaise(True)
-        ef.add_btn.setToolTip(tr("新增效果（KiaseCut 的全部內建效果、節點效果、路徑效果）"))
+        ef.add_btn.setToolTip(tr("新增效果（KiaseCut 的全部內建效果、路徑效果）"))
         ef.add_btn.setEnabled(True)
         fx = self.add(Section(tr("效果"), [ef.add_btn]))
         fx.form.addWidget(ef.cat_bar)                          # (視覺 / 路徑: shown by EffectsPanel for an outline)
