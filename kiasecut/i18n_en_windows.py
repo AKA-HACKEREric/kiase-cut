@@ -1476,6 +1476,7 @@ TEXTS = {
     "把目前 Library 的內容複製到新位置": "Copy the current Library's content to the new location",
     "新專案預設的存放位置": "Where new projects are saved by default",
     "新專案預設位置": "Default location of new projects",
+    "無法建立新專案的資料夾：{folder}": "Cannot create the folder for new projects: {folder}",
     " 分鐘": " minutes",
     "自動存檔間隔": "Auto-save interval",
     " 個檔案": " files",
