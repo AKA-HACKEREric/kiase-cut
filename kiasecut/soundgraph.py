@@ -306,7 +306,7 @@ class Compiler:
             s = offset_us + c["start_us"] / rate
             e = s + c["duration_us"] / rate
             lo, hi = max(s, win[0]), min(e, win[1])
-            if hi <= lo or project.frozen(c) is not None:
+            if hi <= lo or project.frozen(c) is not None or c.get("silent"):       # (silent: unread.do_without)
                 continue
             ck = key + ("clip", c["id"])
             source = sub = None

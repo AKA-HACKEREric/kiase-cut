@@ -484,9 +484,8 @@ class Renderer:
         self.editing = False
         self.selected = set()
         self.missing = frozenset()  # media files that are not there (view["missing"])
-        self.without = frozenset()  # ... that an export goes on without: their clips are empty (view["unread"]: unread.do_without)
         self.unread = set()         # picture files that could not be read when they were to be drawn (an export empties it at every frame)
-        self.bad_svgs = set()
+        self.cutting = 0            # inside the clips that cut others (a group's 遮罩)
         self._lost = {}             # (w, h) -> the picture that stands for a missing one
         self.thumbs = {}            # {effect id: nodegraph.thumb_tap store} of the node effects the editor shows thumbnails of
         self.want_thumbs = set()
@@ -857,6 +856,9 @@ class Renderer:
         problems = nodegraph.validate.errors(e["graph"], e.get("sources"))
         if not problems:
             return False
+        for n in e["graph"]["nodes"].values() if upright.strict() else ():        # (the user's own effect files)
+            if n.get("type") == nodegraph.FILTER:
+                upright.got(n["ref"], n["ref"].startswith(fx.BUILTIN) or not fx.get(n["ref"]).error)
         for p in problems:
             msg = tr("節點效果：{exc}").format(exc=p.message)
             if msg not in self.errors:
@@ -1280,6 +1282,8 @@ class Renderer:
         k = min(max(sw, sh), self.PICTURE_LAYER_MAX) / max(sw, sh) * sw / comp["width"]
         try:
             pic = self.matte_image(src, comp, t, k, fps)
+        except upright.NotRead:
+            raise
         except Exception:
             return None
         if pic is None or pic.isNull():
@@ -1502,10 +1506,8 @@ class Renderer:
                 except ValueError:
                     im = QImage(1, 1, QImage.Format_ARGB32_Premultiplied)
                     im.fill(QColor(255, 0, 255))
-                    self.bad_svgs.add(path)
+                    upright.got(path, None)
                 self.keep_image(key, im)
-            if path in self.bad_svgs:
-                self.unread.add(path)
             return im
         levels = self.images.pop(path, None)
         now = self.images_frame
@@ -1542,7 +1544,7 @@ class Renderer:
                 return levels.nearest(now)
         im = levels.at(w, h, now)
         if levels.broken:
-            self.unread.add(upright.path_of(path))
+            upright.got(path, None)
         if self.images_bytes[0] > IMAGE_CACHE_BYTES:      # (it made another level)
             self.fit_images()
         return im
@@ -1853,7 +1855,6 @@ class Renderer:
         else:
             self.level = project.level_tracks(view)
         self.missing = frozenset(view.get("missing") or ())
-        self.without = frozenset(view.get("unread") or ())
         self.canvas_h = view.get("height") or 1080          # (a text node's size is in px of a 1080-high canvas, as a text clip's)
 
     def lost_picture(self, w, h):
@@ -2096,6 +2097,24 @@ class Renderer:
         finally:
             eng.overscan, eng.place = kept
 
+    def missed(self, c, exc):
+        """Clip c could not be drawn: nothing of it is there, the others are. In an export a file that cannot be read empties what the clip cuts
+        as well (as a mask, as the object that cuts a group): else what is to be hidden would show."""
+        if not (isinstance(exc, upright.NotRead) and upright.strict()):
+            self.errors.append(f"{c.get('name') or c['type']}: {exc}")
+        elif self._matting or self.cutting:
+            raise exc
+        else:
+            self.unread.add(exc.path)
+
+    @contextlib.contextmanager
+    def cuts(self):
+        self.cutting += 1
+        try:
+            yield
+        finally:
+            self.cutting -= 1
+
     def draw_content(self, p, comp, W, H, fps, t_us, px_per_unit, through=False):
         """A compound's or a group's tracks; a group with its matte on: its bottom track's clips
         cut the clips above them (by their alpha) - with invert, cut them out of them - and are
@@ -2138,7 +2157,8 @@ class Renderer:
             finally:
                 lp.end()
             return im
-        cut = layer(tracks[:1])
+        with self.cuts():
+            cut = layer(tracks[:1])
         under = dev.copy().convertToFormat(QImage.Format_ARGB32_Premultiplied) if through else None
         if matte.get("show"):
             if under is None:
@@ -2174,15 +2194,15 @@ class Renderer:
         mask = self.clip_mask(c, t)
         fade = opacity < 1 or mask is not None
         before = dev.copy().convertToFormat(QImage.Format_ARGB32_Premultiplied) if fade else None
+        a = opacity
+        if mask is not None:                             # (before anything is drawn on p: its picture may not be there to read)
+            a = opacity * self.mask_coverage(mask, t, disp, world, dev.width(), dev.height(), fps)
         p.save()
         p.setTransform(QTransform(fit, 0, 0, fit, -disp[0] / 2, -disp[1] / 2) * world)
         self.draw_content(p, comp, comp["width"], comp["height"], fps, project.source_time(c, t), k, through=True)
         p.restore()
         if not fade:
             return
-        a = opacity
-        if mask is not None:
-            a = opacity * self.mask_coverage(mask, t, disp, world, dev.width(), dev.height(), fps)
         now = dev.copy().convertToFormat(QImage.Format_ARGB32_Premultiplied)
         p.save()
         p.resetTransform()
@@ -2351,7 +2371,7 @@ class Renderer:
                         else:
                             self.draw_clip(p, c, W, H, fps, t_us, px_per_unit)
                     except Exception as exc:          # one bad clip must not blank the preview
-                        self.errors.append(f"{c.get('name') or c['type']}: {exc}")
+                        self.missed(c, exc)
 
     def draw_scene(self, p, cam, tracks, W, H, fps, t_us, px_per_unit):
         """draw_tracks with a camera: each clip drawn flat on a layer of its own and the layer put on p through the perspective
@@ -2391,7 +2411,7 @@ class Renderer:
                 p.drawImage(0, 0, layer)
                 p.restore()
             except Exception as exc:
-                self.errors.append(f"{c.get('name') or c['type']}: {exc}")
+                self.missed(c, exc)
 
     def quiet_layers(self, c, times, place, draw, drop=None):
         """時間降噪: clip c drawn at each of times (draw(u) -> a picture of it), in time order - a video read forward, as when it
@@ -2616,8 +2636,6 @@ class Renderer:
                 rect = livepicture.fitted(rect, pic)
                 if pic.width() > 1.5 * tw:           # (the painter blends only the pixels next to each other)
                     pic = pic.scaled(max(1, round(rect.width() / bw * tw)), max(1, round(rect.height() / bh * th)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-            elif m["path"] in self.without:      # (its file cannot be read, and the export goes on without it)
-                return
             elif m["path"] in self.missing:      # (its file is not there)
                 pic = self.lost_picture(tw, th)
             elif kind == "image":
@@ -2966,6 +2984,8 @@ class Renderer:
             if amount <= 0:
                 continue
             d = fx.get(e["filter"])
+            if d.error:
+                upright.got(d.ref, d.ref.startswith(fx.BUILTIN))
             if e["filter"] == fx.GRAPH:                                  # a node graph (nodegraph.py)
                 with self.clip_lasting(duration), self.framed(eng, nodegraph.takes_frame(e["graph"]), arr.shape[1], arr.shape[0], t, disp, wt, unit) as space:
                     out = self.graph_effect(eng, e, arr, t, duration, fps, disp, wt, unit, start, space)

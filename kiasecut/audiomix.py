@@ -452,7 +452,7 @@ def sources(tracks, offset_us=0, win=(0, float("inf")), gain=1.0, only=None, rat
             s = offset_us + c["start_us"] / rate
             e = s + c["duration_us"] / rate
             lo, hi = max(s, win[0]), min(e, win[1])
-            if hi <= lo or project.frozen(c) is not None:            # (a frozen clip is silent)
+            if hi <= lo or project.frozen(c) is not None or c.get("silent"):            # (a frozen clip is silent; silent: unread.do_without)
                 continue
             own = fades + transitions.fades_of(c, s, rate) if joined and "xfade" in c else fades
             if c["type"] in ("audio", "video") and c.get("media"):

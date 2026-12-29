@@ -209,7 +209,7 @@ class CliTests(unittest.TestCase):
 
     @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
     def test_a_broken_picture_of_a_mask(self):
-        """Its clip is not empty without it: that is said, and said once."""
+        """Its clip is empty, and that is said once."""
         bad = self.picture("bad.png", whole=False)
         self.with_pictures(("底", self.picture("good.png"), 0, {}))
         p = project.load(self.path)
@@ -217,11 +217,11 @@ class CliTests(unittest.TestCase):
         project.save(p, self.path)
         code, text = self.render("seq", "-f", "png_seq")
         self.assertEqual(code, 1, text)
-        self.assertIn(f"結果會不對：\n  {bad}\n      軌道「底」 0.000s – 1.000s（遮罩）", text)
-        self.assertNotIn("會是空的", text)
+        self.assertIn(f"會是空的：\n  {bad}\n      軌道「底」 0.000s – 1.000s（遮罩）", text)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "seq")))
         code, text = self.render("seq", "-f", "png_seq", "--allow-errors")
         self.assertEqual((code, text.count("bad.png")), (0, 1), text)
+        self.assertEqual({px[3] for px in self.corners("seq")[:10]}, {0})
         os.remove(bad)                                       # (not there at all: found before the whole of it is drawn, too)
         code, text = self.render("other", "-f", "png_seq")
         self.assertEqual(code, 1, text)

@@ -1676,7 +1676,7 @@ class Engine:
         except lut.LutError:
             table = None
         if path:
-            upright.noted(path, table is not None)
+            upright.got(path, table is not None)
         if table is None:
             t = cache.get(None)
             if t is None:

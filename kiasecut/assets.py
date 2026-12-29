@@ -747,6 +747,8 @@ def particle_effect(p):
     if isinstance(path, str) and path:
         from . import upright
         w, h = _image_size(upright.picture(p, path))
+        if not (w and h) and upright.strict():      # (told where it is drawn: Renderer.image)
+            w = h = 1
         if w and h:
             e["sources"] = {"sprite_img": {"kind": "image", "cx": 0.0, "cy": 0.0, "w": 1.0, "h": 1.0, "rotation": 0.0, "image": path,
                                            "img_w": w, "img_h": h, **({"as_stored": True} if upright.as_stored(p) else {})}}
@@ -869,7 +871,7 @@ def _picture(path):
     try:
         key = (path, os.stat(upright.path_of(path)).st_mtime_ns)
     except OSError:
-        return upright.noted(path, "")
+        return upright.got(path, "")
     uri = _PICTURES.get(key)
     if uri is None:
         from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
@@ -896,7 +898,7 @@ def _picture(path):
         if len(_PICTURES) >= 16:
             _PICTURES.pop(next(iter(_PICTURES)))
         _PICTURES[key] = uri
-    return upright.noted(path, uri)
+    return upright.got(path, uri)
 
 
 def _texture(kind, w, h, scale, seed, z, c1, c2):

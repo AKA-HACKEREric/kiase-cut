@@ -18,7 +18,7 @@ from . import closedwindows
 from .export_dialog import ExportDialog, ExportProgress, InputLock, QUALITY
 from .still_dialog import StillDialog
 from .timeline import clock_code, US
-from .unread_dialog import UnreadFiles
+from .unread_dialog import UnreadFiles, UnreadStills
 from .window_common import BLANK_PREFIX, EXPORT_PICTURE_S
 
 
@@ -407,6 +407,9 @@ class ExportWindow:
         pictures = []                                     # (SVG: [(the still's name, the layer's, why)] of what is a picture in it)
 
         def work(progress):
+            told = UnreadStills(self).before([(name if len(jobs) > 1 else "", view, t, size) for name, _path, size, (view, t) in jobs])
+            if told is None:
+                return None
             os.makedirs(out, exist_ok=True)
             made, problems = 0, []
             for i, (name, path, size, (view, t)) in enumerate(jobs):
@@ -414,26 +417,29 @@ class ExportWindow:
                 try:                                      # (one that fails does not stop the rest)
                     soundmeter.require(view, cache)
                     if st["format"] == renderexport.SVG:
-                        errors, notes = renderexport.svg_still(view, t, path, k, st["outlines"], None if alpha else bg, cache)
+                        errors, notes = renderexport.svg_still(view, t, path, k, st["outlines"], None if alpha else bg, cache, strict=True)
                         pictures.extend((name, *n) for n in notes)
                     else:
-                        errors = renderexport.still(view, t, size, path, alpha, bg, quality, cache)
+                        errors = renderexport.still(view, t, size, path, alpha, bg, quality, cache, strict=True)
                     made += 1
                     if errors:
                         problems.append(tr("{name}：{n} 個片段畫不出來").format(name=name, n=len(errors)))
                 except Exception as exc:
                     problems.append(f"{name}：{exc}")
-            return made, problems
+            return made, problems[:20] + told
 
         def show_progress(i):
             self.statusBar().showMessage(tr("匯出靜態片段圖片 {i} / {n}…").format(i=int(i), n=len(jobs)))
 
         def done(result):
+            if result is None:
+                self.statusBar().showMessage(tr("已取消"), 6000)
+                return
             made, problems = result
             said = tr("已匯出 {n} 張圖片：{out}").format(n=made, out=out)
             self.statusBar().showMessage(said, 6000)
             if problems:
-                QMessageBox.warning(self, title, said + "\n\n" + "\n".join(problems[:20]))
+                QMessageBox.warning(self, title, said + "\n\n" + "\n".join(problems))
             self.tell_pictures(title, said, pictures if len(jobs) > 1 else [p[1:] for p in pictures])
 
         self.run_task(tr("匯出圖片"), work, done, lambda m: QMessageBox.warning(self, title, m), show_progress)
@@ -514,17 +520,25 @@ class ExportWindow:
         cache = self.cache_dir()
 
         def work(_progress):
+            told = UnreadStills(self).before([("", view, t, size)])
+            if told is None:
+                return None
             os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
             soundmeter.require(view, cache)
             pathfollow.resolve(view)
             if st["format"] == renderexport.SVG:
-                return renderexport.svg_still(view, t, out, st["scale"], st["outlines"], None if alpha else bg, cache)
-            return renderexport.still(view, t, size, out, alpha, bg, quality, cache), []
+                return *renderexport.svg_still(view, t, out, st["scale"], st["outlines"], None if alpha else bg, cache, strict=True), told
+            return renderexport.still(view, t, size, out, alpha, bg, quality, cache, strict=True), [], told
 
         def done(result):
-            errors, pictures = result
+            if result is None:
+                self.statusBar().showMessage(tr("已取消"), 6000)
+                return
+            errors, pictures, told = result
             said = tr("已匯出目前畫面：{out}").format(out=out) + (tr("（{n} 個片段畫不出來）").format(n=len(errors)) if errors else "")
             self.statusBar().showMessage(said, 6000)
+            if told:
+                QMessageBox.information(self, title, said + "\n\n" + "\n".join(told))
             self.tell_pictures(title, said, pictures)
 
         self.run_task(tr("匯出目前畫面"), work, done, lambda m: QMessageBox.warning(self, tr("匯出目前畫面"), m))

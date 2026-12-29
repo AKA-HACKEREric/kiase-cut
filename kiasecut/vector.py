@@ -352,14 +352,14 @@ def load_svg(path):
     try:
         stamp = os.stat(path).st_mtime_ns
     except OSError:
-        return [], QRectF()
+        return upright.got(path, None) or ([], QRectF())
     hit = _svg_cache.get(path)
     if hit and hit[0] == stamp:
         return hit[1], hit[2]
     try:
         root = ET.parse(path).getroot()
     except (ET.ParseError, OSError):
-        return [], QRectF()
+        return upright.got(path, None) or ([], QRectF())
     layers = parse_svg(root)
     box = _svg_box(root, layers)
     if len(_svg_cache) > 32:
@@ -1992,7 +1992,7 @@ def paint_of(q, pre, w, h):
             from .srgb import to_srgb
             img = upright.load(path)
             img = None if img.isNull() else to_srgb(img).convertToFormat(QImage.Format_ARGB32_Premultiplied)
-        upright.noted(path, img is not None)
+        upright.got(path, img is not None)
     if img is None or img.isNull():
         return plain
     img, k = _cover_image(img, w, h)

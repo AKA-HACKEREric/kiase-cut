@@ -655,7 +655,9 @@ def _put(c, prop, v):
     if prop == "source":
         size = media_size(v) if v else None
         if size is None:
-            return c                                     # (no picture, or one that cannot be read)
+            if not v or not upright.strict():
+                return c                                 # (no picture, or one that cannot be read)
+            size = 1, 1                                  # (told where it is drawn: Renderer.image)
         out = {k: x for k, x in c.items() if k != "asset"}
         out["media"] = {"path": upright.path_of(v), "width": size[0], "height": size[1]}
         if v != upright.path_of(v):
@@ -717,7 +719,6 @@ def _put(c, prop, v):
 
 
 _sizes = {}
-NOTHING = "\0nothing"              # in the place of a picture an export goes on without (unread.do_without): nothing is drawn for it
 
 
 def _file_size(name):
@@ -731,8 +732,6 @@ def _file_size(name):
 
 def media_size(path):
     """(width, height) of picture `path` (its name: upright.named), or None when it cannot be read."""
-    if upright.path_of(path) == NOTHING:
-        return 1, 1
     try:
         key = (path, os.path.getmtime(upright.path_of(path)))
     except OSError:

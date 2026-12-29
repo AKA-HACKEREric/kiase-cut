@@ -9,6 +9,7 @@ import sys
 import tempfile
 import types
 import unittest
+import wave
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -16,10 +17,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401
+import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 from PySide6.QtGui import QColor, QGuiApplication, QImage  # noqa: E402
 
-from kiasecut import assets, audiomix, components, dsp, impulse, nodegraph, project, render, renderexport, transitions, unread, upright, vector  # noqa: E402
+from kiasecut import assets, audiomix, components, dsp, glrender, gpu, impulse, nodegraph, project, render, renderexport, transitions, unread, upright, vector  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
 from test_mlt_unread import clip, compound, project_of, track  # noqa: E402
 from test_upright import S, UP  # noqa: E402
@@ -293,7 +295,7 @@ class Exported(Folder):
     def ask(self, p, first=0, last=9):
         """What the window and the command line do: (the [Use] that cannot be read, the export without them)."""
         found = unread.unreadable(unread.uses(p, FPS, first, last))
-        unread.do_without(p, {u.path for u in found})
+        unread.do_without(p, found)
         return found, self.export(p, first, last)
 
     def test_a_clip_is_empty(self):
@@ -348,14 +350,12 @@ class Exported(Folder):
                 self.assertEqual((errors, [i for i, px in enumerate(seen) if px == (0, 0, 0, 0)]), ([], list(empty)))
 
     def test_a_mask_s_picture_is_told_once(self):
-        """Not empty: as the renderer has it (what it should be is not decided)."""
         good, bad = self.picture("good"), self.picture("bad", whole=False)
         p = project_of(track("t", dict(clip("a", good), mask=picture(bad))))
-        before = self.export(json.loads(json.dumps(p)))
-        self.assertEqual(before[0], ["讀不到畫面：bad.png（0.00 – 1.00 秒）"])
+        self.assertEqual(self.export(json.loads(json.dumps(p)))[0], ["讀不到畫面：bad.png（0.00 – 1.00 秒）"])
         found, (errors, seen) = self.ask(p)
         self.assertEqual([(u.path, u.role) for u in found], [(bad, "mask")])
-        self.assertEqual((errors, seen), ([], before[1]))
+        self.assertEqual((errors, set(seen)), ([], {(0, 0, 0, 0)}))
 
     def test_one_that_was_not_asked_about_is_told(self):
         good, bad = self.picture("good"), self.picture("bad", whole=False)
@@ -371,9 +371,12 @@ class Exported(Folder):
     def test_a_paint_of_outlines(self):
         """(a path effect paints a shape itself: vector.paint_of)"""
         bad, good = self.picture("bad", whole=False), self.picture("good")
-        for path in (bad, good):
-            vector.paint_of(assets.at(shape("s", fill_type="image", fill_image=path)["asset"], 0), "fill", W, H)
-        self.assertEqual({bad, good} & upright.unread, {bad})
+        paint = lambda path: vector.paint_of(assets.at(shape("s", fill_type="image", fill_image=path)["asset"], 0), "fill", W, H)
+        self.assertEqual(paint(bad), (1.0, 1.0, 1.0, 1.0))               # (the preview: its colour)
+        with upright.must_read():
+            paint(good)
+            with self.assertRaises(upright.NotRead):
+                paint(bad)
 
     def test_a_video_s_file_is_told_once(self):
         """Its picture and its sound are one file; and one that was asked about is not told of again."""
@@ -389,7 +392,7 @@ class Exported(Folder):
         spoilt = types.SimpleNamespace(unheard={path: "why"})            # (its sound, had the mixer said so too)
         self.assertEqual(renderexport._unheard(spoilt, p, FPS, 0, 9), ["讀不到聲音：v.mp4"])
         self.assertEqual(renderexport._unheard(spoilt, p, FPS, 0, 9, ["讀不到畫面：v.mp4（0.00 – 1.00 秒）"]), [])
-        unread.do_without(p, [path])
+        unread.do_without(p, unread.uses(p, FPS, 0, 9))
         self.assertEqual(run(), [])
         self.assertEqual(audiomix.sources(p["tracks"]), [])              # (nor does anything try to read its sound)
 
@@ -404,7 +407,7 @@ class Exported(Folder):
         self.assertEqual(run(), ["讀不到聲音：s.wav"])
         found = unread.unreadable(unread.uses(p, FPS, 0, 9))
         self.assertEqual(unread.lines(found, str), [path, "    軌道「聲」 0 – 10（聲音）"])
-        unread.do_without(p, [path])
+        unread.do_without(p, unread.uses(p, FPS, 0, 9))
         self.assertEqual(run(), [])
 
     def film(self, name, *more):
@@ -425,6 +428,8 @@ class Exported(Folder):
         self.assertEqual(unread.unreadable(unread.uses(p, FPS, 0, 9)), [])      # (only decoding tells)
         errors, seen = self.export(p)
         self.assertEqual((errors, seen[5:]), (["讀不到畫面：v.mp4（0.50 – 1.00 秒）"], [(0, 0, 0, 0)] * 5))
+        self.assertEqual(renderexport.still(p, 6 * S // 10, (W, H), f"{self.tmp}/o.png", strict=True), ["讀不到畫面：v.mp4"])
+        self.assertEqual(Image.open(f"{self.tmp}/o.png").getpixel((W // 2, H // 2)), (0, 0, 0, 0))
 
     def test_videos_that_ffmpeg_warns_of_are_not_told_of(self):
         """One that begins in the middle, one with a hole, one cut off, one whose clip is longer than it is."""
@@ -466,7 +471,7 @@ class Exported(Folder):
                 for bad in (self.lut(False), f"{self.tmp}/gone.cube"):
                     self.assertEqual(self.export(shown(bad, node))[0], [f"讀不到畫面：{os.path.basename(bad)}（0.00 – 1.00 秒）"])
                     found, (errors, seen) = self.ask(shown(bad, node))
-                    self.assertEqual((unread.lines(found, str), errors, seen[0]), ([bad, "    軌道「t」 0 – 10（LUT）"], [], (0, 0, 230, 255)))
+                    self.assertEqual((unread.lines(found, str), errors, set(seen)), ([bad, "    軌道「t」 0 – 10（LUT）"], [], {(0, 0, 0, 0)}))
 
     def test_an_effect_file_and_a_model(self):
         good, own, model = self.picture("good"), f"{self.tmp}/own.glsl", f"{self.tmp}/m.kmodel"
@@ -480,8 +485,8 @@ class Exported(Folder):
         for p, path, role in ((project_of(track("t", dict(clip("a", good), effects=[{"id": "e", "filter": own, "params": {}}]))), own, "filter"),
                               (in_space, model, "model")):
             with self.subTest(role):
-                found, (errors, _seen) = self.ask(p)
-                self.assertEqual(([(u.path, u.role) for u in found], errors), ([(path, role)], []))
+                found, (errors, seen) = self.ask(p)
+                self.assertEqual(([(u.path, u.role) for u in found], errors, set(seen)), ([(path, role)], [], {(0, 0, 0, 0)}))
 
     def test_an_impulse_response(self):
         """The file of a 捲積混響, on a clip, a track and the master. Nothing said that the reverb was not there."""
@@ -500,11 +505,226 @@ class Exported(Folder):
                 run = lambda: renderexport.export(p, f"{self.tmp}/o.wav", (W, H), FPS, 0, 9, {}, cache_dir=f"{self.tmp}/cache", spec={"format": "wav"})["errors"]
                 if not dsp.error():
                     self.assertEqual(run(), ["讀不到聲音：ir.wav"])
-                    unread.do_without(p, [ir])
+                    unread.do_without(p, found)
                     self.assertEqual(run(), [])
                 reverb[0]["params"]["ir"] = 0                            # (a built-in one: the file is not asked for)
                 self.assertEqual(unread.uses(p, FPS, 0, 9)[1:], [])
                 reverb[0]["params"]["ir"] = impulse.FILE_CHOICE
+
+
+def magenta(a):
+    return bool(((a[..., 0] > 200) & (a[..., 1] < 60) & (a[..., 2] > 200) & (a[..., 3] > 20)).any())
+
+
+@unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
+class Empty(Folder):
+    """A clip that needs a file that cannot be read is not there while it needs it, whatever the file is of it: what is under it shows as if it
+    were not in the project. Whether it was asked about or found out while it was drawn; by both renderers."""
+
+    def setUp(self):
+        super().setUp()
+        self.good, self.bad = self.picture("good"), self.picture("bad", whole=False)
+        self.junk = f"{self.tmp}/junk.mp4"
+        with open(self.junk, "wb") as fh:
+            fh.write(b"x" * 200)
+        self.under = f"{self.tmp}/under.png"
+        Image.new("RGB", (W, H), (0, 200, 0)).save(self.under)
+        self.lut = f"{self.tmp}/bad.cube"
+        with open(self.lut, "w") as fh:
+            fh.write("garbage")
+
+    def frames(self, p, first=0, last=9):
+        out = tempfile.mkdtemp(dir=self.tmp)
+        r = renderexport.export(p, f"{out}/s.png", (W, H), FPS, first, last, {}, cache_dir=f"{self.tmp}/cache", spec={"format": "png_seq", "alpha": True})
+        return r["errors"], [np.asarray(Image.open(os.path.join(r["done"], n)).convert("RGBA")) for n in sorted(os.listdir(r["done"]))]
+
+    def cases(self):
+        """{name: (tracks over the picture under all, the frames on which the bad file is needed)}"""
+        a = lambda **more: dict(clip("a", self.good), **more)
+        whole, half = range(10), range(5, 10)
+        own = f"{self.tmp}/own.glsl"
+        with open(own, "w", encoding="utf-8") as fh:
+            fh.write("// @filter own\n// @param one color #ffffff \"one\"\n// @param two color #ffffff \"two\"\nvec4 effect(vec2 uv) { return mix(one, two, 0.5) * src(uv).a; }\n")
+        lut = {"id": "l", "filter": "builtin:lut", "params": {"file": self.lut}}
+        cut = lambda **more: a(mask=dict(BOX, kind="track", track_id="m", **more))
+        dots = clip("p", "drawn.svg")
+        dots["asset"] = dict(assets.make(assets.get("particle.system"), "#ffffff", "#000000", W, H), pt_look="圖片", pt_sprite_image=self.bad)
+        junk_dots = dict(dots, asset=dict(dots["asset"], pt_sprite_image=f"{self.tmp}/junk.png"))
+        broken = f"{self.tmp}/broken.glsl"
+        for path in (broken, f"{self.tmp}/junk.png"):
+            with open(path, "wb") as fh:
+                fh.write(b"\xff\xfe not one")
+        node = nodegraph.new_effect("g")
+        n = nodegraph.add_node(node["graph"], {"type": nodegraph.FILTER, "ref": broken}, base="f")
+        ends = {x["type"]: i for i, x in node["graph"]["nodes"].items()}
+        node["graph"]["links"] = [{"from": ends[nodegraph.INPUT], "to": n, "socket": "src"}, {"from": n, "to": ends[nodegraph.OUTPUT], "socket": "src"}]
+        group = dict(clip("g", ""), type="group", tracks=[track("cut", clip("c", self.bad)), track("body", clip("b", self.good))],
+                     matte={"on": True, "show": False, "invert": True, "body": True})
+        del group["media"]
+        return {
+            "its own picture": ([track("t", a(media=dict(a()["media"], path=self.bad)))], whole),
+            "its own video": ([track("t", clip("v", self.junk, "video"))], whole),
+            "mask picture": ([track("t", a(mask=dict(picture(self.bad), w=0.5)))], whole),
+            "mask picture inverted": ([track("t", a(mask=dict(picture(self.bad), w=0.5, invert=True)))], whole),
+            "mask video": ([track("t", a(mask=film(self.junk)))], whole),
+            "mask switched on half way": ([track("t", a(mask=dict(picture(self.bad), enabled=keys((0, False), (0.5, True)))))], half),
+            "mask of another kind half way": ([track("t", a(mask=dict(picture(self.bad), kind=keys((0, "rectangle"), (0.5, "image")))))], half),
+            "node picture": ([track("t", a(effects=[graph(picture(self.bad))]))], whole),
+            "node video": ([track("t", a(effects=[graph(film(self.junk))]))], whole),
+            "effect switched on half way": ([track("t", a(effects=[dict(graph(picture(self.bad)), on=keys((0, False), (0.5, True)))]))], half),
+            "lut": ([track("t", a(effects=[lut]))], whole),
+            "an effect file": ([track("t", a(effects=[{"id": "x", "filter": broken, "params": {}}]))], whole),
+            "a node's effect file": ([track("t", a(effects=[node]))], whole),
+            "particles, not even its size": ([track("t", junk_dots)], whole),
+            "the second effect": ([track("t", a(effects=[{"id": "x", "filter": "builtin:invert", "params": {}}, lut]))], whole),
+            "the second picture of an effect": ([track("t", a(effects=[{"id": "x", "filter": own, "params": {}, "sources": {
+                "one": dict(BOX, kind="track", track_id="m"), "two": picture(self.bad)}}])), track("m", clip("m", self.good), reference=True)], whole),
+            "fill": ([track("t", shape("s", fill_type="image", fill_image=self.bad))], whole),
+            "outline": ([track("t", shape("s", stroke_on=True, stroke=20, stroke_type="image", stroke_image=self.bad))], whole),
+            "fill with one bad picture": ([track("t", shape("s", fill_type="image", fill_image=keys((0, self.good), (0.5, self.bad))))], half),
+            "particles": ([track("t", dots)], whole),
+            "a compound's effect": ([track("t", compound("k", track("in", a()), effects=[lut]))], whole),
+            "a compound's mask": ([track("t", compound("k", track("in", a()), mask=picture(self.bad)))], whole),
+            "a clip in a compound": ([track("t", compound("k", track("in", a(effects=[lut]))))], whole),
+            "a track that masks": ([track("t", cut()), track("m", clip("m", self.bad), reference=True)], whole),
+            "a track that masks, inverted": ([track("t", cut(invert=True)), track("m", clip("m", self.bad), reference=True)], whole),
+            "an effect in a track that masks": ([track("t", cut(invert=True)), track("m", dict(clip("m", self.good), effects=[lut]), reference=True)], whole),
+            "the object that cuts a group": ([track("t", group)], whole),
+            "a faded one with ghosts": ([track("t", a(effects=[lut, {"id": "x", "filter": "builtin:echo", "params": {"copies": 2}}], blend="screen"))], whole)}
+
+    def made(self, tracks):
+        p = project.new(W, H, FPS)
+        p["tracks"] = [track("under", clip("u", self.under))] + json.loads(json.dumps(tracks))
+        project.adopt_groups(p, p["tracks"])
+        project.refresh_duration(p)
+        return project.link(p)
+
+    def check(self, tracks, needed):
+        plain = self.frames(self.made([]))[1]
+        for asked in (True, False):
+            p = json.loads(json.dumps(self.made(tracks)))
+            found = unread.unreadable(unread.uses(p, FPS, 0, 9))
+            self.assertEqual({f for u in found for f in range(u.first, u.end)}, set(needed))
+            if asked:
+                unread.do_without(p, found)
+            errors, got = self.frames(p)
+            self.assertEqual(errors == [], asked, errors)
+            for f, a in enumerate(got):
+                self.assertFalse(magenta(a), f"magenta on frame {f}")
+                self.assertEqual(bool((a == plain[f]).all()), f in needed, f"frame {f}")
+
+    def test_with_a_graphics_context(self):
+        for name, (tracks, needed) in self.cases().items():
+            with self.subTest(name):
+                self.check(tracks, needed)
+
+    def test_without(self):
+        with mock.patch.object(gpu, "enabled", False):
+            for name, (tracks, needed) in self.cases().items():
+                with self.subTest(name):
+                    self.check(tracks, needed)
+
+    def test_whose_a_mask_s_file_is(self):
+        """The clip that is empty is named, not the one that masks it."""
+        p = self.made([track("t", dict(clip("a", self.good), mask=dict(BOX, kind="track", track_id="m"))), track("m", clip("m", self.bad), reference=True)])
+        self.assertEqual([(u.track, u.role, u.clip["id"]) for u in unread.unreadable(unread.uses(p, FPS, 0, 9))], [("t", "mask", "a")])
+
+    def test_a_group_drawn_straight_on_what_is_under_it(self):
+        """(穿透: it was on the picture before its mask was asked for)"""
+        for on in (True, False):
+            with self.subTest(gpu=on), mock.patch.object(gpu, "enabled", on and gpu.enabled):
+                g = dict(clip("g", ""), type="group", tracks=[track("in", clip("b", self.good))], blend="pass_through", mask=picture(self.bad))
+                del g["media"]
+                self.check([track("t", g)], range(10))
+
+    def test_a_solid_and_what_is_beside_it(self):
+        """Its surface, a video on it, its model: the plane beside it is still there."""
+        info = lambda kind: {"kind": kind, "width": W, "height": H, "duration_us": S}
+        model = f"{self.tmp}/m.kmodel"
+        with open(model, "wb") as fh:
+            fh.write(b"garbage")
+        for solid in ({"surface": self.bad, "surface_info": info("image")}, {"surface": self.junk, "surface_info": info("video")}, {"prim": "model", "model": model}):
+            with self.subTest(solid):
+                c = dict(shape("s"), solid=dict(solid, on=True, depth=10.0))
+                p, plain = self.made([track("t", c)]), self.made([])
+                p["camera"] = plain["camera"] = {"on": True}
+                found = unread.unreadable(unread.uses(p, FPS, 0, 1))
+                self.assertEqual(len(found), 1)
+                unread.do_without(p, found)
+                (errors, got), (_none, want) = self.frames(p, 0, 1), self.frames(plain, 0, 1)
+                self.assertEqual(errors, [])
+                self.assertTrue(all((a == b).all() for a, b in zip(got, want)))
+
+    def test_an_adjustment_clip_does_nothing(self):
+        """What is under it is not its own: that stays as it is without it."""
+        over = {"id": "f", "type": "filter", "name": "f", "start_us": 0, "duration_us": S, "transform": {}, "effects": [graph(picture(self.bad))]}
+        for on in (True, False):
+            with self.subTest(gpu=on), mock.patch.object(gpu, "enabled", on and gpu.enabled):
+                self.check([track("調整", over)], range(10))
+        p = self.made([track("調整", over)])
+        self.assertEqual([len(x) for x in unread.parts(unread.unreadable(unread.uses(p, FPS, 0, 9)))], [0, 1])
+
+    def test_its_sound_goes_on(self):
+        """A video with a bad mask is heard; one with a bad 脈衝響應 is seen and not heard."""
+        sound = f"{self.tmp}/v.mp4"
+        subprocess.run([find_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", f"color=c=red:s={W}x{H}:r=10:d=1", "-f", "lavfi", "-i", "sine=d=1", sound], check=True, timeout=60)
+        reverb = [{"id": "r", "effect": "convolver", "params": {"ir": impulse.FILE_CHOICE}, "ir_file": self.lut}]
+        inside = compound("k", track("in", clip("v", sound, "video")))
+        for name, c, on, seen, heard in (("mask", dict(clip("v", sound, "video"), mask=picture(self.bad)), None, False, True),
+                                         ("clip", dict(clip("v", sound, "video"), sound_effects=reverb), None, True, False),
+                                         ("compound", dict(inside, sound_effects=reverb), None, True, False),
+                                         ("track", clip("v", sound, "video"), reverb, True, False)):
+            with self.subTest(name):
+                p = self.made([track("t", c, **({"sound_effects": on} if on else {}))])
+                unread.do_without(p, unread.unreadable(unread.uses(p, FPS, 0, 9)))
+                if (on or c.get("sound_effects")) and dsp.error():
+                    continue
+                r = renderexport.export(p, f"{self.tmp}/{name}.wav", (W, H), FPS, 0, 9, {}, cache_dir=f"{self.tmp}/cache", spec={"format": "wav"})
+                with wave.open(r["done"]) as wf:
+                    loud = np.abs(np.frombuffer(wf.readframes(wf.getnframes()), np.int16).astype(int)).max()
+                self.assertEqual((r["errors"], loud > 1000), ([], heard))
+                self.assertEqual(self.frames(p, 0, 0)[1][0][H // 2, W // 2, 0] > 200, seen)
+
+    def test_nothing_is_kept_of_what_was_not_drawn(self):
+        """(a layer lost for every frame filled the card's memory in a long export)"""
+        if not gpu.enabled:
+            self.skipTest("no graphics context")
+        for name, (tracks, _needed) in self.cases().items():
+            with self.subTest(name):
+                p, made = self.made(tracks), []
+                real = glrender.Layer.__init__
+                r = glrender.make(renderexport._Video(FPS, W, H))
+                if not isinstance(r, glrender.GLRenderer):
+                    self.skipTest("no graphics context")
+                r.video_frame.readers.lean = True
+                try:
+                    with mock.patch.object(glrender.Layer, "__init__", lambda lay, *a: (made.append(1), real(lay, *a))[1]), upright.must_read():
+                        for f in (7, 8, 9):
+                            r.render(p, f, W, H, alpha=True)
+                        n = len(made)
+                        for f in (5, 6, 7, 8, 9):
+                            r.render(p, f, W, H, alpha=True)
+                    self.assertEqual(len(made), n)
+                finally:
+                    r.video_frame.close()
+                    r.close()
+
+    def test_a_picture_of_one_moment(self):
+        """still() and svg_still(): as in a film when strict, and as it was when not (KiaseDesign, thumbnails)."""
+        p = self.made([track("t", shape("s", fill_type="image", fill_image=self.bad)), track("n", dict(clip("a", self.good), effects=[graph(picture(self.bad))]))])
+        for strict in (True, False):
+            with self.subTest(strict):
+                renderexport.still(p, 0, (W, H), f"{self.tmp}/o.png", strict=strict)
+                a = np.asarray(Image.open(f"{self.tmp}/o.png").convert("RGBA"))
+                self.assertEqual(tuple(a[H // 2, W // 2]) == (0, 200, 0, 255), strict)
+        errors, _notes = renderexport.svg_still(p, 0, f"{self.tmp}/o.svg", strict=True)
+        self.assertEqual(errors, ["讀不到畫面：bad.png"])
+        with open(f"{self.tmp}/o.svg", encoding="utf-8") as fh:
+            self.assertNotIn("<path", fh.read())
+        only = self.made([track("t", shape("s", fill_type="image", fill_image=self.bad))])
+        self.assertEqual(renderexport.svg_still(only, 0, f"{self.tmp}/o.svg", strict=True)[0], ["讀不到畫面：bad.png"])
+        unread.do_without(p, unread.unreadable(unread.uses(p, FPS, 0, 0)))
+        self.assertEqual(renderexport.still(p, 0, (W, H), f"{self.tmp}/o.png", strict=True), [])
 
 
 class Looking(Folder):

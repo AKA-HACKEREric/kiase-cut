@@ -12,12 +12,15 @@ A picture's name, as the renderers pass it round and keep what they made of it b
 with a mark, for the picture as it is stored. A video's name has another mark (named(path, fields=True)) where the clip has
 不去交錯 on: its pictures come as the file has them, an interlaced one's with both fields in them (videoreader.info)."""
 import concurrent.futures
+import contextlib
 import json
 import math
 import os
 import re
 import sys
 import threading
+
+from .i18n import tr
 
 MIRROR = 360
 AS_STORED = "\0as stored"
@@ -88,13 +91,37 @@ def was_read(path):
     return was is not None and was == stamp(path)
 
 
-unread = set()                       # the files that could not be read when a drawing or the sound asked for them last (renderexport.py says so)
+class NotRead(RuntimeError):
+    """What a clip is drawn from could not be read, in an export (must_read): nothing of the clip is drawn (Renderer.missed)."""
+
+    def __init__(self, name, why=None):
+        super().__init__(why or tr("讀不到畫面：{v}").format(v=os.path.basename(path_of(name))))
+        self.path = path_of(name)
 
 
-def noted(name, got):
-    """got, what was read of a file (nothing: it could not be), after taking that down in `unread`."""
-    (unread.discard if got else unread.add)(path_of(name))
-    return got
+_must = threading.local()
+
+
+@contextlib.contextmanager
+def must_read():
+    """While this lasts, on this thread, a file that cannot be read is a NotRead - not the magenta, the plain colour or the picture without its
+    effect that the preview shows for it."""
+    was, _must.on = strict(), True
+    try:
+        yield
+    finally:
+        _must.on = was
+
+
+def strict():
+    return getattr(_must, "on", False)
+
+
+def got(name, read):
+    """read: what was read of file `name` (nothing: it could not be) - or NotRead (must_read)."""
+    if not read and strict():
+        raise NotRead(name)
+    return read
 
 
 def load_big(name, to=None):

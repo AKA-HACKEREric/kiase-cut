@@ -13,7 +13,7 @@ import subprocess
 
 import numpy as np
 
-from . import dsp, upright
+from . import dsp
 
 RATE = dsp.RATE
 MAX_S = 10.0
@@ -25,6 +25,7 @@ BUILTIN = (("小房間", {"decay": 0.6, "room": 0.8, "damp": 9000.0}),
 CHOICES = [name for name, _ in BUILTIN] + ["自己的檔案"]
 FILE_CHOICE = len(BUILTIN)
 _made = {}                      # built-in number -> its impulse
+unread = set()                  # the files of those that could not be read when the sound was made (renderexport.py says so)
 _read = {}                      # (path, size, mtime) -> its impulse (a few kept)
 
 
@@ -94,6 +95,6 @@ def prepare(proc, entry, choice):
     except IrError:
         pass
     if want is not None and want[0] == "file":
-        upright.noted(want[1], len(data) > 0)
+        (unread.discard if len(data) else unread.add)(want[1])
     proc.load(data)
     proc.impulse = want
