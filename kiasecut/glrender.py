@@ -1778,7 +1778,7 @@ class GLRenderer(render.Renderer):
                     gl.matte = matte and matte[0].tex
                     gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners)
             elif effects and (room := render.room_round(effects, t, world, disp, tgt.w, tgt.h, kind == "group")):
-                # (an effect that reads the clip from elsewhere: it is given what lies off the picture too)
+                # (an effect that flips the clip: it is given what lies off the picture too)
                 frame, self.frame = self.frame, render.framed_in(self.frame, tgt.w, tgt.h, room)
                 lay = out = cut = None
                 try:

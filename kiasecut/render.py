@@ -415,42 +415,41 @@ def frame_in(frame, w, h, reach, vis, s):
         QRectF((own.left() - vis.left()) * s, (own.top() - vis.top()) * s, own.width() * s, own.height() * s)
 
 
+ROOM = 4                              # a picture with room round it (room_round) is at most this many times the px of the one without,
+ROOM_SIDE = 8192                      # ... no longer than this (textures of a tablet), nor more px than this in all
+ROOM_PX = 36_000_000
+ROOM_STEPS = 24                       # each side's room is a whole number of these parts of the picture's height: a clip that turns or grows
+#                                       keeps the size of its layers for some frames
+
+
 def room_round(effects, t, wt, disp, w, h, gathers=False):
     """How many px (left, top, right, bottom) more than the w x h px picture of a clip its effects need to be given, or None: an
-    effect that reads the clip from another place on it (a flip, a turn, a shake) brings in what lies off the picture, and got
-    the picture's last px there instead - bars drawn out of a ring that was turned and flipped. effects: the clip's, at its time
-    t; wt: from its space (centre origin) to the picture; disp: its size there; gathers: a group, whose clips may lie outside
-    disp. First what a flip about the clip's middle brings in, then as much of the clip as LIVE_LAYER_PX has room for. None too
-    when an effect cannot tell the frame from the picture (framed())."""
+    effect that flips the clip (nodegraph.FLIPS) brings in what lies off the picture, and got the picture's last px there
+    instead - bars drawn out of a ring that was turned and flipped. effects: the clip's, at its time t; wt: from its space (centre
+    origin) to the picture; disp: its size there; gathers: a group, whose clips may lie outside disp. None too when an effect
+    cannot tell the frame from the picture (framed()), or when it would be too much (ROOM...: the same clip at any size of the
+    picture, but for the last two)."""
     on = [e for e in effects if project.effect_on(e, t) and e.get("filter") not in project.PLACE_FILTERS]
-    if not any(nodegraph.reads_elsewhere(e) for e in on) or not all(nodegraph.minds_frame(e) for e in on):
+    ways = {way for e in on for way in nodegraph.flips(e, t)}
+    if not ways or not all(nodegraph.minds_frame(e) for e in on):
         return None
     inv, ok = wt.inverted()
     if not ok or not wt.isAffine():
         return None
-    dev, box = QRectF(0, 0, w, h), QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1])
-    near = QRectF(dev)
-    seen = inv.map(QPolygonF(dev))
-    for fx_, fy_ in ((-1, 1), (1, -1), (-1, -1)):
-        part = QTransform.fromScale(fx_, fy_).map(seen)
+    dev = QRectF(0, 0, w, h)
+    seen, box = inv.map(QPolygonF(dev)), QPolygonF(QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1]))
+    for across, down in ways:
+        part = QTransform.fromScale(across, down).map(seen)
         if not gathers:
-            part = part.intersected(QPolygonF(box))
+            part = part.intersected(box)
         if not part.isEmpty():
-            near = near.united(wt.map(part).boundingRect())
-    all_ = near.united(wt.mapRect(box))
-
-    def sides(r):
-        return [max(0, math.ceil(v - 0.01)) for v in (-r.left(), -r.top(), r.right() - w, r.bottom() - h)]
-
-    def fits(s):
-        return (w + s[0] + s[2]) * (h + s[1] + s[3]) <= max(LIVE_LAYER_PX, w * h)
-
-    base, more = sides(near), sides(all_)
-    if not fits(base):
-        base, more = [0, 0, 0, 0], base
-    share = next(n for n in range(16, -1, -1) if n == 0 or fits([b + (m - b) * n // 16 for b, m in zip(base, more)]))
-    out = [b + (m - b) * share // 16 for b, m in zip(base, more)]
-    return tuple(out) if any(out) else None
+            dev = dev.united(wt.map(part).boundingRect())
+    step = max(1, round(h / ROOM_STEPS))
+    room = tuple(max(0, math.ceil((v - 0.01) / step)) * step for v in (-dev.left(), -dev.top(), dev.right() - w, dev.bottom() - h))
+    W, H = w + room[0] + room[2], h + room[1] + room[3]
+    if not any(room) or W * H > min(ROOM * w * h, ROOM_PX) or max(W, H) > ROOM_SIDE:
+        return None
+    return room
 
 
 def framed_in(frame, w, h, room):

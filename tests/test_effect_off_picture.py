@@ -1,6 +1,7 @@
 """An effect that shows parts of a clip in another place than they are (a flip, a turn, a shake) is given what of the clip lies off
 the picture too (render.room_round): a ring turned and flipped came out with bars drawn from the picture's edge. Both renderers."""
 import copy
+import gc
 import os
 import shutil
 import sys
@@ -115,6 +116,34 @@ class OffPictureTests(unittest.TestCase):
             return self.group(inside, rotation=30.0)
         self.same_as_flipped(make)
 
+    def test_a_very_wide_clip_is_still_there(self):
+        """More room than a texture can have: the clip is drawn, as without."""
+        for r in [render.Renderer()] + ([glrender.GLRenderer()] if HAVE_GL else []):
+            for x in (0.0, 20.0):
+                with self.subTest(renderer=type(r).__name__, x=x):
+                    c = self.arcs(scale=1.0, scale_y=1.0, x=x)
+                    c["transform"]["scale"] = 90.0
+                    c["effects"] = [flip()]
+                    r.render(self.view(c), 0, W, H)
+                    self.assertFalse(r.errors)
+
+    def test_what_was_dropped_is_freed_past_what_was_released(self):
+        """fx.sweep went no further than the first object already released: the rest stayed on the card, more with each frame."""
+        ctx = fx.Engine().ctx
+        if not hasattr(ctx, "_objects"):
+            self.skipTest("not moderngl")
+        with ctx:
+            fx.sweep(ctx)
+            for released in (True, False, False):
+                tex = ctx.texture((8, 8), 4)
+                if released:
+                    tex.release()
+                del tex
+            gc.collect()
+            self.assertGreaterEqual(len(ctx._objects), 2)
+            fx.sweep(ctx)
+            self.assertEqual(len(ctx._objects), 0)
+
     def test_after_a_node_graph(self):
         """A node graph before the flip works on the bigger picture the same."""
         graph = {"nodes": {"input": {"type": "input", "x": 0, "y": 0}, "output": {"type": "output", "x": 9, "y": 0},
@@ -145,11 +174,29 @@ class RoomTests(unittest.TestCase):
                 self.assertIsNone(render.room_round(effects, 0, wt, whole, W, H, group))
 
     def test_the_picture_has_a_limit(self):
-        for turn, scale in ((30, 1), (45, 1), (10, 12)):
-            for w, h in ((3840, 2160), (7680, 4320)):
-                with self.subTest(turn=turn, scale=scale, w=w):
-                    room = render.room_round([flip()], 0, self.middle(turn, scale, w, h), (w, h), w, h, True) or (0, 0, 0, 0)
-                    self.assertLessEqual((w + room[0] + room[2]) * (h + room[1] + room[3]), max(render.LIVE_LAYER_PX, w * h))
+        for turn, scale, x in ((30, 1, 0), (45, 1, 0), (10, 12, 0), (0, 60, 20)):
+            for w, h in ((320, 180), (3840, 2160), (7680, 4320)):
+                with self.subTest(turn=turn, scale=scale, x=x, w=w):
+                    wt = self.middle(turn, scale, w, h) * QTransform.fromTranslate(x * w, 0)
+                    room = render.room_round([flip()], 0, wt, (w, h), w, h, True)
+                    if room:
+                        W2, H2 = w + room[0] + room[2], h + room[1] + room[3]
+                        self.assertLessEqual(W2 * H2, min(render.ROOM * w * h, render.ROOM_PX))
+                        self.assertLessEqual(max(W2, H2), render.ROOM_SIDE)
+
+    def test_the_same_part_of_the_clip_at_any_size_of_the_picture(self):
+        """The preview and an export four times its size bring in as much."""
+        small, big = (render.room_round([flip()], 0, self.middle(35, 1.5, w, h), (w, h), w, h, True) for w, h in ((960, 540), (3840, 2160)))
+        self.assertTrue(small and big)
+        for a, b in zip(small, big):
+            self.assertAlmostEqual(a * 4, b, delta=2 * 2160 / render.ROOM_STEPS)
+
+    def test_only_the_way_it_is_flipped(self):
+        wt = self.middle(0) * QTransform.fromTranslate(60, 30)
+        across = render.room_round([flip()], 0, wt, (W, H), W, H, True)
+        down = render.room_round([flip(params={"flip_x": False, "flip_y": True})], 0, wt, (W, H), W, H, True)
+        self.assertEqual((across[1], across[3], down[0], down[2]), (0, 0, 0, 0))
+        self.assertIsNone(render.room_round([flip(params={"flip_x": False})], 0, wt, (W, H), W, H, True))
 
 
 if __name__ == "__main__":

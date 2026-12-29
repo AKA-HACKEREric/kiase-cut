@@ -481,10 +481,18 @@ def _filters_of(e):
     return [fx.for_node(n) for n in ((e.get("graph") or {}).get("nodes") or {}).values() if n["type"] == FILTER]
 
 
-def reads_elsewhere(e):
-    """Whether effect e shows parts of the clip in another place than they are (a flip, a turn, a shake): what lies off the
-    picture comes into it."""
-    return any(d.ref not in NO_MARGIN and ("frame_uv" in (d.code or "") or d.ref in ["builtin:" + f for f in GEOMETRY_FILTERS]) for d in _filters_of(e))
+FLIPS = ("builtin:mirror", "builtin:kaleidoscope")            # (round the clip's own middle: frame_uv)
+
+
+def flips(e, t):
+    """The ways (across, down: -1 flipped) effect e shows the clip on its other side at clip time t: what lies off the picture
+    comes into it (render.room_round). Those of 鏡像 by its ticks; every way for the others and in a node graph."""
+    if e.get("filter") == FLIPS[0]:
+        d, params = fx.get(FLIPS[0]), e.get("params") or {}
+        on = {p.name for p in d.params if fx.uniform_value(p, params.get(p.name), t)}
+        across, down = bool(on & {"flip_x", "sym_x"}), bool(on & {"flip_y", "sym_y"})
+        return {way for way, need in (((-1, 1), across), ((1, -1), down), ((-1, -1), across and down)) if need}
+    return {(-1, 1), (1, -1), (-1, -1)} if any(d.ref in FLIPS for d in _filters_of(e)) else set()
 
 
 def minds_frame(e):
