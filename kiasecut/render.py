@@ -1857,6 +1857,10 @@ class Renderer:
         self.missing = frozenset(view.get("missing") or ())
         self.canvas_h = view.get("height") or 1080          # (a text node's size is in px of a 1080-high canvas, as a text clip's)
 
+    def lost(self, m):
+        """Whether the file of media m is known not to be there. In an export not of a picture given to a component: its clip is empty then."""
+        return m["path"] in self.missing and not m.get("given")
+
     def lost_picture(self, w, h):
         """What the preview and an export show for a picture or video whose file is not there:
         the picture drawn for it (LOST_PICTURE), whole, on black where the shapes differ,
@@ -2641,7 +2645,7 @@ class Renderer:
                 rect = livepicture.fitted(rect, pic)
                 if pic.width() > 1.5 * tw:           # (the painter blends only the pixels next to each other)
                     pic = pic.scaled(max(1, round(rect.width() / bw * tw)), max(1, round(rect.height() / bh * th)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-            elif m["path"] in self.missing:      # (its file is not there)
+            elif self.lost(m):                   # (its file is not there)
                 pic = self.lost_picture(tw, th)
             elif kind == "image":
                 pl = c.get("place") or {}

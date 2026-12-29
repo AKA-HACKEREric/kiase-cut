@@ -228,6 +228,20 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"找不到：\n  {bad}", text)
 
     @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
+    def test_a_picture_given_to_a_component_that_is_gone(self):
+        """Said before anything is drawn; without it the clip is empty, not a picture that says so nor the component's own."""
+        gone = os.path.join(self.dir, "gone.png").replace("\\", "/")
+        self.component(gone)
+        self.picture("bad.png")                              # (the component's own is whole here)
+        code, text = self.render("seq", "-f", "png_seq")
+        self.assertEqual(code, 1, text)
+        self.assertIn(f"找不到：\n  {gone}", text)
+        self.assertNotIn("%", text, "it was drawn first")
+        code, text = self.render("seq", "-f", "png_seq", "--allow-errors")
+        self.assertEqual((code, text.count("gone.png")), (0, 1), text)
+        self.assertEqual({px[3] for px in self.corners("seq")[:10]}, {0})
+
+    @unittest.skipUnless(find_ffmpeg(), "no ffmpeg")
     def test_a_video_with_nothing_in_it_but_its_header(self):
         """Found out while it is drawn: what was there stays."""
         path = os.path.join(self.dir, "v.mp4").replace("\\", "/")

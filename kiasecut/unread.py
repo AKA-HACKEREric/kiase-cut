@@ -578,13 +578,13 @@ def _too_big(path, px=WHOLE):
     return (s.width(), s.height()) if w * h * max(bits, 32) / 8 > limit else None
 
 
-def unreadable(found, tick=None):
+def unreadable(found, tick=None, gone=False):
     """Those of the [Use] whose file is there and cannot be read. Each file is looked at once, on threads. tick(done, how many): asked all the
-    while on this one; what it raises ends the looking."""
+    while on this one; what it raises ends the looking. gone: those that are not there as well."""
     def look(path, kind, sizes):
         """{size it is drawn at: () or, of one that is too big, its own size}, where it cannot be read."""
         if not os.path.exists(path):                                 # (asked about before: relink.py - which does not know LUTs)
-            return dict.fromkeys(sizes, ()) if kind == "lut" else {}
+            return dict.fromkeys(sizes, ()) if gone or kind == "lut" else {}
         big = {px: _too_big(path, px or (0, 0)) for px in sizes} if kind == "image" and not svgimage.is_svg(path) else {}
         if all(big.get(px) for px in sizes):
             return big

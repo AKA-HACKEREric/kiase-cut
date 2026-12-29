@@ -18,7 +18,7 @@ from . import closedwindows
 from .export_dialog import ExportDialog, ExportProgress, InputLock, QUALITY
 from .still_dialog import StillDialog
 from .timeline import clock_code, US
-from .unread_dialog import UnreadFiles, UnreadStills
+from .unread_dialog import SHOWN, UnreadFiles, UnreadStills
 from .window_common import BLANK_PREFIX, EXPORT_PICTURE_S
 
 
@@ -68,11 +68,12 @@ class ExportWindow:
     def export_despite_missing(self):
         """Before an export: with clips whose files are not there, whether to go on without them."""
         self.recheck_missing()
-        n = len(relink.broken(self.proj, self.gone)[0])
+        n, names = len(relink.broken(self.proj, self.gone)[0]), sorted(self.gone)
         if not n:
             return True
         box = QMessageBox(QMessageBox.Warning, tr("素材找不到"),
-                          tr("有 {n} 個片段的素材找不到，匯出的影片裡它們的畫面會是「找不到素材」的圖，聲音會缺少。").format(n=n), parent=self)
+                          tr("有 {n} 個片段的素材找不到，匯出的影片裡它們的畫面會是「找不到素材」的圖，聲音會缺少。").format(n=n)
+                          + "\n\n" + "\n".join(names[:SHOWN]) + ("\n…" if len(names) > SHOWN else ""), parent=self)
         find = box.addButton(tr("重新連結素材…"), QMessageBox.AcceptRole)
         anyway = box.addButton(tr("照樣匯出"), QMessageBox.DestructiveRole)
         box.addButton(tr("取消"), QMessageBox.RejectRole)

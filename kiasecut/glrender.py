@@ -1600,7 +1600,7 @@ class GLRenderer(render.Renderer):
             elif c.get("obs"):                       # what OBS shows now (livepicture.py)
                 tex, straight, pic = gl.live_texture(c, tw)
                 rect = livepicture.fitted(rect, pic)
-            elif m["path"] in self.missing:          # (its file is not there)
+            elif self.lost(m):                       # (its file is not there)
                 pic = self.lost_picture(tw, th)
                 tex, straight = gl.picture(pic, mipmap=True)
                 made_of = pic.cacheKey()

@@ -130,7 +130,7 @@ class UnreadStills(UnreadFiles):
         for name, view, t, size in jobs:
             f = round(t * view["fps"] / US)
             needed += [u._replace(track=f"{name} ▸ {u.track}") if name else u for u in unread.uses(view, view["fps"], f, f, True, False, size)]
-        found = unread.unreadable(needed, lambda _i, _n: self.stopped())
+        found = unread.unreadable(needed, lambda _i, _n: self.stopped(), gone=True)        # (a film asks about those first: 素材找不到)
         if not found:
             return []
         if not self.ask(found):

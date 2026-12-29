@@ -22,7 +22,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 import test_upright as files  # noqa: E402
-from kiasecut import build, gpu, project, renderexport, unread, upright  # noqa: E402
+from kiasecut import build, edit, gpu, project, renderexport, unread, upright  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
 from kiasecut.ui import unread_dialog, window_export  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
@@ -255,6 +255,31 @@ class OwnRenderer(Window):
         (kind, _title, text), = self.told
         self.assertEqual((kind, text.count("unseen.png")), ("information", 1))
         self.assertNotIn("畫不出來", text)
+
+    def component(self, path):
+        """A project of one component clip that has picture path put into it."""
+        p = project_of(track("主要", clip("a", self.good, length=2 * S)))
+        inst = edit.make_compound(p, p, ["a"], 0, component=True)
+        pid = edit.add_param(p, inst["compound_id"], "image", "圖", [("a", "source")])["id"]
+        next(c for t in p["tracks"] for c in t["clips"] if c["id"] == inst["id"])["params"] = {pid: path}
+        return p
+
+    def test_a_component_s_picture_that_is_gone(self):
+        """Asked about before a film (素材找不到, which names it) and before a still; the clip is empty then."""
+        gone = f"{self.tmp}/gone.png"
+        press = lambda box: next(b for b in box.buttons() if b.text() in ("照樣匯出", "仍然匯出")).click()
+        self.export(self.component(gone), press, own=True)
+        (title, text, _default, _buttons), = self.asked
+        self.assertEqual(title, "素材找不到")
+        self.assertIn(gone, text)
+        self.assertLess(int(self.film()[5].max()), 20)
+        self.asked.clear()
+        self.told.clear()
+        out = self.still(self.component(gone), press, self.win.export_still)
+        (title, text, _default, _buttons), = self.asked
+        self.assertEqual(title, "有檔案讀不到")
+        self.assertIn(gone, text)
+        self.assertEqual(Image.open(out).convert("RGBA").getpixel((5, 5))[3], 0)
 
     def test_a_still_with_nothing_wrong_on_it(self):
         out = self.still(self.broken(), GO_ON, self.win.export_still)
