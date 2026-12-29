@@ -121,7 +121,7 @@ class WindowTest(unittest.TestCase):
     #   begins by itself: 整理素材庫 and the Library's (watched folders, a click on the window), the autosave, the clock of the time spent
     # Written at once, in the call itself: saving, layouts, settings, sessions, crash reports, assets, edits.
     ON = ("MainThread", "Dummy-", "pictures-ahead", "filter thumbnails", "library thumbnails", "layer thumbnails", "layer videos",
-          "video-stream", "streams-ahead", "scopes", "shader prewarm")         # threads that stay or only read: they write no file
+          "video-stream", "streams-ahead", "scopes", "motion trail", "shader prewarm")         # threads that stay or only read: they write no file
 
     def under_way(self, win):
         """What still goes on that may write a file, in words."""
