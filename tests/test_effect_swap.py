@@ -17,6 +17,7 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
 
 from kiasecut import edit  # noqa: E402
 from kiasecut.ui.effects_panel import EffectsPanel  # noqa: E402
+from kiasecut.ui.path_vfx import PathVfx  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 from kiasecut.ui.vfx_panel import FX_MIME, effect_mime  # noqa: E402
 from test_edit import proj  # noqa: E402
@@ -119,6 +120,7 @@ class EffectSwapTests(unittest.TestCase):
         status = types.SimpleNamespace(showMessage=lambda *a: None)
         host = types.SimpleNamespace(container=lambda: p, apply=lambda _name, fn, *a: fn(p, *a),
                                      statusBar=lambda: status)
+        host.path_vfx = PathVfx(host)
         host.fx_each = MainWindow.fx_each.__get__(host)
         host.fx_targets = MainWindow.fx_targets.__get__(host)
         MainWindow.effect_swapped(host, ["c1", "c2"], self.eid, LENS)

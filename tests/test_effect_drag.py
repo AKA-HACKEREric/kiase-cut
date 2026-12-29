@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import edit  # noqa: E402
 from kiasecut.ui.effects_panel import EffectsPanel  # noqa: E402
+from kiasecut.ui.path_vfx import PathVfx  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 from kiasecut.ui.vfx_panel import FX_MIME, dropped_fx, effect_mime  # noqa: E402
 from test_edit import S, proj  # noqa: E402
@@ -38,6 +39,7 @@ class EffectDragTests(unittest.TestCase):
     def host(self):
         p = self.p
         h = types.SimpleNamespace(container=lambda: p, apply=lambda _name, fn, *a: fn(p, *a))
+        h.path_vfx = PathVfx(h)
         h.fx_each = MainWindow.fx_each.__get__(h)
         h.fx_targets = MainWindow.fx_targets.__get__(h)
         return h
