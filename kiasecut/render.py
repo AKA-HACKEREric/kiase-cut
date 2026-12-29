@@ -45,7 +45,7 @@ import threading
 import numpy as np
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QPainter, QPainterPath, QTransform
+from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QPainter, QPainterPath, QPolygonF, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
 from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, layoutrun, layoutslide, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, upright, vector, viz
@@ -413,6 +413,50 @@ def frame_in(frame, w, h, reach, vis, s):
         return None
     return (max(1, math.ceil(vis.width() * s)), max(1, math.ceil(vis.height() * s))), \
         QRectF((own.left() - vis.left()) * s, (own.top() - vis.top()) * s, own.width() * s, own.height() * s)
+
+
+def room_round(effects, t, wt, disp, w, h, gathers=False):
+    """How many px (left, top, right, bottom) more than the w x h px picture of a clip its effects need to be given, or None: an
+    effect that reads the clip from another place on it (a flip, a turn, a shake) brings in what lies off the picture, and got
+    the picture's last px there instead - bars drawn out of a ring that was turned and flipped. effects: the clip's, at its time
+    t; wt: from its space (centre origin) to the picture; disp: its size there; gathers: a group, whose clips may lie outside
+    disp. First what a flip about the clip's middle brings in, then as much of the clip as LIVE_LAYER_PX has room for. None too
+    when an effect cannot tell the frame from the picture (framed())."""
+    on = [e for e in effects if project.effect_on(e, t) and e.get("filter") not in project.PLACE_FILTERS]
+    if not any(nodegraph.reads_elsewhere(e) for e in on) or not all(nodegraph.minds_frame(e) for e in on):
+        return None
+    inv, ok = wt.inverted()
+    if not ok or not wt.isAffine():
+        return None
+    dev, box = QRectF(0, 0, w, h), QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1])
+    near = QRectF(dev)
+    seen = inv.map(QPolygonF(dev))
+    for fx_, fy_ in ((-1, 1), (1, -1), (-1, -1)):
+        part = QTransform.fromScale(fx_, fy_).map(seen)
+        if not gathers:
+            part = part.intersected(QPolygonF(box))
+        if not part.isEmpty():
+            near = near.united(wt.map(part).boundingRect())
+    all_ = near.united(wt.mapRect(box))
+
+    def sides(r):
+        return [max(0, math.ceil(v - 0.01)) for v in (-r.left(), -r.top(), r.right() - w, r.bottom() - h)]
+
+    def fits(s):
+        return (w + s[0] + s[2]) * (h + s[1] + s[3]) <= max(LIVE_LAYER_PX, w * h)
+
+    base, more = sides(near), sides(all_)
+    if not fits(base):
+        base, more = [0, 0, 0, 0], base
+    share = next(n for n in range(16, -1, -1) if n == 0 or fits([b + (m - b) * n // 16 for b, m in zip(base, more)]))
+    out = [b + (m - b) * share // 16 for b, m in zip(base, more)]
+    return tuple(out) if any(out) else None
+
+
+def framed_in(frame, w, h, room):
+    """Renderer.frame of a w x h px picture given room round it (room_round): where its frame - frame, or all of it - is then."""
+    at = frame[1] if frame is not None and frame[0] == (w, h) else QRectF(0, 0, w, h)
+    return (w + room[0] + room[2], h + room[1] + room[3]), at.translated(room[0], room[1])
 
 
 def pivot_choice(name):
@@ -3068,20 +3112,29 @@ class Renderer:
         dev = q.device()
         W, H = dev.width(), dev.height()
         wt = q.worldTransform()
-        layer = QImage(W, H, QImage.Format_ARGB32_Premultiplied)
-        layer.fill(Qt.transparent)
-        lp = QPainter(layer)
+        effects = project.visual_effects(c, True)
+        room = room_round(effects, t, wt, disp, W, H, c["type"] == "group")
+        frame = self.frame
+        if room:
+            self.frame = framed_in(frame, W, H, room)
+            wt = wt * QTransform.fromTranslate(room[0], room[1])
+            W, H = self.frame[0]
         try:
-            lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-            lp.setTransform(wt)
-            plain(lp)
+            layer = QImage(W, H, QImage.Format_ARGB32_Premultiplied)
+            layer.fill(Qt.transparent)
+            lp = QPainter(layer)
+            try:
+                lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+                lp.setTransform(wt)
+                plain(lp)
+            finally:
+                lp.end()
+            layer = self.run_effects(effects, layer, t, c["duration_us"], fps, wt, disp, unit, c["start_us"])
         finally:
-            lp.end()
-        layer = self.run_effects(project.visual_effects(c, True), layer, t, c["duration_us"], fps, wt, disp, unit,
-                                 c["start_us"])
+            self.frame = frame
         q.save()
         q.resetTransform()
-        q.drawImage(0, 0, layer)
+        q.drawImage(-room[0] if room else 0, -room[1] if room else 0, layer)
         q.restore()
 
     def draw_filter_clip(self, p, c, W, H, fps, t_us, px_per_unit, below=None):

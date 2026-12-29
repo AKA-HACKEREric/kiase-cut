@@ -474,6 +474,26 @@ def takes_frame(graph):
         return False
 
 
+def _filters_of(e):
+    """The filters effect e runs: its own, or those of its node graph."""
+    if e.get("filter") != fx.GRAPH:
+        return [fx.get(e["filter"])]
+    return [fx.for_node(n) for n in ((e.get("graph") or {}).get("nodes") or {}).values() if n["type"] == FILTER]
+
+
+def reads_elsewhere(e):
+    """Whether effect e shows parts of the clip in another place than they are (a flip, a turn, a shake): what lies off the
+    picture comes into it."""
+    return any(d.ref not in NO_MARGIN and ("frame_uv" in (d.code or "") or d.ref in ["builtin:" + f for f in GEOMETRY_FILTERS]) for d in _filters_of(e))
+
+
+def minds_frame(e):
+    """Whether effect e can work on a picture whose frame is only a part of it (render.framed)."""
+    if e.get("filter") == fx.GRAPH:
+        return takes_frame(e.get("graph") or {})
+    return e.get("filter") != "builtin:ai_denoise" and not fx.by_place(fx.get(e["filter"]))
+
+
 def overscan_fraction(graph, setting="auto", params=None):
     """The margin (a fraction of the frame, on each side) a node effect's graph is worked out with: its 延伸範圍 setting (a number of
     %, or "auto": 50 % when the graph has a node that moves the picture and none that cannot work with a margin)."""
