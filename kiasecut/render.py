@@ -48,7 +48,7 @@ from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QPainter, QPainterPath, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
-from . import assets, camera, components, curves, dashes, fonts, fx, fxreach, ghosts, layoutrun, layoutslide, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, upright, vector, viz
+from . import assets, camera, components, curves, dashes, fonts, fx, fxreach, ghosts, layoutrun, layoutslide, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, slices, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, upright, vector, viz
 from .i18n import tr
 
 US = 1_000_000
@@ -927,6 +927,9 @@ class Renderer:
                                   num("end_size", num("size", 100.0)))
         if op == "pathfinder":
             return vector.pathfinder(layers, dict(vector.PATHFINDERS).get(val("how", nodegraph.PATHFINDERS[0]), "divide"))
+        if op == "slice":
+            return slices.sliced(layers, val("how", slices.CUTS[0]), num("density", 50.0), num("smallest", 40.0), num("biggest", 160.0), num("seed", 0),
+                                 num("curve", 100.0))
         if op == "movepoints":
             off = val("offset", [0.0, 0.0])
             return vector.moved_points(layers, float(off[0]), float(off[1]), num("amount", 0.0), num("size", 80.0), num("seed", 0), num("phase", 0.0),
@@ -1288,6 +1291,14 @@ class Renderer:
                 if op == "morph":
                     return vector.morphed(a, b, float(val("amount", 50.0)))
                 return vector.blended(a, b, int(round(float(val("steps", 5)))), bool(val("ends", True)), float(val("ease", 0.0)))
+            if op == "carry":
+                val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
+                num = lambda name, d: float(val(name, d))
+                socks = nodegraph.vecop_sockets(node)
+                parts, where = (self.vector_layers(e, graph, links[sk], t, disp, fps, seen) if sk in links else [] for sk in socks[:2])
+                return slices.moved(parts, where, val("way", slices.WAYS[0]), num("angle", 90.0), num("distance", 60.0), num("progress", 100.0),
+                                    num("width", 200.0), num("soft", 50.0), bool(val("follow", True)), num("turn", 0.0), num("scale", 100.0),
+                                    num("opacity", 100.0), num("uneven", 0.0), num("seed", 0))
             if op == "tile":
                 val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
                 pick = lambda name, choices: dict(choices).get(val(name, choices[0][0]), choices[0][1])

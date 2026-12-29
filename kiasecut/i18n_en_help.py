@@ -149,6 +149,8 @@ TEXTS = {
     "路徑：取路徑自己的點（線和曲線的起點、終點），每個點畫成一個圓點。": "Path: takes the path's own points (where its lines and curves start and end), each drawn as a dot.",
     "路徑：改一個矢量的填色、外框色、外框寬、轉角、外框位置、線條端點和線型。": "Path: changes the fill, outline colour, outline width, corner, outline position, line ends and line style of a vector.",
     "路徑：把輪廓往外放大或往內縮小一個距離。": "Path: grows every outline outwards or shrinks it inwards by a distance.",
+    "路徑：把形狀、文字或圖片隨機切成大小不一的碎片。": "Path: cuts shapes, texts or pictures into random pieces of different sizes.",
+    "路徑：移動線蓋到的碎片（或圖片亮的地方的碎片）：沿著線、往一個方向、推開或吸過去。": "Path: moves the pieces under a line (or where a picture is bright): along it, one way, off it or onto it.",
     "路徑：把圖案一塊接一塊鋪滿一個範圍：方格、磚塊、六角或三角（Illustrator 的圖樣）。": "Path: lays a pattern side by side over an area: a grid, bricks, hexagons or triangles (Illustrator's patterns).",
     "路徑：把輪廓的外框變成一個有填色的形狀。": "Path: turns the outline's stroke into a filled shape.",
     "路徑：把輪廓的轉角磨成圓角。": "Path: rounds off the corners of every outline.",

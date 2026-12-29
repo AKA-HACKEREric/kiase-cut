@@ -122,6 +122,8 @@ SPECIAL = {
     (ng.SOURCE, "vector", "arrow"): N_("路徑：在開放的線兩端加上箭頭；接在修剪路徑後面就是自己畫出來的箭頭。"),
     (ng.SOURCE, "vector", "spiral"): N_("路徑：畫一條從中間往外繞的螺旋線。"),
     (ng.SOURCE, "vector", "pathfinder"): N_("路徑：照疊起來的樣子把形狀切開或合起來：切成每一塊、剪除後方、合併同色、裁切、減去後方、減去前方、全部合成一個（Illustrator 的路徑管理員）。"),
+    (ng.SOURCE, "vector", "slice"): N_("路徑：把形狀、文字或圖片隨機切成大小不一的碎片。"),
+    (ng.SOURCE, "vector", "carry"): N_("路徑：移動線蓋到的碎片（或圖片亮的地方的碎片）：沿著線、往一個方向、推開或吸過去。"),
     (ng.SOURCE, "vector", "stagger"): N_("路徑：把輪廓拆成一個字、一個詞或一行，讓它們一個接一個從起點的位置、角度、大小、透明度動到定位。"),
     (ng.SOURCE, "vector", "twist"): N_("路徑：以中心為軸把輪廓扭轉，越靠近中心轉得越多，到範圍邊緣不轉。"),
     (ng.SOURCE, "vector", "bulge"): N_("路徑：像 Illustrator 的縮攏與膨脹，膨脹是點往中心縮、曲線往外鼓，捏縮相反。"),

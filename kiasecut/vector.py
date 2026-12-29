@@ -27,8 +27,9 @@ class Layer:
     """One outline with its paint. fill / stroke: (r, g, b, a) in 0..1, a QBrush (a gradient or a picture, in the outline's own
     coordinates: it is turned and moved with it) or None; width px; join "miter" | "round" | "bevel";
     align "center" | "inside" | "outside" (which side of the outline the stroke is on); dash: dashes.Dash or None (solid);
-    cap "butt" | "round" | "square": the ends of its open outlines (線條端點; dashes have their own); anchor: the 錨點 of the object it came from (a QPointF, moved with the layer) or None."""
-    __slots__ = ("path", "fill", "stroke", "width", "join", "align", "dash", "points", "anchor", "cap")
+    cap "butt" | "round" | "square": the ends of its open outlines (線條端點; dashes have their own); anchor: the 錨點 of the object it came from (a QPointF, moved with the layer) or None;
+    piece: slices.Piece of what 隨機切片 cut, or None; alpha: how much of it shows (0 - 1), whatever its paint is."""
+    __slots__ = ("path", "fill", "stroke", "width", "join", "align", "dash", "points", "anchor", "cap", "piece", "alpha")
 
     def __init__(self, path, fill=(1.0, 1.0, 1.0, 1.0), stroke=None, width=0.0, join="miter", align="center", dash=None, points=None,
                  anchor=None, cap="butt"):
@@ -37,17 +38,23 @@ class Layer:
         self.points = points            # [(x, y, direction °, 0 - 1 along its outline)] a layer of 沿路徑取點 knows where its points are
         self.anchor = anchor
         self.cap = cap
+        self.piece = None
+        self.alpha = 1.0
 
     def mapped(self, tf):
         """The layer moved / turned / scaled by QTransform tf (the stroke's width follows a scale)."""
         k = math.sqrt(abs(tf.determinant()))
         moved = lambda c: _brush_moved(c, tf)
-        return Layer(tf.map(self.path), moved(self.fill), moved(self.stroke), self.width * k, self.join, self.align,
+        out = Layer(tf.map(self.path), moved(self.fill), moved(self.stroke), self.width * k, self.join, self.align,
                      self.dash and self.dash.scaled(k), self.points and [_point_mapped(tf, *pt) for pt in self.points],
                      None if self.anchor is None else tf.map(self.anchor), self.cap)
+        out.piece, out.alpha = self.piece and self.piece.mapped(tf), self.alpha
+        return out
 
     def styled(self, path):
-        return Layer(path, self.fill, self.stroke, self.width, self.join, self.align, self.dash, anchor=self.anchor, cap=self.cap)
+        out = Layer(path, self.fill, self.stroke, self.width, self.join, self.align, self.dash, anchor=self.anchor, cap=self.cap)
+        out.piece, out.alpha = self.piece and self.piece.reshaped(), self.alpha
+        return out
 
     def reshaped(self, path):
         """styled(path) for a change that leaves the points of 沿路徑取點 where they are (their dots rounded, grown...)."""
@@ -1986,7 +1993,8 @@ def signature(layers):
     h = hashlib.sha1()
     for l in layers:
         p = l.path
-        h.update(repr((_paint_key(l.fill), _paint_key(l.stroke), round(l.width, 3), l.join, l.align, l.cap, l.dash and l.dash.key(), p.fillRule() == Qt.WindingFill, p.elementCount())).encode())
+        h.update(repr((_paint_key(l.fill), _paint_key(l.stroke), round(l.width, 3), l.join, l.align, l.cap, l.dash and l.dash.key(), p.fillRule() == Qt.WindingFill, p.elementCount(),
+                       round(l.alpha, 5), l.piece and l.piece.key())).encode())
         h.update(_elements(p))
     return h.hexdigest()
 
@@ -2098,6 +2106,8 @@ def paint_of(q, pre, w, h):
 
 def render(layers, w, h, k=1.0):
     """The layers drawn into a w x h picture (ARGB32 premultiplied, transparent): their canvas px, centred on 0, k picture px each."""
+    from . import slices
+    layers = slices.together(layers)
     img = QImage(max(1, w), max(1, h), QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
     p = QPainter(img)
@@ -2106,6 +2116,8 @@ def render(layers, w, h, k=1.0):
         p.translate(w / 2, h / 2)
         p.scale(k, k)
         for l in layers:
+            p.setOpacity(l.alpha)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, l.piece is not None)      # (a piece of a picture, turned: no steps in it)
             if l.fill:
                 p.fillPath(l.path, _qcolour(l.fill))
             if l.stroke and l.width > 0:
