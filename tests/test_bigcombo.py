@@ -1,4 +1,5 @@
 """Menus and lists with many entries (ui/bigcombo.py, ui/searchbox.py): a search box over a list with a scroll bar of its own."""
+import gc
 import os
 import sys
 import unittest
@@ -6,9 +7,9 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QComboBox, QMenu  # noqa: E402
+from PySide6.QtWidgets import QApplication, QComboBox, QListWidgetItem, QMainWindow, QMenu  # noqa: E402
 
 from kiasecut import fx, menugroups  # noqa: E402
 from kiasecut.ui import bigcombo, searchbox  # noqa: E402
@@ -65,6 +66,45 @@ class BigComboTests(unittest.TestCase):
         self.assertFalse(box.results.item(0).flags() & Qt.ItemIsEnabled)
 
 
+class NoItemsTests(unittest.TestCase):
+    """What is chosen may open a dialog (選擇字型檔…), and the list is deleted while it is up: no item of it may be held in Python then
+    (it would stand for its address for ever, and the program ended when something made there later was deleted)."""
+
+    def items(self):
+        gc.collect()
+        return sum(isinstance(o, QListWidgetItem) for o in gc.get_objects())
+
+    def test_none_is_held_while_a_choice_is_acted_on(self):
+        for how in ("click", "enter"):
+            for groups in (False, True):
+                if groups and how == "enter":
+                    continue
+                with self.subTest(how=how, groups=groups):
+                    win = QMainWindow()
+                    combo = QComboBox(win)
+                    combo.setGeometry(0, 0, 300, 26)
+                    combo.addItems([f"item {i}" for i in range(40)])
+                    if groups:
+                        combo.setProperty("kcGroups", [("all", [f"item {i}" for i in range(40)])])
+                    bigcombo.watch(combo)
+                    win.resize(600, 900)
+                    win.show()
+                    QTest.qWait(20)
+                    before, seen, picked = self.items(), [], []
+                    combo.activated.connect(lambda i: (picked.append(i), seen.append(self.items())))
+                    QTest.keyClick(combo, Qt.Key_F4)
+                    lst = combo.popup.lists[0] if groups else combo.popup.list
+                    QTest.qWait(20)
+                    if how == "click":
+                        QTest.mouseClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, QPoint(20, lst.sizeHintForRow(0) * 2 + 3))
+                    else:
+                        QTest.keyClick(combo.popup.search, Qt.Key_Down)
+                        QTest.keyClick(combo.popup.search, Qt.Key_Down)
+                        QTest.keyClick(combo.popup.search, Qt.Key_Return)
+                    self.assertEqual((picked, seen), ([2], [before]))
+                    win.close()
+
+
 class GroupTests(unittest.TestCase):
     def test_the_long_node_menus_have_groups_that_hold_every_choice_once(self):
         for ref, name in (("builtin:nodes/math", "op"), ("builtin:nodes/mix", "blend"), ("builtin:nodes/vector_math", "op")):
@@ -88,7 +128,7 @@ class GroupTests(unittest.TestCase):
         pop = c.popup
         self.assertIsInstance(pop, GroupMenu)
         lst = pop.lists[1]
-        lst.itemClicked.emit(lst.item(1))
+        QTest.mouseClick(lst.viewport(), Qt.LeftButton, Qt.NoModifier, lst.visualItemRect(lst.item(1)).center())
         self.assertEqual((c.currentText(), got), ("正片疊底", [c.currentIndex()]))
 
 

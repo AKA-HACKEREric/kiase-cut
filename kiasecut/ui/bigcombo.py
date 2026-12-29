@@ -58,10 +58,10 @@ class Popup(Dropdown):
         self.hover.setSingleShot(True)
         self.hover.setInterval(HOVER_MS)
         self.hover.timeout.connect(self.preview)
-        self.list.itemEntered.connect(self.entered)
-        self.list.itemClicked.connect(self.pick)
+        self.list.entered.connect(self.entered)    # (rows, not items: one held while pick()'s dialog is up outlives the list - searchbox.py)
+        self.list.clicked.connect(lambda index: self.pick(index.row()))
         self.search.textChanged.connect(self.fill)
-        self.search.returnPressed.connect(lambda: self.pick(self.list.currentItem()))
+        self.search.returnPressed.connect(lambda: self.pick(self.list.currentRow()))
         self.search.installEventFilter(self)
         if anchor is None:
             anchor = QRect(combo.mapToGlobal(QPoint(0, 0)), combo.size())
@@ -97,10 +97,14 @@ class Popup(Dropdown):
         if self.rows:
             self.list.setCurrentRow(0)
 
-    def pick(self, item):
-        if item is None or not item.flags() & Qt.ItemIsEnabled:
+    def on(self, row):
+        """Whether the list has that row, and it can be chosen."""
+        return 0 <= row < len(self.rows) and bool(self.list.model().flags(self.list.model().index(row, 0)) & Qt.ItemIsEnabled)
+
+    def pick(self, row):
+        if not self.on(row):
             return
-        i = self.rows[self.list.row(item)]
+        i = self.rows[row]
         self.picked = True
         self.close()
         combo = self.combo
@@ -110,21 +114,21 @@ class Popup(Dropdown):
 
     KEYS = (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape)
 
-    def entered(self, item):
+    def entered(self, index):
         at = QCursor.pos()
         if at == self.mouse_at:                    # (the rows moved under a mouse that did not: the keys scrolled the list - they lead)
             return
         self.mouse_at = at
-        self.list.setCurrentItem(item)
+        self.list.setCurrentIndex(index)
         if getattr(self.combo, "kcPreview", None) is not None:
             self.hover.start()
 
     def preview(self):
         self.hover.stop()
-        show, item = getattr(self.combo, "kcPreview", None), self.list.currentItem()
-        if self.closing or show is None or item is None or not item.flags() & Qt.ItemIsEnabled:
+        show, row = getattr(self.combo, "kcPreview", None), self.list.currentRow()
+        if self.closing or show is None or not self.on(row):
             return
-        i = self.rows[self.list.row(item)]
+        i = self.rows[row]
         if i != self.shown:
             self.previewed, self.shown = True, i
             show(i)

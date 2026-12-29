@@ -48,9 +48,9 @@ class GroupMenu(Dropdown):
                     lst.setCurrentRow(i)
             lst.setFixedWidth(max(lst.sizeHintForColumn(0), head.sizeHint().width()) + 24)
             lst.setFixedHeight(len(names) * lst.sizeHintForRow(0) + 4)
-            lst.itemClicked.connect(lambda item: self.choose(item.text()))
+            lst.clicked.connect(lambda index: self.choose(index.data()))      # (no item is held while the choice is acted on: searchbox.py)
             if preview is not None:
-                lst.itemEntered.connect(self._entered)
+                lst.entered.connect(self._entered)
             col.addWidget(lst)
             col.addStretch(1)
             holder = QWidget()
@@ -64,12 +64,12 @@ class GroupMenu(Dropdown):
         self.close()
         self.pick(name)
 
-    def _entered(self, item):
+    def _entered(self, index):
         at = QCursor.pos()
         if at == self.mouse_at:                    # (opened under a mouse that has not moved yet)
             return
         self.mouse_at = at
-        self.resting = item.text()
+        self.resting = index.data()
         self.hover.start()
 
     def _show(self):
