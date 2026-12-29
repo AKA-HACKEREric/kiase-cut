@@ -1,6 +1,7 @@
 """What a menu in the window (winmenu) borrowed for its rows - a search box and its list of matches - is the menu's again once it closes.
 It was given to the window instead: laid out again while closed (a theme put in use, then anything that asks for its size: a screen reader),
 the menu showed them there, over the menu bar - those of every search made so far, one on the other."""
+import gc
 import os
 import sys
 import unittest
@@ -11,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLineEdit, QListWidget, QMainWindow, QWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QWidget  # noqa: E402
 
 from kiasecut.ui import searchbox, winmenu  # noqa: E402
 
@@ -77,6 +78,45 @@ class GivenBackTest(MenuCase):
         self.open(m)
         self.assertIs(box.search.parentWidget(), winmenu._session.panels[0])
         self.assertTrue(box.search.isVisible())
+
+
+@unittest.skipUnless(winmenu.ENABLED, "the menus in the window are off")
+class ItemsTest(MenuCase):
+    """No match of the list is kept as an item in Python. The list makes and deletes them itself, and PySide is not told: a kept one stands
+    for its address for ever, and the program ended (now and then, long after) when a widget made there later was deleted."""
+
+    def items(self):
+        gc.collect()
+        return [o for o in gc.get_objects() if isinstance(o, QListWidgetItem)]
+
+    def test_a_search_keeps_no_item_of_its_list(self):
+        before = len(self.items())
+        _m, box = self.searched("m")
+        self.assertEqual(box.results.count(), 3)
+        self.assertEqual(len(self.items()), before)
+
+    def test_a_match_is_chosen_by_a_click_and_by_enter(self):
+        for how in ("click", "enter", "down, enter"):
+            with self.subTest(how):
+                _m, box = self.searched("m")
+                picked = []
+                box.pick = picked.append
+                names = [box.results.item(i).text() for i in range(3)]
+                if how == "click":
+                    rect = box.results.visualItemRect(box.results.item(2))
+                    QTest.mouseClick(box.results.viewport(), Qt.LeftButton, Qt.NoModifier, rect.center())
+                else:
+                    if how == "down, enter":
+                        QTest.keyClick(box.search, Qt.Key_Down)
+                    QTest.keyClick(box.search, Qt.Key_Return)
+                self.assertEqual(picked, [names[{"click": 2, "enter": 0, "down, enter": 1}[how]]])
+                QTest.qWait(CLOSED_MS)
+
+    def test_nothing_found_is_no_choice(self):
+        _m, box = self.searched("zzz")
+        box.pick = self.fail
+        self.assertEqual(box.results.count(), 1)
+        QTest.keyClick(box.search, Qt.Key_Return)
 
 
 @unittest.skipUnless(winmenu.ENABLED, "the menus in the window are off")

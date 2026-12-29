@@ -2,6 +2,7 @@
 or a check box, Qt's own or ours, scrolls what is under it instead: the event goes on to the box's parent):
 a number goes up / down by 0.01 a notch (a whole number by one), a slider by its step, a check box is ticked by up and cleared by
 down, a menu goes to the previous / next choice. A number box being typed in (it has the focus) takes the wheel without Ctrl too. The node editor's own fields (drawn, not widgets) do the same through NodeEditor.ctrl_wheel."""
+import shiboken6
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
@@ -52,8 +53,10 @@ def change(w, steps):
             i = j
         if i != w.currentIndex():
             w.setCurrentIndex(i)
+            text = w.itemText(i)                             # (before: what listens to `activated` may make the panel again, this box with it)
             w.activated.emit(i)
-            w.textActivated.emit(w.itemText(i))
+            if shiboken6.isValid(w):
+                w.textActivated.emit(text)
     elif isinstance(w, QAbstractSlider):
         w.setValue(w.value() + steps * max(1, w.singleStep()))
     elif isinstance(w, QAbstractSpinBox):

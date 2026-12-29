@@ -91,7 +91,7 @@ def what(payload):
 def found(box, typed):
     """The payloads a search finds, best first."""
     box.search.setText(typed)
-    return [p for _it, p in box.found if p is not None]
+    return [p for p in box.found if p is not None]
 
 
 def nodes_of(box, sound=False):
