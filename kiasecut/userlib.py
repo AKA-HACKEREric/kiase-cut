@@ -490,8 +490,9 @@ def _effect_holder(effects):
 
 def save_preset(folder, name, effects, root=None):
     """A chain of effects (as clips keep them: filter, params, mask, mix, sources) as a .kcfx file
-    in folder; files inside the Library (root) are stored as @library/… so it moves with it."""
-    effects = json.loads(json.dumps([{k: v for k, v in e.items() if k != "id"} for e in effects]))
+    in folder; files inside the Library (root) are stored as @library/… so it moves with it. One that uses a VFX Node is kept
+    as an effect of its own: another project's VFX Node of that id is another one."""
+    effects = json.loads(json.dumps([{k: v for k, v in e.items() if k not in ("id", "vfx")} for e in effects]))
     if root:
         root = library.norm(root)
         project._map_paths(_effect_holder(effects), lambda p: project.LIB_TAG + library.norm(p)[len(root) + 1:]
@@ -524,7 +525,7 @@ def load_preset(path):
             project.keep_old_glare(e)
         full = fx.new_effect(e["filter"], "")
         full["params"].update(e.get("params") or {})
-        full.update({k: v for k, v in e.items() if k not in ("params", "id")})
+        full.update({k: v for k, v in e.items() if k not in ("params", "id", "vfx")})     # (vfx: in files from before 2026-12-30)
         out.append(full)
     if not out:
         raise ValueError(tr("這個預設沒有效果"))

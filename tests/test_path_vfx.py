@@ -462,6 +462,23 @@ class InTheWindow(WindowTest):
         self.select(w, "s1", "s2")
         self.assertEqual(w.node_clip(), "s1")
 
+    def test_copied_here_and_pasted_in_another_project(self):
+        w = self.open()
+        self.node(w)
+        want = render.Renderer().render(w.proj, 15, 320, 180)
+        self.select(w, "s1")
+        w.do_copy()
+        other = make()
+        other["tracks"][0]["clips"][:] = []
+        edit.new_vfx_node(other, "別的")
+        w = self.window(other)
+        w.seek(0)
+        w.do_paste()
+        [c] = w.proj["tracks"][-1]["clips"]
+        self.assertEqual(c["start_us"], 0)
+        self.assertEqual([m["name"] for m in w.proj["vfx_nodes"].values()], ["別的", "波"])
+        self.assertEqual(render.Renderer().render(w.proj, 15, 320, 180), want)
+
     def test_a_photo_a_video_and_an_empty_place_say_why_not(self):
         w = self.open()
         vid = self.node(w)
