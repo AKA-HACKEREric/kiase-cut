@@ -683,10 +683,14 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
         frames.put(None)
         writer.join()
         if not broke:
-            proc.stdin.close()
+            try:
+                proc.stdin.close()
+            except OSError as exc:          # (it ended with the last pictures still on their way)
+                broke.append(exc)
         err = proc.stderr.read().decode(errors="replace")
-        if proc.wait() != 0 or broke:
-            raise NotEncoded(tr("ffmpeg：{v}").format(v=err.strip()[-400:] or broke[0]))
+        code = proc.wait()
+        if code != 0 or broke:
+            raise NotEncoded(tr("ffmpeg：{v}").format(v=err.strip()[-400:] or (broke[0] if broke else f"exit code {code}")))
     except Exception:
         proc.kill()
         if writer.is_alive():

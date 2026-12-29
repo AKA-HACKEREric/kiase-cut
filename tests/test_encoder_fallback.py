@@ -123,6 +123,18 @@ class RendererTests(unittest.TestCase):
         self.assertEqual(drawn[-25:], list(range(25)))
         self.assertGreater(len(drawn), 25)
 
+    def test_ended_without_a_word(self):
+        """It took every picture, and then ended with nothing said: made again as well."""
+        real, made = subprocess.Popen, []
+
+        def popen(cmd, **kw):
+            made.append(cmd)
+            return real([sys.executable, "-c", "import os, sys; sys.stdin.buffer.read(); os._exit(3)"] if len(made) == 1 else cmd, **kw)
+        self.patch(gpu, "ffmpeg_video_args", lambda opts, size, card=True: REAL(opts, size, False))
+        with mock.patch.object(renderexport.subprocess, "Popen", popen):
+            r, _stages = self.export()
+        self.assertEqual((r["encoder"], coded(self.out)), ("x264 (CPU)", "h264,25"))
+
     def test_a_full_disk(self):
         """... is as full for the CPU's encoder: it is not tried, and the disk is what is told of."""
         tried, says = [], renderexport.NotEncoded("ffmpeg：av_interleaved_write_frame(): No space left on device")
