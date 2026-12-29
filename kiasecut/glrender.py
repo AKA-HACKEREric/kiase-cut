@@ -24,7 +24,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QImage, QTransform
 
-from . import assets, camera, components, curves, fx, ghosts, gpusync, lights, livepicture, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, upright, videoreader
+from . import assets, camera, components, curves, fx, fxreach, ghosts, gpusync, lights, livepicture, mesh, mesh3d, models, nodegraph, project, propexpr, rack, render, shadows, sharedgl, soundmeter, sysmem, textlayout, textvars, transitions, upright, videoreader
 from .i18n import tr
 from .render import TEXT_FIELDS, US, quantize
 
@@ -1628,7 +1628,7 @@ class GLRenderer(render.Renderer):
             fw0, fh0 = comp.get("fit_as") or (cw, ch)     # (a component an auto layout made bigger: at the scale of its own size)
             fit = min(W / fw0, H / fh0)
             bw, bh = cw * fit, ch * fit
-            room = None if backdrop else render.room_round(project.visual_effects(c, True), t, world, (bw, bh), tgt.w, tgt.h, kind == "group", self.frame)
+            room = None if backdrop else render.room_round(c, project.visual_effects(c, True), t, world, (bw, bh), tgt.w, tgt.h, ppu, self.frame)
             k = fit * max(abs(sx), abs(sy), 0.01) * ppu       # layer px per compound unit
             straight = False
             if kind == "group" and curves.value(c.get("blend", "normal"), t) == "pass_through" \
@@ -1777,9 +1777,11 @@ class GLRenderer(render.Renderer):
                 if not hide and opacity > 0:
                     gl.matte = matte and matte[0].tex
                     gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners)
-            elif effects and (room := render.room_round(effects, t, world, disp, tgt.w, tgt.h, kind == "group", self.frame)):
-                # (an effect that flips the clip: it is given what lies off the picture too)
+            elif effects and (room := render.room_round(c, effects, t, world, disp, tgt.w, tgt.h, ppu, self.frame)):
+                # (an effect that moves the picture: it is given what lies off the picture too)
+                at = render.canvas_in(self.frame, tgt.w, tgt.h)
                 frame, self.frame = self.frame, render.framed_in(self.frame, tgt.w, tgt.h, room)
+                left, self.margins = self.margins, fxreach.margins_left(effects, tgt.w, tgt.h, room, (at.width(), at.height()))
                 lay = out = cut = None
                 try:
                     lay = gl.layer(*self.frame[0])
@@ -1792,11 +1794,12 @@ class GLRenderer(render.Renderer):
                     gl.matte = matte and matte[0].tex
                     gl.draw_layer(tgt, cut, opacity, mask, t, disp, inv, blend)
                 finally:
-                    self.frame = frame
+                    self.frame, self.margins = frame, left
                     for one in (cut, out if out is not lay else None, lay):
                         if one is not None:
                             gl.release(one)
             elif effects:
+                left, self.margins = self.margins, {}
                 lay = gl.layer(tgt.w, tgt.h)
                 if tgt.ink is not None:
                     lay.ink = NO_INK                     # (kept count of here too: an effect of one px at a time works where the clip is)
@@ -1809,6 +1812,7 @@ class GLRenderer(render.Renderer):
                     if out is not lay:
                         gl.release(out)
                 finally:
+                    self.margins = left
                     gl.release(lay)
             else:
                 part = None
@@ -2132,7 +2136,7 @@ class GLRenderer(render.Renderer):
             tex, owner = nodegraph.evaluate(gl.fx, e["graph"], e["params"], cur.tex, cur.w, cur.h, lambda w, h, dtype="f2": gl.layer(w, h, dtype=dtype), gl.release,
                                             t=t, duration=duration, fps=fps, unit=ppu, picture=picture, errors=errors,
                                             viewer=self.editing, tap=self.thumb_tap(e), stamp=stamp, cache=self.graph_cache, scope=e["id"],
-                                            input_stamp=look, overscan=e.get("overscan", "auto"), linear=bool(e.get("linear")),
+                                            input_stamp=look, overscan=self.margins.get(id(e), e.get("overscan", "auto")), linear=bool(e.get("linear")),
                                             heard=self.hearing(e, t, disp, fps, start),
                                             sound=lambda value: self.sound_now(e, value, t), sources=e.get("sources"), start=start,
                                             world=lambda what, arg: self.world_size(e, what, arg, t))
