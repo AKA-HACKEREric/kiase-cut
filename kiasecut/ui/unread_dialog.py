@@ -56,6 +56,12 @@ class UnreadFiles:
     def look(self, needed, stage):
         """For an export through KiaseCut's renderer, before it begins (MLT finds out by itself): unread.Unread when files of needed cannot be read.
         stage(text): shows how far it is."""
+        found = unread.unreadable(needed, self.tick(stage))
+        if found:
+            raise unread.Unread(sorted({u.path for u in found}), found)
+
+    def tick(self, stage):
+        """What is asked all the while files are looked at, with (how many are done, of how many): shows that, and ends it at 取消."""
         shown = [-1]
 
         def tick(i, n):
@@ -64,9 +70,7 @@ class UnreadFiles:
             if i * 100 // n != shown[0]:
                 shown[0] = i * 100 // n
                 stage(tr("檢查檔案 {i} / {n}").format(i=i + 1, n=n))
-        found = unread.unreadable(needed, tick)
-        if found:
-            raise unread.Unread(sorted({u.path for u in found}), found)
+        return tick
 
     def ask(self, found):
         """Whether to go on without them; an export that is stopped meanwhile takes the question back."""

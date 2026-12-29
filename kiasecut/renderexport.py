@@ -10,6 +10,7 @@ Every export format but MP4 / H.264 comes here too (formats.py): HEVC, ProRes, t
 MOVs, WebM, GIF, picture sequences, sound alone; and the stems: each track's sound in a
 file of its own, or as one more sound stream of the video.
 """
+import concurrent.futures
 import contextlib
 import errno
 import json
@@ -19,6 +20,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -45,8 +47,44 @@ def _blend_or_mask_keys(c):
     return any(curves.is_animated(m.get(k)) for k in ("kind", "invert", "enabled")) or m.get("kind") in ("compound", "image", "video", "track", "path")
 
 
-def needs_renderer(proj):
-    """Whether the project needs this export rather than MLT's: a clip has an effect, is a
+ANSWER_S = 10.0                  # a file that ffprobe says nothing of for so long is not waited for (searched)
+
+
+def searched(files, tick=None):
+    """Whether a video whose container has no list of its key frames (framecount.unlisted: MPEG-TS, MPEG-PS) is seen in an export that needs
+    files, its unread.uses(): MLT goes to a later key frame than it is asked for in such a file, or shows it a frame late. Also where a file
+    does not answer: the pictures made here are right whatever it is, once it does (unread.unreadable asks again). (One that is broken answers, and is none.)
+    What the preview has not shown is asked of ffprobe: not on the window's thread. tick(done, how many): asked all the while; what it raises
+    ends the asking."""
+    paths = list(dict.fromkeys(u.path for u in files if u.picture and u.kind == "video"))
+    pool = concurrent.futures.ThreadPoolExecutor(8, "what kind of file")
+    try:
+        jobs = [(p, pool.submit(videoreader.reask, p)) for p in paths]
+        for i, (path, job) in enumerate(jobs):               # (those before it are done, so it has begun)
+            end = time.monotonic() + ANSWER_S
+            while tick is not None and tick(i, len(jobs)) or not concurrent.futures.wait([job], 0.2).done and time.monotonic() < end:
+                pass
+            if not job.done() or videoreader.unanswered(path):
+                print(f"kiasecut: ffprobe does not answer, so this export is not made by MLT: {path}", file=sys.stderr)
+                return True
+            if (job.result() or {}).get("unlisted"):
+                return True
+        return False
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def needs_renderer(proj, frames=None):
+    """Whether the project needs this export rather than MLT's: for what is in it (beyond_mlt), or a .ts or .mpg video seen in it (searched, which
+    can take its time). frames: (fps, first, last) of what is exported, else all of it."""
+    if beyond_mlt(proj):
+        return True
+    fps, first, last = frames or (float(proj["fps"]), 0, max(0, round(project.end_us(proj["tracks"]) * proj["fps"] / US) - 1))
+    return searched(unread.uses(proj, fps, first, last, heard=False))
+
+
+def beyond_mlt(proj):
+    """Whether something in the project cannot be made by MLT, whatever its files are: a clip has an effect, is a
     filter clip or a static clip, has a blend mode, a keyframed mask shape / invert or a
     compound mask, a speed or a frozen frame, is a group, is a text with a mask (build.py fits a
     text's picture in its own way), or is a built-in asset with keyframes or an outline
@@ -645,10 +683,14 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
         frames.put(None)
         writer.join()
         if not broke:
-            proc.stdin.close()
+            try:
+                proc.stdin.close()
+            except OSError as exc:          # (it ended with the last pictures still on their way)
+                broke.append(exc)
         err = proc.stderr.read().decode(errors="replace")
-        if proc.wait() != 0 or broke:
-            raise NotEncoded(tr("ffmpeg：{v}").format(v=err.strip()[-400:] or broke[0]))
+        code = proc.wait()
+        if code != 0 or broke:
+            raise NotEncoded(tr("ffmpeg：{v}").format(v=err.strip()[-400:] or (broke[0] if broke else f"exit code {code}")))
     except Exception:
         proc.kill()
         if writer.is_alive():

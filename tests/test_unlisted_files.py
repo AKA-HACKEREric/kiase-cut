@@ -291,9 +291,11 @@ class ReadTests(Unlisted):
         self.assertEqual(scrub.begin(path, 2 * S, start), right)
 
     def test_no_further_back_than_it_has_to(self):
-        """A frame whose picture is a key frame that begins after the frame does (but before its middle) is read from that one on."""
+        """A frame whose picture is a key frame that begins after the frame does (but before its middle) is read from that one on, once it is
+        known that the file has no interlaced pictures (one of these needs the picture before it: test_flagged_interlace.py)."""
         path, inf, want, light = self.of("MPG")
         self.read(path)
+        self.assertTrue(same.wait_for(lambda: videoreader.settled(path)))
         k = 24
         key, dts = next((t, d) for t, d in scrub._begins[path][1][0][2] if want[k] == round(t * inf["fps"] / S - 0.27))
         self.assertGreater(key, k * S / inf["fps"])
