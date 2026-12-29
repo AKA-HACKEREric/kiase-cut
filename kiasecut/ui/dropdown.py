@@ -56,8 +56,9 @@ class Unroll(QObject):
 
 
 def loop_level():
-    """How many event loops run inside one another here (a dialog's exec() is one more)."""
-    return QThread.currentThread().loopLevel()
+    """How many event loops run inside one another here (a dialog's exec() is one more; before the program's own has begun it counts as begun).
+    A handler that calls processEvents() by itself is not one: it must not do so for longer than the closing takes."""
+    return max(1, QThread.currentThread().loopLevel())
 
 
 def delete_back_at(widget, level):

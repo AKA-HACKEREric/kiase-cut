@@ -1038,10 +1038,11 @@ def open_combo(combo):
         a = menu.addAction(combo.itemIcon(i), combo.itemText(i))
         a.setEnabled(bool(model.flags(idx) & Qt.ItemIsEnabled))
 
-        def pick(_c=False, i=i):
+        def pick(_c=False, i=i, text=combo.itemText(i)):
             combo.setCurrentIndex(i)
             combo.activated.emit(i)
-            combo.textActivated.emit(combo.itemText(i))
+            if shiboken6.isValid(combo):                   # (what was chosen may have made the panel it is in again)
+                combo.textActivated.emit(text)
         a.triggered.connect(pick)
         if i == combo.currentIndex():
             here = a

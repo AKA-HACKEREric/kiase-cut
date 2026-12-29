@@ -4,6 +4,7 @@ completer) with more than BIG items, or with the property kcBigAlways (a mask's 
 look.py calls watch().
 A combo box can show its rows while the keys step through them or the mouse rests on them: kcPreview(row) on it is called for each (shown, not chosen yet), and
 kcPreviewCancel() when the list (or the groups side by side: GroupMenu) closes without a choice (Esc, a click outside) after one was shown."""
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import QAbstractItemView, QComboBox, QFrame, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
@@ -107,10 +108,11 @@ class Popup(Dropdown):
         i = self.rows[row]
         self.picked = True
         self.close()
-        combo = self.combo
+        combo, text = self.combo, self.names[i]
         combo.setCurrentIndex(i)
         combo.activated.emit(i)
-        combo.textActivated.emit(combo.itemText(i))
+        if shiboken6.isValid(combo):               # (what was chosen may have made the panel it is in again)
+            combo.textActivated.emit(text)
 
     KEYS = (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape)
 
