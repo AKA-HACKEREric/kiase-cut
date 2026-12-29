@@ -652,7 +652,8 @@ class _Walk:
         if self.ways is not None:
             a, b = self.ways[i]
             seg = self.cum[i + 1] - self.cum[i]
-            return float(a + ((b - a + 180.0) % 360.0 - 180.0) * ((d - self.cum[i]) / seg if seg > 0 else 0.0))
+            turn, k = (b - a + 180.0) % 360.0 - 180.0, (d - self.cum[i]) / seg if seg > 0 else 0.0
+            return float(a + turn * k) if abs(turn) <= 90.0 else float(a if k < 0.5 else b)         # (a cusp: back the way it came)
         v = self.p[i + 1] - self.p[i]
         return math.degrees(math.atan2(v[1], v[0]))
 
@@ -663,52 +664,73 @@ class _Walk:
 
 
 def _walks(path):
-    """A _Walk for each subpath of a QPainterPath that knows the direction of its curves: _lines' straight pieces are up to 1.5 degrees off
+    """A _Walk for each subpath of a QPainterPath that knows the direction of its curves: _lines' straight pieces are a degree or more off
     where a curve goes, and what stands on a point of it (放實例到點上) was seen to lean."""
     import numpy as np
-    subs, i = [], 0
+    if not finite(path):
+        return []
+    subs, curves, i, at = [], [], 0, (0.0, 0.0)               # subs: of each subpath its lines (2 points) and its curves (where in curves)
     while i < path.elementCount():
         e = path.elementAt(i)
         if e.type == QPainterPath.MoveToElement:
             subs.append([])
         elif e.type == QPainterPath.LineToElement:
-            subs[-1].append(np.array([at, (e.x, e.y)], float))
+            if math.hypot(e.x - at[0], e.y - at[1]) >= 0.05:                     # (a hair of a line points anywhere)
+                subs[-1].append((at, (e.x, e.y)))
         else:
-            c2, e = path.elementAt(i + 1), path.elementAt(i + 2)
-            subs[-1].append(np.array([at, (path.elementAt(i).x, path.elementAt(i).y), (c2.x, c2.y), (e.x, e.y)], float))
+            c2, end = path.elementAt(i + 1), path.elementAt(i + 2)
+            q = (at, (e.x, e.y), (c2.x, c2.y), (end.x, end.y))
+            if max(math.hypot(x - at[0], y - at[1]) for x, y in q) >= 0.05:
+                subs[-1].append(len(curves))
+                curves.append(q)
+            e = end
             i += 2
         at = (e.x, e.y)
         i += 1
+    curves = _curves(np.array(curves, float)) if curves else []
     out = []
-    for parts in subs:
+    for parts in filter(None, subs):
         lines, ways = [], []
-        for q in parts:
-            if len(q) == 2:
-                v = q[1] - q[0]
-                if abs(v[0]) + abs(v[1]) >= 0.05:                # (a hair of a line points anywhere)
-                    way = math.degrees(math.atan2(v[1], v[0]))
-                    lines.append(q)
-                    ways.append(np.array([[way, way]]))
-                continue
-            bend = float(np.abs(q[:-2] - 2 * q[1:-1] + q[2:]).max())
-            n = int(min(max(math.sqrt(bend * 6 / (8 * 0.02)), 6), 512)) + 1          # (so many that none is further than 0.02 px from the curve)
-            u, t = _steps(n)
-            p = (u ** 3) * q[0] + (3 * u * u * t) * q[1] + (3 * u * t * t) * q[2] + (t ** 3) * q[3]
-            v = (u * u) * (q[1] - q[0]) + (2 * u * t) * (q[2] - q[1]) + (t * t) * (q[3] - q[2])
-            size = np.abs(v).sum(axis=1)
-            if size.min() < 1e-6 * max(1.0, float(size.max())):          # (a handle on its own point: the way it sets out, or comes in)
-                still = size < 1e-6 * max(1.0, float(size.max()))
-                v[still] = np.gradient(p, axis=0)[still]
-            if np.abs(p[-1] - p[0]).sum() < 1e-9 and size.max() < 1e-9:
-                continue
-            way = np.degrees(np.arctan2(v[:, 1], v[:, 0]))
-            lines.append(p)
+        for part in parts:
+            if isinstance(part, int):
+                p, way = curves[part]
+            else:
+                p = np.array(part)
+                way = np.full(2, math.degrees(math.atan2(*(p[1] - p[0])[::-1])))
+            lines.append(p if not lines else p[1:])
             ways.append(np.stack([way[:-1], way[1:]], axis=1))
-        if not lines:
-            continue
-        line, turns = np.vstack([lines[0][:1]] + [p[1:] for p in lines]), np.vstack(ways)
+        line = np.vstack(lines)
         closed = len(line) > 2 and bool(np.hypot(*(line[0] - line[-1])) < 0.05)
-        out.append(_Walk(line[:-1] if closed else line, closed, turns))
+        out.append(_Walk(line[:-1] if closed else line, closed, np.vstack(ways)))
+    return out
+
+
+def _curves(q):
+    """[(points along it, the direction (degrees) at each)] of the Bezier curves q (N x 4 x 2), with so many points that no curve is further
+    than 0.02 px from the lines between them. (Those with as many points are done together.)"""
+    import numpy as np
+    bend = np.abs(q[:, :-2] - 2 * q[:, 1:-1] + q[:, 2:]).max(axis=(1, 2))
+    count = np.clip(np.ceil(np.sqrt(bend * 6 / (8 * 0.02)) / 4) * 4, 8, 512).astype(int)
+    out = [None] * len(q)
+    for n in np.unique(count):
+        which = np.flatnonzero(count == n)
+        q0, q1, q2, q3 = (q[which, j][:, None] for j in range(4))
+        u, t = _steps(int(n))
+        p = u ** 3 * q0 + 3 * u * u * t * q1 + 3 * u * t * t * q2 + t ** 3 * q3
+        v = u * u * (q1 - q0) + 2 * u * t * (q2 - q1) + t * t * (q3 - q2)
+        for k in np.flatnonzero(np.abs(v).sum(axis=2).min(axis=1) < 1e-6 * np.abs(v).sum(axis=2).max(axis=1)):     # (it stands still somewhere)
+            c, way = q[which[k]], v[k]
+            size = np.abs(way).sum(axis=1)
+            still = size < 1e-6 * size.max()
+            way[:-1][still[:-1]] = np.diff(p[k], axis=0)[still[:-1]]                # (the way it goes on: between both would be across a cusp)
+            for end, others in ((0, (1, 2, 3)), (3, (2, 1, 0))):                  # (a handle on its own point: it goes to the next one)
+                if still[0 if end == 0 else -1]:
+                    to = next(c[j] - c[end] for j in others if np.abs(c[j] - c[end]).sum() > 1e-6 * size.max() or j == others[-1])
+                    way[0 if end == 0 else -1] = to if end == 0 else -to
+        for k, way in zip(which, np.degrees(np.arctan2(v[..., 1], v[..., 0]))):
+            out[k] = way
+        for k, points in zip(which, p):
+            out[k] = points, out[k]
     return out
 
 
@@ -1164,7 +1186,8 @@ def bent(shapes, paths, stretch=True, offset=0.0, shift=0.0):
     walks = [walk for lay in paths for walk in _walks(lay.path)]
     if not walks or not shapes:
         return []
-    walk = max(walks, key=lambda w: w.length)
+    most = max(w.length for w in walks)
+    walk = next(w for w in walks if w.length >= most * (1 - 1e-6))        # (of equal ones the first, wherever they are)
     if walk.length <= 0:
         return []
     box = bounds(shapes)

@@ -944,6 +944,48 @@ class DirectionTests(unittest.TestCase):
         pts = vector.dotted([vector.Layer(path, None, (1.0, 1.0, 1.0, 1.0), 2.0)], 5, 0, 100, 4)[0].points
         self.assertEqual([round(p[2], 3) for p in pts], [45.0] * 5)
 
+    def curve(self, *points):
+        path = QPainterPath(QPointF(*points[0]))
+        path.cubicTo(*(QPointF(*p) for p in points[1:]))
+        return vector.Layer(path, None, (1.0, 1.0, 1.0, 1.0), 2.0)
+
+    def test_one_handle_on_its_point(self):
+        out = lambda *q: [p[2] % 360 for p in vector.dotted([self.curve(*q)], 2, 0, 100, 4)[0].points]
+        for q, want in (((0, 0), (0, 0), (0, 10), (10, 10)), (90, 0)), (((0, 0), (0, 10), (10, 10), (10, 10)), (90, 0)):
+            for got, way in zip(out(*q), want):
+                self.assertAlmostEqual((got - way + 180) % 360 - 180, 0.0, places=2)
+
+    def test_a_cusp(self):
+        """It comes in upward and goes out downward: a point on its tip goes one of these ways, not across."""
+        ways = [p[2] for p in vector.dotted([self.curve((0, 0), (100, 100), (0, 100), (100, 0))], 9, 0, 100, 4)[0].points]
+        self.assertGreater(abs(math.sin(math.radians(ways[4]))), 0.9)
+
+    def test_nothing_to_walk_along(self):
+        nan, inf = float("nan"), float("inf")
+        for bad in (nan, inf):
+            path = QPainterPath()
+            path.addEllipse(QRectF(-5, -5, 10, 10))
+            lay = vector.moved([vector.Layer(path, (1.0, 1.0, 1.0, 1.0), None, 0.0)], bad, 1)
+            self.assertEqual(vector.dotted(lay, 4, 0, 100, 6), [])
+            self.assertEqual(vector.bent([line(0, 100)], lay), [])
+        self.assertEqual(vector.dotted([self.ring(0.02)], 4, 0, 100, 6), [])
+        self.assertEqual(vector.dotted([vector.Layer(QPainterPath(), None, (1.0, 1.0, 1.0, 1.0), 2.0)], 4, 0, 100, 6), [])
+
+    def test_hairs_point_nowhere(self):
+        path = QPainterPath()
+        path.cubicTo(0, 0.001, 0, 0.002, 0, 0.003)
+        path.lineTo(0.03, 0.03)
+        path.lineTo(100, 0.03)
+        self.assertAlmostEqual(vector.dotted([vector.Layer(path, None, (1.0, 1.0, 1.0, 1.0), 2.0)], 2, 0, 100, 4)[0].points[0][2], 0.0, places=6)
+
+    def test_bent_along_the_first_of_equal_outlines(self):
+        for shift in range(0, 3000, 37):
+            path = QPainterPath()
+            for i in range(4):
+                path.addEllipse(QRectF(shift / 7 + 300 * i, 0, 200, 200))
+            box = vector.bent([line(0, 100)], [vector.Layer(path, (1.0, 1.0, 1.0, 1.0), None, 0.0)])[0].path.boundingRect()
+            self.assertAlmostEqual(box.left(), shift / 7, delta=0.5)
+
     def test_bent_round_a_circle(self):
         """沿路徑變形: what is 20 px beside the outline is straight across from it."""
         beside = vector.bent([line(0, 100)], [self.ring(600)], shift=20.0)[0].path.elementAt(0)
