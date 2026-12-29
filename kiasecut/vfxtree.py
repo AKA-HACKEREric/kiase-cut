@@ -52,10 +52,10 @@ def works_in(proj, vid, graph):
     exp = expand(proj, vid)
     if exp is None or any(n["type"] == ng.INPUT for n in exp["nodes"].values()):
         return False
-    return not path or all(_works_on_paths(n) for n in exp["nodes"].values())
+    return not path or all(works_on_paths(n) for n in exp["nodes"].values())
 
 
-def _works_on_paths(node):
+def works_on_paths(node):
     """Whether a 路徑效果 offers this node (nodemenu.PATH_ROOT)."""
     global _path_refs
     if node["type"] == ng.FILTER:

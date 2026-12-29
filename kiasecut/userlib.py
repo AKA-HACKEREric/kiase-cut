@@ -507,8 +507,9 @@ def save_preset(folder, name, effects, root=None):
 
 def _whole(e):
     """Whether node effect e has an 輸出. A VFX Node that is a group was saved without its 輸入 and 輸出 (until 2026-12-30: only the nodes
-    inside it): they are put back when there is but one way, the one end that gives and the one picture input, if any, that is open."""
-    from . import nodegraph as ng
+    inside it): they are put back when there is but one way, the one end that gives and the one input, if any, that is open, and nothing is
+    wrong with the graph then. What takes outlines there and gives them is a 路徑效果's group: the effect is one."""
+    from . import fx, nodegraph as ng, vfxtree
     graph = e.get("graph")
     if not graph or any(n["type"] == ng.OUTPUT for n in graph["nodes"].values()):
         return True
@@ -529,7 +530,9 @@ def _whole(e):
         ng.connect(graph, "input", *open_[0])
     graph["nodes"]["output"] = dict(ends_of["output"], x=max(xs) + 240.0)
     ng.connect(graph, ends[0][0], "output", "src", ends[0][1] or None)
-    return True
+    if ng.validate.problems(graph, e.get("sources")) and all(vfxtree.works_on_paths(n) for n in nodes.values()):
+        e["filter"], graph["path"] = fx.PATHFX, True
+    return not ng.validate.problems(graph, e.get("sources"))
 
 
 def load_preset(path):

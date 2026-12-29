@@ -311,6 +311,25 @@ class GroupsKept(unittest.TestCase):
         [made] = userlib.load_preset(self.broken({"type": ng.SOURCE, "kind": ng.VECTOR, "op": "line"}))      # (it takes nothing)
         self.assertEqual({(l["from"], l["to"]) for l in made["graph"]["links"]}, {("n0", "output")})
 
+    def test_a_path_group_saved_broken_is_a_path_effect_again(self):
+        """(The program that saved it knew no path VFX Nodes: the file says it is a picture's.)"""
+        wave = {"type": ng.SOURCE, "kind": ng.VECTOR, "op": "wave"}
+        whole = empty(shape("s1"))
+        e = edit.add_effect(whole, "s1", fx.PATHFX)
+        through(whole, "s1", e, dict(wave))
+        [got] = userlib.load_preset(self.broken(wave))
+        self.assertEqual(got["filter"], fx.PATHFX)
+        self.assertEqual(ng.validate.problems(got["graph"]), [])
+        p = self.put(got)
+        self.assertEqual(picture(p), picture(whole))
+        self.assertNotEqual(picture(p), picture(empty(shape("s1"))))
+        self.assertTrue(vfxtree.is_path(p["vfx_nodes"]["vn1"]))
+
+    def test_what_is_put_back_wrong_is_said_too(self):
+        wave = {"type": ng.SOURCE, "kind": ng.VECTOR, "op": "wave"}
+        with self.assertRaisesRegex(ValueError, "重新存"):                 # (outlines in, a picture out: neither kind of graph)
+            userlib.load_preset(self.broken(wave, INVERT, links=[("n0", "n1", "src")]))
+
     def test_one_that_cannot_be_is_said(self):
         for nodes in ((INVERT, INVERT), ({"type": ng.FILTER, "ref": "builtin:nodes/mix"},),
                       ({"type": ng.GROUP, "vfx": "vn1", "label": "g", "inputs": [{"name": "in1", "label": ""}], "outputs": [{"name": "out1", "label": ""}]},)):
