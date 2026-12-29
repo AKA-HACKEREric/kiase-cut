@@ -114,7 +114,7 @@ class NodesWindow:
             if index not in (mine.index(effect["id"]), mine.index(effect["id"]) + 1):     # (where it is)
                 self.fx_each("調整效果順序", ids, effect["id"],
                              lambda lvl, cid, e: edit.move_effect_to(lvl, cid, e, index))
-        else:
+        elif not self.path_vfx.refuses(ids, ref):
             self.apply((tr("複製效果") if effect else tr("新增效果")) + many(ids),
                        lambda lvl: [edit.put_effect(lvl, cid, effect or ref, index) for cid in ids])
 
@@ -125,7 +125,7 @@ class NodesWindow:
         if dropped_vfx(payload):
             return
         ref, effect, _src = dropped_fx(payload)
-        if effect and effect["id"] == eid:
+        if effect and effect["id"] == eid or self.path_vfx.refuses(ids, ref):
             return
         kept = []
         self.fx_each("替換效果", ids, eid, lambda lvl, cid, e: kept.append(edit.swap_filter(lvl, cid, e, effect or ref)))
@@ -141,7 +141,8 @@ class NodesWindow:
             self.add_vfx_to(ids, vid)
             return
         ref, effect, _src = dropped_fx(payload)
-        self.add_effects_to(ids, [effect or ref], "複製效果" if effect else "新增效果")
+        if not self.path_vfx.refuses(ids, ref):
+            self.add_effects_to(ids, [effect or ref], "複製效果" if effect else "新增效果")
 
     def use_effect_preset(self, path, track_id, start_us, clip_ids=None):
         """效果預設: its effects added to the selected picture clips (clip_ids True; None: when some

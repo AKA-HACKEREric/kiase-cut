@@ -591,6 +591,23 @@ class InTheWindow(WindowTest):
         self.assertEqual(w.proj["vfx_nodes"][new]["graph"], w.proj["vfx_nodes"][vid]["graph"])
         self.assertEqual(w.vfxnodes.tabs.current, "path")
 
+    def test_a_card_let_go_in_the_effects_panel_is_held_to_the_same(self):
+        w = self.open()
+        self.node(w)
+        w.add_effects_to(["photo"], ["builtin:invert"])
+        [mine] = self.effects(w, "photo")
+        card = json.dumps({"effect": self.effects(w, "s1")[0], "clip": "s1"})
+        before = json.loads(project.dumps(w.proj))
+        for drop in (lambda: w.effect_dropped(["photo"], card, 0), lambda: w.effect_swapped(["photo"], mine["id"], card),
+                     lambda: w.effects_dropped(["photo", "s2"], card)):
+            w.statusBar().clearMessage()
+            self.shown.clear()
+            drop()
+            self.assertIn(self.WHY, self.shown)
+        self.assertEqual(json.loads(project.dumps(w.proj)), before)
+        w.effect_dropped(["s2"], card, 0)
+        self.assertEqual(self.filters(w, "s2"), [fx.PATHFX])
+
     def preset(self, *refs):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)

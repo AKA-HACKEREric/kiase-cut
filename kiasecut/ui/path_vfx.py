@@ -27,6 +27,11 @@ class PathVfx:
             self.say(edit.only_outlines())
         return True
 
+    def refuses(self, ids, ref):
+        """An effect whose filter is ref let go in the effects panel, which shows clips ids: a 路徑效果 needs outlines of all of them."""
+        level = self.win.container()
+        return ref == fx.PATHFX and not all(edit.takes_path_effect(edit.find(level, cid)[1]) for cid in ids) and self.refuses_empty(ref=ref)
+
     def add(self, ids, vid):
         """A use of VFX Node vid on those of clips ids that have outlines. Returns whether there were any."""
         return self._add(ids, lambda root, level, cid: edit.add_vfx_effect(root, cid, vid, level=level))
