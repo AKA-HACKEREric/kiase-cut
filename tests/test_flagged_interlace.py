@@ -288,6 +288,17 @@ class ReadTests(Files):
                 self.assertEqual(card(), (True, h264) if name in PLAIN else (False, False))
                 self.assertEqual(self.readers()._even(path), name in PLAIN)
 
+    def test_what_each_picture_is_made_with(self):
+        """A key frame read by itself, for dragging: with its own fields alone, those near it in the file not being beside it. Others, a part of a
+        proxy too: with the one before."""
+        path = self.files["TS"]
+        inf = self.settle(path)
+        cmd = videoreader.Stream.command(path, 2 * S, W, H, 25.0)
+        self.assertRegex(cmd[cmd.index("-vf") + 1], "estdif=[^,]*deint=interlaced")
+        self.assertNotIn("yadif", " ".join(cmd))
+        self.assertEqual(proxies.Job(path, "x.mp4", inf, H, (W, H)).early, S / 25)
+        self.assertEqual(proxies.Job(self.files["plain TS"], "x.mp4", self.settle(self.files["plain TS"]), H, (W, H)).early, 0)
+
     def test_as_other_files_are_once_known(self):
         """A file without interlaced pictures is read from the same place as ever."""
         for name in ("plain TS", "plain MP4 whose header allows fields"):
