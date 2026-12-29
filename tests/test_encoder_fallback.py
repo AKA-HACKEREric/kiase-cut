@@ -187,7 +187,7 @@ class WindowTests(window.Question):
 
     def told_of(self, own):
         answers = iter((False, own))
-        self.patch(renderexport, "needs_renderer", lambda p: next(answers))
+        self.patch(renderexport, "needs_renderer", lambda p, frames=None: next(answers))
         with contextlib.redirect_stderr(io.StringIO()):
             self.export(window.project_of(window.track("主要", window.clip("a", self.good))), lambda box: None)
         (kind, title, text), = self.told
@@ -217,7 +217,7 @@ class WindowTests(window.Question):
         self.patch(gpu, "mlt_video_opts", lambda opts, size: {"vcodec": "h264_nvenc"})
         self.patch(window_export.EngineClient, "export", mock.Mock(side_effect=unread.Unread([self.bad])))
         self.patch(window_export.UnreadFiles, "run", lambda q, snapshot, export: export(None))
-        self.patch(renderexport, "needs_renderer", lambda p: False)
+        self.patch(renderexport, "needs_renderer", lambda p, frames=None: False)
         self.export(window.project_of(window.track("主要", window.clip("a", self.good))), lambda box: None)
         self.assertEqual((window_export.EngineClient.export.call_count, self.told[0][:2]), (1, ("critical", "匯出失敗")))
 
