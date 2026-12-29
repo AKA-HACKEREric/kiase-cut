@@ -49,7 +49,7 @@ class ProjectWindow:
         root = self.app_root()
         try:
             os.makedirs(root, exist_ok=True)                # (a fresh install has no Documents/KiaseCut yet: the manager and file dialogs need it)
-            if not workspace.has_projects(root):           # (none beside the root folder's own: projects go in Projects, remembered, so it stays so)
+            if not workspace.find_projects(root):           # (none beside the root folder's own: projects go in Projects, remembered, so it stays so)
                 projects = os.path.join(root, "Projects").replace("\\", "/")
                 os.makedirs(projects, exist_ok=True)
                 self.settings().setValue("project_dir", projects)

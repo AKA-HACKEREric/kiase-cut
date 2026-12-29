@@ -2,6 +2,7 @@
 what was copied before something went wrong stays in the new one and is told; a folder that cannot be the Library is refused before anything is copied; the clips take the size and length of the files
 they show from then on; and what is in the new folder is neither removed nor written over by opening it."""
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -210,8 +211,50 @@ class SettingsTests(Base):
             dlg.discard()
         self.with_settings(do)
 
+    def test_grouped_projects_stay_in_the_manager(self):
+        """Nothing was ever said of where projects are, and those there are lie in a folder of folders, beside auto-saves."""
+        self.put(self.root + "/auto-save/film.kiasecut.json", "{}")
+        self.put(self.root + "/group/film/film.kiasecut.json", "{}")
+        self.win.settings().remove("project_dir")
+        shutil.rmtree(self.root + "/Projects", ignore_errors=True)
+        self.assertEqual(library.norm(self.win.default_location()), self.root)
+
+    def test_where_projects_lie(self):
+        for name, want in (("film/film", True), ("group/film/film", True), ("film", True), ("auto-save/film", False), ("preset/film", False),
+                           ("Library/a/film", False), ("Projects/film/film", False)):
+            with self.subTest(name=name):
+                root = f"{self.home}/r-{name.replace('/', '-')}"
+                self.put(f"{root}/{name}.kiasecut.json", "{}")
+                self.assertEqual(settings_dialog.workspace.has_projects(root), want)
+        self.assertFalse(settings_dialog.workspace.has_projects(self.home + "/nowhere"))
+
+    def test_a_projects_folder_that_cannot_be_made(self):
+        """The rest of the settings are applied, and why is written down."""
+        self.put(self.home + "/a file")
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.with_settings(lambda dlg: (dlg.projects.setText(self.home + "/a file/films"), dlg._accept()))
+        self.assertIn("a file/films", err.getvalue())
+        self.assertEqual(self.win.settings().value("project_dir"), self.home + "/a file/films")
+
+    def test_what_was_followed_before_is_forgotten_once_applied(self):
+        a, films = self.root, self.home + "/films"
+
+        def do(dlg):
+            dlg.projects.setText(a + "/Projects")
+            for root in (self.home + "/b", a):
+                self.typed(dlg, root)
+            dlg.projects.setText(films)
+            self.typed(dlg, self.home + "/c")
+            dlg.apply()
+            self.over()
+            dlg.projects.setText(a + "/Projects")
+            self.typed(dlg, self.home + "/d")
+            self.assertEqual(dlg.projects.text(), a + "/Projects")
+            dlg.discard()
+        self.with_settings(do)
+
     def test_the_disk_is_not_read_for_each_letter(self):
-        with mock.patch.object(settings_dialog.workspace, "browse", wraps=settings_dialog.workspace.browse) as read:
+        with mock.patch.object(settings_dialog.workspace, "has_projects", wraps=settings_dialog.workspace.has_projects) as read:
             self.with_settings(lambda dlg: (read.reset_mock(), self.typed(dlg, self.other), self.assertEqual(read.call_count, 1), dlg.discard()))
 
     def test_a_whole_disk(self):

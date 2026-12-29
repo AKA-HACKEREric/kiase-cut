@@ -732,6 +732,7 @@ class SettingsDialog(QDialog):
         self._library_changed()
         for i in self._built:
             self._baseline[i] = self._page_state(i)
+        self._follows.clear()
         self._update_apply()
 
     def library_stays(self, asked, root):
@@ -758,6 +759,7 @@ class SettingsDialog(QDialog):
             edit_.setText(back[edit_])
         for edit_, text in back.items():
             self._baseline[i][fields.index(edit_)] = text
+        self._follows.clear()
         self._library_changed()
         self._update_apply()
 
@@ -1009,7 +1011,7 @@ class SettingsDialog(QDialog):
         self.ram_size.setText(tr("（{v}）").format(v=sysmem.gb(cache_limit(self.ram_share.value() / 100))))
 
     def values(self):
-        return {"root": library.norm(self.root.text().strip()) if self.root.text().strip() else "",
+        return {"root": library.norm(_in_root(self.root.text())) if self.root.text().strip() else "",
                 "autosave_dir": library.norm(self.autosave_dir.text().strip()) if self.autosave_dir.text().strip() else "",
                 "library": library.norm(self.library.text().strip()),
                 "copy_library": not self.copy.isHidden() and self.copy.isChecked(),
