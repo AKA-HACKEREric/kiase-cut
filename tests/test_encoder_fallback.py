@@ -109,13 +109,15 @@ class RendererTests(unittest.TestCase):
         made, real, drawn = [], subprocess.Popen, []
 
         def popen(cmd, **kw):
-            made.append((real(cmd, **kw), cmd))
-            return made[-1][0]
+            proc = real(cmd, **kw)
+            if "rawvideo" in cmd:                      # (the encoder: other programs are started too, to find OpenGL)
+                made.append(proc)
+            return proc
 
         def picture(i, _img):
             drawn.append(i)
             if len(drawn) == 10:
-                made[-1][0].kill()
+                made[-1].kill()
         self.patch(gpu, "ffmpeg_video_args", lambda opts, size, card=True: REAL(opts, size, False))
         with mock.patch.object(renderexport.subprocess, "Popen", popen):
             r, _stages = self.export(on_picture=picture)
@@ -128,6 +130,8 @@ class RendererTests(unittest.TestCase):
         real, made = subprocess.Popen, []
 
         def popen(cmd, **kw):
+            if "rawvideo" not in cmd:
+                return real(cmd, **kw)
             made.append(cmd)
             return real([sys.executable, "-c", "import os, sys; sys.stdin.buffer.read(); os._exit(3)"] if len(made) == 1 else cmd, **kw)
         self.patch(gpu, "ffmpeg_video_args", lambda opts, size, card=True: REAL(opts, size, False))
