@@ -22,10 +22,11 @@ APP = QApplication.instance() or QApplication([])
 
 import numpy as np  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 
 from kiasecut import build, client, cli, edit, fieldflags, gpu, proxies, project, relink, renderexport, scrub, startsahead, upright, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
-from kiasecut.ui import player  # noqa: E402
+from kiasecut.ui import fields_control, player  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 from tests import test_export_yuv as yuv, test_interlaced as woven, test_same_frame as same  # noqa: E402
 
@@ -494,6 +495,75 @@ class WindowTests(unittest.TestCase):
             go.set()
             self.assertTrue(self.pump(lambda: not control.looking))
         self.assertTrue(control.shape(clips))
+
+    def held(self, *names):
+        """The window with a project of these files, none of which is known; how each comes out waits for .set() of the event."""
+        self.open(*names)
+        self.pump(lambda: not self.win.fields_control.looking)
+        self.pick()
+        videoreader._info.clear()
+        fieldflags._known.clear()
+        self.win.fields_control.asked.clear()
+        go, real = threading.Event(), fieldflags.look
+        self.addCleanup(go.set)
+        for name, value in (("_load", lambda keep: None), ("look", lambda *a: go.wait(60) and real(*a))):
+            p = mock.patch.object(fieldflags, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return go
+
+    def numbers(self):
+        """The numbers of the form that can be typed in now."""
+        return [w for w in self.win.inspector.widgets.values() if hasattr(w, "busy") and hasattr(w, "editing") and w.isVisible() and w.isEnabled()]
+
+    def type(self, words):
+        """Words are typed into the first number of the form, and not finished."""
+        self.win.activateWindow()
+        self.assertTrue(self.pump(self.numbers))
+        spin = self.numbers()[0]
+        QTest.mouseClick(spin.lineEdit(), Qt.LeftButton)
+        self.assertTrue(self.pump(lambda: spin.editing and spin.hasFocus()))
+        spin.lineEdit().selectAll()
+        QTest.keyClicks(spin.lineEdit(), words)
+        self.assertTrue(spin.busy())
+        return spin
+
+    def test_what_is_being_typed_stays(self):
+        """A file found to have none changes nothing in the panel; the row of one that has some comes when the number is finished."""
+        self.typed_meanwhile("recording", True)
+
+    def test_what_is_being_typed_stays_where_there_is_no_row(self):
+        self.typed_meanwhile("plain recording", False)
+
+    def typed_meanwhile(self, name, there):
+        go = self.held(name)
+        self.win.timeline.set_selection(["c0"])
+        spin, drawn = self.type("12"), []
+        real = self.win.show_selection_props
+        with mock.patch.object(self.win, "show_selection_props", lambda: drawn.append(1) or real()):
+            go.set()
+            self.assertTrue(self.pump(lambda: not self.win.fields_control.looking))
+            for _ in range(3):                                       # (it is looked at again whether the number is finished)
+                time.sleep(fields_control.LATER_MS / 1000)
+                APP.processEvents()
+            self.assertEqual((spin.lineEdit().text(), spin.busy(), drawn, self.box), ("12", True, [], None))
+            QTest.keyClick(spin.lineEdit(), Qt.Key_Return)
+            self.assertTrue(self.pump(lambda: self.box is not None or not there))
+        self.assertEqual(self.box is not None, there)
+
+    def test_one_file_does_not_keep_the_others_waiting(self):
+        """... that is still being written, or is gone."""
+        path = f"{self.dir}/growing.ts"
+        shutil.copy(self.files["plain recording"], path)
+        self.files["growing"] = path
+        self.addCleanup(self.files.pop, "growing")
+        self.held("growing", "recording").set()
+        control, real = self.win.fields_control, videoreader.settled
+        with mock.patch.object(videoreader, "settled", lambda p, folder=None: None if p == path else real(p, folder)):
+            self.win.timeline.set_selection(["c0", "c1"])
+            self.assertTrue(self.pump(lambda: control.looking == {path}))
+            os.remove(path)
+            self.assertTrue(self.pump(lambda: not control.looking))
 
     def test_the_interface_does_not_wait_for_ffprobe(self):
         self.open("woven")
