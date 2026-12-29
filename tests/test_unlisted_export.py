@@ -155,6 +155,27 @@ class WindowExportTests(files.Unlisted):
             holder["duration_us"] = 2 * S
             self.assertFalse(renderexport.needs_renderer(p, (FPS, 0, 90)))
 
+    def test_what_counts_is_what_mlt_would_show(self):
+        """The same list as the check for files that cannot be read goes by (unread.uses)."""
+        clear = self.cuts(TS, 1)
+        for c in clear:
+            c["transform"] = dict(c["transform"], opacity=0.0)
+        self.assertFalse(renderexport.needs_renderer(self.project(self.cuts("MP4"), clear)))
+        half = self.cuts(TS)                             # (nothing is passed over in silence: a clip without its picture's size)
+        for c in half:
+            del c["media"]["width"]
+        self.assertTrue(renderexport.needs_renderer(self.project(half)))
+
+    def test_one_frame_of_it_at_another_rate(self):
+        """A 24 fps project exported at 30: MLT has the cut inside the compound on frame 2, for its times are rounded as build.Builder.fr does."""
+        at = lambda n: round(n * S / 24)
+        mp4, ts = (dict(self.clip(n, self.files[name], 0, 1), start_us=at(a), duration_us=at(b) - at(a)) for n, (name, a, b) in enumerate((("MP4", 0, 3), (TS, 3, 23))))
+        comp = {"id": "k", "name": "k", "width": W, "height": H, "tracks": [{"id": "x", "kind": "video", "name": "x", "clips": [mp4, ts]}]}
+        p = self.project([])
+        p["fps"], p["tracks"][0]["clips"] = 24.0, [{"id": "c", "type": "compound", "name": "c", "start_us": 0, "duration_us": at(12), "source_start_us": at(1), "compound_id": "k",
+                                                    "compound": comp, "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}]
+        self.assertEqual([renderexport.needs_renderer(p, (30, f, f)) for f in range(4)], [False, False, True, True])
+
     def test_no_file_is_asked_about_again(self):
         """What kind of file each is, is known from the preview."""
         p = self.project(self.cuts(TS), self.cuts("MP4", 1))

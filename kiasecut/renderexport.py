@@ -51,7 +51,7 @@ def _searched(proj, frames):
     MLT goes to a later key frame than it is asked for in such a file, or shows it a frame late. (What each file is, is known where the
     preview has shown it; any other is asked about once, several at a time, and that is kept for whoever draws it.)"""
     fps, first, last = frames or (float(proj["fps"]), 0, max(0, round(project.end_us(proj["tracks"]) * proj["fps"] / US) - 1))
-    paths = startsahead.videos(dict(proj, fps=float(fps)), first, last)
+    paths = list(dict.fromkeys(u.path for u in unread.uses(proj, fps, first, last, heard=False) if u.picture and u.kind == "video"))
     if not paths:
         return False
     with concurrent.futures.ThreadPoolExecutor(8, "what kind of file") as pool:
