@@ -2191,22 +2191,8 @@ class Renderer:
         return out
 
     def level_camera(self, cam, tracks, fps, t_us):
-        """The camera a level of planes is seen with at t_us, or None for a flat level: the topmost 相機 object (camera.is_clip) that is playing,
-        else the level's own cam, else - with a 相機 object somewhere in the level - the default camera (which changes nothing)."""
-        if cam and cam.get("free"):
-            return cam
-        if self.trust and not self._has_camera_clips(tracks):      # (no 相機 object in the level at any time: none to look for at this one,
-            return cam                                             #  on every track of every level of every frame)
-        for track in reversed(tracks):
-            if track["kind"] == "audio" or not project.visible(track, self.level):
-                continue
-            for c in reversed(clips_at(track["clips"], t_us, fps)):
-                if camera.is_clip(c):
-                    c = propexpr.at(c, t_us - c["start_us"], self.names)
-                    return camera.from_clip(c, project.stepped(c, t_us - c["start_us"]))
-        if camera.on(cam, t_us):
-            return cam
-        return {"on": True} if self._has_camera_clips(tracks) else cam
+        """level_camera() of a level of the view being drawn."""
+        return level_camera(cam, tracks, fps, t_us, self.level, self.names, self._has_camera_clips(tracks))
 
     def matte_split(self, tracks):
         """(project.matte_tracks(tracks), the first of them in a list, the others): the same lists each time in a view whose
@@ -3344,6 +3330,25 @@ def rounded_path(disp, radii):
     path.arcTo(x0, y0, 2 * tl, 2 * tl, 180, -90)
     path.closeSubpath()
     return path
+
+
+def level_camera(cam, tracks, fps, t_us, level, names, scene):
+    """The camera a level of planes is seen with at t_us, or None for a flat level: the topmost 相機 object (camera.is_clip) that is playing,
+    else the level's own cam, else - with a 相機 object somewhere in the level (scene: camera.has_clips(tracks)) - the default camera (which
+    changes nothing). The level is drawn through the perspective when camera.on() says so of it. level: project.level_tracks; names: the
+    global parameters then."""
+    if cam and cam.get("free"):
+        return cam
+    if not scene:                                              # (no 相機 object in the level at any time: none to look for at this one,
+        return cam                                             #  on every track of every level of every frame)
+    for track in reversed(tracks):
+        if track["kind"] == "audio" or not project.visible(track, level):
+            continue
+        for c in reversed(clips_at(track["clips"], t_us, fps)):
+            if camera.is_clip(c):
+                c = propexpr.at(c, t_us - c["start_us"], names)
+                return camera.from_clip(c, project.stepped(c, t_us - c["start_us"]))
+    return cam if camera.on(cam, t_us) else {"on": True}
 
 
 def group_content(g, W, H, t_us=None, fps=30.0, names=None):

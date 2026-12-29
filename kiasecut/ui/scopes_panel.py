@@ -7,15 +7,14 @@ scope draws (its pictures, the histogram's curves too) is worked out on a thread
 while one is being worked on waits, and only the newest): the window only paints finished pictures, so playing is not held up. The
 kind chosen is kept in the settings (scopes/kind).
 """
-import threading
-
 import numpy as np
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from .. import scopes, theme
 from ..i18n import N_, tr
+from .newestjob import NewestJob
 from .segtabs import SegTabs
 
 KINDS = (("luma", N_("亮度波形")), ("parade", N_("RGB 分量")), ("vector", N_("向量示波器")), ("histogram", N_("直方圖")))
@@ -171,48 +170,18 @@ class ScopeView(QWidget):
             p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
 
 
-class Worker(QObject):
-    """Works the scope out on a thread of its own: one job at a time, the newest one waiting (older waiting ones are dropped)."""
+class Worker(NewestJob):
+    """Works the scope out on a thread of its own."""
+    NAME = "scopes"
     done = Signal(int, str, object, object)        # job number, kind, data, pictures
 
-    def __init__(self):
-        super().__init__()
-        self.lock = threading.Condition()
-        self.waiting = None                        # (job number, kind, rgba) to work out next
-        self.busy = False
-        self.runner = None                         # (not self.thread: that hides QObject.thread())
-
-    def submit(self, job, kind, rgba):
-        with self.lock:
-            self.waiting = (job, kind, rgba)
-            if self.runner is None or not self.runner.is_alive():
-                self.runner = threading.Thread(target=self._run, name="scopes", daemon=True)
-                self.runner.start()
-            self.lock.notify()
-
-    def _run(self):
-        while True:
-            with self.lock:
-                if self.waiting is None:
-                    self.lock.wait(timeout=5.0)
-                    if self.waiting is None:
-                        self.runner = None if self.runner is threading.current_thread() else self.runner
-                        return
-                job, kind, rgba = self.waiting
-                self.waiting = None
-                self.busy = True
-            try:
-                data = compute(kind, rgba)
-                pics = pictures(kind, data)
-            except Exception:                      # (never a crash for a scope)
-                data, pics = None, []
-            self.done.emit(job, kind, data, pics)
-            with self.lock:
-                self.busy = False
-
-    def idle(self):
-        with self.lock:
-            return self.waiting is None and not self.busy
+    def work(self, job, kind, rgba):
+        try:
+            data = compute(kind, rgba)
+            pics = pictures(kind, data)
+        except Exception:                          # (never a crash for a scope)
+            data, pics = None, []
+        self.done.emit(job, kind, data, pics)
 
 
 class ScopesPanel(QWidget):

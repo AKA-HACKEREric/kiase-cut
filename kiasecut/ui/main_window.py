@@ -131,6 +131,7 @@ from .steadylabel import SteadyLabel
 from .meter import MeterPanel
 from .screentick import ScreenTimer
 from .meter_worker import MeterWorker
+from .motion_trail import MotionTrail
 from .pentool import PenBar
 from .preview import GL_DEFAULT as PREVIEW_GL_DEFAULT, Preview
 from .preview import base_size as preview_base_size
@@ -1263,6 +1264,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         self.panels["rack"].visibilityChanged.connect(lambda on: on and self.show_rack())
         self.panels["subtitle_list"].visibilityChanged.connect(lambda on: on and self.refresh_subtitle_list())
         self.track_control = TrackControl(self, self.track_panel, self.preview)
+        self.motion_trail = MotionTrail(self, self.preview)
         self.uprights = UprightControl(self)
         self.auto_subtitles = AutoSubtitles(self)
         self.stabilizing = Stabilizing(self)
