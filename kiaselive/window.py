@@ -3,7 +3,7 @@ import json
 import os
 import zipfile
 
-from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QSettings, QTimer
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtGui import QAction, QCursor
 from PySide6.QtWidgets import QFileDialog, QMenu, QMessageBox
@@ -14,7 +14,7 @@ from kiasecut.session import OPEN_PREFIX
 from kiasecut.ui.main_window import MainWindow
 from kiasecut.ui.window_common import too_new_box
 
-from . import feeds, follow, pack, scenes, show, texts
+from . import feeds, follow, pace, pack, scenes, show, texts
 from .editor import server_name
 
 WRITE_MS = 250                             # an edit is written this long after the last one
@@ -33,7 +33,7 @@ TIME_PANELS = {"curves", "beats", "subtitles", "timeline", "keysheet", "subtitle
 class LiveSettings:
     """KiaseCut's settings (theme, keys, habits: the same here), but for what is about this window: that is kept apart, so that neither
     program moves the other's panels."""
-    OWN = ("layout", "recent", "project_dir", "preview_", "play_", "show_", "still_spec", "export_spec", "node_export_spec")
+    OWN = ("layout", "recent", "project_dir", "preview_", "play_", "show_", "obs_", "still_spec", "export_spec", "node_export_spec")
 
     def __init__(self, shared, own):
         self.shared, self.own = shared, own
@@ -63,6 +63,7 @@ class LiveSettings:
 
 class LiveWindow(MainWindow):
     APP_ID = "KiaseCut.KiaseLive"          # (the task bar's: a program of its own)
+    HAS_PAGES = False
     MORE_TOOLS = (("time", "clock", N_("時間：加一個會自己走的時間（系統時間、持續時間）"), "time_menu"),       # (after the tool strip's 文字)
                   ("obs", "source", N_("OBS 物件：把 OBS 的來源（鏡頭、遊戲、視窗…）放進場景"), "obs_menu"))
     ask = None                             # what it is started with (editor.parse)
@@ -72,6 +73,7 @@ class LiveWindow(MainWindow):
     _sizer = None
 
     def __init__(self, *args, **more):
+        self.paces = pace.Paces(self)      # (how much of the card is left to OBS's picture)
         self.teller = follow.Teller(self)  # (what is being changed, to OBS at once; before the window is made: it may ask for a picture)
         super().__init__(*args, **more)
 
@@ -110,6 +112,9 @@ class LiveWindow(MainWindow):
         self.editing_action.setChecked(str(self.settings().value("show_editing", "true")).lower() in ("true", "1"))
         self.editing_action.toggled.connect(self.show_editing)
         view.insertAction(view.actions()[0], self.editing_action)
+        sub = QMenu(tr("OBS 來不及時的預覽"), view)
+        self.paces.fill(sub)
+        view.insertMenu(view.actions()[1], sub)
         self.teller.show(self.editing_action.isChecked())
         self.teller.watch(self.preview)
         for menu in [a.menu() for a in self.menuBar().actions() if a.menu()]:
@@ -127,17 +132,6 @@ class LiveWindow(MainWindow):
         for a in self.page_bar.actions():                # (one page: 製圖)
             if self.page_bar.widgetForAction(a) is self.page_tabs:
                 a.setVisible(False)
-        self.compounds._create_actions = self._create_scene_actions
-        fill = self.compounds.set_project
-
-        def filled(proj, open_path=()):
-            fill(proj, open_path)
-            tree = self.compounds.tree
-            for i in range(tree.topLevelItemCount()):    # (the timeline every project has: nothing is on it here)
-                it = tree.topLevelItem(i)
-                if self.is_fit((it.data(0, Qt.UserRole) or (None, None))[1]):
-                    it.setHidden(True)
-        self.compounds.set_project = filled
 
     def _fill_times(self, menu):
         for source in textvars.RUNNING:
@@ -195,12 +189,12 @@ class LiveWindow(MainWindow):
 
     def do_obs(self, what):
         """新增 OBS 物件: a layer that shows this source of OBS (one of livepicture.sources())."""
-        if self.proj:
+        if self.proj and not self.page_rules.refuse():
             self.apply("新增 OBS 物件", edit.add_obs, what, self.viz_media(), self.edge_us(), select=lambda c: c["id"])
 
     def _size_obs(self):
         """A camera says how big it is only once it is on: its layer takes its size then."""
-        if not self.proj:
+        if not self.proj or self.page_rules.protects():  # (nobody asked for it: when its scene is open again)
             return
         todo = [c for t in self.container()["tracks"] for c in t["clips"]
                 if (c.get("obs") or {}).get("unsized") and (c["id"], c["obs"]["uuid"]) not in self._sized]
@@ -212,10 +206,6 @@ class LiveWindow(MainWindow):
             if s:
                 self._sized.add((c["id"], c["obs"]["uuid"]))       # (once: undone, it stays undone)
                 self.apply("新增 OBS 物件", edit.set_obs_size, c["id"], s["width"], s["height"])
-
-    def _create_scene_actions(self, menu):
-        for text, kind in ((N_("新增靜態複合片段"), "static"), (N_("新增靜態元件"), "static_component")):
-            menu.addAction(tr(text), lambda k=kind: self.create_from_panel(k))
 
     def _fill_panel_actions(self):
         super()._fill_panel_actions()
@@ -443,6 +433,7 @@ class LiveWindow(MainWindow):
         return True
 
     def maybe_save(self):
+        self.page_rules.leaving()          # (a path that is being drawn is one of the changes)
         if self.waits:
             return super().maybe_save()    # (looking at it is no reason to write it: ask)
         if self._dirty and not self.save_project():
@@ -477,6 +468,10 @@ class LiveWindow(MainWindow):
                     self.teller.add(s)
                 else:                      # (an OBS still open from before an update)
                     s.disconnectFromServer()
+                return
+            if "pace" in ask:              # (a helper: whether OBS gets its frames in time)
+                s.readyRead.disconnect(read)
+                self.paces.add(s, ask)
                 return
             s.write(b"ok\n")
             s.flush()

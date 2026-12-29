@@ -8,6 +8,7 @@ parameters - live ones and static ones (靜態元件) - which each clip showing 
 itself (componentRequested turns a compound into one and back). A compound whose content all
 lasts its whole length (edit.steady) can be turned into a static one (staticRequested).
 Static ones, several selected at once too, can be saved as picture files (匯出靜態片段圖片, exportRequested).
+On the 製圖 page (set_pictures_only) only the static ones are listed, whatever is open, and only they are offered new.
 Drag a compound onto the timeline to place another clip showing it (every clip shows the
 same content, so editing one edits all). Click a use to select it on its timeline,
 double-click a use to open it there. Double-click a compound that no clip shows (or pick
@@ -153,6 +154,7 @@ class CompoundPanel(QWidget):
         self.proj = None
         self._uses = {}
         self._shown = None
+        self.pictures_only = False       # only what is static is listed and made new here (the 製圖 page: page_rules.py)
         self.tl_count = 1
 
     @property
@@ -185,6 +187,8 @@ class CompoundPanel(QWidget):
         self.tl_count = len(project.timelines(proj)) if proj else 1
         self.proj = proj
         shown = self.shown(proj, open_path)
+        if shown is not None:
+            shown = (self.pictures_only, shown)
         if shown is not None and shown == self._shown:
             self.comps, self._uses = proj.get("compounds", {}), None      # (the project's own dicts may be new ones: an undo)
             return
@@ -201,7 +205,7 @@ class CompoundPanel(QWidget):
                 if tl == proj.get("active_timeline") and path + [c["id"]] == self.open_path:
                     open_ids.add(project.ref_of(c))
         hidden = project.group_compounds(proj) if proj else set()     # (the groups: no canvas of their own)
-        rows = sorted(((k, v) for k, v in comps.items() if k not in hidden), key=lambda kv: (not kv[1].get("fit"), kv[1].get("name") or ""))
+        rows = sorted(((k, v) for k, v in comps.items() if k not in hidden and (v.get("static") or not self.pictures_only)), key=lambda kv: (not kv[1].get("fit"), kv[1].get("name") or ""))
         folders = self._folder_items(proj, expanded)
         top = []                                            # (the folders, then the compounds outside them)
         for kid, comp in rows:
@@ -257,8 +261,14 @@ class CompoundPanel(QWidget):
                 while p is not None:                         # (the compound being edited is not hidden in a folder)
                     p.setExpanded(True)
                     p = p.parent()
-        self.tree.setVisible(bool(rows))
-        self.empty.setVisible(not rows)
+        listed = bool(rows) or self.pictures_only and bool(proj)      # (none of them static: an empty list, a right-click there makes one)
+        self.tree.setVisible(listed)
+        self.empty.setVisible(not listed)
+
+    def set_pictures_only(self, on):
+        if on != self.pictures_only:
+            self.pictures_only = on
+            self.set_project(self.proj, self.open_path)
 
     def _folder_items(self, proj, expanded):
         """{folder id: item}, each inside its parent folder (a folder whose parent is gone, or loops, is at the top); the
@@ -376,6 +386,8 @@ class CompoundPanel(QWidget):
                                 (tr("新增元件"), "component", tr("空白的元件：帶參數的複合片段，每個使用它的片段可以設定自己的文字、"
                                                         "顏色、圖片和顯示開關")),
                                 (tr("新增靜態元件"), "static_component", tr("空白的靜態元件：帶參數的靜態片段（像圖片）"))):
+            if self.pictures_only and kind not in ("static", "static_component"):
+                continue
             if kind == "component":
                 menu.addSeparator()                      # (the components after the plain ones)
             a = menu.addAction(text, lambda k=kind: self.createRequested.emit(k))

@@ -12,7 +12,9 @@ file of its own, or as one more sound stream of the video.
 """
 import concurrent.futures
 import contextlib
+import errno
 import json
+import math
 import os
 import queue
 import re
@@ -25,7 +27,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, layoutrun, mltlib, project, render, soundfx, soundmeter, startsahead, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, upright, videoreader, workspace
+from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, impulse, layoutrun, mltlib, project, render, scrub, soundfx, soundmeter, startsahead, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, unread, upright, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -92,6 +94,14 @@ def uses_mlt(spec):
             and not spec.get("alpha") and not spec.get("multitrack"))
 
 
+def has(proj, spec):
+    """(whether an export of proj with these settings (export()'s spec) draws anything, whether it reads any sound - to be heard or to be
+    followed)."""
+    fmt = formats.get(spec.get("format", formats.DEFAULT))
+    sound = fmt.audio and (spec.get("audio", True) or not fmt.has_video or spec.get("multitrack"))
+    return bool(fmt.has_video), bool(sound or spec.get("stems") or soundmeter.wanted(proj))
+
+
 # -- sound ------------------------------------------------------------------------------------------
 def _sound(mix, view, path, fps, first, last, cancelled, only=None, on_progress=None):
     """Write frames first..last of the view's sound (only: one track's alone) to a WAV file."""
@@ -112,6 +122,31 @@ def _sound(mix, view, path, fps, first, last, cancelled, only=None, on_progress=
                     raise RuntimeError(tr("已取消"))
                 if on_progress:
                     on_progress((i + 1) / total)
+
+
+def _unheard(mix, view, fps, first, last, unseen=()):
+    """What an export says of the files whose sound mix could not read, of those that frames first..last use: not of one that it goes on without
+    (unread.do_without: that was told), nor of one whose picture could not be read either (unseen: what _pictures says)."""
+    needed = unread.uses(view, fps, first, last) if mix.unheard or impulse.unread else ()
+    used = {u.path for u in needed if u.path in mix.unheard or (u.role == "impulse" and u.path in impulse.unread)}
+    return [tr("讀不到聲音：{v}").format(v=os.path.basename(p)) for p in sorted(used) if not any(e.startswith(_no_picture(p)) for e in unseen)]
+
+
+def _no_picture(path):
+    return tr("讀不到畫面：{v}").format(v=os.path.basename(path))
+
+
+def _drawn_wrong(renderer, unseen, view, fps, first, last):
+    """What an export says went wrong with its pictures: the files that could not be read when they were to be drawn (unread.unreadable found
+    nothing wrong with them before it began), and from when to when, then the clips the renderer could not draw for another reason. Nothing of a
+    file it goes on without. unseen: {file: [first, last frame it was asked for in vain]}."""
+    told = view.get("unread") or ()
+    if unseen:
+        for u in unread.uses(view, fps, first, last):                # (a picture is kept once it is drawn, and not asked for at every frame)
+            if u.path in unseen and u.kind != "video":
+                unseen[u.path][1] = max(unseen[u.path][1], u.end - 1)
+    return [_no_picture(p) + tr("（{a} – {b} 秒）").format(a=f"{a / fps:.2f}", b=f"{(b + 1) / fps:.2f}") for p, (a, b) in sorted(unseen.items())
+            if p not in told] + sorted(set(renderer.errors))[:5]
 
 
 def _safe(name):
@@ -188,16 +223,19 @@ def remove_stage(folder):
         time.sleep(0.05)
 
 
-def stems(proj, out, fps, first, last, ext, cache_dir=None, cancelled=lambda: False):
+def stems(proj, out, fps, first, last, ext, cache_dir=None, cancelled=lambda: False, errors=None):
     """Each sounding track's sound, frames first..last, as an ext file in out's stems folder
-    (after an export that went through MLT); their paths."""
+    (after an export that went through MLT); their paths. errors: a list that gets what could not be read."""
     view = dict(proj, fps=float(fps))
     cache = cache_dir or os.path.dirname(out)
     os.makedirs(cache, exist_ok=True)
     soundmeter.require(view, cache, cancelled)
     wavs = []
     try:
-        wavs = _stem_wavs(audiomix.Mixer(cache), view, cache, fps, first, last, cancelled)
+        mix = audiomix.Mixer(cache)
+        wavs = _stem_wavs(mix, view, cache, fps, first, last, cancelled)
+        if errors is not None:
+            errors += _unheard(mix, view, fps, first, last)
         return _encode_stems(wavs, out, ext)
     finally:
         _remove([w for _, w in wavs])
@@ -248,11 +286,16 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
             temps += [w for _, w in stem_wavs]
         if fmt.has_video:
             sounds = ([("混音", wav)] if wav else []) + (stem_wavs if multitrack else [])
-            stage(tr("繪製與編碼畫面"))
-            errors = _pictures(view, out, fmt, bool(spec.get("alpha")) and fmt.can_alpha, size, fps, first, last,
-                               opts, sounds, progress, cancelled, os.path.join(cache, "export-profile.log"), cache,
-                               on_picture)
-            encoder = formats.encoder_name(fmt, size)
+            card = formats.on_card(fmt, size)
+
+            def encode(on_card):
+                stage(tr("繪製與編碼畫面") if on_card or not card else tr("顯示卡編碼失敗，改用 {encoder} 重新編碼").format(encoder=formats.encoder_name(fmt, size, False)))
+                return _pictures(view, out, fmt, bool(spec.get("alpha")) and fmt.can_alpha, size, fps, first, last,
+                                 opts, sounds, progress, cancelled, os.path.join(cache, "export-profile.log"), cache,
+                                 on_picture, on_card)
+            errors, on_card = gpu.card_first(card, encode, lambda exc: isinstance(exc, NotEncoded) and formats.on_cpu(fmt) and not _full(exc, out),
+                                             made=lambda: os.path.isfile(out) and os.path.getsize(out) > 0)
+            encoder = formats.encoder_name(fmt, size, on_card)
         else:
             stage(tr("編碼聲音"))
             _run([ffmpeg, "-y", "-v", "error", "-i", wav, *formats.audio_args(fmt.audio), out])
@@ -262,6 +305,7 @@ def export(proj, out, size, fps, first, last, opts, on_progress=None, cache_dir=
         files = _encode_stems(stem_wavs, out, spec["stems"]) if spec.get("stems") else []
     finally:
         _remove(temps)
+    errors = _unheard(mix, view, fps, first, last, errors) + errors
     return {"done": sequence_dir(out) if fmt.kind == "sequence" else out, "elapsed": time.time() - t0,
             "errors": errors, "encoder": encoder, "stems": files}
 
@@ -274,16 +318,16 @@ STILL_FORMATS = (("PNG", ".png", True), ("JPEG", ".jpg", False), ("WebP", ".webp
 SVG = ".svg"               # (beside STILL_FORMATS: not a picture but a drawing - svg_still)
 
 
-def svg_still(view, t_us, out, scale=1.0, outlines=True, background=None, cache_dir=None):
+def svg_still(view, t_us, out, scale=1.0, outlines=True, background=None, cache_dir=None, strict=False):
     """Save the moment t_us of a project-like view to out as an SVG (svgout.py): its shapes and texts stay vectors, what cannot is a
     picture in it, scale times the size it has on the canvas. outlines: the texts as outlines, else words. Returns (the clips the
-    renderer could not draw, [(clip name, why)] of what became a picture)."""
+    renderer could not draw, [(clip name, why)] of what became a picture). strict: as still()'s."""
     from . import svgout
     size = max(1, round(view["width"] * scale)), max(1, round(view["height"] * scale))
-    with _still_renderer(view, size, out, cache_dir) as renderer:
+    with _still_renderer(view, size, out, cache_dir) as renderer, upright.must_read() if strict else contextlib.nullcontext():
         text, notes = svgout.svg_text(view, t_us, scale, renderer, outlines, background)
         svgout.write(out, text)
-        return list(renderer.errors), notes
+        return _not_drawn(renderer, view), notes
 
 
 @contextlib.contextmanager
@@ -301,14 +345,18 @@ def _still_renderer(view, size, out, cache_dir):
         renderer.close()
 
 
-def still(view, t_us, size, out, alpha=True, background=None, quality=92, cache_dir=None):
+def _not_drawn(renderer, view):
+    return list(renderer.errors) + [_no_picture(p) for p in sorted(renderer.unread.difference(view.get("unread") or ()))]
+
+
+def still(view, t_us, size, out, alpha=True, background=None, quality=92, cache_dir=None, strict=False):
     """Draw the moment t_us of a project-like view at size (w, h) and save it to out (its
     extension picks the format): on a transparent background with alpha (where the format
     keeps it), else on background (a QColor, black when None). The clips the renderer could
-    not draw are returned."""
+    not draw are returned. strict: a clip that needs a file that cannot be read is empty (upright.must_read), as in a video export."""
     from PySide6.QtGui import QColor, QPainter
     W, H = size
-    with _still_renderer(view, size, out, cache_dir) as renderer:
+    with _still_renderer(view, size, out, cache_dir) as renderer, upright.must_read() if strict else contextlib.nullcontext():
         img = renderer.render(view, round(t_us * view["fps"] / US), W, H, alpha=True)
     ext = os.path.splitext(out)[1].lower()
     keeps = next((a for _n, e, a in STILL_FORMATS if e == ext or (ext == ".jpeg" and e == ".jpg")), False)
@@ -321,7 +369,7 @@ def still(view, t_us, size, out, alpha=True, background=None, quality=92, cache_
         img = flat
     if not img.save(out, None, quality):
         raise RuntimeError(tr("無法寫入 {out}").format(out=out))
-    return list(renderer.errors)
+    return _not_drawn(renderer, view)
 
 
 # 批量匯出靜態片段: each one's picture as a file of its own
@@ -393,6 +441,9 @@ def _profile(renderer, readers, log, i, spent, waited):
 PROFILE_EVERY = 250
 
 
+APART_S = (1.0, 32.0)       # (_Video) a file with no picture anywhere is tried again this much further on, then twice as far each time, up to this
+
+
 class _Video:
     """The video pictures of a renderer of its own: video(path, us, w, h), streamed (videoreader.py), else one by one
     from an engine of its own (where there is one: mltlib.ENABLED). fps: the view's; W, H: the size drawn at."""
@@ -402,19 +453,51 @@ class _Video:
         self.cap_w, self.cap_h = max(W, 3840), max(H, 2160)      # (the engine sends pictures at their own size)
         self.readers = videoreader.Readers()
         self.engine = None
+        self.some = {}                                           # path -> whether the file has any picture at all, of those that gave none somewhere
+        self.over = {}                                           # path -> a source time known to be after its last picture
+        self.none = {}                                           # path -> (from, to): source times it is not asked for again
 
     def __call__(self, path, us, w, h):
-        img = self.readers.get(path, us, w, h)
+        lo, hi = self.none.get(path, (0, 0))
+        img = self.readers.get(path, us, w, h) if not lo <= us < hi else None
         if img is not None:
             return img
-        if not mltlib.ENABLED:
-            raise RuntimeError(tr("讀不到影片畫面：{v}").format(v=os.path.basename(upright.path_of(path))))
+        # (an export's streams try from the place asked for, from the file's last picture and from its last key frame. When none of them gives a
+        # picture MLT's reader is asked - but that gives a grey chequered one for what cannot be read, and says nothing: only past the end of a
+        # file that has pictures is it still the one that is shown)
+        strict = self.readers.lean or (upright.strict() and not self.streams(path, us, w, h))
+        if not mltlib.ENABLED or (strict and not self.past_end(path, us, w, h)):
+            raise upright.NotRead(path, tr("讀不到影片畫面：{v}").format(v=os.path.basename(upright.path_of(path))))
         if self.engine is None:
             from .client import EngineClient
             self.engine = EngineClient(self.cap_w, self.cap_h)
         k = min(1.0, (self.cap_w * self.cap_h / max(1, w * h)) ** 0.5)       # never more than the shared buffer holds
         px, rw, rh = self.engine.media_frame(path, us, self.fps, max(1, int(w * k)), max(1, int(h * k)))
         return QImage(px, rw, rh, rw * 4, QImage.Format_RGBA8888).copy()
+
+    def past_end(self, path, us, w, h):
+        """Whether the file has pictures, and time us is after the last of them. One that has none (decoded from its beginning until one comes) is
+        left alone for a while from us on: every frame of its clip would try it three times over."""
+        if path not in self.some:
+            self.some[path] = self.streams(path, 0, w, h)
+        if not self.some[path]:
+            lo, hi = self.none.get(path, (0, 0))
+            if not lo <= us < hi:
+                self.none[path] = (us, us + min(max(APART_S[0] * US, 2 * (hi - lo)), APART_S[1] * US))
+            return False
+        inf = videoreader.info(path)
+        if us < self.over.get(path, math.inf) and inf is not None and scrub.over(upright.path_of(path), us, inf.get("start", 0)):
+            self.over[path] = us
+        return us >= self.over.get(path, math.inf)
+
+    def streams(self, path, us, w, h):
+        """Whether an export would get a picture there. (A single picture is MLT's where there is MLT, as ever.)"""
+        readers = videoreader.Readers()
+        readers.lean = True
+        try:
+            return readers.get(path, us, w, h) is not None
+        finally:
+            readers.close()
 
     def close(self):
         self.readers.close()
@@ -477,10 +560,27 @@ class SidePicture:
         self.thread.join(20)
 
 
+class NotEncoded(RuntimeError):
+    """ffmpeg did not make the file of the pictures it was given."""
+
+
+FULL_BYTES = 1 << 20       # a disk with less than this left is full
+
+
+def _full(exc, out):
+    """Whether ffmpeg failed because there was no room for the file out: another encoder has none either."""
+    if os.strerror(errno.ENOSPC) in str(exc) or "No space left on device" in str(exc):
+        return True
+    try:
+        return shutil.disk_usage(os.path.dirname(out) or ".").free < FULL_BYTES
+    except OSError:
+        return False
+
+
 def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progress, cancelled, log=None, cache=None,
-              on_picture=None):
+              on_picture=None, card=True):
     """Draw frames first..last and pipe them to ffmpeg with the sound streams sounds
-    [(title, WAV path)], encoded as fmt; the clips the renderer could not draw."""
+    [(title, WAV path)], encoded as fmt (card False: not by the card); the clips the renderer could not draw."""
     W, H = size
     total = last - first + 1
     video = _Video(fps, W, H)
@@ -509,7 +609,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
         target = os.path.join(folder, os.path.basename(folder) + "_%05d.png")
     container = ["-movflags", "+faststart"] if fmt.ext in (".mp4", ".mov") else []
     cmd = [find_ffmpeg(), "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}",
-           "-r", f"{fps:g}", "-i", "-", *inputs, *maps, *formats.video_args(fmt, opts, (W, H), alpha), *audio,
+           "-r", f"{fps:g}", "-i", "-", *inputs, *maps, *formats.video_args(fmt, opts, (W, H), alpha, card), *audio,
            *container, target]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
     frames = queue.Queue(maxsize=3)        # drawn, not yet written (None: no more)
@@ -529,6 +629,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
     writer.start()
     spent = waited = 0.0
     clock = time.time()
+    unseen = {}                             # (_drawn_wrong)
     try:
         for i, f in enumerate(range(first, last + 1)):
             if cancelled():
@@ -538,8 +639,11 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
             t0 = time.time()
             readers.next_frame()
             starts.look(readers, view, f, W / view["width"], renderer.tween, last)
-            with textvars.clock_at(clock + i / fps):          # (系統時間 goes on evenly, however fast it is drawn)
+            with textvars.clock_at(clock + i / fps), upright.must_read():          # (系統時間 goes on evenly, however fast it is drawn)
                 img = renderer.render(view, f, W, H, alpha=alpha)
+            for p in renderer.unread:
+                unseen.setdefault(p, [f, f])[1] = f
+            renderer.unread.clear()
             if on_picture:
                 on_picture(i, img)
             t1 = time.time()
@@ -557,7 +661,7 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
             proc.stdin.close()
         err = proc.stderr.read().decode(errors="replace")
         if proc.wait() != 0 or broke:
-            raise RuntimeError(tr("ffmpeg：{v}").format(v=err.strip()[-400:] or broke[0]))
+            raise NotEncoded(tr("ffmpeg：{v}").format(v=err.strip()[-400:] or broke[0]))
     except Exception:
         proc.kill()
         if writer.is_alive():
@@ -570,4 +674,4 @@ def _pictures(view, out, fmt, alpha, size, fps, first, last, opts, sounds, progr
         proc.stderr.close()
         video.close()
         renderer.close()
-    return sorted(set(renderer.errors))[:5]
+    return _drawn_wrong(renderer, unseen, view, fps, first, last)

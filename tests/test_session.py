@@ -110,6 +110,16 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(s.keep_level())
         self.assertEqual(s.path_ids, [])
 
+    def test_an_edit_that_removes_the_open_picture_is_an_edit_done(self):
+        p = proj()
+        p["compounds"]["pic"] = {"name": "pic", "width": 640, "height": 360, "duration_us": 1, "static": True, "tracks": []}
+        s = Session(p, [OPEN_PREFIX + "pic"])
+        self.assertTrue(s.editing_static())
+        s.run("刪除", lambda root: root["compounds"].pop("pic"))
+        self.assertNotIn("pic", p["compounds"])
+        self.assertTrue(s.keep_level())
+        self.assertEqual(s.path_ids, [])
+
     def test_selected_clips_primary_first_and_prune(self):
         p = proj()
         s = Session(p)

@@ -137,6 +137,21 @@ class UserLibraryTest(unittest.TestCase):
         after = self.everything(self.root)
         self.assertEqual({rel: after.get(rel) for rel in before}, before)
 
+    def test_a_link_that_leads_nowhere_in_the_place_of_the_notes(self):
+        """filters/FORMAT.md and the example are not written through it, to wherever it leads."""
+        away = self.root + "/away"
+        os.makedirs(away)
+        names = ("FORMAT.md", userlib.EXAMPLE)
+        for name in names:
+            os.remove(f"{self.root}/filters/{name}")
+            try:
+                os.symlink(f"{away}/{name}", f"{self.root}/filters/{name}")
+            except OSError as exc:                           # (Windows: a right of its own)
+                self.skipTest(str(exc))
+        userlib.ensure_layout(self.root)
+        self.assertEqual(os.listdir(away), [])
+        self.assertTrue(all(os.path.islink(f"{self.root}/filters/{name}") for name in names))
+
     def test_a_copy_that_failed_leaves_nothing(self):
         self.hidden_presets("旁白")
         before = self.everything(self.root), sorted(os.listdir(self.root))

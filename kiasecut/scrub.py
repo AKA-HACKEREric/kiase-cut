@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 from . import proxies
 from .build import find_ffprobe
@@ -38,6 +39,7 @@ _lock = threading.Lock()
 _times = {}                   # path -> sorted key frame times in microseconds / None (could not be read)
 _varies = {}                  # (path, its size and date) -> whether its rate varies: varies()
 _begins = {}                  # path -> (its size and date, [(from, to, [(time, decoding time)] of the key frames there)]): begin()
+_late = {}                    # path -> (its size and date, when: time.monotonic()) of the files begin() got no answer about
 _queue = []                   # [(path, folder, its rate or None: only the key frames are asked for, whether its container lists none)] to be read
 _pending = set()              # (path, whether its rate is asked about too): asked for and not read yet
 _running = [False]
@@ -129,9 +131,22 @@ def last(path, us, start=0):
         back = max(2 * US, back * 2)
 
 
+def over(path, us, start=0):
+    """Whether source time us is after the file's last picture, by its packets near it. (last() says nothing of an MPEG-TS whose only key frame is
+    its first packet: ffprobe, sent to the time that one has, begins after it.)"""
+    back = 2 * US
+    while True:
+        since = max(0, us - back)
+        got = [t for t, _flags, _dts in _packets(path, ((since + start) / US, (us + start) / US + LAST_S))[0] or () if t is not None]
+        if got or since <= 0:
+            return bool(got) and max(got) < us
+        back *= 2
+
+
 LOOK_S = 3.0                  # begin() looks for a key frame this far before the place first
 FRONT_S = 0.5                 # up to here a file is read from its beginning: that is as quick as looking
 LOOK_WAIT_S = 10.0            # ... and waits no longer than this for an answer: a picture is waited for
+LATE_S = 60.0                 # a file that gave none is not asked again for so long: every cut of an export would wait
 SPANS = 64                    # so many places of a file are kept
 BEGINS_BYTES = 16 << 20       # what is known of all files together takes no more than this ...
 KEY_BYTES = 128               # ... a key frame (two numbers) being so many bytes
@@ -188,15 +203,22 @@ def begin(path, us, start=0):
     stamp, back = _stamp(path), LOOK_S * US
     with _lock:
         known = _begins.get(path)
+        if known is not None:
+            _begins[path] = _begins.pop(path)                # (the one asked about last is the last to go: _know)
         for since, to, keys in known[1] if known is not None and known[0] == stamp else ():
             if since <= us <= to:
                 i = bisect.bisect_right(keys, (us, math.inf)) - 1
                 return keys[i][1] if i >= 0 else 0
+        late = _late.get(path)
+        if late is not None and late[0] == stamp and time.monotonic() - late[1] < LATE_S:
+            return 0
     while True:
         since = max(0, us - back)
         got, _container = _packets(path, ((since + start) / US, (us + start) / US + 0.001), wait=LOOK_WAIT_S)      # (up to the packet at us, that one too)
         if got is None:
             print(f"kiasecut: {path}: where its key frames are could not be found out; it is read from the beginning", file=sys.stderr)
+            with _lock:
+                _late[path] = stamp, time.monotonic()
             return 0
         keys = sorted((t, dts) for t, flags, dts in got if flags.startswith("K") and t is not None and dts is not None and t <= us)
         if keys:
@@ -220,7 +242,7 @@ def _load(keep, unlisted_):
                 begins = [(int(t), int(dts)) for t, dts in said["begins"]]
             said = said["keys"]
         return [int(t) for t in said], varied, begins
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):         # (OverflowError: an Infinity in it)
         return None, None, None
 
 

@@ -59,7 +59,7 @@ vec2 simplex_slope(vec2 p, int s) {
 vec2 curl(vec2 p) {
     vec2 sum = vec2(0.0);
     float total = 0.0, amp = 1.0, freq = 1.0;
-    int last = int(ceil(detail));
+    int last = int(ceil(clamp(detail, -1.0, 7.0)));        // (never past the parameter's 7: a linked number can be infinite; -1: no layer)
     for (int o = 0; o <= last; o++) {
         float w = amp * (o == 0 ? 1.0 : clamp(detail - float(o - 1), 0.0, 1.0));
         sum += w * simplex_slope(p * freq, seed * 64 + o);     // (a layer twice as fine is twice as steep: eddies in eddies)
@@ -92,14 +92,15 @@ vec4 effect(vec2 uv) {
     float centre = grain_noise(start * half_px / grain);
     float w0 = 1.0 + cos(-turn);
     float sum = centre * w0, total = w0, squares = w0 * w0;
+    int n = min(steps, 64);
     for (int side = -1; side <= 1; side += 2) {
         vec2 q = start;
-        for (int i = 1; i <= steps; i++) {
+        for (int i = 1; i <= n; i++) {
             vec2 v = curl(q * sc + offset);
             float l = length(v);
             if (l < 1e-5) break;
             q += v / l * ds * float(side);
-            float x = float(side * i) / float(steps + 1);
+            float x = float(side * i) / float(n + 1);
             float w = (0.5 + 0.5 * cos(3.14159265359 * x)) * (1.0 + cos(6.28318530718 * x * 2.0 - turn));   // (a window, and two ripples in it that the phase moves along)
             sum += w * grain_noise(q * half_px / grain);
             total += w;

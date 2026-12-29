@@ -58,17 +58,17 @@ class Defaults(unittest.TestCase):
         self.assertEqual({k: habits.state[k] for k in ("start", "follow", "after_add", "time_format")},
                          {"start": "manager", "follow": False, "after_add": "stay", "time_format": "mmss"})
         self.assertEqual({k: habits.state[k] for k in habits.NUMBERS},
-                         {"still_s": 5.0, "text_s": 3.0, "drag_px": 2, "undo_limit": 200})
+                         {"still_s": 5.0, "text_s": 3.0, "drag_px": 2, "undo_limit": 200, "trail_s": 3.0})
         self.assertEqual((lengths.still_us(), lengths.text_us()), (library.IMAGE_DEFAULT_US, 3 * S))
 
     def test_numbers_save_load_and_clamp(self):
         s = Settings()
-        habits.state.update(still_s=2.5, text_s=8.0, drag_px=6, undo_limit=50)
+        habits.state.update(still_s=2.5, text_s=8.0, drag_px=6, undo_limit=50, trail_s=1.5)
         habits.save(s)
         habits.load(Settings())
         habits.load(s)
         self.assertEqual({k: habits.state[k] for k in habits.NUMBERS},
-                         {"still_s": 2.5, "text_s": 8.0, "drag_px": 6, "undo_limit": 50})
+                         {"still_s": 2.5, "text_s": 8.0, "drag_px": 6, "undo_limit": 50, "trail_s": 1.5})
         habits.load(Settings(habit_still_s="abc", habit_drag_px="0", habit_undo_limit="99999"))
         self.assertEqual((habits.state["still_s"], habits.state["drag_px"], habits.state["undo_limit"]), (5.0, 1, 9999))
         self.assertIsInstance(habits.state["drag_px"], int)
@@ -384,12 +384,13 @@ class Dialog(unittest.TestCase):
         dlg.habit_text_s.setValue(4)
         dlg.habit_drag_px.setValue(7)
         dlg.habit_undo_limit.setValue(40)
+        dlg.habit_trail_s.setValue(6)
         got = dlg.values()["habits"]
         self.assertEqual({k: got[k] for k in ("start", "time_format", "follow", "after_add", *habits.NUMBERS)},
                          {"start": "last", "time_format": "frames", "follow": True, "after_add": "end",
-                          "still_s": 2.5, "text_s": 4.0, "drag_px": 7, "undo_limit": 40})
+                          "still_s": 2.5, "text_s": 4.0, "drag_px": 7, "undo_limit": 40, "trail_s": 6.0})
         for page, field in (("general", "habit_start"), ("general", "habit_time_format"), ("edit", "habit_undo_limit"),
-                            ("habits", "habit_drag_px")):
+                            ("habits", "habit_drag_px"), ("habits", "habit_trail_s")):
             dlg.show_setting(page, field)
             self.assertEqual(dlg.keys[dlg.categories.currentRow()], page)
             self.assertTrue(dlg.stack.currentWidget().isAncestorOf(getattr(dlg, field)), field)

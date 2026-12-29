@@ -490,7 +490,6 @@ class ComponentUiTests(unittest.TestCase):
         panel = LayerPanel()
         panel.set_layers(self.comp, set(), None)
         self.assertFalse(panel.params_box.isHidden())
-        self.assertTrue(panel.to_component.isHidden())
         self.assertIn("主色", panel.params.item(0).text())
         got = []
         panel.paramBind.connect(lambda pid, prop, ids: got.append((pid, prop, ids)))
@@ -507,7 +506,6 @@ class ComponentUiTests(unittest.TestCase):
         edit.unmake_component(self.p, self.kid)
         panel.set_layers(self.comp, set(), None)
         self.assertTrue(panel.params_box.isHidden())             # (a plain compound takes no parameters: 轉為元件 first)
-        self.assertFalse(panel.to_component.isHidden())
 
     def placed_picture(self):
         """An image parameter on c1 with a 16:9 green picture, placed half size, a quarter right."""

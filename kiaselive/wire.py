@@ -21,6 +21,7 @@ SLOTS = 6                                  # (LEAD + 2: the frames ahead, the on
 LEAD = 4                                   # frames the plugin asks ahead of the one it shows
 PIXELS = 4096                              # where the pictures start
 STARTING, READY, FAILED = 0, 1, 2          # state
+OFF_AIR, ON_AIR = 1, 2                     # air
 
 
 class Slot(C.Structure):
@@ -42,6 +43,7 @@ class Header(C.Structure):
         ("message", C.c_char * 512),       # helper: what went wrong (UTF-8)
         ("request", C.c_char * 3072),      # plugin: what to show (JSON, UTF-8)
         ("asks", C.c_uint32),              # plugin: one more before and after it writes another request (odd: being written)
+        ("air", C.c_uint32),               # plugin: whether OBS is streaming or recording (OFF_AIR, ON_AIR; 0: one that does not say)
     ]
 
 

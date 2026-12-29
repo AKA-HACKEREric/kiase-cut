@@ -23,14 +23,18 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 import numpy as np
 from PIL import Image
 
-from . import assets, curves, fonts, masks, normalize, project, svgimage, textlayout, textvars, upright
+from . import assets, curves, fonts, masks, normalize, project, svgimage, textlayout, textvars, unread, upright
+from .framecount import unlisted
 from .i18n import tr
 
 US = 1_000_000
+FFMPEG_MOST = 2 ** 31 // 8       # ffmpeg takes no picture of (width + 128) x (height + 128) pixels from here on
+BIG_PX = 100_000_000             # what a picture that big is made smaller to (11 500 x 8 700)
 TEXT_LAYOUT_FIELDS = ("color", "fill", "stroke_on", "stroke_color", "stroke", "stroke_align",
                "letter_spacing", "line_spacing", "italic_deg", "italic_each", "font_path", "align", "valign",
                       "box_w", "box_h", "path_offset") + tuple(textlayout.PATH) + tuple(textlayout.DECOR)
@@ -117,23 +121,133 @@ def find_ffmpeg():
     return _ffmpeg[0] if _ffmpeg else None
 
 
-_starts = {}
+class Stopped(Exception):
+    """The user stopped what a program was asked for (run)."""
+
+
+def run(cmd, cancelled=None, timeout=None):
+    """Run cmd to its end: (its exit code, what it wrote, what it said), as bytes. cancelled(): asked every few tenths of a second; once it is
+    true the program is ended and Stopped raised. One that takes longer than timeout seconds is ended too (subprocess.TimeoutExpired)."""
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    end = None if timeout is None else time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                out, said = proc.communicate(timeout=0.3)
+                return proc.returncode, out, said
+            except subprocess.TimeoutExpired:            # (hours of sound take a while, and a drive may not answer)
+                if cancelled and cancelled():
+                    raise Stopped() from None
+                if end is not None and time.monotonic() > end:
+                    raise
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+
+_sounds = {}
+
+
+def sound_info(p, stream=0, cancelled=None):
+    """{start, began, channels, timed, read} of the file's stream-th sound, in seconds, cached. began: the time the file itself begins at,
+    which source times are counted from, as they are for its pictures (videoreader.info's start) - an MPEG-PS begins at half a second or
+    at any time at all. 0 for a file of sound alone, whose own time is what counts: an MP3's sound begins after its encoder delay. start: when
+    the sound begins, counted from there. timed: it is read by the file's own times (sound_input). read: ffprobe found something in the file, sound or not. cancelled: run()'s."""
+    key = (p, stream)
+    if key not in _sounds:
+        got = {"start": 0.0, "began": 0.0, "channels": 0, "timed": False, "read": False}
+        try:
+            _code, out, _err = run([find_ffprobe(), "-v", "error", "-show_entries", "stream=codec_type,channels,start_time:"
+                                    "stream_disposition=attached_pic:format=start_time,format_name", "-of", "json", p], cancelled, 30)
+            said = json.loads(out.decode("utf-8", "replace") or "{}")
+            file, streams = said.get("format") or {}, said.get("streams") or []
+            got["read"] = bool(streams)
+            odd = unlisted(file.get("format_name"))
+            pictures = any(s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic") for s in streams)
+            if pictures or odd:
+                got["began"] = _number(file.get("start_time")) or 0.0
+            got["timed"] = odd or got["began"] > 0
+            sounds = [s for s in streams if s.get("codec_type") == "audio"]
+            if stream < len(sounds):
+                s = sounds[stream]
+                got["start"] = (_number(s.get("start_time")) or 0.0) - got["began"] if s.get("start_time") not in (None, "N/A") else 0.0
+                got["channels"] = int(s.get("channels") or 0)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            print(f"kiasecut: {p}: when its sound begins could not be found out ({exc}); it is taken to begin with the file", file=sys.stderr)
+        _sounds[key] = got
+    return _sounds[key]
+
+
+def _number(text):
+    """What ffprobe said, as a number (None: "N/A", or nothing)."""
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def sound_between(p, stream, start, seconds):
+    """Whether the file has sound of its stream-th sound between source times start and start + seconds, by its packets. (What it says of
+    its length does not tell: MKV and WebM say only how long the whole file is, an MPEG-PS guesses, and a sound can stop and begin again.) False
+    too when ffprobe cannot be asked."""
+    hair = min(0.1, seconds / 4)
+    a, b = (t + sound_info(p, stream)["began"] for t in (start + hair, start + seconds - hair))
+    try:
+        r = subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", f"a:{stream}", "-read_intervals", f"{a:.6f}%{b:.6f}", "-show_entries",
+                            "packet=pts_time,flags", "-of", "json", p], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        packets = json.loads(r.stdout or "{}").get("packets") or []
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f"kiasecut: {p}: whether it has sound at {start:.1f} s could not be found out ({exc})", file=sys.stderr)
+        return False
+    return any(a <= t <= b and "D" not in (x.get("flags") or "") for x in packets if (t := _number(x.get("pts_time"))) is not None)
 
 
 def media_start(p, stream=0):
-    """First audio timestamp (an MP3's encoder delay) of the file's stream-th sound. MLT
-    honours it like Jianying does."""
-    key = (p, stream)
-    if key not in _starts:
-        try:
-            r = subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", f"a:{stream}", "-show_entries",
-                                "stream=start_time", "-of", "csv=p=0", p],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            _starts[key] = float(r.stdout.strip() or 0)
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            _starts[key] = 0.0
-    return _starts[key]
+    """The source time in seconds the file's stream-th sound begins at (sound_info: an MP3's encoder delay, or how much later than its
+    pictures a recording's sound begins). MLT honours it like Jianying does."""
+    return sound_info(p, stream)["start"]
+
+
+SOUND_BEFORE_S = 2.0          # a file read by its times is read from this long before the place: the sound of a time is not beside the pictures of that time in it
+SOUND_APART_S = 0.02          # its sound is put right once it is this far from the time the file gives it (half a picture of 25 a second)
+
+
+FOLDED = 4.0                  # what a folded sound is made smaller by: 7.1 adds up to 3.1 times full scale
+
+
+def sound_input(p, stream=0, start=None, seconds=None, rate=48000, folded=False, cancelled=None):
+    """ffmpeg's arguments that read the file's stream-th sound: from source time start (seconds) on, for so many seconds; None: all of it, from
+    where it begins (media_start). They end where those of the output begin.
+
+    From a file without a list of its key frames (framecount.unlisted: .ts, .mpg ...) each piece of sound is put at the time the file gives it,
+    as its pictures are (videoreader.Stream.command): a recording that was interrupted has times with nothing at them, and read one after
+    the other all that came after such a hole was heard too early. (-copyts: ffmpeg otherwise closes a hole of more than 10 s itself.) The first
+    sample is the one at `start` exactly: the place ffmpeg finds in such a file is only near it. So is a file read whose times do not begin at 0,
+    whatever it is: sent to its beginning ffmpeg goes to its first picture, and the sound before that one was left out and the rest moved up.
+
+    folded: sound of more than two channels comes as stereo, at 1 / sound_scale() of its level. cancelled: run()'s (the file is looked at first)."""
+    inf = sound_info(p, stream, cancelled)
+    fold = f"aformat=sample_fmts=flt:channel_layouts=stereo,volume={1 / FOLDED}:precision=float" if folded and inf["channels"] > 2 else ""
+    if not inf["timed"]:
+        return [*(["-ss", f"{start:.6f}"] if start is not None else []), *(["-t", f"{seconds:.6f}"] if seconds is not None else []),
+                "-i", p, "-map", f"0:a:{stream}", "-vn", *(["-af", fold] if fold else [])]
+    first = inf["start"] if start is None else start
+    at = first - SOUND_BEFORE_S
+    # (first_pts counts samples at the rate that comes in: the rate is changed before)
+    timed = f"aresample={rate},aresample={rate}:async=1:min_hard_comp={SOUND_APART_S}:first_pts={round((inf['began'] + first) * rate)}"
+    end = f",atrim=end_sample={round(seconds * rate)}" if seconds is not None else ""
+    return ["-noaccurate_seek", "-copyts", *(["-ss", f"{at:.6f}"] if at > 0 else []), "-i", p, "-map", f"0:a:{stream}", "-vn", "-af", (fold and fold + ",") + timed + end]
+
+
+def sound_scale(p, stream=0):
+    """What the samples of the file's folded sound (sound_input) are to be multiplied by. 5.1 and the like become stereo as in MLT, whose
+    filter_swresample.c leaves it to libswresample: the front channels as they are, the centre and the surrounds 3 dB down, no LFE - and, as MLT
+    asks for float samples (filter_volume.c), not turned down for all of them to fit, which is what ffmpeg does for 16 bits (5.1: 7.7 dB
+    quieter). They may go past full scale before the clip's volume, so they are kept smaller."""
+    return FOLDED if sound_info(p, stream)["channels"] > 2 else 1.0
 
 
 _streams = {}
@@ -184,14 +298,16 @@ def audio_stream(c):
 
 
 class Builder:
-    def __init__(self, proj, cache_dir, mask_mode="native", preview=False, size=None, fps=None):
+    def __init__(self, proj, cache_dir, mask_mode="native", preview=False, size=None, fps=None, files=None, smaller=None):
         """mask_mode: "native" draws masks with MLT's rotoscoping filter (instant, follows
         the clip like Jianying's); "baked" rasterises screen-space mattes (reference).
         preview: use frame-sized proxies of larger images (exports use the originals).
         size / fps: render at another (width, height) or frame rate than the project's.
         Nothing in a project is in pixels or frames (positions are canvas fractions, text
         sizes follow the canvas height, times are microseconds), so this only changes the
-        output grid; size should keep the project's shape."""
+        output grid; size should keep the project's shape.
+        files: unread.uses() of what is exported; a clip with a file that is not in it is left out (None: all are written).
+        smaller: a dict that gets the pictures made smaller for MLT (readable), {path: (its size, the size given)}."""
         self.p = proj
         self.mask_mode = mask_mode
         self.preview = preview
@@ -203,7 +319,9 @@ class Builder:
         self.xml = []
         self.n = 0
         self._raster = None
-        self._shared = {}       # (media path, kind, track, sound stream) -> producer id
+        self.smaller = {} if smaller is None else smaller
+        self.files = None if files is None else {id(u.clip) for u in files}
+        self._shared = {}       # (media path, kind, track, sound stream), or a background's colour -> producer id
 
     # -- helpers ------------------------------------------------------------------------------
     def fr(self, us):
@@ -438,6 +556,42 @@ class Builder:
             os.replace(out + ".tmp.png", out)
         return out.replace("\\", "/")
 
+    def readable(self, path):
+        """Picture `path` as a file MLT's Qt always reads: a PNG or a JPEG is itself, anything else a PNG made of it, as the preview reads
+        it. TIFF and WebP are extras of Qt's (Ubuntu does not install them with MLT): MLT then has its reader of videos open them, which
+        gave white frames now and then, without a word. One that cannot be read is itself as well: the engine refuses it (Engine.unread).
+        One too big for ffmpeg, which MLT 7.22 converts pictures with at their full size, is made smaller: that export never ended."""
+        try:
+            st = os.stat(path)
+            with open(path, "rb") as fh:
+                head = fh.read(8)
+        except OSError:
+            return path
+        w, h = upright.picture_size(path) or (0, 0)
+        big = (w + 128) * (h + 128) >= FFMPEG_MOST
+        if head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) and not big:
+            return path
+        out = os.path.join(self.cache, "proxy", _hash("readable", path, st.st_size, st.st_mtime) + ".png")
+        k = math.sqrt(BIG_PX / (w * h)) if big else 1.0
+        to = (max(1, round(w * k)), max(1, round(h * k))) if big else None
+        if not os.path.exists(out):
+            im = upright.load_big(path, to)
+            if not im.isNull():
+                made = im.save(out + ".tmp.png", "PNG", 80)          # (80: little compression, quick)
+            else:                                                    # (a kind only Pillow reads)
+                try:
+                    with upright.pil(path) as im:
+                        im.save(out + ".tmp.png", compress_level=1)
+                    made = True
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    return path
+            if not made:
+                raise RuntimeError(tr("沒有寫出檔案：{out}").format(out=out))
+            os.replace(out + ".tmp.png", out)
+        if big:
+            self.smaller[path] = ((w, h), to)
+        return out.replace("\\", "/")
+
     def svg_png(self, path, w, h, k):
         """An SVG drawn as a PNG at the size it is shown (k: px per SVG unit: its size on the
         frame times the clip's largest scale), so MLT gets a sharp picture."""
@@ -460,10 +614,11 @@ class Builder:
             os.replace(out + ".tmp", out)
         return out.replace("\\", "/")
 
-    def media_producer(self, path, kind, track, stream=0):
+    def media_producer(self, path, kind, track, stream=0, fields=False):
         """One producer per media file per track (and sound stream); entries cut it with
-        in/out. Opening a long recording once per clip made loading take ~30 s."""
-        key = (path, kind, track, stream)
+        in/out. Opening a long recording once per clip made loading take ~30 s. fields: 不去交錯 - MLT is told that
+        the file is not interlaced, and leaves its pictures as they are."""
+        key = (path, kind, track, stream, fields)
         if key not in self._shared:
             pid = self.new_id("m")
             props = {"mlt_service": "qimage" if kind == "image" else "avformat", "resource": path}
@@ -471,18 +626,28 @@ class Builder:
                 props.update(length=2147483647, ttl=1)
             if kind == "audio":
                 props["video_index"] = -1
+            if fields:
+                props["force_progressive"] = 1
             if stream:                                       # (MLT counts all the file's streams)
                 props["audio_index"] = audio_streams(path)[stream]["index"]
             self.xml.append(f'<producer id="{pid}">' + self.props(props) + "</producer>")
             self._shared[key] = pid
         return self._shared[key]
 
+    def background(self, colour):
+        """The producer of a plain colour, one for everything that has it under its tracks: MLT keeps a picture of the frame's size for each,
+        and the engine has them all drawn before an export (Engine.paint_backgrounds)."""
+        if colour not in self._shared:
+            self._shared[colour] = pid = self.new_id("bg")
+            self.xml.append(f'<producer id="{pid}">' + self.props({"mlt_service": "color", "length": 2147483647, "resource": colour}) + "</producer>")
+        return self._shared[colour]
+
     def clip(self, c, offset_us, win, track):
         """Entry XML pieces for clip c placed at offset_us, cut to window win (frames)."""
         s_us = offset_us + c["start_us"]
         f0 = max(self.fr(s_us), win[0])
         f1 = min(self.fr(s_us + c["duration_us"]), win[1])
-        if f1 <= f0:
+        if f1 <= f0 or (self.files is not None and unread.file_of(c) and id(c) not in self.files):
             return None
         length = f1 - f0
         head = f0 - self.fr(s_us)                 # frames cut off the clip's start
@@ -517,16 +682,19 @@ class Builder:
             if svgimage.is_svg(path):
                 tf = c.get("transform", {})
                 zoom = max(curves.max_abs(tf.get("scale", 1.0)), curves.max_abs(tf.get("scale_y", 1.0)))
-                w, h = svgimage.size(path)
+                try:
+                    w, h = svgimage.size(path)
+                except (OSError, ValueError) as exc:
+                    raise unread.Unread([path]) from exc
                 src = self.svg_png(path, w, h, bw / w * max(1.0, zoom))
             else:
-                src = self.proxy(m["path"], m["width"], m["height"])
+                src = self.readable(self.proxy(m["path"], m["width"], m["height"]))
             pid = self.media_producer(src, "image", track)
             return pid, 0, length, f0, self.visual(c, f0, f1, s_us, (bw, bh), (bw, bh))
         if t in ("video", "audio"):
             m = c["media"]
             src_in = self.fr(c["source_start_us"]) + head
-            pid = self.media_producer(m["path"], t, track, audio_stream(c))
+            pid = self.media_producer(m["path"], t, track, audio_stream(c), t == "video" and bool(m.get("keep_fields")))
             fx = self.audio(c, f0, f1, s_us, src_in)
             if t == "video":
                 fit = min(self.W / m["width"], self.H / m["height"])
@@ -544,10 +712,7 @@ class Builder:
     def tractor(self, tracks, offset_us, win, transparent=False):
         """Tracks placed at offset_us, cut to frames win -> tractor covering win (0-based)."""
         length = win[1] - win[0]
-        bg = self.new_id("bg")
-        self.xml.append(f'<producer id="{bg}" in="0" out="{length - 1}">' + self.props({
-            "mlt_service": "color", "length": length,
-            "resource": "#00000000" if transparent else "#ff000000"}) + "</producer>")
+        bg = self.background("#00000000" if transparent else "#ff000000")
         ids, kinds, hides = [], [], []
         bgpl = self.new_id("pl")
         self.xml.append(f'<playlist id="{bgpl}"><entry producer="{bg}" in="0" out="{length - 1}"/></playlist>')
@@ -617,10 +782,10 @@ class Builder:
                 f'{profile}\n' + "\n".join(self.xml) + "\n</mlt>\n")
 
 
-def build(proj, cache_dir, out_path, mask_mode="native", preview=False, size=None, fps=None):
+def build(proj, cache_dir, out_path, mask_mode="native", preview=False, size=None, fps=None, files=None, smaller=None):
     """Write the MLT XML for proj to out_path; returns out_path."""
     with textvars.rate_at(fps or proj["fps"]):
-        doc = Builder(proj, cache_dir, mask_mode, preview, size, fps).document()
+        doc = Builder(proj, cache_dir, mask_mode, preview, size, fps, files, smaller).document()
     tmp = out_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(doc)

@@ -9,8 +9,10 @@ they have then (and the turn itself), pictures are read by reader() / load(), vi
 becomes of the clips of such projects: the second half of this file.)
 
 A picture's name, as the renderers pass it round and keep what they made of it by, is its path - or named(path, True): its path
-with a mark, for the picture as it is stored."""
+with a mark, for the picture as it is stored. A video's name has another mark (named(path, fields=True)) where the clip has
+不去交錯 on: its pictures come as the file has them, an interlaced one's with both fields in them (videoreader.info)."""
 import concurrent.futures
+import contextlib
 import json
 import math
 import os
@@ -18,8 +20,11 @@ import re
 import sys
 import threading
 
+from .i18n import tr
+
 MIRROR = 360
 AS_STORED = "\0as stored"
+FIELDS = "\0fields kept"             # (before AS_STORED, where a name has both)
 _QT_TURNS = {0: 0, 1: MIRROR, 2: MIRROR + 180, 3: 180, 4: 90, 5: MIRROR + 90, 6: MIRROR + 270, 7: 270}     # QImageIOHandler.Transformation
 
 
@@ -34,12 +39,12 @@ def size(w, h, turn):
 
 
 # -- pictures ----------------------------------------------------------------------------------------------------------------------
-def named(path, as_stored):
-    return path + AS_STORED if as_stored else path
+def named(path, as_stored=False, fields=False):
+    return path + (FIELDS if fields else "") + (AS_STORED if as_stored else "")
 
 
 def path_of(name):
-    return name.removesuffix(AS_STORED)
+    return name.removesuffix(AS_STORED).removesuffix(FIELDS)
 
 
 def reader(name):
@@ -58,6 +63,82 @@ def reader_turn(r):
 def load(name):
     """Picture `name` as a QImage (a null one when it cannot be read)."""
     return reader(name).read()
+
+
+_read = {}                           # path -> the stamp of a picture file that was decoded without a fault
+READ_KEPT = 20000
+
+
+def stamp(path):
+    """(size, modified) of a file, which tells it from what it is once it was changed; None: it is not there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def note_read(name, was):
+    """Picture `name` could be decoded, with the stamp `was` before that: nobody need try again (unread.py)."""
+    if len(_read) >= READ_KEPT:
+        _read.clear()
+    _read[path_of(name)] = was
+
+
+def was_read(path):
+    """Whether the picture file as it is now was decoded before."""
+    was = _read.get(path)
+    return was is not None and was == stamp(path)
+
+
+class NotRead(RuntimeError):
+    """What a clip is drawn from could not be read, in an export (must_read): nothing of the clip is drawn (Renderer.missed)."""
+
+    def __init__(self, name, why=None):
+        super().__init__(why or tr("讀不到畫面：{v}").format(v=os.path.basename(path_of(name))))
+        self.path = path_of(name)
+
+
+_must = threading.local()
+
+
+@contextlib.contextmanager
+def must_read():
+    """While this lasts, on this thread, a file that cannot be read is a NotRead - not the magenta, the plain colour or the picture without its
+    effect that the preview shows for it."""
+    was, _must.on = strict(), True
+    try:
+        yield
+    finally:
+        _must.on = was
+
+
+def strict():
+    return getattr(_must, "on", False)
+
+
+def got(name, read):
+    """read: what was read of file `name` (nothing: it could not be) - or NotRead (must_read)."""
+    if not read and strict():
+        raise NotRead(name)
+    return read
+
+
+def load_big(name, to=None):
+    """Picture `name` as load() gives it, however big it is (Qt's own limit is 64 million pixels), scaled to `to` (width, height) when that
+    is given. For a file made of it, on a thread. It takes memory for the whole picture meanwhile: 5.5 bytes a pixel, 19 with 16 bits a
+    channel (made 0.6 times as wide and high); one of 270 million pixels 1.5 GB."""
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QImageReader
+    r = reader(name)
+    if to:
+        r.setScaledSize(QSize(*size(*to, reader_turn(r))))
+    limit = QImageReader.allocationLimit()
+    QImageReader.setAllocationLimit(0)
+    try:
+        return r.read()
+    finally:
+        QImageReader.setAllocationLimit(limit)
 
 
 def picture_turn(path):
@@ -161,7 +242,7 @@ def as_stored(holder):
 
 def picture(holder, path):
     """The name (named) of the picture at path as `holder` shows it."""
-    return named(path, as_stored(holder) and not path.lower().endswith((".svg", ".svgz")))
+    return named(path, as_stored(holder) and not path.lower().endswith((".svg", ".svgz")), bool(holder.get("keep_fields")))
 
 
 def look(path, video):

@@ -480,6 +480,9 @@ class CatForm:
         return None
 
 
+OWN = "own"                              # (Inspector._form_key: the form is one clip's alone)
+
+
 class Inspector(QWidget):
     pivot_units = None                              # (clip, clip time) -> (x, y): what shows a stored 中心點 in widths / heights
     pk, pk_text = {}, False
@@ -565,6 +568,7 @@ class Inspector(QWidget):
         self.tracks = []                  # [(id, name)] tracks of the open level a 軌道 mask can use
         self.picture_of = lambda md: None  # the picture a drag carries (dropped on an image picker)
         self.layout_control = None         # the 自動排版 sections (layout_control.py; set by the window)
+        self.fields_control = None         # the 不去交錯 row of interlaced videos (fields_control.py; set by the window)
         self.pivot_control = None          # 中心點移到內容中央 (group_pivot_control.py; set by the window)
         self.text_nodes = None             # the 文字節點 row (text_nodes.py; set by the window)
         self.component_of = lambda: None   # the component being edited (its content), or None
@@ -586,6 +590,7 @@ class Inspector(QWidget):
         self.shape = None                 # what the form was built for
         self.kept_forms = {}              # form key -> FORM_STATE of a form built before, hidden (_put_form)
         self.form_key = None              # the open form's key (None: it is not kept)
+        self.stamp = None                 # () -> something else whenever what is in a clip may have changed (the window says)
         theme.on_change(self._rebuild)
         self.streams = []                 # the labels of the clips' file's sound streams (when several)
         self.curve_rows = False           # the form has 曲線變速's editor (every clip has a curve)
@@ -627,11 +632,13 @@ class Inspector(QWidget):
 
     def _form_key(self, shape, clips, c):
         """What a form that is kept can be put back for, or None: this one is always built. Next to what tells the open form
-        from the one needed (shape), all a builder asks a clip about: which fields it has. Not for a clip whose form is made
-        of the clip's own content (a compound, a group, variables of a text, …)."""
-        if c is None or c["type"] in ("compound", "group") or any(c.get(k) for k in ("viz", "camera", "light", "layout")) \
-                or textvars.variables(c.get("text") or {}):
+        from the one needed (shape), all a builder asks a clip about: which fields it has. The form of a clip that is made of
+        the clip's own content (a compound, a group, variables of a text, …) is for that clip alone, until the next edit."""
+        if c is None:
             return None
+        if c["type"] in ("compound", "group") or any(c.get(k) for k in ("viz", "camera", "light", "layout")) \
+                or textvars.variables(c.get("text") or {}):
+            return None if self.stamp is None else (OWN, self.stamp(), shape, tuple(k["id"] for k in clips), self.use_categories)
         return (shape, tuple(sorted(k for k, v in c.items() if v and k not in FORM_FREE)), bool((c.get("mask") or {}).get("hair")),
                 len(clips) == 1 and curves.is_animated((c.get("text") or {}).get("content")), self.use_categories)
 
@@ -652,7 +659,8 @@ class Inspector(QWidget):
 
     def _put_form(self, key, c):
         """The form for c: one kept, or built. The one that was there is kept if it can be."""
-        was = {k: self.__dict__[k] for k in self.FORM_STATE if k in self.__dict__} if self.form_key is not None else None
+        stays = self.form_key is not None and (self.form_key[0] != OWN or self.form_key[1] == self.stamp())
+        was = {k: self.__dict__[k] for k in self.FORM_STATE if k in self.__dict__} if stays else None
         was_key = (self.form_key, self._switches())
         state = self.kept_forms.pop((key, self._switches()), None) if key is not None else None
         if state is None:
@@ -1279,6 +1287,8 @@ class Inspector(QWidget):
             interp.activated.connect(lambda i: self._emit_now(self.frameInterpChosen, interp.itemData(i)))
             self.widgets["frame_interp"] = interp
             form.addRow(tr("補格", "inspector"), interp)
+            if self.fields_control is not None:
+                self.fields_control.build(form)
         row = QWidget()
         lay = QHBoxLayout(row)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -3134,7 +3144,8 @@ class Inspector(QWidget):
             k.get("fx_through") or project.backdrop_inside(k.get("compound")) for k in clips)
         shape = shape and shape + (through, bool(c and self.scene_check and self.scene_check(c)),
                                    self.layout_control.shape(clips) if self.layout_control is not None else None,
-                                   bool(clips) and all(layoutrun.relative(k) for k in clips))
+                                   self.fields_control is not None and self.fields_control.shape(clips),
+                                   bool(clips) and all(layoutrun.relative(k) for k in clips))          # (the last one: _build)
         ids = [k["id"] for k in clips]
         if shape != self.shape or ids != self.clip_ids:
             self._flush()                                # (to the clips it was typed for)
@@ -3248,6 +3259,8 @@ class Inspector(QWidget):
                 self._show_switch(w[name], group, key, clips, ts)
         if self.layout_control is not None:
             self.layout_control.show(clips)
+        if self.fields_control is not None:
+            self.fields_control.show(clips)
         if "parent" in w and not w["parent"].view().isVisible():
             self._fill_parents(w["parent"], clips)
         if "light_shadow" in w:

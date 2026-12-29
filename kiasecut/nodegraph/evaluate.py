@@ -188,6 +188,45 @@ def wide_nodes(order, nodes, feed, values):
     return wide
 
 
+def single_pixels(order, nodes, feed, final, margin):
+    """The ids of the nodes of `order` that are drawn as one pixel: what they give is the same everywhere (a constant, an LFO, maths on
+    them: nothing in it reads the place, a picture, a noise - fuse.even), and whoever reads it reads it at the pixel being drawn. The
+    same shader draws it and a card gives the colour of the one pixel wherever it is read, so every picture is the one it was, bit for
+    bit. final: the (node, output) that is the result (it has the full size). margin: the pictures are more or less than the frame -
+    a parameter read off a picture is the node's own number round the frame then (fx.SAMPLED), so not the same everywhere."""
+    even = {}                                    # node -> whether its pictures are (only the nodes that give one)
+    passes_on = set()                            # the nodes that hand on the picture they are given
+    into = {}
+    for (to, sock), f in feed.items():
+        into.setdefault(to, []).append((sock, f))
+    for n in order:
+        node = nodes[n]
+        kind = node["type"]
+        if kind != REROUTE and kind != FILTER:
+            continue
+        d = fx.for_node(node) if kind == FILTER else None
+        if d is None or node.get("mute") or d.error:
+            passes_on.add(n)
+            even[n] = all(even.get(f[0], False) for sock, f in into.get(n, ()) if sock == "src")
+        elif not _outline_zone(node) and fuse.even(d):
+            even[n] = all(even.get(f[0], False) and not (margin and sock.startswith(PARAM)) for sock, f in into.get(n, ()))
+    if not any(even.values()):
+        return set()
+    whole = {final[0]} if final is not None else set()       # the nodes whose picture has to have the full size
+    for n in reversed(order):
+        if n in passes_on:
+            if n in whole:
+                whole.update(f[0] for sock, f in into.get(n, ()) if sock == "src")
+            continue
+        node = nodes[n]
+        d = fx.for_node(node) if node["type"] == FILTER and not _outline_zone(node) else None
+        for sock, f in into.get(n, ()):
+            if d is None or not (not d.particles and not d.levels if sock.startswith(PARAM) else fuse.at_pixel(d) or
+                                 sock != "src" and fuse.input_at_pixel(d, sock)):
+                whole.add(f[0])
+    return {n for n, yes in even.items() if yes and n not in whole and n not in passes_on}
+
+
 def _largest(v):
     return max(map(abs, v)) if isinstance(v, (list, tuple)) else abs(v)
 
@@ -723,13 +762,15 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                     v = [float(c[0]), float(c[1]), float(c[2]), 1.0]
                 elif p.type in VECTOR_TYPES:                  # (a number gives the same to X and Y: 縮放 / 移動（矢量）)
                     c = _centre(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
-                    v = [float(x) for x in c[:2 if p.type == "vec2" else 3]]
+                    v = fx.finite(p, [float(x) for x in c[:2 if p.type == "vec2" else 3]])
                 else:
                     v = _control(eng, graph, f, params, src_tex, alloc, free, t, duration, fps, unit, picture, errors, known=kept)
                     if p.type == "bool":
                         v = v > 0.5
                     elif p.type == "menu":
-                        v = p.items[min(max(int(round(v)), 0), len(p.items) - 1)] if p.items else v
+                        v = p.items[fx.menu_index(p, v)] if p.items else v
+                    else:                                     # (a whole number is rounded by what draws the node)
+                        v = fx.finite(p, v)
                 key = param_key(to, p.name)
                 if _given is not None:
                     _given.setdefault(key, params.get(key, _MISSING))
@@ -808,10 +849,13 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     for (to, _s), f in feed.items():
         feeds_of.setdefault(to, []).append(f)
     wide = wide_nodes(order, nodes, feed, values) if WIDE != "f2" else set()
+    # (every picture goes to the thumbnails: those are small copies of whole ones)
+    single = single_pixels(order, nodes, feed, final, eng.overscan is not None) if fuse.numbers_once and tap is None else set()
 
     def surface(n):
         """Where node n's picture is drawn."""
-        return alloc(w, h, WIDE) if n in wide else alloc(w, h)
+        size = (1, 1) if n in single else (w, h)
+        return alloc(*size, WIDE) if n in wide else alloc(*size)
     # what each picture depends on (None: something that changes whatever is set), and which are kept from before
     sigs = {}
     warm = ()
@@ -848,7 +892,7 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
         if f in hits or f in miss:
             return
         item = cache.get((scope, *f), sigs[f]) if cached(f) else None
-        if item is not None:
+        if item is not None and (f[0] in single or (item.w, item.h) == (w, h)):      # (one kept as a pixel is no picture for who needs a whole one)
             hits[f] = item
             return
         miss.add(f)
@@ -916,6 +960,22 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
         tex, owner = made[f] if f in made else (empty(), None)
         put(n, tex, owner, o)
 
+    def spread(f):
+        """A new picture of the full size of the number that was drawn as one pixel for f, the same kind of floats; None when f's
+        picture is no such pixel (its size says: a 繞線 or a muted node hands one on too) or that could not be drawn."""
+        tex = made[f][0] if f in made else None
+        if tex is None or tex is src_tex or tex.size != (1, 1) or (w, h) == (1, 1):
+            return None
+        dest = alloc(w, h, tex.dtype)
+        was, tex.filter = tex.filter, (eng.mgl.NEAREST, eng.mgl.NEAREST)      # (its value as it is: Mesa makes no number of an infinite one between two)
+        try:
+            if _run(eng, fx.get(OVERSCAN_OUT), {}, tex, w, h, [(0, dest)], time, prog, frame, unit, None, None, errors):
+                return dest
+        finally:
+            tex.filter = was
+        free(dest)
+        return None
+
     def filter_node(n, node):
         d = fx.for_node(node)
         main = feed.get((n, "src"))
@@ -946,9 +1006,14 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
             dests = [surface(n) for _ in wanted]
             if not _run(eng, d, vals, take(n, "src") or empty(), w, h, [(k, dest) for (k, _o), dest in zip(wanted, dests)], time,
                         prog, frame, unit, srcs, ins, errors, src_on=take(n, "src") is not None):
-                for dest, (_k, o) in zip(dests, wanted):
+                for dest in dests:
                     free(dest)
-                    alias(n, main, o)
+                whole = spread(main) if n not in single else None     # (the picture it was given goes on - a number as a whole one: this may be the result)
+                for _k, o in wanted:
+                    if whole is None:
+                        alias(n, main, o)
+                    else:
+                        put(n, whole.tex, whole, o)
             else:                                                 # (one run for all of them: see Engine.run_outputs)
                 for dest, (_k, o) in zip(dests, wanted):
                     put(n, dest.tex, None if keep(n, o, dest) else dest, o)

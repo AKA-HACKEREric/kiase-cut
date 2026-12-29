@@ -15,7 +15,7 @@ from PySide6.QtGui import QTransform
 from kiasecut import edit, glrender, gpu, gpusync, layoutrun, livepicture, pathfollow, project, rack, render, renderexport, soundmeter, stillspans, textnodes, textvars, thumbnail
 from kiasecut.cli import load
 
-from . import follow, wire
+from . import follow, pace, wire
 
 US = 1_000_000
 
@@ -160,7 +160,8 @@ class Show:
         self.editing = None                              # ... and what it draws over the picture (follow.Editing)
         self._edited = None                              # (what that was made from)
         self._news = threading.Event()
-        self._listener = None
+        self._listener = self._reports = None
+        self.counts = lambda: None                       # (the newest frame wanted, how many were drawn, wire's air): what pace.py tells the editor
         self._stop = threading.Event()
         self.look()
 
@@ -242,6 +243,7 @@ class Show:
                 if not self.look():
                     self.relay()
         self._listener = follow.Listener(lambda: self.request.get("project"), self.hear)
+        self._reports = pace.Reports(lambda: self.request.get("project"), lambda: self.counts(), lambda: self._listener.paced)
         threading.Thread(target=run, name="project", daemon=True).start()
 
     # -- drawing -------------------------------------------------------------------------------------------
@@ -353,6 +355,7 @@ class Show:
         self._news.set()
         if self._listener is not None:
             self._listener.close()
+            self._reports.close()
         self.video.close()
         self.renderer.close()
         shutil.rmtree(self.cache, ignore_errors=True)

@@ -904,6 +904,8 @@ class Uniform:
         self.letter, self.count = UNIFORM_TYPES.get(gltype, (None, 1))
         self.room = None                     # (one value of several numbers is put in here: a numpy array for each took longer than the call)
 
+    array_length = property(lambda self: self.size)          # (moderngl's name for it)
+
     @property
     def value(self):
         raise GLError("a uniform cannot be read back here")

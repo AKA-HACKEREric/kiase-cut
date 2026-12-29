@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QPlainTextEdit  # noqa: E402
 
 from kiasecut import assets, edit, project, theme  # noqa: E402
-from kiasecut.ui import inspector, layout_control, text_nodes  # noqa: E402
+from kiasecut.ui import fields_control, inspector, layout_control, text_nodes  # noqa: E402
 from kiasecut.ui.inspector import Inspector, SpinBox  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -173,7 +173,7 @@ class KeptForms(unittest.TestCase):
     def test_who_else_builds_rows_keeps_none_of_them(self):
         """Another object that builds rows into the form (inspector.text_nodes, .layout_control) finds them in inspector.widgets, which
         goes with the form: one it had kept itself was that of a form that was gone, and using it crashed."""
-        for cls in (layout_control.LayoutControl, text_nodes.TextNodes):
+        for cls in (layout_control.LayoutControl, text_nodes.TextNodes, fields_control.FieldsControl):
             tree = ast.parse(textwrap.dedent(inspect.getsource(cls)))
             for fn in ast.walk(tree):
                 if isinstance(fn, ast.FunctionDef) and (fn.name == "build" or fn.name.startswith("_build")):
@@ -183,7 +183,7 @@ class KeptForms(unittest.TestCase):
                              and ast.unparse(n.value).startswith("self.") and ast.unparse(n.value) != "self.inspector.widgets"]
                     self.assertEqual(kept, [], f"{cls.__name__}.{fn.name}")
         source = inspect.getsource(Inspector)
-        self.assertEqual(set(re.findall(r"self\.(\w+)\.build\(", source)), {"text_nodes", "layout_control"}, "a new one: name its class above")
+        self.assertEqual(set(re.findall(r"self\.(\w+)\.build\(", source)), {"text_nodes", "layout_control", "fields_control"}, "a new one: name its class above")
 
 
 if __name__ == "__main__":

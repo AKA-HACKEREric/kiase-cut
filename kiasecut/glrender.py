@@ -896,7 +896,8 @@ class GLRenderer(render.Renderer):
         gl = self.gl
         cut, under, above, kept = (gl.layer(tgt.w, tgt.h) for _ in range(4))
         try:
-            self.gl_tracks(cut, base, first, W, H, fps, t_us, ppu)
+            with self.cuts():
+                self.gl_tracks(cut, base, first, W, H, fps, t_us, ppu)
             if through:
                 gl.ctx.copy_framebuffer(under.tex, tgt.fbo)
             if matte.get("show"):
@@ -995,6 +996,8 @@ class GLRenderer(render.Renderer):
         fade = opacity < 1 or mask is not None
         before = now = matte = None
         try:
+            if mask is not None:                         # (before anything is drawn on tgt: its picture may not be there to read)
+                matte = self.gl_matte(mask, t, disp, world, fps)
             if fade:
                 before = gl.layer(tgt.w, tgt.h)
                 gl.ctx.copy_framebuffer(before.tex, tgt.fbo)
@@ -1002,7 +1005,6 @@ class GLRenderer(render.Renderer):
             if fade:
                 now = gl.layer(tgt.w, tgt.h)
                 gl.ctx.copy_framebuffer(now.tex, tgt.fbo)
-                matte = self.gl_matte(mask, t, disp, world, fps)
                 gl.matte = matte and matte[0].tex
                 gl.mix(tgt, before.tex, now.tex, opacity, mask, t, disp, inv)
         finally:
@@ -1063,9 +1065,9 @@ class GLRenderer(render.Renderer):
                         else:
                             self.gl_clip(tgt, base, c, W, H, fps, t_us, ppu)
                     except fx.FilterError as exc:
-                        self.errors.append(f"{c.get('name') or c['type']}: {exc}")
+                        self.missed(c, exc)
                     except Exception as exc:          # one bad clip must not blank the frame
-                        self.errors.append(f"{c.get('name') or c['type']}: {exc}")
+                        self.missed(c, exc)
 
     def gl_scene(self, tgt, base, cam, tracks, W, H, fps, t_us, ppu):
         """The clips of tracks as planes in space seen by the camera cam (camera.py): each drawn flat on a layer of its own, and the layers
@@ -1091,7 +1093,7 @@ class GLRenderer(render.Renderer):
             try:
                 part = self.solid_part(c, t, W, H, fps)
             except Exception as exc:
-                self.errors.append(f"{c.get('name') or c['type']}: {exc}")
+                self.missed(c, exc)
                 continue
             if part is not None:
                 own = {"c": c, "times": project.shutter_times(c, t_us, fps), "dof": self.solid_dof(cam, c, t, W, H, t_us)}
@@ -1184,9 +1186,9 @@ class GLRenderer(render.Renderer):
                 finally:
                     gl.release(lay)
             except fx.FilterError as exc:
-                self.errors.append(f"{c.get('name') or c['type']}: {exc}")
+                self.missed(c, exc)
             except Exception as exc:
-                self.errors.append(f"{c.get('name') or c['type']}: {exc}")
+                self.missed(c, exc)
         if solids and not finished:
             try:
                 solid_pass(None)
@@ -1278,7 +1280,10 @@ class GLRenderer(render.Renderer):
                 rgba = assets.to_rgba(q.get("color"))
                 opacity *= rgba[3]
                 if kind == mesh3d.MODEL:
-                    data, ranges = models.mesh((c.get("solid") or {}).get("model") or "", q["w"], q["h"], max(depth, 1.0), rgba)
+                    try:
+                        data, ranges = models.mesh((c.get("solid") or {}).get("model") or "", q["w"], q["h"], max(depth, 1.0), rgba)
+                    except models.ModelError as exc:
+                        raise upright.NotRead((c.get("solid") or {}).get("model") or "", str(exc)) from exc
                     skins = [mesh3d.Skin(first, count, self.still_texture(p["texture"]), mesh3d.OWN_UV if p["texture"] is not None else 0,
                                          cutoff=p["cutoff"], metallic=p["metallic"], roughness=p["roughness"])
                              for first, count, p in ranges]
@@ -1327,6 +1332,8 @@ class GLRenderer(render.Renderer):
             return (lambda: self.gl.frame_texture(pic)), pic.width() / max(pic.height(), 1)
         try:
             pic = self.image(upright.picture(held, path), *size)
+        except upright.NotRead:
+            raise
         except Exception as exc:
             self.errors.append(tr("表面圖片：{exc}").format(exc=exc))
             return None
@@ -1497,7 +1504,11 @@ class GLRenderer(render.Renderer):
 
         def draw(u):
             one = gl.layer(tgt.w, tgt.h)
-            self.gl_clip(one, base, propexpr.at(plain, u - c["start_us"], self.names), W, H, fps, u, ppu)
+            try:
+                self.gl_clip(one, base, propexpr.at(plain, u - c["start_us"], self.names), W, H, fps, u, ppu)
+            except BaseException:
+                gl.release(one)
+                raise
             return one
         place = ("gl", id(gl), tgt.w, tgt.h, base.m11(), base.m12(), base.m21(), base.m22(), base.dx(), base.dy(), W, H, ppu)
         layers = self.quiet_layers(c, times[:7], place, draw, gl.release)        # (kept for the next frame: not given back here)
@@ -1589,7 +1600,7 @@ class GLRenderer(render.Renderer):
             elif c.get("obs"):                       # what OBS shows now (livepicture.py)
                 tex, straight, pic = gl.live_texture(c, tw)
                 rect = livepicture.fitted(rect, pic)
-            elif m["path"] in self.missing:          # (its file is not there)
+            elif self.lost(m):                       # (its file is not there)
                 pic = self.lost_picture(tw, th)
                 tex, straight = gl.picture(pic, mipmap=True)
                 made_of = pic.cacheKey()
@@ -1710,6 +1721,9 @@ class GLRenderer(render.Renderer):
                                                     (shown.right() - vis.left()) * sx + px, (shown.bottom() - vis.top()) * sy + px))
                 try:
                     self.gl_content(held, inner, comp, cw, ch, fps, inside, k)
+                except BaseException:
+                    gl.release(held)
+                    raise
                 finally:
                     self.window = window
                     self.outer, self.clip_dur, self.frame = outer, outer_dur, frame
@@ -1726,14 +1740,15 @@ class GLRenderer(render.Renderer):
         blend = BLEND_INDEX.get(curves.value(c.get("blend", "normal"), t), 0)
         effects = project.visual_effects(c, not backdrop)           # (with the 陰影, drawn last; 套用至背景 works on what is under it)
         box = rect if kind in ("text", "image", "video") else QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1])   # (套用至背景 reads in it)
-        matte = self.gl_matte(mask, t, disp, world, fps)
+        matte = None
         try:
+            matte = self.gl_matte(mask, t, disp, world, fps)
             edges = render.edge_box(world, box, tgt.w, tgt.h) if backdrop else None
             if edges:                                    # 套用至背景: the effects work on what is under it, in its box
                 gl.matte = matte and matte[0].tex
                 cover = gl.layer(tgt.w, tgt.h)
                 snap = gl.layer(tgt.w, tgt.h)
-                edged = None
+                edged = seen = None
                 try:
                     gl.draw(cover, *(shape or (tex, straight)), rect, world, 1.0 if shape else opacity, mask, t, disp,
                             corners=corners)
@@ -1746,9 +1761,9 @@ class GLRenderer(render.Renderer):
                     gl.mix_cover(tgt, snap.tex, out.tex, cover.tex)
                     if out is not seen and out is not edged:
                         gl.release(out)
-                    if seen is not snap:
-                        gl.release(seen)
                 finally:
+                    if seen is not None and seen is not snap:
+                        gl.release(seen)
                     gl.release(cover)
                     gl.release(snap)
                     if edged is not None:
@@ -1841,7 +1856,11 @@ class GLRenderer(render.Renderer):
                 cw, ch = comp["width"], comp["height"]
                 k = min(k, self.MATTE_MAX_PX / max(cw, ch))
                 lay = self.gl.layer(max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)))
-                self.gl_tracks(lay, QTransform.fromScale(k, k), comp["tracks"], cw, ch, fps, comp["level_t"], k)
+                try:
+                    self.gl_tracks(lay, QTransform.fromScale(k, k), comp["tracks"], cw, ch, fps, comp["level_t"], k)
+                except BaseException:
+                    self.gl.release(lay)
+                    raise
                 return lay, True
             finally:
                 self._matting.discard(key)
@@ -1911,12 +1930,14 @@ class GLRenderer(render.Renderer):
         key = self.still_key(comp, k)
         lay = self.gl_stills.pop(key, None)
         if lay is None:
-            lay = Layer(self.gl, max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)))
-            lay.fbo.clear(0.0, 0.0, 0.0, 0.0)
+            lay = self.gl.layer(max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)))
             window, self.window = self.window, None             # (kept and read from anywhere: drawn whole)
             frame, self.frame = self.frame, None
             try:
                 self.gl_tracks(lay, QTransform.fromScale(k, k), comp["tracks"], cw, ch, fps, 0, k)
+            except BaseException:
+                self.gl.release(lay)
+                raise
             finally:
                 self.window, self.frame = window, frame
             while self.gl_stills and (len(self.gl_stills) >= 24 or sum(v.bytes for v in self.gl_stills.values()) + lay.bytes > TEX_CACHE_BYTES):
@@ -1938,14 +1959,26 @@ class GLRenderer(render.Renderer):
             self.window = window
 
     def _gl_chain(self, window, effects, lay, t, duration, fps, world, disp, ppu, look, start):
+        cur = [lay]                                          # (what the effects so far made: given back when one cannot be drawn)
+        try:
+            return self._gl_run_chain(cur, window, effects, lay, t, duration, fps, world, disp, ppu, look, start)
+        except BaseException:
+            if cur[0] is not lay:
+                self.gl.release(cur[0])
+            raise
+
+    def _gl_run_chain(self, held, window, effects, lay, t, duration, fps, world, disp, ppu, look, start):
         gl = self.gl
         inv, _ = world.inverted()
         cur = lay
         for e in effects:
+            held[0] = cur
             amount = fx.mix_at(e, t)
             if amount <= 0:
                 continue
             d = fx.get(e["filter"])
+            if d.error:
+                upright.got(d.ref, d.ref.startswith(fx.BUILTIN))
             if e["filter"] == fx.GRAPH:                                  # a node graph (nodegraph.py)
                 with self.clip_lasting(duration), self.framed(gl.fx, nodegraph.takes_frame(e["graph"]), cur.w, cur.h, t, disp, world, ppu) as space:
                     res = self.gl_graph(e, cur, t, duration, fps, world, disp, ppu, look if cur is lay else None, start, space)    # (after another effect it is not lay's picture any more)
@@ -1981,7 +2014,13 @@ class GLRenderer(render.Renderer):
             vals = {p.name: fx.uniform_value(p, e["params"].get(p.name), t) for p in d.params}
             pics, read = [], []
             for name, src in (e.get("sources") or {}).items():           # colours read from a picture
-                pic = self.gl_matte(src, t, disp, world, fps)
+                try:
+                    pic = self.gl_matte(src, t, disp, world, fps)
+                except BaseException:
+                    for was, give_back in pics:
+                        if give_back:
+                            gl.release(was)
+                    raise
                 if pic is not None:
                     pics.append(pic)
                     read.append((name, src, pic[0].tex))
@@ -2110,7 +2149,7 @@ class GLRenderer(render.Renderer):
         snap = gl.layer(tgt.w, tgt.h)
         mask = self.clip_mask(c, t)
         matte = None
-        under = None
+        under = seen = out = None
         try:
             gl.ctx.copy_framebuffer(snap.tex, tgt.fbo)
             if timed:                                    # what is under it as it was at the held moment
@@ -2124,11 +2163,11 @@ class GLRenderer(render.Renderer):
             matte = self.gl_matte(mask, t, (W, H), wt, fps)
             gl.matte = matte and matte[0].tex
             gl.mix(tgt, snap.tex, out.tex, strength, mask, t, (W, H), inv)
-            if out is not seen:
-                gl.release(out)
-            if seen is not snap and seen is not under:
-                gl.release(seen)
         finally:
+            if out is not None and out is not seen:
+                gl.release(out)
+            if seen is not None and seen is not snap and seen is not under:
+                gl.release(seen)
             gl.matte = None
             if matte and matte[1]:
                 gl.release(matte[0])

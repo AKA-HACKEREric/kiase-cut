@@ -4,6 +4,7 @@ import os
 import sys
 import json
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -20,6 +21,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit, QTabBar  # noqa: E402
 
 from kiasecut import assets, fx, nodegraph as ng  # noqa: E402
+from kiasecut.ui import node_view  # noqa: E402
 from kiasecut.ui.node_editor import NodeEditor  # noqa: E402
 from kiasecut.ui.node_style import GHOST_ITEM  # noqa: E402
 
@@ -1261,6 +1263,57 @@ class NodeEditorTests(unittest.TestCase):
         ed.show_clip(c)
         self.assertIs(ed.view.items_by_id["math1"], item)
         self.assertEqual(ed.node_values("math1").get("value"), 0.9)
+
+    def test_nothing_new_is_not_drawn_again(self):
+        """The clip is shown again with every step of a drag of its place: the nodes are drawn only when what they show changed."""
+        ed = self.with_math()
+        ed.resize(900, 500)
+        ed.show()
+        self.addCleanup(ed.hide)
+        painted = []
+        real = node_view.Keeper.begin                         # (each paintEvent of a view begins with it; this one's only: the editors of the tests before are still shown,
+        p = mock.patch.object(node_view.Keeper, "begin",      #  and one of them has a number that goes on hopping for half a second)
+                              lambda keeper: (painted.append(1) if keeper is ed.view.keeper else None, real(keeper)))
+        p.start()
+        self.addCleanup(p.stop)
+
+        def shown(c, t=0):
+            APP.processEvents()
+            del painted[:]
+            ed.show_clip(c, t=t)
+            APP.processEvents()
+            return bool(painted)
+        clip = copy.deepcopy(ed.clip)
+        shown(clip)
+        ed.view.viewport().update()
+        APP.processEvents()
+        self.assertTrue(painted)                              # (it can be seen)
+        for x in (0.1, 0.2):
+            clip = copy.deepcopy(clip)
+            clip["transform"] = dict(clip.get("transform") or {}, x=x)
+            self.assertFalse(shown(clip))
+        params = clip["effects"][0]["params"]
+        params["math1.value"] = 0.9
+        self.assertTrue(shown(clip))
+        params["math1.value"] = {"keys": [[0, 0.0, 0, 0, 0, 0], [1_000_000, 1.0, 0, 0, 0, 0]]}
+        self.assertTrue(shown(clip))
+        params["math1.value"]["keys"][0][1] = 0.5             # (written into, as an edit does)
+        self.assertTrue(shown(clip))
+        self.assertTrue(shown(clip, t=500_000))
+        self.assertFalse(shown(clip, t=500_000))
+        c = copy.deepcopy(clip)                               # a number dragged in its node and given up, or refused: the clip as it was
+        row = next(r for r in ed.view.items_by_id["math1"].rows if r["kind"] == "param" and r["p"].name == "value")
+        shown(c, t=500_000)
+        for final in (False, True):
+            ed.set_number("math1", row, 0, 0.7, final=final)
+            ed._scrub = None
+            APP.processEvents()
+            self.assertTrue(shown(c, t=500_000), f"final {final}")
+        ed.vfx_users = {"v": 2}                               # (how many use a VFX Node: written on its group node)
+        self.assertTrue(shown(c, t=500_000))
+        self.assertFalse(shown(c, t=500_000))
+        ed.view.set_backdrop_visible(True)                    # (the clip's own handles are over the picture)
+        self.assertTrue(shown(clip, t=500_000))
 
     def click(self, ed, scene_pos):
         v = ed.view

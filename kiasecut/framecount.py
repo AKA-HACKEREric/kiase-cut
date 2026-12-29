@@ -39,6 +39,32 @@ def before_middle(fps, first):
     return (first + 0.49) * 1000000 / fps
 
 
+# An interlaced file's pictures without the comb that its two fields, taken at different moments, leave in one picture: a picture for each one,
+# at the same time (send_frame), all of them once the file says it is interlaced. MLT does so with yadif too (filter_deinterlace.c: temporal
+# and spatial, which is yadif's default). It looks at the picture before and the one after: a stream begins one earlier than it shows
+# (early_us), so that a picture is the same wherever it is read from, and comes before counted(), which leaves pictures out. (threads=1: its
+# threads write over each other's first points in pictures of more than 8 bits 640 or 1280 wide - ffmpeg 6.1 -, others each time it is run)
+UNCOMB = "yadif=mode=send_frame:parity=auto:deint=all:threads=1"
+UNCOMB_ALONE = "estdif=mode=frame:parity=auto:deint=all:threads=1"       # ... of key frames read by themselves (while dragging): from each picture alone
+
+
+def interlaced(stream):
+    """Whether what ffprobe says of a video stream (codec_name, field_order, height) is that it is interlaced. A DV file says nothing, and its decoder
+    calls every picture interlaced (MLT goes by that); the 720 line kind of it is not."""
+    order = stream.get("field_order")
+    return order in ("tt", "bb", "tb", "bt") or (stream.get("codec_name") == "dvvideo" and order in (None, "unknown") and stream.get("height") != 720)
+
+
+def early_us(inf):
+    """How long before a picture that UNCOMB makes the file is read from, in microseconds (inf: videoreader.info): a picture, or where the rate
+    varies, and the one before may have begun long ago, a second. In a file with a list of its key frames some more: ffmpeg goes to the last
+    one decoded, not shown, before the place, and the pictures shown just before that one cannot be decoded from it (open GOPs). One whose comb stays (inf["fields"]) is read from
+    there too: for those."""
+    if not inf.get("interlaced") and not inf.get("fields"):
+        return 0
+    return 1000000 if inf.get("uneven") else (1 if inf.get("unlisted") else 8) * 1000000 / inf["fps"]
+
+
 INPUT = ["-noaccurate_seek", "-copyts", "-start_at_zero"]            # what counted() needs before -i ...
 INPUT_UNLISTED = ["-noaccurate_seek", "-copyts"]                      # ... of an unlisted() file ...
 CARD = ["-extra_hw_frames", "3"]                                    # ... and before that when a card decodes (it holds two pictures back, on the card)

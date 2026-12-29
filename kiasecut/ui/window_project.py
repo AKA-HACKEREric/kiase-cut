@@ -26,6 +26,7 @@ from .window_common import newer_note, repaired_note, too_new_box
 
 class ProjectWindow:
     def maybe_save(self):
+        self.page_rules.leaving()                          # (a path that is being drawn is one of the changes)
         if not self.dirty:
             return True
         ans = QMessageBox.question(self, tr("尚未儲存"), tr("專案有未儲存的修改，要先儲存嗎？"),
@@ -215,6 +216,8 @@ class ProjectWindow:
         self._session(autosave=None)
         self._autosaved = self.new_location = self.pending_seek = None
         self.path_ids, self.open_tls, self.tl_views = [], None, {}
+        self.drops.forget()
+        self.page_rules.level_gone()
         self.nodes.reset_tabs()
         self.blank_tab = None
         self.level_zoom, self._level_key, self.timebases, self.tb_key = {}, None, {}, None
@@ -340,7 +343,8 @@ class ProjectWindow:
     def _thumb_video(self, path, us, w, h):
         """Video pictures for what is drawn while the interface waits, a clip at a time (轉成路徑片段; the layers' small pictures are read
         in the background: layervideos.py): from the media engine; without one, from a stream ended again at once."""
-        if not upright.mlt_can(path, (videoreader.info(path) or {}).get("turn"), True):
+        inf = videoreader.info(path) or {}
+        if inf.get("fields") or not upright.mlt_can(path, inf.get("turn"), True):
             video = renderexport._Video(self.proj["fps"], 1920, 1080)
             try:
                 return video(path, us, w, h)

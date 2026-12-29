@@ -12,7 +12,7 @@ GUIDES_EDIT = {
 <tr><td>Media</td><td>Videos, pictures, sound. Project: the imported files (in folders if you like); My Library: the videos, pictures and sounds you keep in the Library. Drag them onto the timeline, or double-click to add at the playhead.</td></tr>
 <tr><td>Basic objects</td><td>Built-in: solid colours, gradients, shapes, text styles, Audio Visualizers, particles; My Library: the text styles you saved.</td></tr>
 <tr><td>VFX</td><td>Effects. Built-in: the effects list; Project: shared node effects (VFX Nodes); My Library: your own effects (.glsl) and effect presets. Drag one onto a clip to add it.</td></tr>
-<tr><td>Compound</td><td>The project's compounds and timelines.</td></tr>
+<tr><td>Compound</td><td>The project's compounds and timelines (on the Design page, still clips and still components only).</td></tr>
 <tr><td>Sound effect presets</td><td>Ready-made sound effects (noise reduction and more); drag one onto a clip with sound.</td></tr>
 <tr><td>Preview</td><td>Shows the result. Click, drag, scale and rotate clips right here.</td></tr>
 <tr><td>Properties</td><td>Every value of the selected clip: position, scale, opacity, blend mode…, each with a ◆ beside it for keyframes.</td></tr>
@@ -22,7 +22,7 @@ GUIDES_EDIT = {
 <tr><td>Keyframes</td><td>The selected clips' keyframes in a sheet, to select, move and scale many at once.</td></tr>
 <tr><td>Global parameters</td><td>Parameters of your own (numbers, colours, text, fonts…) that can be bound to clips' settings and adjusted all together. See [[guide:driven|LFOs and global parameters]].</td></tr>
 <tr><td>Nodes</td><td>The node editor: build your own effects from nodes. See [[sec:nodes|Nodes]].</td></tr>
-<tr><td>Utilities, Layers</td><td>The Design page's tool bar and list of layers (while editing a still clip). The tool bar can be opened on the Edit page too, from the Window menu.</td></tr>
+<tr><td>Utilities, Layers</td><td>The Design page's tool bar and list of layers. The tool bar can be opened on the Edit page too, from the Window menu.</td></tr>
 <tr><td>Timeline</td><td>Tracks and clips.</td></tr>
 </table>
 <h3>Moving, floating and enlarging panels</h3>
@@ -34,7 +34,7 @@ GUIDES_EDIT = {
 <li>A panel's ✕ closes it; the Window menu lists every panel, ticked when open, and reopens closed ones.</li>
 </ul>
 <h3>Layouts</h3>
-<p>How the panels are arranged is a <b>layout</b>, picked under Window ▸ Layouts. Each layout keeps the arrangement you left it in, so switching away and back finds it as you arranged it.</p>
+<p>How the panels are arranged is a <b>layout</b>, picked under Window ▸ Layouts. Each layout keeps the arrangement you left it in, so switching away and back finds it as you arranged it. The Edit and Design pages have layouts of their own: one can be picked only on the page it was saved on.</p>
 <ul>
 <li>Window ▸ Save as new layout…: keeps the arrangement as a layout with a name.</li>
 <li>Window ▸ Save current layout: overwrites your own layout (a built-in one is saved as a new one instead).</li>
@@ -131,7 +131,7 @@ GUIDES_EDIT = {
 <ul>
 <li><b>[[set:project|Project and export]]</b>: the resolution and frame rate of new projects, the default export folder.</li>
 <li><b>[[set:edit/snap_default|Edit]]</b>: whether snapping and Follow playhead are on when the program starts; how long a new picture (also shapes, paths and static clips; 5 seconds by default) and a new text (3 seconds) are; [[set:edit/habit_undo_limit|Undo steps kept]] (200 by default; each step keeps a copy of the whole project, so many take a lot of memory).</li>
-<li><b>[[set:habits/zoom_anchor|Habits]]</b>: whether the timeline's Ctrl+wheel zoom centres on the mouse pointer (the default), on the playhead or on a fixed place of the track area (0% is its left edge, so the start of the video stays put); try it on the small timeline below it. The same page also has: a scroll bar under the tracks, whether Delete leaves a gap or lets later clips close it (Shift+Delete does the other), whether a clip added from a list goes at the playhead or at the end of the track, whether a click on empty track space moves the playhead, whether the playhead stays or moves to the end of a newly added clip, and [[set:habits/habit_drag_px|how many pixels a number drag moves per step]] (2 by default, node fields too).</li>
+<li><b>[[set:habits/zoom_anchor|Habits]]</b>: whether the timeline's Ctrl+wheel zoom centres on the mouse pointer (the default), on the playhead or on a fixed place of the track area (0% is its left edge, so the start of the video stays put); try it on the small timeline below it. The same page also has: a scroll bar under the tracks, whether Delete leaves a gap or lets later clips close it (Shift+Delete does the other), whether a clip added from a list goes at the playhead or at the end of the track, whether a click on empty track space moves the playhead, whether the playhead stays or moves to the end of a newly added clip, and [[set:habits/habit_drag_px|how many pixels a number drag moves per step]] (2 by default, node fields too), and [[set:habits/habit_trail_s|how many seconds of the motion path are drawn each side of the playhead]] (3 by default).</li>
 <li><b>[[set:questions|Questions]]</b>: every question you ticked Don't ask again on is listed here, to turn back on one by one, or all at once with Reset all "Don't ask again".</li>
 <li>Reminders on <b>[[set:questions|Questions]]</b>: a notice you ticked Don't remind me again on (such as where to see a download in the background) is turned back on here.</li>
 <li><b>[[set:downloads|Downloads]]</b>: what is downloaded only when first used (the auto subtitles' models): download, see the progress, cancel, delete what is downloaded; Open folder opens where the models are.</li>
@@ -274,6 +274,7 @@ an offset and ends (round or flat); a dot is as large as the outline is wide. A 
 <li>Dragging with Alt <b>duplicates</b>: the original stays and the copy goes where you let go.</li>
 <li>Shift or Ctrl+click adds to or removes from the selection; drag a box from empty space to select what it touches; several selected clips move together.</li>
 <li>For clips arranged in a row, column or grid, pink bars appear when you point at them; drag one to make all the gaps equal.</li>
+<li>When a selected clip moves (keyframes, an LFO, a followed path, a parent...), the preview draws its motion path round the playhead: a tick at every frame, so the wider apart the faster, and a dot at every position keyframe. It is updated while the clip is dragged, but only on release when keyframes are recorded during playback or a keyframed global parameter is dragged. In a 3D scene with a camera it is not drawn: a level with a camera object anywhere in it counts as one. How many seconds are drawn is in [[set:habits/habit_trail_s|Settings ▸ Habits]].</li>
 <li>With the mouse over the preview, the arrow keys move the selected clips 1 pixel (Shift+arrow keys 10); {{key:preview.flip_h|Shift+H}} / {{key:preview.flip_v|Shift+V}} flip left to right and top to bottom.</li>
 <li>For a closer look: the wheel zooms the preview around the pointer and a middle-drag moves the picture; {{key:preview.box_zoom|Shift+B}} then dragging a box zooms to that box (Esc cancels); {{key:preview.fit|Home}} fits the whole picture again. While zoomed in, the top left corner shows the percentage. This only changes how big you see it, not the clips.</li>
 <li>{{key:preview.randomize|Alt+Shift+R}} opens the Random transform window: the selected clips are moved, turned and changed at random, within ranges and from a seed you set (with several clips, Force spacing can be ticked too), with the result shown as you adjust. For scattering a pile of clips.</li>
@@ -418,7 +419,7 @@ A track's mute, volume, pan and sound effects move into the group with its clips
 <li>A compound is stored once in the project, and several clips can show it at once; a change inside one of them changes every place that uses it. To make one independent, right-click ▸ Make independent.</li>
 <li>To take one apart, right-click ▸ Expand onto timeline ({{key:edit.expand_compound|Alt+Shift+G}}): the clips inside go back onto the tracks around it, with its position, size, opacity, speed and trimmed ends worked into each of them, so it looks as it did. While something else uses the same compound, copies come out and the other place is not affected.
 The compound clip's own effects, mask and blend mode are left behind (the status bar says which); what the edge of its canvas cut off can now be seen; if it is rotated, flipped or has keyframes, remove those first.</li>
-<li>The Compound panel (This project) lists every timeline and compound in the project; drag one onto the timeline to use it again. Press "My Library" to see those saved in the Library.</li>
+<li>The Compound panel (This project) lists every timeline and compound in the project (on the Design page, still clips and still components only); drag one onto the timeline to use it again. Press "My Library" to see those saved in the Library.</li>
 <li>A still clip can be saved as a picture: right-click ▸ Export still clip picture (several can be selected). With the format <b>SVG (vector)</b>, shapes and text stay vectors and are sharp at any size. Layers SVG cannot draw, such as photos, videos and effects, are embedded as pictures, and a list of them is shown afterwards. With "Text to outlines" on it looks the same on every computer; off, the text can still be edited in other programs.</li>
 <li>Right-click ▸ Save to Library to use it in other projects (good for transitions, titles and lower thirds).</li>
 <li>Timelines are compounds too: the tabs above are the open ones, and "+" adds one. Any compound can be opened in a tab of its own (right-click ▸ Open in a new tab) or dragged into another. "Export" exports the tab you are looking at.</li>
@@ -427,7 +428,7 @@ The compound clip's own effects, mask and blend mode are left behind (the status
     "guide:components": ("Components", """<h1>Components</h1>
 <p>A component is a compound you can fill with different content each time (see [[guide:compound|Compounds and groups]]): make a title, caption bar or transition once, and from then on change only its words, colours and pictures. Plain compounds and still clips (see [[guide:retouch|The Design page and still clips]]) can both become components.</p>
 <h3>Components</h3>
-<p>Turn a compound or still clip into a component (right-click ▸ Make component / Turn into component), then inside it make texts, colors, pictures and visibility <b>parameters</b> (right-click ▸ Make a component parameter).
+<p>Turn a compound or still clip into a component (right-click a clip on the timeline ▸ Make component or Turn into component, or right-click it in the Compound panel ▸ Turn into component), then inside it make texts, colors, pictures and visibility <b>parameters</b> (right-click ▸ Make a component parameter).
 From then on every clip that uses the component has its own values under "Component parameters" in Properties, which can be keyframed; the ones you have not changed follow the component itself.</p>"""),
 
     "guide:import": ("Importing from other programs: CapCut, Lunacy", """<h1>Importing from other programs: CapCut, Lunacy</h1>
@@ -451,7 +452,7 @@ What cannot be a layer (a gradient over other fills, an angular gradient, unusua
 <p>Importing a CapCut / Jianying draft does this by itself too: a picture the draft uses whose file name (without an "@2x" style ending) and shape are those of a frame of a .free file in the draft's folder or in the .SRC beside it becomes that frame's static component, with the same place, timing and effects; what cannot be drawn keeps its picture. Curved paths (their Bézier handles), rounded corners, lines and ovals (arcs and rings too) become KiaseCut paths too; blend modes are kept; a layer filled with a picture becomes a picture clip (filled the same way, cut to the layer's shape); linear and radial gradients (fills and borders) become KiaseCut's own, a radial one keeping its ellipse; a mask becomes a group with its mask; layer and background blurs become a Blur effect (a background blur with “Apply to backdrop”). Limit: text is laid out KiaseCut's way (line and letter spacing are converted, so a different font looks a little different).</p>"""),
 
     "guide:sound": ("The Sound page and the mixer", """<h1>The Sound page and the mixer</h1>
-<p>Switch to "Sound" at the right of the menu bar and the whole window becomes the sound page ("Edit" switches back). At the top left is the timeline's waveform, at the top right the effects of the selected channel, and below are the mixer, the Master and the output spectrum.</p>
+<p>Switch to "Sound" at the bottom middle of the window and the whole window becomes the sound page ("Edit" switches back). A still clip has no sound: with one open you come to the timeline here, and going back takes you to that still clip again; double-clicking a still clip here opens it on the Design page. At the top left is the timeline's waveform, at the top right the effects of the selected channel, and below are the mixer, the Master and the output spectrum.</p>
 <h3>The path sound takes</h3>
 <p>Clip (volume, fades) → <b>the clip's effects</b> → added to the other clips on the same track (and sound routed in from elsewhere) → <b>the track's effects</b> → pan and fader → along the routing to the Master, a bus or another track → <b>the Master's effects</b> → master volume.
 Compounds and groups are mixed inside first, then come outside as one clip. What you hear is the same as what you export.</p>
