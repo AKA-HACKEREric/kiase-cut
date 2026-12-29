@@ -355,30 +355,32 @@ def hold(on):
     activity()
 
 
-def _run(cmd, watch=None):
-    """Run ffmpeg at low priority, stopped while the preview plays or jumps. True when it ended well. watch(): called now and
-    then while it runs; when it answers True the run is ended there (and was not well)."""
+def quietly(cmd):
+    """The command cmd, run so that it leaves the processor to others."""
     if sys.platform != "win32":
         if shutil.which("nice"):
             cmd = ["nice", "-n", "15"] + cmd
         if shutil.which("setpriv"):                      # (it ends with this program: a stopped ffmpeg would stay for good after a crash)
             cmd = ["setpriv", "--pdeathsig", "KILL"] + cmd
-    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            creationflags=NO_WINDOW | LOW_PRIORITY)
-    _child[0] = proc
+    return cmd
+
+
+def attend(proc, over):
+    """Wait for proc, stopped where it is while the preview plays or jumps, or a video is exported. What it ended with; None: it was ended here,
+    because over(whether it is stopped), called now and then, answered True."""
     stopped = False
     try:
         while True:
             try:
-                return proc.wait(timeout=0.05) == 0
+                return proc.wait(timeout=0.05)
             except subprocess.TimeoutExpired:
                 pass
-            if not enabled or (watch is not None and watch()):
+            if over(stopped):
                 if stopped:
                     _suspend(proc, False)
                 proc.kill()
                 proc.wait()
-                return False
+                return None
             rest = _resting()
             if stopped and rest:
                 _suspend(proc, False)
@@ -386,9 +388,20 @@ def _run(cmd, watch=None):
             elif not stopped and not rest:
                 stopped = _suspend(proc, True)
     finally:
-        _child[0] = None
         if stopped and proc.poll() is None:
             _suspend(proc, False)
+
+
+def _run(cmd, watch=None):
+    """Run ffmpeg at low priority, stopped while the preview plays or jumps. True when it ended well. watch(): called now and
+    then while it runs; when it answers True the run is ended there (and was not well)."""
+    proc = subprocess.Popen(quietly(cmd), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=NO_WINDOW | LOW_PRIORITY)
+    _child[0] = proc
+    try:
+        return attend(proc, lambda _stopped: not enabled or (watch is not None and watch())) == 0
+    finally:
+        _child[0] = None
 
 
 @atexit.register

@@ -7,11 +7,12 @@ offered. The key frames are decoded for it, without the parts of that which only
 background (6 min of 1080p: 10 s of one core for H.264, 3 s for MPEG-2), and the answer is kept with the preview proxies.
 
 A file that somebody is still writing (a recording, a copy, a download) is another one every moment. It is looked through once nobody has written to
-it for a while (QUIET_S); if it changes meanwhile that is given up, and the next time it has to rest for twice as long."""
+it for a while (QUIET_S); if it changes meanwhile that is given up, and the next time it has to rest for twice as long.
+
+As with the proxies, nothing is done while the preview plays or a video is exported (proxies.attend)."""
 import atexit
 import json
 import os
-import shutil
 import re
 import subprocess
 import sys
@@ -23,7 +24,7 @@ from .build import find_ffmpeg
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LOW_PRIORITY = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
-MOST_S = 1800                 # a file is looked through for no longer than this
+SILENT_S = 60                 # a file is given up when no key frame came of it for so long: others wait
 QUIET_S = 2.0                 # a file is left alone until it has been the same for so long ...
 QUIET_MOST_S = 60.0           # ... or, after it changed while it was looked through, longer, up to this
 TICK_S = 0.05
@@ -33,6 +34,7 @@ _known = {}                   # (path, its size and date) -> whether it has such
 _queue = []                   # the Jobs, one for each path
 _running = [False]
 _child = [None]               # the ffmpeg at work
+_closed = threading.Event()   # the program ends
 
 
 class Job:
@@ -77,35 +79,32 @@ def look(path, changed=lambda: False):
     # (ffprobe would say it too, but in one go every few thousand key frames: ffmpeg says each as it comes)
     cmd = [find_ffmpeg(), "-hide_banner", "-nostdin", "-nostats", "-threads", "1", "-skip_frame", "nokey", "-skip_idct", "all", "-skip_loop_filter", "all", "-i", path,
            "-map", "0:v:0", "-vf", "showinfo=checksum=0", "-fps_mode", "passthrough", "-f", "null", "-"]
-    if shutil.which("nice"):
-        cmd = ["nice", "-n", "15"] + cmd
     try:
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=NO_WINDOW | LOW_PRIORITY)
+        proc = subprocess.Popen(proxies.quietly(cmd), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=NO_WINDOW | LOW_PRIORITY)
     except (OSError, TypeError):                             # (TypeError: there is no ffmpeg)
         return None
     _child[0] = proc
-    seen = [0, 0]                                            # key frames without the flag, with it
+    seen, heard = [0, 0], [time.monotonic()]                 # key frames without the flag, with it; when the last one came
 
     def listen():
         for line in proc.stderr:
             said = re.search(rb"showinfo.* n: *\d+ .* i:([PTB]) ", line)
             if said:
                 seen[said[1] != b"P"] += 1
+                heard[0] = time.monotonic()
+
+    def over(stopped):
+        now = time.monotonic()
+        if stopped:
+            heard[0] = now                                   # (it could not say anything)
+        return seen[1] or _closed.is_set() or changed() or now - heard[0] > SILENT_S
 
     ears = threading.Thread(target=listen, name="field-flags-words", daemon=True)
     ears.start()
-    end = time.monotonic() + MOST_S
     try:
-        while True:
-            try:
-                code = proc.wait(timeout=TICK_S)
-                ears.join()
-                return True if seen[1] else False if code == 0 and seen[0] else None
-            except subprocess.TimeoutExpired:
-                if seen[1]:
-                    return True
-                if changed() or time.monotonic() > end:
-                    return None
+        code = proxies.attend(proc, over)
+        ears.join()
+        return True if seen[1] else False if code == 0 and seen[0] else None
     finally:
         proc.kill()
         proc.wait()
@@ -115,7 +114,9 @@ def look(path, changed=lambda: False):
 
 
 @atexit.register
-def _stop():
+def close():
+    """The program ends: what is being looked through is let go of, and nothing is said about it."""
+    _closed.set()
     proc = _child[0]
     if proc is not None:
         proc.kill()
@@ -151,6 +152,7 @@ def _settle(job, stamp, got):
 def _next():
     """The Job to do now, or None: there is none, or each has to wait. Those an earlier run knew are settled on the way, and what is not there
     any more is let go: it is asked about again when it is."""
+    ready = None
     with _lock:
         jobs = list(_queue)
     for job in jobs:
@@ -165,23 +167,25 @@ def _next():
             if got is not None and upright.stamp(job.path) == stamp:
                 _settle(job, stamp, got)
                 continue
-        if job.quiet():
-            return job
-    return None
+        if ready is None and job.quiet():
+            ready = job
+    return ready
 
 
 def _work():
     while True:
         with _lock:
-            if not _queue:
+            if not _queue or _closed.is_set():
                 _running[0] = False
                 return
         job = _next()
-        if job is None:
+        if job is None or not proxies._resting():
             time.sleep(TICK_S)
             continue
         stamp = job.stamp
         got = look(job.path, lambda: upright.stamp(job.path) != stamp)
+        if _closed.is_set():
+            continue
         if upright.stamp(job.path) != stamp:                 # (it was not the same file all the time: nothing is known of either)
             job.stops += 1
             continue
@@ -206,7 +210,7 @@ def flagged(path, folder=None):
             _queue.append(Job(path, stamp, folder))
         else:
             job.now(stamp)
-        if not _running[0]:
+        if not _running[0] and not _closed.is_set():
             _running[0] = True
             threading.Thread(target=_work, name="field-flags", daemon=True).start()
     return None

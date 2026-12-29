@@ -22,6 +22,7 @@ import numpy as np  # noqa: E402
 
 from kiasecut import build, client, fieldflags, framecount, gpu, proxies, scrub, upright, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg, find_ffprobe  # noqa: E402
+from kiasecut.ui import waitend  # noqa: E402
 from tests import test_export_yuv as yuv, test_interlaced as woven, test_same_frame as same  # noqa: E402
 
 S, W, H = yuv.S, yuv.W, yuv.H
@@ -525,6 +526,75 @@ class LookTests(Files):
             os.rename(path, path + ".away")
             self.assertTrue(same.wait_for(lambda: proc.poll() is not None and not fieldflags.busy()))
         self.assertEqual(fieldflags._known, {})
+
+    @staticmethod
+    def rest(on):
+        """Nothing is played or exported (on), or a video is exported."""
+        proxies.hold(not on)
+        proxies._active[0] = 0.0
+
+    def test_not_in_the_way_of_playing_or_an_export(self):
+        """No file is begun meanwhile; what an earlier run found out is known all the same."""
+        path, known, folder, looks = self.copy(), self.copy(), tempfile.mkdtemp(dir=self.dir), []
+        fieldflags._save(fieldflags._file(folder, known), False)
+        self.addCleanup(self.rest, True)
+        self.rest(False)
+        with mock.patch.object(fieldflags, "look", lambda p, *a: looks.append(p) or False):
+            fieldflags.flagged(path, folder)
+            self.assertTrue(same.wait_for(lambda: fieldflags.flagged(known, folder) is False))
+            self.assertEqual(looks, [])
+            self.rest(True)
+            self.assertTrue(same.wait_for(lambda: fieldflags.flagged(path, folder) is False))
+        self.assertEqual(looks, [path])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "how a process is, is read in /proc")
+    def test_the_one_at_work_is_stopped_meanwhile(self):
+        """... which does not count as saying nothing."""
+        def state():
+            with open(f"/proc/{proc.pid}/stat") as f:
+                return f.read().rpartition(")")[2].split()[0]
+        self.addCleanup(self.rest, True)
+        self.rest(True)
+        with mock.patch.object(fieldflags, "find_ffmpeg", return_value=self.silent()):
+            fieldflags.flagged(self.copy())
+            self.assertTrue(same.wait_for(lambda: fieldflags._child[0] is not None))
+            proc = fieldflags._child[0]
+            self.addCleanup(proc.kill)
+            self.rest(False)
+            self.assertTrue(same.wait_for(lambda: state() == "T"))
+            with mock.patch.object(fieldflags, "SILENT_S", 0, create=True), mock.patch("sys.stderr"):
+                self.assertFalse(same.wait_for(lambda: proc.poll() is not None, 0.5))
+                self.rest(True)
+                self.assertTrue(same.wait_for(lambda: proc.poll() is not None and not fieldflags.busy()))
+
+    @unittest.skipIf(sys.platform == "win32", "a shell's program")
+    def test_a_file_that_does_not_answer(self):
+        """The next one has its turn when nothing was heard of it for a while."""
+        path, other, real = self.copy(), self.copy(), fieldflags.look
+        silent = self.silent()
+
+        def look(p, *a):
+            with mock.patch.object(fieldflags, "find_ffmpeg", (lambda: silent) if p == path else find_ffmpeg), \
+                    mock.patch.object(fieldflags, "SILENT_S", 0 if p == path else 100, create=True):
+                return real(p, *a)
+        with mock.patch.object(fieldflags, "look", look), mock.patch("sys.stderr"):
+            fieldflags.flagged(path)
+            fieldflags.flagged(other)
+            self.assertTrue(same.wait_for(lambda: fieldflags.flagged(other) is False))
+        self.assertIs(fieldflags.flagged(path), True)
+
+    @unittest.skipIf(sys.platform == "win32", "a shell's program")
+    def test_the_program_ends_meanwhile(self):
+        """Nothing is said of the file, and nothing is known of it."""
+        self.addCleanup(fieldflags._closed.clear)
+        with mock.patch.object(fieldflags, "find_ffmpeg", return_value=self.silent()), mock.patch("sys.stderr") as said:
+            fieldflags.flagged(self.copy())
+            self.assertTrue(same.wait_for(lambda: fieldflags._child[0] is not None))
+            with mock.patch.object(waitend, "_end_ffmpegs", lambda: self.assertTrue(fieldflags._closed.is_set())):
+                waitend.leave(0)
+            self.assertTrue(same.wait_for(lambda: not fieldflags.busy()))
+        self.assertEqual((fieldflags._known, said.write.call_args_list), ({}, []))
+        fieldflags._queue.clear()
 
     def test_not_to_be_found_out(self):
         """It is said, and the file taken for one that has such pictures; the next run tries again."""
