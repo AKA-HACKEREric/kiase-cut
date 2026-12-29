@@ -83,6 +83,7 @@ class LibraryMove(QObject):
                     os.makedirs(projects, exist_ok=True)         # (default_location passes over one that is not there)
                 except OSError as exc:
                     print(f"projects folder {projects}: {exc}", file=sys.stderr)
+                    win.statusBar().showMessage(tr("無法建立新專案的資料夾：{folder}").format(folder=projects), 10000)
         s.setValue("project_dir", projects)
 
     def start(self, new, copy, folders=None):

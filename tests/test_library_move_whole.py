@@ -220,7 +220,8 @@ class SettingsTests(Base):
         self.assertEqual(library.norm(self.win.default_location()), self.root)
 
     def test_where_projects_lie(self):
-        for name, want in (("film/film", True), ("group/film/film", True), ("film", True), ("auto-save/film", False), ("preset/film", False),
+        for name, want in (("film/film", True), ("film", True), ("group/film/film", False), ("KiaseCut/auto-save/film", False),
+                           ("KiaseCut/film/film", False), ("auto-save/film", False), ("preset/film", False),
                            ("Library/a/film", False), ("Projects/film/film", False)):
             with self.subTest(name=name):
                 root = f"{self.home}/r-{name.replace('/', '-')}"
@@ -234,6 +235,7 @@ class SettingsTests(Base):
         with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             self.with_settings(lambda dlg: (dlg.projects.setText(self.home + "/a file/films"), dlg._accept()))
         self.assertIn("a file/films", err.getvalue())
+        self.assertIn("a file/films", self.win.statusBar().currentMessage())
         self.assertEqual(self.win.settings().value("project_dir"), self.home + "/a file/films")
 
     def test_what_was_followed_before_is_forgotten_once_applied(self):

@@ -227,24 +227,15 @@ def browse(folder, root=None):
     return folders, sorted(found, key=lambda p: -os.path.getmtime(p))
 
 
-def has_projects(root, most=2000):
-    """Whether projects lie in the root folder itself, or in a folder there that groups them: new ones go beside them, else in its Projects.
-    (The program's own folders are not looked into, and no more than `most` folders in all.)"""
-    own = {AUTOSAVES, "Library", "Projects", *PROGRAM}
-    todo, seen = [(root, 0)], 0
-    while todo and seen < most:
-        folder, depth = todo.pop(0)
-        seen += 1
-        try:
-            with os.scandir(folder) as entries:
-                for e in entries:
-                    if e.name.endswith(EXTS) and e.is_file():
-                        return True
-                    if depth < 2 and e.name not in SPECIAL and not e.name.startswith(".") and not (depth == 0 and e.name in own) and e.is_dir():
-                        todo.append((e.path, depth + 1))
-        except OSError:
-            pass                                         # (a folder that cannot be read has none to show either)
-    return False
+def has_projects(root):
+    """Whether projects lie in the root folder itself: new ones go beside them, else in its Projects. (No auto-saves, and nothing further
+    down: a folder above an old root folder has that one's in it.)"""
+    try:
+        with os.scandir(root) as entries:
+            return any(e.name.endswith(EXTS) if e.is_file() else
+                       e.name not in (AUTOSAVES, "Library", "Projects", *SPECIAL, *PROGRAM) and is_project_dir(e.path) for e in entries)
+    except OSError:
+        return False
 
 
 def find_all(location, depth=4):
