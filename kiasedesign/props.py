@@ -304,7 +304,10 @@ class DesignPanel(QWidget):
                len(self.export_rows), len(s.boards()) > 1, inst, len(s.picked_boards()) >= 2,
                tuple((g["type"], g.get("align", "stretch")) for g in document.grids(s.level())) if art else (),
                (sl[0], sl[1]["id"]) if sl else None, bool(document.slices_of_page(s.root, s.page)))
-        self.clip_ids = [k["id"] for k in clips]
+        ids = [k["id"] for k in clips]
+        if ids != self.clip_ids:
+            self._leave_field()
+        self.clip_ids = ids
         if key != self._key:
             self._key = key
             self._rebuild()
@@ -314,6 +317,16 @@ class DesignPanel(QWidget):
         elif self.kind == "artboard" and self.tabs.currentIndex() == 0:
             self.effects.show_clips([self.board_clip()], s.frame_us, s.root["fps"])
         QTimer.singleShot(0, self.heightChanged.emit)          # (measured again once the cards have laid out)
+
+    def _leave_field(self):
+        """Another thing was picked while a field was being typed in: what is half typed is let go of. Leaving the field later would
+        give it to that other thing, and until then the field would not show that one's own."""
+        typed = self.column.focusWidget() if self.column is not None else None
+        if typed is None or not typed.hasFocus() or self.effects.isAncestorOf(typed):      # (the 效果 panel minds its own)
+            return
+        was = typed.blockSignals(True)
+        typed.clearFocus()
+        typed.blockSignals(was)
 
     def _rebuild(self):
         self.fields = {}
@@ -341,11 +354,7 @@ class DesignPanel(QWidget):
         for box in col.findChildren(QComboBox):             # (a combo's longest item must not set the column's width)
             box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             box.setMinimumContentsLength(4)
-        typed = self.column.focusWidget() if self.column is not None else None
-        if typed is not None and typed.hasFocus():          # (a name half typed when another thing was picked: leaving the field would give it to that one)
-            was = typed.blockSignals(True)
-            typed.clearFocus()
-            typed.blockSignals(was)
+        self._leave_field()
         old = self.scroll.takeWidget()                      # (not deleted at once: a choice in one of its combo boxes makes the column again, and
         if old is not None:                                 #  the box is asked for the rest of its event after that: the program ended there)
             old.hide()

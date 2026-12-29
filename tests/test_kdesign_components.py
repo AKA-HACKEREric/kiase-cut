@@ -158,6 +158,67 @@ class EditTests(Base):
         self.w.set_instance_param(ptext["id"], None)
         self.assertEqual(components.value(edit.find(s.level(), inst)[1], ptext, 0), "KiaseDesign")
 
+    def two_instances(self):
+        """(the design panel, the text parameter, the ids of two instances of one component)"""
+        s = self.s
+        kid = self.make("Rectangle", "Title")
+        one = s.selected_clips()[0]["id"]
+        title = named(s.root["compounds"][kid], "Title")
+        s.root_edit("p", lambda root: edit.add_param(root, kid, "text", "標題", [[title["id"], "content"]]) and True)
+        self.w.layer_action("copy")
+        shots.settle()
+        two = s.selected_clips()[0]["id"]
+        self.assertNotEqual(one, two)
+        self.assertEqual(edit.find(s.level(), two)[1]["compound_id"], kid)
+        s.select({one}, one)
+        shots.settle()
+        self.w.activateWindow()
+        return self.w.design, components.params(s.root["compounds"][kid])[0], one, two
+
+    def test_a_text_half_typed_stays_off_the_next_instance(self):
+        """An instance's text typed without Enter, then another instance of the same component picked: that one keeps - and shows - its own."""
+        design, p, one, two = self.two_instances()
+        s = self.s
+        field = design.fields["inst:" + p["id"]]
+        field.setFocus()
+        shots.settle()
+        self.assertTrue(field.hasFocus())
+        field.selectAll()
+        QTest.keyClicks(field, "typed")
+        s.select({two}, two)
+        shots.settle()
+        self.assertEqual(design.fields["inst:" + p["id"]].text(), "KiaseDesign")
+        design.fields["inst:" + p["id"]].setFocus()
+        self.w.preview.setFocus()
+        shots.settle()
+        self.assertEqual([components.value(edit.find(s.level(), i)[1], p, 0) for i in (one, two)], ["KiaseDesign", "KiaseDesign"])
+
+    def test_a_text_typed_stays_while_the_same_instance_is_picked(self):
+        design, p, one, _two = self.two_instances()
+        field = design.fields["inst:" + p["id"]]
+        field.setFocus()
+        shots.settle()
+        field.selectAll()
+        QTest.keyClicks(field, "typed")
+        design.refresh()
+        self.assertTrue(field.hasFocus())
+        self.assertEqual(field.text(), "typed")
+        QTest.keyClick(field, Qt.Key_Return)
+        self.assertEqual(components.value(edit.find(self.s.level(), one)[1], p, 0), "typed")
+
+    def test_a_number_field_shows_the_layer_picked(self):
+        """The field that was typed in is the next layer's too: not the last one's number under it."""
+        design, _p, one, two = self.two_instances()
+        s = self.s
+        design.set_value("rotation", 40.0)
+        shots.settle()
+        design.fields["rotation"].setFocus()
+        shots.settle()
+        s.select({two}, two)
+        shots.settle()
+        self.assertEqual(design.fields["rotation"].value(), 0.0)
+        self.assertEqual([edit.find(s.level(), i)[1]["transform"].get("rotation", 0.0) for i in (one, two)], [40.0, 0.0])
+
 
 class DrawAndFileTests(Base):
     def test_instances_keep_the_layer_pictures(self):
