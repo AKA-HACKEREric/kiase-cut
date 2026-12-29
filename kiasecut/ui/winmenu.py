@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsEffect, QLineEdit,
 
 from .. import theme
 from . import appevents, inertia, inplace, look, motion
-from .dropdown import CLOSE_MS, DURATION_MS, Dropdown, Unroll, curve, global_pos, host_for
+from .dropdown import CLOSE_MS, DURATION_MS, Dropdown, Unroll, curve, delete_back_at, global_pos, host_for, loop_level
 
 PAD_V = 5                                # above and below the text of an item
 PAD_LEFT = 28                            # the column of the check or icon
@@ -156,6 +156,7 @@ class MenuPanel(QFrame):
         self.pinned = []                             # those given the width of the menu (set free again with them)
         self.closing = False
         self.closed_at = 0.0                          # (time.monotonic)
+        self.closed_level = 0                         # (dropdown.loop_level)
         self.anim = None
         self.fx = None
         self.sub_timer = QTimer(self)
@@ -493,7 +494,7 @@ class MenuPanel(QFrame):
         """Take it away: rolled up (the opening played backwards: slow first, quick at the end), or at once."""
         if self.closing:
             return
-        self.closing, self.closed_at = True, time.monotonic()
+        self.closing, self.closed_at, self.closed_level = True, time.monotonic(), loop_level()
         self.sub_timer.stop()
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         if animate and self.isVisible():
@@ -517,7 +518,7 @@ class MenuPanel(QFrame):
                     w.setMaximumWidth(16777215)
                 w.setParent(self.menu if shiboken6.isValid(self.menu) else self.host)      # (not to the window: a closed menu that is laid out again shows them where they are)
         self.given, self.pinned = [], []
-        self.deleteLater()
+        delete_back_at(self, self.closed_level)
 
     # -- the keys ------------------------------------------------------------------------------------------------------
     def search_field(self):
@@ -1037,10 +1038,11 @@ def open_combo(combo):
         a = menu.addAction(combo.itemIcon(i), combo.itemText(i))
         a.setEnabled(bool(model.flags(idx) & Qt.ItemIsEnabled))
 
-        def pick(_c=False, i=i):
+        def pick(_c=False, i=i, text=combo.itemText(i)):
             combo.setCurrentIndex(i)
             combo.activated.emit(i)
-            combo.textActivated.emit(combo.itemText(i))
+            if shiboken6.isValid(combo):                   # (what was chosen may have made the panel it is in again)
+                combo.textActivated.emit(text)
         a.triggered.connect(pick)
         if i == combo.currentIndex():
             here = a

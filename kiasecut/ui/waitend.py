@@ -152,6 +152,8 @@ def leave(code):
     """The program's event loop has ended with code, which is given back. When a thread runs yet - one that was not waited for, or one
     nobody thought of - the process ends here: what is to be done at the end is done (atexit), but nothing is taken apart."""
     global _timer
+    if "kiasecut.fieldflags" in sys.modules:              # (that its ffmpeg is ended now says nothing about the file)
+        sys.modules["kiasecut.fieldflags"].close()
     _end_ffmpegs()
     if any(runs() for runs, _then, _held in _parked) or _threads():
         atexit.unregister(getattr(QtCore, "__moduleShutdown", None))       # (PySide's: it destroys every QObject, the thread's too)

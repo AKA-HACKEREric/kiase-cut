@@ -65,9 +65,9 @@ import time
 
 from PySide6.QtGui import QImage
 
-from . import gpu, mltlib, proxies, scrub, sysmem, upright
+from . import fieldflags, gpu, mltlib, proxies, scrub, sysmem, upright
 from .build import find_ffmpeg, find_ffprobe
-from .framecount import (CARD, INPUT, INPUT_UNLISTED, LOOKED_AT, UNCOMB, UNCOMB_ALONE, before_middle, counted, early_us, interlaced, irregular, uneven,
+from .framecount import (CARD, INPUT, INPUT_UNLISTED, LOOKED_AT, before_middle, combed, counted, early_us, interlaced, irregular, mixed, uncomb, uneven,
                          unlisted)
 
 US = 1_000_000
@@ -96,13 +96,18 @@ KEYS_ON = 12                  # a key frame decoded for a drag: this many from i
 SCRUB_READ_ON = 12            # while dragging, or for a clip to come (Readers.expect), a stream this few frames before the one asked for reads on to it
 CHECK_S = 1.0                 # info() looks whether a file is still the one it knows no more often than this (it is asked for every frame)
 
-_info = {}                    # path -> [what info() says, the file's size and time then, when that was looked at last]
+PROBE_S = 30.0                # ffprobe has so long to say what a file is
+RETRY_S = 60.0                # one that did not answer in time is asked about again so long after (reask(): at once)
+
+_info = {}                    # path -> [what info() says, the file's size and time then, when that was looked at last, when ffprobe did not answer in time
+                              # - else None: what it said holds for as long as the file stays the same]
+_asking = {}                  # path -> the _Asking that runs: a file has one ffprobe at a time
 _fields = {}                  # path with upright.FIELDS -> (what info() says of the path, what it says of this name)
 _info_lock = threading.Lock()
 
 
 def info(path):
-    """{w, h, turn, fps, uneven, sure, codec, pix, matrix, space, full, alpha, start, late, unlisted, interlaced} of a video file's first picture stream (cached), or None. w, h: the
+    """{w, h, turn, fps, uneven, sure, codec, pix, matrix, space, full, alpha, start, late, unlisted, interlaced, mixed} of a video file's first picture stream (cached), or None. w, h: the
     right way up; turn: how its pictures are turned for that (upright.py; ffmpeg does it, a card's decoder does not). pix: ffmpeg's
     name of its pixel format ("yuv420p", "yuv420p10le", ...); space: the file's own colour matrix tag ("" without one); full: its
     values use the whole range (0-255) instead of video levels (16-235).
@@ -111,10 +116,12 @@ def info(path):
     stream carries transparency (its alpha_mode tag). start: the time the file itself begins at, in microseconds (source times are from
     there on); late: how long after that its first picture begins. fps: the average; uneven: the rate varies (framecount.py), sure: and that is
     known of the whole file (settled). unlisted: its container has no list of its key frames (framecount.py). interlaced: its
-    pictures are two fields each (framecount.interlaced), which are read without their comb. A name with upright.AS_STORED:
-    w, h are the size as it is stored, which its pictures are squeezed into. One with upright.FIELDS (不去交錯), of an interlaced file:
-    fields is there, and interlaced is not - it is read as a file that is not, but for what would take its comb away or might
-    (the MLT engine, a card)."""
+    pictures are two fields each (framecount.interlaced), which are read without their comb. mixed: some may be, though the file is not marked
+    so (framecount.mixed); flagged, once settled: whether there are any (fieldflags.py). A name with upright.AS_STORED:
+    w, h are the size as it is stored, which its pictures are squeezed into. One with upright.FIELDS (不去交錯), of an interlaced file,
+    or a mixed one not known to have no such pictures: fields is there, and interlaced and mixed are not - it is read as a file that is not, but for what would take its comb away or might
+    (the MLT engine, a card).
+    None too where ffprobe does not answer in time (unanswered): only the first who asks waits for that, and it is asked again in the background."""
     if path.endswith(upright.AS_STORED):
         inf = info(path.removesuffix(upright.AS_STORED))
         if not inf or not inf.get("turn"):
@@ -123,12 +130,12 @@ def info(path):
         return dict(inf, w=w, h=h)
     if path.endswith(upright.FIELDS):
         inf = info(upright.path_of(path))
-        if not inf or not inf.get("interlaced"):
+        if not inf or not combed(inf):
             return inf
         with _info_lock:
             known = _fields.get(path)
             if known is None or known[0] is not inf:         # (the same object for as long as the file's is: Readers.through_proxy)
-                known = _fields[path] = (inf, dict(inf, interlaced=False, fields=True))
+                known = _fields[path] = (inf, dict(inf, interlaced=False, mixed=False, fields=True))
         return known[1]
     now = time.monotonic()
     with _info_lock:
@@ -138,11 +145,74 @@ def info(path):
     stamp = _stamp(path)
     if known is not None and (known[1] == stamp or stamp is None):       # (gone for now, a drive unplugged: what is known of it still holds)
         known[2] = now
+        if known[3] is not None and stamp is not None and now - known[3] >= RETRY_S and path not in _asking:
+            threading.Thread(target=_ask, args=(path, stamp, known), name="what kind of file", daemon=True).start()
         return known[0]
-    res = None if stamp is None else _probe(path)
+    if stamp is None:
+        with _info_lock:
+            _info[path] = [None, None, now, None]
+        return None
+    return _ask(path, stamp, known)
+
+
+class _Asking:
+    """An ffprobe that runs, for whoever wants to know of the file as it is now (stamp)."""
+
+    def __init__(self, stamp):
+        self.stamp, self.done, self.res = stamp, threading.Event(), None
+
+
+def _ask(path, stamp, known):
+    """What info() says of a file that it knows nothing of, or something old: known, its entry in _info. The ffprobe that runs already is
+    waited for; else one is begun. One that does not answer says nothing: an answer that came meanwhile stays."""
+    def answered():
+        got = _info.get(path)
+        return got is not None and got[1] == stamp and got[3] is None
     with _info_lock:
-        _info[path] = [res, stamp, now]
-    return res
+        got = _info.get(path)
+        if got is not known and got is not None and got[1] == stamp:         # (it came just now)
+            return got[0]
+        asking = _asking.get(path)
+        mine = asking is None or asking.stamp != stamp
+        if mine:
+            asking = _asking[path] = _Asking(stamp)
+    if mine:
+        try:
+            late = None
+            try:
+                asking.res = _probe(path)
+            except subprocess.TimeoutExpired:
+                late = time.monotonic()
+            with _info_lock:
+                if _asking.get(path) is asking and (late is None or not answered()):
+                    _info[path] = [asking.res, stamp, time.monotonic(), late]
+        finally:
+            with _info_lock:
+                if _asking.get(path) is asking:
+                    del _asking[path]
+            asking.done.set()
+    elif not asking.done.wait(PROBE_S + 5):                  # (it cannot even be ended: a drive that is gone)
+        with _info_lock:
+            if not answered():
+                now = time.monotonic()
+                _info[path] = [None, stamp, now, now]
+    with _info_lock:
+        got = _info.get(path)
+    return got[0] if got is not None and got[1] == stamp else asking.res
+
+
+def reask(path):
+    """info(path) for an export, which waits for it: where ffprobe did not answer in time, it is asked again now - and once more when what
+    was waited for had begun before."""
+    for _ in range(2):
+        with _info_lock:
+            known, joined = _info.get(path), path in _asking
+            if known is not None and known[3] is not None:
+                del _info[path]
+        inf = info(path)
+        if not (joined and unanswered(path)):
+            break
+    return inf
 
 
 def known_info(path):
@@ -152,21 +222,32 @@ def known_info(path):
     return got[0] if got is not None else None
 
 
+def unanswered(path):
+    """Whether info(path) is None because ffprobe did not answer in time, not because it cannot read the file."""
+    with _info_lock:
+        known = _info.get(upright.path_of(path))
+    return known is not None and known[3] is not None
+
+
 def settled(path, folder=None):
     """info(path) once it is known whether the rate varies anywhere in the file, not only in its first pictures, which is all that ffprobe
-    can be asked for at once where the container counts none (MKV, WebM, ...). None: it is being found out, in the background (scrub.varies;
-    folder: where that is kept between runs)."""
+    can be asked for at once where the container counts none (MKV, WebM, ...), and whether one that may have interlaced pictures (mixed) has
+    any. None: it is being found out, in the background (scrub.varies, fieldflags.flagged; folder: where that is kept between runs)."""
     inf = info(path)
     if inf is None or inf.get("sure", True):
         return inf
     whole = upright.path_of(path)
-    varied = scrub.varies(whole, inf["fps"], folder, inf.get("unlisted", False))
-    if varied is None:
+    inf = info(whole)
+    if inf is None:                                          # (another file came under that name meanwhile)
+        return None
+    varied = inf["uneven"] if inf["timed"] else scrub.varies(whole, inf["fps"], folder, inf.get("unlisted", False))
+    more = {"flagged": fieldflags.flagged(whole, folder)} if inf.get("mixed") else {}
+    if varied is None or None in more.values():
         return None
     with _info_lock:
         known = _info.get(whole)
         if known is not None and known[0] and not known[0].get("sure", True):
-            known[0] = dict(known[0], uneven=varied, sure=True)
+            known[0] = dict(known[0], uneven=varied, sure=True, **more)
     return info(path)
 
 
@@ -174,16 +255,16 @@ _stamp = upright.stamp           # what tells that a file was replaced by anothe
 
 
 def _probe(path):
-    """What info() says of a file, asked of ffprobe."""
+    """What info() says of a file, asked of ffprobe (subprocess.TimeoutExpired: it does not answer)."""
     ffprobe = find_ffprobe()
     res = None
     counts = os.path.splitext(path)[1].lower() in (".mp4", ".mov", ".m4v")
     try:
-        r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", *([] if counts else ["-read_intervals", f"%+#{LOOKED_AT}"]), "-show_entries",
-                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range,field_order,start_time,duration:"
+        r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", *(["-show_data"] if counts else ["-read_intervals", f"%+#{LOOKED_AT}"]), "-show_entries",
+                            "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range,field_order,extradata,start_time,duration:"
                             "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix:format=start_time,duration,format_name" + ("" if counts else ":packet=pts_time"),
                             "-of", "json", path],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=PROBE_S, creationflags=NO_WINDOW)
         said = json.loads(r.stdout)
         s = said["streams"][0]
 
@@ -200,6 +281,8 @@ def _probe(path):
                     pass
             return 0.0
 
+        if not counts and s.get("codec_name") == "h264" and not interlaced(s) and not unlisted((said.get("format") or {}).get("format_name")):
+            s = dict(s, extradata=_header(path))
         average, base, file = rate(s.get("avg_frame_rate")), rate(s.get("r_frame_rate")), said.get("format") or {}
         fps, start = average or base or 30.0, number(file.get("start_time"))
         tagged = s.get("color_space") not in (None, "", "unknown", "reserved")
@@ -213,10 +296,31 @@ def _probe(path):
                "unlisted": unlisted(file.get("format_name")), "start": round(start * US), "late": max(0, round((number(s.get("start_time"), start) - start) * US)),
                "uneven": (uneven(average, base, number(s.get("duration"), file.get("duration")))
                           or irregular([float(p["pts_time"]) for p in said.get("packets") or [] if p.get("pts_time") not in (None, "N/A")], fps))}
-        res["sure"] = counts or res["uneven"]
+        res["mixed"] = mixed(s, file.get("format_name")) and not turn
+        res["timed"] = counts or res["uneven"]                   # (whether the rate varies is known)
+        res["sure"] = res["timed"] and not res["mixed"]
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
         res = None
     return res
+
+
+def _header(path):
+    """The codec's header of the file's picture stream, as ffprobe writes it out; "": it could not be asked for, and the file is taken for one that says
+    nothing there. (Asked for by itself: with packets, ffprobe writes all of them out too, shown or not - 0.3 s for the first ones of a 20 Mbit
+    recording.)"""
+    try:
+        return _header_of(path)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError) as exc:
+        print(f"kiasecut: {path}: whether its header allows interlaced pictures could not be found out: {exc}", file=sys.stderr)
+        return ""
+
+
+def _header_of(path):
+    r = subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_data", "-show_entries", "stream=extradata", "-of", "json", path],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
+    return json.loads(r.stdout)["streams"][0].get("extradata") or ""
 
 
 _ends = {}                    # path -> (the file's size and date, the time of its last picture, of its last key frame): _picture_end
@@ -263,7 +367,7 @@ def note_proxy(path, inf, size):
     with _info_lock:
         if path not in _info:
             _info[path] = [{"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "uneven": False, "late": 0, "codec": "h264", "pix": "yuv420p", "space": "bt709",
-                            "full": False, "matrix": "auto", "alpha": False}, _stamp(path), time.monotonic()]
+                            "full": False, "matrix": "auto", "alpha": False}, _stamp(path), time.monotonic(), None]
 
 
 def stream_size(src_w, src_h, w, h):
@@ -437,7 +541,7 @@ class Stream:
         turn = inf.get("turn", 0) if hw else 0          # (the CPU's pictures ffmpeg turns itself)
         file, begins, odd = upright.path_of(path), inf.get("start", 0), inf.get("unlisted", False)
         cw, ch = upright.size(w, h, turn)
-        comb = (UNCOMB if first is not None else UNCOMB_ALONE) + "," if inf.get("interlaced") and not hw else ""
+        comb = "" if hw else uncomb(inf, first is None)
         early = early_us(inf) if first and not hw else 0
         if hw:
             cmd.append("-noautorotate")
@@ -990,12 +1094,14 @@ class Readers:
             return None
         if self.preview and inf.get("unlisted"):
             scrub.times(upright.path_of(path), self.proxy_dir, True)             # (read in the background: where the next jumps begin is known then)
+        if self.preview and inf.get("mixed"):
+            inf = settled(path, self.proxy_dir) or inf       # (without interlaced pictures it may be read by the card from then on)
         return self._start(path, us, sw, sh, inf, yuv)
 
     def _even(self, path):
-        """Whether the file is known to have a constant rate."""
+        """Whether the file is known to have a constant rate and no interlaced pictures."""
         inf = settled(path, self.proxy_dir)
-        return inf is not None and not inf.get("uneven")
+        return inf is not None and not inf.get("uneven") and not combed(inf)
 
     def _group(self, path, inf, w, h):
         """(what kept pictures of the file at this size are filed under, the stream size, the YUV format)."""
@@ -1072,9 +1178,9 @@ class Readers:
                 self.kept.put((run.path, run.w, run.h, bool(run.yuv), "key"), self._frame(run.inf, us), img)
 
     def _card(self, path, inf, w):
-        """How the card decodes the file at width w (gpu.decode_on_gpu); None or False: the CPU does (an interlaced file always: framecount.UNCOMB; also
-        one whose comb stays, which a card's scaler may take for two pictures)."""
-        return (path not in self.no_gpu and not inf.get("interlaced") and not inf.get("fields") and upright.on_card(inf.get("turn", 0))
+        """How the card decodes the file at width w (gpu.decode_on_gpu); None or False: the CPU does (an interlaced file always: framecount.UNCOMB, and
+        one that may have interlaced pictures; also one whose comb stays, which a card's scaler may take for two pictures)."""
+        return (path not in self.no_gpu and not combed(inf) and upright.on_card(inf.get("turn", 0))
                 and gpu.decode_on_gpu(inf["codec"], inf if self.preview else None, w < inf["w"]))
 
     def _key(self, path, us, w, h, inf, yuv):
