@@ -554,8 +554,11 @@ def _readable(path, kind):
                     return False
                 upright.note_read(path, stamp)
             return True
-        if kind == "video" and videoreader.info(path) is not None:   # (asked once: the renderer's streams go by the same answer)
-            return True
+        if kind == "video":
+            if videoreader.reask(path) is not None:                  # (asked once: the renderer's streams go by the same answer)
+                return True
+            if videoreader.unanswered(path):                         # (nor would it answer library.probe)
+                return False
         return library.probe(path)["kind"] in ("video", "audio")
     except (OSError, ValueError, subprocess.SubprocessError, edit.EditError, impulse.IrError, models.ModelError):
         return False

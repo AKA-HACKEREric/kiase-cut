@@ -53,13 +53,13 @@ ANSWER_S = 10.0                  # a file that ffprobe says nothing of for so lo
 def searched(files, tick=None):
     """Whether a video whose container has no list of its key frames (framecount.unlisted: MPEG-TS, MPEG-PS) is seen in an export that needs
     files, its unread.uses(): MLT goes to a later key frame than it is asked for in such a file, or shows it a frame late. Also where a file
-    does not answer: the pictures made here are right whatever it is. (One that is broken answers, and is none.)
+    does not answer: the pictures made here are right whatever it is, once it does (unread.unreadable asks again). (One that is broken answers, and is none.)
     What the preview has not shown is asked of ffprobe: not on the window's thread. tick(done, how many): asked all the while; what it raises
     ends the asking."""
     paths = list(dict.fromkeys(u.path for u in files if u.picture and u.kind == "video"))
     pool = concurrent.futures.ThreadPoolExecutor(8, "what kind of file")
     try:
-        jobs = [(p, pool.submit(videoreader.info, p)) for p in paths]
+        jobs = [(p, pool.submit(videoreader.reask, p)) for p in paths]
         for i, (path, job) in enumerate(jobs):               # (those before it are done, so it has begun)
             end = time.monotonic() + ANSWER_S
             while tick is not None and tick(i, len(jobs)) or not concurrent.futures.wait([job], 0.2).done and time.monotonic() < end:

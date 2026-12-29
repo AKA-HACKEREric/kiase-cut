@@ -247,6 +247,71 @@ class WindowExportTests(files.Unlisted):
         self.forget()
         self.assertFalse(renderexport.needs_renderer(p))
 
+    @contextlib.contextmanager
+    def late_once(self, name, first=lambda: None, counts=lambda: True):
+        """The first ffprobe that asks what kind of file it is runs into its time (after first()), any other answers. Yields [one for each]; those
+        begun while not counts() are as ever."""
+        real, asked = subprocess.run, []
+
+        def run(cmd, *a, **k):
+            if cmd[-1] == self.files[name] and any("alpha_mode" in str(x) for x in cmd) and counts():
+                asked.append(cmd)
+                if len(asked) == 1:
+                    first()
+                    raise subprocess.TimeoutExpired(cmd, 30)
+            return real(cmd, *a, **k)
+        with mock.patch.object(videoreader.subprocess, "run", run), contextlib.redirect_stderr(io.StringIO()):
+            yield asked
+
+    def test_a_file_that_answers_the_second_time(self):
+        """The preview had no answer, the export gets one: every picture is there, whoever makes it, and nobody is asked."""
+        for who, by in ((None, "MLT"), (lambda _p: True, OWN)):
+            self.forget()
+            with self.subTest(by), self.late_once("MP4") as asked, mock.patch.object(renderexport, "beyond_mlt", who or renderexport.beyond_mlt), \
+                    mock.patch.object(window_export.UnreadFiles, "ask", side_effect=AssertionError("asked about")):
+                self.assertIsNone(videoreader.info(self.files["MP4"]))
+                self.assertEqual(self.exported(self.cuts("MP4"))[0], by)
+                self.assertEqual(len(asked), 2)
+            self.forget()
+            self.assertEqual(self.right("MP4", self.out), [])
+
+    def test_a_first_answer_that_runs_late(self):
+        """The export gave up waiting for the first ffprobe, which runs into its time only after that: nothing is empty from then on."""
+        decided, real, path = threading.Event(), window_export.ExportProgress.set_what, self.files["MP4"]
+        self.addCleanup(decided.set)
+        looking, over, searched, export = threading.Event(), threading.Event(), renderexport.searched, renderexport.export
+
+        def look(*args):
+            end = time.monotonic() + 20                  # (nothing is known from the preview, nor asked by it)
+            while videoreader._asking and time.monotonic() < end:
+                time.sleep(0.005)
+            videoreader._info.clear()
+            looking.set()
+            return searched(*args)
+
+        def first():
+            decided.wait(20)
+            end = time.monotonic() + 1                   # (where a second one is asked meanwhile: until it has answered)
+            while time.monotonic() < end and not videoreader.known_info(path):
+                time.sleep(0.001)
+            over.set()
+
+        def draw(*args):
+            """Not before what comes late has come."""
+            over.wait(20)
+            end = time.monotonic() + 0.5
+            while time.monotonic() < end and videoreader.known_info(path):
+                time.sleep(0.005)
+            return export(*args)
+        with self.late_once("MP4", first, looking.is_set) as asked, mock.patch.object(renderexport, "ANSWER_S", 0.1), mock.patch.object(renderexport, "searched", look), \
+                mock.patch.object(renderexport, "export", draw), \
+                mock.patch.object(window_export.ExportProgress, "set_what", lambda panel, text: (OWN in text and decided.set(), real(panel, text))), \
+                mock.patch.object(window_export.UnreadFiles, "ask", side_effect=AssertionError("asked about")):
+            self.assertEqual(self.exported(self.cuts("MP4"))[0], OWN)
+            self.assertEqual(len(asked), 2)
+        self.forget()
+        self.assertEqual(self.right("MP4", self.out), [])
+
     def test_a_broken_file_is_asked_about_once(self):
         self.files["broken"] = os.path.join(self.dir, "broken.ts")
         self.addCleanup(self.files.pop, "broken")

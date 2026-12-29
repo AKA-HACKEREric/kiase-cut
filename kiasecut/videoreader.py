@@ -96,9 +96,13 @@ KEYS_ON = 12                  # a key frame decoded for a drag: this many from i
 SCRUB_READ_ON = 12            # while dragging, or for a clip to come (Readers.expect), a stream this few frames before the one asked for reads on to it
 CHECK_S = 1.0                 # info() looks whether a file is still the one it knows no more often than this (it is asked for every frame)
 
-_info = {}                    # path -> [what info() says, the file's size and time then, when that was looked at last]
+PROBE_S = 30.0                # ffprobe has so long to say what a file is
+RETRY_S = 60.0                # one that did not answer in time is asked about again so long after (reask(): at once)
+
+_info = {}                    # path -> [what info() says, the file's size and time then, when that was looked at last, when ffprobe did not answer in time
+                              # - else None: what it said holds for as long as the file stays the same]
+_asking = {}                  # path -> the _Asking that runs: a file has one ffprobe at a time
 _fields = {}                  # path with upright.FIELDS -> (what info() says of the path, what it says of this name)
-_unanswered = set()           # the paths ffprobe had said nothing of when its time was up, as they were last asked about
 _info_lock = threading.Lock()
 
 
@@ -115,7 +119,8 @@ def info(path):
     pictures are two fields each (framecount.interlaced), which are read without their comb. A name with upright.AS_STORED:
     w, h are the size as it is stored, which its pictures are squeezed into. One with upright.FIELDS (不去交錯), of an interlaced file:
     fields is there, and interlaced is not - it is read as a file that is not, but for what would take its comb away or might
-    (the MLT engine, a card)."""
+    (the MLT engine, a card).
+    None too where ffprobe does not answer in time (unanswered): only the first who asks waits for that, and it is asked again in the background."""
     if path.endswith(upright.AS_STORED):
         inf = info(path.removesuffix(upright.AS_STORED))
         if not inf or not inf.get("turn"):
@@ -139,11 +144,74 @@ def info(path):
     stamp = _stamp(path)
     if known is not None and (known[1] == stamp or stamp is None):       # (gone for now, a drive unplugged: what is known of it still holds)
         known[2] = now
+        if known[3] is not None and stamp is not None and now - known[3] >= RETRY_S and path not in _asking:
+            threading.Thread(target=_ask, args=(path, stamp, known), name="what kind of file", daemon=True).start()
         return known[0]
-    res = None if stamp is None else _probe(path)
+    if stamp is None:
+        with _info_lock:
+            _info[path] = [None, None, now, None]
+        return None
+    return _ask(path, stamp, known)
+
+
+class _Asking:
+    """An ffprobe that runs, for whoever wants to know of the file as it is now (stamp)."""
+
+    def __init__(self, stamp):
+        self.stamp, self.done, self.res = stamp, threading.Event(), None
+
+
+def _ask(path, stamp, known):
+    """What info() says of a file that it knows nothing of, or something old: known, its entry in _info. The ffprobe that runs already is
+    waited for; else one is begun. One that does not answer says nothing: an answer that came meanwhile stays."""
+    def answered():
+        got = _info.get(path)
+        return got is not None and got[1] == stamp and got[3] is None
     with _info_lock:
-        _info[path] = [res, stamp, now]
-    return res
+        got = _info.get(path)
+        if got is not known and got is not None and got[1] == stamp:         # (it came just now)
+            return got[0]
+        asking = _asking.get(path)
+        mine = asking is None or asking.stamp != stamp
+        if mine:
+            asking = _asking[path] = _Asking(stamp)
+    if mine:
+        try:
+            late = None
+            try:
+                asking.res = _probe(path)
+            except subprocess.TimeoutExpired:
+                late = time.monotonic()
+            with _info_lock:
+                if _asking.get(path) is asking and (late is None or not answered()):
+                    _info[path] = [asking.res, stamp, time.monotonic(), late]
+        finally:
+            with _info_lock:
+                if _asking.get(path) is asking:
+                    del _asking[path]
+            asking.done.set()
+    elif not asking.done.wait(PROBE_S + 5):                  # (it cannot even be ended: a drive that is gone)
+        with _info_lock:
+            if not answered():
+                now = time.monotonic()
+                _info[path] = [None, stamp, now, now]
+    with _info_lock:
+        got = _info.get(path)
+    return got[0] if got is not None and got[1] == stamp else asking.res
+
+
+def reask(path):
+    """info(path) for an export, which waits for it: where ffprobe did not answer in time, it is asked again now - and once more when what
+    was waited for had begun before."""
+    for _ in range(2):
+        with _info_lock:
+            known, joined = _info.get(path), path in _asking
+            if known is not None and known[3] is not None:
+                del _info[path]
+        inf = info(path)
+        if not (joined and unanswered(path)):
+            break
+    return inf
 
 
 def known_info(path):
@@ -155,7 +223,9 @@ def known_info(path):
 
 def unanswered(path):
     """Whether info(path) is None because ffprobe did not answer in time, not because it cannot read the file."""
-    return upright.path_of(path) in _unanswered
+    with _info_lock:
+        known = _info.get(upright.path_of(path))
+    return known is not None and known[3] is not None
 
 
 def settled(path, folder=None):
@@ -180,17 +250,16 @@ _stamp = upright.stamp           # what tells that a file was replaced by anothe
 
 
 def _probe(path):
-    """What info() says of a file, asked of ffprobe."""
+    """What info() says of a file, asked of ffprobe (subprocess.TimeoutExpired: it does not answer)."""
     ffprobe = find_ffprobe()
     res = None
-    _unanswered.discard(path)
     counts = os.path.splitext(path)[1].lower() in (".mp4", ".mov", ".m4v")
     try:
         r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", *([] if counts else ["-read_intervals", f"%+#{LOOKED_AT}"]), "-show_entries",
                             "stream=width,height,avg_frame_rate,r_frame_rate,codec_name,pix_fmt,color_space,color_range,field_order,start_time,duration:"
                             "stream_tags=alpha_mode,rotate:stream_side_data=rotation,displaymatrix:format=start_time,duration,format_name" + ("" if counts else ":packet=pts_time"),
                             "-of", "json", path],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=PROBE_S, creationflags=NO_WINDOW)
         said = json.loads(r.stdout)
         s = said["streams"][0]
 
@@ -222,7 +291,7 @@ def _probe(path):
                           or irregular([float(p["pts_time"]) for p in said.get("packets") or [] if p.get("pts_time") not in (None, "N/A")], fps))}
         res["sure"] = counts or res["uneven"]
     except subprocess.TimeoutExpired:
-        _unanswered.add(path)
+        raise
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
         res = None
     return res
@@ -272,7 +341,7 @@ def note_proxy(path, inf, size):
     with _info_lock:
         if path not in _info:
             _info[path] = [{"w": size[0], "h": size[1], "turn": 0, "fps": inf["fps"], "uneven": False, "late": 0, "codec": "h264", "pix": "yuv420p", "space": "bt709",
-                            "full": False, "matrix": "auto", "alpha": False}, _stamp(path), time.monotonic()]
+                            "full": False, "matrix": "auto", "alpha": False}, _stamp(path), time.monotonic(), None]
 
 
 def stream_size(src_w, src_h, w, h):
