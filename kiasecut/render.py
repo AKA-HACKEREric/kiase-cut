@@ -417,7 +417,7 @@ def frame_in(frame, w, h, reach, vis, s):
 
 ROOM = 4                              # a picture with room round it (room_round) has at most this many times the px of the whole canvas,
 ROOM_SIDE = 8192                      # ... no longer than this (textures of a tablet), nor more px than this in all
-ROOM_PX = 36_000_000
+ROOM_PX = sysmem.scaled(36_000_000, 12_000_000)
 ROOM_STEPS = 24                       # each side's room is a whole number of these parts of the picture's height: a clip that turns or grows
 #                                       keeps the size of its layers for some frames
 
@@ -454,7 +454,7 @@ def room_round(effects, t, wt, disp, w, h, gathers=False, frame=None):
         got = [max(0, math.ceil((v * share - 0.01) / step)) * step for v in wanted]
         for a, b, long in ((0, 2, w), (1, 3, h)):
             over = long + got[a] + got[b] - side
-            if over > 0:                                     # (across and down each by itself: a wide clip keeps what is over and under it)
+            if over > 0 and got[a] + got[b]:                                     # (across and down each by itself: a wide clip keeps what is over and under it)
                 free, both = max(0, side - long), got[a] + got[b]
                 got[a], got[b] = (free * v // both // step * step for v in (got[a], got[b]))
         return got

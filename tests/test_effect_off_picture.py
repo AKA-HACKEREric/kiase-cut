@@ -218,6 +218,15 @@ class RoomTests(unittest.TestCase):
         for a, b in zip(small, big):
             self.assertAlmostEqual(a * 4, b, delta=2 * 2160 / render.ROOM_STEPS)
 
+    def test_a_picture_longer_than_the_limit_itself(self):
+        """It has no room across; what it needs up and down it still gets."""
+        for w, h in ((9000, 500), (500, 9000)):
+            with self.subTest(w=w):
+                self.assertIsNone(render.room_round([flip()], 0, self.middle(w=w, h=h), (w, h), w, h, True))
+                room = render.room_round([flip(params={"flip_x": w < h, "flip_y": w > h})], 0,
+                                         self.middle(w=w, h=h) * QTransform.fromTranslate(60 * (w < h), 60 * (w > h)), (w, h), w, h, True)
+                self.assertGreater(sum(room), 0)
+
     def test_only_the_way_it_is_flipped(self):
         wt = self.middle(0) * QTransform.fromTranslate(60, 30)
         across = render.room_round([flip()], 0, wt, (W, H), W, H, True)
