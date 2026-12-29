@@ -341,6 +341,15 @@ class DesignPanel(QWidget):
         for box in col.findChildren(QComboBox):             # (a combo's longest item must not set the column's width)
             box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             box.setMinimumContentsLength(4)
+        typed = self.column.focusWidget() if self.column is not None else None
+        if typed is not None and typed.hasFocus():          # (a name half typed when another thing was picked: leaving the field would give it to that one)
+            was = typed.blockSignals(True)
+            typed.clearFocus()
+            typed.blockSignals(was)
+        old = self.scroll.takeWidget()                      # (not deleted at once: a choice in one of its combo boxes makes the column again, and
+        if old is not None:                                 #  the box is asked for the rest of its event after that: the program ended there)
+            old.hide()
+            old.deleteLater()
         self.scroll.setWidget(col)
         self.column = col
         self.heightChanged.emit()

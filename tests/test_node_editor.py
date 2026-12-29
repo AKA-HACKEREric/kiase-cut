@@ -410,7 +410,7 @@ class NodeEditorTests(unittest.TestCase):
         self.assertEqual([pop.list.item(i).text() for i in range(pop.list.count())][:2], ["甲", "乙"])
         pop.search.setText("乙")                                                   # (the search narrows the list)
         self.assertEqual(pop.list.count(), 1)
-        pop.pick(pop.list.item(0))
+        pop.pick(0)
         self.assertEqual(got, [("e1", "f1", "/b.ttf")])
 
     def test_the_font_list_stays_inside_the_node_editor(self):
@@ -1344,7 +1344,7 @@ class NodeEditorTests(unittest.TestCase):
         menu = ed.group_menu
         self.assertEqual([lst.item(0).text() for lst in menu.lists][:2], ["相加", "最小"])
         lst = menu.lists[0]
-        lst.itemClicked.emit(lst.item(2))
+        lst.clicked.emit(lst.model().index(2, 0))
         self.assertEqual(got[-1], ("e1", "math1.op", "相乘"))
         self.click(ed, field("value"))                                  # (a click: a box to type in)
         self.assertIsNotNone(ed.edit_proxy)

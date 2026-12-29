@@ -106,8 +106,9 @@ class Steer(QObject):
     def eventFilter(self, _o, ev):
         if ev.type() == QEvent.FocusOut:
             QTimer.singleShot(0, self.box.take_focus)       # (the menu moved the focus off the box, to its list or itself: back at once)
-        if _o is self.box.menu:                             # a key the menu got because the focus was elsewhere: the box takes it
-            if ev.type() == QEvent.KeyPress and ev.key() not in (Qt.Key_Escape, Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Left, Qt.Key_Right) \
+        if _o is self.box.menu:                             # a key the menu got because the focus was elsewhere: the box takes it (while it is
+            # open: the Enter that chose what opened a dialog came by here from the box, the menu's again by then, and chose it once more, for ever)
+            if ev.type() == QEvent.KeyPress and self.box.search.isVisible() and ev.key() not in (Qt.Key_Escape, Qt.Key_Tab, Qt.Key_Backtab, Qt.Key_Left, Qt.Key_Right) \
                     and not ev.modifiers() & (Qt.ControlModifier | Qt.AltModifier) and not self.box.search.hasFocus():
                 self.box.take_focus()
                 QApplication.sendEvent(self.box.search, ev)
@@ -124,7 +125,10 @@ class Steer(QObject):
 class SearchBox:
     def __init__(self, menu, pick, placeholder=N_("搜尋…")):
         self._menu, self.pick = weakref.ref(menu), pick        # (not the menu itself: its own search box would hold it for good - closedwindows.py)
-        self.entries, self.groups, self.found = [], [], []
+        self.entries, self.groups = [], []
+        # the payload of each row of the list (None: 沒有符合的項目). Not its items: the list makes and deletes them in C++ and PySide is not
+        # told, so a kept one stood for an address that something else was made at later - deleting that ended the program
+        self.found = []
         self.also = {}                          # {entry: (path, name) it is found by as well}
         self.english = {}                       # {entry: (path, name) in English}: the Chinese interface finds the English names too
         self.search = QLineEdit()
@@ -141,8 +145,8 @@ class SearchBox:
         res.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         res.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         res.setFixedWidth(max(320, self.search.sizeHint().width()))
-        res.itemEntered.connect(res.setCurrentItem)
-        res.itemClicked.connect(self.choose)
+        res.entered.connect(res.setCurrentIndex)
+        res.clicked.connect(self.clicked)          # (not itemClicked: its item would be held for as long as pick() runs)
         self.shown = res                          # (what Steer asks whether the list is up)
         self.shown_action = QWidgetAction(menu)
         self.shown_action.setDefaultWidget(res)
@@ -213,13 +217,13 @@ class SearchBox:
         res.setUpdatesEnabled(False)
         if names:
             res.addItems([t for t, _ in names])
-            self.found.extend((res.item(i), p) for i, (_, p) in enumerate(names))
+            self.found.extend(p for _, p in names)
             res.setCurrentRow(0)
         else:
             none = QListWidgetItem(tr("沒有符合的項目"))
             none.setFlags(Qt.NoItemFlags)
             res.addItem(none)
-            self.found.append((none, None))
+            self.found.append(None)
         res.setUpdatesEnabled(True)
         res.setFixedHeight(min(len(self.found), ROWS) * res.sizeHintForRow(0) + 2 * res.frameWidth() + 2)
         if not self.shown_action.isVisible():      # (hidden and shown again at every key took the focus out of the box)
@@ -238,14 +242,17 @@ class SearchBox:
             self.menu.setActiveAction(self.box)
             self.search.setFocus(Qt.OtherFocusReason)
 
-    def choose(self, item):
-        payload = next((p for it, p in self.found if it is item), None)
+    def clicked(self, index):
+        self.choose(index.row())
+
+    def choose(self, row):
+        payload = self.found[row] if 0 <= row < len(self.found) else None
         if payload is not None:
             self.menu.close()
             self.pick(payload)
 
     def first(self):
-        self.choose(self.results.currentItem() or (self.found[0][0] if self.found else None))
+        self.choose(max(0, self.results.currentRow()))
 
 
 def install(menu, pick, placeholder=None):

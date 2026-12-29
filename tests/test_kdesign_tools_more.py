@@ -14,6 +14,7 @@ from test_kdesign_artboards import Base, click, drag, named  # noqa: E402
 
 from PySide6.QtCore import QPointF  # noqa: E402
 from PySide6.QtGui import QColor, QGuiApplication, QImage  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 
 from kiasecut import assets  # noqa: E402
 from kiasedesign import document, kdesign, shots  # noqa: E402
@@ -99,6 +100,30 @@ class ToolTests(Base):
         self.assertEqual(len(document.slices(self.root["compounds"][self.a])), 1)
         w.set_slices_shown(False)
         self.assertIsNone(w.canvas.slice_at(w.canvas.slice_label(self.a, sl).center()))
+
+    def test_a_name_half_typed_stays_off_the_next_slice(self):
+        """A slice's name typed without Enter, then another slice clicked on the canvas: that one keeps its own name."""
+        w = self.w
+        r = w.canvas.board_rect(self.a)
+        for name, top in (("one", 0.1), ("two", 0.6)):
+            w.set_tool("slice")
+            drag(w.preview, QPointF(r.left() + r.width() * 0.1, r.top() + r.height() * top),
+                 QPointF(r.left() + r.width() * 0.5, r.top() + r.height() * (top + 0.25)))
+            shots.settle()
+            w.set_slice("name", name)
+        w.activateWindow()
+        w.design.refresh()
+        field = w.design.fields["sl:name"]
+        field.setFocus()
+        shots.settle()
+        self.assertTrue(field.hasFocus())
+        field.selectAll()
+        QTest.keyClicks(field, "typed")
+        first = document.slices(self.root["compounds"][self.a])[0]
+        click(w.preview, w.canvas.slice_label(self.a, first).center())
+        shots.settle()
+        self.assertEqual(w.picked_slice()[1]["id"], first["id"])
+        self.assertEqual(document.slices(self.root["compounds"][self.a])[0]["name"], "one")
 
 
 if __name__ == "__main__":

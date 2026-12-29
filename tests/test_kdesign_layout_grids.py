@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import shiboken6  # noqa: E402
 from test_kdesign_artboards import Base  # noqa: E402
 
 from kiasedesign import document, kdesign, shots  # noqa: E402
@@ -30,6 +31,26 @@ class ModelTests(unittest.TestCase):
 
 
 class WindowTests(Base):
+    def test_a_choice_that_makes_the_column_again(self):
+        """The combo box chosen in is there until its own event is over (the program ended when 欄 became 列)."""
+        w, s = self.w, self.s
+        s.select_artboard(self.a)
+        shots.settle()
+        w.design.refresh()
+        w.add_grid()
+        shots.settle()
+        w.design.refresh()
+        box, there = w.design.fields["grid0:type"], []
+        box.activated.connect(lambda _i: there.append(shiboken6.isValid(box)))       # (after the design's own handler)
+        i = box.findData("rows") if box.findData("rows") >= 0 else (box.currentIndex() + 1) % box.count()
+        box.setCurrentIndex(i)
+        box.activated.emit(i)
+        self.assertNotEqual(document.grids(s.level())[0]["type"], "columns")
+        self.assertEqual(there, [True])
+        self.assertIsNot(w.design.fields["grid0:type"], box)
+        self.assertTrue(shiboken6.isValid(box))
+        self.assertFalse(box.isVisible())
+
     def test_the_card_adds_edits_and_removes_them(self):
         w, s = self.w, self.s
         s.select_artboard(self.a)
