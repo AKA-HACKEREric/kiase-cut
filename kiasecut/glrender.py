@@ -1628,8 +1628,7 @@ class GLRenderer(render.Renderer):
             fw0, fh0 = comp.get("fit_as") or (cw, ch)     # (a component an auto layout made bigger: at the scale of its own size)
             fit = min(W / fw0, H / fh0)
             bw, bh = cw * fit, ch * fit
-            room = None if backdrop else render.room_round(project.visual_effects(c, True), t, world, (bw, bh), tgt.w, tgt.h, ppu,
-                                                               render.group_box(c, t, (bw, bh), fps, self.names), self.frame)
+            room = None if backdrop else render.room_round(c, project.visual_effects(c, True), t, world, (bw, bh), tgt.w, tgt.h, ppu, self.frame)
             k = fit * max(abs(sx), abs(sy), 0.01) * ppu       # layer px per compound unit
             straight = False
             if kind == "group" and curves.value(c.get("blend", "normal"), t) == "pass_through" \
@@ -1778,10 +1777,11 @@ class GLRenderer(render.Renderer):
                 if not hide and opacity > 0:
                     gl.matte = matte and matte[0].tex
                     gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners)
-            elif effects and (room := render.room_round(effects, t, world, disp, tgt.w, tgt.h, ppu, render.group_box(c, t, disp, fps, self.names), self.frame)):
+            elif effects and (room := render.room_round(c, effects, t, world, disp, tgt.w, tgt.h, ppu, self.frame)):
                 # (an effect that moves the picture: it is given what lies off the picture too)
+                at = render.canvas_in(self.frame, tgt.w, tgt.h)
                 frame, self.frame = self.frame, render.framed_in(self.frame, tgt.w, tgt.h, room)
-                left, self.margins = self.margins, fxreach.margins_left(effects, tgt.w, tgt.h, room)
+                left, self.margins = self.margins, fxreach.margins_left(effects, tgt.w, tgt.h, room, (at.width(), at.height()))
                 lay = out = cut = None
                 try:
                     lay = gl.layer(*self.frame[0])
@@ -1799,6 +1799,7 @@ class GLRenderer(render.Renderer):
                         if one is not None:
                             gl.release(one)
             elif effects:
+                left, self.margins = self.margins, {}
                 lay = gl.layer(tgt.w, tgt.h)
                 if tgt.ink is not None:
                     lay.ink = NO_INK                     # (kept count of here too: an effect of one px at a time works where the clip is)
@@ -1811,6 +1812,7 @@ class GLRenderer(render.Renderer):
                     if out is not lay:
                         gl.release(out)
                 finally:
+                    self.margins = left
                     gl.release(lay)
             else:
                 part = None

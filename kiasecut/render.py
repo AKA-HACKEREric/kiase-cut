@@ -422,67 +422,78 @@ ROOM_STEPS = 24                       # each side's room is a whole number of th
 #                                       keeps the size of its layers for some frames
 
 
-def room_round(effects, t, wt, disp, w, h, unit, group=None, frame=None):
-    """How many px (left, top, right, bottom) more than the w x h px picture of a clip its effects need to be given, or None: one
+def canvas_in(frame, w, h):
+    """Where the canvas is in a w x h px picture (frame: Renderer.frame)."""
+    return frame[1] if frame is not None and frame[0] == (w, h) else QRectF(0, 0, w, h)
+
+
+def has_whole_frame(c, t):
+    """Whether clip c is, at its time t, one picture that fills its frame, corner to corner (what the picture itself has in it is not looked at)."""
+    return c["type"] in ("image", "video") and not c.get("place") and not c.get("asset") and not c.get("viz") \
+        and project.corner_radii(c, t, (1.0, 1.0), 1080) is None
+
+
+def room_round(c, effects, t, wt, disp, w, h, unit, frame=None):
+    """How many px (left, top, right, bottom) more than the w x h px picture of clip c its effects need to be given, or None: one
     that moves the picture (fxreach) brings in what lies off it, and got the picture's last px there instead - bars drawn out of a
     ring that was turned and flipped -, or nothing. effects: the clip's, at its time t; wt: from its space (centre origin) to the
-    picture (unit of its px to one of the canvas); disp: its size there; group: for a group, whose clips may lie outside disp, a
-    function giving where they are (its space; None: nowhere). None too when an effect cannot tell the frame from the picture
-    (framed()). frame: Renderer.frame (the picture is a part of the canvas, or more). Where it would be too much (ROOM...) it is as
-    much as there is room for."""
-    on = [e for e in effects if project.effect_on(e, t) and e.get("filter") not in project.PLACE_FILTERS]
-    if not any(fxreach.moves(e) for e in on) or not all(fxreach.minds_frame(e) for e in on):
+    picture (unit of its px to one of the canvas); disp: its size there. None too when an effect cannot tell the frame from the
+    picture (framed()). frame: Renderer.frame (the picture is a part of the canvas, or more). Where it would be too much (ROOM...)
+    it is as much as there is room for."""
+    on = [e for e in effects if project.effect_on(e, t) and e.get("filter") not in project.PLACE_FILTERS and fx.mix_at(e, t) > 0]
+    moving = [e for e in on if fxreach.moves(e)]
+    if not moving or not all(fxreach.minds_frame(e) for e in on):
         return None
     inv, ok = wt.inverted()
     if not ok or not wt.isAffine():
         return None
-    # 晃動 goes on past the clip's edge with its last px (that hides the edge as it shakes): it is given no more than there is of the clip
-    first = next(e for e in on if fxreach.moves(e))
-    held = first.get("filter") == fxreach.SHAKE
-    box = QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1]) if group is None else group() if held else None
-    if group is not None and held and box is None:
-        return None
+    # 晃動 goes on past the picture's edge with its last px, which hides the edge as it shakes. It is given more only where that is
+    # the clip's own picture up to the last corner: what is empty would be shaken into view
+    held = any(e.get("filter") == fxreach.SHAKE for e in moving)
+    if held and (len(moving) > 1 or not has_whole_frame(c, t)):
+        held, moving = False, [e for e in moving if fxreach.flips(e)]
+        if not moving:
+            return None
+    box = None if c["type"] == "group" else QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1])      # (a group's clips may lie outside)
+    canvas = canvas_in(frame, w, h)
     dev = QRectF(0, 0, w, h)
-    for e in reversed(on):                                   # (the last one is given what those before it made)
-        dev = fxreach.reads(e, t, dev, wt, inv, disp, w, h, unit, box if e is first else None)      # (what the first has moved can be anywhere)
-    canvas = frame[1] if frame is not None and frame[0] == (w, h) else QRectF(0, 0, w, h)
+    for e in reversed(moving):                               # (the last one is given what those before it made, which can be anywhere)
+        dev = fxreach.reads(e, t, dev, wt, inv, disp, (canvas.width(), canvas.height()), unit, box if e is moving[0] else None)
     step = max(1, round(min(h, canvas.height()) / ROOM_STEPS))
     wanted = (-dev.left(), -dev.top(), dev.right() - w, dev.bottom() - h)
+    if not all(math.isfinite(v) for v in wanted):
+        return None
     most = min(ROOM * max(canvas.width() * canvas.height(), w * h), ROOM_PX)
 
-    there = wt.mapRect(box) if held else None
-    ends = there and [max(0, math.floor(v + 0.01)) for v in (-there.left(), -there.top(), there.right() - w, there.bottom() - h)]
-
-    def part(share, side):
-        """That much of the room wanted, in whole steps: the clip and its room are at most side px long."""
+    def part(share, step):
+        """That much of the room wanted, in whole steps: the clip and its room are at most ROOM_SIDE px long."""
         got = [max(0, math.ceil((v * share - 0.01) / step)) * step for v in wanted]
-        if ends:
-            got = [min(a, b) for a, b in zip(got, ends)]
-        for a, b, long in ((0, 2, w), (1, 3, h)):
-            over = long + got[a] + got[b] - side
-            if over > 0 and got[a] + got[b]:                                     # (across and down each by itself: a wide clip keeps what is over and under it)
-                free, both = max(0, side - long), got[a] + got[b]
+        for a, b, long in ((0, 2, w), (1, 3, h)):            # (across and down each by itself: a wide clip keeps what is over and under it)
+            over = long + got[a] + got[b] - ROOM_SIDE
+            if over > 0 and got[a] + got[b]:
+                free, both = max(0, ROOM_SIDE - long), got[a] + got[b]
                 got[a], got[b] = (free * v // both // step * step for v in (got[a], got[b]))
         return got
-    for n in range(32, 0, -1):
-        room = part(n / 32, ROOM_SIDE)
-        if (w + room[0] + room[2]) * (h + room[1] + room[3]) <= most:
-            return tuple(room) if any(room) else None
+
+    def fits(room):
+        W, H = w + room[0] + room[2], h + room[1] + room[3]
+        if W * H > most:
+            return False
+        if not held:
+            return True
+        near = box.adjusted(-0.01, -0.01, 0.01, 0.01)
+        return all(near.contains(inv.map(QPointF(x, y))) for x in (-room[0], w + room[2]) for y in (-room[1], h + room[3]))
+    for k in range(32, 0, -1):
+        for whole in (step, 1):                              # (to the px where a whole step is too much)
+            room = part(k / 32, whole)
+            if fits(room):
+                return tuple(room) if any(room) else None
     return None
-
-
-def group_box(c, t, disp, fps, names):
-    """room_round's group: where the clips of group c are at its time t, in its space (disp: its canvas)."""
-    def box():
-        W, H = disp
-        at = layoutrun.content_box(c, W, H, project.source_time(c, t), fps, names)
-        return at and QRectF(at[0] - W / 2, at[1] - H / 2, at[2] - at[0], at[3] - at[1])
-    return box if c["type"] == "group" else None
 
 
 def framed_in(frame, w, h, room):
     """Renderer.frame of a w x h px picture given room round it (room_round): where its frame - frame, or all of it - is then."""
-    at = frame[1] if frame is not None and frame[0] == (w, h) else QRectF(0, 0, w, h)
+    at = canvas_in(frame, w, h)
     return (w + room[0] + room[2], h + room[1] + room[3]), at.translated(room[0], room[1])
 
 
@@ -3141,10 +3152,12 @@ class Renderer:
         W, H = dev.width(), dev.height()
         wt = q.worldTransform()
         effects = project.visual_effects(c, True)
-        room = room_round(effects, t, wt, disp, W, H, unit, group_box(c, t, disp, fps, self.names), self.frame)
+        room = room_round(c, effects, t, wt, disp, W, H, unit, self.frame)
         frame, left = self.frame, self.margins
+        self.margins = {}
         if room:
-            self.margins = fxreach.margins_left(effects, W, H, room)
+            at = canvas_in(frame, W, H)
+            self.margins = fxreach.margins_left(effects, W, H, room, (at.width(), at.height()))
             self.frame = framed_in(frame, W, H, room)
             wt = wt * QTransform.fromTranslate(room[0], room[1])
             W, H = self.frame[0]

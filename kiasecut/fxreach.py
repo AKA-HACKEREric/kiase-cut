@@ -9,6 +9,7 @@ from . import fx, nodegraph
 
 FLIPS = ("builtin:mirror", "builtin:kaleidoscope")            # (round the clip's own middle)
 SHAKE = "builtin:shake"
+LENS = "builtin:blender_lens_distortion"
 EDGE = 8                                                      # points taken along each edge of what shows: a lens bends them
 
 
@@ -19,9 +20,14 @@ def minds_frame(e):
     return e.get("filter") != "builtin:ai_denoise" and not fx.by_place(fx.get(e["filter"]))
 
 
-def _values(e, t):
-    params = e.get("params") or {}
-    return {p.name: fx.uniform_value(p, params.get(p.name), t) for p in fx.get(e["filter"]).params}
+def _values(ref, params, t, node=""):
+    """Filter ref's parameters at time t (node: "<id>." of its node, whose links are not followed)."""
+    params = params or {}
+    return {p.name: fx.uniform_value(p, params.get(node + p.name), t) for p in fx.get(ref).params}
+
+
+def _nodes(graph, refs):
+    return [(nid, n) for nid, n in (graph.get("nodes") or {}).items() if n.get("ref") in refs]
 
 
 # -- one effect: functions (x, y) -> (x, y) in the clip's own space (px from its middle, y down) from a point of the result to the
@@ -90,7 +96,7 @@ def _lens(v, w, h, shift):
 
 
 MOVES = {FLIPS[0]: _mirror, FLIPS[1]: _every_way, "builtin:scale": _scale, "builtin:translate": _translate, "builtin:transform": _transform,
-         SHAKE: _shake, "builtin:blender_lens_distortion": _lens}
+         SHAKE: _shake, LENS: _lens}
 
 
 def _graph(e):
@@ -108,7 +114,13 @@ def moves(e):
     graph = _graph(e)
     if graph is None:
         return e.get("filter") in MOVES
-    return nodegraph.moves_picture(graph) or any(n.get("ref") in FLIPS for n in (graph.get("nodes") or {}).values())
+    return nodegraph.moves_picture(graph) or bool(_nodes(graph, FLIPS + (LENS,)))
+
+
+def flips(e):
+    """Whether effect e, or a node of its graph, is one of FLIPS."""
+    graph = _graph(e)
+    return e.get("filter") in FLIPS if graph is None else bool(_nodes(graph, FLIPS))
 
 
 def _edge(r):
@@ -117,21 +129,24 @@ def _edge(r):
     return [(l + w * k, t) for k in at] + [(l + w, t + h * k) for k in at] + [(l + w - w * k, t + h) for k in at] + [(l, t + h - h * k) for k in at]
 
 
-def reads(e, t, r, wt, inv, disp, w, h, unit, box=None):
-    """r, a part of the w x h px picture that effect e of a clip has to give at clip time t, and all it reads for that (px of the
-    picture). wt, inv: from the clip's space to the picture and back; disp: its size there; unit: px of the picture to one of the
-    canvas; box: where the clip has anything (its space; None: anywhere)."""
+def reads(e, t, r, wt, inv, disp, frame, unit, box=None):
+    """r, a part of the picture that effect e of a clip has to give at clip time t, and all it reads for that (px of the picture).
+    wt, inv: from the clip's space to the picture and back; disp: its size there; frame: the canvas's size in the picture's px;
+    unit: px of the picture to one of the canvas; box: where the clip has anything (its space; None: anywhere)."""
+    graph = _graph(e)
     m = graph_margin(e)
     if m:
-        r = r.united(r.adjusted(-w * m, -h * m, w * m, h * m).intersected(wt.mapRect(box)) if box is not None else r.adjusted(-w * m, -h * m, w * m, h * m))
-    graph = _graph(e)
+        more = r.adjusted(-frame[0] * m, -frame[1] * m, frame[0] * m, frame[1] * m)
+        r = r.united(more.intersected(wt.mapRect(box))) if box is not None else more
     if graph is not None:
-        made = _every_way(None, *disp, None) if any(n.get("ref") in FLIPS for n in (graph.get("nodes") or {}).values()) else []
+        made = _every_way(None, *disp, None) if _nodes(graph, FLIPS) else []
+        for nid, _n in _nodes(graph, (LENS,)):
+            made += _lens(_values(LENS, e.get("params"), t, nid + "."), *disp, None)
     elif e.get("filter") in MOVES:
         def shift(dx, dy):
             p = inv.map(QPointF(dx * unit, dy * unit)) - inv.map(QPointF(0, 0))
             return p.x(), p.y()
-        made = MOVES[e["filter"]](_values(e, t), *disp, shift)
+        made = MOVES[e["filter"]](_values(e["filter"], e.get("params"), t), *disp, shift)
     else:
         made = []
     if not made:
@@ -147,15 +162,16 @@ def reads(e, t, r, wt, inv, disp, w, h, unit, box=None):
     return out
 
 
-def margins_left(effects, w, h, room):
-    """{id of an effect: the 延伸範圍 (%) its node graph still has to make for itself} on a w x h px picture given room round it."""
+def margins_left(effects, w, h, room, frame):
+    """{id of an effect: the 延伸範圍 (%) its node graph still has to make for itself} on a w x h px picture given room round it
+    (frame: the canvas's size in its px)."""
     W, H = w + room[0] + room[2], h + room[1] + room[3]
     out = {}
     for e in effects:
         m = graph_margin(e)
         if m:
-            out[id(e)] = 100 * max(max(m * w - min(room[0], room[2]), 0.0) / W, max(m * h - min(room[1], room[3]), 0.0) / H)
+            out[id(e)] = 100 * max(max(m * frame[0] - min(room[0], room[2]), 0.0) / W, max(m * frame[1] - min(room[1], room[3]), 0.0) / H)
     return out
 
 
-__all__ = ["FLIPS", "SHAKE", "graph_margin", "margins_left", "minds_frame", "moves", "reads"]
+__all__ = ["FLIPS", "LENS", "SHAKE", "flips", "graph_margin", "margins_left", "minds_frame", "moves", "reads"]
