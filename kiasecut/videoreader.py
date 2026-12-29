@@ -162,6 +162,8 @@ def settled(path, folder=None):
         return inf
     whole = upright.path_of(path)
     inf = info(whole)
+    if inf is None:                                          # (another file came under that name meanwhile)
+        return None
     varied = inf["uneven"] if inf["timed"] else scrub.varies(whole, inf["fps"], folder, inf.get("unlisted", False))
     more = {"flagged": fieldflags.flagged(whole, folder)} if inf.get("mixed") else {}
     if varied is None or None in more.values():
@@ -227,8 +229,17 @@ def _probe(path):
 
 
 def _header(path):
-    """The codec's header of the file's picture stream, as ffprobe writes it out. (Asked for by itself: with packets, ffprobe writes all of them out
-    too, shown or not - 0.3 s for the first ones of a 20 Mbit recording.)"""
+    """The codec's header of the file's picture stream, as ffprobe writes it out; "": it could not be asked for, and the file is taken for one that says
+    nothing there. (Asked for by itself: with packets, ffprobe writes all of them out too, shown or not - 0.3 s for the first ones of a 20 Mbit
+    recording.)"""
+    try:
+        return _header_of(path)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError) as exc:
+        print(f"kiasecut: {path}: whether its header allows interlaced pictures could not be found out: {exc}", file=sys.stderr)
+        return ""
+
+
+def _header_of(path):
     r = subprocess.run([find_ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_data", "-show_entries", "stream=extradata", "-of", "json", path],
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
     return json.loads(r.stdout)["streams"][0].get("extradata") or ""
@@ -1006,7 +1017,7 @@ class Readers:
         if self.preview and inf.get("unlisted"):
             scrub.times(upright.path_of(path), self.proxy_dir, True)             # (read in the background: where the next jumps begin is known then)
         if self.preview and inf.get("mixed"):
-            settled(path, self.proxy_dir)                    # (without interlaced pictures it may be read by the card from then on)
+            inf = settled(path, self.proxy_dir) or inf       # (without interlaced pictures it may be read by the card from then on)
         return self._start(path, us, sw, sh, inf, yuv)
 
     def _even(self, path):

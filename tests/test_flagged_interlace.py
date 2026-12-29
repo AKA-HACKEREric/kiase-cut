@@ -171,6 +171,33 @@ class ReadTests(Files):
                 self.assertNotIn("flagged", inf)
                 self.assertEqual(self.settle(path).get("flagged"), name in MIXED if inf["mixed"] else None)
 
+    def test_a_header_that_cannot_be_asked_for(self):
+        """The file is read all the same, as one whose header says nothing; that is said."""
+        path = self.files["plain MKV"]
+        with mock.patch.object(videoreader, "_header_of", side_effect=subprocess.TimeoutExpired("ffprobe", 30)), mock.patch("sys.stderr") as said:
+            inf = videoreader.info(path)
+        self.assertEqual((inf["w"], inf["mixed"]), (W, False))
+        self.assertIn(path, "".join(str(c) for c in said.write.call_args_list))
+
+    def test_a_file_that_goes_away_while_it_is_asked_about(self):
+        path = self.files["plain TS"]
+        inf, real = videoreader.info(path), videoreader.info
+        asked = []
+        with mock.patch.object(videoreader, "info", lambda p: asked.append(p) or (inf if len(asked) == 1 else None)):
+            self.assertIsNone(videoreader.settled(path))
+        self.assertIs(videoreader.info, real)
+
+    def test_the_first_jump_after_it_is_known(self):
+        """... is the card's already."""
+        path, seen = self.files["plain TS"], []
+        r = self.readers()
+        videoreader.info(path)
+        videoreader.settled(path)
+        self.assertTrue(same.wait_for(lambda: not scrub.busy() and not fieldflags.busy()))
+        with mock.patch.object(r, "_start", lambda path, us, w, h, inf, yuv: seen.append(inf)):
+            r.get(path, S, W, H)
+        self.assertEqual(seen[0].get("flagged"), False)
+
     def test_from_the_front(self):
         for name in self.files:
             with self.subTest(name):
