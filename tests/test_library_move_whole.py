@@ -2,6 +2,7 @@
 what was copied before something went wrong stays in the new one and is told; a folder that cannot be the Library is refused before anything is copied; the clips take the size and length of the files
 they show from then on; and what is in the new folder is neither removed nor written over by opening it."""
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import fx, library, project, userlib  # noqa: E402
 from kiasecut.librarymove import Clash  # noqa: E402
-from kiasecut.ui import library_move, missing_folder  # noqa: E402
+from kiasecut.ui import library_move, missing_folder, settings_dialog  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 from tests.test_library_clash import link  # noqa: E402
 
@@ -159,6 +160,108 @@ class SettingsTests(Base):
     def new_root(self, dlg):
         dlg.root.setText(self.other)
         self.assertEqual(dlg.library.text(), self.new)
+
+    def typed(self, dlg, text):
+        """根資料夾 typed letter by letter over what is there (all of it selected), and left."""
+        for n in range(len(text) + 1):
+            dlg.root.setText(text[:n])
+        dlg.root.editingFinished.emit()
+
+    def test_new_projects_go_with_it(self):
+        """新專案預設位置, where it was the old root folder's own: Projects in the new one, or where that one's projects are."""
+        lone, full, both = (f"{self.home}/{name}" for name in ("lone", "full", "both"))
+        self.put(lone + "/auto-save/film.kiasecut.json", "{}")               # (an auto-save is no project of its own)
+        self.put(full + "/film/film.kiasecut.json", "{}")
+        self.put(both + "/film/film.kiasecut.json", "{}")
+        os.makedirs(both + "/Projects")
+
+        def do(dlg):
+            for was in (self.root + "/Projects", self.root):
+                dlg.projects.setText(was)
+                for new, want in ((lone, "lone/Projects"), (full, "full"), (both, "both/Projects"), (lone + "//", "lone/Projects"), (self.root, None)):
+                    with self.subTest(was=was, new=new):
+                        self.typed(dlg, new)
+                        self.assertEqual(dlg.projects.text(), f"{self.home}/{want}" if want else was)
+                        self.assertEqual(library.norm(dlg.library.text()), library.norm(new) + "/Library")
+            for own in (self.home + "/films", self.home + "/Projects", self.root + "/Projects/films"):          # (a place of the user's own stays)
+                with self.subTest(own=own):
+                    dlg.projects.setText(own)
+                    self.typed(dlg, lone)
+                    self.assertEqual(dlg.projects.text(), own)
+                    self.typed(dlg, self.root)
+            dlg.discard()
+        self.with_settings(do)
+
+    def test_new_projects_are_where_the_field_says(self):
+        """... with nothing but auto-saves in the new root folder too; and back at one that was applied, it is that one's."""
+        lone, next_ = self.home + "/lone", self.home + "/next"
+        self.put(lone + "/auto-save/film.kiasecut.json", "{}")
+
+        def do(dlg):
+            dlg.projects.setText(self.home + "/films")
+            dlg.apply()
+            self.over()
+            dlg.projects.setText(self.root)
+            for root in (lone, next_, lone):
+                self.typed(dlg, root)
+                dlg.apply()
+                self.over()
+                self.assertEqual(dlg.projects.text(), root + "/Projects")
+                self.assertEqual(self.win.default_location(), root + "/Projects")
+            dlg.discard()
+        self.with_settings(do)
+
+    def test_grouped_projects_stay_in_the_manager(self):
+        """Nothing was ever said of where projects are, and those there are lie in a folder of folders, beside auto-saves."""
+        self.put(self.root + "/auto-save/film.kiasecut.json", "{}")
+        self.put(self.root + "/group/film/film.kiasecut.json", "{}")
+        self.win.settings().remove("project_dir")
+        shutil.rmtree(self.root + "/Projects", ignore_errors=True)
+        self.assertEqual(library.norm(self.win.default_location()), self.root)
+
+    def test_where_projects_lie(self):
+        for name, want in (("film/film", True), ("film", True), ("group/film/film", False), ("KiaseCut/auto-save/film", False),
+                           ("KiaseCut/film/film", False), ("auto-save/film", False), ("preset/film", False),
+                           ("Library/a/film", False), ("Projects/film/film", False)):
+            with self.subTest(name=name):
+                root = f"{self.home}/r-{name.replace('/', '-')}"
+                self.put(f"{root}/{name}.kiasecut.json", "{}")
+                self.assertEqual(settings_dialog.workspace.has_projects(root), want)
+        self.assertFalse(settings_dialog.workspace.has_projects(self.home + "/nowhere"))
+
+    def test_a_projects_folder_that_cannot_be_made(self):
+        """The rest of the settings are applied, and why is written down."""
+        self.put(self.home + "/a file")
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.with_settings(lambda dlg: (dlg.projects.setText(self.home + "/a file/films"), dlg._accept()))
+        self.assertIn("a file/films", err.getvalue())
+        self.assertIn("a file/films", self.win.statusBar().currentMessage())
+        self.assertEqual(self.win.settings().value("project_dir"), self.home + "/a file/films")
+
+    def test_what_was_followed_before_is_forgotten_once_applied(self):
+        a, films = self.root, self.home + "/films"
+
+        def do(dlg):
+            dlg.projects.setText(a + "/Projects")
+            for root in (self.home + "/b", a):
+                self.typed(dlg, root)
+            dlg.projects.setText(films)
+            self.typed(dlg, self.home + "/c")
+            dlg.apply()
+            self.over()
+            dlg.projects.setText(a + "/Projects")
+            self.typed(dlg, self.home + "/d")
+            self.assertEqual(dlg.projects.text(), a + "/Projects")
+            dlg.discard()
+        self.with_settings(do)
+
+    def test_the_disk_is_not_read_for_each_letter(self):
+        with mock.patch.object(settings_dialog.workspace, "has_projects", wraps=settings_dialog.workspace.has_projects) as read:
+            self.with_settings(lambda dlg: (read.reset_mock(), self.typed(dlg, self.other), self.assertEqual(read.call_count, 1), dlg.discard()))
+
+    def test_a_whole_disk(self):
+        got = [settings_dialog._in_root(root, name) for root in ("K:\\", "K:/", "/") for name in ("Projects", "")]
+        self.assertEqual(got, ["K:/Projects", "K:/", "K:/Projects", "K:/", "/Projects", "/"])
 
     def test_cancelled(self):
         self.answering(False)
