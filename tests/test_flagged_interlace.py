@@ -445,10 +445,91 @@ class LookTests(Files):
             with mock.patch.object(fieldflags, "look", side_effect=AssertionError("looked through again")):
                 self.assertEqual(self.settle(path, folder)["flagged"], name == "TS")
 
+    def copy(self, of="plain TS"):
+        path = os.path.join(tempfile.mkdtemp(dir=self.dir), "copy.ts")
+        shutil.copy(self.files[of], path)
+        os.utime(path, (1e9, 1e9))                       # (nobody writes to it)
+        return path
+
+    def grow(self, path):
+        with open(path, "ab") as f:
+            f.write(bytes(188))
+
+    def test_a_file_that_is_still_being_written(self):
+        """It waits once in the queue, whatever it has become, is not looked through before nobody writes to it any more, and then once."""
+        path, looks = self.copy(), []
+        with mock.patch.object(fieldflags, "QUIET_S", 1e9, create=True), mock.patch.object(fieldflags, "look", lambda p, *a: looks.append(upright.stamp(p)) or False):
+            with mock.patch.object(fieldflags.threading, "Thread"):          # (the worker does not come to it yet)
+                for _ in range(20):
+                    self.grow(path)
+                    self.assertIsNone(fieldflags.flagged(path))
+            waiting = len(fieldflags._queue)
+            fieldflags._running[0] = False
+            self.grow(path)
+            self.assertIsNone(fieldflags.flagged(path))
+            other = self.copy()                                              # (one that is not written to does not wait for it)
+            self.assertTrue(same.wait_for(lambda: fieldflags.flagged(other) is False))
+            early = [s for s in looks if s != upright.stamp(other)]
+            with mock.patch.object(fieldflags, "QUIET_S", 0, create=True):
+                self.assertTrue(same.wait_for(lambda: fieldflags.flagged(path) is False and not fieldflags.busy()))
+        self.assertEqual((waiting, early), (1, []))
+        self.assertEqual([s for s in looks if s != upright.stamp(other)], [upright.stamp(path)])
+
+    def test_a_file_that_changes_while_it_is_looked_through(self):
+        """What was found out by then is not kept, and it is looked through again: after a longer rest."""
+        path, looks = self.copy(), []
+
+        def look(p, *a):
+            looks.append(upright.stamp(p))
+            if len(looks) < 3:
+                self.grow(p)
+            return len(looks) < 3
+        with mock.patch.object(fieldflags, "QUIET_S", 0, create=True), mock.patch.object(fieldflags, "look", look):
+            fieldflags.flagged(path)
+            self.assertTrue(same.wait_for(lambda: not fieldflags.busy()))
+        self.assertIs(fieldflags.flagged(path), False)
+        self.assertEqual((len(looks), list(fieldflags._known)), (3, [(path, upright.stamp(path))]))
+        self.assertEqual([fieldflags.Job(path, None, None, stops).rest() for stops in (0, 1, 2, 99)],
+                         [fieldflags.QUIET_S, 2 * fieldflags.QUIET_S, 4 * fieldflags.QUIET_S, fieldflags.QUIET_MOST_S])
+
+    def test_a_file_that_was_away_for_a_moment(self):
+        """Nothing is known of it from that: it is looked through when it is there again."""
+        path = self.copy()
+
+        def look(p, *a):
+            os.rename(p, p + ".away")
+        with mock.patch.object(fieldflags, "look", look), mock.patch("sys.stderr") as said:
+            fieldflags.flagged(path)
+            self.assertTrue(same.wait_for(lambda: not fieldflags.busy()))
+        self.assertEqual((fieldflags._known, said.write.call_args_list), ({}, []))
+        self.assertIsNone(fieldflags.flagged(path))
+        os.rename(path + ".away", path)
+        self.assertTrue(same.wait_for(lambda: fieldflags.flagged(path) is False))
+
+    def silent(self):
+        """A program in place of ffmpeg that says nothing and does not end."""
+        path = os.path.join(tempfile.mkdtemp(dir=self.dir), "ffmpeg")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\nexec sleep 100\n")
+        os.chmod(path, 0o755)
+        return path
+
+    @unittest.skipIf(sys.platform == "win32", "a shell's program")
+    def test_the_program_is_ended_when_the_file_changes(self):
+        path = self.copy()
+        with mock.patch.object(fieldflags, "find_ffmpeg", return_value=self.silent()), mock.patch.object(fieldflags, "QUIET_S", 0):
+            fieldflags.flagged(path)
+            self.assertTrue(same.wait_for(lambda: fieldflags._child[0] is not None))
+            proc = fieldflags._child[0]
+            self.addCleanup(proc.kill)
+            os.rename(path, path + ".away")
+            self.assertTrue(same.wait_for(lambda: proc.poll() is not None and not fieldflags.busy()))
+        self.assertEqual(fieldflags._known, {})
+
     def test_not_to_be_found_out(self):
         """It is said, and the file taken for one that has such pictures; the next run tries again."""
         path, folder = self.files["plain TS"], tempfile.mkdtemp(dir=self.dir)
-        with mock.patch.object(fieldflags, "find_ffprobe", return_value="no such program"), mock.patch("sys.stderr") as said:
+        with mock.patch.object(fieldflags, "find_ffmpeg", return_value="no such program"), mock.patch("sys.stderr") as said:
             self.assertTrue(self.settle(path, folder)["flagged"])
         self.assertIn(path, "".join(str(c) for c in said.write.call_args_list))
         self.forget()

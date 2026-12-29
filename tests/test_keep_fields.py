@@ -486,7 +486,7 @@ class WindowTests(unittest.TestCase):
         fieldflags._known.clear()
         go = threading.Event()
         self.addCleanup(go.set)
-        with mock.patch.object(fieldflags, "_load", return_value=None), mock.patch.object(fieldflags, "look", lambda path: go.wait(30)):
+        with mock.patch.object(fieldflags, "_load", return_value=None), mock.patch.object(fieldflags, "look", lambda *a: go.wait(30)):
             for _ in range(3):
                 control.asked.clear()
                 self.assertFalse(control.shape(clips))
