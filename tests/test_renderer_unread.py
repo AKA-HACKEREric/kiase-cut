@@ -508,6 +508,13 @@ class Exported(Folder):
         self.assertEqual(got[-5:], want[-5:])
         self.assertEqual(got[-1][3], 255)
 
+    def test_a_place_in_the_middle_with_no_picture(self):
+        """Not past the end: empty there and told, never what MLT's reader makes up; before and after it is drawn."""
+        path, real = self.film("v.mp4"), videoreader.Readers.get
+        with mock.patch.object(videoreader.Readers, "get", lambda r, p, us, w, h: None if 4 * S // 10 <= us < 6 * S // 10 else real(r, p, us, w, h)):
+            errors, seen = self.export(project_of(track("t", clip("v", path, "video"))))
+        self.assertEqual((errors, [px[3] for px in seen]), (["讀不到畫面：v.mp4（0.40 – 0.60 秒）"], [255] * 4 + [0] * 2 + [255] * 4))
+
     def lut(self, whole=True):
         path = f"{self.tmp}/{'good' if whole else 'bad'}.cube"
         with open(path, "w", encoding="utf-8") as fh:
