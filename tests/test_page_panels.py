@@ -1,4 +1,5 @@
 """The panels follow the page (剪輯 / 聲音 / 製圖), not the kind of compound that is open: page_rules.py, in a real window."""
+import contextlib
 import json
 import os
 import sys
@@ -13,12 +14,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401  (a home of its own: tests/apart.py)
-from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPointF, QProcess, QRectF, Qt, QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QContextMenuEvent, QDragEnterEvent, QDropEvent, QImage, QKeyEvent, QKeySequence, QMouseEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QListWidget, QMenu, QMessageBox, QPushButton  # noqa: E402
 
-from kiasecut import assets, components, edit, layouts, project, userlib  # noqa: E402
+from kiasecut import assets, components, edit, layouts, project, proxies, userlib  # noqa: E402
 from kiasecut.ui import backtoclip  # noqa: E402
 from kiasecut.ui.layers import MEDIA_MIME, NAME, ROLE, LayerPanel, LayerRow  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
@@ -110,6 +111,58 @@ class WindowTest(unittest.TestCase):
         win.set_project(proj or make())
         run_for()
         return win
+
+    # What the window does behind the user's back can write files at any moment: into the project's folder (a thumbnail, waveforms, sounds
+    # read for the preview, proxies, what a parameter follows, files copied or found) or the Library's. A test that looks at files has none
+    # of it under way: quiet() sees that what was begun is done, still() that nothing begins by itself (a timer, a watched folder).
+    #   ends by itself: tasks (run_task: imports, copies, 整理素材庫 ...), the player's side jobs (thumbnails) and those waiting for a sound to
+    #   be measured, the sound meter, the proxies, every thread - waveforms, sounds, key frames, trimming the cache - and other processes
+    #   begins by itself: 整理素材庫 and the Library's (watched folders, a click on the window), the autosave, the clock of the time spent
+    # Written at once, in the call itself: saving, layouts, settings, sessions, crash reports, assets, edits.
+    ON = ("MainThread", "Dummy-", "pictures-ahead", "filter thumbnails", "library thumbnails", "layer thumbnails", "layer videos",
+          "video-stream", "streams-ahead", "scopes", "shader prewarm")         # threads that stay or only read: they write no file
+
+    def under_way(self, win):
+        """What still goes on that may write a file, in words."""
+        out = [what for _th, t in win.tasks for what in [t.what]]
+        out += [name for name, on in (("a thumbnail", win.thumb_waiting or win.player.worker.side_pending()), ("the sound meter", win.sound_meter.running),
+                                      ("a proxy", proxies.pending() or proxies.busy()), ("the sound meter's rest", win.sound_meter.timer.isActive()),
+                                      ("整理素材庫", win.sync_timer.isActive()), ("整理 Library", win.ul_timer.isActive())) if on]
+        out += [t.name for t in threading.enumerate() if not t.name.startswith(self.ON)]
+        return out + ["a process" for p in win.findChildren(QProcess) if p.state() != QProcess.NotRunning]
+
+    def quiet(self, win):
+        """All that was begun is done, and so is what came of it. (A new thread of the program that never ends is told by its name here: it
+        goes into ON when it writes nothing.)"""
+        worker = win.player.worker
+        worker.set_playing(False)
+        for _ in range(100):
+            if win.sound_meter.timer.isActive():         # (it waits for the edits to rest)
+                win.sound_meter.timer.stop()
+                win.sound_meter.look()
+            self.assertTrue(until(lambda: not self.under_way(win)), self.under_way(win))
+            for n in range(2):                           # (the player has done all it was given before: what it is given with the first of
+                done = threading.Event()                 #  these it does after it, and before the second)
+                worker.queue_side(("test", n), lambda _renderer, done=done: done.set())
+                self.assertTrue(until(done.is_set))
+            QApplication.processEvents()                 # (what those that are done had to tell the window)
+            if not self.under_way(win) and worker.new_view is None and worker.want is None:
+                return
+        self.fail(f"it goes on and on: {self.under_way(win)}")
+
+    @contextlib.contextmanager
+    def still(self, win):
+        """Meanwhile nothing begins but by what the test does."""
+        timers = [t for t in (win.autosave_timer, win.clock) if t.isActive()]
+        for t in (*timers, win.sync_timer, win.ul_timer):
+            t.stop()
+        try:
+            with mock.patch.object(win, "request_sync"), mock.patch.object(win, "request_ul_sync"):
+                self.quiet(win)
+                yield
+        finally:
+            for t in timers:
+                t.start()
 
     def go_to(self, win, frame):
         self.assertTrue(until(lambda: win.length > frame))
@@ -1146,15 +1199,17 @@ class ReadOnlyLayersTests(WindowTest):
                          ("dropped on the nodes", lambda: win.on_node_media("", [assets.TEST_PREFIX + "x"], [path], 0, 0)),
                          ("files for the timeline", lambda: win.import_files([path], None, ("", 0, False))),
                          ("a RAW photo", lambda: win.develop_raw("a1")), ("a recording", lambda: win.record.start())):
-            with self.subTest(what), mock.patch.object(win, "ask_paste_svg", ask), \
+            with self.subTest(what), self.still(win), mock.patch.object(win, "ask_paste_svg", ask), \
                     mock.patch.object(win.page_rules, "say_refused", wraps=win.page_rules.say_refused) as said:
                 win.timeline.set_selection({"a1"}, "a1")
-                self.assertTrue(until(lambda: not win.tasks), [t.what for _th, t in win.tasks])    # (the window's own work, begun as it was activated)
+                self.quiet(win)                                                # (the window's own work, begun as it was activated)
                 was = kept()
                 do()
                 self.assertTrue(said.called)
+                self.assertEqual([t.what for _th, t in win.tasks], [])
+                self.quiet(win)
                 self.assertEqual(kept(), was)
-                self.assertEqual((win.group_drop_at, win.added_watch, [t.what for _th, t in win.tasks]), (None, None, []))
+                self.assertEqual((win.group_drop_at, win.added_watch), (None, None))
         ask.assert_not_called()
         with mock.patch.object(win, "design_links") as links, mock.patch("kiasecut.ui.window_media.kdesign.is_file", return_value=True), \
                 mock.patch("kiasecut.ui.window_media.features.has_design", return_value=True):

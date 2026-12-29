@@ -15,19 +15,20 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("KIASECUT_NO_WIKI_DEMOS", "1")                            # (drawn by a process of its own)
 
 import tests  # noqa: E402,F401  (a home of its own: tests/apart.py)
 from PySide6.QtCore import QEvent, QMetaMethod, QMimeData, QPoint, QRectF, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QGuiApplication, QImage, QShortcut  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QInputDialog, QMessageBox, QWidget  # noqa: E402
 
-from kiasecut import assets, edit, project, soundfx, userlib  # noqa: E402
+from kiasecut import assets, edit, project, soundfx  # noqa: E402
 from kiasecut.ui import closedwindows, inplace, main_window, menukeys  # noqa: E402
 from test_page_panels import DRAW, EDIT, HOME, S, WindowTest, compound, setUpModule, tearDownModule, text, until, use  # noqa: E402,F401
 
 # Items that write because writing (or deleting) a file is what they are, wherever they are chosen - none is an edit of what is open.
 THEIRS = {"儲存專案", "另存新檔…", "自己做縮圖", "匯入素材…", "新增自訂效果檔…", "儲存目前佈局", "另存為新佈局…", "存到 Library…", "刪除（移到資源回收筒）",
-          "整理素材到專案資料夾"}
+          "整理素材到專案資料夾", "把目前畫面設為專案縮圖"}
 # (a file of Media has another name: the clips say it, and are what they were)
 RENAMED = {("library " + n, "重新命名…") for n in ("p.png", "v.svg", "s.wav")}
 # Items that leave the project or the program, open another program, or go through all there is (檢查所有效果: a GB of compiled effects).
@@ -75,8 +76,7 @@ NO_EDIT = {
         ("preview", "layoutDropped"), ("window", "重新連結素材…")},
     "tried in other ways": {
         ("window", "貼上向量"), ("window", "貼上為文字"),                      # (inputs(): with a drawing on the clipboard)
-        ("window", "復原"), ("window", "錄音"),                               # (test_page_panels: undo is let through, a recording is refused)
-        ("window", "把目前畫面設為專案縮圖")}}                                   # (no picture was drawn yet)
+        ("window", "復原"), ("window", "錄音")}}                              # (test_page_panels: undo is let through, a recording is refused)
 
 # Which clips are selected for an item that does nothing to just any (else: the ones it was right-clicked on; all of them for the menu bar).
 TWO, PAIR = {"s1", "s2"}, {"s1", "png"}
@@ -140,7 +140,7 @@ class WriteTests(WindowTest):
         self.window(project.link(p))
         self.assertEqual(win.root, self.root)
         self.assertTrue(win.save_project())
-        self.assertTrue(until(lambda: not win.tasks and not win.sync_timer.isActive()))
+        self.quiet(win)
         self.assertEqual(self.media(win), sorted((self.svg, self.png, self.wav)))
         self.to(win, DRAW)
         self.assertTrue(win.page_rules.protects())
@@ -152,7 +152,7 @@ class WriteTests(WindowTest):
         if win.level_key() != "plain" or win.blank_tab:
             win.open_in_tab("plain")
         win.set_page(page)
-        win.pos = 45
+        win.seek(45)
         win.timeline.resize(1400, 1200)                                        # (every track in view, and room under them)
         win.timeline.selected_tracks.clear()
         win.timeline.auto.show(list(win.timeline.auto.lanes), False)
@@ -173,8 +173,6 @@ class WriteTests(WindowTest):
         for top in (HOME,):
             for d, _s, names in os.walk(top):
                 for f in names:
-                    if f == userlib.INDEX:                                     # (what the program knows of the Library's files, on a thread)
-                        continue
                     st = os.stat(os.path.join(d, f))
                     out[os.path.relpath(os.path.join(d, f), top)] = st.st_size, st.st_mtime_ns
         return out
@@ -324,8 +322,8 @@ class WriteTests(WindowTest):
             self.to(win, page)
             self.pick(win, ids)
             steps = len(win.history.undo_stack)
-            with mock.patch.object(win, "request_sync"):                       # (整理素材庫 would find what one before put into Media, at any moment)
-                yield where, words, fn
+            self.quiet(win)
+            yield where, words, fn
             while len(win.history.undo_stack) > steps:
                 win.do_undo()
             for w in QApplication.topLevelWidgets():
@@ -341,7 +339,7 @@ class WriteTests(WindowTest):
                 fn()
             except Gone as exc:
                 raise Gone(*of, *exc.args, "in the library:", self.media(win)) from exc
-            self.assertTrue(until(lambda: not win.tasks), of)
+        self.quiet(win)                                                        # (what it began on a thread writes too)
 
     def tried(self, win, what):
         """-> [(where, words, what was written)] of those that wrote something or changed what is open."""
@@ -378,7 +376,9 @@ class WriteTests(WindowTest):
         win = self.open()
         items = self.menus(win)
         self.assertGreater(len(items), 300)                                    # (the menus were gone through)
-        self.assertEqual([b for b in self.tried(win, items) if b[1] not in THEIRS and b[:2] not in RENAMED], [])
+        with self.still(win):
+            tried = self.tried(win, items)
+        self.assertEqual([b for b in tried if b[1] not in THEIRS and b[:2] not in RENAMED], [])
 
     def signals(self, obj):
         """[(name, emit with something of each kind it takes)] of every signal of obj that is not every widget's."""
@@ -457,16 +457,18 @@ class WriteTests(WindowTest):
 
     def test_nothing_dropped_pasted_or_drawn_writes(self):
         win = self.open()
-        with self.menus_told(lambda _menu: None):
+        with self.menus_told(lambda _menu: None), self.still(win):
             self.assertEqual(self.tried(win, self.inputs(win)), [])
 
     def test_each_of_them_does_something_where_it_can(self):
         win = self.open()
         known = set().union(*NO_EDIT.values())
-        with self.menus_told(lambda _menu: None):
+        with self.menus_told(lambda _menu: None), self.still(win):
             idle = self.without_effect(win, self.inputs(win))
         self.assertEqual(sorted(idle - known), [])
-        idle |= self.without_effect(self.open(), self.menus(win))
+        win = self.open()
+        with self.still(win):
+            idle |= self.without_effect(win, self.menus(win))
         self.assertEqual(sorted(idle - known), [])
         self.assertEqual(sorted(known - idle), [])                             # (one that does something now is off the list)
 
