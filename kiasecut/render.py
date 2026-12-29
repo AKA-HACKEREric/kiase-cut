@@ -45,7 +45,7 @@ import threading
 import numpy as np
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QPainter, QPainterPath, QTransform
+from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QPainter, QPainterPath, QPolygonF, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
 from . import assets, camera, components, curves, dashes, fonts, fx, ghosts, layoutrun, layoutslide, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, upright, vector, viz
@@ -413,6 +413,62 @@ def frame_in(frame, w, h, reach, vis, s):
         return None
     return (max(1, math.ceil(vis.width() * s)), max(1, math.ceil(vis.height() * s))), \
         QRectF((own.left() - vis.left()) * s, (own.top() - vis.top()) * s, own.width() * s, own.height() * s)
+
+
+ROOM = 4                              # a picture with room round it (room_round) has at most this many times the px of the whole canvas,
+ROOM_SIDE = 8192                      # ... no longer than this (textures of a tablet), nor more px than this in all
+ROOM_PX = sysmem.scaled(36_000_000, 12_000_000)
+ROOM_STEPS = 24                       # each side's room is a whole number of these parts of the picture's height: a clip that turns or grows
+#                                       keeps the size of its layers for some frames
+
+
+def room_round(effects, t, wt, disp, w, h, gathers=False, frame=None):
+    """How many px (left, top, right, bottom) more than the w x h px picture of a clip its effects need to be given, or None: an
+    effect that flips the clip (nodegraph.FLIPS) brings in what lies off the picture, and got the picture's last px there
+    instead - bars drawn out of a ring that was turned and flipped. effects: the clip's, at its time t; wt: from its space (centre
+    origin) to the picture; disp: its size there; gathers: a group, whose clips may lie outside disp. None too when an effect
+    cannot tell the frame from the picture (framed()). frame: Renderer.frame (the picture is a part of the canvas, or more). Where
+    it would be too much (ROOM...) it is as much as there is room for."""
+    on = [e for e in effects if project.effect_on(e, t) and e.get("filter") not in project.PLACE_FILTERS]
+    ways = {way for e in on for way in nodegraph.flips(e, t)}
+    if not ways or not all(nodegraph.minds_frame(e) for e in on):
+        return None
+    inv, ok = wt.inverted()
+    if not ok or not wt.isAffine():
+        return None
+    dev = QRectF(0, 0, w, h)
+    seen, box = inv.map(QPolygonF(dev)), QPolygonF(QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1]))
+    for across, down in ways:
+        part = QTransform.fromScale(across, down).map(seen)
+        if not gathers:
+            part = part.intersected(box)
+        if not part.isEmpty():
+            dev = dev.united(wt.map(part).boundingRect())
+    canvas = frame[1] if frame is not None and frame[0] == (w, h) else QRectF(0, 0, w, h)
+    step = max(1, round(min(h, canvas.height()) / ROOM_STEPS))
+    wanted = (-dev.left(), -dev.top(), dev.right() - w, dev.bottom() - h)
+    most = min(ROOM * max(canvas.width() * canvas.height(), w * h), ROOM_PX)
+
+    def part(share, side):
+        """That much of the room wanted, in whole steps: the clip and its room are at most side px long."""
+        got = [max(0, math.ceil((v * share - 0.01) / step)) * step for v in wanted]
+        for a, b, long in ((0, 2, w), (1, 3, h)):
+            over = long + got[a] + got[b] - side
+            if over > 0 and got[a] + got[b]:                                     # (across and down each by itself: a wide clip keeps what is over and under it)
+                free, both = max(0, side - long), got[a] + got[b]
+                got[a], got[b] = (free * v // both // step * step for v in (got[a], got[b]))
+        return got
+    for n in range(32, 0, -1):
+        room = part(n / 32, ROOM_SIDE)
+        if (w + room[0] + room[2]) * (h + room[1] + room[3]) <= most:
+            return tuple(room) if any(room) else None
+    return None
+
+
+def framed_in(frame, w, h, room):
+    """Renderer.frame of a w x h px picture given room round it (room_round): where its frame - frame, or all of it - is then."""
+    at = frame[1] if frame is not None and frame[0] == (w, h) else QRectF(0, 0, w, h)
+    return (w + room[0] + room[2], h + room[1] + room[3]), at.translated(room[0], room[1])
 
 
 def pivot_choice(name):
@@ -3068,20 +3124,29 @@ class Renderer:
         dev = q.device()
         W, H = dev.width(), dev.height()
         wt = q.worldTransform()
-        layer = QImage(W, H, QImage.Format_ARGB32_Premultiplied)
-        layer.fill(Qt.transparent)
-        lp = QPainter(layer)
+        effects = project.visual_effects(c, True)
+        room = room_round(effects, t, wt, disp, W, H, c["type"] == "group", self.frame)
+        frame = self.frame
+        if room:
+            self.frame = framed_in(frame, W, H, room)
+            wt = wt * QTransform.fromTranslate(room[0], room[1])
+            W, H = self.frame[0]
         try:
-            lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
-            lp.setTransform(wt)
-            plain(lp)
+            layer = QImage(W, H, QImage.Format_ARGB32_Premultiplied)
+            layer.fill(Qt.transparent)
+            lp = QPainter(layer)
+            try:
+                lp.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+                lp.setTransform(wt)
+                plain(lp)
+            finally:
+                lp.end()
+            layer = self.run_effects(effects, layer, t, c["duration_us"], fps, wt, disp, unit, c["start_us"])
         finally:
-            lp.end()
-        layer = self.run_effects(project.visual_effects(c, True), layer, t, c["duration_us"], fps, wt, disp, unit,
-                                 c["start_us"])
+            self.frame = frame
         q.save()
         q.resetTransform()
-        q.drawImage(0, 0, layer)
+        q.drawImage(-room[0] if room else 0, -room[1] if room else 0, layer)
         q.restore()
 
     def draw_filter_clip(self, p, c, W, H, fps, t_us, px_per_unit, below=None):

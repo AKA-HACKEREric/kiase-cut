@@ -1628,6 +1628,7 @@ class GLRenderer(render.Renderer):
             fw0, fh0 = comp.get("fit_as") or (cw, ch)     # (a component an auto layout made bigger: at the scale of its own size)
             fit = min(W / fw0, H / fh0)
             bw, bh = cw * fit, ch * fit
+            room = None if backdrop else render.room_round(project.visual_effects(c, True), t, world, (bw, bh), tgt.w, tgt.h, kind == "group", self.frame)
             k = fit * max(abs(sx), abs(sy), 0.01) * ppu       # layer px per compound unit
             straight = False
             if kind == "group" and curves.value(c.get("blend", "normal"), t) == "pass_through" \
@@ -1663,7 +1664,8 @@ class GLRenderer(render.Renderer):
                 # only the part that lands on the target (as render.py)
                 full = QRectF(-bw / 2, -bh / 2, bw, bh)
                 pad = 2 * fit / k
-                vis = inv.mapRect(QRectF(0, 0, tgt.w, tgt.h)).adjusted(-pad, -pad, pad, pad)
+                vis = inv.mapRect(QRectF(-room[0], -room[1], tgt.w + room[0] + room[2], tgt.h + room[1] + room[3]) if room else
+                                  QRectF(0, 0, tgt.w, tgt.h)).adjusted(-pad, -pad, pad, pad)
                 if kind != "group":                      # (a group does not cut its clips at the canvas: render.py)
                     vis = vis.intersected(full)
                 if vis.isEmpty():
@@ -1712,7 +1714,8 @@ class GLRenderer(render.Renderer):
                     if kind != "group":
                         own = own.intersected(full)
                     return own if own.isEmpty() else full if vis is full else full.united(own) if whole else own
-                frame, self.frame = self.frame, render.frame_in(self.frame, tgt.w, tgt.h, reach, vis, k / fit)
+                frame, self.frame = self.frame, render.frame_in(((tgt.w, tgt.h), QRectF(0, 0, tgt.w, tgt.h)) if room and self.frame is None else self.frame,
+                                                                tgt.w, tgt.h, reach, vis, k / fit)
                 # (only when nothing reads the layer from further off afterwards: no effect of the clip's own, no 效果片段 in it)
                 if vis is full and not project.visual_effects(c, True) and not any(q["type"] == "filter" for tr_ in comp["tracks"] for q in tr_["clips"]):
                     sx, sy = k / fit, k / fit
@@ -1774,6 +1777,25 @@ class GLRenderer(render.Renderer):
                 if not hide and opacity > 0:
                     gl.matte = matte and matte[0].tex
                     gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners)
+            elif effects and (room := render.room_round(effects, t, world, disp, tgt.w, tgt.h, kind == "group", self.frame)):
+                # (an effect that flips the clip: it is given what lies off the picture too)
+                frame, self.frame = self.frame, render.framed_in(self.frame, tgt.w, tgt.h, room)
+                lay = out = cut = None
+                try:
+                    lay = gl.layer(*self.frame[0])
+                    moved = world * QTransform.fromTranslate(room[0], room[1])
+                    gl.draw(lay, tex, straight, rect, moved, corners=corners, tint=tint)
+                    out = self.gl_effects(effects, lay, t, c["duration_us"], fps, moved, disp, ppu,
+                                          looks_of(kind, made_of, rect, moved, corners), c["start_us"])
+                    cut = gl.layer(tgt.w, tgt.h)
+                    gl.draw(cut, out.tex, False, QRectF(-room[0], -room[1], out.w, out.h), QTransform())
+                    gl.matte = matte and matte[0].tex
+                    gl.draw_layer(tgt, cut, opacity, mask, t, disp, inv, blend)
+                finally:
+                    self.frame = frame
+                    for one in (cut, out if out is not lay else None, lay):
+                        if one is not None:
+                            gl.release(one)
             elif effects:
                 lay = gl.layer(tgt.w, tgt.h)
                 if tgt.ink is not None:
