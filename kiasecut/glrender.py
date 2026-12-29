@@ -1930,14 +1930,13 @@ class GLRenderer(render.Renderer):
         key = self.still_key(comp, k)
         lay = self.gl_stills.pop(key, None)
         if lay is None:
-            lay = Layer(self.gl, max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)))
-            lay.fbo.clear(0.0, 0.0, 0.0, 0.0)
+            lay = self.gl.layer(max(1, math.ceil(cw * k)), max(1, math.ceil(ch * k)))
             window, self.window = self.window, None             # (kept and read from anywhere: drawn whole)
             frame, self.frame = self.frame, None
             try:
                 self.gl_tracks(lay, QTransform.fromScale(k, k), comp["tracks"], cw, ch, fps, 0, k)
             except BaseException:
-                lay.release()
+                self.gl.release(lay)
                 raise
             finally:
                 self.window, self.frame = window, frame

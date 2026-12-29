@@ -783,7 +783,7 @@ class Empty(Folder):
                 r.video_frame.readers.lean = True
                 try:
                     with mock.patch.object(glrender.Layer, "__init__", lambda lay, *a: (made.append(1), real(lay, *a))[1]), upright.must_read():
-                        for f in (7, 8, 9):
+                        for f in (5, 6, 7, 8, 9):
                             r.render(p, f, W, H, alpha=True)
                         n = len(made)
                         for f in (5, 6, 7, 8, 9):
