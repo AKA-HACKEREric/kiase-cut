@@ -131,6 +131,18 @@ def last(path, us, start=0):
         back = max(2 * US, back * 2)
 
 
+def over(path, us, start=0):
+    """Whether source time us is after the file's last picture, by its packets near it. (last() says nothing of an MPEG-TS whose only key frame is
+    its first packet: ffprobe, sent to the time that one has, begins after it.)"""
+    back = 2 * US
+    while True:
+        since = max(0, us - back)
+        got = [t for t, _flags, _dts in _packets(path, ((since + start) / US, (us + start) / US + LAST_S))[0] or () if t is not None]
+        if got or since <= 0:
+            return bool(got) and max(got) < us
+        back *= 2
+
+
 LOOK_S = 3.0                  # begin() looks for a key frame this far before the place first
 FRONT_S = 0.5                 # up to here a file is read from its beginning: that is as quick as looking
 LOOK_WAIT_S = 10.0            # ... and waits no longer than this for an answer: a picture is waited for

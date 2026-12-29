@@ -13,6 +13,7 @@ file of its own, or as one more sound stream of the video.
 import contextlib
 import errno
 import json
+import math
 import os
 import queue
 import re
@@ -25,7 +26,7 @@ import wave
 
 from PySide6.QtGui import QImage
 
-from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, impulse, layoutrun, mltlib, project, render, soundfx, soundmeter, startsahead, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, unread, upright, videoreader, workspace
+from . import assets, audiomix, components, crashreport, curves, dsp, formats, glrender, gpu, impulse, layoutrun, mltlib, project, render, scrub, soundfx, soundmeter, startsahead, stillspans, sysmem, textnodes, textvars, thumbnail, transitions, unread, upright, videoreader, workspace
 from .build import find_ffmpeg
 from .i18n import tr
 
@@ -427,7 +428,7 @@ def _profile(renderer, readers, log, i, spent, waited):
 PROFILE_EVERY = 250
 
 
-TRIES = 3
+APART_S = (1.0, 32.0)       # (_Video) a file with no picture anywhere is tried again this much further on, then twice as far each time, up to this
 
 
 class _Video:
@@ -439,20 +440,20 @@ class _Video:
         self.cap_w, self.cap_h = max(W, 3840), max(H, 2160)      # (the engine sends pictures at their own size)
         self.readers = videoreader.Readers()
         self.engine = None
-        self.gave = set()                                        # the videos that gave a picture
-        self.tried = {}                                          # those that never gave one -> how often: after TRIES not asked again for every frame
+        self.some = {}                                           # path -> whether the file has any picture at all, of those that gave none somewhere
+        self.over = {}                                           # path -> a source time known to be after its last picture
+        self.none = {}                                           # path -> (from, to): source times it is not asked for again
 
     def __call__(self, path, us, w, h):
-        lean = self.readers.lean
-        img = self.readers.get(path, us, w, h) if self.tried.get(path, 0) < TRIES else None
+        lo, hi = self.none.get(path, (0, 0))
+        img = self.readers.get(path, us, w, h) if not lo <= us < hi else None
         if img is not None:
-            self.gave.add(path)
             return img
-        # (an export's streams try from the place asked for, from the file's last picture and from its last key frame: when none of them gives a
-        # picture, there is none to be had. MLT's reader gives a grey chequered one then, and says nothing)
-        if lean and path not in self.gave:
-            self.tried[path] = self.tried.get(path, 0) + 1
-        if lean or not mltlib.ENABLED or (upright.strict() and not self.streams(path, us, w, h)):
+        # (an export's streams try from the place asked for, from the file's last picture and from its last key frame. When none of them gives a
+        # picture MLT's reader is asked - but that gives a grey chequered one for what cannot be read, and says nothing: only past the end of a
+        # file that has pictures is it still the one that is shown)
+        strict = self.readers.lean or (upright.strict() and not self.streams(path, us, w, h))
+        if not mltlib.ENABLED or (strict and not self.past_end(path, us, w, h)):
             raise upright.NotRead(path, tr("讀不到影片畫面：{v}").format(v=os.path.basename(upright.path_of(path))))
         if self.engine is None:
             from .client import EngineClient
@@ -460,6 +461,21 @@ class _Video:
         k = min(1.0, (self.cap_w * self.cap_h / max(1, w * h)) ** 0.5)       # never more than the shared buffer holds
         px, rw, rh = self.engine.media_frame(path, us, self.fps, max(1, int(w * k)), max(1, int(h * k)))
         return QImage(px, rw, rh, rw * 4, QImage.Format_RGBA8888).copy()
+
+    def past_end(self, path, us, w, h):
+        """Whether the file has pictures, and time us is after the last of them. One that has none (decoded from its beginning until one comes) is
+        left alone for a while from us on: every frame of its clip would try it three times over."""
+        if path not in self.some:
+            self.some[path] = self.streams(path, 0, w, h)
+        if not self.some[path]:
+            lo, hi = self.none.get(path, (0, 0))
+            if not lo <= us < hi:
+                self.none[path] = (us, us + min(max(APART_S[0] * US, 2 * (hi - lo)), APART_S[1] * US))
+            return False
+        inf = videoreader.info(path)
+        if us < self.over.get(path, math.inf) and inf is not None and scrub.over(upright.path_of(path), us, inf.get("start", 0)):
+            self.over[path] = us
+        return us >= self.over.get(path, math.inf)
 
     def streams(self, path, us, w, h):
         """Whether an export would get a picture there. (A single picture is MLT's where there is MLT, as ever.)"""

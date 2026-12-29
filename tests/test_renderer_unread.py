@@ -1,6 +1,7 @@
 """Files that KiaseCut's renderer needs for an export and cannot read (unread.py): which are looked at - held against what the renderer asks for,
 frame by frame -, what an export without them looks like, and that one that finds out later says so."""
 import collections
+import contextlib
 import json
 import os
 import shutil
@@ -21,8 +22,9 @@ import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 from PySide6.QtGui import QColor, QGuiApplication, QImage  # noqa: E402
 
-from kiasecut import assets, audiomix, components, dsp, glrender, gpu, impulse, nodegraph, project, render, renderexport, transitions, unread, upright, vector  # noqa: E402
+from kiasecut import assets, audiomix, components, dsp, glrender, gpu, impulse, mltlib, nodegraph, project, render, renderexport, transitions, unread, upright, vector, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
+from kiasecut.client import EngineClient  # noqa: E402
 from test_mlt_unread import clip, compound, project_of, track  # noqa: E402
 from test_upright import S, UP  # noqa: E402
 
@@ -428,6 +430,10 @@ class Exported(Folder):
         self.assertEqual(unread.unreadable(unread.uses(p, FPS, 0, 9)), [])      # (only decoding tells)
         errors, seen = self.export(p)
         self.assertEqual((errors, seen[5:]), (["讀不到畫面：v.mp4（0.50 – 1.00 秒）"], [(0, 0, 0, 0)] * 5))
+        asked, real = [], videoreader.Readers.get
+        with mock.patch.object(videoreader.Readers, "get", lambda r, *a: asked.append(a[1]) or real(r, *a)):
+            self.export(p)
+        self.assertLessEqual(len(asked), 2, "tried again for every frame")
         self.assertEqual(renderexport.still(p, 6 * S // 10, (W, H), f"{self.tmp}/o.png", strict=True), ["讀不到畫面：v.mp4"])
         self.assertEqual(Image.open(f"{self.tmp}/o.png").getpixel((W // 2, H // 2)), (0, 0, 0, 0))
 
@@ -444,6 +450,63 @@ class Exported(Folder):
         for path in (whole, *(f"{self.tmp}/{x}.ts" for x in ("mid", "hole", "cut")), late, self.film("b.mpg"), self.film("one.mp4", "-frames:v", "1")):
             with self.subTest(os.path.basename(path)):
                 self.assertEqual(self.export(project_of(track("t", clip("v", path, "video", length=3 * S))), 0, 29)[0], [])
+
+    def as_ever(self):
+        """An export that takes whatever MLT's reader gives where the streams give nothing, as it was before anything was told."""
+        class Video(renderexport._Video):
+            def __call__(self, path, us, w, h):
+                img = self.readers.get(path, us, w, h)
+                if img is not None:
+                    return img
+                if self.engine is None:
+                    self.engine = EngineClient(self.cap_w, self.cap_h)
+                px, rw, rh = self.engine.media_frame(path, us, self.fps, w, h)
+                return QImage(px, rw, rh, rw * 4, QImage.Format_RGBA8888).copy()
+        return mock.patch.object(renderexport, "_Video", Video)
+
+    @unittest.skipUnless(mltlib.ENABLED, "no MLT")
+    def test_a_clip_past_the_end_of_a_whole_ts(self):
+        """The one after it plays the same file and was not drawn either: three pictures not to be had, and the file was given up. What shows past
+        the end is what always did (some of these say nothing of where they end: scrub.last)."""
+        one_key = ("-g", "1000", "-keyint_min", "1000", "-sc_threshold", "0")
+        files = [self.film("one.ts", *one_key), self.film("many.ts", "-g", "10"), self.film("silent.ts", "-an", *one_key)]
+        subprocess.run([find_ffmpeg(), "-v", "error", "-i", self.film("a.mp4"), "-c", "copy", f"{self.tmp}/remux.ts"], check=True, timeout=60)
+        files.append(f"{self.tmp}/remux.ts")
+        for path in (files[0], files[2], files[3]):
+            with open(path, "rb") as fh:
+                data = fh.read()
+            files.append(path.replace(".ts", "-cut.ts"))
+            with open(files[-1], "wb") as fh:
+                fh.write(data[:len(data) // 376 * 188])
+        for path in files:
+            with self.subTest(os.path.basename(path)):
+                p = project_of(track("t", clip("late", path, "video", length=S // 2), clip("v", path, "video", start=S // 2, length=S // 2),
+                                     clip("over", path, "video", start=S, length=S // 2)))
+                late, _v, over = p["tracks"][0]["clips"]
+                late["source_start_us"], over["source_start_us"] = 3 * S, 17 * S // 10
+                got = self.export(json.loads(json.dumps(p)), 0, 14)
+                with self.as_ever():
+                    want = self.export(json.loads(json.dumps(p)), 0, 14)
+                self.assertEqual(got[0], [])
+                self.assertEqual(got[1], want[1])
+                self.assertTrue(all(px[3] == 255 for px in got[1][5:10]), got[1])
+
+    def test_a_video_that_has_pictures_again_further_on(self):
+        """Its beginning is nothing but zeros: that is empty, and told, and the rest is drawn."""
+        path = self.film("v.ts", "-g", "10")
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read())
+        n = len(data) // 188
+        for i in range(12, n // 2):                      # (the packets are there, as ones that say nothing)
+            data[i * 188:(i + 1) * 188] = b"\x47\x1f\xff\x10" + bytes(184)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        c = clip("v", path, "video", length=2 * S)
+        with self.as_ever() if mltlib.ENABLED else contextlib.nullcontext():
+            want = self.export(project_of(track("t", dict(c))), 0, 19)[1]
+        got = self.export(project_of(track("t", dict(c))), 0, 19)[1]
+        self.assertEqual(got[-5:], want[-5:])
+        self.assertEqual(got[-1][3], 255)
 
     def lut(self, whole=True):
         path = f"{self.tmp}/{'good' if whole else 'bad'}.cube"
