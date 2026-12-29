@@ -1490,12 +1490,13 @@ def own_garbage(ctx):
 
 def sweep(ctx):
     """Free the objects of ctx that were dropped since the last sweep (own_garbage); ctx must be current (this thread's)."""
-    gc = getattr(ctx, "gc", None)
-    if gc is not None and getattr(ctx, "gc_mode", None) == "context_gc":
-        try:
-            gc()
-        except Exception:
-            pass
+    left = getattr(ctx, "_objects", None)
+    if left is None or getattr(ctx, "gc_mode", None) != "context_gc":
+        return
+    while left:                                             # (ctx.gc(), which stops at the first one already released: the rest stayed on the card)
+        obj = left.popleft()
+        if type(obj).__name__ != "InvalidObject":
+            obj.release()
 
 
 def make_context():
