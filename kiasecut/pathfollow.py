@@ -354,9 +354,11 @@ def placed(c, by_id, W, H, fps, names_at):
     return c
 
 
-def resolve(root):
-    """Write the followers of a private copy of a project (or of the open level's view) as plain x / y; True when there were any."""
+def resolve(root, names_at=None):
+    """Write the followers of a private copy of a project (or of the open level's view) as plain x / y; True when there were any.
+    names_at(T): the names expressions read at time T (None: root's own global parameters)."""
     found = False
+    names_at = names_at or (lambda T: rack.values(root, T))
     fps = float(root.get("play_fps") or root.get("fps") or 30.0)
     for tracks, W, H in _levels(root):
         clips = list(_clips(tracks))
@@ -370,10 +372,10 @@ def resolve(root):
                 c.setdefault("transform", {})["_followed"] = True
             elif tf and tf.get("path_id"):
                 found = True
-                _follow(c, by_id, W, H, fps, lambda T: rack.values(root, T))
+                _follow(c, by_id, W, H, fps, names_at)
     # 父子綁定 (after the paths: a parent that follows one takes its clips along)
     if parenting.has_parents(root):
-        found = parenting.bake(root, lambda T: rack.values(root, T)) or found
+        found = parenting.bake(root, names_at) or found
     # 對準物件 (last: where the object is after its path and its parent)
     for tracks, W, H in _levels(root):
         clips = list(_clips(tracks))

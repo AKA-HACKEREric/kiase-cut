@@ -176,14 +176,25 @@ def numbers(root, level, gid, at, at_us, held=None):
     return {**new, **{k: curves.value(g["transform"].get(k, 0.0), t) + d for k, d in moved.items()}}
 
 
-def move(root, level, gid, at, at_us):
-    """The pivot of group gid goes to at = (pivot_x, pivot_y), its picture staying where it is at time at_us of the level (see
-    above). Keyframes of the pivot and of the position are kept, all moved by as much."""
-    g, t, new, moved = _change(root, level, gid, at, at_us)
-    tf = g["transform"]
+def _put(tf, new, moved, t):
+    """Into transform tf: its pivot at new, its position moved by `moved` - at its time t, and its keyframes all by as much."""
     for k, v in new.items():
         old = tf.get(k, 0.0)
         tf[k] = layoutrun.plus(old, v - curves.value(old, t)) if curves.is_animated(old) else v
     for k, d in moved.items():
         tf[k] = layoutrun.plus(tf.get(k, 0.0), d)
+
+
+def shown(root, level, g, values, at_us):
+    """The transform of group g as move() will leave it, from what numbers() gave for the drag."""
+    tf, t = dict(g["transform"]), _time(root, level, g, at_us)
+    _put(tf, {k: values[k] for k in PIVOT if k in values}, {k: v - curves.value(tf.get(k, 0.0), t) for k, v in values.items() if k not in PIVOT}, t)
+    return tf
+
+
+def move(root, level, gid, at, at_us):
+    """The pivot of group gid goes to at = (pivot_x, pivot_y), its picture staying where it is at time at_us of the level (see
+    above). Keyframes of the pivot and of the position are kept, all moved by as much."""
+    g, t, new, moved = _change(root, level, gid, at, at_us)
+    _put(g["transform"], new, moved, t)
     return g

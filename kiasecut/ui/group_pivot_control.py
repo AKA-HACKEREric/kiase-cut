@@ -49,6 +49,16 @@ class GroupPivotControl(QObject):
             self.held = (key, grouppivot.holds(root, level, cid))
         return grouppivot.numbers(root, level, cid, (values["pivot_x"], values["pivot_y"]), win.playhead_us(), self.held[1])
 
+    def shown(self, cid):
+        """The transform group cid will have when the ring that is dragged is let go, or None when it is not being dragged: its keyframes
+        go along with it then, they do not get one at the playhead."""
+        win = self.win
+        held = {key: h.value for (k, group, key), h in win.sync.holds.values.items() if k == cid and group == "transform" and h.source == "preview"}
+        if not self.takes(cid, "transform", held):
+            return None
+        level = win.container()
+        return grouppivot.shown(win.proj, level, edit.find(level, cid)[1], held, win.playhead_us())
+
     def dropped(self, cid, values):
         """The ring was let go."""
         win, t = self.win, self.win.playhead_us()

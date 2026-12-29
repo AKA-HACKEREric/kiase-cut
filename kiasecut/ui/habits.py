@@ -32,6 +32,7 @@ NUMBERS = {
     "text_s": (3.0, 0.1, 3600.0),           # a new text
     "drag_px": (2, 1, 50),                  # px a step when dragging a number
     "undo_limit": (200, 10, 9999),          # undo steps kept
+    "trail_s": (3.0, 0.5, 10.0),            # the 移動路線 on the preview: seconds either side of the playhead (motion_trail.py)
 }
 
 state = {"zoom_anchor": POINTER, "zoom_at": 0, **{k: v[0][0] for k, v in CHOICES.items()},
