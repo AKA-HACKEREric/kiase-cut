@@ -45,7 +45,7 @@ import time
 
 from . import gpu, upright
 from .build import find_ffmpeg, find_ffprobe
-from .framecount import CARD, INPUT, INPUT_UNLISTED, UNCOMB, before_middle, counted, early_us
+from .framecount import CARD, INPUT, INPUT_UNLISTED, before_middle, combed, counted, early_us, uncomb
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 LOW_PRIORITY = getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
@@ -69,7 +69,7 @@ _focus = [0]                  # counts lookups: the Job looked at last goes firs
 _used = {}                    # path (its name) -> [(from, to)] source times in microseconds the timeline shows (used())
 
 
-def key(path, turn=0, uneven=False, unlisted=False, interlaced=False, fields=False):
+def key(path, turn=0, uneven=False, unlisted=False, interlaced=False, fields=False, flagged=False):
     path = upright.path_of(path)
     st = os.stat(path)
     turned = f"|{turn}" if turn else ""                  # (those made of a turned file before its turn was looked at are not upright)
@@ -77,12 +77,13 @@ def key(path, turn=0, uneven=False, unlisted=False, interlaced=False, fields=Fal
     turned += "|unlisted" if unlisted else ""            # (nor do those of a file without a list of its key frames: a frame late, or a key frame's picture)
     turned += "|interlaced" if interlaced else ""        # (and those of an interlaced file had its comb in them)
     turned += "|fields" if fields else ""                # (one that has it on purpose, 不去交錯: beside the other, which clips without it read)
+    turned += "|flagged" if flagged else ""              # (and those of one with some interlaced pictures had the comb of these)
     return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}{turned}".encode("utf-8")).hexdigest()[:16]
 
 
-def proxy_path(proxy_dir, path, turn=0, uneven=False, unlisted=False, interlaced=False, fields=False):
+def proxy_path(proxy_dir, path, turn=0, uneven=False, unlisted=False, interlaced=False, fields=False, flagged=False):
     try:
-        return os.path.join(proxy_dir, f"video-{key(path, turn, uneven, unlisted, interlaced, fields)}.mp4")
+        return os.path.join(proxy_dir, f"video-{key(path, turn, uneven, unlisted, interlaced, fields, flagged)}.mp4")
     except OSError:
         return None
 
@@ -180,11 +181,11 @@ def recipes(inf):
     Decoded "vaapi" / "d3d11va" / "qsv" / "cuda": on the card, which scales too (the file must be one its decoder takes), or
     None: on the CPU. The last one is always the CPU with x264. A video stored turned (upright.py) is decoded on the CPU: ffmpeg
     turns only those pictures itself, and turned by a filter instead, the proxy would still say that it is to be turned. So is an
-    interlaced one (framecount.UNCOMB), with its comb or without."""
+    interlaced one (framecount.UNCOMB), with its comb or without, and one with some interlaced pictures."""
     enc = encoder()
     ways = []
     kind = None
-    if gpu.enabled and not inf.get("turn") and not inf.get("interlaced") and not inf.get("fields") and inf.get("pix") in gpu.HW_PIXELS and inf.get("codec") in gpu.HEAVY_CODECS | {"h264"}:
+    if gpu.enabled and not inf.get("turn") and not combed(inf) and inf.get("pix") in gpu.HW_PIXELS and inf.get("codec") in gpu.HEAVY_CODECS | {"h264"}:
         kind = "cuda" if gpu.cuda() else gpu.hwdecode()
     if kind:
         ways.append((kind, enc))
@@ -194,14 +195,14 @@ def recipes(inf):
     return ways
 
 
-def command(path, out, fps, lines, matrix, start=None, frames=None, way=(None, "libx264"), size=None, codec="h264", parts=None, unlisted=None, early=0, fields=False):
+def command(path, out, fps, lines, matrix, start=None, frames=None, way=(None, "libx264"), size=None, codec="h264", parts=None, unlisted=None, early=0, comb=""):
     """The ffmpeg command making the proxy: same frame rate and times, each frame the picture the file itself shows there
     (framecount.py), a key frame every GOP_FRAMES frames. start (seconds),
     frames: only that many frames of it, from the frame at `start` on; way: one of recipes(); size: the proxy's (w, h), needed
     with a card; codec: the file's (Quick Sync's decoder wants it named). parts (a part's frames, the first one's number, the
     file listing the finished ones): written as parts, `out` being their pattern (%d: the number), each with times from 0.
-    unlisted: of a file without a list of its key frames (framecount.unlisted), the time it begins at, in microseconds. early: of an
-    interlaced one, framecount.early_us (else 0); fields: its comb stays (不去交錯)."""
+    unlisted: of a file without a list of its key frames (framecount.unlisted), the time it begins at, in microseconds. early, comb: of
+    one with interlaced pictures, framecount.early_us and uncomb (not where a card decodes)."""
     kind, enc = way
     cmd = [find_ffmpeg(), "-v", "error", "-nostdin", "-y"]
     to709 = f"in_color_matrix={matrix}:out_color_matrix=bt709:out_range=tv"
@@ -230,7 +231,7 @@ def command(path, out, fps, lines, matrix, start=None, frames=None, way=(None, "
         cmd += ["-ss", f"{at / 1e6:.6f}"] if at > 0 else []
     elif start is not None:
         cmd += ["-ss", f"{max(0.0, first / fps - 0.000002 - early / 1e6):.6f}"]
-    vf = f"{UNCOMB + ',' if early and not fields else ''}{counted(fps, first, unlisted or 0)},setpts=N,{vf}"          # (its times are from 0 on, a part's too)
+    vf = f"{'' if kind else comb}{counted(fps, first, unlisted or 0)},setpts=N,{vf}"          # (its times are from 0 on, a part's too)
     cmd += ["-i", path, "-map", "0:v:0", "-an", "-sn", "-dn"]
     if frames is not None:
         cmd += ["-frames:v", str(frames)]
@@ -423,7 +424,7 @@ def _make_whole(job):
     while True:
         way = job.ways[0]
         cmd = command(job.path, part, job.fps, job.lines, job.inf["matrix"], way=way, size=job.size, codec=job.inf.get("codec", "h264"),
-                      unlisted=job.unlisted, early=job.early, fields=job.inf.get("fields", False))
+                      unlisted=job.unlisted, early=job.early, comb=uncomb(job.inf))
         try:
             ok = _run(cmd) and os.path.getsize(part) > 0
         except (OSError, subprocess.SubprocessError):
@@ -494,7 +495,7 @@ def _make_parts(job, first):
         _remove(old)
     frames = (last - first + 1) * job.frames             # (the file's last picture may be there for a frame more than its length says: no part of its own)
     cmd = command(job.path, pattern, job.fps, job.lines, job.inf["matrix"], job.start(first), frames, way, job.size,
-                  job.inf.get("codec", "h264"), (job.frames, first, listing), job.unlisted, job.early, job.inf.get("fields", False))
+                  job.inf.get("codec", "h264"), (job.frames, first, listing), job.unlisted, job.early, uncomb(job.inf))
     try:
         _run(cmd, watch)
     except (OSError, subprocess.SubprocessError):
@@ -622,7 +623,7 @@ def _ask(proxy_dir, path, inf):
     if not inf.get("fields"):
         path = upright.path_of(path)                     # (nothing to keep: the same proxy)
     out = proxy_path(proxy_dir, path, inf.get("turn", 0), inf.get("uneven", False), inf.get("unlisted", False), inf.get("interlaced", False),
-                     inf.get("fields", False))
+                     inf.get("fields", False), bool(inf.get("mixed") and inf.get("flagged")))
     if out is None:
         return None, None, None
     lines, size = _size(inf)
