@@ -655,9 +655,12 @@ def _put(c, prop, v):
     if prop == "source":
         size = media_size(v) if v else None
         if size is None:
-            return c                                     # (no picture, or one that cannot be read)
+            if not v or not upright.strict():
+                return c                                 # (no picture, or one that cannot be read)
+            size = 1, 1                                  # (told where it is drawn: Renderer.image)
+        given = {"given": True} if upright.strict() else {}         # (gone, it is not the picture that says so: Renderer.lost)
         out = {k: x for k, x in c.items() if k != "asset"}
-        out["media"] = {"path": upright.path_of(v), "width": size[0], "height": size[1]}
+        out["media"] = {"path": upright.path_of(v), "width": size[0], "height": size[1], **given}
         if v != upright.path_of(v):
             out["media"]["as_stored"] = True
         return out

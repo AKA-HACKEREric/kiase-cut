@@ -18,7 +18,7 @@ from . import closedwindows
 from .export_dialog import ExportDialog, ExportProgress, InputLock, QUALITY
 from .still_dialog import StillDialog
 from .timeline import clock_code, US
-from .unread_dialog import UnreadFiles
+from .unread_dialog import SHOWN, UnreadFiles, UnreadStills
 from .window_common import BLANK_PREFIX, EXPORT_PICTURE_S
 
 
@@ -68,11 +68,12 @@ class ExportWindow:
     def export_despite_missing(self):
         """Before an export: with clips whose files are not there, whether to go on without them."""
         self.recheck_missing()
-        n = len(relink.broken(self.proj, self.gone)[0])
+        n, names = len(relink.broken(self.proj, self.gone)[0]), sorted(self.gone)
         if not n:
             return True
         box = QMessageBox(QMessageBox.Warning, tr("素材找不到"),
-                          tr("有 {n} 個片段的素材找不到，匯出的影片裡它們的畫面會是「找不到素材」的圖，聲音會缺少。").format(n=n), parent=self)
+                          tr("有 {n} 個片段的素材找不到。照樣匯出的話，片段自己的圖片和影片會是「找不到素材」的圖，聲音會缺少；遮罩、效果、填充或元件用的會讓片段變成空的。").format(n=n)
+                          + "\n\n" + "\n".join(names[:SHOWN]) + ("\n…" if len(names) > SHOWN else ""), parent=self)
         find = box.addButton(tr("重新連結素材…"), QMessageBox.AcceptRole)
         anyway = box.addButton(tr("照樣匯出"), QMessageBox.DestructiveRole)
         box.addButton(tr("取消"), QMessageBox.RejectRole)
@@ -264,22 +265,32 @@ class ExportWindow:
                 renderexport.remove_stage(folder)
 
         def export_to(progress):
-            if heard:
-                stage(tr("分析聲音"))
-                soundmeter.require(snapshot, cache, cancelled)
-                pathfollow.resolve(snapshot)
+            asks = UnreadFiles(self, fps, first, last, cancelled, stop)
             if own:
                 # filters, blend modes, the other formats, transparency: our own renderer
-                return written(renderexport.export(snapshot, target[0], (fmt["width"], fmt["height"]), fps, first, last, opts,
-                                                   progress, cache, cancelled, spec, stage, on_picture))
+                return written(asks.run(snapshot, lambda files: own_export(progress, files, asks), unread.do_without,
+                                        (*renderexport.has(snapshot, spec), (fmt["width"], fmt["height"]) if f.has_video else None)))
+            measure()
             # (it leaves the files the user does without out of snapshot, which the stem files are made from too)
-            r = written(UnreadFiles(self, fps, first, last, cancelled, stop).run(snapshot, lambda files: mlt_export(progress, files)))
+            r = written(asks.run(snapshot, lambda files: mlt_export(progress, files)))
             if spec.get("stems"):
                 stage(tr("分軌音檔"))
                 errors = list(r.get("errors") or [])
                 r = dict(r, stems=renderexport.stems(snapshot, out, fps, first, last, spec["stems"], cache,
                                                      cancelled, errors), errors=errors)
             return r
+
+        def measure():
+            if heard:
+                stage(tr("分析聲音"))
+                soundmeter.require(snapshot, cache, cancelled)
+                pathfollow.resolve(snapshot)
+
+        def own_export(progress, files, asks):
+            asks.look(files, stage)
+            measure()                                     # (after it: a sound that cannot be read is asked about, not a failure)
+            return renderexport.export(snapshot, target[0], (fmt["width"], fmt["height"]), fps, first, last, opts,
+                                       progress, cache, cancelled, spec, stage, on_picture)
 
         def mlt_export(progress, files):
             stage(tr("建立 MLT 文件"))
@@ -397,6 +408,9 @@ class ExportWindow:
         pictures = []                                     # (SVG: [(the still's name, the layer's, why)] of what is a picture in it)
 
         def work(progress):
+            told = UnreadStills(self).before([(name if len(jobs) > 1 else "", view, t, size) for name, _path, size, (view, t) in jobs])
+            if told is None:
+                return None
             os.makedirs(out, exist_ok=True)
             made, problems = 0, []
             for i, (name, path, size, (view, t)) in enumerate(jobs):
@@ -404,26 +418,29 @@ class ExportWindow:
                 try:                                      # (one that fails does not stop the rest)
                     soundmeter.require(view, cache)
                     if st["format"] == renderexport.SVG:
-                        errors, notes = renderexport.svg_still(view, t, path, k, st["outlines"], None if alpha else bg, cache)
+                        errors, notes = renderexport.svg_still(view, t, path, k, st["outlines"], None if alpha else bg, cache, strict=True)
                         pictures.extend((name, *n) for n in notes)
                     else:
-                        errors = renderexport.still(view, t, size, path, alpha, bg, quality, cache)
+                        errors = renderexport.still(view, t, size, path, alpha, bg, quality, cache, strict=True)
                     made += 1
                     if errors:
                         problems.append(tr("{name}：{n} 個片段畫不出來").format(name=name, n=len(errors)))
                 except Exception as exc:
                     problems.append(f"{name}：{exc}")
-            return made, problems
+            return made, problems[:20] + told
 
         def show_progress(i):
             self.statusBar().showMessage(tr("匯出靜態片段圖片 {i} / {n}…").format(i=int(i), n=len(jobs)))
 
         def done(result):
+            if result is None:
+                self.statusBar().showMessage(tr("已取消"), 6000)
+                return
             made, problems = result
             said = tr("已匯出 {n} 張圖片：{out}").format(n=made, out=out)
             self.statusBar().showMessage(said, 6000)
             if problems:
-                QMessageBox.warning(self, title, said + "\n\n" + "\n".join(problems[:20]))
+                QMessageBox.warning(self, title, said + "\n\n" + "\n".join(problems))
             self.tell_pictures(title, said, pictures if len(jobs) > 1 else [p[1:] for p in pictures])
 
         self.run_task(tr("匯出圖片"), work, done, lambda m: QMessageBox.warning(self, title, m), show_progress)
@@ -504,17 +521,25 @@ class ExportWindow:
         cache = self.cache_dir()
 
         def work(_progress):
+            told = UnreadStills(self).before([("", view, t, size)])
+            if told is None:
+                return None
             os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
             soundmeter.require(view, cache)
             pathfollow.resolve(view)
             if st["format"] == renderexport.SVG:
-                return renderexport.svg_still(view, t, out, st["scale"], st["outlines"], None if alpha else bg, cache)
-            return renderexport.still(view, t, size, out, alpha, bg, quality, cache), []
+                return *renderexport.svg_still(view, t, out, st["scale"], st["outlines"], None if alpha else bg, cache, strict=True), told
+            return renderexport.still(view, t, size, out, alpha, bg, quality, cache, strict=True), [], told
 
         def done(result):
-            errors, pictures = result
+            if result is None:
+                self.statusBar().showMessage(tr("已取消"), 6000)
+                return
+            errors, pictures, told = result
             said = tr("已匯出目前畫面：{out}").format(out=out) + (tr("（{n} 個片段畫不出來）").format(n=len(errors)) if errors else "")
             self.statusBar().showMessage(said, 6000)
+            if told:
+                QMessageBox.information(self, title, said + "\n\n" + "\n".join(told))
             self.tell_pictures(title, said, pictures)
 
         self.run_task(tr("匯出目前畫面"), work, done, lambda m: QMessageBox.warning(self, tr("匯出目前畫面"), m))

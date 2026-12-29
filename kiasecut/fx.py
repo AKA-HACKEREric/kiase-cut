@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from . import curves, expr, gpusync, noisedata, sysmem
+from . import curves, expr, gpusync, noisedata, sysmem, upright
 from .i18n import N_, known, language, tr
 
 PKG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "filters")
@@ -1675,6 +1675,8 @@ class Engine:
             table = lut.table(path) if path else None
         except lut.LutError:
             table = None
+        if path:
+            upright.got(path, table is not None)
         if table is None:
             t = cache.get(None)
             if t is None:

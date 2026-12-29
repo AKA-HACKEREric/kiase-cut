@@ -25,7 +25,7 @@ import numpy as np
 from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt
 from PySide6.QtGui import QPainterPath, QTransform
 
-from . import assets, camera, components, curves, dashes, lights, project, propexpr, rack, render, svgimage, textlayout, textvars, transitions, vector
+from . import assets, camera, components, curves, dashes, lights, project, propexpr, rack, render, svgimage, textlayout, textvars, transitions, upright, vector
 from .i18n import tr
 
 US = 1_000_000
@@ -220,6 +220,10 @@ class _Writer:
                     if str(why):
                         self.note(project.clip_name(c), str(why))
                     out += self.picture(tracks, W, H, t_us, xf, lambda k, _j, c=c: k["id"] == c["id"], self.name(c))
+                except upright.NotRead as why:                 # (a picture that fills a shape: nothing of the clip, as in Renderer.missed)
+                    del self.notes[kept:]
+                    self.ids = ids
+                    self.renderer.unread.add(why.path)
                 except _Below as why:                          # (all of the level so far, as one picture)
                     del self.notes[kept:]
                     self.ids = ids

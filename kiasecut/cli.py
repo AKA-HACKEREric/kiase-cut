@@ -213,20 +213,22 @@ def render(args, proj, say=lambda text: print(text, file=sys.stderr, flush=True)
     set_params(view, args.params)
     fps = args.fps or float(view["fps"])
     first, last = frame_range(view, marks, fps, args.start, args.end)
-    missing = missing_media(view)
+    needed = unread.uses(view, fps, first, last, *renderexport.has(view, {"format": args.format, "audio": not args.no_audio}), args.size)
+    missing = sorted({*missing_media(view), *(u.path for u in needed if u.kind != "lut" and not os.path.exists(u.path))})
     if missing:
         text = f"有 {len(missing)} 個素材檔案找不到：\n  " + "\n  ".join(missing[:5])
         if not args.allow_errors:
             raise CliError(text + "\n（要照樣輸出就加 --allow-errors）")
         say(text)
-        view["missing"] = missing                       # (their pictures are drawn as missing)
-    broken = unread.unreadable(unread.uses(view, fps, first, last))
+        view["missing"] = view["unread"] = missing      # (their pictures are drawn as missing; and they are not told of again)
+    broken = unread.unreadable(needed)
     if broken:
-        text = "有素材檔案讀不到，這幾段會是空的：\n  " + "\n  ".join(unread.lines(broken, lambda f: f"{f / fps:.3f}s"))
+        text = "\n".join(f"{title}\n  " + "\n  ".join(unread.lines(found, lambda f: f"{f / fps:.3f}s")) for title, found in zip(
+            ("有素材檔案讀不到，這幾段會是空的：", "有檔案讀不到，這幾段的調整效果不會作用，混響會沒有聲音："), unread.parts(broken)) if found)
         if not args.allow_errors:
             raise CliError(text + "\n（要照樣輸出就加 --allow-errors）")
         say(text)
-        unread.leave_out(view, {u.path for u in broken})
+        unread.do_without(view, broken)
 
     fmt = formats.get(args.format)
     if not find_ffmpeg():

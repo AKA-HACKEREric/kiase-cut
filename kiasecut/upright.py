@@ -12,12 +12,15 @@ A picture's name, as the renderers pass it round and keep what they made of it b
 with a mark, for the picture as it is stored. A video's name has another mark (named(path, fields=True)) where the clip has
 不去交錯 on: its pictures come as the file has them, an interlaced one's with both fields in them (videoreader.info)."""
 import concurrent.futures
+import contextlib
 import json
 import math
 import os
 import re
 import sys
 import threading
+
+from .i18n import tr
 
 MIRROR = 360
 AS_STORED = "\0as stored"
@@ -60,6 +63,65 @@ def reader_turn(r):
 def load(name):
     """Picture `name` as a QImage (a null one when it cannot be read)."""
     return reader(name).read()
+
+
+_read = {}                           # path -> the stamp of a picture file that was decoded without a fault
+READ_KEPT = 20000
+
+
+def stamp(path):
+    """(size, modified) of a file, which tells it from what it is once it was changed; None: it is not there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def note_read(name, was):
+    """Picture `name` could be decoded, with the stamp `was` before that: nobody need try again (unread.py)."""
+    if len(_read) >= READ_KEPT:
+        _read.clear()
+    _read[path_of(name)] = was
+
+
+def was_read(path):
+    """Whether the picture file as it is now was decoded before."""
+    was = _read.get(path)
+    return was is not None and was == stamp(path)
+
+
+class NotRead(RuntimeError):
+    """What a clip is drawn from could not be read, in an export (must_read): nothing of the clip is drawn (Renderer.missed)."""
+
+    def __init__(self, name, why=None):
+        super().__init__(why or tr("讀不到畫面：{v}").format(v=os.path.basename(path_of(name))))
+        self.path = path_of(name)
+
+
+_must = threading.local()
+
+
+@contextlib.contextmanager
+def must_read():
+    """While this lasts, on this thread, a file that cannot be read is a NotRead - not the magenta, the plain colour or the picture without its
+    effect that the preview shows for it."""
+    was, _must.on = strict(), True
+    try:
+        yield
+    finally:
+        _must.on = was
+
+
+def strict():
+    return getattr(_must, "on", False)
+
+
+def got(name, read):
+    """read: what was read of file `name` (nothing: it could not be) - or NotRead (must_read)."""
+    if not read and strict():
+        raise NotRead(name)
+    return read
 
 
 def load_big(name, to=None):
