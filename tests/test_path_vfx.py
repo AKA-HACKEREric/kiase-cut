@@ -234,6 +234,19 @@ class Groups(unittest.TestCase):
         outer = edit.group_graph_nodes(p, "photo", e["id"], [inner])
         self.assertFalse(vfxtree.works_in(p, fx_of(p, "photo")["graph"]["nodes"][outer]["vfx"], ng.new_graph(path=True)))
 
+    def test_one_an_older_program_made_in_a_new_file_is_told_too(self):
+        p, h, tree = self.grouped()
+        math = self.picture_group(p, {"type": ng.FILTER, "ref": "builtin:nodes/math"})
+        stored = json.loads(project.dumps(p))                            # (it writes the number of the newer program and says no kind)
+        self.assertEqual(stored["version"], project.VERSION)
+        stored["vfx_nodes"][tree].pop("path")
+        q = project.normalize(stored)
+        self.assertTrue(vfxtree.is_path(q["vfx_nodes"][tree]))
+        # (one that said it is a picture's stays one, wherever it is used)
+        edit.remove_effect(q, "photo", fx_of(q, "photo")["id"])
+        edit.add_vfx_group(q, "s1", fx_of(q, "s1")["id"], math)
+        self.assertFalse(vfxtree.is_path(project.normalize(json.loads(project.dumps(q)))["vfx_nodes"][math]))
+
     def test_groups_of_projects_from_before_are_told_by_where_they_are_used(self):
         p, h, tree = self.grouped()
         math = self.picture_group(p, {"type": ng.FILTER, "ref": "builtin:nodes/math"})

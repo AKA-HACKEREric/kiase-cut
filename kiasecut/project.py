@@ -1774,14 +1774,13 @@ def normalize(p):
                 keep_old_scroll(e, (shared.get(e.get("vfx")) or {}).get("graph"))
         for m in shared.values():
             keep_old_scroll({"graph": m.get("graph"), "params": m.setdefault("params", {})})
-    lfo_moved, groups_untold = (p.get("version", VERSION) < v for v in (11, 24))
+    lfo_moved = p.get("version", VERSION) < 11
     stamp_version(p, who=False)                            # (a newer program's file keeps its numbers: its data is kept)
     if not newer(p):                                       # (written_by is said again at each save; a newer program's is kept
         p.pop("written_by", None)                          # to name it when the project opens)
     p = link(p)
-    if groups_untold:
-        from . import vfxtree
-        vfxtree.mark_path_trees(p)
+    from . import vfxtree
+    vfxtree.mark_path_trees(p)
     if lfo_moved:                                          # static clips' LFOs swung whatever 讀取時間 said: those that have any read the time
         from . import components
         for c in all_clips(p):

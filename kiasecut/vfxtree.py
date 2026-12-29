@@ -4,7 +4,7 @@ A VFX Node of the group form is a record of proj["vfx_nodes"]:
 
     {"id", "name", "group": True, "graph": {nodes, links} (tree-local ids), "sources", "params": {"<local>.<p>": v},
      "inputs": [{name, label, to: [[member, socket]]}], "outputs": [{name, label, from: member, out}],
-     "path": True when it was made in a 路徑效果 (only then)}
+     "path": whether it was made in a 路徑效果}
 
 A group node of a graph that says node["vfx"] = id is an instance of it. For the evaluator and the editor an instance
 stays expanded in its graph, as a group always was (members tagged node["group"], ids "<group>/<local>" when the instance
@@ -268,7 +268,7 @@ def new_id(proj, want=None):
 
 def _new_tree(proj, vid, name, graph):
     """An empty tree vid for a group of graph."""
-    rec = trees(proj)[vid] = {"id": vid, "name": name, "group": True, **({"path": True} if ng.is_path_graph(graph) else {})}
+    rec = trees(proj)[vid] = {"id": vid, "name": name, "group": True, "path": ng.is_path_graph(graph)}
     return rec
 
 
@@ -518,13 +518,17 @@ def settle(proj):
 
 
 def mark_path_trees(proj):
-    """Loading a project from before trees said which kind they are: one that is used in 路徑效果 alone was made in one."""
+    """Loading a project: a tree that does not say which kind it is (made by a program from before they did) and is used in 路徑效果
+    alone was made in one."""
+    untold = {vid for vid, m in trees(proj).items() if is_tree(m) and "path" not in m}
+    if not untold:
+        return
     inside = {True: set(), False: set()}
     for owner, _ps in _holders(proj):
         nodes = owner["graph"]["nodes"]
         inside[ng.is_path_graph(owner["graph"])] |= {nodes[i]["vfx"] for i in bound_ids(owner["graph"])}
-    for vid in inside[True] - inside[False]:
-        trees(proj)[vid]["path"] = True
+    for vid in untold:
+        trees(proj)[vid]["path"] = vid in inside[True] - inside[False]
 
 
 def stripped(proj, e):
