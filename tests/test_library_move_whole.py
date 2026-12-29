@@ -160,6 +160,30 @@ class SettingsTests(Base):
         dlg.root.setText(self.other)
         self.assertEqual(dlg.library.text(), self.new)
 
+    def test_new_projects_go_with_it(self):
+        """新專案預設位置, where it was the old root folder's own: Projects in the new one, or where that one's projects are."""
+        lone, full = self.home + "/lone", self.home + "/full"
+        self.put(full + "/film/film.kiasecut.json", "{}")
+        self.put(lone + "/auto-save/film.kiasecut.json", "{}")                       # (an auto-save is no project of its own)
+
+        def do(dlg):
+            for was in (self.root + "/Projects", self.root):
+                for new, want in ((lone, lone + "/Projects"), (full, full), (lone, lone + "/Projects"), (self.root, was)):
+                    with self.subTest(was=was, new=new):
+                        dlg.init["project_dir"] = was
+                        dlg.projects.setText(was)
+                        dlg.root.setText(new)
+                        self.assertEqual(dlg.projects.text(), want)
+                        dlg.root.setText(self.root)
+                        self.assertEqual(dlg.projects.text(), was)
+            for own in (self.home + "/films", self.root + "/Projects/films"):          # (a place of the user's own stays)
+                dlg.projects.setText(own)
+                dlg.root.setText(lone)
+                self.assertEqual(dlg.projects.text(), own)
+                dlg.root.setText(self.root)
+            dlg.discard()
+        self.with_settings(do)
+
     def test_cancelled(self):
         self.answering(False)
         self.with_settings(lambda dlg: (self.new_root(dlg), dlg._accept()))

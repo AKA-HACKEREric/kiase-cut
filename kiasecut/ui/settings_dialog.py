@@ -834,13 +834,21 @@ class SettingsDialog(QDialog):
         for box in self.inertia_each.values():
             box.setEnabled(separate)
 
+    @staticmethod
+    def _is_at(field, folder):
+        return library.norm(field.text().strip() or "-") == library.norm(folder)
+
     def _root_changed(self, text):
         """Fields that were the old root's own places follow it to the new one."""
-        old, new = self.root_was.rstrip("/\\"), text.strip().rstrip("/\\")
+        old, new = (library.slash(t.strip().rstrip("/\\")) for t in (self.root_was, text))
         if old and new:
-            for edit_, sub in ((self.library, "Library"), (self.projects, "")):
-                if library.norm(edit_.text().strip() or "-") == library.norm(os.path.join(old, sub) if sub else old):
-                    edit_.setText((os.path.join(new, sub) if sub else new).replace("\\", "/"))
+            if self._is_at(self.library, old + "/Library"):
+                self.library.setText(new + "/Library")
+            if self._is_at(self.projects, old) or self._is_at(self.projects, old + "/Projects"):
+                if library.norm(new) == library.norm(self.init["root_dir"] or "-"):
+                    self.projects.setText(self.init["project_dir"])              # (changed back)
+                else:                                    # (new projects go in Projects, or beside the root's own: MainWindow.default_location)
+                    self.projects.setText(new if workspace.browse(new, new)[1] else new + "/Projects")
         self.root_was = text.strip()
 
     def _reset_questions(self):
