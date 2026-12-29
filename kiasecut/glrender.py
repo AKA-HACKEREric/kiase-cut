@@ -1504,7 +1504,11 @@ class GLRenderer(render.Renderer):
 
         def draw(u):
             one = gl.layer(tgt.w, tgt.h)
-            self.gl_clip(one, base, propexpr.at(plain, u - c["start_us"], self.names), W, H, fps, u, ppu)
+            try:
+                self.gl_clip(one, base, propexpr.at(plain, u - c["start_us"], self.names), W, H, fps, u, ppu)
+            except BaseException:
+                gl.release(one)
+                raise
             return one
         place = ("gl", id(gl), tgt.w, tgt.h, base.m11(), base.m12(), base.m21(), base.m22(), base.dx(), base.dy(), W, H, ppu)
         layers = self.quiet_layers(c, times[:7], place, draw, gl.release)        # (kept for the next frame: not given back here)
@@ -1744,7 +1748,7 @@ class GLRenderer(render.Renderer):
                 gl.matte = matte and matte[0].tex
                 cover = gl.layer(tgt.w, tgt.h)
                 snap = gl.layer(tgt.w, tgt.h)
-                edged = None
+                edged = seen = None
                 try:
                     gl.draw(cover, *(shape or (tex, straight)), rect, world, 1.0 if shape else opacity, mask, t, disp,
                             corners=corners)
@@ -1757,9 +1761,9 @@ class GLRenderer(render.Renderer):
                     gl.mix_cover(tgt, snap.tex, out.tex, cover.tex)
                     if out is not seen and out is not edged:
                         gl.release(out)
-                    if seen is not snap:
-                        gl.release(seen)
                 finally:
+                    if seen is not None and seen is not snap:
+                        gl.release(seen)
                     gl.release(cover)
                     gl.release(snap)
                     if edged is not None:
@@ -1932,6 +1936,9 @@ class GLRenderer(render.Renderer):
             frame, self.frame = self.frame, None
             try:
                 self.gl_tracks(lay, QTransform.fromScale(k, k), comp["tracks"], cw, ch, fps, 0, k)
+            except BaseException:
+                lay.release()
+                raise
             finally:
                 self.window, self.frame = window, frame
             while self.gl_stills and (len(self.gl_stills) >= 24 or sum(v.bytes for v in self.gl_stills.values()) + lay.bytes > TEX_CACHE_BYTES):
@@ -2143,7 +2150,7 @@ class GLRenderer(render.Renderer):
         snap = gl.layer(tgt.w, tgt.h)
         mask = self.clip_mask(c, t)
         matte = None
-        under = None
+        under = seen = out = None
         try:
             gl.ctx.copy_framebuffer(snap.tex, tgt.fbo)
             if timed:                                    # what is under it as it was at the held moment
@@ -2157,11 +2164,11 @@ class GLRenderer(render.Renderer):
             matte = self.gl_matte(mask, t, (W, H), wt, fps)
             gl.matte = matte and matte[0].tex
             gl.mix(tgt, snap.tex, out.tex, strength, mask, t, (W, H), inv)
-            if out is not seen:
-                gl.release(out)
-            if seen is not snap and seen is not under:
-                gl.release(seen)
         finally:
+            if out is not None and out is not seen:
+                gl.release(out)
+            if seen is not None and seen is not snap and seen is not under:
+                gl.release(seen)
             gl.matte = None
             if matte and matte[1]:
                 gl.release(matte[0])

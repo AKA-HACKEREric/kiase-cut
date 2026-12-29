@@ -752,9 +752,30 @@ class Empty(Folder):
         """(a layer lost for every frame filled the card's memory in a long export)"""
         if not gpu.enabled:
             self.skipTest("no graphics context")
-        for name, (tracks, _needed) in self.cases().items():
+        cases = {name: self.made(tracks) for name, (tracks, _needed) in self.cases().items()}
+        bad, a = picture(self.bad), lambda **more: dict(clip("a", self.good), **more)
+        invert = {"id": "i", "filter": "builtin:invert", "params": {}}
+        over = lambda **more: dict({"id": "f", "type": "filter", "name": "f", "start_us": 0, "duration_us": S, "transform": {}, "effects": [invert]}, **more)
+        lut = {"id": "l", "filter": "builtin:lut", "params": {"file": self.lut}}
+        quiet = {"id": "q", "filter": project.TEMPORAL_DENOISE_FILTER, "params": {"frames": 2}}
+        behind = lambda c: [track("t", compound("k", track("in", a()), track("over", c), fx_through=True))]
+        cases.update({name: self.made(tracks) for name, tracks in {
+            "an adjustment clip with a mask": [track("f", over(mask=bad))],
+            "an adjustment clip that sees through its compound": behind(over(effects=[lut])),
+            "... and its mask": behind(over(mask=bad)),
+            "effects on what is behind, through its compound": behind(dict(shape("s"), effects=[lut], backdrop={"on": True})),
+            "less noise, and a mask": [track("t", a(effects=[quiet], mask=bad))],
+            "less noise, bad from half way on": [track("t", dict(shape("s", fill_type="image", fill_image=keys((0, self.good), (0.7, self.bad))), effects=[quiet]))]}.items()})
+        still = {"name": "still", "static": True, "width": W, "height": H, "duration_us": S // FPS, "tracks": [track("in", clip("m", self.bad, length=S // FPS))]}
+        p = cases["a still compound as a mask"] = self.made([track("t", a(mask=dict(BOX, kind="compound", compound_id="still")))])
+        p["compounds"]["still"] = still
+        g = dict(clip("g", ""), type="group", matte={"on": True, "show": False, "invert": False, "body": True}, tracks=[
+            track("cut", dict(compound("k", *still["tracks"]), compound=still)), track("body", clip("b", self.good))])
+        del g["media"]
+        cases["a still compound that cuts a group"] = self.made([track("t", g)])
+        for name, p in cases.items():
             with self.subTest(name):
-                p, made = self.made(tracks), []
+                made = []
                 real = glrender.Layer.__init__
                 r = glrender.make(renderexport._Video(FPS, W, H))
                 if not isinstance(r, glrender.GLRenderer):
@@ -767,6 +788,8 @@ class Empty(Folder):
                         n = len(made)
                         for f in (5, 6, 7, 8, 9):
                             r.render(p, f, W, H, alpha=True)
+                    self.assertTrue(r.unread, "nothing was missed")
+                    self.assertEqual(r.errors, [])
                     self.assertEqual(len(made), n)
                 finally:
                     r.video_frame.close()

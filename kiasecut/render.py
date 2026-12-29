@@ -2432,7 +2432,12 @@ class Renderer:
                 if drop:
                     drop(got[0])
                 got = None
-            at[u] = got or self._drawn_whole(lambda: draw(u))
+            try:
+                at[u] = got or self._drawn_whole(lambda: draw(u))
+            except BaseException:
+                for lay, _whole in (*at.values(), *kept.values()) if drop else ():       # (none of them is kept: they are drawn again next time)
+                    drop(lay)
+                raise
         if drop:
             for lay, _whole in kept.values():
                 drop(lay)
