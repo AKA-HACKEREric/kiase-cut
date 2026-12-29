@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QPointF, QRectF  # noqa: E402
-from PySide6.QtGui import QPainterPath  # noqa: E402
+from PySide6.QtGui import QPainterPath, QTransform  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import dashes, edit, fx, nodegraph as ng, render, vector  # noqa: E402
@@ -977,6 +977,23 @@ class DirectionTests(unittest.TestCase):
         path.lineTo(0.03, 0.03)
         path.lineTo(100, 0.03)
         self.assertAlmostEqual(vector.dotted([vector.Layer(path, None, (1.0, 1.0, 1.0, 1.0), 2.0)], 2, 0, 100, 4)[0].points[0][2], 0.0, places=6)
+
+    def test_a_closed_outline_that_begins_with_hairs_is_closed(self):
+        """A square whose first corner is rounded by lines too short to count: together they are longer than a gap may be."""
+        path = QPainterPath(QPointF(0, 1))
+        for i in range(1, 41):
+            a = math.radians(180 + 90 * i / 40)
+            path.lineTo(1 + math.cos(a), 1 + math.sin(a))
+        for x, y in ((100, 0), (100, 100), (0, 100)):
+            path.lineTo(x, y)
+        path.closeSubpath()
+        pts = vector.dotted([vector.Layer(path, (1.0, 1.0, 1.0, 1.0), None, 0.0)], 4, 0, 100, 6)[0].points
+        self.assertEqual([round(p[3], 6) for p in pts], [0.0, 0.25, 0.5, 0.75])
+        corner = QPainterPath()
+        corner.addRoundedRect(QRectF(0, 0, 100, 60), 1, 1)
+        for k in (1.0, 0.1, 0.05):
+            small = [vector.Layer(corner, (1.0, 1.0, 1.0, 1.0), None, 0.0).mapped(QTransform.fromScale(k, k))]
+            self.assertEqual([round(p[3], 6) for p in vector.dotted(small, 4, 0, 100, 6)[0].points], [0.0, 0.25, 0.5, 0.75])
 
     def test_bent_along_the_first_of_equal_outlines(self):
         for shift in range(0, 3000, 37):

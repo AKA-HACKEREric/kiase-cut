@@ -669,11 +669,12 @@ def _walks(path):
     import numpy as np
     if not finite(path):
         return []
-    subs, curves, i, at = [], [], 0, (0.0, 0.0)               # subs: of each subpath its lines (2 points) and its curves (where in curves)
+    subs, ends, curves, i, at = [], [], [], 0, (0.0, 0.0)     # subs: of each subpath its lines (2 points) and its curves (where in curves)
     while i < path.elementCount():
         e = path.elementAt(i)
         if e.type == QPainterPath.MoveToElement:
             subs.append([])
+            ends.append([(e.x, e.y), (e.x, e.y)])
         elif e.type == QPainterPath.LineToElement:
             if math.hypot(e.x - at[0], e.y - at[1]) >= 0.05:                     # (a hair of a line points anywhere)
                 subs[-1].append((at, (e.x, e.y)))
@@ -685,11 +686,13 @@ def _walks(path):
                 curves.append(q)
             e = end
             i += 2
-        at = (e.x, e.y)
+        at = ends[-1][1] = (e.x, e.y)
         i += 1
     curves = _curves(np.array(curves, float)) if curves else []
     out = []
-    for parts in filter(None, subs):
+    for parts, (first, last) in zip(subs, ends):
+        if not parts:
+            continue
         lines, ways = [], []
         for part in parts:
             if isinstance(part, int):
@@ -700,8 +703,13 @@ def _walks(path):
             lines.append(p if not lines else p[1:])
             ways.append(np.stack([way[:-1], way[1:]], axis=1))
         line = np.vstack(lines)
-        closed = len(line) > 2 and bool(np.hypot(*(line[0] - line[-1])) < 0.05)
-        out.append(_Walk(line[:-1] if closed else line, closed, np.vstack(ways)))
+        closed = len(line) > 2 and math.hypot(first[0] - last[0], first[1] - last[1]) < 0.05         # (hairs left out may be more than that)
+        gap = line[0] - line[-1]
+        if closed and np.hypot(*gap) >= 0.05:
+            ways.append(np.full((1, 2), math.degrees(math.atan2(gap[1], gap[0]))))
+        elif closed:
+            line = line[:-1]
+        out.append(_Walk(line, closed, np.vstack(ways)))
     return out
 
 
@@ -709,6 +717,7 @@ def _curves(q):
     """[(points along it, the direction (degrees) at each)] of the Bezier curves q (N x 4 x 2), with so many points that no curve is further
     than 0.02 px from the lines between them. (Those with as many points are done together.)"""
     import numpy as np
+    q = np.nan_to_num(q)                                     # (finite() sees no single bad number)
     bend = np.abs(q[:, :-2] - 2 * q[:, 1:-1] + q[:, 2:]).max(axis=(1, 2))
     count = np.clip(np.ceil(np.sqrt(bend * 6 / (8 * 0.02)) / 4) * 4, 8, 512).astype(int)
     out = [None] * len(q)
