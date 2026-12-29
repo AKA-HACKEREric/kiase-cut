@@ -120,6 +120,14 @@ class CuttingTests(unittest.TestCase):
                         out = slices.moved(parts, [line((290, -300), (290, 300))], distance=9, width=20, soft=0)
                         self.assertLessEqual(np.abs(pixels(vector.render(out, W, H)) - want)[:, 150:450].max(), 6)
 
+    def test_the_same_pieces_twice_are_there_twice(self):
+        parts = slices.sliced([rect(400, 220, (1.0, 0.0, 0.0, 0.5))], slices.CUTS[0], 60, 20, 80, 1)
+        mid = (H // 2, W // 2)
+        self.assertAlmostEqual(pixels(vector.render(parts + parts, W, H))[mid][3], 191, delta=2)
+        half = parts[:len(parts) // 2]
+        got = pixels(vector.render(half + half, W, H))[..., 3]
+        self.assertAlmostEqual((got > 0).sum() / (pixels(vector.render(half, W, H))[..., 3] > 0).sum(), 1.0, delta=0.01)
+
     def test_the_same_cut_has_the_same_signature(self):
         a, b, c = (slices.sliced([rect(400, 220)], slices.CUTS[0], 60, 20, 80, s) for s in (1, 1, 2))
         self.assertEqual(vector.signature(a), vector.signature(b))

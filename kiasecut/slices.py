@@ -306,12 +306,14 @@ def _keep(key, make, size):
 def together(layers):
     """layers with the pieces that lie as they were cut (moved by the same since) made one outline again: drawn one by one, their edges
     let what is under them through. All of them: the very outline that was cut."""
-    groups, out = {}, []
+    groups, out, times = {}, [], {}
     for l in layers:
         if l.piece is None or l.piece.whole is None or l.stroke is not None and l.width > 0:       # (an outline of its own is to be seen)
             out.append(l)
             continue
         key = (id(l.piece.whole), l.piece.key(), l.alpha, vector._paint_key(l.fill))
+        times[key, l.piece.cell] = again = times.get((key, l.piece.cell), 0) + 1
+        key = (*key, again)                                     # (the same piece twice in one place is there twice)
         if key in groups:
             groups[key].append(l)
         else:
