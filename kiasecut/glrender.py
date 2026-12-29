@@ -1628,7 +1628,7 @@ class GLRenderer(render.Renderer):
             fw0, fh0 = comp.get("fit_as") or (cw, ch)     # (a component an auto layout made bigger: at the scale of its own size)
             fit = min(W / fw0, H / fh0)
             bw, bh = cw * fit, ch * fit
-            room = None if backdrop else render.room_round(project.visual_effects(c, True), t, world, (bw, bh), tgt.w, tgt.h, kind == "group")
+            room = None if backdrop else render.room_round(project.visual_effects(c, True), t, world, (bw, bh), tgt.w, tgt.h, kind == "group", self.frame)
             k = fit * max(abs(sx), abs(sy), 0.01) * ppu       # layer px per compound unit
             straight = False
             if kind == "group" and curves.value(c.get("blend", "normal"), t) == "pass_through" \
@@ -1777,7 +1777,7 @@ class GLRenderer(render.Renderer):
                 if not hide and opacity > 0:
                     gl.matte = matte and matte[0].tex
                     gl.draw(tgt, tex, straight, rect, world, opacity, mask, t, disp, blend, corners)
-            elif effects and (room := render.room_round(effects, t, world, disp, tgt.w, tgt.h, kind == "group")):
+            elif effects and (room := render.room_round(effects, t, world, disp, tgt.w, tgt.h, kind == "group", self.frame)):
                 # (an effect that flips the clip: it is given what lies off the picture too)
                 frame, self.frame = self.frame, render.framed_in(self.frame, tgt.w, tgt.h, room)
                 lay = out = cut = None

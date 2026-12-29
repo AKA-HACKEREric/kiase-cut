@@ -415,20 +415,20 @@ def frame_in(frame, w, h, reach, vis, s):
         QRectF((own.left() - vis.left()) * s, (own.top() - vis.top()) * s, own.width() * s, own.height() * s)
 
 
-ROOM = 4                              # a picture with room round it (room_round) is at most this many times the px of the one without,
+ROOM = 4                              # a picture with room round it (room_round) has at most this many times the px of the whole canvas,
 ROOM_SIDE = 8192                      # ... no longer than this (textures of a tablet), nor more px than this in all
 ROOM_PX = 36_000_000
 ROOM_STEPS = 24                       # each side's room is a whole number of these parts of the picture's height: a clip that turns or grows
 #                                       keeps the size of its layers for some frames
 
 
-def room_round(effects, t, wt, disp, w, h, gathers=False):
+def room_round(effects, t, wt, disp, w, h, gathers=False, frame=None):
     """How many px (left, top, right, bottom) more than the w x h px picture of a clip its effects need to be given, or None: an
     effect that flips the clip (nodegraph.FLIPS) brings in what lies off the picture, and got the picture's last px there
     instead - bars drawn out of a ring that was turned and flipped. effects: the clip's, at its time t; wt: from its space (centre
     origin) to the picture; disp: its size there; gathers: a group, whose clips may lie outside disp. None too when an effect
-    cannot tell the frame from the picture (framed()), or when it would be too much (ROOM...: the same clip at any size of the
-    picture, but for the last two)."""
+    cannot tell the frame from the picture (framed()). frame: Renderer.frame (the picture is a part of the canvas, or more). Where
+    it would be too much (ROOM...) it is as much as there is room for."""
     on = [e for e in effects if project.effect_on(e, t) and e.get("filter") not in project.PLACE_FILTERS]
     ways = {way for e in on for way in nodegraph.flips(e, t)}
     if not ways or not all(nodegraph.minds_frame(e) for e in on):
@@ -444,12 +444,25 @@ def room_round(effects, t, wt, disp, w, h, gathers=False):
             part = part.intersected(box)
         if not part.isEmpty():
             dev = dev.united(wt.map(part).boundingRect())
-    step = max(1, round(h / ROOM_STEPS))
-    room = tuple(max(0, math.ceil((v - 0.01) / step)) * step for v in (-dev.left(), -dev.top(), dev.right() - w, dev.bottom() - h))
-    W, H = w + room[0] + room[2], h + room[1] + room[3]
-    if not any(room) or W * H > min(ROOM * w * h, ROOM_PX) or max(W, H) > ROOM_SIDE:
-        return None
-    return room
+    canvas = frame[1] if frame is not None and frame[0] == (w, h) else QRectF(0, 0, w, h)
+    step = max(1, round(min(h, canvas.height()) / ROOM_STEPS))
+    wanted = (-dev.left(), -dev.top(), dev.right() - w, dev.bottom() - h)
+    most = min(ROOM * max(canvas.width() * canvas.height(), w * h), ROOM_PX)
+
+    def part(share, side):
+        """That much of the room wanted, in whole steps: the clip and its room are at most side px long."""
+        got = [max(0, math.ceil((v * share - 0.01) / step)) * step for v in wanted]
+        for a, b, long in ((0, 2, w), (1, 3, h)):
+            over = long + got[a] + got[b] - side
+            if over > 0:                                     # (across and down each by itself: a wide clip keeps what is over and under it)
+                free, both = max(0, side - long), got[a] + got[b]
+                got[a], got[b] = (free * v // both // step * step for v in (got[a], got[b]))
+        return got
+    for n in range(32, 0, -1):
+        room = part(n / 32, ROOM_SIDE)
+        if (w + room[0] + room[2]) * (h + room[1] + room[3]) <= most:
+            return tuple(room) if any(room) else None
+    return None
 
 
 def framed_in(frame, w, h, room):
@@ -3112,7 +3125,7 @@ class Renderer:
         W, H = dev.width(), dev.height()
         wt = q.worldTransform()
         effects = project.visual_effects(c, True)
-        room = room_round(effects, t, wt, disp, W, H, c["type"] == "group")
+        room = room_round(effects, t, wt, disp, W, H, c["type"] == "group", self.frame)
         frame = self.frame
         if room:
             self.frame = framed_in(frame, W, H, room)

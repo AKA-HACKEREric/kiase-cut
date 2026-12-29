@@ -108,6 +108,33 @@ class OffPictureTests(unittest.TestCase):
     def test_the_canvas_drawn_with_a_margin(self):
         self.same_as_flipped(lambda: self.group(self.arcs(scale=2.0), rotation=30.0), margin=0.2)
 
+    def test_a_part_of_the_canvas_is_that_part_of_the_whole(self):
+        """The preview zoomed in draws only a part: it is what the export has there."""
+        for name in ("mirror", "kaleidoscope"):
+            g = self.group(self.arcs(scale=1.6), rotation=30.0)
+            g["effects"] = [{"id": "e", "filter": "builtin:" + name, "params": {}}]
+            for r in [render.Renderer()] + ([glrender.GLRenderer()] if HAVE_GL else []):
+                whole = pixels(r.render(self.view(g), 0, W, H))
+                for x, y in ((0, 0), (1, 1)):
+                    with self.subTest(name, renderer=type(r).__name__, x=x):
+                        part = pixels(r.render(self.view(g), 0, W, H, region=(x / 2, y / 2, (x + 1) / 2, (y + 1) / 2)))
+                        there = whole[y * H // 2:(y + 1) * H // 2, x * W // 2:(x + 1) * W // 2]
+                        self.assertEqual(part.shape, there.shape)
+                        self.assertLess((np.abs(part - there).max(axis=2) > 90).mean(), 0.01)
+
+    def test_more_than_there_is_room_for_comes_and_goes_little_by_little(self):
+        """A group that moves off: the room does not go all at once."""
+        both = flip(params={"flip_x": True, "flip_y": True})
+        was = None
+        for i in range(200):
+            wt = QTransform().translate(W / 2 + i * 2, H / 2 + i).rotate(10)
+            room = render.room_round([both], 0, wt, (W, H), W, H, True) or (0, 0, 0, 0)
+            size = (W + room[0] + room[2]) * (H + room[1] + room[3])
+            self.assertLessEqual(size, render.ROOM * W * H)
+            if was is not None:
+                self.assertGreater(size, was * 0.85, i)
+            was = size
+
     def test_an_effect_inside_keeps_its_frame(self):
         """What a clip in the group is drawn with does not change with the room its group is given."""
         def make():
@@ -130,7 +157,7 @@ class OffPictureTests(unittest.TestCase):
     def test_what_was_dropped_is_freed_past_what_was_released(self):
         """fx.sweep went no further than the first object already released: the rest stayed on the card, more with each frame."""
         ctx = fx.Engine().ctx
-        if not hasattr(ctx, "_objects"):
+        if not hasattr(ctx, "objects"):
             self.skipTest("not moderngl")
         with ctx:
             fx.sweep(ctx)
@@ -140,9 +167,9 @@ class OffPictureTests(unittest.TestCase):
                     tex.release()
                 del tex
             gc.collect()
-            self.assertGreaterEqual(len(ctx._objects), 2)
+            self.assertGreaterEqual(len(ctx.objects), 2)
             fx.sweep(ctx)
-            self.assertEqual(len(ctx._objects), 0)
+            self.assertEqual(len(ctx.objects), 0)
 
     def test_after_a_node_graph(self):
         """A node graph before the flip works on the bigger picture the same."""
