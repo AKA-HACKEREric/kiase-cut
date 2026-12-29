@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import threading
+import traceback
 import unittest
 import wave
 from unittest import mock
@@ -131,7 +132,13 @@ class WindowTest(unittest.TestCase):
         out += [t.name for t in threading.enumerate() if not t.name.startswith(self.ON)]
         return out + ["a process" for p in win.findChildren(QProcess) if p.state() != QProcess.NotRunning]
 
-    def quiet(self, win):
+    def where_they_are(self):
+        """The stack of every thread that does not stay (ON)."""
+        now = sys._current_frames()
+        return "\n".join(f"{t.name}:\n{''.join(traceback.format_stack(now[t.ident]))}" for t in threading.enumerate()
+                         if t.ident in now and not t.name.startswith(self.ON))
+
+    def quiet(self, win, after=()):
         """All that was begun is done, and so is what came of it. (A new thread of the program that never ends is told by its name here: it
         goes into ON when it writes nothing.)"""
         worker = win.player.worker
@@ -140,7 +147,8 @@ class WindowTest(unittest.TestCase):
             if win.sound_meter.timer.isActive():         # (it waits for the edits to rest)
                 win.sound_meter.timer.stop()
                 win.sound_meter.look()
-            self.assertTrue(until(lambda: not self.under_way(win)), self.under_way(win))
+            if not until(lambda: not self.under_way(win)):
+                self.fail(f"{self.under_way(win)} did not end {after}\n{self.where_they_are()}")
             for n in range(2):                           # (the player has done all it was given before: what it is given with the first of
                 done = threading.Event()                 #  these it does after it, and before the second)
                 worker.queue_side(("test", n), lambda _renderer, done=done: done.set())

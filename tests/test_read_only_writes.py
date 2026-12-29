@@ -339,7 +339,7 @@ class WriteTests(WindowTest):
                 fn()
             except Gone as exc:
                 raise Gone(*of, *exc.args, "in the library:", self.media(win)) from exc
-        self.quiet(win)                                                        # (what it began on a thread writes too)
+        self.quiet(win, of)                                                    # (what it began on a thread writes too)
 
     def tried(self, win, what):
         """-> [(where, words, what was written)] of those that wrote something or changed what is open."""
