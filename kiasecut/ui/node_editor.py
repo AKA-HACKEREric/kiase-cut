@@ -370,7 +370,7 @@ class NodeEditor(QWidget):
         """The picker's list again when what the Add menu offers changed (a path graph's nodes, the project's VFX Nodes, the user's effects, the language)."""
         if not self.picker.isVisible():
             return
-        sig = (ng.is_path_graph(self.graph), ng.is_words_graph(self.graph), tuple(sorted((v, m.get("name")) for v, m in self.vfx_trees.items())), tuple(self.user_filters), i18n.language(),
+        sig = (ng.is_path_graph(self.graph), ng.is_words_graph(self.graph), tuple(self._groups_here()), tuple(self.user_filters), i18n.language(),
                self.in_transition)
         if sig == self._picker_sig:
             return
@@ -379,6 +379,11 @@ class NodeEditor(QWidget):
         self.picker.fill(box)
         menu.deleteLater()
 
+    def _groups_here(self):
+        """[(name, id)] of the project's VFX Nodes of the group kind that work in the graph shown."""
+        return sorted((m["name"], vid) for vid, m in self.vfx_trees.items()
+                      if vfxtree.is_tree(m) and vfxtree.works_in({"vfx_nodes": self.vfx_trees}, vid, self.graph))
+
     def node_of_fx(self, payload):
         """The node a drag of the effects' format (FX_MIME) becomes in this graph, or None: a filter of the VFX tab (its
         settings too when it is an effect dragged off a clip), or a VFX Node of the group kind."""
@@ -386,7 +391,7 @@ class NodeEditor(QWidget):
             if payload.startswith('{"vfx"'):
                 vid = json.loads(payload)["vfx"]
                 m = self.vfx_trees.get(vid)
-                return {"type": ng.GROUP, "vfx": vid} if m is not None and vfxtree.is_tree(m) else None
+                return {"type": ng.GROUP, "vfx": vid} if vfxtree.is_tree(m) and vfxtree.works_in({"vfx_nodes": self.vfx_trees}, vid, self.graph) else None
             if payload.startswith("{"):
                 d = json.loads(payload)
                 ref, values = d["effect"]["filter"], dict(d["effect"].get("params") or {})
@@ -2146,8 +2151,19 @@ class NodeEditor(QWidget):
             if canvas:
                 groups.append(menu.addSeparator())
                 groups.append(shortcuts.hint(menu.addAction(tr("匯出節點圖…"), self.exportRequested.emit), "file.export_nodes"))
+
+        def group_items():
+            groups_of = self._groups_here()
+            if groups_of:                                 # (the project's VFX Nodes of the group kind: one more user of one)
+                vmenu = menu.addMenu(tr("VFX Node"))
+                groups.append(vmenu.menuAction())
+                for name, vid in groups_of:
+                    node = {"type": ng.GROUP, "vfx": vid}
+                    vmenu.addAction(name, lambda _=False, n=node: ask(n))
+                    entries.add(tr("VFX Node"), name, node, also=("VFX Node", name))
         if ng.is_path_graph(self.graph):                  # (a 路徑效果: only the nodes that work on outlines)
             fill(menu, nodemenu.PATH_ROOT, "", True)
+            group_items()
             export_item()
             return menu, box
         if ng.is_words_graph(self.graph):                 # (a text's: what gives and takes words and numbers)
@@ -2177,14 +2193,7 @@ class NodeEditor(QWidget):
                 said = ng.short_name(fx.words(fx.get(ref), fx.get(ref).name))
                 sub.addAction(said, lambda _=False, n=node: ask(n))
                 entries.add(tr("KiaseCut 效果") + " ▸ " + tr(cat, "filter"), said, node, also=("KiaseCut 效果 ▸ " + cat, name))
-        groups_of = [(m["name"], vid) for vid, m in self.vfx_trees.items() if vfxtree.is_tree(m)]
-        if groups_of:                                     # (the project's VFX Nodes of the group kind: one more user of one)
-            vmenu = menu.addMenu(tr("VFX Node"))
-            groups.append(vmenu.menuAction())
-            for name, vid in sorted(groups_of):
-                node = {"type": ng.GROUP, "vfx": vid}
-                vmenu.addAction(name, lambda _=False, n=node: ask(n))
-                entries.add(tr("VFX Node"), name, node, also=("VFX Node", name))
+        group_items()
         if self.user_filters:
             mine = menu.addMenu(tr("我的效果（Library）"))
             groups.append(mine.menuAction())

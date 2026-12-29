@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from kiasecut import assets, edit, fx, nodegraph as ng, project, render, userlib, vfxtree  # noqa: E402
 from kiasecut.ui.effects_panel import EffectsPanel  # noqa: E402
+from kiasecut.ui.node_editor import NodeEditor  # noqa: E402
 from kiasecut.ui.vfxnodes import VfxNodePanel  # noqa: E402
 from test_page_panels import DRAW, EDIT, WindowTest, run_for, setUpModule, tearDownModule  # noqa: E402,F401
 
@@ -369,6 +370,32 @@ class EffectsPanelTests(unittest.TestCase):
         panel.show_clips([edit.find(p, "s2")[1]], 0, 30)
         self.assertIn("expose.radius", rows())
         self.assertNotIn("expose.amplitude", rows())
+
+
+class NodeMenuTests(unittest.TestCase):
+    def offered(self, p, cid):
+        ed = NodeEditor()
+        self.addCleanup(ed.deleteLater)
+        ed.vfx_trees = p["vfx_nodes"]
+        ed.show_clip(edit.find(p, cid)[1], fx_of(p, cid)["id"])
+        menu, box = ed._add_menu_build(lambda node: None)
+        sub = next((a.menu() for a in menu.actions() if a.menu() and a.text() == "VFX Node"), None)
+        menu_names = [a.text() for a in sub.actions()] if sub else []
+        drops = [m["name"] for v, m in p["vfx_nodes"].items() if ed.node_of_fx(json.dumps({"vfx": v}))]
+        self.assertEqual(sorted(drops), sorted(menu_names))              # (dragged in: the same ones)
+        return menu_names
+
+    def test_a_graph_is_offered_the_groups_that_work_in_it(self):
+        p, h, vid = shared()
+        e = fx_of(p, "s1")
+        [w] = [i for i, n in e["graph"]["nodes"].items() if ng.is_vecop(n)]
+        edit.group_graph_nodes(p, "s1", e["id"], [w], "波組")
+        e = edit.add_effect(p, "photo", fx.GRAPH)
+        for ref, name in (("builtin:blur", "糊"), ("builtin:nodes/math", "算")):
+            n = edit.add_graph_node(p, "photo", e["id"], {"type": ng.FILTER, "ref": ref})
+            edit.group_graph_nodes(p, "photo", e["id"], [n], name)
+        self.assertEqual(sorted(self.offered(p, "photo")), sorted(["波組", "糊", "算"]))
+        self.assertEqual(sorted(self.offered(p, "s1")), sorted(["波組", "算"]))
 
 
 class InTheWindow(WindowTest):
