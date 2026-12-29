@@ -5,15 +5,19 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tests  # noqa: E402,F401  (a home of its own: tests/apart.py)
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 from kiasecut import assets, edit, fx, nodegraph as ng, project, render, userlib, vfxtree  # noqa: E402
+from kiasecut.ui.effects_panel import EffectsPanel  # noqa: E402
+from kiasecut.ui.vfxnodes import VfxNodePanel  # noqa: E402
+from test_page_panels import DRAW, EDIT, WindowTest, run_for, setUpModule, tearDownModule  # noqa: E402,F401
 
 APP = QApplication.instance() or QApplication([])
 S = 1_000_000
@@ -238,6 +242,261 @@ class Groups(unittest.TestCase):
         q = project.normalize(stored)
         self.assertTrue(vfxtree.is_path(q["vfx_nodes"][tree]))
         self.assertFalse(vfxtree.is_path(q["vfx_nodes"][math]))
+
+
+def texts(panel):
+    """What the list shows: [name, ...], what is in a folder as [folder, [what is in it]]."""
+    def of(it):
+        inside = [of(it.child(i)) for i in range(it.childCount())]
+        return [it.text(0), inside] if inside else it.text(0)
+    return [of(panel.list.topLevelItem(i)) for i in range(panel.list.topLevelItemCount())]
+
+
+class ListTests(unittest.TestCase):
+    def test_a_tab_for_each_kind(self):
+        p, h, vid = shared()
+        edit.new_vfx_node(p, "光")
+        panel = VfxNodePanel()
+        panel.set_project(p, project.vfx_uses(p))
+        self.assertEqual([b.text() for b in panel.tabs.buttons.values()], ["視覺", "路徑"])
+        self.assertEqual(texts(panel), ["光  ×0"])
+        panel.tabs.buttons["path"].click()
+        self.assertEqual(texts(panel), ["波  ×2"])
+        self.assertNotIn("效果片段", panel.list.topLevelItem(0).toolTip(0))
+
+    def test_the_tab_is_remembered(self):
+        kept = {}
+        store = (kept.get, kept.__setitem__)
+        VfxNodePanel(store).tabs.buttons["path"].click()
+        self.assertEqual(VfxNodePanel(store).tabs.current, "path")
+        kept["vfx_kind"] = "gone"
+        self.assertEqual(VfxNodePanel(store).tabs.current, "visual")
+
+    def test_a_folder_is_on_the_tab_of_what_it_holds_and_an_empty_one_on_both(self):
+        p, h, vid = shared()
+        light = edit.new_vfx_node(p, "光")
+        lines, lights, both, empty = (edit.add_vfx_folder(p, n) for n in ("a線", "b光", "c都有", "d空"))
+        deep = edit.add_vfx_folder(p, "深", both)
+        edit.add_vfx_folder(p, "裡面空", lights)
+        edit.move_to_vfx_folder(p, vid, lines)
+        edit.move_to_vfx_folder(p, light, lights)
+        edit.move_to_vfx_folder(p, edit.duplicate_vfx_node(p, vid), deep)
+        edit.move_to_vfx_folder(p, edit.duplicate_vfx_node(p, light), both)
+        panel = VfxNodePanel()
+        panel.set_project(p, project.vfx_uses(p))
+        self.assertEqual(texts(panel), [["📁 b光", ["📁 裡面空", "光  ×0"]], ["📁 c都有", ["光 副本  ×0"]], "📁 d空"])
+        panel.show_kind("path")
+        self.assertEqual(texts(panel), [["📁 a線", ["波  ×2"]], ["📁 c都有", [["📁 深", ["波 副本  ×0"]]]], "📁 d空"])
+
+    def test_folders_stay_open_over_a_look_at_the_other_tab(self):
+        p, h, vid = shared()
+        f = edit.add_vfx_folder(p, "線")
+        edit.move_to_vfx_folder(p, vid, f)
+        panel = VfxNodePanel()
+        panel.set_project(p, {})
+        panel.show_kind("path")
+        panel.list.topLevelItem(0).setExpanded(True)
+        panel.show_kind("visual")
+        self.assertEqual(texts(panel), [])
+        panel.show_kind("path")
+        self.assertTrue(panel.list.topLevelItem(0).isExpanded())
+
+
+def submenu(panel, start):
+    panel._fill_menu()
+    return next(a.menu() for a in panel.add_btn.menu().actions() if a.menu() and a.text().startswith(start))
+
+
+class EffectsPanelTests(unittest.TestCase):
+    def panel(self, p, cid="s1"):
+        panel = EffectsPanel()
+        panel.set_vfx_nodes([(v, m["name"]) for v, m in p["vfx_nodes"].items()], {v for v, m in p["vfx_nodes"].items() if vfxtree.is_path(m)})
+        panel.show_clips([edit.find(p, cid)[1]], 0, 30)
+        return panel
+
+    def test_each_tab_offers_the_vfx_nodes_of_its_kind(self):
+        p, h, vid = shared()
+        light = edit.new_vfx_node(p, "光")
+        panel = self.panel(p)
+        got = []
+        panel.vfxRequested.connect(lambda ids, v: got.append((ids, v)))
+        panel.pathVfxRequested.connect(lambda ids: got.append((ids, "new path")))
+        sub = submenu(panel, "節點效果")
+        self.assertEqual([a.text() for a in sub.actions() if a.text()], ["新增 VFX Node", "光"])
+        sub.actions()[-1].trigger()
+        panel._set_category("path")
+        sub = submenu(panel, "路徑效果")
+        self.assertEqual([a.text() for a in sub.actions() if a.text()], ["新增 VFX Node", "波"])
+        sub.actions()[-1].trigger()
+        sub.actions()[0].trigger()
+        self.assertEqual(got, [(["s1"], light), (["s1"], vid), (["s1"], "new path")])
+
+    def test_only_path_ones_leave_the_visual_menu_as_without_any(self):
+        p, h, vid = shared()
+        panel = self.panel(p)
+        panel._fill_menu()
+        self.assertIsNone(next(a for a in panel.add_btn.menu().actions() if a.text().startswith("節點效果")).menu())
+
+    def buttons(self, panel):
+        return [b.text() for b in panel.boxes[0].findChildren(QPushButton)]
+
+    def test_the_card_can_be_kept_as_a_vfx_node_and_then_says_which_it_is(self):
+        p = make()
+        h = edit.History(p)
+        e = h.do("add", edit.add_effect, "s1", WAVE)
+        panel = self.panel(p)
+        panel._set_category("path")
+        self.assertIn("存成 VFX Node…", self.buttons(panel))
+        got = []
+        panel.vfxSaveRequested.connect(got.append)
+        next(b for b in panel.boxes[0].findChildren(QPushButton) if b.text() == "存成 VFX Node…").click()
+        self.assertEqual(got, [e["id"]])
+        vid = h.do("share", edit.vfx_from_effect, "s1", e["id"], "波")
+        panel.set_vfx_nodes([(vid, "波")], {vid})
+        panel.show_clips([edit.find(p, "s1")[1]], 0, 30)
+        self.assertNotIn("存成 VFX Node…", self.buttons(panel))
+        self.assertEqual(panel.widgets[("on", e["id"])].text(), "路徑效果：波")
+
+    def test_the_rows_follow_the_shared_graph(self):
+        """Another clip whose path effect is another graph, or a parameter more in the one shared: other rows."""
+        p, h, vid = shared()
+        h.do("other", edit.remove_effect, "s2", fx_of(p, "s2")["id"])
+        h.do("other", edit.add_effect, "s2", fx.PATHFX + ":round")
+        panel = self.panel(p)
+        panel._set_category("path")
+        rows = lambda: {k[1] for k in panel.widgets if isinstance(k, tuple) and str(k[1]).startswith("expose.")}
+        self.assertIn("expose.amplitude", rows())
+        panel.show_clips([edit.find(p, "s2")[1]], 0, 30)
+        self.assertIn("expose.radius", rows())
+        self.assertNotIn("expose.amplitude", rows())
+
+
+class InTheWindow(WindowTest):
+    def open(self):
+        w = self.window(make())
+        self.shown = []
+        bar = w.statusBar()
+        bar.messageChanged.connect(self.shown.append)
+        self.addCleanup(bar.messageChanged.disconnect, self.shown.append)
+        return w
+
+    def select(self, w, *ids):
+        w.timeline.set_selection(set(ids), ids[0])
+        run_for()
+
+    def named(self, name):
+        return mock.patch("PySide6.QtWidgets.QInputDialog.getText", return_value=(name, True))
+
+    def effects(self, w, cid):
+        return edit.find(w.proj, cid)[1].get("effects") or []
+
+    def node(self, w):
+        """A path VFX Node made of the first shape's effect, as its card does it."""
+        self.select(w, "s1")
+        w.add_effects_to(["s1"], [WAVE])
+        with self.named("波"):
+            w.effects.vfxSaveRequested.emit(self.effects(w, "s1")[0]["id"])
+        [vid] = w.proj["vfx_nodes"]
+        return vid
+
+    WHY = "路徑效果只能用在形狀、文字和 SVG 圖片上"
+
+    def test_saved_from_the_card_listed_and_used_by_another(self):
+        w = self.open()
+        vid = self.node(w)
+        w.vfxnodes.tabs.buttons["path"].click()
+        self.assertEqual(texts(w.vfxnodes), ["波  ×1"])
+        w.on_filter_dropped(json.dumps({"vfx": vid}), "s2", "", 0)
+        self.assertEqual(texts(w.vfxnodes), ["波  ×2"])
+        self.assertIs(self.effects(w, "s1")[0]["graph"], self.effects(w, "s2")[0]["graph"])
+        w.do_undo()
+        self.assertEqual(texts(w.vfxnodes), ["波  ×1"])
+        w.do_redo()
+        self.assertEqual(texts(w.vfxnodes), ["波  ×2"])
+        self.assertIs(self.effects(w, "s1")[0]["graph"], self.effects(w, "s2")[0]["graph"])
+        w.vfxnodes.list.itemDoubleClicked.emit(w.vfxnodes.list.topLevelItem(0), 0)
+        self.assertEqual(w.timeline.selected_id, "s1")
+        self.assertEqual(w.nodes.tab_key, "vfx:" + vid)
+        self.assertTrue(ng.is_path_graph(w.nodes.graph))
+
+    def test_the_effects_panel_shows_what_was_added(self):
+        w = self.open()
+        vid = self.node(w)
+        self.select(w, "s2")
+        w.effects._set_category("visual")
+        w.apply_vfx_to_selected(vid)
+        self.assertEqual(w.effects.category, "path")
+        self.assertEqual(len(w.effects.boxes), 1)
+
+    def test_two_that_share_one_show_their_graph(self):
+        w = self.open()
+        vid = self.node(w)
+        w.add_vfx_to(["s2"], vid)
+        self.select(w, "s1", "s2")
+        self.assertEqual(w.node_clip(), "s1")
+
+    def test_a_photo_a_video_and_an_empty_place_say_why_not(self):
+        w = self.open()
+        vid = self.node(w)
+        before = json.loads(project.dumps(w.proj))
+        for cid in ("photo", "video", ""):
+            w.statusBar().clearMessage()
+            self.shown.clear()
+            w.on_filter_dropped(json.dumps({"vfx": vid}), cid, "", 0)
+            self.assertIn(self.WHY, self.shown, cid)
+        self.assertEqual(json.loads(project.dumps(w.proj)), before)
+
+    def test_of_several_those_that_can_get_it_and_the_rest_are_told(self):
+        w = self.open()
+        vid = self.node(w)
+        self.select(w, "s2", "photo", "video")
+        self.shown.clear()
+        w.vfxnodes.applyRequested.emit(vid)
+        self.assertEqual([len(self.effects(w, c)) for c in ("s2", "photo", "video")], [1, 0, 0])
+        self.assertIn(self.WHY + "：另外 2 個片段沒有加上", self.shown)
+
+    def test_a_new_one_from_the_menu(self):
+        w = self.open()
+        self.select(w, "s1", "s2")
+        w.panels.show("effects")
+        run_for()
+        w.effects._set_category("path")
+        with self.named("新"):
+            submenu(w.effects, "路徑效果").actions()[0].trigger()
+        [(vid, m)] = w.proj["vfx_nodes"].items()
+        self.assertTrue(vfxtree.is_path(m))
+        self.assertEqual([self.effects(w, c)[0]["vfx"] for c in ("s1", "s2")], [vid, vid])
+
+    def test_to_the_library_and_back(self):
+        w = self.open()
+        vid = self.node(w)
+        kept = []
+        with self.named("波"), mock.patch.object(userlib, "save_preset", side_effect=lambda f, n, effects, root=None: kept.append(real(f, n, effects, root))):
+            w.save_vfx_to_library(vid)
+        w.vfxnodes.show_kind("visual")
+        w._import_vfx({"name": os.path.basename(kept[0]), "path": kept[0]})
+        new = next(v for v in w.proj["vfx_nodes"] if v != vid)
+        self.assertEqual(w.proj["vfx_nodes"][new]["graph"], w.proj["vfx_nodes"][vid]["graph"])
+        self.assertEqual(w.vfxnodes.tabs.current, "path")
+
+    def test_a_page_to_look_at_only_changes_nothing(self):
+        w = self.open()
+        vid = self.node(w)
+        w.set_page(DRAW)
+        self.assertTrue(w.page_rules.protects())
+        before = json.loads(project.dumps(w.proj))
+        with mock.patch("PySide6.QtWidgets.QInputDialog.getText", side_effect=AssertionError("a name was asked for")):
+            w.path_vfx.add_new(["s2"])
+        w.add_vfx_to(["s2"], vid)
+        w.add_vfx_to(["photo"], vid)
+        w.add_vfx_filter_clip(vid)
+        with self.named("別的"):
+            w.save_effect_as_vfx(self.effects(w, "s1")[0]["id"])
+        self.assertEqual(json.loads(project.dumps(w.proj)), before)
+        w.set_page(EDIT)
+
+
+real = userlib.save_preset
 
 
 if __name__ == "__main__":

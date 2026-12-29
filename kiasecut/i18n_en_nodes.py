@@ -1040,6 +1040,7 @@ TEXTS = {
         "Brings a node effect from the Library's effect presets into this project as a VFX Node",
     "{n} 個片段在用；按兩下選取第一個來編輯": "Used by {n} clips; double-click to select the first and edit it",
     "還沒有片段在用": "No clip uses it yet",
+    "；拖到片段上套用": "; drag onto a clip to apply it",
     "；拖到片段上套用，拖到時間軸空的地方會變成效果片段": "; drag onto a clip to apply it, or onto empty timeline for an effect clip",
     "選取第一個使用它的片段": "Select the first clip using it",
     "重新命名": "Rename",

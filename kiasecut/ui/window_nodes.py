@@ -61,7 +61,7 @@ class NodesWindow:
 
     def add_vfx_filter_clip(self, vid, track_id="", start_us=None):
         """A VFX Node dropped on an empty place: a filter clip that uses it."""
-        if not self.proj:
+        if not self.proj or self.path_vfx.refuses_empty(vid):
             return
         start = self.edge_us() if start_us is None else start_us
         self.apply_root("新增效果片段", lambda root: edit.add_vfx_filter_clip(
@@ -86,8 +86,8 @@ class NodesWindow:
         if cid not in ids:                                   # (a selected layer inside a group is not on the level's rows:
             ids = [cid]                                      # dropping on it must not do nothing)
         if vid:
-            self.add_vfx_to(ids, vid)
-            self.panels.show("effects")
+            if self.add_vfx_to(ids, vid) is not False:
+                self.panels.show("effects")
             return
         self.apply("複製效果" if effect else "新增效果", lambda lvl: [edit.put_effect(lvl, k, effect or ref) for k in ids])
         self.panels.show("effects")
@@ -213,9 +213,11 @@ class NodesWindow:
 
     # -- VFX Nodes (project.py _share_vfx): node effects many clips share ----------------------------------
     def add_vfx_to(self, ids, vid):
-        """新增效果 > 節點效果 on clips ids: a use of VFX Node vid, or ("" ) of a new blank one, named first."""
+        """新增效果 > 節點效果 on clips ids: a use of VFX Node vid, or ("" ) of a new blank one, named first. False: none of them takes it."""
         if not self.proj:
             return
+        if self.path_vfx.owns(vid):
+            return self.path_vfx.add(ids, vid)
         name = None
         if not vid:
             name, ok = QInputDialog.getText(self, tr("新增 VFX Node"), tr("名稱"),
@@ -293,8 +295,8 @@ class NodesWindow:
         if not ids:
             self.statusBar().showMessage(tr("先在時間軸選一個畫面片段（圖片、影片、文字、複合片段）"), 4000)
             return
-        self.add_vfx_to(ids, vid)
-        self.panels.show("effects")
+        if self.add_vfx_to(ids, vid) is not False:
+            self.panels.show("effects")
 
     def select_vfx_use(self, vid):
         """Select the first clip that uses VFX Node vid, and open the node editor on it."""
@@ -366,12 +368,8 @@ class NodesWindow:
             self.apply_root("刪除 VFX Node", edit.delete_vfx_node, vid)
 
     def vfx_effect(self, vid):
-        """VFX Node vid as an effect (what a 效果預設 file keeps): its graph, sources and the values uses start at."""
-        m = self.proj["vfx_nodes"][vid]
-        e = fx.new_effect(fx.GRAPH, "")
-        e.update(graph=m["graph"], sources=m.get("sources") or {})
-        e["params"].update(m.get("params") or {})
-        return e
+        """VFX Node vid as an effect (what a 效果預設 file keeps)."""
+        return edit.vfx_as_effect(self.proj, vid)
 
     def save_vfx_to_library(self, vid):
         m = (self.proj.get("vfx_nodes") or {}).get(vid)
@@ -379,7 +377,7 @@ class NodesWindow:
             self.save_effect_preset("", [self.vfx_effect(vid)], m["name"])
 
     def import_vfx_from_library(self):
-        """從 Library 匯入: a node effect of a 效果預設 file becomes a VFX Node of the project."""
+        """從 Library 匯入: a node effect or a 路徑效果 of a 效果預設 file becomes a VFX Node of the project."""
         if not self.ulib or not self.proj:
             self.statusBar().showMessage(tr("先開啟專案，Library 才找得到"), 5000)
             return
@@ -394,12 +392,12 @@ class NodesWindow:
 
     def _import_vfx(self, it):
         try:
-            nodes = [e for e in userlib.load_preset(it["path"]) if e.get("filter") == fx.GRAPH]
+            nodes = [e for e in userlib.load_preset(it["path"]) if e.get("filter") in fx.GRAPHS]
         except (OSError, ValueError) as exc:
             self.statusBar().showMessage(tr("讀不到效果預設：{exc}").format(exc=exc), 5000)
             return
         if not nodes:
-            self.statusBar().showMessage(tr("這個預設裡沒有節點效果"), 4000)
+            self.statusBar().showMessage(tr("這個預設裡沒有節點效果或路徑效果"), 4000)
             return
         base = os.path.splitext(it["name"])[0]
 
@@ -407,6 +405,7 @@ class NodesWindow:
             for i, e in enumerate(nodes):
                 edit.new_vfx_node(root, base if len(nodes) == 1 else f"{base} {i + 1}", e["graph"], e.get("sources") or {}, e["params"])
         self.apply_root("從 Library 匯入 VFX Node", fn)
+        self.vfxnodes.show_kind("path" if nodes[-1]["filter"] == fx.PATHFX else "visual")
         self.panels.show("vfx")
         self.browsers["vfx"].set_source("project")
 

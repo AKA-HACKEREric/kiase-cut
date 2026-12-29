@@ -1,4 +1,4 @@
-"""The VFX Node panel: the project's shared node effects (project.py _share_vfx). Many clips can use one VFX Node - one node
+"""The VFX Node panel: the project's shared node effects (project.py _share_vfx), the picture ones and the 路徑效果 on a tab each. Many clips can use one VFX Node - one node
 graph, so editing it in the node editor changes every use, while each clip keeps its own parameter values. The list says how
 many clips use each; right-click (or the buttons) to apply one to the selected clips, rename, copy, keep it in the user's Library
 (a 效果預設 file with the node effect) or delete it (the clips keep the effect as a copy of their own).
@@ -8,11 +8,12 @@ import json
 from PySide6.QtCore import QMimeData, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
-from .. import edit, shortcuts
+from .. import edit, shortcuts, vfxtree
 from ..i18n import N_, tr
 from . import inplace
 from .dupkey import DuplicateKey
 from .menukeys import Menu
+from .segtabs import SegTabs
 
 FX_MIME = "application/x-kiasecut-fx"                # (as vfx_panel: the effects drag format - here carrying {"vfx": id})
 
@@ -87,6 +88,30 @@ class VfxNodeList(QTreeWidget):
         e.ignore()
 
 
+KINDS = (("visual", N_("視覺")), ("path", N_("路徑")))      # (as the effects panel's)
+
+
+def kind_of(m):
+    """The tab VFX Node m is on."""
+    return "path" if vfxtree.is_path(m) else "visual"
+
+
+def folders_shown(proj, kind):
+    """The ids of the folders the tab `kind` lists: those with a VFX Node of that kind somewhere inside, and those with none of either
+    kind - unless they are in a folder that is not listed."""
+    folders = {f["id"]: f for f in proj.get("vfx_folders") or []}
+    kinds = {fid: set() for fid in folders}
+    for m in (proj.get("vfx_nodes") or {}).values():
+        if m.get("folder") in kinds:
+            kinds[m["folder"]].add(kind_of(m))
+    within = {fid: set().union(*(kinds[f] for f in edit.vfx_folder_below(proj, fid) if f in kinds)) for fid in folders}
+
+    def listed(fid, seen=()):
+        up = folders[fid].get("parent")
+        return kind in within[fid] or not within[fid] and (up not in folders or up in seen or listed(up, seen + (fid,)))
+    return {fid for fid in folders if listed(fid)}
+
+
 class VfxNodePanel(QWidget):
     applyRequested = Signal(str)                 # VFX Node id: put a use of it on the selected clips
     selectRequested = Signal(str)                # id: select the first clip that uses it (to edit it in the node editor)
@@ -100,10 +125,16 @@ class VfxNodePanel(QWidget):
     folderRenameRequested = Signal(str)
     folderDeleteRequested = Signal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, store=None, parent=None):
         super().__init__(parent)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
+        self.store = store                       # (get(name, default), set(name, value)) to remember the tab, as the browsers' source
+        self.tabs = SegTabs([(k, tr(name)) for k, name in KINDS], store[0]("vfx_kind", "visual") if store else None)
+        self.tabs.changed.connect(self.show_kind)
+        lay.addWidget(self.tabs)
+        self.uses = {}
+        self.open = set()                        # the ids of the folders that are open, on either tab
         self.list = VfxNodeList()
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._menu)
@@ -123,6 +154,13 @@ class VfxNodePanel(QWidget):
         row.addWidget(lib)
         lay.addLayout(row)
 
+    def show_kind(self, kind):
+        """The tab of the picture VFX Nodes ("visual") or of the 路徑效果 ("path")."""
+        self.tabs.set_current(kind)
+        if self.store:
+            self.store[1]("vfx_kind", kind)
+        self.set_project(self.proj, self.uses)
+
     def current(self):
         """The id of the VFX Node selected (None: nothing, or a folder)."""
         it = self.list.currentItem()
@@ -138,13 +176,17 @@ class VfxNodePanel(QWidget):
         return out
 
     def set_project(self, proj, uses):
-        """Fill the list (uses: project.vfx_uses): the folders, then the VFX Nodes outside them; what was open stays open."""
-        self.proj = proj
+        """Fill the list (uses: project.vfx_uses) with the kind the tab says: the folders, then the VFX Nodes outside them; what was open
+        stays open."""
+        self.proj, self.uses = proj, uses
+        kind = self.tabs.current
         keep = self.list.currentItem().data(0, Qt.UserRole) if self.list.currentItem() else None
-        expanded = {it.data(0, Qt.UserRole)[1] for it in self._items() if it.isExpanded()}
+        for it in self._items():
+            (self.open.add if it.isExpanded() else self.open.discard)(it.data(0, Qt.UserRole)[1])
+        shown = folders_shown(proj, kind) if proj else ()
         self.list.clear()
         folders = {}
-        for f in sorted((proj or {}).get("vfx_folders") or [], key=lambda f: f.get("name") or ""):
+        for f in sorted((f for f in (proj or {}).get("vfx_folders") or [] if f["id"] in shown), key=lambda f: f.get("name") or ""):
             it = QTreeWidgetItem(["📁 " + (f.get("name") or tr("資料夾"))])
             it.setData(0, Qt.UserRole, ("folder", f["id"]))
             it.setToolTip(0, tr("資料夾：把 VFX Node 拖進來整理；按兩下展開"))
@@ -163,13 +205,16 @@ class VfxNodePanel(QWidget):
         for it in [x for x in folders.values() if x.parent() is None and x.treeWidget() is None]:
             self.list.addTopLevelItem(it)
         for vid, m in (proj.get("vfx_nodes") or {}).items() if proj else ():
+            if kind_of(m) != kind:
+                continue
             n = len(uses.get(vid, ()))
             it = QTreeWidgetItem([f"{m['name']}  ×{n}"])
             it.setData(0, Qt.UserRole, ("vfx", vid))
-            it.setToolTip(0, (tr("{n} 個片段在用；按兩下選取第一個來編輯").format(n=n) if n else tr("還沒有片段在用")) + tr("；拖到片段上套用，拖到時間軸空的地方會變成效果片段"))
+            it.setToolTip(0, (tr("{n} 個片段在用；按兩下選取第一個來編輯").format(n=n) if n else tr("還沒有片段在用")) +
+                          (tr("；拖到片段上套用") if kind == "path" else tr("；拖到片段上套用，拖到時間軸空的地方會變成效果片段")))
             (folders.get(m.get("folder")) or self.list.invisibleRootItem()).addChild(it)
         for it in self._items():
-            it.setExpanded(it.data(0, Qt.UserRole)[1] in expanded)       # (once in the tree)
+            it.setExpanded(it.data(0, Qt.UserRole)[1] in self.open)       # (once in the tree)
             if keep and it.data(0, Qt.UserRole) == tuple(keep):
                 self.list.setCurrentItem(it)
 

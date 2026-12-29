@@ -5613,9 +5613,9 @@ def new_vfx_node(proj, name=None, graph=None, sources=None, params=None, path=Fa
     return vid
 
 
-def takes_vfx(proj, c, vid):
-    """Whether clip c can have VFX Node vid: one of 路徑效果 needs an outline to work on, the others only something to see."""
-    return c["type"] in VISUAL and (not vfxtree.is_path(_vfx(proj, vid)) or assets.has_outline(c))
+def takes_path_effect(c):
+    """Whether clip c has the outline a 路徑效果 works on."""
+    return c["type"] in VISUAL and assets.has_outline(c)
 
 
 def only_outlines():
@@ -5641,7 +5641,7 @@ def add_vfx_effect(proj, clip_id, vid, index=None, level=None):
     _, c = find(level or proj, clip_id)
     if c["type"] not in VISUAL:
         raise EditError("filters go on pictures, videos, texts, compound clips and filter clips")
-    if not takes_vfx(proj, c, vid):
+    if vfxtree.is_path(m) and not takes_path_effect(c):
         raise EditError(only_outlines())
     if vfxtree.is_tree(m):                               # (a node group: a node effect that is the input, the group and the output)
         e = _wrap_tree(proj, vid)
