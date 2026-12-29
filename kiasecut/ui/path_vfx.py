@@ -1,5 +1,6 @@
-"""PathVfx: the window's part for the VFX Nodes that are 路徑效果, and for the cards of path effects that are dragged. One works on outlines, so it goes on shapes, texts and SVG pictures only
-(edit.takes_path_effect): what else is selected is left out, and the status bar says so."""
+"""PathVfx: the window's part for the VFX Nodes that are 路徑效果, the cards of path effects that are dragged and the 效果預設 that hold some.
+A 路徑效果 works on outlines, so it goes on shapes, texts and SVG pictures only (edit.takes_path_effect): what else is selected is left
+out, and the status bar says so."""
 from PySide6.QtWidgets import QInputDialog
 
 from .. import edit, fx, vfxtree
@@ -33,6 +34,27 @@ class PathVfx:
     def copy(self, ids, effect):
         """A copy of path effect `effect` (its card was dragged) on those of clips ids that have outlines, as add."""
         return self._add(ids, lambda _root, level, cid: edit.put_effect(level, cid, effect), tr("複製效果"))
+
+    def use_preset(self, ids, effects):
+        """The effects of a 效果預設 on clips ids, one undo step: its 路徑效果 only on those that have outlines. Returns whether there was
+        anything to put on any of them."""
+        w = self.win
+        path = [e for e in effects if e["filter"] == fx.PATHFX]
+        others = [cid for cid in ids if path and not edit.takes_path_effect(edit.find(w.container(), cid)[1])]
+        fits = {cid: [e for e in effects if cid not in others or e["filter"] != fx.PATHFX] for cid in ids}
+        got = [cid for cid in ids if fits[cid]]
+        if not got:
+            if not w.page_rules.refuse():
+                self.say(edit.only_outlines())
+            return False
+        if w.apply(tr("套用效果預設") + many(got), lambda lvl: [edit.put_effect(lvl, cid, e) for cid in got for e in fits[cid]]) is None:
+            return False
+        if len(path) == len(effects):
+            w.effects.show_category("path")
+        if others:
+            self.say(edit.only_outlines() if len(path) < len(effects) else
+                     tr("{why}：另外 {n} 個片段沒有加上").format(why=edit.only_outlines(), n=len(others)))
+        return True
 
     def add_new(self, ids):
         """新增效果 ▸ 新增 VFX Node of the 路徑 tab: a use of a new blank one, named first."""

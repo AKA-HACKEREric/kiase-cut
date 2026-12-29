@@ -159,18 +159,22 @@ class NodesWindow:
             if not ids:
                 self.statusBar().showMessage(tr("先在時間軸選一個畫面片段"), 4000)
                 return
-            self.apply("套用效果預設", lambda lvl: [edit.put_effect(lvl, cid, e) for cid in ids for e in effects])
-            self.panels.show("effects")
+            if self.path_vfx.use_preset(ids, effects):
+                self.panels.show("effects")
+            return
+        visual = [e for e in effects if e["filter"] != fx.PATHFX]
+        if not visual and self.path_vfx.refuses_empty(ref=fx.PATHFX):
             return
         start = self.edge_us() if start_us is None else start_us
 
         def fn(lvl):
-            c = edit.add_filter_clip(lvl, effects[0]["filter"], start, track_id=track_id or None, effect=effects[0],
+            c = edit.add_filter_clip(lvl, visual[0]["filter"], start, track_id=track_id or None, effect=visual[0],
                                      own_track=self.editing_static())
-            for e in effects[1:]:
+            for e in visual[1:]:
                 edit.put_effect(lvl, c["id"], e)
             return c
-        self.apply("新增效果片段", fn, select=lambda c: c["id"])
+        if self.apply("新增效果片段", fn, select=lambda c: c["id"]) is not None and len(visual) < len(effects):
+            self.path_vfx.say(edit.only_outlines())
 
     def save_effect_preset(self, folder, effects=None, default_name=None):
         """存選取片段的效果: the selected clip's effects, as they are, as a 效果預設 in the Library (effects: these

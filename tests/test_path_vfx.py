@@ -591,6 +591,57 @@ class InTheWindow(WindowTest):
         self.assertEqual(w.proj["vfx_nodes"][new]["graph"], w.proj["vfx_nodes"][vid]["graph"])
         self.assertEqual(w.vfxnodes.tabs.current, "path")
 
+    def preset(self, *refs):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        return userlib.save_preset(d, "p", [fx.new_effect(r, "") for r in refs])
+
+    def filters(self, w, cid):
+        return [e["filter"] for e in self.effects(w, cid)]
+
+    def test_a_preset_leaves_its_path_effects_out_where_they_cannot_be(self):
+        w = self.open()
+        mixed, path = self.preset(WAVE, "builtin:invert"), self.preset(WAVE)
+        self.select(w, "photo")
+        w.use_effect_preset(mixed, "", None, clip_ids=True)
+        self.assertEqual(self.filters(w, "photo"), ["builtin:invert"])
+        self.assertIn(self.WHY, self.shown)
+        w.do_undo()
+        self.select(w, "s1", "photo", "video")
+        w.use_effect_preset(mixed, "", None)
+        self.assertEqual([self.filters(w, c) for c in ("s1", "photo", "video")], [[fx.PATHFX, "builtin:invert"], ["builtin:invert"], ["builtin:invert"]])
+        w.do_undo()
+        self.assertEqual([self.filters(w, c) for c in ("s1", "photo", "video")], [[], [], []])        # (one step)
+        self.shown.clear()
+        w.use_effect_preset(path, "", None)
+        self.assertEqual([self.filters(w, c) for c in ("s1", "photo", "video")], [[fx.PATHFX], [], []])
+        self.assertIn(self.WHY + "：另外 2 個片段沒有加上", self.shown)
+        w.statusBar().clearMessage()
+        self.select(w, "s2")
+        self.shown.clear()
+        w.use_effect_preset(mixed, "", None)
+        self.assertEqual(self.filters(w, "s2"), [fx.PATHFX, "builtin:invert"])
+        self.assertFalse([m for m in self.shown if self.WHY in m])
+
+    def test_a_preset_of_path_effects_alone_adds_nothing_there(self):
+        w = self.open()
+        path, mixed = self.preset(WAVE, fx.PATHFX), self.preset(WAVE, "builtin:invert", "builtin:blur")
+        before = json.loads(project.dumps(w.proj))
+        self.select(w, "photo")
+        for use in (lambda: w.use_effect_preset(path, "", None), lambda: w.use_effect_preset(path, "t1", 10 * S),
+                    lambda: w.use_effect_preset(path, "", 0, clip_ids=False), lambda: w.use_preset_on(["photo"], path)):
+            w.statusBar().clearMessage()
+            self.shown.clear()
+            use()
+            self.assertIn(self.WHY, self.shown)
+        self.assertEqual(json.loads(project.dumps(w.proj)), before)
+        w.statusBar().clearMessage()
+        self.shown.clear()
+        w.use_effect_preset(mixed, "", 0, clip_ids=False)
+        [c] = [c for c in project.walk_clips(w.proj["tracks"]) if c["type"] == "filter"]
+        self.assertEqual([e["filter"] for e in c["effects"]], ["builtin:invert", "builtin:blur"])
+        self.assertIn(self.WHY, self.shown)
+
     def test_a_page_to_look_at_only_changes_nothing(self):
         w = self.open()
         vid = self.node(w)
