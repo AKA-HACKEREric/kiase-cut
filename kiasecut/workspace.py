@@ -227,6 +227,11 @@ def browse(folder, root=None):
     return folders, sorted(found, key=lambda p: -os.path.getmtime(p))
 
 
+def has_projects(root):
+    """Whether projects lie in the root folder itself: new ones go beside them, else in its Projects. (Auto-saves are none.)"""
+    return bool(browse(root, root)[1])
+
+
 def find_all(location, depth=4):
     """Every project file under location, into folders of folders (depth levels), newest first
     (the auto-saves and the program's own folders left out)."""

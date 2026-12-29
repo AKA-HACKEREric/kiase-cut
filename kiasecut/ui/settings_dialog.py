@@ -73,6 +73,12 @@ def _form():
     return form
 
 
+def _in_root(root, name=""):
+    """The folder name in the root folder (or that one itself), as it is written in a field."""
+    root = library.slash(root.strip()).rstrip("/")
+    return f"{root}/{name}" if name or not root or root.endswith(":") else root          # (K:/ - K: alone is another folder)
+
+
 def _path_row(dlg, edit, title):
     row = QHBoxLayout()
     browse = QPushButton(tr("瀏覽…"))
@@ -169,10 +175,10 @@ def _folders(dlg):
     init = dlg.init
     form = _form()
     dlg.root = QLineEdit(init["root_dir"])
-    dlg.root_was = init["root_dir"]
     row, _ = _path_row(dlg, dlg.root, tr("選擇 KiaseCut 根資料夾"))
     form.addRow(tr("根資料夾"), row)
     dlg.root.textChanged.connect(dlg._root_changed)
+    dlg.root.editingFinished.connect(dlg._root_settled)
 
     dlg.library = QLineEdit(init["library_dir"])
     row, _ = _path_row(dlg, dlg.library, tr("選擇 Library 資料夾"))
@@ -517,6 +523,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle(tr("設定"))
         self.setMinimumSize(420, 320)
         self.old_library = library_dir
+        self._follows = {}                               # {Library 位置, 新專案預設位置: (what it is back at the applied 根資料夾, what following it wrote last)}
         self._folders_were = {}                          # {根資料夾, Library 位置, 新專案預設位置: what was there before the last 套用}
         self.default_library = default_library
         self.init = {k: v for k, v in locals().items() if k not in ("self", "parent", "__class__")}
@@ -834,22 +841,38 @@ class SettingsDialog(QDialog):
         for box in self.inertia_each.values():
             box.setEnabled(separate)
 
-    @staticmethod
-    def _is_at(field, folder):
-        return library.norm(field.text().strip() or "-") == library.norm(folder)
-
     def _root_changed(self, text):
-        """Fields that were the old root's own places follow it to the new one."""
-        old, new = (library.slash(t.strip().rstrip("/\\")) for t in (self.root_was, text))
-        if old and new:
-            if self._is_at(self.library, old + "/Library"):
-                self.library.setText(new + "/Library")
-            if self._is_at(self.projects, old) or self._is_at(self.projects, old + "/Projects"):
-                if library.norm(new) == library.norm(self.init["root_dir"] or "-"):
-                    self.projects.setText(self.init["project_dir"])              # (changed back)
-                else:                                    # (new projects go in Projects, or beside the root's own: MainWindow.default_location)
-                    self.projects.setText(new if workspace.browse(new, new)[1] else new + "/Projects")
-        self.root_was = text.strip()
+        """Library 位置 and 新專案預設位置 follow 根資料夾 where they are its own (Library; Projects or the folder itself): that of the settings
+        as applied last, whatever is there while a path is being typed."""
+        i = self.keys.index("folders")
+        applied = self._baseline[i][self._fields(i).index(self.root)]
+        if not text.strip():
+            return
+        for field, name in ((self.library, "Library"), (self.projects, "Projects")):
+            now = field.text().strip()
+            if now and self._same(now, _in_root(applied, name)) or now and field is self.projects and self._same(now, applied):
+                back = now
+            elif field in self._follows and self._same(now, self._follows[field][1]):
+                back = self._follows[field][0]
+            else:
+                continue                                 # (a place of the user's own)
+            to = back if self._same(text, applied) else _in_root(text, name)
+            self._follows[field] = back, to
+            field.setText(to)
+
+    def _root_settled(self):
+        """根資料夾 is typed or chosen (not for each letter: it looks on the disk): where projects lie in it and it has no Projects,
+        new ones go beside them, as MainWindow.default_location has it."""
+        text = self.root.text().strip()
+        back, to = self._follows.get(self.projects, ("", ""))
+        if text and to and self._same(self.projects.text(), to) and self._same(to, _in_root(text, "Projects")) \
+                and not os.path.isdir(to) and workspace.has_projects(text):
+            self._follows[self.projects] = back, _in_root(text)
+            self.projects.setText(_in_root(text))
+
+    @staticmethod
+    def _same(a, b):
+        return bool(a.strip() and b.strip()) and os.path.normcase(library.norm(a.strip())) == os.path.normcase(library.norm(b.strip()))
 
     def _reset_questions(self):
         ask.reset()
@@ -868,6 +891,7 @@ class SettingsDialog(QDialog):
         d = QFileDialog.getExistingDirectory(self, title, edit.text() or "")
         if d:
             edit.setText(d.replace("\\", "/"))
+            edit.editingFinished.emit()
 
     def _show_library(self):
         path = self.library.text().strip()

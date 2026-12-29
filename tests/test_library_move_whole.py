@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from kiasecut import fx, library, project, userlib  # noqa: E402
 from kiasecut.librarymove import Clash  # noqa: E402
-from kiasecut.ui import library_move, missing_folder  # noqa: E402
+from kiasecut.ui import library_move, missing_folder, settings_dialog  # noqa: E402
 from kiasecut.ui.main_window import MainWindow  # noqa: E402
 from tests.test_library_clash import link  # noqa: E402
 
@@ -160,29 +160,63 @@ class SettingsTests(Base):
         dlg.root.setText(self.other)
         self.assertEqual(dlg.library.text(), self.new)
 
+    def typed(self, dlg, text):
+        """根資料夾 typed letter by letter over what is there (all of it selected), and left."""
+        for n in range(len(text) + 1):
+            dlg.root.setText(text[:n])
+        dlg.root.editingFinished.emit()
+
     def test_new_projects_go_with_it(self):
         """新專案預設位置, where it was the old root folder's own: Projects in the new one, or where that one's projects are."""
-        lone, full = self.home + "/lone", self.home + "/full"
+        lone, full, both = (f"{self.home}/{name}" for name in ("lone", "full", "both"))
+        self.put(lone + "/auto-save/film.kiasecut.json", "{}")               # (an auto-save is no project of its own)
         self.put(full + "/film/film.kiasecut.json", "{}")
-        self.put(lone + "/auto-save/film.kiasecut.json", "{}")                       # (an auto-save is no project of its own)
+        self.put(both + "/film/film.kiasecut.json", "{}")
+        os.makedirs(both + "/Projects")
 
         def do(dlg):
             for was in (self.root + "/Projects", self.root):
-                for new, want in ((lone, lone + "/Projects"), (full, full), (lone, lone + "/Projects"), (self.root, was)):
+                dlg.projects.setText(was)
+                for new, want in ((lone, "lone/Projects"), (full, "full"), (both, "both/Projects"), (lone + "//", "lone/Projects"), (self.root, None)):
                     with self.subTest(was=was, new=new):
-                        dlg.init["project_dir"] = was
-                        dlg.projects.setText(was)
-                        dlg.root.setText(new)
-                        self.assertEqual(dlg.projects.text(), want)
-                        dlg.root.setText(self.root)
-                        self.assertEqual(dlg.projects.text(), was)
-            for own in (self.home + "/films", self.root + "/Projects/films"):          # (a place of the user's own stays)
-                dlg.projects.setText(own)
-                dlg.root.setText(lone)
-                self.assertEqual(dlg.projects.text(), own)
-                dlg.root.setText(self.root)
+                        self.typed(dlg, new)
+                        self.assertEqual(dlg.projects.text(), f"{self.home}/{want}" if want else was)
+                        self.assertEqual(library.norm(dlg.library.text()), library.norm(new) + "/Library")
+            for own in (self.home + "/films", self.home + "/Projects", self.root + "/Projects/films"):          # (a place of the user's own stays)
+                with self.subTest(own=own):
+                    dlg.projects.setText(own)
+                    self.typed(dlg, lone)
+                    self.assertEqual(dlg.projects.text(), own)
+                    self.typed(dlg, self.root)
             dlg.discard()
         self.with_settings(do)
+
+    def test_new_projects_are_where_the_field_says(self):
+        """... with nothing but auto-saves in the new root folder too; and back at one that was applied, it is that one's."""
+        lone, next_ = self.home + "/lone", self.home + "/next"
+        self.put(lone + "/auto-save/film.kiasecut.json", "{}")
+
+        def do(dlg):
+            dlg.projects.setText(self.home + "/films")
+            dlg.apply()
+            self.over()
+            dlg.projects.setText(self.root)
+            for root in (lone, next_, lone):
+                self.typed(dlg, root)
+                dlg.apply()
+                self.over()
+                self.assertEqual(dlg.projects.text(), root + "/Projects")
+                self.assertEqual(self.win.default_location(), root + "/Projects")
+            dlg.discard()
+        self.with_settings(do)
+
+    def test_the_disk_is_not_read_for_each_letter(self):
+        with mock.patch.object(settings_dialog.workspace, "browse", wraps=settings_dialog.workspace.browse) as read:
+            self.with_settings(lambda dlg: (read.reset_mock(), self.typed(dlg, self.other), self.assertEqual(read.call_count, 1), dlg.discard()))
+
+    def test_a_whole_disk(self):
+        got = [settings_dialog._in_root(root, name) for root in ("K:\\", "K:/", "/") for name in ("Projects", "")]
+        self.assertEqual(got, ["K:/Projects", "K:/", "K:/Projects", "K:/", "/Projects", "/"])
 
     def test_cancelled(self):
         self.answering(False)
