@@ -9,7 +9,6 @@ from .. import assets, edit, fx, library, project, render, textvars, userlib, ve
 from ..i18n import tr
 from ..importers import svg as svgfile
 from . import pentool
-from .window_common import many
 
 
 class PathsWindow:
@@ -288,7 +287,7 @@ class PathsWindow:
         except (OSError, ValueError) as exc:
             self.statusBar().showMessage(tr("讀不到效果預設：{exc}").format(exc=exc), 5000)
             return
-        self.apply(tr("套用效果預設") + many(ids), lambda lvl: [edit.put_effect(lvl, cid, e) for cid in ids for e in effects])
+        self.path_vfx.use_preset(ids, effects)
 
     def save_selected_shape(self, folder):
         """The Library's 存選取的路徑: the selected path clip's drawing, as a 向量圖形."""

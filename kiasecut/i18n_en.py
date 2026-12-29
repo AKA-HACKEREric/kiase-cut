@@ -271,6 +271,7 @@ TEXTS = {
     "搜尋效果…": "Search effects…",
     "沒有符合的項目": "Nothing matches",
     "節點效果（VFX Node）": "Node effect (VFX Node)",
+    "路徑效果（VFX Node）": "Path effect (VFX Node)",
     "節點效果（用節點編輯器組合）": "Node effect (built in the node editor)",
     "其他": "Other",
     "我的效果": "My effects",

@@ -293,7 +293,7 @@ def board_data(root, kid):
     flags = {c["id"]: {f: t[f] for f in FLAGS if t.get(f)} for t in src["tracks"] for c in t["clips"]}
     return {"kid": kid, "name": src.get("name") or "", "size": [src["width"], src["height"]], "x": x, "y": y,
             "keys": {k: json_copy(v) for k, v in src.items() if k not in _OWN_KEYS},
-            "clips": edit.copy_clips(src, [c["id"] for c in order]) if order else None,
+            "clips": edit.copy_clips(src, [c["id"] for c in order], root) if order else None,
             "order": [c["id"] for c in order], "flags": {k: v for k, v in flags.items() if v}}
 
 
@@ -988,7 +988,7 @@ def add_variant(root, kid, name=None):
     order = edit.layers(src)                            # (top first)
     idmap = {}
     if order:
-        made = edit.paste_clips(root, dst, edit.copy_clips(src, [c["id"] for c in order]), 0, own=True)
+        made = edit.paste_clips(root, dst, edit.copy_clips(src, [c["id"] for c in order], root), 0, own=True)
         edit.flatten_static(dst, root["fps"])
         edit.set_layer_order(dst, [c["id"] for c in made])
         a, b = list(project.walk_clips(src["tracks"])), list(project.walk_clips(dst["tracks"]))

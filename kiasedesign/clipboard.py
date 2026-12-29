@@ -16,7 +16,7 @@
 import copy
 import uuid
 
-from kiasecut import assets, autolayout, components, edit, project
+from kiasecut import assets, autolayout, components, edit, project, vfxtree
 from kiasecut.session import copy_through
 
 from . import document, textstyles
@@ -62,7 +62,7 @@ def copy_layers(root, kid, ids, doc=None):
             edit.move_out_of_group(root, src, inside)
         except (edit.EditError, KeyError, ValueError):
             src = lvl
-    clips = edit.copy_clips(src, ids)
+    clips = edit.copy_clips(src, ids, root)
     order = {cid: i for i, cid in enumerate(ids)}
     clips["items"].sort(key=lambda it: order[it["clip"]["id"]])
     x, y = document.origin(root, kid)
@@ -183,7 +183,7 @@ def _own_ids(comp):
 def masters_of(root, payloads):
     """The components the copied clips show (edit.copy_clips payloads: at any depth), the other variants of their sets, and
     every compound those show in turn, as they are stored: {"compounds": {id: compound}, "components": {id: its page's
-    name}, "sets": {set id: the set}} - what bring_masters makes them of in another document. None when they show none."""
+    name}, "sets": {set id: the set}, and the VFX Nodes they use as edit.copy_clips keeps them} - what bring_masters makes them of in another document. None when they show none."""
     comps = root.get("compounds") or {}
     kids = [k for p in payloads for k in p.get("compounds") or () if document.is_component(root, k)]
     if not kids:
@@ -206,7 +206,8 @@ def masters_of(root, payloads):
                     keep(c["compound_id"])
     for k in kids:
         keep(k)
-    return {"compounds": stored, "sets": sets,
+    return {"compounds": stored, "sets": sets, "vfx_of": root,
+            "vfx_nodes": vfxtree.used(root, [], stored.values()),
             "components": {k: (document.component_page(root, k) or {}).get("name") or comps[k].get("name") or ""
                            for k in stored if document.is_component(root, k)}}
 
@@ -224,6 +225,7 @@ def bring_masters(root, payloads, masters, pages=True):
     here = {k: _own_ids(comps[k]) for k in (document.components(root) if pages else
                                             [k for k, v in comps.items() if components.is_component(v)])}
     taken = None                                         # (every layer id of root: looked up when something is brought)
+    nodes = vfxtree.Bringer(root, masters.get("vfx_nodes"), masters.get("vfx_of") is root)
     done = {}                                            # compound id where it was copied -> its id in root
 
     def match(k):
@@ -246,6 +248,7 @@ def bring_masters(root, payloads, masters, pages=True):
                 done[k] = d
                 return d
         comp = copy.deepcopy(stored[k])
+        nodes.tracks(comp["tracks"])
         new = done[k] = project.new_compound_id(root)
         comps[new] = comp
         if taken is None:
@@ -338,11 +341,11 @@ TEXT_TYPE = textstyles.KEYS + ("style_id",)
 ACROSS = ("fill", "stroke_on")                           # what a shape and a text both have, besides the two colours
 
 
-def copy_style(clip):
+def copy_style(clip, root):
     """A layer's style: its fill and outline (a shape's, a text's), corners, effects with 套用至背景, opacity and blend mode,
-    a text's type settings. Not its size, place, turn or content."""
+    a text's type settings. Not its size, place, turn or content. root: its document (the VFX Nodes its effects use go along)."""
     tf = clip.get("transform") or {}
-    out = {"kind": "style", "opacity": copy.deepcopy(tf.get("opacity", 1.0)), "blend": clip.get("blend", "normal"),
+    out = {"kind": "style", "vfx_nodes": vfxtree.used(root, [clip]), "vfx_of": root, "opacity": copy.deepcopy(tf.get("opacity", 1.0)), "blend": clip.get("blend", "normal"),
            "effects": copy.deepcopy(clip.get("effects") or []), "backdrop": copy.deepcopy(clip.get("backdrop")),
            "corners": {k: copy.deepcopy(tf[k]) for k in project.CORNERS + ("radius_link",) if k in tf}}
     a, t = clip.get("asset"), clip.get("text")
@@ -420,7 +423,9 @@ def paste_style(root, level, clip_id, style):
         put("clip", "blend", style.get("blend", "normal"))
     for e in list(c.get("effects") or []):
         edit.remove_effect(level, clip_id, e["id"])
-    for e in style.get("effects") or []:
+    effects = copy.deepcopy(style.get("effects") or [])
+    vfxtree.Bringer(root, style.get("vfx_nodes"), style.get("vfx_of") is root).effects(effects)
+    for e in effects:
         edit.put_effect(level, clip_id, e)
     b = style.get("backdrop")
     if b:

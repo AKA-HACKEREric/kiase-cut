@@ -3,7 +3,8 @@
 A VFX Node of the group form is a record of proj["vfx_nodes"]:
 
     {"id", "name", "group": True, "graph": {nodes, links} (tree-local ids), "sources", "params": {"<local>.<p>": v},
-     "inputs": [{name, label, to: [[member, socket]]}], "outputs": [{name, label, from: member, out}]}
+     "inputs": [{name, label, to: [[member, socket]]}], "outputs": [{name, label, from: member, out}],
+     "path": whether it was made in a 路徑效果}
 
 A group node of a graph that says node["vfx"] = id is an instance of it. For the evaluator and the editor an instance
 stays expanded in its graph, as a group always was (members tagged node["group"], ids "<group>/<local>" when the instance
@@ -12,7 +13,7 @@ reads an instance back (extract), writes the tree into an instance (materialise)
 an edit (sync) and turns the groups of old projects into trees (convert)."""
 import copy
 
-from . import nodegraph as ng
+from . import fx, nodegraph as ng
 from .i18n import tr
 
 PARAM = ng.PARAM
@@ -29,6 +30,45 @@ def is_tree(m):
 def tree_of(proj, vid):
     m = (proj.get("vfx_nodes") or {}).get(vid)
     return m if is_tree(m) else None
+
+
+def is_path(m):
+    """Whether VFX Node m is one of 路徑效果 (fx.PATHFX): its graph is a path graph, or it is a group made in one."""
+    return bool(m) and (bool(m.get("path")) or ng.is_path_graph(m.get("graph")))
+
+
+def filter_of(m):
+    """The filter of the effects that use VFX Node m."""
+    return fx.PATHFX if is_path(m) else fx.GRAPH
+
+
+def works_in(proj, vid, graph):
+    """Whether a group node of tree vid can work in graph, a node effect's or a 路徑效果's. Path nodes work in both (in a picture graph
+    they draw their outlines); a picture's nodes do not in a path graph, and a group that holds the 輸入 only does where it was made:
+    in the other kind the 輸入 gives something else."""
+    path = ng.is_path_graph(graph)
+    if is_path(tree_of(proj, vid)) == path:
+        return True
+    exp = expand(proj, vid)
+    if exp is None or any(n["type"] == ng.INPUT for n in exp["nodes"].values()):
+        return False
+    return not path or all(works_on_paths(n) for n in exp["nodes"].values())
+
+
+def works_on_paths(node):
+    """Whether a 路徑效果 offers this node (nodemenu.PATH_ROOT)."""
+    global _path_refs
+    if node["type"] == ng.FILTER:
+        if _path_refs is None:
+            from . import nodemenu
+            _path_refs = frozenset(nodemenu.placed(nodemenu.PATH_ROOT)) | {ng.LOOP_IN, ng.LOOP_OUT}
+        return node["ref"] in _path_refs
+    if node["type"] == ng.SOURCE:
+        return ng.is_vecop(node) or ng.is_text(node) or ng.is_asset(node) or node.get("kind") == "image" and bool(node.get("svg"))
+    return True
+
+
+_path_refs = None                                            # the filters among a 路徑效果's nodes, once asked for
 
 
 def is_bound(node):
@@ -198,14 +238,21 @@ def _write(rec, ex):
     rec["params"] = {**ex["params"], **start}
 
 
+def _stem(name):
+    """name without the ".001" unique_name gives."""
+    stem, dot, num = name.rpartition(".")
+    return stem if dot and num.isdigit() and len(num) == 3 else name
+
+
+def _free_name(proj, name):
+    """name while no VFX Node has it, else unique_name."""
+    return unique_name(proj, name) if any(m.get("name") == name for m in trees(proj).values()) else name
+
+
 def unique_name(proj, name):
     """name with Blender's ".001" counted up until nobody has it."""
     taken = {m.get("name") for m in (proj.get("vfx_nodes") or {}).values()}
-    base = name
-    stem, dot, num = name.rpartition(".")
-    if dot and num.isdigit() and len(num) == 3:
-        base = stem
-    n = 1
+    base, n = _stem(name), 1
     while f"{base}.{n:03d}" in taken:
         n += 1
     return f"{base}.{n:03d}"
@@ -219,6 +266,12 @@ def new_id(proj, want=None):
     return project.new_vfx_id(proj)
 
 
+def _new_tree(proj, vid, name, graph):
+    """An empty tree vid for a group of graph."""
+    rec = trees(proj)[vid] = {"id": vid, "name": name, "group": True, "path": ng.is_path_graph(graph)}
+    return rec
+
+
 def bind(proj, owner, params, gid, name=None, want=None):
     """Group node gid becomes an instance of a new tree made of it (the members stay as they are). Returns the tree's id, or None
     when it cannot (it holds a PARAMS or VIEWER node: it stays a group of its own)."""
@@ -227,7 +280,7 @@ def bind(proj, owner, params, gid, name=None, want=None):
     if ex is None:
         return None
     vid = new_id(proj, want)
-    rec = trees(proj)[vid] = {"id": vid, "name": name or node.get("label") or tr("群組", "name"), "group": True}
+    rec = _new_tree(proj, vid, name or node.get("label") or tr("群組", "name"), owner["graph"])
     _write(rec, ex)
     node["vfx"] = vid
     return vid
@@ -428,8 +481,8 @@ def convert(proj):
 
 def adopt(proj, owner, paramsets, gid):
     """Instance gid, which came with its members (a preset, a pasted clip), meets this project's trees: the tree it points at is
-    there and the same (nothing to do), is not there (made, with that id when free), or is another one (a tree of its own,
-    ".001"). A tree that is there but without members: written into the instance."""
+    there and the same (nothing to do), is not there (made, with that id when free), or is another one (the tree made of another
+    such instance before, else one of its own). A tree that is there but without members: written into the instance."""
     graph = owner["graph"]
     node = graph["nodes"][gid]
     rec = tree_of(proj, node["vfx"])
@@ -439,18 +492,18 @@ def adopt(proj, owner, paramsets, gid):
         else:
             materialise(proj, owner, paramsets, gid, node.pop("ivals", None))
         return
+    for h in own(graph, gid):                                # (those inside first: the tree made of this one says which they are here)
+        if is_bound(graph["nodes"][h]) and descendants(graph, h):
+            adopt(proj, owner, paramsets, h)
     ex = extract(proj, owner, paramsets[0], gid)
     if ex is None:
         node.pop("vfx", None)
-    elif rec is None:
-        vid = new_id(proj, node["vfx"])                      # (the id when it is free: an effect-form VFX Node may have it)
-        rec = trees(proj)[vid] = {"id": vid, "name": node.get("label") or tr("群組", "name"), "group": True}
-        _write(rec, ex)
-        node["vfx"] = vid
-    elif not same(rec, ex):
-        vid = new_id(proj)
-        trees(proj)[vid] = {"id": vid, "name": unique_name(proj, rec["name"]), "group": True}
-        _write(trees(proj)[vid], ex)
+    elif rec is None or not same(rec, ex):
+        name = node.get("label") or (rec["name"] if rec else tr("群組", "name"))
+        vid = next((v for v, m in trees(proj).items() if is_tree(m) and same(m, ex) and _stem(m["name"]) == _stem(name)), None)
+        if vid is None:
+            vid = new_id(proj, node["vfx"])                  # (the id when it is free)
+            _write(_new_tree(proj, vid, _free_name(proj, name), graph), ex)
         node["vfx"] = vid
 
 
@@ -462,6 +515,20 @@ def settle(proj):
         for gid in sorted(bound_ids(graph), key=lambda i: depth(graph, i)):
             if gid in graph["nodes"] and is_bound(graph["nodes"][gid]):
                 adopt(proj, owner, paramsets, gid)
+
+
+def mark_path_trees(proj):
+    """Loading a project: a tree that does not say which kind it is (made by a program from before they did) and is used in 路徑效果
+    alone was made in one."""
+    untold = {vid for vid, m in trees(proj).items() if is_tree(m) and "path" not in m}
+    if not untold:
+        return
+    inside = {True: set(), False: set()}
+    for owner, _ps in _holders(proj):
+        nodes = owner["graph"]["nodes"]
+        inside[ng.is_path_graph(owner["graph"])] |= {nodes[i]["vfx"] for i in bound_ids(owner["graph"])}
+    for vid in untold:
+        trees(proj)[vid]["path"] = vid in inside[True] - inside[False]
 
 
 def stripped(proj, e):
@@ -566,6 +633,85 @@ def pack(proj, e, ids):
             if vals:
                 data["values"][i] = vals
     return data
+
+
+# -- to another project ----------------------------------------------------------------------------------------------------
+# Ids are counted up in each project (vn1 ...) and say nothing across two. What is copied therefore takes the VFX Nodes it uses along
+# (used), and where it is pasted each is found by what it is, not by its id (Bringer).
+def _ids_in(graph):
+    return [n["vfx"] for n in graph["nodes"].values() if is_bound(n)]
+
+
+def _clips_on(tracks):
+    """The clips of stored tracks (their compounds not in them), those of groups that are none yet too."""
+    from . import project
+    return [c for t in project.all_tracks(tracks) for c in t["clips"]]
+
+
+def used(proj, clips, compounds=()):
+    """{id: a copy} of the VFX Nodes the effects of these clips and stored compounds use, those inside them too."""
+    nodes = proj.get("vfx_nodes") or {}
+    clips = _clips_on([{"clips": clips}, *(t for comp in compounds for t in comp["tracks"])])
+    todo = [v for c in clips for e in c.get("effects") or () for v in [e.get("vfx"), *_ids_in(e.get("graph") or {"nodes": {}})]]
+    out = {}
+    while todo:
+        vid = todo.pop()
+        if vid in nodes and vid not in out:
+            out[vid] = copy.deepcopy(nodes[vid])
+            todo += _ids_in(nodes[vid]["graph"])
+    return out
+
+
+def _content(m):
+    """What makes VFX Node m what it is, apart from its id, its name and the folder it is in."""
+    return [bool(m.get("group")), is_path(m), m["graph"], m.get("sources") or {}, m.get("params") or {}, m.get("inputs") or [], m.get("outputs") or []]
+
+
+class Bringer:
+    """The VFX Nodes copied clips came with (carried: used), in project proj where they are pasted. From this very project (same) a clip
+    goes on using the one it did, changed since or not. From another one it uses the one here that is just like its own - the same content
+    and name: brought before, say -, else its own is added, under an id that is free."""
+
+    def __init__(self, proj, carried, same):
+        self.proj, self.carried, self.same = proj, carried or {}, same
+        self.ids = {}                                        # id where it was copied -> id here
+
+    def id_here(self, vid):
+        if vid in self.ids or vid not in self.carried:
+            return self.ids.get(vid, vid)
+        self.ids[vid] = vid
+        mine, there = self.carried[vid], trees(self.proj)
+        have = there.get(vid)
+        if self.same and have is not None and (is_tree(have), is_path(have)) == (is_tree(mine), is_path(mine)):
+            return vid
+        m = copy.deepcopy(mine)
+        self._graph(m["graph"])
+        m.pop("folder", None)
+        content = _content(m)
+        found = next((v for v, x in there.items() if _stem(x["name"]) == _stem(m["name"]) and _content(x) == content), None)
+        if found is None:
+            found = new_id(self.proj, vid)
+            there[found] = dict(m, id=found, name=_free_name(self.proj, m["name"]))
+        self.ids[vid] = found
+        return found
+
+    def _graph(self, graph):
+        for n in graph["nodes"].values():
+            if is_bound(n):
+                n["vfx"] = self.id_here(n["vfx"])
+
+    def effects(self, effects):
+        """These effects (copies: they are changed) use the VFX Nodes here."""
+        for e in effects or ():
+            if e.get("graph"):
+                self._graph(e["graph"])
+            if e.get("vfx"):
+                e["vfx"] = self.id_here(e["vfx"])
+
+    def tracks(self, tracks):
+        """The clips on these tracks (stored, copies) too."""
+        for c in _clips_on(tracks):
+            self.effects(c.get("effects"))
 
 
 def adopt_effect(proj, e):
