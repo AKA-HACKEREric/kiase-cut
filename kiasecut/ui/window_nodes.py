@@ -243,7 +243,9 @@ class NodesWindow:
         cid = sel[0]["id"]
         name, ok = QInputDialog.getText(self, tr("存成 VFX Node"), tr("名稱"), text=f"VFX Node {len(self.proj.get('vfx_nodes') or {}) + 1}")
         if ok and name.strip():
-            self.apply_root("存成 VFX Node", lambda root: edit.vfx_from_effect(root, cid, eid, name, level=self.container(root)))
+            vid = self.apply_root("存成 VFX Node", lambda root: edit.vfx_from_effect(root, cid, eid, name, level=self.container(root)))
+            if vid:
+                self.vfxnodes.show_node(vid)
 
     def merge_effects_dialog(self):
         """合併成節點: ask which of the selected clip's effects become one node effect."""

@@ -134,6 +134,8 @@ class VfxNodePanel(QWidget):
         self.tabs.changed.connect(self.show_kind)
         lay.addWidget(self.tabs)
         self.uses = {}
+        self.listed = self.tabs.current          # the kind the list shows (while the tab is changed: the one before)
+        self.picked = {}                         # kind -> the data of the item picked on its tab
         self.open = set()                        # the ids of the folders that are open, on either tab
         self.list = VfxNodeList()
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -161,6 +163,15 @@ class VfxNodePanel(QWidget):
             self.store[1]("vfx_kind", kind)
         self.set_project(self.proj, self.uses)
 
+    def show_node(self, vid):
+        """VFX Node vid picked in the list, on its tab."""
+        kind = kind_of(self.proj["vfx_nodes"][vid])
+        self.show_kind(kind)
+        for it in self._items():
+            if it.data(0, Qt.UserRole) == ("vfx", vid):
+                self.list.setCurrentItem(it)
+                self.list.scrollToItem(it)               # (its folder opens)
+
     def current(self):
         """The id of the VFX Node selected (None: nothing, or a folder)."""
         it = self.list.currentItem()
@@ -180,7 +191,8 @@ class VfxNodePanel(QWidget):
         stays open."""
         self.proj, self.uses = proj, uses
         kind = self.tabs.current
-        keep = self.list.currentItem().data(0, Qt.UserRole) if self.list.currentItem() else None
+        self.picked[self.listed] = self.list.currentItem().data(0, Qt.UserRole) if self.list.currentItem() else None
+        self.listed, keep = kind, self.picked.get(kind)
         for it in self._items():
             (self.open.add if it.isExpanded() else self.open.discard)(it.data(0, Qt.UserRole)[1])
         shown = folders_shown(proj, kind) if proj else ()

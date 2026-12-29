@@ -303,6 +303,36 @@ class ListTests(unittest.TestCase):
         self.assertTrue(panel.list.topLevelItem(0).isExpanded())
 
 
+    def test_each_tab_keeps_what_was_picked(self):
+        p, h, vid = shared()
+        light, other = edit.new_vfx_node(p, "光"), edit.new_vfx_node(p, "霧")
+        panel = VfxNodePanel()
+        panel.set_project(p, {})
+        panel.show_node(other)
+        self.assertEqual((panel.tabs.current, panel.current()), ("visual", other))
+        panel.show_node(vid)
+        self.assertEqual((panel.tabs.current, panel.current()), ("path", vid))
+        panel.tabs.buttons["visual"].click()
+        self.assertEqual(panel.current(), other)
+        panel.tabs.buttons["path"].click()
+        self.assertEqual(panel.current(), vid)
+        panel.set_project(p, {})                                         # (made again after an edit)
+        self.assertEqual(panel.current(), vid)
+        edit.delete_vfx_node(p, other)
+        panel.set_project(p, {})
+        panel.show_kind("visual")
+        self.assertIsNone(panel.current())
+
+    def test_one_in_a_closed_folder_is_shown(self):
+        p, h, vid = shared()
+        edit.move_to_vfx_folder(p, vid, edit.add_vfx_folder(p, "線"))
+        panel = VfxNodePanel()
+        panel.set_project(p, {})
+        panel.show_node(vid)
+        self.assertEqual(panel.current(), vid)
+        self.assertTrue(panel.list.topLevelItem(0).isExpanded())
+
+
 def submenu(panel, start):
     panel._fill_menu()
     return next(a.menu() for a in panel.add_btn.menu().actions() if a.menu() and a.text().startswith(start))
@@ -445,6 +475,12 @@ class InTheWindow(WindowTest):
         self.assertEqual(w.timeline.selected_id, "s1")
         self.assertEqual(w.nodes.tab_key, "vfx:" + vid)
         self.assertTrue(ng.is_path_graph(w.nodes.graph))
+
+    def test_one_just_saved_is_picked_in_the_list(self):
+        w = self.open()
+        w.vfxnodes.show_kind("visual")
+        vid = self.node(w)
+        self.assertEqual((w.vfxnodes.tabs.current, w.vfxnodes.current()), ("path", vid))
 
     def test_the_effects_panel_shows_what_was_added(self):
         w = self.open()
