@@ -1296,6 +1296,9 @@ class Renderer:
                 num = lambda name, d: float(val(name, d))
                 socks = nodegraph.vecop_sockets(node)
                 parts, where = (self.vector_layers(e, graph, links[sk], t, disp, fps, seen) if sk in links else [] for sk in socks[:2])
+                src = (e.get("sources") or {}).get(links.get(socks[1])) or {}
+                if any(src.get(k) and not os.path.exists(src[k]) for k in ("image", "video")):
+                    where = []                               # (its file is not there: the picture that says so is no range)
                 return slices.moved(parts, where, val("way", slices.WAYS[0]), num("angle", 90.0), num("distance", 60.0), num("progress", 100.0),
                                     num("width", 200.0), num("soft", 50.0), bool(val("follow", True)), num("turn", 0.0), num("scale", 100.0),
                                     num("opacity", 100.0), num("uneven", 0.0), num("seed", 0))

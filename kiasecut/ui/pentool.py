@@ -245,6 +245,10 @@ def hex_of(c):
 
 def look_of(lay):
     """The path clip parameters (assets.path_params's) that give a path the paint of vector.Layer lay."""
+    if lay.alpha < 1:
+        lay = lay.styled(lay.path)
+        lay.fill, lay.stroke = (c and tuple(int(h[i:i + 2], 16) / 255 * (lay.alpha if i == 7 else 1) for i in (1, 3, 5, 7))
+                                for c in (lay.fill, lay.stroke) for h in (hex_of(c),))
     out = {"color": hex_of(lay.fill), "fill": lay.fill is not None, "stroke_on": lay.stroke is not None and lay.width > 0}
     if out["stroke_on"]:
         out.update(stroke=max(1, round(lay.width)), stroke_color=hex_of(lay.stroke), join=lay.join if lay.join in ("miter", "round", "bevel") else "round",

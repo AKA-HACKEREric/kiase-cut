@@ -63,6 +63,14 @@ class Layer:
         return lay
 
 
+def _like(lay, new, same=False):
+    """Layer new, made from lay by hand: as see-through as it, and - same: its outline is lay's - the same piece."""
+    new.alpha = lay.alpha
+    if lay.piece is not None:
+        new.piece = lay.piece if same else lay.piece.reshaped()
+    return new
+
+
 def anchored(layers, point):
     """The layers with their 錨點 at QPointF point (where the object they came from is placed by)."""
     for l in layers:
@@ -791,7 +799,7 @@ def trimmed(layers, start, end, offset=0.0, width=0.0):
         if path.isEmpty():
             continue
         w = width if width > 0 else (lay.width if lay.stroke and lay.width > 0 else 8.0)
-        out.append(Layer(path, None, _ink(lay), w, "round", "center", lay.dash, anchor=lay.anchor, cap=lay.cap))
+        out.append(_like(lay, Layer(path, None, _ink(lay), w, "round", "center", lay.dash, anchor=lay.anchor, cap=lay.cap)))
     return out
 
 
@@ -819,7 +827,7 @@ def dotted(layers, count, start, end, size, spacing=0.0):
                 path.addEllipse(QPointF(*c), size / 2, size / 2)
                 marks.append((float(c[0]), float(c[1]), walk.direction(min(d, walk.length - 1e-6)), d / walk.length))
         if not path.isEmpty():
-            out.append(Layer(path, _ink(lay), None, 0.0, points=marks, anchor=lay.anchor))
+            out.append(_like(lay, Layer(path, _ink(lay), None, 0.0, points=marks, anchor=lay.anchor)))
     return out
 
 
@@ -852,7 +860,7 @@ def scattered(layers, count, seed=0, size=12.0, gap=0.0):
             path.setFillRule(Qt.WindingFill)
             for x, y, *_ in marks:
                 path.addEllipse(QPointF(x, y), size / 2, size / 2)
-            out.append(Layer(path, _ink(lay), None, 0.0, points=marks, anchor=lay.anchor))
+            out.append(_like(lay, Layer(path, _ink(lay), None, 0.0, points=marks, anchor=lay.anchor)))
     return out
 
 
@@ -890,8 +898,8 @@ def gridded(layers, dx, dy, size=12.0, degrees=0.0, inside=True):
             path.setFillRule(Qt.WindingFill)
             for x, y, *_ in marks:
                 path.addEllipse(QPointF(x, y), size / 2, size / 2)
-            out.append(Layer(path, _ink(lay), None, 0.0, points=[(x, y, d, i / max(len(marks) - 1, 1)) for i, (x, y, d, _f) in enumerate(marks)],
-                             anchor=lay.anchor))
+            out.append(_like(lay, Layer(path, _ink(lay), None, 0.0, points=[(x, y, d, i / max(len(marks) - 1, 1)) for i, (x, y, d, _f) in enumerate(marks)],
+                             anchor=lay.anchor)))
     return out
 
 
@@ -903,7 +911,7 @@ def ripples(layers, count, step, width=3.0, join="round"):
         for i in range(max(1, int(round(count)))):
             shown = offset_path([lay], step * i, join)[0].path
             if not shown.isEmpty():
-                out.append(Layer(shown, None, _ink(lay), width, join if join in _JOINS else "round", "center", anchor=lay.anchor))
+                out.append(_like(lay, Layer(shown, None, _ink(lay), width, join if join in _JOINS else "round", "center", anchor=lay.anchor)))
     return out
 
 
@@ -1040,7 +1048,7 @@ def vertices(layers, size=12.0, handles=False):
                 for x, y in hands:
                     path.addEllipse(QPointF(x, y), size / 3, size / 3)
         if not path.isEmpty():
-            out.append(Layer(path, _ink(lay), None, 0.0, points=marks, anchor=lay.anchor))
+            out.append(_like(lay, Layer(path, _ink(lay), None, 0.0, points=marks, anchor=lay.anchor)))
     return out
 
 
@@ -1116,7 +1124,7 @@ def tapered(layers, start, end, profile=None):
             else:
                 path.addPath(_path_of([(np.vstack([left, right[::-1]]), True)]))
         if not path.isEmpty():
-            out.append(Layer(path, _ink(lay), None, 0.0, anchor=lay.anchor))
+            out.append(_like(lay, Layer(path, _ink(lay), None, 0.0, anchor=lay.anchor)))
     return out
 
 
@@ -1145,7 +1153,7 @@ def gradient_line(layers, c0, c1, width, steps=40):
                     continue
                 f = (k + 0.5) / steps
                 col = tuple(c0[j] + (c1[j] - c0[j]) * f for j in range(4))
-                out.append(Layer(_path_of([(ring[idx], False)]), None, col, width, "round", "center", anchor=lay.anchor))
+                out.append(_like(lay, Layer(_path_of([(ring[idx], False)]), None, col, width, "round", "center", anchor=lay.anchor)))
     return out
 
 
@@ -1190,7 +1198,7 @@ def inked(layers, w0, wmid, w1, peak, c0, cmid, c1, steps=40, shift=0.0, ease=Tr
                 m = float(g[idx].mean()) if not closed else float(((a + b) / 2 - shift / 100.0) % 1.0)
                 col = tuple((c0[j] + (cmid[j] - c0[j]) * min(m / peak, 1.0)) if m <= peak and peak > 0
                             else (cmid[j] + (c1[j] - cmid[j]) * min((m - peak) / max(1.0 - peak, 1e-9), 1.0)) for j in range(4))
-                out.append(Layer(_path_of([(np.vstack([left[idx], right[idx][::-1]]), True)]), col, None, 0.0, anchor=lay.anchor))
+                out.append(_like(lay, Layer(_path_of([(np.vstack([left[idx], right[idx][::-1]]), True)]), col, None, 0.0, anchor=lay.anchor)))
     return out
 
 
@@ -1273,8 +1281,8 @@ def appearance(layers, fill=None, stroke=None, width=None, join=None, align=None
         side = align or lay.align
         if align in ("inside", "outside") and not any(closed for _pts, _hands, closed in _anchors(lay.path)):
             side = "center"                                 # (an open line has no inside)
-        out.append(Layer(lay.path, f, s, w, join or lay.join, side, lay.dash if dash is None else dash or None, lay.points,
-                         lay.anchor, cap or lay.cap))
+        out.append(_like(lay, Layer(lay.path, f, s, w, join or lay.join, side, lay.dash if dash is None else dash or None, lay.points,
+                         lay.anchor, cap or lay.cap), True))
     return out
 
 
@@ -1336,8 +1344,8 @@ def outlined(layers, width, join="round", keep_fill=False):
     for lay in layers:
         area = stroke_area(lay, width, join if width > 0 or not lay.stroke else None)
         if keep_fill and lay.fill:
-            out.append(Layer(lay.path, lay.fill, None, 0.0, points=lay.points, anchor=lay.anchor))
-        out.append(Layer(area, _ink(lay), None, 0.0, points=None if keep_fill and lay.fill else lay.points, anchor=lay.anchor))
+            out.append(_like(lay, Layer(lay.path, lay.fill, None, 0.0, points=lay.points, anchor=lay.anchor), True))
+        out.append(_like(lay, Layer(area, _ink(lay), None, 0.0, points=None if keep_fill and lay.fill else lay.points, anchor=lay.anchor)))
     return out
 
 
@@ -1854,7 +1862,7 @@ def connected(point_layers, closed=False, width=4.0, smooth=0.0, fill=False):
             path.cubicTo(QPointF(*c1), QPointF(*c2), QPointF(*p2))
         if closed:
             path.closeSubpath()
-        out.append(Layer(path, _ink(lay) if fill else None, _ink(lay), max(width, 0.1), "round", "center", anchor=lay.anchor))
+        out.append(_like(lay, Layer(path, _ink(lay) if fill else None, _ink(lay), max(width, 0.1), "round", "center", anchor=lay.anchor)))
     return out
 
 
@@ -2117,7 +2125,7 @@ def render(layers, w, h, k=1.0):
         p.scale(k, k)
         for l in layers:
             p.setOpacity(l.alpha)
-            p.setRenderHint(QPainter.SmoothPixmapTransform, l.piece is not None)      # (a piece of a picture, turned: no steps in it)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, l.piece is not None and not l.piece.tf.isIdentity())      # (a piece of a picture that has moved: no steps in it)
             if l.fill:
                 p.fillPath(l.path, _qcolour(l.fill))
             if l.stroke and l.width > 0:
@@ -2177,7 +2185,7 @@ def _point_piece(lay, i, split=None):
     else:
         path = QPainterPath()
         path.addEllipse(QPointF(pt[0], pt[1]), 3.0, 3.0)
-    return Layer(path, lay.fill, lay.stroke, lay.width, lay.join, lay.align, lay.dash, [tuple(pt)], lay.anchor, lay.cap)
+    return _like(lay, Layer(path, lay.fill, lay.stroke, lay.width, lay.join, lay.align, lay.dash, [tuple(pt)], lay.anchor, lay.cap))
 
 
 # -- Illustrator-like path nodes: 增加錨點, 平滑, 鋸齒, 彎曲變形, 自由扭曲, 混合 / 形狀補間, 塗鴉, 虛線, 箭頭, 螺旋線, 路徑管理員 ----------------------
@@ -2548,8 +2556,9 @@ def _blend_at(pairs, t):
     for la, lb, subs in pairs:
         lines = [(pa + (pb - pa) * t, closed) for pa, pb, closed in subs]
         lay = la if t < 0.5 else lb
-        out.append(Layer(_path_of(lines, lay.path.fillRule()), _mix_paint(la.fill, lb.fill, t), _mix_paint(la.stroke, lb.stroke, t),
-                         la.width + (lb.width - la.width) * t, lay.join, lay.align, lay.dash, anchor=_mid(la.anchor, lb.anchor, t), cap=lay.cap))
+        out.append(_like(lay, Layer(_path_of(lines, lay.path.fillRule()), _mix_paint(la.fill, lb.fill, t), _mix_paint(la.stroke, lb.stroke, t),
+                         la.width + (lb.width - la.width) * t, lay.join, lay.align, lay.dash, anchor=_mid(la.anchor, lb.anchor, t), cap=lay.cap)))
+        out[-1].alpha = la.alpha + (lb.alpha - la.alpha) * t
     return out
 
 
@@ -2675,7 +2684,7 @@ def scribbled(layers, angle=30.0, spacing=8.0, width=2.0, overlap=2.0, jitter=20
         ink = st.createStroke(path)
         ink.setFillRule(Qt.WindingFill)
         back = to.inverted()[0]
-        out.append(Layer(back.map(ink), lay.fill or _ink(lay), None, 0.0, anchor=lay.anchor))
+        out.append(_like(lay, Layer(back.map(ink), lay.fill or _ink(lay), None, 0.0, anchor=lay.anchor)))
     return out
 
 
@@ -2692,7 +2701,7 @@ def dashed(layers, length=24.0, gap=16.0, offset=0.0, style="dash", round_cap=Tr
         stroke = lay.stroke or lay.fill or (1.0, 1.0, 1.0, 1.0)
         w = width if width > 0 else (lay.width if lay.stroke and lay.width > 0 else 4.0)
         fill = lay.fill if (keep_fill or lay.stroke) else None
-        out.append(Layer(lay.path, fill, stroke, w, lay.join, lay.align, dash, lay.points, lay.anchor, lay.cap))
+        out.append(_like(lay, Layer(lay.path, fill, stroke, w, lay.join, lay.align, dash, lay.points, lay.anchor, lay.cap), True))
     return out
 
 
@@ -2981,7 +2990,7 @@ def arrowed(layers, start="無", end="三角", size=100.0, pull=True, end_size=N
             heads.addPath(end_caps(lay.path, lay.cap, w, marker_key(start) == "none", marker_key(end) == "none"))
             line.cap = "butt"
         out.append(line)
-        out.append(Layer(heads, _ink(lay), None, 0.0, anchor=lay.anchor))
+        out.append(_like(lay, Layer(heads, _ink(lay), None, 0.0, anchor=lay.anchor)))
     return out
 
 
@@ -3200,5 +3209,5 @@ def clipped(lay, area, cutter):
     for path, paint in ([(lay.path, lay.fill)] if lay.fill else []) + ([(stroke_area(lay), lay.stroke)] if lay.stroke and lay.width > 0 else []):
         cut = cutter.cut("intersect", path)
         if not _none(cut):
-            out.append(Layer(cut, paint, None, 0.0, anchor=lay.anchor))
+            out.append(_like(lay, Layer(cut, paint, None, 0.0, anchor=lay.anchor)))
     return out

@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -62,15 +63,16 @@ class CuttingTests(unittest.TestCase):
         self.assertEqual((ng.SLICE_CUTS, ng.CARRY_WAYS), (slices.CUTS, slices.WAYS))
 
     def test_every_cell_is_between_the_smallest_and_the_biggest(self):
-        for how in slices.CUTS[:2]:
+        for how in slices.CUTS:
+            slack = 0.16 if how == slices.CUTS[2] else 0.02
             for density in (0, 40, 100):
                 for lo, hi in ((20, 60), (40, 160), (90, 100)):
                     for seed in range(4):
                         with self.subTest(how=how, density=density, lo=lo, hi=hi, seed=seed):
                             sizes = [math.sqrt(slices._area(c)) for c in slices.cells(600, 400, how, density, lo, hi, seed)]
                             top = max(hi, lo * 1.5)                     # (less apart than that, not every one can be cut)
-                            self.assertGreaterEqual(min(sizes), lo * 0.98)
-                            self.assertLessEqual(max(sizes), top * 1.02)
+                            self.assertGreaterEqual(min(sizes), lo * (1 - slack))
+                            self.assertLessEqual(max(sizes), max(top, lo * 1.5 * 1.35 if how == slices.CUTS[2] else 0) * (1 + slack))
 
     def test_density_makes_more_of_them_and_the_seed_others(self):
         for how in slices.CUTS:
@@ -103,6 +105,25 @@ class CuttingTests(unittest.TestCase):
                     turned = QTransform().translate(30, 10).rotate(20)      # (all of them moved alike: still no cuts)
                     a, b = vector.render([lay.mapped(turned)], W, H), vector.render([p.mapped(turned) for p in parts], W, H)
                     self.assertLess((np.abs(pixels(a) - pixels(b)).max(axis=2) > 3).mean(), 0.002)     # (a picture's own edges are smoother now)
+
+    def test_what_lies_on_top_stays_there(self):
+        """Shapes over each other, also see-through ones and an outline over its fill: cut and not moved, or only some moved."""
+        blue, bar = rect(300, 200, (0.0, 0.0, 1.0, 1.0)), rect(420, 60, (1.0, 1.0, 0.0, 1.0)).mapped(QTransform.fromTranslate(0, -60))
+        thin = rect(300, 200, (0.0, 0.0, 1.0, 0.5), stroke=(1.0, 0.0, 0.0, 0.5), width=30.0)
+        for name, shapes in (("two", [blue, bar]), ("see-through", [thin, rect(200, 260, (0.0, 1.0, 0.0, 0.5))]), ("one", [thin])):
+            want = pixels(vector.render(shapes, W, H))
+            for how in slices.CUTS:
+                for seed in range(12):
+                    with self.subTest(name, how=how, seed=seed):
+                        parts = slices.sliced(shapes, how, 30, 40, 200, seed)
+                        self.assertLessEqual(np.abs(pixels(vector.render(parts, W, H)) - want).max(), 1)
+                        out = slices.moved(parts, [line((290, -300), (290, 300))], distance=9, width=20, soft=0)
+                        self.assertLessEqual(np.abs(pixels(vector.render(out, W, H)) - want)[:, 150:450].max(), 6)
+
+    def test_the_same_cut_has_the_same_signature(self):
+        a, b, c = (slices.sliced([rect(400, 220)], slices.CUTS[0], 60, 20, 80, s) for s in (1, 1, 2))
+        self.assertEqual(vector.signature(a), vector.signature(b))
+        self.assertNotEqual(vector.signature(a), vector.signature(c))
 
     def test_those_that_stay_have_no_cuts_between_them(self):
         parts = slices.sliced([rect(400, 220)], slices.CUTS[0], 60, 20, 80, 1)
@@ -186,11 +207,27 @@ class MovingTests(unittest.TestCase):
         for p in out:
             c = p.piece.centre
             if abs(c.x()) < 49:
-                self.assertAlmostEqual(p.alpha, 0.2, places=6)
+                self.assertAlmostEqual(p.fill[3] * p.alpha, 0.2, places=6)
                 self.assertAlmostEqual(math.sqrt(abs(p.piece.tf.determinant())), 0.5, places=6)
             elif abs(c.x()) > 51:
                 self.assertEqual(p.alpha, 1.0)
         self.assertLess(len(slices.moved(parts, down, width=100, soft=0, opacity=0)), len(parts))
+
+    def test_what_is_faded_stays_so_in_the_nodes_after_it(self):
+        full = lambda layers: pixels(vector.render(layers, W, H))[..., 3].sum()
+        for lay in (rect(400, 220), painted(400, 220, lambda p: p.fillRect(0, 0, 400, 220, QColor("#88cc44")))):
+            parts = slices.sliced([lay], slices.CUTS[0], 60, 20, 60, 1)
+            out = slices.moved(parts, [line((0, -200), (0, 200))], distance=0, width=2000, soft=0, opacity=10)
+            was = full(out)
+            for name, made in (("設定外觀", vector.appearance(out, width=0.0)), ("虛線外框", vector.dashed(out, keep_fill=True, width=0.01)),
+                               ("形狀補間", vector.morphed(out, out, 50)), ("隨機分組", vector.randomized(out, vector.SPLITS[0], 1, (3, 3), 5, 0, 100, 0, 0)),
+                               ("旋轉", vector.rotated(out, 10)), ("雜訊位移", vector.noised(out, 1, 80))):
+                self.assertLess(full(made), was * 1.6, name)
+
+    def test_a_new_colour_shows_no_cuts(self):
+        parts = slices.sliced([rect(400, 220)], slices.CUTS[0], 60, 20, 60, 1)
+        got = pixels(vector.render(vector.appearance(parts, fill=(0.0, 0.0, 1.0, 1.0)), W, H))
+        self.assertEqual(np.abs(got - pixels(vector.render([rect(400, 220, (0.0, 0.0, 1.0, 1.0))], W, H))).max(), 0)
 
     def test_a_picture_moves_the_bright_part_one_way(self):
         parts = self.parts()
@@ -263,6 +300,26 @@ class NodeTests(unittest.TestCase):
                 mid = (slice(100, 260), slice(W // 2 - 20, W // 2 + 20))
                 self.assertGreater(still[mid][..., 0].min(), 250)
                 self.assertLess(gone[mid][..., 0].mean(), 40)
+
+    def test_a_frame_that_stays_the_same_is_drawn_once(self):
+        view = self.project()[0]
+        r = glrender.GLRenderer() if HAVE_GL else render.Renderer()
+        r.render(view, 0, W, H)
+        with mock.patch.object(vector, "render", side_effect=vector.render) as drawn:
+            for f in range(1, 6):
+                r.render(view, f, W, H)
+        self.assertEqual(drawn.call_count, 0)
+
+    def test_a_range_whose_file_is_gone_moves_nothing(self):
+        p, eff, go = self.project(distance=100.0)
+        g = eff["graph"]
+        pic = next(n for n, d in g["nodes"].items() if d.get("kind") == "image")
+        gone = edit.add_graph_node(p, "c1", eff["id"], {"type": "source", "kind": "image"})
+        eff["sources"][gone].update(eff["sources"][pic], image=os.path.join(self.dir, "gone.png"))
+        edit.connect_graph(p, "c1", eff["id"], gone, go, ng.vecop_sockets(g["nodes"][go])[1])
+        out = render.Renderer().vector_layers(eff, g, go, 0, (W, H), 30)
+        self.assertTrue(out)
+        self.assertTrue(all(l.piece.tf.isIdentity() for l in out))
 
     def test_a_line_is_taken_and_a_number_is_not(self):
         p, eff, go = self.project()

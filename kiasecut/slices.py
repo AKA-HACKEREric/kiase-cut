@@ -23,11 +23,11 @@ KEEP_POINTS = 600_000
 
 
 class Whole:
-    """What pieces were cut from: the layer, and how many pieces it became."""
-    __slots__ = ("layer", "count")
+    """What pieces were cut from: the layer, and how many pieces it became. name: the same whenever the same is cut the same way."""
+    __slots__ = ("layer", "count", "name")
 
-    def __init__(self, layer, count):
-        self.layer, self.count = layer, count
+    def __init__(self, layer, count, name):
+        self.layer, self.count, self.name = layer, count, name
 
 
 class Piece:
@@ -46,7 +46,7 @@ class Piece:
 
     def key(self):
         t = self.tf
-        return (id(self.whole), *(round(v, 6) for v in (t.m11(), t.m12(), t.m13(), t.m21(), t.m22(), t.m23(), t.m31(), t.m32(), t.m33())))
+        return (self.whole and self.whole.name, *(round(v, 6) for v in (t.m11(), t.m12(), t.m13(), t.m21(), t.m22(), t.m23(), t.m31(), t.m32(), t.m33())))
 
 
 # -- the cells -----------------------------------------------------------------------------------------------------------------------------
@@ -202,6 +202,9 @@ def cells(w, h, how, density, lo, hi, seed=0, curve=100.0):
     hi = max(float(hi), lo * 1.5)                              # (any piece bigger than that can be cut into two that are not too small)
     density = min(max(density / 100.0, 0.0), 1.0)
     bent = curve / 100.0 if how == CUTS[2] else 0.0
+    if bent:                                                   # (bending makes some a little bigger, some smaller)
+        by = 1 + 0.15 * min(abs(bent), 2.0)
+        lo, hi = lo * by, max(hi / by, lo * by * 1.5)
     pad = 0.25 * hi * abs(bent) + 1
     corners = np.array([(-pad, -pad), (w + pad, -pad), (w + pad, h + pad), (-pad, h + pad)], float)
     rng = random.Random(int(seed) * 7919 + 1)
@@ -245,20 +248,20 @@ def sliced(layers, how=CUTS[0], density=50.0, lo=40.0, hi=160.0, seed=0, curve=1
             parts.append((l, l.stroke, True))
     look = (how, density, lo, hi, seed, curve)
     size = round(box.width(), 2), round(box.height(), 2)
-    grid = _keep(("cells", size, look), lambda: cells(*size, *look), lambda g: sum(map(len, g)))
+    grid, middles = _keep(("cells", size, look), lambda: (g := cells(*size, *look), [_middle(c) for c in g]), lambda g: sum(map(len, g[0])))
     at = np.array([box.left(), box.top()])
-    shapes = _keep(("cut", vector.signature([_plain(l) for l in layers]), tuple(l.fill is not None for l in layers), look),
+    name = vector.signature([_plain(l) for l in layers])
+    shapes = _keep(("cut", name, tuple(l.fill is not None for l in layers), look),
                    lambda: _cut(parts, [c + at for c in grid]), lambda g: sum(p.elementCount() for _a, got in g for _i, p in got))
-    mids = [QPointF(*(_middle(c) + at)) for c in grid]
-    by_cell = {}
+    mids = [QPointF(*(m + at)) for m in middles]
+    out = []                                                    # (in the order of what was cut: what lay on top still does)
     for order, ((lay, paint, _line), (area, got)) in enumerate(zip(parts, shapes)):
-        plain = _plain(lay, area, paint)
-        whole = Whole(plain, len(got))
+        whole = Whole(_plain(lay, area, paint), len(got), (name, order, look))
         for i, path in got:
             one = _plain(lay, path, paint)
             one.piece = Piece(i, mids[i], whole)
-            by_cell.setdefault(i, []).append(one)
-    return [l for i in sorted(by_cell) for l in by_cell[i]]
+            out.append(one)
+    return out
 
 
 def _plain(lay, path=None, paint=None):
@@ -305,10 +308,10 @@ def together(layers):
     let what is under them through. All of them: the very outline that was cut."""
     groups, out = {}, []
     for l in layers:
-        if l.piece is None or l.piece.whole is None:
+        if l.piece is None or l.piece.whole is None or l.stroke is not None and l.width > 0:       # (an outline of its own is to be seen)
             out.append(l)
             continue
-        key = (l.piece.key(), l.alpha, vector._paint_key(l.fill) if isinstance(l.fill, tuple) else None)
+        key = (id(l.piece.whole), l.piece.key(), l.alpha, vector._paint_key(l.fill))
         if key in groups:
             groups[key].append(l)
         else:
@@ -414,11 +417,11 @@ def moved(layers, where, way=WAYS[0], angle=90.0, distance=60.0, progress=100.0,
         else:
             weight = np.clip((1 - far / half) / s, 0.0, 1.0)
             weight = weight * weight * (3 - 2 * weight)
-    rest, out = [], []
+    stay, out = set(), []
     for i, g in enumerate(items):
         k = float(weight[i]) * progress / 100.0 * (1 - uneven / 100.0 * vector._hash01(i, seed))
         if abs(k) < 1e-6:
-            rest += g
+            stay.update(map(id, g))
             continue
         m, go, more = mids[i], distance * k, 0.0
         if way == WAYS[0]:
@@ -446,7 +449,12 @@ def moved(layers, where, way=WAYS[0], angle=90.0, distance=60.0, progress=100.0,
             continue
         for l in g:
             one = l.mapped(tf)
-            one.alpha = l.alpha * min(max(1 - (1 - opacity / 100.0) * k, 0.0), 1.0)
-            if one.alpha > 0:
-                out.append(one)
-    return rest + out                                           # (those that move over those that stay)
+            shows = min(max(1 - (1 - opacity / 100.0) * k, 0.0), 1.0)
+            if shows <= 0:
+                continue
+            if isinstance(one.fill, QBrush) or isinstance(one.stroke, QBrush):
+                one.alpha *= shows
+            elif shows < 1:
+                one.fill, one.stroke = vector._faded(one.fill, shows), vector._faded(one.stroke, shows)
+            out.append(one)
+    return [l for l in layers if id(l) in stay] + out                                           # (those that move over those that stay)
