@@ -2,10 +2,14 @@
 (.ts, .mpg). MLT makes that one of any other file, and searches such a file its own way: its pictures were other ones than the preview's. So
 the program's own renderer makes it where such a file is seen (renderexport.needs_renderer), and only there. From the command line too.
 (Skipped without ffmpeg, OpenGL or MLT.)"""
+import contextlib
+import io
 import math
 import os
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -19,7 +23,7 @@ APP = QApplication.instance() or QApplication([])
 
 from PySide6.QtWidgets import QDialog, QMessageBox  # noqa: E402
 
-from kiasecut import cli, gpu, project, renderexport, videoreader  # noqa: E402
+from kiasecut import cli, gpu, project, renderexport, unread, videoreader  # noqa: E402
 from kiasecut.build import find_ffmpeg  # noqa: E402
 from kiasecut.client import EngineClient  # noqa: E402
 from kiasecut.ui import main_window, window_export  # noqa: E402
@@ -77,20 +81,20 @@ class WindowExportTests(files.Unlisted):
         return [dict(self.clip(f"{i}{n}", self.files[name], 5 * n, 5, **more), source_start_us=round(t * S)) for n, t in enumerate(AT)]
 
     def exported(self, *tracks, frames=(0, FRAMES - 1)):
-        """(who made it: what its window said, what the one at the end says) of the project exported from the window."""
-        proj, said, real = self.project(*tracks), [], window_export.ExportProgress
+        """(who made it: what its window said as it ended, what the one at the end says) of the project exported from the window."""
+        proj, panels, real = self.project(*tracks), [], window_export.ExportProgress
         self.win.set_project(proj)
         self.boxes.clear()
         if os.path.exists(self.out):
             os.remove(self.out)                          # (asked whether to write over it, the window would wait)
         with mock.patch.object(main_window.ExportDialog, "frames", lambda dlg: frames), \
-                mock.patch.object(window_export, "ExportProgress", lambda host, out, text, *a: said.append(text) or real(host, out, text, *a)), \
+                mock.patch.object(window_export, "ExportProgress", lambda *a: panels.append(real(*a)) or panels[0]), \
                 mock.patch.object(EngineClient, "export", autospec=True, side_effect=EngineClient.export) as mlt, \
                 mock.patch.object(renderexport, "export", side_effect=renderexport.export) as own:
             self.win.export()
             self.assertTrue(self.pump(lambda: self.win.export_panel is None and self.boxes))
         self.assertEqual([kind for kind, _text in self.boxes], ["information"], self.boxes)
-        by = said[0].rsplit(" · ", 1)[-1]
+        by = panels[0].what.text().rsplit(" · ", 1)[-1]
         self.assertEqual((mlt.called, own.called), (by == "MLT", by == OWN))       # (what it says is what it did)
         return by, self.boxes[0][1]
 
@@ -186,6 +190,79 @@ class WindowExportTests(files.Unlisted):
             self.assertTrue(renderexport.needs_renderer(p, (FPS, 0, FRAMES - 1)))
             p["tracks"][0]["hidden"] = True
             self.assertFalse(renderexport.needs_renderer(p, (FPS, 0, FRAMES - 1)))
+
+    @contextlib.contextmanager
+    def silent(self, name):
+        """ffprobe says nothing of that file for as long as this lasts, or until the event given is set (which it is after a while, so that an
+        export that waits for it is a test that fails, not one that hangs). Yields (that event, [(file, whether the window waited for it)])."""
+        real, go, asked = videoreader._probe, threading.Event(), []
+
+        def probe(path):
+            asked.append((path, threading.current_thread() is threading.main_thread()))
+            if path == self.files[name]:
+                go.wait()
+            return real(path)
+        late = threading.Timer(20, go.set)
+        late.start()
+        try:
+            with mock.patch.object(videoreader, "_probe", probe):
+                yield go, asked
+        finally:
+            late.cancel()
+            go.set()
+
+    def test_the_window_waits_for_no_file(self):
+        """What kind of file each is, is asked on the export's thread, with its progress there to see and 取消 at hand."""
+        with self.silent("MP4") as (go, asked), mock.patch.object(renderexport, "ANSWER_S", 1000):
+            self.win.set_project(self.project(self.cuts("MP4")))
+            self.win.export()
+            self.assertFalse(go.is_set(), "export() waited for ffprobe")
+            panel = self.win.export_panel
+            self.assertTrue(self.pump(lambda: panel.stage.text() == "檢查檔案 1 / 1" and (self.files["MP4"], False) in asked, 15))
+            self.assertNotIn("MLT", panel.what.text())                              # (not known yet)
+            self.assertNotIn(OWN, panel.what.text())
+            panel.cancel()
+            self.assertTrue(self.pump(lambda: self.win.export_panel is None, 15))
+            self.assertFalse(go.is_set(), "取消 waited for ffprobe")
+            self.assertEqual([main for _path, main in asked if main], [])
+        self.assertEqual((self.boxes, os.path.exists(self.out), [f for f in os.listdir(self.dir) if f.startswith(".kiasecut-render")]), ([], False, []))
+
+    def test_a_file_that_does_not_answer(self):
+        """The program's own renderer makes it: its pictures are right whatever the file is."""
+        said, real = io.StringIO(), window_export.ExportProgress.set_what
+        with self.silent("MP4") as (go, _asked), mock.patch.object(renderexport, "ANSWER_S", 0.1), contextlib.redirect_stderr(said), \
+                mock.patch.object(window_export.ExportProgress, "set_what", lambda panel, text: (OWN in text and go.set(), real(panel, text))):       # (it answers once that is decided)
+            self.assertEqual(self.exported(self.cuts("MP4"))[0], OWN)
+        self.assertIn("thirty.mp4", said.getvalue())
+        self.assertEqual(self.right("MP4", self.out), [])
+
+    def test_a_file_that_did_not_answer_before(self):
+        """... to the preview, say: nothing is known of it, which is not that it is no .ts. One that ffprobe cannot read is none."""
+        p, path = self.project(self.cuts("MP4")), self.files["MP4"]
+        for what, own in ((subprocess.TimeoutExpired("ffprobe", 30), True), (OSError("broken"), False)):
+            self.forget()
+            with self.subTest(what), mock.patch.object(videoreader.subprocess, "run", side_effect=what), contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertIsNone(videoreader.info(path))
+                self.assertEqual((renderexport.needs_renderer(p), "thirty.mp4" in said.getvalue()), (own, own))
+        self.forget()
+        self.assertFalse(renderexport.needs_renderer(p))
+
+    def test_a_broken_file_is_asked_about_once(self):
+        self.files["broken"] = os.path.join(self.dir, "broken.ts")
+        self.addCleanup(self.files.pop, "broken")
+        with open(self.files["broken"], "wb") as fh:
+            fh.write(b"no film " * 500)
+        for name, by in (("MP4", "MLT"), (TS, OWN)):
+            asked = []
+            with self.subTest(name), mock.patch.object(window_export.UnreadFiles, "ask", lambda _asks, found: asked.append({u.path for u in found}) or True):
+                self.assertEqual(self.exported(self.cuts(name), self.cuts("broken", 1))[0], by)
+                self.assertEqual((asked, self.right(name, self.out)), ([{self.files["broken"]}], []))
+
+    def test_the_clips_are_gone_through_once(self):
+        real, times = unread.uses, []
+        with mock.patch.object(unread, "uses", lambda *a, **k: times.append(a) or real(*a, **k)):
+            self.exported(self.cuts("MP4"))
+        self.assertEqual(len(times), 1)
 
     def test_from_the_command_line(self):
         """It has always been made by the program's own renderer there, whatever the files are."""

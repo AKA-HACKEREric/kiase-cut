@@ -98,6 +98,7 @@ CHECK_S = 1.0                 # info() looks whether a file is still the one it 
 
 _info = {}                    # path -> [what info() says, the file's size and time then, when that was looked at last]
 _fields = {}                  # path with upright.FIELDS -> (what info() says of the path, what it says of this name)
+_unanswered = set()           # the paths ffprobe had said nothing of when its time was up, as they were last asked about
 _info_lock = threading.Lock()
 
 
@@ -152,6 +153,11 @@ def known_info(path):
     return got[0] if got is not None else None
 
 
+def unanswered(path):
+    """Whether info(path) is None because ffprobe did not answer in time, not because it cannot read the file."""
+    return upright.path_of(path) in _unanswered
+
+
 def settled(path, folder=None):
     """info(path) once it is known whether the rate varies anywhere in the file, not only in its first pictures, which is all that ffprobe
     can be asked for at once where the container counts none (MKV, WebM, ...). None: it is being found out, in the background (scrub.varies;
@@ -177,6 +183,7 @@ def _probe(path):
     """What info() says of a file, asked of ffprobe."""
     ffprobe = find_ffprobe()
     res = None
+    _unanswered.discard(path)
     counts = os.path.splitext(path)[1].lower() in (".mp4", ".mov", ".m4v")
     try:
         r = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", *([] if counts else ["-read_intervals", f"%+#{LOOKED_AT}"]), "-show_entries",
@@ -214,6 +221,8 @@ def _probe(path):
                "uneven": (uneven(average, base, number(s.get("duration"), file.get("duration")))
                           or irregular([float(p["pts_time"]) for p in said.get("packets") or [] if p.get("pts_time") not in (None, "N/A")], fps))}
         res["sure"] = counts or res["uneven"]
+    except subprocess.TimeoutExpired:
+        _unanswered.add(path)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError):
         res = None
     return res
