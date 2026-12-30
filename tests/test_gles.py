@@ -151,6 +151,20 @@ class StateTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_GLES, "no OpenGL ES 3 here")
+@unittest.skipUnless(HAVE_GLES, "no OpenGL ES 3")
+class InsideAnotherTest(unittest.TestCase):
+    def test_the_outer_context_is_current_again(self):
+        a, b = gles.create_standalone_context(), gles.create_standalone_context()
+        now = a.egl.eglGetCurrentContext
+        with a:
+            outer = now()
+            with b:
+                self.assertNotEqual(now(), outer)
+            self.assertEqual(now(), outer)
+        b.release()
+        a.release()
+
+
 class ContextTest(unittest.TestCase):
     def setUp(self):
         try:

@@ -118,6 +118,30 @@ class CompoundSourceTests(unittest.TestCase):
                     self.assertLessEqual(np.abs(a - b).max(), 4)
 
 
+    def test_engines_in_one_another(self):
+        import numpy as np
+        try:
+            a, b = fx.Engine(), fx.Engine()
+        except Exception as exc:
+            self.skipTest(f"no OpenGL: {exc}")
+        d, grey = fx.get("builtin:invert"), np.full((8, 8, 4), 255, np.uint8)
+        grey[..., :3] = 60
+        for size in (8, 16):                                       # (another size: new textures)
+            pic = np.resize(grey, (size, size, 4))
+            run = lambda eng: int(eng.run(d, {q.name: q.default for q in d.params}, pic)[0, 0, 0])      # noqa: E731
+            with a.current():
+                got = [run(a)]
+                with b.current():
+                    got += [run(b), run(a), run(b)]
+                got.append(run(a))
+                with self.assertRaises(KeyError), b.current():
+                    raise KeyError
+                a.ctx.texture((4, 4), 4).release()
+                got.append(run(a))
+            self.assertEqual(got, [195] * 6)
+        self.assertIsNone(fx._innermost.engine)
+
+
 class GraphEditTests(unittest.TestCase):
     def setUp(self):
         self.p = proj()

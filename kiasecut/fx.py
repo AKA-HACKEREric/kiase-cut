@@ -1637,12 +1637,16 @@ class Engine:
         if outer is self:
             yield
             return
-        with self.ctx:                           # (another engine's was current in between: this one's has to be again)
-            _innermost.engine = self
-            try:
-                yield
-            finally:
-                _innermost.engine = outer
+        try:
+            with self.ctx:                       # (another engine's was current in between: this one's has to be again)
+                _innermost.engine = self
+                try:
+                    yield
+                finally:
+                    _innermost.engine = outer
+        finally:
+            if outer is not None:
+                outer.ctx.__enter__()            # (moderngl leaves none current; the outer one's own `with` lets go of it in the end)
 
     def _program(self, d, sampled=(), baked=()):
         key = (d.key(), sampled, baked)
