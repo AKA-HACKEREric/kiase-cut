@@ -489,10 +489,11 @@ class StatusBar(QObject):
 
     def _menu_cache(self, m):
         v = self.win.ram_cache_settings()
-        self._add(m, tr("清除 RAM 預覽"), lambda _on: self.win.player.worker.clear_cache())
+        self._add(m, tr("清除預覽快取"), lambda _on: self.win.player.worker.clear_cache())
         m.addSeparator()
         self._add(m, tr("啟用 RAM 預覽快取"), lambda on: self.set_ram("ram_cache", on), checked=v["ram_cache"])
         self._add(m, tr("停下時預先畫格"), lambda on: self.set_ram("ram_idle", on), checked=v["ram_idle"], enabled=v["ram_cache"])
+        self._add(m, tr("畫得慢的也存到硬碟"), lambda on: self.set_ram("disk_cache", on), checked=v["disk_cache"], enabled=v["ram_cache"])
         m.addSeparator()
         self._add(m, tr("上限（系統記憶體）"))
         for share in sorted(set(SHARES) | {v["ram_share"]}):

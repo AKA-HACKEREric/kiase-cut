@@ -119,9 +119,14 @@ def strict():
 
 def got(name, read):
     """read: what was read of file `name` (nothing: it could not be) - or NotRead (must_read)."""
-    if not read and strict():
-        raise NotRead(name)
+    if not read:
+        unread.add(path_of(name))
+        if strict():
+            raise NotRead(name)
     return read
+
+
+unread = set()                       # the files that could not be read at some time since the program started: a picture drawn meanwhile has something else in their place (framestore)
 
 
 def load_big(name, to=None):
