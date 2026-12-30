@@ -373,6 +373,7 @@ TEXTS = {
     "點": "Point",
     "線": "Line",
     "路徑（用鋼筆、鉛筆畫）": "Path (drawn with the pen or pencil)",
+    "後面有「透視」，片段又轉過或翻過：不能在這裡畫": "Cannot be drawn on here: a Corner Pin comes after it and the clip is turned or flipped",
     "畫進「路徑」節點": "Drawing into the Path node",
     "{pen} 用鋼筆、{pencil} 用鉛筆，直接在這裡畫": "Draw right here: {pen} for the pen, {pencil} for the pencil",
     "球體": "Sphere",

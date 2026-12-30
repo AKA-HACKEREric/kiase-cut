@@ -271,11 +271,11 @@ class PencilMixin:
 
     def pencil_begin(self):
         if not self.interactive or not self.view or self.pencil is not None or self.drag is not None or (
-                self.mask_mode and self.drawn_node_box() is None):
+                self.mask_mode and not self.can_draw_node()):
             return False
         self.shape_end()
         self.pen_stop()
-        self.pencil = {"pts": None, "into": self._pen_into()}
+        self.pencil = {"pts": None, "into": self._pen_into(), "node": self.mask_group if self.mask_mode else None}
         self.setCursor(Qt.CrossCursor)
         self.pencilToggled.emit(True)
         self.update()
@@ -295,6 +295,8 @@ class PencilMixin:
             return
         pc["pts"] = [tuple(self._to_canvas(e.position()))]
         pc["into"] = self._pen_into()
+        if self.can_draw_node():                               # (picked since the tool was: the strokes go into it from here on)
+            pc["node"] = self.mask_group
         self.update()
 
     def pencil_move(self, e):
@@ -317,7 +319,7 @@ class PencilMixin:
         if got is None:
             return
         paths, into = [got], pc.get("into")
-        box = self.drawn_node_box()
+        box = self.drawn_node_box() if pc.get("node") else None
         if box is not None:                                    # (a 路徑 node is selected: one more part of it)
             held = self.mask_of(box.clip)
             parts = self._across(paths, *self.mask_frame(box, held))

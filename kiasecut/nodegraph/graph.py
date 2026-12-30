@@ -346,6 +346,11 @@ def is_drawn_path(node):
     return is_asset(node) and node["asset"]["key"] == DRAWN
 
 
+def drawn_parts(src):
+    """The parts of a 路徑 node's source that are something: two points or more."""
+    return [s for s in src.get("paths") or [] if len(s.get("nodes") or ()) >= 2]
+
+
 def asset_groups(family):
     """([own fields], [fill fields], [stroke fields]) a shape of this family can be edited by."""
     fields = [f for f in assets.fields_of(family) if f not in ASSET_SKIP]
@@ -871,6 +876,8 @@ def soundpic_place_params(node):
 
 def node_place_params(node):
     """The Params of where a drawn source node (a built-in shape, a text, 波形, 頻譜) sits."""
+    if is_drawn_path(node):                                    # (no 寬高比: what is drawn stays where it was drawn)
+        return [q for q in place_params() if q.name != "fit"]
     return text_place_params() if is_text(node) else soundpic_place_params(node) if is_soundpic(node) else place_params()
 
 

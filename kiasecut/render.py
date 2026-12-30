@@ -793,7 +793,7 @@ class Renderer:
         q, src = self.once(("asset", id(e), nid, t, tuple(disp), fps), read)     # (the same for the shape and for each of its paints)
         q = dict(q)
         if nodegraph.is_drawn_path(node):
-            q["paths"] = src.get("paths") or []
+            q["paths"], src = nodegraph.drawn_parts(src), dict(src, fit=0.0)
             if not q["paths"]:
                 return None if paint else (self.asset(dict(q, w=1, h=1, fill=False, stroke_on=False), 1, 1), dict(src, w=1e-3, h=1e-3))
         v = lambda k: curves.value(src.get(k, 1.0), t)
@@ -804,7 +804,7 @@ class Renderer:
         src = nodegraph.centred(src, sw, sh, disp, t)
         if nodegraph.is_drawn_path(node):                # (its picture is as big as what is drawn: that may go past the clip, or fill little of it)
             px = [{"nodes": [[(n[0] - 0.5) * sw, (n[1] - 0.5) * sh, n[2] * sw, n[3] * sh, n[4] * sw, n[5] * sh] for n in s["nodes"]],
-                   "closed": s["closed"]} for s in q["paths"]]
+                   "closed": bool(s.get("closed"))} for s in q["paths"]]
             fit = assets.path_params(px)[0]
             q["paths"], sw, sh = fit["paths"], fit["w"], fit["h"]
             a, b = px[0]["nodes"][0], fit["paths"][0]["nodes"][0]       # (the same point in both: where the middle of the picture is)
@@ -826,7 +826,13 @@ class Renderer:
             return None
         reach = 2 * assets.overflow(q)
         placed = dict(src, w=(sw + reach) / max(disp[0], 1e-6), h=(sh + reach) / max(disp[1], 1e-6))
+        if nodegraph.is_drawn_path(node) and sum(len(s["nodes"]) for s in q["paths"]) > self.DRAWN_MAX:
+            pw, ph = sw + reach, sh + reach
+            k = min(max(unit, 1.0), MAX_VECTOR_PX / max(pw, ph, 1.0))
+            return vector.render([self.asset_outline(q, sw, sh)], max(1, round(pw * k)), max(1, round(ph * k)), k), placed
         return self.asset(q, sw, sh), placed
+
+    DRAWN_MAX = 8000                  # (points of a 路徑 node: Qt draws nothing of an SVG path of 10 000 or so, and says nothing)
 
     # -- vector nodes (vector.py) -------------------------------------------------------------------
     bake = baked = None                       # (bake_vector)
@@ -1372,12 +1378,12 @@ class Renderer:
             if q.get("family") not in self.OUTLINE_FAMILIES:
                 return []
             sw, sh = max(v("w", 1.0) * disp[0], 1.0), max(v("h", 1.0) * disp[1], 1.0)
-            ratio = v("fit") if "fit" in src else 0.0
+            ratio = v("fit") if "fit" in src and not nodegraph.is_drawn_path(node) else 0.0
             sw, sh = nodegraph.fitted(sw, sh, ratio)
             if nodegraph.is_drawn_path(node):
-                if not src.get("paths"):
+                q = dict(q, paths=nodegraph.drawn_parts(src))
+                if not q["paths"]:
                     return []
-                q = dict(q, paths=src["paths"])
             local = placing(sw, sh)
             return vector.anchored([self.asset_outline(q, sw, sh).mapped(local)], local.map(QPointF(0, 0)))
         if nodegraph.is_text(node):

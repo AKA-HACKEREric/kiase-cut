@@ -87,6 +87,20 @@ class DrawnTests(unittest.TestCase):
                 y0, y1 = (self.lit(pixels(r.render(p2, 0, W, H)).astype(int))[i] for i in (1, 3))
                 self.assertAlmostEqual((y0 + y1) / 2, H * 0.8 - 0.5, delta=1)
 
+    def test_very_many_points(self):
+        import math
+        p = scene()
+        eid, nid = with_node(p, "a")
+        many = [{"nodes": [[0.1 + 0.8 * i / 12000, 0.5 + 0.3 * math.sin(i / 300), 0, 0, 0, 0] for i in range(12000)], "closed": False},
+                {"nodes": [], "closed": False}]
+        edit.set_param(p, "a", f"fxsrc:{eid}:{nid}", "paths", many)
+        for name, r, a in self.shots(p):
+            with self.subTest(name):
+                x0, y0, x1, y1 = self.lit(a)
+                self.assertAlmostEqual(x0, W * 0.1 - 4, delta=2)
+                self.assertAlmostEqual(y0, H * 0.2 - 4, delta=2)
+                self.assertAlmostEqual(y1, H * 0.8 + 4, delta=2)
+
     def test_through_a_path_node_it_is_the_same(self):
         """Its picture and its outline agree, moved and turned too."""
         bent = [{"nodes": [[0.3, 0.3, 0, 0, 0.2, 0.0], [0.6, 0.7, 0.0, -0.3, 0, 0], [0.2, 0.6, 0, 0, 0, 0]], "closed": False}]
@@ -223,6 +237,65 @@ class DrawingTests(unittest.TestCase):
         self.assertTrue(self.pv.pencil_begin())                              # (no 路徑 node selected: a clip, as ever)
         self.stroke((100, 100), (300, 100))
         self.assertEqual(self.clips(), 2)
+
+    def draw(self, *pts):
+        for pt in pts:
+            self.click(pt)
+
+    def test_the_node_deleted_under_the_tools(self):
+        win = self.window()
+        self.pv.pen_begin()
+        self.draw((100, 100), (300, 100))
+        win.apply("x", lambda lvl: edit.remove_graph_node(lvl, "a", self.eid, self.nid))
+        B.run_for(0.1)
+        self.assertIsNone(self.pv.pen)
+        self.click((200, 200))
+        win.on_node_selected(self.eid, "")
+        self.window()
+        self.pv.pencil_begin()
+        win.apply("x", lambda lvl: edit.remove_effect(lvl, "a", self.eid))
+        B.run_for(0.1)
+        self.assertIsNone(self.pv.pencil)
+
+    def test_the_pencil_ends_with_its_node(self):
+        win = self.window()
+        self.pv.pencil_begin()
+        win.on_node_selected(self.eid, "")
+        self.assertIsNone(self.pv.pencil)
+        self.assertEqual(self.clips(), 1)
+
+    def test_an_undo_while_a_part_is_drawn(self):
+        win = self.window()
+        self.pv.pen_begin()
+        for y in (60, 120):
+            self.draw((100, y), (300, y))
+            self.pv._pen_finish()
+        self.draw((100, 200))
+        win.do_undo()
+        B.run_for(0.05)
+        self.assertEqual(len(self.parts()), 1)
+        self.draw((300, 200))
+        self.pv._pen_finish()
+        self.assertEqual([round(s["nodes"][0][1] * H) for s in self.parts()], [60, 200])
+
+    def test_with_a_number_linked_into_its_place(self):
+        win = self.window()
+
+        def fn(lvl):
+            n = edit.add_graph_node(lvl, "a", self.eid, {"type": ng.FILTER, "ref": "builtin:nodes/value"})
+            key = next(k for k in edit.find(lvl, "a")[1]["effects"][0]["params"] if k.startswith(n + "."))
+            edit.set_param(lvl, "a", "fx:" + self.eid, key, 0.3)
+            edit.connect_graph(lvl, "a", self.eid, n, self.nid, ng.PARAM + "cx")
+        win.apply("x", fn)
+        B.run_for(0.1)
+        self.assertTrue(self.pv.pencil_begin())
+        self.stroke((100, 100), (300, 100))
+        self.assertAlmostEqual(self.parts()[0]["nodes"][0][0], (100 - 0.3 * W / 2) / W, delta=0.01)
+        p = copy.deepcopy(self.win.container())
+        a = pixels(render.Renderer().render(dict(self.win.proj, tracks=p["tracks"]), 0, W, H)).astype(int)
+        xs = np.nonzero(a[..., :3].min(axis=2) > 128)[1]
+        self.assertAlmostEqual(xs.min(), 96, delta=3)
+        self.assertAlmostEqual(xs.max(), 304, delta=3)
 
     def test_the_drawing_keys(self):
         from PySide6.QtCore import QEvent
