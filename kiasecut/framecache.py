@@ -46,7 +46,7 @@ PER_CLIP = ("matte_preview", "meter_generation")     # part of the signatures of
 TRACK_UI = ("clips", "name", "locked", "color", "transitions")      # (transitions: derived from the clips - transitions.py)
 TRACK_SOUND = ("muted", "solo", "gain")
 # the node types that read a measured sound (nodegraph.hears), as they are in a pickled clip
-HEARING = (b"soundlevel", b"waveform", b"spectrum")
+HEARING = (b"soundlevel", b"soundsrc", b"waveform", b"spectrum")       # (soundsrc: straight into a number)
 FREE_CHECK = 30                           # frames kept between two looks at the system's free memory
 TRIM = 2                                  # frames let go with each one kept while what is kept is being halved
 

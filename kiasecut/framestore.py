@@ -30,7 +30,7 @@ import numpy as np
 from PySide6.QtCore import Qt, qVersion
 from PySide6.QtGui import QImage
 
-from . import cachelimit, fonts, framecache, fx, upright
+from . import cachelimit, fonts, framecache, fx, nodegraph, upright
 
 UNTOLD = (b"viz", b"nodes/names", b"spectrumdata") + framecache.HEARING       # in a clip: what it shows is not all told (a sound, the project's and the tracks' names)
 KIND = "frames"                          # the folder in the project's cache (cachelimit.KINDS)
@@ -162,6 +162,12 @@ def _untold(e):
     return any(b"\0" + a + w + b"\0" in e.hay for w in UNTOLD for a in (b"", b"builtin:"))
 
 
+def _hears_by_parameter(e, c):
+    """Whether an effect of clip c has a sound among its own parameters (its graph says so there alone)."""
+    return b"\0sound\0" in e.hay and any(x.get("type") == "sound" for f in c.get("effects") or () if isinstance(f, dict) and f.get("graph")
+                                         for x in nodegraph.exposed(f["graph"]))
+
+
 def _paths(e):
     """The files a clip names (e: its framecache._Clip)."""
     if e.paths is None:
@@ -256,7 +262,7 @@ class FrameStore:
                 e = framecache._clip(c, now, (), again)
                 files.update(_paths(e))
                 names.update(k for k in (*framecache._names(e.hay, compounds, ids), *(c.get("variant_comps") or ())) if k in compounds)
-                good = good and not _untold(e)
+                good = good and not _untold(e) and not _hears_by_parameter(e, c)
             return files, names, good
 
         def clip(c):
@@ -292,7 +298,7 @@ class FrameStore:
             files, good = clip(c) if c is not None else (set(), False)
             told = [(p, stamp(p)) for p in sorted(files)]
             good = good and all(self.first[p] == s for p, s in told) \
-                and not any(p.lower().endswith((".svg", ".svgz")) and _links_out(p, s) for p, s in told)
+                and not any(p.lower().endswith(".svg") and _links_out(p, s) for p, s in told)
             if c is not None and (c.get("expr") or c.get("links")):         # (what it follows may be anywhere on the level)
                 sig = sig + level
             parts[key] = (rank.get(cache.on_track.get(key), -1), lo, sig, repr(told)) if good else None

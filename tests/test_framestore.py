@@ -261,6 +261,12 @@ class Found(Base):
         s, _c = self.store(v)
         self.assertFalse(s.wants(5, KEY, 1.0))
         self.assertTrue(s.wants(60, KEY, 1.0))
+        v["tracks"][0]["clips"][0]["effects"] = [{"graph": {"nodes": {"1": {"type": "soundsrc"}}}}]           # (straight into a number)
+        s, _c = self.store(v)
+        self.assertFalse(s.wants(5, KEY, 1.0))
+        v["tracks"][0]["clips"][0]["effects"] = [{"graph": {"nodes": {}, "exposed": [{"name": "s", "type": "sound"}]}}]
+        s, _c = self.store(v)
+        self.assertFalse(s.wants(5, KEY, 1.0))
         for p in ({"id": "p", "sound": {"id": "x"}}, {"id": "p", "track": {"clip": "b"}}):       # (what a clip's tracking gives is told nowhere)
             v["rack"] = [p]
             s, _c = self.store(v)
