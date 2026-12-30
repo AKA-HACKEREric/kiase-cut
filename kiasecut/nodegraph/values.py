@@ -622,7 +622,7 @@ class Values:
         return None
 
     def layers(self, nid):
-        return self.host.vector_layers(self.e, self.graph, nid, self.t, self.disp, self.fps)
+        return self.host.counted_layers(self.e, self.graph, nid, self.t, self.disp, self.fps)
 
     def _random(self, nid, node):
         """隨機值: in a zone, its ID is the index."""

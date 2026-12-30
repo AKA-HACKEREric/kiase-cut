@@ -435,6 +435,34 @@ class NodeTests(unittest.TestCase):
                     p["tracks"][0]["clips"][0]["effects"] = []
                     self.assertLessEqual(np.abs(got - pixels(r.render(p, 0, W, H))).max(), 1)
 
+    def test_a_missing_picture_is_said(self):
+        from kiasecut import render
+        for r in self.renderers():
+            with self.subTest(type(r).__name__):
+                p = self.taken()[0]
+                with mock.patch.object(render.PicturesTaken, "give", lambda *a, **k: None):
+                    r.render(p, 0, W, H)
+                self.assertTrue(any("隨機切片" in e or "Random Slices" in e for e in r.errors), r.errors)
+                self.assertIsNone(r.taking)
+                r = type(r)()
+                r.render(p, 0, W, H)
+                self.assertEqual(r.errors, [])
+                self.assertIsNone(r.taking)
+
+    def test_measuring_a_cut_picture_is_no_error(self):
+        for r in self.renderers():
+            with self.subTest(type(r).__name__):
+                p, eff, (cut, go, last, socks) = self.taken()
+                g = eff["graph"]
+                out = next(n for n, d in g["nodes"].items() if d["type"] == ng.OUTPUT)
+                ln = next(n for n, d in g["nodes"].items() if d.get("op") == "line")
+                m, turn = (edit.add_graph_node(p, "c1", eff["id"], {"type": "source", "kind": "vector", "op": op}) for op in ("measure", "rotate"))
+                for a, b, s in ((cut, m, "v1"), (ln, turn, "v1"), (m, turn, ng.PARAM + "angle"), (turn, out, "src")):
+                    edit.connect_graph(p, "c1", eff["id"], a, b, s)
+                self.assertEqual(ng.validate.errors(g), [])
+                r.render(p, 0, W, H)
+                self.assertEqual(r.errors, [])
+
     def test_many_clips_that_stand_still_are_kept(self):
         if not HAVE_GL:
             self.skipTest("no OpenGL")

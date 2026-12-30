@@ -1201,6 +1201,14 @@ class Renderer:
                 return got
         return self.vector_layers(e, graph, links[sock], t, disp, fps, seen)
 
+    def counted_layers(self, e, graph, nid, t, disp, fps):
+        """vector_layers for a number worked out from them (測量, how many points): their shape alone counts, so a picture not given is no error."""
+        was, self.taking = self.taking, None
+        try:
+            return self.vector_layers(e, graph, nid, t, disp, fps)
+        finally:
+            self.taking = was
+
     def vector_layers(self, e, graph, nid, t, disp, fps, seen=()):
         """The outlines (vector.Layer, canvas px centred on the clip's frame) node nid of effect e's graph gives at clip time t:
         a built-in shape's, a text's, an SVG picture's, or what a vector node makes of the nodes linked into it.
@@ -1551,7 +1559,7 @@ class Renderer:
         """(picture, the source to place it by) of a vector node of a node effect: its outlines drawn over the whole clip at `unit`
         render px per canvas px (a few thousand px at most)."""
         given = tuple((k, im.cacheKey()) for k, (im, _s) in self.pics.items() if k[0] == id(e))
-        return self.once(("vector", id(e), nid, t, tuple(disp), unit, fps, given), lambda: self._vector_source(e, nid, t, disp, unit, fps))
+        return self.once(("vector", id(e), nid, t, tuple(disp), unit, fps, given, self.taking is not None and self.taking.drawing), lambda: self._vector_source(e, nid, t, disp, unit, fps))
 
     def _vector_source(self, e, nid, t, disp, unit, fps):
         graph = nodegraph.flatten(e["graph"])
@@ -1570,7 +1578,8 @@ class Renderer:
         """The pictures effect e's path nodes took are done with (PicturesTaken)."""
         for k in [k for k in self.pics if k[0] == id(e)]:
             del self.pics[k]
-        self.taking = None
+        if self.taking is not None and self.taking.e is e:
+            self.taking = self.taking.outer
 
     def keep_image(self, key, im):
         """images[key] = im, the ones longest unused dropped past IMAGE_FILES of them or IMAGE_CACHE_BYTES of
@@ -3344,7 +3353,7 @@ class PicturesTaken:
 
     def __init__(self, renderer, e, t, disp, unit, space):
         self.r, self.e = renderer, e
-        renderer.taking = self
+        self.outer, renderer.taking = renderer.taking, self     # (a compound drawn inside has its own meanwhile)
         k = min(max(unit, 1e-3), MAX_VECTOR_PX / max(disp[0], disp[1], 1.0))      # (as _vector_source draws)
         self.size = max(1, round(disp[0] * k)), max(1, round(disp[1] * k))
         inv, ok = QTransform(*source_map({}, t, disp, *space)).inverted()
