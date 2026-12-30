@@ -400,19 +400,19 @@ VECOPS = (("add", "相加"), ("boolean", "布林運算"), ("rotate", "旋轉"), 
           ("for_in", "迴圈輸入"), ("for_out", "迴圈輸出"), ("pick_point", "取第幾個點"), ("point_count", "取點數量"),
           ("subdivide", "增加錨點"), ("smooth", "平滑路徑"), ("zigzag", "鋸齒狀"), ("warp", "彎曲變形效果"), ("freedistort", "自由扭曲"),
           ("blend", "混合形狀"), ("morph", "形狀補間"), ("scribble", "塗鴉"), ("dash", "虛線外框"), ("arrow", "箭頭端點"), ("spiral", "螺旋線"),
-          ("pathfinder", "路徑管理員"), ("tile", "平鋪"))
+          ("pathfinder", "路徑管理員"), ("tile", "平鋪"), ("slice", "隨機切片"), ("carry", "沿線移動碎片"))
 SINGLE_OPS = ("rotate", "move", "scale", "trim", "points", "appearance", "offset", "outline", "round", "reverse", "mirror", "array",
               "wave", "noise", "twist", "bulge", "stagger", "random", "connect", "vertices", "movepoints", "simplify", "taper", "gradline", "inked", "scatter", "grid", "ripple", "measure", "iterate", "loop_in", "loop_out", "iteration",
               "for_in", "for_out", "pick_point", "point_count",
-              "subdivide", "smooth", "zigzag", "warp", "freedistort", "scribble", "dash", "arrow", "pathfinder")
+              "subdivide", "smooth", "zigzag", "warp", "freedistort", "scribble", "dash", "arrow", "pathfinder", "slice")
 MORE_OPS = SINGLE_OPS[5:]                                    # (the path nodes after 修剪路徑 / 沿路徑取點: render.path_effect)
-DUAL_OPS = ("instance", "bend", "blend", "morph", "tile")
+DUAL_OPS = ("instance", "bend", "blend", "morph", "tile", "carry")
 SINGLE_LABELS = {"loop_in": N_("起始"), "loop_out": N_("每一次做完的結果"), "for_in": N_("輸入"), "for_out": N_("結果"),
                  "pick_point": N_("點"), "point_count": N_("點")}
 ZONE_OUTPUTS = {"loop_in": (("", N_("形狀")), ("index", N_("第幾次"))),
                 "for_in": (("", N_("輸入")), ("prev", N_("上一次的輸出")), ("index", N_("第幾次")))}     # (path zone inputs)
 DUAL_LABELS = {"instance": (N_("取到的點"), N_("形狀")), "bend": (N_("形狀"), N_("路徑")), "blend": (N_("起點形狀"), N_("終點形狀")),
-               "morph": (N_("起點形狀"), N_("終點形狀")), "tile": (N_("圖案"), N_("鋪滿的範圍"))}                                    # the vector nodes with two inputs of their own: the points, the shape                    # the vector nodes that change one vector (the others take many)
+               "morph": (N_("起點形狀"), N_("終點形狀")), "tile": (N_("圖案"), N_("鋪滿的範圍")), "carry": (N_("碎片"), N_("線或圖片"))}                                    # the vector nodes with two inputs of their own: the points, the shape                    # the vector nodes that change one vector (the others take many)
 ROTATE_ABOUT = ("自己的中心", "畫面中心", "錨點")          # (錨點: the anchor of the object the outlines came from)
 MEASURE_WHATS = ("長度", "面積", "寬", "高", "中心 X", "中心 Y", "點數", "輪廓數", "起點 X", "起點 Y", "終點 X", "終點 Y")
 SPLITS = ("照原本的各個輪廓", "每個字／形狀", "每個詞", "每一行")      # (逐項動起來's choices: vector.SPLITS the same)
@@ -429,6 +429,9 @@ STROKE_SIDES = (("內側", "inside"), ("置中", "center"), ("外側", "outside"
 TILINGS = ("方格", "磚塊（橫排錯開）", "磚塊（直排錯開）", "六角（橫排）", "六角（直排）", "三角（一正一倒）")          # (vector.TILINGS)
 TILE_FLIPS = ("不翻", "左右", "上下", "左右和上下")                                                         # (vector.TILE_FLIPS)
 TILE_EDGES = ("沿範圍裁切", "碰到的整塊留著", "只留完整的")                                                  # (vector.TILE_EDGES)
+SLICE_CUTS = ("直線亂切", "碎玻璃", "曲線亂切")                                                                # (slices.CUTS)
+CARRY_WAYS = ("沿著線", "單一方向", "往線的兩側推開", "被線吸過去")                                              # (slices.WAYS)
+PICTURE_OPS = ("slice", "carry")                                                                      # path nodes that take any picture too, as its frame filled with it
 _vecop_defs = {}
 
 
@@ -454,6 +457,18 @@ def _dash_params():
     for p in out:
         p.show = [("line", False, [n for n in DASH_STYLES if p.name != "dash_len" or n != "點線"])]
     return out
+
+
+def _shown_for(p, name, *choices, but=False):
+    """Parameter p, whose row shows only while menu `name` is one of choices (but: none of them)."""
+    p.show = [(name, but, list(choices))]
+    return p
+
+
+def _for_lines(p):
+    """Parameter p of 沿線移動碎片, whose row shows only while lines, not a picture, say what moves (as_used)."""
+    p.show = p.show + [("by", True, ["picture"])]
+    return p
 
 
 def _hidden(p):
@@ -489,6 +504,66 @@ def number_output(node, out=""):
 def is_measure(node):
     """Whether node is a 路徑量測: a vector node that gives a number (of the outlines linked into it), not an outline."""
     return is_vecop(node) and node.get("op") == "measure"
+
+
+def cuts_picture(graph):
+    """Whether a path node of graph (PICTURE_OPS) is given a picture that is worked out in the graph, not a source node's."""
+    nodes = graph.get("nodes") or {}
+    asks = [i for i, n in nodes.items() if is_vecop(n) and n.get("op") in PICTURE_OPS]
+    if not asks:
+        return False
+    into = {(l["to"], l["socket"]): l["from"] for l in graph.get("links") or []}
+    for (to, sock), f in into.items():
+        if to not in asks or sock.startswith(PARAM):
+            continue
+        seen = set()
+        while f in nodes and nodes[f]["type"] == REROUTE and f not in seen:
+            seen.add(f)
+            f = into.get((f, "src"))
+        if f in nodes and nodes[f]["type"] in (INPUT, FILTER):
+            return True
+    return False
+
+
+def carried_by(graph, svgs=()):
+    """{沿線移動碎片 node: "picture" or "unsure"}: what its 線或圖片 is, where that is a picture (it moves one way then, whatever 往哪動
+    says: slices.moved), or where it went through nodes that may have kept a picture or not. Not there: lines. svgs: the picture sources
+    whose file is an SVG, which are lines."""
+    asks = [i for i, n in (graph.get("nodes") or {}).items() if is_vecop(n) and n.get("op") == "carry"]
+    if not asks:
+        return {}
+    from . import kinds, validate
+    graph = flatten(graph)                                      # (one in a group is given what is linked into the group)
+    nodes, read = graph["nodes"], validate.reader(graph)
+    media = lambda i, n: n.get("type") == SOURCE and n.get("kind") in ("image", "video", "compound", "track") and i not in svgs      # noqa: E731
+    out = {}
+    for nid in asks:
+        f = read.feed.get((nid, vecop_sockets(nodes[nid])[1]))
+        src = read.source(*f) if f else None
+        if src is None:
+            continue
+        at, sock = src
+        if media(at, nodes.get(at) or {}) or not (sock.kind == kinds.OUTLINE or sock.outline):
+            out[nid] = "picture"
+            continue
+        todo, seen = [f[0]], set()
+        while todo:                                             # (anything a picture may have come from)
+            i = todo.pop()
+            if i in seen:
+                continue
+            seen.add(i)
+            node = nodes.get(i) or {}
+            if media(i, node) or node.get("type") in (INPUT, FILTER, GROUP):
+                out[nid] = "unsure"
+                break
+            todo += [g for g, _o in read.into.get(i, ())]
+    return out
+
+
+def as_used(named, by):
+    """fx.named() values of a node as its rows go by, `by` being what carried_by() says of it: with a picture there is one direction; not
+    sure, every row that may count shows."""
+    return dict(named, by=by, way=CARRY_WAYS[1] if by == "picture" else "?") if by else named
 
 
 def vecop_items(node):
@@ -642,6 +717,21 @@ def vecop_def(node):
                            fx.Param("flip", "menu", TILE_FLIPS[0], label="隔一個翻面", items=list(TILE_FLIPS)),
                            fx.Param("offset", "vec2", [0.0, 0.0], -100000.0, 100000.0, "位移（px）"),
                            fx.Param("edge", "menu", TILE_EDGES[0], label="範圍邊緣", items=list(TILE_EDGES))],
+                  "slice": [fx.Param("how", "menu", SLICE_CUTS[0], label="切法", items=list(SLICE_CUTS)),
+                            fx.Param("density", "float", 50.0, 0.0, 100.0, "多密 %（0：偏大塊，100：偏小塊）"),
+                            fx.Param("smallest", "float", 40.0, 1.0, 10000.0, "最小 px"), fx.Param("biggest", "float", 160.0, 1.0, 10000.0, "最大 px"),
+                            _shown_for(fx.Param("curve", "float", 100.0, 0.0, 200.0, "彎多少 %"), "how", SLICE_CUTS[2]),
+                            fx.Param("seed", "int", 0, 0, 100000, "種子")],
+                  "carry": [_for_lines(fx.Param("way", "menu", CARRY_WAYS[0], label="往哪動", items=list(CARRY_WAYS))),
+                            _shown_for(fx.Param("angle", "float", 90.0, -3600.0, 3600.0, "方向 °（0：右，90：下）"), "way", *(w for w in CARRY_WAYS if w != CARRY_WAYS[1]), but=True),
+                            fx.Param("distance", "float", 60.0, -100000.0, 100000.0, "距離 px"),
+                            fx.Param("progress", "float", 100.0, 0.0, 100.0, "進度 %（0：原位）"),
+                            _for_lines(fx.Param("width", "float", 200.0, 0.0, 100000.0, "寬度 px")),
+                            _for_lines(fx.Param("soft", "float", 50.0, 0.0, 100.0, "邊緣柔化 %")),
+                            _shown_for(fx.Param("follow", "bool", True, label="跟著線轉"), "way", *CARRY_WAYS[1:], but=True),
+                            fx.Param("turn", "float", 0.0, -3600.0, 3600.0, "旋轉 °"), fx.Param("scale", "float", 100.0, 0.0, 10000.0, "縮放 %"),
+                            fx.Param("opacity", "float", 100.0, 0.0, 100.0, "透明度 %"), fx.Param("uneven", "float", 0.0, 0.0, 100.0, "快慢不一 %"),
+                            fx.Param("seed", "int", 0, 0, 100000, "種子")],
                   "scale": [fx.Param("factor", "vec2", [1.0, 1.0], 0.001, 1000.0, "縮放"),
                             fx.Param("about", "menu", ROTATE_ABOUT[0], label="以此為中心", items=list(ROTATE_ABOUT))]}.get(op, [])
         hit = _vecop_defs[op] = fx.FilterDef("vector:" + op, dict(VECOPS).get(op, "相加"), "", params, "路徑", "")

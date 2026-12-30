@@ -99,6 +99,62 @@ class ShownClipTests(unittest.TestCase):
         show()
         self.assertEqual(ed.node_values(nid).get(name), before)
 
+    def test_the_direction_of_pieces_shows_when_it_is_used(self):
+        """沿線移動碎片: 方向 comes when 往哪動 is set to one direction, and is there all along while a picture says what moves."""
+        from kiasecut import edit
+        ed, history, eff, ids, show = self.make()
+        eid = eff()["id"]
+        do = lambda fn, *a: history.do("調整", fn, "pic", *(() if fn is edit.set_param else (eid,)), *a)      # noqa: E731
+        do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "vector", "op": "carry"})
+        do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "vector", "op": "line"})
+        do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "vector", "op": "move"})
+        nodes = eff()["graph"]["nodes"]
+        go, line, through = (next(n for n, d in nodes.items() if d.get("op") == op) for op in ("carry", "line", "move"))
+        inp = next(n for n, d in nodes.items() if d["type"] == ng.INPUT)
+        rows = lambda: {r["p"].name for r in ed.view.items_by_id[go].rows if r["kind"] == "param"}      # noqa: E731
+        sock = ng.vecop_sockets(nodes[go])[1]
+        do(edit.connect_graph, line, go, sock)
+        show()
+        self.assertNotIn("angle", rows())
+        self.assertTrue({"way", "follow", "width", "soft"} <= rows())
+        ed.paramEdited.emit(eid, ng.param_key(go, "way"), "單一方向")
+        self.assertIn("angle", rows())
+        self.assertNotIn("follow", rows())
+        ed.paramEdited.emit(eid, ng.param_key(go, "way"), "沿著線")
+        self.assertNotIn("angle", rows())
+        do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "image"})
+        image = next(n for n, d in eff()["graph"]["nodes"].items() if d.get("kind") == "image")
+        lines = {"way", "follow", "width", "soft"}
+        for picture in (inp, ids["exposure"], image):           # (the clip's own picture, one worked out, a file)
+            with self.subTest(picture):
+                do(edit.connect_graph, picture, go, sock)
+                show()
+                self.assertIn("angle", rows())
+                self.assertFalse(lines & rows())
+        do(edit.set_param, f"fxsrc:{eid}:{image}", "image", "way.svg", 0)       # (another file, the graph as it was: an SVG is lines)
+        self.assertEqual(eff()["sources"][image]["image"], "way.svg")
+        show()
+        self.assertTrue(lines <= rows())
+        self.assertNotIn("angle", rows())
+        do(edit.set_param, f"fxsrc:{eid}:{image}", "image", "g.png", 0)
+        do(edit.connect_graph, image, through, "v1")
+        do(edit.connect_graph, through, go, sock)               # (what comes out of a path node may be the picture or not: all of them)
+        show()
+        self.assertTrue(lines | {"angle"} <= rows())
+        do(edit.connect_graph, line, go, sock)
+        show()
+        self.assertIn("way", rows())
+        self.assertNotIn("angle", rows())
+
+    def test_a_picture_moves_pieces_from_outside_a_group_too(self):
+        for picture, said in (({"type": ng.SOURCE, "kind": "image"}, "picture"), ({"type": ng.SOURCE, "kind": "vector", "op": "line"}, None)):
+            g = {"nodes": {"a": picture, "b": {"type": ng.SOURCE, "kind": "vector", "op": "carry"}}, "links": []}
+            g["links"].append({"from": "a", "to": "b", "socket": ng.vecop_sockets(g["nodes"]["b"])[1]})
+            self.assertEqual(ng.carried_by(g).get("b"), said)
+            ng.make_group(g, ["b"])
+            self.assertTrue(any(n["type"] == ng.GROUP for n in g["nodes"].values()))
+            self.assertEqual(ng.carried_by(g).get("b"), said)
+
     def test_a_number_typed_or_dragged_can_be_undone(self):
         read = lambda e, nid: e["params"][nid + ".exposure"]
         for scrub in (False, True):

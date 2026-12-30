@@ -114,7 +114,7 @@ def moves(e):
     graph = _graph(e)
     if graph is None:
         return e.get("filter") in MOVES
-    return nodegraph.moves_picture(graph) or bool(_nodes(graph, FLIPS + (LENS,)))
+    return nodegraph.moves_picture(graph) or bool(_nodes(graph, FLIPS + (LENS,))) or nodegraph.cuts_picture(graph)
 
 
 def flips(e):
@@ -138,6 +138,8 @@ def reads(e, t, r, wt, inv, disp, frame, unit, box=None):
     if m:
         more = r.adjusted(-frame[0] * m, -frame[1] * m, frame[0] * m, frame[1] * m)
         r = r.united(more.intersected(wt.mapRect(box))) if box is not None else more
+    if graph is not None and nodegraph.cuts_picture(graph):      # (隨機切片 cuts all of the clip, and a piece can come from anywhere on it)
+        r = r.united(wt.mapRect(QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1])))
     if graph is not None:
         made = _every_way(None, *disp, None) if _nodes(graph, FLIPS) else []
         for nid, _n in _nodes(graph, (LENS,)):

@@ -8,6 +8,7 @@ from .. import assets, curves, dashes, dynamic, fuse, fx, gpusync, sysmem
 from ..i18n import tr
 from .graph import *
 from .graph import _MISSING, _bare, _copyable, _measured
+from . import kinds
 from . import values as _values
 from . import zones as _zones
 
@@ -578,6 +579,44 @@ def _evaluate_given(eng, graph, params, src_tex, w, h, alloc, free, *args, **kw)
 _MAKE_LIST = "builtin:nodes/list_make"
 
 
+_TAKEN = "\0picture"                                          # (the sockets of a node's outlines that are filled with pictures of this graph)
+
+
+def _pictures_taken(graph, nodes, order, feed):
+    """{path node: [(node, socket, (node, output))]}: the pictures worked out in this graph that the outlines it is drawn from are filled
+    with, by the node and socket that take them (graph.PICTURE_OPS) - its own and those of the path nodes before it."""
+    asks = [n for n in order if is_vecop(nodes[n]) and nodes[n].get("op") in PICTURE_OPS]
+    if not asks:
+        return {}
+    from .validate import reader
+    read, own = reader(graph), {}
+    for m in asks:
+        for sock in vecop_sockets(nodes[m]):
+            f = feed.get((m, sock))
+            got = read.source(*f) if f is not None else None
+            if got is not None and got[1].kind != kinds.OUTLINE and not got[1].outline:
+                own.setdefault(m, []).append((m, sock, f))
+    if not own:
+        return {}
+    into = {}
+    for l in graph["links"]:
+        into.setdefault(l["to"], []).append(l["from"])
+    out = {}
+    for n in order:
+        if not (is_vecop(nodes[n]) or _outline_zone(nodes[n])):
+            continue
+        seen, todo = set(), [n]
+        while todo:
+            m = todo.pop()
+            if m not in seen:
+                seen.add(m)
+                todo += into.get(m, ())
+        got = [x for m in order if m in seen for x in own.get(m, ())]
+        if got:
+            out[n] = got
+    return out
+
+
 def _outline_zone(node):
     """Whether node is the output of a 迴圈區域 left in the graph being drawn: one that outlines go round in (zones.unroll turns
     the others into plain nodes). Its picture is the renderer's, drawn from its outlines."""
@@ -585,8 +624,8 @@ def _outline_zone(node):
 
 
 def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, fps=30.0, unit=1.0, picture=None, errors=None, viewer=False, tap=None,
-              stamp=None, cache=None, scope=None, input_stamp=None, heard=None, sound=None, sources=None, start=0, linear=False, world=None, _given=None,
-              _peek=None):
+              stamp=None, cache=None, scope=None, input_stamp=None, heard=None, sound=None, sources=None, start=0, linear=False, world=None, outlines=None,
+              _given=None, _peek=None):
     """Work out graph's output (params: the effect's e["params"]) for the w x h texture src_tex (the effect's input)
     at clip time t.
     alloc(w, h[, dtype]) -> an object with .tex and .fbo (16-bit floats, or what dtype says: see WIDE), free(it): where nodes are drawn. picture(node id) ->
@@ -605,6 +644,8 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     start: where the clip begins on its level's timeline (us): what a 時間線時間 node adds to the clip's own time.
     world(what, arg) -> (width, height) of what the project says (render.Renderer.world_size: a canvas, a source's picture, the clip's own media): what the
     解析度 nodes give (None: not known).
+    outlines (render.PicturesTaken): the pictures path nodes take (graph.PICTURE_OPS): .size, .map (the picture's uv of its own uv) and
+    .give(node, socket, signature, read) with read() -> RGBA rows, called before a node drawn from them is asked for.
     linear: 線性光 (as Blender's compositor): the pictures that come in (the clip's, the source nodes') are turned into linear light,
     and so are the colours the nodes are set to (a colour box, a colour node, the effect's colour parameters); the nodes work on
     that, and the result is turned back.
@@ -704,10 +745,13 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
             and nodes[l["from"]]["type"] != SOUND_SOURCE and not is_cpu_only(nodes[l["from"]])     # (the node and the output it gives; words, sounds and values worked out on the CPU are no picture,
             and not (nodes[l["from"]]["type"] == REROUTE and nodes[l["to"]]["type"] != REROUTE     # nor is an effect parameter a 繞線 hands on)
                      and vals.from_parameter((l["from"], "")))}
+    round_to = {}                                             # (output of a zone of outlines) -> what goes into it, where a path node in it or before it takes a picture:
     if zoned:                                                 # (a 迴圈區域 of outlines was not unrolled: its output is drawn from the
         for n, node in nodes.items():                         # outlines the renderer works out, as a path node is - _outline_zone)
             if _outline_zone(node):
-                feed.pop((n, "src"), None)
+                f = feed.pop((n, "src"), None)
+                if f is not None and outlines is not None and cuts_picture(graph):      # (that picture has to be worked out)
+                    round_to[n] = f
     view = viewed(graph) if viewer else None
     if view and (view[0] not in nodes or nodes[view[0]]["type"] in (PARAMS, FRAME, OUTPUT, VIEWER)):
         view = None
@@ -716,6 +760,8 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     reach, todo = set(), [view[0] if view else out]
     feeds_of = {}                                             # consumer -> the pictures that feed it
     for (to, _s), f in feed.items():
+        feeds_of.setdefault(to, []).append(f)
+    for to, f in round_to.items():
         feeds_of.setdefault(to, []).append(f)
     while todo:                                               # (only the nodes the result comes from: a control of any other is not read)
         n = todo.pop()
@@ -850,6 +896,14 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
             if conds is not None and not fx._holds(conds, fx.named(d, values(to, d))):
                 del feed[(to, sock)]
 
+    taken = _pictures_taken(graph, nodes, order, feed) if outlines is not None else {}
+    if tap is None:                                           # (what path nodes hand each other are outlines: the renderer goes through those itself,
+        for (to, sock) in list(feed):                         # none of them is drawn for it. The editor's thumbnails want every one)
+            if is_vecop(nodes[to]) and not sock.startswith(PARAM):
+                del feed[(to, sock)]
+    for n, got in taken.items():
+        for i, (_m, _sock, f) in enumerate(got):
+            feed[(n, _TAKEN + str(i))] = f
     feeds_of = {}                                             # (again: the controls and the pictures a setting does not read are gone)
     for (to, _s), f in feed.items():
         feeds_of.setdefault(to, []).append(f)
@@ -865,7 +919,10 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     sigs = {}
     warm = ()
     if cache is not None or _peek is not None:
+        asked = {f[0] for f in feed.values()} | {final[0] if final is not None else None}
         for n in order:
+            if n not in asked and is_vecop(nodes[n]) and tap is None:      # (its outlines are part of another path node's: nobody asks for it as a picture)
+                continue
             _sign(n, nodes[n], feed, sigs, values, w, h, (unit, eng.overscan), time, prog, frame, stamp, input_stamp)
     if cache is not None:
         cache.begin(free)
@@ -980,6 +1037,25 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
             tex.filter = was
         free(dest)
         return None
+
+    def taken_rows(tex):
+        """Picture tex laid over the clip's frame (outlines.size), read back: RGBA rows, premultiplied; None when that could not be drawn."""
+        lit = linear_pass(tex, True) if linear and tex.size == (w, h) else None
+        fw, fh = outlines.size
+        own = eng.overscan[0] if eng.overscan else (1.0, 1.0, 0.0, 0.0)      # (where the frame is in tex)
+        m = outlines.map
+        there = tuple(own[2 + r] * m[c * 3 + 2] + own[r] * m[c * 3 + r] if r < 2 else m[c * 3 + 2] for c in range(3) for r in range(3))
+        dest, was = alloc(fw, fh), eng.overscan
+        try:
+            eng.overscan = None
+            ok = _run(eng, fx.get(PICTURE), {"color": (0.0, 0.0, 0.0, 0.0)}, empty(), fw, fh, [(0, dest)], time, prog, frame, unit,
+                      {"color": (lit.tex if lit is not None else tex, there)}, None, errors)
+            return read_rgba8(dest.tex) if ok else None
+        finally:
+            eng.overscan = was
+            free(dest)
+            if lit is not None:
+                free(lit)
 
     def filter_node(n, node):
         d = fx.for_node(node)
@@ -1102,6 +1178,11 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                 finally:
                     if give:
                         give()
+            if outlines is not None:
+                outlines.drawing = True
+            for m, sock, f in taken.get(n, ()):
+                if f in made:
+                    outlines.give(m, sock, sigs.get(f), lambda f=f: taken_rows(made[f][0]))
             asset = is_asset(node)
             linked = frozenset(part for part, sock, _l in ASSET_PAINTS if take(n, sock) is not None) if asset else frozenset()
             pic = (picture(n, None, linked) if asset else picture(n)) if picture else None
@@ -1254,11 +1335,17 @@ def _sign(n, node, feed, sigs, values, w, h, unit, time, prog, frame, stamp, inp
                 if s is None or mask is None:
                     return
                 parts.append((part, mask, s))
+        for (to, sock), f in feed.items():
+            if to == n and sock.startswith(_TAKEN):           # (the pictures its outlines are filled with)
+                if sigs.get(f) is None:
+                    return
+                parts.append((sock, sigs[f]))
         sigs[(n, "")] = _digest(*parts)
     elif _outline_zone(node):
         what = stamp(n) if stamp is not None else None
-        if what is not None:
-            sigs[(n, "")] = _digest("zone", what, w, h, unit)
+        given = [sigs.get(f) for (to, sock), f in feed.items() if to == n and sock.startswith(_TAKEN)]
+        if what is not None and None not in given:
+            sigs[(n, "")] = _digest("zone", what, w, h, unit, *given)
     elif kind == FILTER:
         d = fx.for_node(node)
         names = [o for o, _ in outputs(node)]

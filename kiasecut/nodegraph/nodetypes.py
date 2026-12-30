@@ -13,12 +13,13 @@ ANY = "any"                                  # a 繞線 or a group socket: whate
 
 
 class Socket:
-    __slots__ = ("name", "label", "kind", "shape", "param", "outline")
+    __slots__ = ("name", "label", "kind", "shape", "param", "outline", "pictures")
 
-    def __init__(self, name, label, kind=K.IMAGE, shape=FIELD, param=None, outline=False):
+    def __init__(self, name, label, kind=K.IMAGE, shape=FIELD, param=None, outline=False, pictures=False):
         self.name, self.label, self.kind, self.shape = name, label, kind, shape
         self.param = param                   # the fx.Param whose value the socket stands for when nothing is linked in (None: it has none)
         self.outline = outline               # an output that can also be read as outlines (a shape, a text, a picture: its frame)
+        self.pictures = pictures             # an input of outlines that takes any picture too (graph.PICTURE_OPS)
 
     def __repr__(self):
         return f"Socket({self.name!r}, {self.kind}, {self.shape})"
@@ -274,7 +275,7 @@ class PathNode(NodeType):
             if op in G.DUAL_OPS and i < 2:
                 return G.DUAL_LABELS[op][i]
             return f"矢量 {i + 1}"
-        return [Socket(s, label(i), K.OUTLINE) for i, s in enumerate(socks)] + _def_sockets(G.vecop_def(node))
+        return [Socket(s, label(i), K.OUTLINE, pictures=op in G.PICTURE_OPS) for i, s in enumerate(socks)] + _def_sockets(G.vecop_def(node))
 
     def outputs(self, node, graph=None, nid=None):
         op = node.get("op")

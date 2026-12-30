@@ -48,7 +48,7 @@ from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QImageIOHandler, QPainter, QPainterPath, QTransform
 from PySide6.QtSvg import QSvgRenderer
 
-from . import assets, camera, components, curves, dashes, fonts, fx, fxreach, ghosts, layoutrun, layoutslide, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, upright, vector, viz
+from . import assets, camera, components, curves, dashes, fonts, fx, fxreach, ghosts, layoutrun, layoutslide, lfo, lights, livepicture, masks, nodegraph, project, propexpr, rack, slices, soundmeter, soundpictures, svgimage, sysmem, textlayout, textvars, transitions, tween, upright, vector, viz
 from .i18n import tr
 
 US = 1_000_000
@@ -591,6 +591,9 @@ class Renderer:
         self.names = {}             # the names expressions read besides their own (the parameter rack)
         self.cache_dir = None       # the project's cache: where the sound a visualizer looks at is decoded to
         self._probe = None
+        self.pics = {}              # (id of an effect, path node, socket) -> (QImage, whether it is the same while its signature is): PicturesTaken
+        self.taking = None          # the PicturesTaken of the node effect being worked out
+        self.pics_kept = {}         # (effect's id, node, socket) -> (signature, QImage) of those, from one frame to the next
         self.margins = {}           # fxreach.margins_left, while the effects of a clip given room round its picture run
         self.draft = False          # a layer is being dragged: 套用至背景 with a big reach worked out smaller (draft_factor)
         self.backdrops = {}         # clip id -> (what its 套用至背景 was run with, the picture under it, what came out): the same
@@ -927,6 +930,9 @@ class Renderer:
                                   num("end_size", num("size", 100.0)))
         if op == "pathfinder":
             return vector.pathfinder(layers, dict(vector.PATHFINDERS).get(val("how", nodegraph.PATHFINDERS[0]), "divide"))
+        if op == "slice":
+            return slices.sliced(layers, val("how", slices.CUTS[0]), num("density", 50.0), num("smallest", 40.0), num("biggest", 160.0), num("seed", 0),
+                                 num("curve", 100.0))
         if op == "movepoints":
             off = val("offset", [0.0, 0.0])
             return vector.moved_points(layers, float(off[0]), float(off[1]), num("amount", 0.0), num("size", 80.0), num("seed", 0), num("phase", 0.0),
@@ -1187,6 +1193,22 @@ class Renderer:
             got = self.vmemo[key] = (path, vector._subpaths(path))
         return got[1]
 
+    def taken(self, e, graph, nid, sock, links, t, disp, fps, seen):
+        """The outlines linked into `sock` of path node nid: another node's, or a picture as its frame (nodegraph.PICTURE_OPS)."""
+        if graph["nodes"][nid].get("op") in nodegraph.PICTURE_OPS:
+            got = self.picture_in(e, nid, sock, disp)
+            if got is not None:
+                return got
+        return self.vector_layers(e, graph, links[sock], t, disp, fps, seen)
+
+    def counted_layers(self, e, graph, nid, t, disp, fps):
+        """vector_layers for a number worked out from them (測量, how many points): their shape alone counts, so a picture not given is no error."""
+        was, self.taking = self.taking, None
+        try:
+            return self.vector_layers(e, graph, nid, t, disp, fps)
+        finally:
+            self.taking = was
+
     def vector_layers(self, e, graph, nid, t, disp, fps, seen=()):
         """The outlines (vector.Layer, canvas px centred on the clip's frame) node nid of effect e's graph gives at clip time t:
         a built-in shape's, a text's, an SVG picture's, or what a vector node makes of the nodes linked into it.
@@ -1267,7 +1289,7 @@ class Renderer:
                 val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
                 return vector.spiral(float(val("outer", 300.0)), float(val("inner", 0.0)), float(val("turns", 5.0)), float(val("angle", 0.0)),
                                      tuple(float(c) for c in val("color", [1.0, 1.0, 1.0, 1.0])), float(val("width", 6.0)), bool(val("clockwise", True)))
-            groups = [self.vector_layers(e, graph, links[sock], t, disp, fps, seen) for sock in nodegraph.vecop_sockets(node) if sock in links]
+            groups = [self.taken(e, graph, nid, sock, links, t, disp, fps, seen) for sock in nodegraph.vecop_sockets(node) if sock in links]
             op = nodegraph.vecop_of(node, nid, e["params"], t, get=vals.getter(nid))        # (a number into 運算 picks the option)
             if op == "move":
                 off = curves.value(self.pvalue(e, graph, nid, t, disp, fps, "offset", [0.0, 0.0]), t)
@@ -1288,6 +1310,17 @@ class Renderer:
                 if op == "morph":
                     return vector.morphed(a, b, float(val("amount", 50.0)))
                 return vector.blended(a, b, int(round(float(val("steps", 5)))), bool(val("ends", True)), float(val("ease", 0.0)))
+            if op == "carry":
+                val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
+                num = lambda name, d: float(val(name, d))
+                socks = nodegraph.vecop_sockets(node)
+                parts, where = (self.taken(e, graph, nid, sk, links, t, disp, fps, seen) if sk in links else [] for sk in socks[:2])
+                src = (e.get("sources") or {}).get(links.get(socks[1])) or {}
+                if any(src.get(k) and not os.path.exists(src[k]) for k in ("image", "video")):
+                    where = []                               # (its file is not there: the picture that says so is no range)
+                return slices.moved(parts, where, val("way", slices.WAYS[0]), num("angle", 90.0), num("distance", 60.0), num("progress", 100.0),
+                                    num("width", 200.0), num("soft", 50.0), bool(val("follow", True)), num("turn", 0.0), num("scale", 100.0),
+                                    num("opacity", 100.0), num("uneven", 0.0), num("seed", 0))
             if op == "tile":
                 val = lambda name, d: curves.value(self.pvalue(e, graph, nid, t, disp, fps, name, d), t)
                 pick = lambda name, choices: dict(choices).get(val(name, choices[0][0]), choices[0][1])
@@ -1354,6 +1387,29 @@ class Renderer:
         return []
 
     PICTURE_LAYER_MAX = 2048                  # (px: the longest side a picture outline's picture is drawn at)
+
+    def picture_in(self, e, nid, sock, disp):
+        """What path node nid is given at `sock` by a picture worked out in its graph (PicturesTaken): the clip's frame, filled with it;
+        white while it is not worked out (only its shape is asked for then). None when no such picture is linked there."""
+        graph = nodegraph.flatten(e["graph"])
+        if nodegraph.is_path_graph(e["graph"]):
+            return None
+        into = {(l["to"], l["socket"]): (l["from"], l.get("out") or "") for l in graph["links"]}
+        got = self.pics.get((id(e), nid, sock))
+        if got is None:
+            f = into.get((nid, sock))
+            src = nodegraph.validate.reader(graph).source(*f) if f else None
+            if src is None or src[1].kind == nodegraph.kinds.OUTLINE or src[1].outline:
+                return None
+        path = QPainterPath()
+        path.addRect(QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1]))
+        if got is None:
+            if self.taking is not None and self.taking.e is e and self.taking.drawing:
+                self.errors.append(tr("節點效果：「{name}」拿不到接進來的圖像").format(name=tr(dict(nodegraph.VECOPS)[graph["nodes"][nid]["op"]])))
+            return [vector.Layer(path, (1.0, 1.0, 1.0, 1.0))]
+        brush = QBrush(got[0])
+        brush.setTransform(QTransform().translate(-disp[0] / 2, -disp[1] / 2).scale(disp[0] / got[0].width(), disp[1] / got[0].height()))
+        return [vector.Layer(path, brush)]
 
     def picture_layer(self, src, sw, sh, t, fps):
         """A picture / video / compound / track source as an outline (vector.Layer): the sw x sh px rectangle round its middle, filled
@@ -1502,7 +1558,9 @@ class Renderer:
     def vector_source(self, e, nid, src, t, disp, unit=1.0, fps=30.0):
         """(picture, the source to place it by) of a vector node of a node effect: its outlines drawn over the whole clip at `unit`
         render px per canvas px (a few thousand px at most)."""
-        return self.once(("vector", id(e), nid, t, tuple(disp), unit, fps), lambda: self._vector_source(e, nid, t, disp, unit, fps))
+        given = tuple((k, im.cacheKey()) for k, (im, _s) in self.pics.items() if k[0] == id(e))
+        drawn = self.taking is not None and self.taking.drawing and nodegraph.cuts_picture(e["graph"])     # (a missing picture is said then only)
+        return self.once(("vector", id(e), nid, t, tuple(disp), unit, fps, given, drawn), lambda: self._vector_source(e, nid, t, disp, unit, fps))
 
     def _vector_source(self, e, nid, t, disp, unit, fps):
         graph = nodegraph.flatten(e["graph"])
@@ -1513,8 +1571,16 @@ class Renderer:
         im = self.images.get(key)
         if im is None:
             im = vector.render(layers, pw, ph, k)
-            self.keep_image(key, im)
+            if all(still for k_, (_im, still) in self.pics.items() if k_[0] == id(e)):      # (one of a picture that is another every frame is not asked for again)
+                self.keep_image(key, im)
         return im, {"cx": 0.0, "cy": 0.0, "w": 1.0, "h": 1.0, "rotation": 0.0}
+
+    def drop_pictures(self, e):
+        """The pictures effect e's path nodes took are done with (PicturesTaken)."""
+        for k in [k for k in self.pics if k[0] == id(e)]:
+            del self.pics[k]
+        if self.taking is not None and self.taking.e is e:
+            self.taking = self.taking.outer
 
     def keep_image(self, key, im):
         """images[key] = im, the ones longest unused dropped past IMAGE_FILES of them or IMAGE_CACHE_BYTES of
@@ -3045,12 +3111,13 @@ class Renderer:
                                                 linear=bool(e.get("linear")),
                                                 heard=self.hearing(e, t, disp, fps, start),
                                                 sound=lambda value: self.sound_now(e, value, t), sources=e.get("sources"), start=start,
-                                                world=lambda what, arg: self.world_size(e, what, arg, t))
+                                                world=lambda what, arg: self.world_size(e, what, arg, t), outlines=PicturesTaken(self, e, t, disp, unit, space))
                 out = nodegraph.read_rgba8(tex).copy() if tex is not None else None
             except nodegraph.GraphError as exc:
                 self.errors.append(tr("節點效果：{exc}").format(exc=exc))
                 out = None
             finally:
+                self.drop_pictures(e)
                 if owner is not None:              # (the result's texture: back to the pool, which lets go of all it made)
                     pool.free(owner)
                 for tex in texs:
@@ -3277,6 +3344,42 @@ def matte_coverage(mask, t, disp, wt, W, H, img):
     if v("invert", False):
         m = 1 - m
     return m.astype(np.float32)
+
+
+class PicturesTaken:
+    """What a node graph's evaluator needs to hand path nodes the pictures worked out in it (nodegraph.evaluate's outlines): the size of
+    the clip's frame in px, the map from that to the picture, and give()."""
+    KEEP_BYTES = sysmem.scaled(256 << 20, 64 << 20)             # of Renderer.pics_kept (one 1080p picture is 8 MB)
+    drawing = False                                             # (whether the nodes are being drawn: a picture not given by then is missing)
+
+    def __init__(self, renderer, e, t, disp, unit, space):
+        self.r, self.e = renderer, e
+        self.outer, renderer.taking = renderer.taking, self     # (a compound drawn inside has its own meanwhile)
+        k = min(max(unit, 1e-3), MAX_VECTOR_PX / max(disp[0], disp[1], 1.0))      # (as _vector_source draws)
+        self.size = max(1, round(disp[0] * k)), max(1, round(disp[1] * k))
+        inv, ok = QTransform(*source_map({}, t, disp, *space)).inverted()
+        self.map = (inv.m11(), inv.m12(), inv.m13(), inv.m21(), inv.m22(), inv.m23(), inv.m31(), inv.m32(), inv.m33())
+
+    def give(self, nid, sock, sig, read):
+        """Path node nid is given the picture read() gives at `sock`; the one it had while sig (None: never the same) says it is that."""
+        r, key = self.r, (self.e["id"], nid, sock)
+        had = r.pics_kept.get(key)
+        if sig is not None and had is not None and had[0] == (sig, self.size):
+            r.pics_kept[key] = r.pics_kept.pop(key)
+            r.pics[(id(self.e), nid, sock)] = had[1], True
+            return
+        rows = read()
+        if rows is None:
+            return
+        h, w = rows.shape[:2]
+        img = QImage(np.ascontiguousarray(rows).tobytes(), w, h, w * 4, QImage.Format_RGBA8888_Premultiplied).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        r.pics_kept.pop(key, None)
+        if sig is not None:
+            r.pics_kept[key] = (sig, self.size), img
+            size = sum(im.sizeInBytes() for _s, im in r.pics_kept.values())
+            while len(r.pics_kept) > 1 and size > self.KEEP_BYTES:
+                size -= r.pics_kept.pop(next(iter(r.pics_kept)))[1].sizeInBytes()
+        r.pics[(id(self.e), nid, sock)] = img, sig is not None
 
 
 def source_map(src, t, disp, world, w, h):
