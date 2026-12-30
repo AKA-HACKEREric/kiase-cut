@@ -298,9 +298,9 @@ def place_item(container, it, track_id, start_us):
 
 
 def place_items(container, items, track_id, start_us, across=False):
-    """Several items dropped together, in order. Stacked (the default): all at the time the
+    """Several items dropped together, in order. Stacked: all at the time the
     first one lands, each on its own track, pictures going up from the dropped track and
-    sounds going down. Across (Alt): one after another on the track each kind lands on.
+    sounds going down. Across (what a drop on the timeline does, without Alt): one after another on the track each kind lands on.
     Returns the clips."""
     clips, last = [], {}                      # kind -> the clip placed last
     t0 = None
