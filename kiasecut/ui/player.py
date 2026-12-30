@@ -491,16 +491,17 @@ class Worker(QObject):
             self.cv.notify()
 
     # worker thread -----------------------------------------------------------------------
+    def _video_or_hole(self, path, us, w, h):
+        """_video, and whether there was one (holed)."""
+        img = self._video(path, us, w, h)
+        self.holed = self.holed or img is None
+        return img
+
     def _video(self, path, us, w, h):
         """A video picture: from a streaming reader while playing (videoreader.py), from the
         engine for a single jump."""
         if not self.playing:
             self.asked.append((path, us, w, h))
-        img = self._video_picture(path, us, w, h)
-        self.holed = self.holed or img is None
-        return img
-
-    def _video_picture(self, path, us, w, h):
         self.readers.yuv = glrender.draws_yuv(self.renderer)
         if self.in_still:
             if self.dragging:                           # a drag: what is there at once - the key frame before it at worst (scrub.py)
@@ -777,7 +778,7 @@ class Worker(QObject):
 
     def _renderer(self):
         """The GPU compositor when GPU acceleration is on (and works here), else QPainter."""
-        r = glrender.make(self._video, shared=sharedgl.ENABLED) if gpu.enabled else render.Renderer(self._video)
+        r = glrender.make(self._video_or_hole, shared=sharedgl.ENABLED) if gpu.enabled else render.Renderer(self._video_or_hole)
         r.cache_dir = getattr(self, "cache_dir", None)           # (the sound an Audio Visualizer looks at)
         if isinstance(r, glrender.GLRenderer):
             try:
@@ -991,7 +992,7 @@ class Worker(QObject):
                     if self.holed or self.renderer.errors:
                         keep.setText("holed", "1")               # (not one for the disk)
                     if unsure is not None and not keep.text("holed") and framestore.is_lossy(unsure) and not framestore.alike(unsure, keep):
-                        self._distrust(key)
+                        self._distrust()
                     self.cache.put(pos, key, keep, self._low_memory)
                     self.keep_pending = True
         if kept is not None:
@@ -1072,9 +1073,9 @@ class Worker(QObject):
         self._tell_store()
         self._send_bar(force=True)
 
-    def _distrust(self, key):
+    def _distrust(self):
         """The frame drawn again is not what the disk had for it: all it has for this view goes, there and in memory."""
-        self.store.distrust(key)
+        self.store.distrust()
         for p in [p for p, (_k, img, _n) in self.cache.frames.items() if framestore.is_lossy(img)]:
             self.cache.drop(p, p + 1)
         self.fill_pending = True

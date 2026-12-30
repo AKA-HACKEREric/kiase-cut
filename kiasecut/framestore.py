@@ -32,7 +32,7 @@ from PySide6.QtGui import QImage
 
 from . import cachelimit, fonts, framecache, fx, upright
 
-UNTOLD = (b"viz", b"nodes/names") + framecache.HEARING       # in a clip: what it shows is not all told (a sound, the project's and the tracks' names)
+UNTOLD = (b"viz", b"nodes/names", b"spectrumdata") + framecache.HEARING       # in a clip: what it shows is not all told (a sound, the project's and the tracks' names)
 KIND = "frames"                          # the folder in the project's cache (cachelimit.KINDS)
 NAME = re.compile(r"([0-9a-f]{32})-([0-9a-f]{8})-(\d+)\.frame")
 MAGIC = b"KCF1"
@@ -81,7 +81,7 @@ def unpack(data, geometry=None):
             return None
         if geometry is not None:
             round_it = 1 + 2 * max(0.0, float(geometry[2]))
-            if w > geometry[0] * round_it + 8 or h > geometry[1] * round_it + 8:
+            if w > geometry[0] * round_it + 8 or h > geometry[1] * round_it + 8 or abs(margin - geometry[2]) > 1e-6:
                 return None
         with Image.open(io.BytesIO(data[at:at + head["rgb"]]), formats=["JPEG"]) as im:
             if im.size != (w, h):
@@ -113,11 +113,15 @@ def alike(a, b):
     """Whether two pictures of one frame show the same (looked at small: a JPEG's own faults even out)."""
     if a.size() != b.size():
         return False
-    small = [np.frombuffer(bytes(i.scaled(64, 36, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_RGBA8888_Premultiplied)
-                                 .constBits()), np.uint8).astype(int) for i in (a, b)]
+    small = []
+    for i in (a, b):                                 # (im is held while its bytes are read: constBits() does not)
+        im = i.scaled(64, 36, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_RGBA8888_Premultiplied)
+        small.append(np.frombuffer(bytes(im.constBits()), np.uint8).astype(int))
     return int(abs(small[0] - small[1]).max()) <= UNLIKE
 
 
+# what names a file: a href or url(...) that is not "#..." (in it) or "data:..."
+_ELSEWHERE = re.compile(rb"""href\s*=\s*["'](?!\s*(?:#|data:))|@import|url\((?!(?:\s|["']|&quot;|&apos;|&#3[49];)*(?:#|data:))""")
 _svgs = {}                               # SVG file -> (its stamp, whether it shows another file)
 
 
@@ -128,7 +132,7 @@ def _links_out(path, stamp):
         try:
             with open(path, "rb") as fh:
                 text = fh.read(SVG_MOST + 1)
-            links = len(text) > SVG_MOST or re.search(rb"href\s*=\s*[\"'](?!\s*(?:#|data:))|@import|url\(\s*[\"']?(?!\s*(?:#|data:))", text) is not None
+            links = len(text) > SVG_MOST or b"\0" in text or _ELSEWHERE.search(text) is not None        # (zeros: UTF-16, not looked through)
         except OSError:
             links = True
         got = _svgs[path] = (stamp, links)
@@ -150,6 +154,12 @@ def _program():
 def _fonts():
     """The fonts there are, by size and time, and what stands in for those that are not (字體對應)."""
     return hashlib.blake2b(repr((sorted(fonts.font_files().items()), fonts.map_key())).encode("utf-8", "replace"), digest_size=16).digest()
+
+
+def _untold(e):
+    """Whether clip e (a framecache._Clip) shows something that is told nowhere in it (UNTOLD, as a whole word of it: a picture in a
+    folder called "viz" is a picture)."""
+    return any(b"\0" + a + w + b"\0" in e.hay for w in UNTOLD for a in (b"", b"builtin:"))
 
 
 def _paths(e):
@@ -211,13 +221,18 @@ class FrameStore:
         try:
             with os.scandir(self.folder or "") as it:
                 for e in it:
-                    m = NAME.fullmatch(e.name)
-                    if m:
-                        size = e.stat().st_size
-                        self.index.setdefault((m[1], m[2]), {})[int(m[3])] = size
-                        self.bytes += size
-                    elif e.name.endswith(".part") and NAME.fullmatch(e.name[:-5]) and now - e.stat().st_mtime > LEFT_S:
-                        os.remove(e.path)
+                    m = NAME.fullmatch(e.name.removesuffix(".part"))
+                    if m is None:
+                        continue
+                    try:
+                        st = e.stat()
+                        if not e.name.endswith(".part"):
+                            self.index.setdefault((m[1], m[2]), {})[int(m[3])] = st.st_size
+                            self.bytes += st.st_size
+                        elif now - st.st_mtime > LEFT_S:
+                            os.remove(e.path)
+                    except FileNotFoundError:
+                        pass                         # (let go meanwhile, by another program or for the limit)
         except FileNotFoundError:
             pass                                     # (nothing kept yet)
         except OSError as exc:
@@ -241,7 +256,7 @@ class FrameStore:
                 e = framecache._clip(c, now, (), again)
                 files.update(_paths(e))
                 names.update(k for k in (*framecache._names(e.hay, compounds, ids), *(c.get("variant_comps") or ())) if k in compounds)
-                good = good and not any(w in e.hay for w in UNTOLD)
+                good = good and not _untold(e)
             return files, names, good
 
         def clip(c):
@@ -455,13 +470,13 @@ class FrameStore:
             self._reading.pop(self._path(found), None)
             self._remove(found)
 
-    def distrust(self, geometry):
-        """A frame kept for the view followed was not what it shows: the others drawn so may be as wrong. They are deleted."""
-        how = self._how(geometry)
+    def distrust(self):
+        """A frame kept for the view followed was not what it shows: the others may be as wrong, at any size. They are deleted."""
         self._reading.clear()
-        for cover in {s[2] for s in self.stretches}:
-            for p in list(self.index.get((cover, how), ())):
-                self._remove((cover, how, p))
+        now = {s[2] for s in self.stretches}
+        for key in [k for k in self.index if k[0] in now]:
+            for p in list(self.index[key]):
+                self._remove((*key, p))
 
     def clear(self):
         """Delete every frame kept for this project."""

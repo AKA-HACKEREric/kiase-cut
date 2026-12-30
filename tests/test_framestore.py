@@ -77,6 +77,21 @@ class Files(Base):
             self.assertTrue(framestore.is_lossy(got))
             self.assertFalse(framestore.is_lossy(img))
 
+    def test_a_picture_and_what_the_disk_gives_for_it_are_alike(self):
+        noise = np.random.default_rng(1).integers(0, 256, (180, 320, 4), np.uint8)
+        noise[..., 3] = 255
+        full = QImage(noise.tobytes(), 320, 180, 1280, QImage.Format_RGBA8888_Premultiplied).copy()
+        for img in (full, picture(), picture(clear=True)):
+            kept = framestore.unpack(framestore.pack(img, 0.1, 0.0))
+            for _ in range(50):                                      # (it read memory let go of already: another answer now and then)
+                self.assertTrue(framestore.alike(img, kept))
+        marked = picture()
+        p = QPainter(marked)
+        p.fillRect(150, 60, 12, 8, QColor(0, 255, 0))
+        p.end()
+        self.assertFalse(framestore.alike(marked, picture()))
+        self.assertFalse(framestore.alike(picture(), picture(160, 90)))
+
     def test_a_damaged_file_is_no_picture(self):
         data = framestore.pack(picture(clear=True), 0.25, 0.0)
         for bad in (b"", data[:3], data[:40], data[:-1], b"XXXX" + data[4:], data[:8] + b"\0" * (len(data) - 8), data + b"1"):
@@ -215,7 +230,8 @@ class Found(Base):
         path, v = self.with_file()
         v["tracks"][0]["clips"][0]["media"]["path"] = svg = os.path.join(self.dir, "a.svg")
         for inside, good in (('<use href="#a"/><image href="data:x"/>', True), ('<image xlink:href="inner.png"/>', False),
-                             ("<style>a{fill:url( #g )}</style>", True), ("<style>a{fill:url('b.png')}</style>", False)):
+                             ("<style>a{fill:url( #g )}</style>", True), ("<style>a{fill:url('#g')}</style>", True),
+                             ('<a style="fill:url(&quot;#g&quot;)"/>', True), ('<image href="b.png"/>\0', False), ("<style>a{fill:url('b.png')}</style>", False)):
             with open(svg, "w") as fh:
                 fh.write(f"<svg>{inside}</svg>")
             s, _c = self.store(v)
@@ -253,6 +269,11 @@ class Found(Base):
         v["tracks"][0]["clips"][0]["effects"] = [{"graph": {"nodes": {"1": {"type": "filter", "ref": "builtin:nodes/names"}}}}]
         s, _c = self.store(v)
         self.assertFalse(s.wants(5, KEY, 1.0))                       # (the project's name is not in it)
+
+        v["tracks"][0]["clips"][0]["effects"] = []                   # (words in a file's name are no nodes)
+        v["tracks"][0]["clips"][0].update(name="spectrum chart.png", media={"path": os.path.join(self.dir, "viz", "waveform.png"), "width": 9, "height": 9})
+        s, _c = self.store(v)
+        self.assertTrue(s.wants(5, KEY, 1.0))
 
     def test_a_project_not_saved_yet(self):
         self.cache_dir = os.path.join(self.dir, "unsaved", "0123456789")
