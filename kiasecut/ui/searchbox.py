@@ -104,6 +104,8 @@ class Steer(QObject):
         self.box = box
 
     def eventFilter(self, _o, ev):
+        if "box" not in vars(self):                         # (being let go of: Python's collector has emptied it, Qt still sends it what happens)
+            return False
         if ev.type() == QEvent.FocusOut:
             QTimer.singleShot(0, self.box.take_focus)       # (the menu moved the focus off the box, to its list or itself: back at once)
         if _o is self.box.menu:                             # a key the menu got because the focus was elsewhere: the box takes it (while it is
