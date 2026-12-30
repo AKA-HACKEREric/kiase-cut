@@ -163,7 +163,11 @@ class Mips:
         bigger = [m for m in self.levels if m < n]
         had_whole = 0 in self.levels
         if not bigger:
-            self.stamp = upright.stamp(upright.path_of(self.path))
+            now = upright.stamp(upright.path_of(self.path))
+            if now != self.stamp:                    # (another file by now: the levels made from the old one go)
+                self.levels.clear()
+                self.used.clear()
+            self.stamp = now
         if not bigger and n and self.partial:
             r = upright.reader(self.path)
             w, h = self.sizes[n]

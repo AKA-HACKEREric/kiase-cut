@@ -1566,11 +1566,13 @@ class GLRenderer(render.Renderer):
             key = None
         hit = gl.kept(key) if key is not None else None
         if hit is not None:
-            if mips is not None:                         # (what it is made from is in use as well: another size is quickly made from it)
-                self.images[path] = self.images.pop(path)
-                self.images_now.add(path)
-                if key[2] in mips.levels:
+            if mips is not None:
+                if key[2] in mips.levels:                # (the level drawn is in use as well: another size is quickly made from it)
+                    self.images[path] = self.images.pop(path)
+                    self.images_now.add(path)
                     mips.used[key[2]] = self.images_frame
+                if self.images_bytes[0] > render.IMAGE_CACHE_BYTES:
+                    self.fit_images()
             return (*hit, key)
         pic = self.image(path, w, h)
         levels, key = self.images.get(path), self.file_key(path, w, h)

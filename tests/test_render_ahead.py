@@ -681,6 +681,31 @@ class ManyPictures(unittest.TestCase):
         self.assertFalse((pixels(r.render(proj, 0, W, H)) == first).all())
         self.assertEqual(self.decoded.count(path), 2)
 
+    def test_levels_of_the_file_that_was_there_before_go_when_it_is_read_again(self):
+        path = os.path.join(self.dir.name, "grown.png")
+        shutil.copyfile(self.pics[0], path)
+        mips = render.Mips(path)
+        small = pixels(mips.at(100, 75))
+        mips.drop(0)                                                 # (as of a big picture: only the level drawn is kept)
+        shutil.copyfile(self.pics[4], path)
+        os.utime(path, ns=(1, 1))
+        mips.at(200, 150)                                            # zoomed into: read again
+        self.assertEqual(mips.stamp, render.upright.stamp(path))
+        self.assertFalse((pixels(mips.at(100, 75)) == small).all())
+        self.assertEqual(mips.bytes, sum(x.sizeInBytes() for x in mips.levels.values()))
+
+    @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
+    def test_a_level_zoomed_into_for_a_moment_goes(self):
+        self.patch(render, "IMAGE_CACHE_BYTES", self.ONE)
+        self.patch(render, "WHOLE_KEPT_PX", 100)
+        r, proj = glrender.GLRenderer(), self.project(self.pics[:2])
+        self.addCleanup(r.close)
+        tf = proj["tracks"][0]["clips"][0]["transform"]
+        for scale, n in ((0.15, 2), (0.8, 2), (0.15, 6)):
+            tf["scale"] = scale
+            self.frames(r, n, proj)
+        self.assertLessEqual(r.images_bytes[0], self.ONE)
+
     @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
     def test_a_little_over_the_budget_what_is_drawn_stays_decoded(self):
         """(another size of it, when it is zoomed, is made from it: not read from the file while playing)"""
