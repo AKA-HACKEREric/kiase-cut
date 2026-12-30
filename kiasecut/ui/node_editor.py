@@ -150,6 +150,7 @@ class NodeEditor(QWidget):
         self._sig = None
         self._hidden = {}                                   # node id -> the rows its settings hide (@show), as shown_sig last found them
         self._gsig, self._placed = (None, None), None        # (the graph shown as text and that without the nodes' places; the text the boxes were last put by)
+        self._by_picture = set()                            # (ng.carried_by_picture of the graph shown)
         self._showers_of, self._showers = None, []          # (the nodes with @show rows: shown_sig)
         self._selected = ""
         self.params, self.sources, self.t = {}, {}, 0         # what the fields show: the effect's, at clip time t
@@ -912,14 +913,16 @@ class NodeEditor(QWidget):
         if self._showers_of != (e["id"], gsig):
             self._showers_of = (e["id"], gsig)
             self._showers = []
+            self._by_picture = ng.carried_by_picture(e["graph"])
             for nid, node in e["graph"]["nodes"].items():
-                if node.get("type") == ng.FILTER or ng.is_soundpic(node):
+                if node.get("type") == ng.FILTER or ng.is_soundpic(node) or ng.is_vecop(node):
                     d = ng.node_def(node)
                     if d.input_show or any(p.show for p in d.params) or getattr(d, "labels", None):
                         self._showers.append((nid, d))
         out = []
         for nid, d in self._showers:
             named = fx.named(d, {p.name: curves.value(e["params"].get(ng.param_key(nid, p.name), p.default), self.t) for p in d.params})
+            named = ng.as_used(named, nid in self._by_picture)
             out.append((nid, [n for n in [x for x, _ in d.inputs] + [o for o, _ in d.outputs] + ["src"] + [p.name for p in d.params] if not fx.shown(d, n, named)]
                         + [f"@{n}={fx.label_of(d, n, '', named)}" for n in getattr(d, "labels", {})]))       # (@label: a box whose names change is built again)
         self._hidden = {nid: tuple(names) for nid, names in out}
@@ -1098,7 +1101,9 @@ class NodeEditor(QWidget):
         vals = {p.name: curves.value(self.params.get(ng.param_key(nid, p.name), p.default), self.t) for p in d.params}
         if not ng.is_vecop(node) and ng.is_drawn(node):         # (where it sits: the source's own fields)
             vals.update({p.name: curves.value(src.get(p.name, p.default), self.t) for p in ng.node_place_params(node)})
-        return self.Values(vals, d, "", [1.0, 1.0, 1.0, 1.0])
+        got = self.Values(vals, d, "", [1.0, 1.0, 1.0, 1.0])
+        got.named = ng.as_used(got.named, nid in self._by_picture)
+        return got
 
     def field_number(self, nid, row, cell):
         """The number a field holds (None: it holds none)."""

@@ -465,6 +465,12 @@ def _shown_for(p, name, *choices):
     return p
 
 
+def _for_lines(p):
+    """Parameter p of 沿線移動碎片, whose row shows only while lines, not a picture, say what moves (as_used)."""
+    p.show = p.show + [("by", True, ["picture"])]
+    return p
+
+
 def _hidden(p):
     """Parameter p that a node keeps but never shows a row for (what a drag on the preview wrote)."""
     p.show = [("edits", False, ["\x00"])]
@@ -517,6 +523,39 @@ def cuts_picture(graph):
         if f in nodes and nodes[f]["type"] in (INPUT, FILTER):
             return True
     return False
+
+
+def carried_by_picture(graph):
+    """The 沿線移動碎片 nodes of graph whose 線或圖片 is a picture: a picture source, any picture worked out in the graph, or one that
+    went through path nodes. They move one way only, whatever 往哪動 says (slices.moved)."""
+    asks = [i for i, n in (graph.get("nodes") or {}).items() if is_vecop(n) and n.get("op") == "carry"]
+    if not asks:
+        return set()
+    from . import kinds, validate
+    nodes, read = graph["nodes"], validate.reader(graph)
+    into = {(l["to"], l["socket"]): (l["from"], l.get("out") or "") for l in graph.get("links") or []}
+    out = set()
+    for nid in asks:
+        f, seen = into.get((nid, vecop_sockets(nodes[nid])[1])), set()
+        while f is not None and f not in seen:
+            seen.add(f)
+            src = read.source(*f)
+            if src is None:
+                break
+            at, sock = src
+            node = nodes.get(at) or {}
+            if is_vecop(node):                                  # (what it changes is what it is given first)
+                f = into.get((at, next(iter(vecop_sockets(node)), None)))
+                continue
+            if node.get("type") == SOURCE and node.get("kind") in ("image", "video", "compound", "track") or not (sock.kind == kinds.OUTLINE or sock.outline):
+                out.add(nid)
+            break
+    return out
+
+
+def as_used(named, by_picture):
+    """fx.named() values of a node as its rows go by: of a 沿線移動碎片 a picture says what moves in (carried_by_picture), one direction."""
+    return dict(named, way=CARRY_WAYS[1], by="picture") if by_picture else named
 
 
 def vecop_items(node):
@@ -675,11 +714,12 @@ def vecop_def(node):
                             fx.Param("smallest", "float", 40.0, 1.0, 10000.0, "最小 px"), fx.Param("biggest", "float", 160.0, 1.0, 10000.0, "最大 px"),
                             _shown_for(fx.Param("curve", "float", 100.0, 0.0, 200.0, "彎多少 %"), "how", SLICE_CUTS[2]),
                             fx.Param("seed", "int", 0, 0, 100000, "種子")],
-                  "carry": [fx.Param("way", "menu", CARRY_WAYS[0], label="往哪動", items=list(CARRY_WAYS)),
+                  "carry": [_for_lines(fx.Param("way", "menu", CARRY_WAYS[0], label="往哪動", items=list(CARRY_WAYS))),
                             _shown_for(fx.Param("angle", "float", 90.0, -3600.0, 3600.0, "方向 °（0：右，90：下）"), "way", CARRY_WAYS[1]),
                             fx.Param("distance", "float", 60.0, -100000.0, 100000.0, "距離 px"),
                             fx.Param("progress", "float", 100.0, 0.0, 100.0, "進度 %（0：原位）"),
-                            fx.Param("width", "float", 200.0, 0.0, 100000.0, "寬度 px"), fx.Param("soft", "float", 50.0, 0.0, 100.0, "邊緣柔化 %"),
+                            _for_lines(fx.Param("width", "float", 200.0, 0.0, 100000.0, "寬度 px")),
+                            _for_lines(fx.Param("soft", "float", 50.0, 0.0, 100.0, "邊緣柔化 %")),
                             _shown_for(fx.Param("follow", "bool", True, label="跟著線轉"), "way", CARRY_WAYS[0]),
                             fx.Param("turn", "float", 0.0, -3600.0, 3600.0, "旋轉 °"), fx.Param("scale", "float", 100.0, 0.0, 10000.0, "縮放 %"),
                             fx.Param("opacity", "float", 100.0, 0.0, 100.0, "透明度 %"), fx.Param("uneven", "float", 0.0, 0.0, 100.0, "快慢不一 %"),

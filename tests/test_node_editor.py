@@ -99,6 +99,44 @@ class ShownClipTests(unittest.TestCase):
         show()
         self.assertEqual(ed.node_values(nid).get(name), before)
 
+    def test_the_direction_of_pieces_shows_when_it_is_used(self):
+        """沿線移動碎片: 方向 comes when 往哪動 is set to one direction, and is there all along while a picture says what moves."""
+        from kiasecut import edit
+        ed, history, eff, ids, show = self.make()
+        eid = eff()["id"]
+        do = lambda fn, *a: history.do("調整", fn, "pic", eid, *a)
+        do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "vector", "op": "carry"})
+        do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "vector", "op": "line"})
+        do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "vector", "op": "move"})
+        nodes = eff()["graph"]["nodes"]
+        go, line, through = (next(n for n, d in nodes.items() if d.get("op") == op) for op in ("carry", "line", "move"))
+        inp = next(n for n, d in nodes.items() if d["type"] == ng.INPUT)
+        rows = lambda: {r["p"].name for r in ed.view.items_by_id[go].rows if r["kind"] == "param"}      # noqa: E731
+        sock = ng.vecop_sockets(nodes[go])[1]
+        do(edit.connect_graph, line, go, sock)
+        show()
+        self.assertNotIn("angle", rows())
+        self.assertTrue({"way", "follow", "width", "soft"} <= rows())
+        ed.paramEdited.emit(eid, ng.param_key(go, "way"), "單一方向")
+        self.assertIn("angle", rows())
+        self.assertNotIn("follow", rows())
+        ed.paramEdited.emit(eid, ng.param_key(go, "way"), "沿著線")
+        self.assertNotIn("angle", rows())
+        for picture in (inp, ids["exposure"], through):         # (the clip's own picture, one worked out, one that went through a path node)
+            with self.subTest(picture):
+                if picture == through:
+                    nid = do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "image", "path": "g.png"})
+                    nid = next(n for n, d in eff()["graph"]["nodes"].items() if d.get("kind") == "image")
+                    do(edit.connect_graph, nid, through, "v1")
+                do(edit.connect_graph, picture, go, sock)
+                show()
+                self.assertIn("angle", rows())
+                self.assertFalse({"way", "follow", "width", "soft"} & rows())
+        do(edit.connect_graph, line, go, sock)
+        show()
+        self.assertIn("way", rows())
+        self.assertNotIn("angle", rows())
+
     def test_a_number_typed_or_dragged_can_be_undone(self):
         read = lambda e, nid: e["params"][nid + ".exposure"]
         for scrub in (False, True):
