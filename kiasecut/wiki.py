@@ -347,7 +347,7 @@ def dot(kind, shape="single", size=14):
 
 # -- the pages as a tree ----------------------------------------------------------------------------
 def _key(item):
-    t, kind, op = item.get("type"), item.get("kind", ""), ("svg" if item.get("svg") else item.get("op", ""))
+    t, kind, op = item.get("type"), item.get("kind", ""), ("svg" if item.get("svg") else "path" if ng.is_drawn_path(item) else item.get("op", ""))
     return (t, kind if t in (ng.SOURCE,) else "", op)
 
 
@@ -602,7 +602,7 @@ def filter_page(ref):
 def special_page(key):
     t, kind, op = key[len("special:"):].split("|")
     label = shown(next((e[2] for _, entries in categories() for e in entries if e[0] == "node" and e[1] == key), kind or t))
-    out = {ng.FONT: "font", ng.STRING: "string", ng.SOUND_SOURCE: "sound", ng.SOUND_LEVEL: "float"}.get(t, "outline" if t == ng.SOURCE and (kind in ("vector", "text") or op == "svg") else "image")
+    out = {ng.FONT: "font", ng.STRING: "string", ng.SOUND_SOURCE: "sound", ng.SOUND_LEVEL: "float"}.get(t, "outline" if t == ng.SOURCE and (kind in ("vector", "text") or op in ("svg", "path")) else "image")
     ins = ""
     if t == ng.SOURCE and kind == "vector":
         ins = tr("輸入：矢量輪廓（{dot}）").format(dot=dot("outline"))

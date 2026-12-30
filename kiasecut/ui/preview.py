@@ -441,6 +441,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.may_draw = lambda: True                     # asked as a shape, a stroke or a path is begun (the window says when it cannot be)
         self.shape_tool = None                           # 形狀工具: {"key", "a", "b"} (canvas px) while a shape is chosen / being dragged out
         self.pen = None                                  # 鋼筆工具 (pentool.py): its state while it draws or edits a path
+        self._drawn_kept = None                          # (the lines of the selected 路徑 node as last painted: pentool.paint_drawn_node)
         self.pencil = None                               # 鉛筆工具 (pencil.py): {"pts" (the stroke being drawn), "into"} while it is on
         self.show_rulers = False                         # 標尺: along the top and left edge, reference lines are dragged out of them
         self.show_grid = False                           # 格線 (grid_size canvas px apart)
@@ -706,7 +707,12 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self._view_changed()
 
     def set_mask_mode(self, on, group="mask"):
-        if self.pen is not None and (self.pen.get("mask") or self.pen.get("mask_for")) and (not on or group != "mask"):
+        if self.pen is not None and self.pen.get("node"):
+            if not on or group != self.pen["node"]:      # (another node, another clip: what was drawn into this one stays in it)
+                self.pen_stop()
+        if self.pencil is not None and self.pencil.get("node") not in (None, group if on else None):
+            self.pencil_end()                            # (as the pen: it was for that node)
+        if self.pen is not None and not self.pen.get("node") and (self.pen.get("mask") or self.pen.get("mask_for")) and (not on or group != "mask"):
             self.pen_end()                               # (a 路徑 mask is drawn and edited in mask mode only)
         self.mask_mode, self.mask_group = on, group
         self.update()
@@ -760,6 +766,9 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         warp = self._source_warp(clip)                   # (a node's source put through a 透視 after it: its frame on that plane)
         if warp is not None:
             m = dict(m, warp=warp)
+        drawn = self._source_node(clip) if self.mask_group.startswith("fxsrc:") else None
+        if drawn is not None and nodegraph.is_drawn_path(drawn):
+            return self._drawn_place(clip, m)
         if m.get("kind") == "text":                      # (a text node's frame is what its words take up, as a text clip's box is)
             box = self.selected_box()
             info = box is not None and box.clip["id"] == clip["id"] and text_node(clip, self.mask_group, box.t)
@@ -773,6 +782,17 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                                         curves.value(m["fit"], box.t))
                 return dict(m, anchor_size=size)
         return m
+
+    def _drawn_place(self, clip, m):
+        """Source m of the 路徑 node being placed, with what is linked into its place: what is drawn on it is written by it."""
+        eid, _, nid = self.mask_group[6:].partition(":")
+        e = next(x for x in clip["effects"] if x["id"] == eid)
+        g, box = e["graph"], self.selected_box()
+        if box is None or box.clip["id"] != clip["id"] or not (g["nodes"][nid].get("group") or any(l["to"] == nid for l in g["links"])):
+            return m
+        vals = nodegraph.values.Values(None, {"graph": g, "params": e.get("params") or {}, "sources": e.get("sources")}, nodegraph.flatten(g),
+                                       box.t, (box.dw, box.dh))
+        return vals.placed(m, nid)
 
     def _source_warp(self, clip):
         """The QTransform (clip px -> clip px, with perspective) a 透視 node puts the source node being placed through
@@ -820,10 +840,11 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         return {"anchor_x": round(at[0], 5), "anchor_y": round(at[1], 5),
                 "cx": round(spot.x() / (g.dw / 2), 5), "cy": round(-spot.y() / (g.dh / 2), 5)}
 
-    def mask_frame(self, box):
+    def mask_frame(self, box, m=None):
         """(transform from the clip's 路徑 mask frame - centre origin, y down, clip px - to the canvas, its width, height); a
-        clip inside moved, scaled or turned groups (lifted): onto the preview's canvas, through its groups' transforms."""
-        geo = MaskGeo(unlift(box))
+        clip inside moved, scaled or turned groups (lifted): onto the preview's canvas, through its groups' transforms. m: another mask than the
+        clip's own (a node's source: mask_of)."""
+        geo = MaskGeo(unlift(box), m)
         xf = geo.xf * box.pxf if getattr(box, "pxf", None) is not None else geo.xf
         return xf, 2 * geo.hw, 2 * geo.hh
 
@@ -1186,7 +1207,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             return act
         if pen and self.interactive and self.pen is None and self.drag is None:
             return self.pen_begin
-        if hit("preview.pencil") and self.interactive and self.pencil is None and self.drag is None and not self.mask_mode:
+        if hit("preview.pencil") and self.interactive and self.pencil is None and self.drag is None and (not self.mask_mode or self.drawn_node_box() is not None):
             return self.pencil_begin
         if k in (Qt.Key_Return, Qt.Key_Enter) and not mods and self.pen_can_edit():
             return self.pen_edit
@@ -2341,6 +2362,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 p.restore()
             else:
                 self._paint_transform(p, box, k)
+        self.paint_drawn_node(p, k)
         if self.track_view is not None:
             self.paint_track(p, k)
         if self.drag and self.drag["kind"] == "zoombox" and self.drag["moved"]:

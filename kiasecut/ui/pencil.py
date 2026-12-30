@@ -5,7 +5,8 @@ drawn, and on release it is fitted to a smooth cubic Bézier path (fit_path: Ram
 curve fitting - the one of Graphics Gems - fits each stretch between them). The result is sent the way the pen's is
 (pencilFinished / pencilFinishedIn: the parts [{"nodes": [[x, y, in dx, in dy, out dx, out dy]], "closed"}] in canvas px, the
 second for a stroke drawn in an entered group) and the tool stays on for the next stroke. An end that comes within CLOSE_PX screen px of
-the start closes the path (Alt on release: left open). Esc: during a stroke it is thrown away, else the tool ends. Nothing
+the start closes the path (Alt on release: left open). Esc: during a stroke it is thrown away, else the tool ends. While a 路徑 node is selected in the node editor a
+stroke becomes one more part of it instead (pentool.py). Nothing
 snaps: a freehand line goes where the hand goes (the fit's tolerance is FIT_PX screen px, so it follows the zoom).
 """
 import math
@@ -269,12 +270,12 @@ class PencilMixin:
     self.pencil: {"pts": [canvas px] of the stroke being drawn (None: not drawing), "into": as the pen's}."""
 
     def pencil_begin(self):
-        if not self.interactive or not self.view or self.pencil is not None or self.drag is not None or self.mask_mode:
+        if not self.interactive or not self.view or self.pencil is not None or self.drag is not None or (
+                self.mask_mode and not self.can_draw_node()):
             return False
         self.shape_end()
-        if self.pen is not None:
-            self._pen_finish() if self.pen["edit"] is None else self.pen_end()
-        self.pencil = {"pts": None, "into": self._pen_into()}
+        self.pen_stop()
+        self.pencil = {"pts": None, "into": self._pen_into(), "node": self.mask_group if self.mask_mode else None}
         self.setCursor(Qt.CrossCursor)
         self.pencilToggled.emit(True)
         self.update()
@@ -294,6 +295,8 @@ class PencilMixin:
             return
         pc["pts"] = [tuple(self._to_canvas(e.position()))]
         pc["into"] = self._pen_into()
+        if self.can_draw_node():                               # (picked since the tool was: the strokes go into it from here on)
+            pc["node"] = self.mask_group
         self.update()
 
     def pencil_move(self, e):
@@ -316,7 +319,13 @@ class PencilMixin:
         if got is None:
             return
         paths, into = [got], pc.get("into")
-        if into is not None:                                   # drawn in an entered group: into it, in its canvas
+        box = self.drawn_node_box() if pc.get("node") else None
+        if box is not None:                                    # (a 路徑 node is selected: one more part of it)
+            held = self.mask_of(box.clip)
+            parts = self._across(paths, *self.mask_frame(box, held))
+            if parts:
+                self.paramsCommitted.emit(box.clip["id"], self.mask_group, {"paths": list(held.get("paths") or []) + parts})
+        elif into is not None:                                   # drawn in an entered group: into it, in its canvas
             gid, xf = into
             inv, ok = xf.inverted() if xf is not None else (None, True)
             if ok:
