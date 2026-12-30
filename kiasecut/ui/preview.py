@@ -714,6 +714,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             self.pencil_end()                            # (as the pen: it was for that node)
         if self.pen is not None and not self.pen.get("node") and (self.pen.get("mask") or self.pen.get("mask_for")) and (not on or group != "mask"):
             self.pen_end()                               # (a 路徑 mask is drawn and edited in mask mode only)
+        if not on or group != self.mask_group:
+            self._drawn_kept = None                      # (a picture as big as the preview)
         self.mask_mode, self.mask_group = on, group
         self.update()
 

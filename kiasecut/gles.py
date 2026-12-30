@@ -15,6 +15,7 @@ interpreter's switch interval, each time. What is bound already is not bound aga
 """
 import ctypes as C
 import re
+import sys
 import threading
 import weakref
 
@@ -416,7 +417,7 @@ class Context:
 
     def __enter__(self):
         e = self.egl
-        self.stack.append((e.eglGetCurrentDisplay(), e.eglGetCurrentSurface(0x3059), e.eglGetCurrentSurface(0x3056),
+        self.stack.append((e.eglGetCurrentDisplay(), e.eglGetCurrentSurface(0x3059), e.eglGetCurrentSurface(0x305A),
                            e.eglGetCurrentContext()))
         self._make_current()
         return self
@@ -424,7 +425,8 @@ class Context:
     def __exit__(self, *exc):
         dpy, draw, read, ctx = self.stack.pop()
         if dpy and ctx:
-            self.egl.eglMakeCurrent(dpy, draw, read, ctx)
+            if not self.egl.eglMakeCurrent(dpy, draw, read, ctx):
+                print(f"gles: the context before could not be made current again (0x{self.egl.eglGetError():x})", file=sys.stderr)
         else:
             self.egl.eglMakeCurrent(self.dpy, None, None, None)
         return False

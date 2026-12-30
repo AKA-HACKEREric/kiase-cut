@@ -2268,6 +2268,7 @@ class Renderer:
         falls then as it does in the export. can: whether it can work so (not fx.by_place)."""
         kept = eng.overscan, eng.place
         space = world, w, h
+        eng.overscan = None                      # (a compound drawn as a source of a node graph: that graph's own reach is not its effects')
         if can and self.frame is not None and self.frame[0] == (w, h):
             at = self.frame[1]
             ov = (at.width() / w, at.height() / h, at.x() / w, at.y() / h)
@@ -3104,7 +3105,7 @@ class Renderer:
         sources = e.get("sources") or {}
         pool = nodegraph.Pool(eng)
         texs = []
-        with eng.ctx:
+        with eng.current():
             def upload(a):
                 tex = eng.ctx.texture((a.shape[1], a.shape[0]), 4, np.ascontiguousarray(a).tobytes())
                 tex.filter = (eng.mgl.LINEAR, eng.mgl.LINEAR)

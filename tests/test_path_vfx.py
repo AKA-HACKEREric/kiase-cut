@@ -643,7 +643,9 @@ class InTheWindow(WindowTest):
     def test_a_preset_of_path_effects_alone_adds_nothing_there(self):
         w = self.open()
         path, mixed = self.preset(WAVE, fx.PATHFX), self.preset(WAVE, "builtin:invert", "builtin:blur")
-        before = json.loads(project.dumps(w.proj))
+        def held():
+            return {k: v for k, v in json.loads(project.dumps(w.proj)).items() if k != "info"}      # (not how long it has been open)
+        before = held()
         self.select(w, "photo")
         for use in (lambda: w.use_effect_preset(path, "", None), lambda: w.use_effect_preset(path, "t1", 10 * S),
                     lambda: w.use_effect_preset(path, "", 0, clip_ids=False), lambda: w.use_preset_on(["photo"], path)):
@@ -651,7 +653,7 @@ class InTheWindow(WindowTest):
             self.shown.clear()
             use()
             self.assertIn(self.WHY, self.shown)
-        self.assertEqual(json.loads(project.dumps(w.proj)), before)
+        self.assertEqual(held(), before)
         w.statusBar().clearMessage()
         self.shown.clear()
         w.use_effect_preset(mixed, "", 0, clip_ids=False)

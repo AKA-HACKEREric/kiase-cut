@@ -535,6 +535,7 @@ class PenMixin:
             if inv[1] and old[1] > 1e-9 and old[2] > 1e-9:
                 to = inv[0] * QTransform.fromScale(frame[1] / old[1], frame[2] / old[2]) * frame[0]
                 pen["paths"], pen["box"], pen["frame"] = mapped(pen["paths"], to), box, frame
+                pen["redo"] = [(cur, mapped([{"nodes": [n], "closed": False}], to)[0]["nodes"][0]) for cur, n in pen.get("redo") or []]
                 self.update()
         return False
 
@@ -1228,6 +1229,7 @@ class PenMixin:
         """What the selected 路徑 node holds, whether or not it is linked to anything yet; how to draw into it while it is empty."""
         box = self.drawn_node_box()
         if box is None:
+            self._drawn_kept = None
             return
         held = self.mask_of(box.clip)
         parts = held.get("paths")

@@ -68,6 +68,26 @@ class BigComboTests(unittest.TestCase):
         self.assertFalse(box.results.item(0).flags() & Qt.ItemIsEnabled)
 
 
+class SteerTests(unittest.TestCase):
+    def test_an_event_while_it_is_let_go_of(self):
+        """Python's collector empties the search box's event filter before Qt has let go of it: an event then is nobody's, not an error."""
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QMenu
+        from kiasecut.ui import searchbox
+        menu = QMenu()
+        box = searchbox.SearchBox(menu, lambda p: None)
+        for kind in (QEvent.FocusOut, QEvent.Hide):
+            steer = searchbox.Steer(box)
+            vars(steer).clear()
+            self.assertFalse(steer.eventFilter(menu, QEvent(kind)))
+            steer = searchbox.Steer(box)
+            kept = dict(vars(box))
+            vars(box).clear()                                   # (the box itself first)
+            self.assertFalse(steer.eventFilter(menu, QEvent(kind)))
+            box.take_focus()                                    # (asked for before)
+            vars(box).update(kept)
+
+
 class NoItemsTests(unittest.TestCase):
     """What is chosen may open a dialog (選擇字型檔…), and the list is deleted while it is up: no item of it may be held in Python then
     (it would stand for its address for ever, and the program ended when something made there later was deleted)."""

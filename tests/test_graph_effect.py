@@ -19,6 +19,129 @@ APP = QApplication.instance() or QApplication([])
 RED, BLUE, WHITE, BLACK = (255, 0, 0), (0, 0, 255), (255, 255, 255), (0, 0, 0)
 
 
+class CompoundSourceTests(unittest.TestCase):
+    def test_a_compound_source_whose_clip_has_an_effect(self):
+        """The compound is drawn in the middle of the graph's own drawing: its effects must not let go of the graph's OpenGL context."""
+        import numpy as np
+        from PySide6.QtGui import QImage
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "red.png")
+        im = QImage(W, H, QImage.Format_ARGB32)
+        im.fill(0xFFFF0000)
+        im.save(path)
+
+        def picture(cid):
+            return {"id": cid, "type": "image", "name": cid, "start_us": 0, "duration_us": 4 * S, "source_start_us": 0,
+                    "media": {"path": path, "width": W, "height": H},
+                    "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+        for inner in ("builtin:invert", fx.GRAPH, None):
+            p = project.new(W, H, 30)
+            p["tracks"] = [{"id": "t", "kind": "video", "name": "V", "clips": [picture("a")]}]
+            comp = {"id": "cc", "name": "cc", "width": W, "height": H, "fps": 30, "duration_us": 4 * S,
+                    "tracks": [{"id": "q", "kind": "video", "name": "v", "clips": [picture("in")]}]}
+            p["compounds"] = {"cc": comp}
+            if inner:
+                made = edit.add_effect({"tracks": comp["tracks"]}, "in", inner)
+                if inner == fx.GRAPH:
+                    g = made["graph"]
+                    n = edit.add_graph_node({"tracks": comp["tracks"]}, "in", made["id"], {"type": "filter", "ref": "builtin:invert"})
+                    i, o = (next(k for k, d in g["nodes"].items() if d["type"] == what) for what in (ng.INPUT, ng.OUTPUT))
+                    edit.connect_graph({"tracks": comp["tracks"]}, "in", made["id"], i, n, "src")
+                    edit.connect_graph({"tracks": comp["tracks"]}, "in", made["id"], n, o, "src")
+            e = edit.add_effect(p, "a", fx.GRAPH)
+            nid = edit.add_graph_node(p, "a", e["id"], {"type": "source", "kind": "compound"})
+            e["sources"][nid].update(kind="compound", compound_id="cc", cmp_w=W, cmp_h=H, cx=0.0, cy=0.0, w=1.0, h=1.0)
+            edit.connect_graph(p, "a", e["id"], nid, next(k for k, d in e["graph"]["nodes"].items() if d["type"] == ng.OUTPUT), "src")
+            want = (0, 255, 255) if inner else RED
+            for cls in (render.Renderer,) + ((__import__("kiasecut.glrender").glrender.GLRenderer,) if HAVE_GL else ()):
+                with self.subTest(cls.__name__, inner=inner):
+                    r = cls()
+                    for frame in (0, 1):
+                        got = rgb(r.render(p, frame, W, H), W // 2, H // 2)
+                        self.assertEqual(r.errors, [])
+                        self.assertLessEqual(np.abs(np.subtract(got, want)).max(), 1)
+
+
+    def test_effects_in_a_compound_source_do_not_take_the_graphs_reach(self):
+        """A compound as a source looks as the picture of it does, however much more than its clip the graph draws (延伸範圍)."""
+        import numpy as np
+        from PySide6.QtGui import QImage
+        from kiasecut import glrender
+        w, h = 160, 90
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+
+        def saved(im, name):
+            path = os.path.join(folder, name)
+            im.save(path)
+            return path
+        grey = QImage(w, h, QImage.Format_ARGB32)
+        grey.fill(0xFFC0C0C0)
+
+        def clip(cid, path):
+            return {"id": cid, "type": "image", "name": cid, "start_us": 0, "duration_us": 4 * S, "source_start_us": 0,
+                    "media": {"path": path, "width": w, "height": h},
+                    "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+
+        def level(c):
+            p = project.new(w, h, 30)
+            p["tracks"] = [{"id": "t", "kind": "video", "name": "V", "clips": [c]}]
+            return p
+        inside = level(clip("in", saved(grey, "grey.png")))
+        edit.add_effect(inside, "in", "builtin:vignette")
+        still = saved(render.Renderer().render(inside, 0, w, h), "still.png")
+
+        def outer(source, reach):
+            p = level(clip("a", os.path.join(folder, "grey.png")))
+            p["compounds"] = {"cc": {"id": "cc", "name": "cc", "width": w, "height": h, "fps": 30, "duration_us": 4 * S, "tracks": inside["tracks"]}}
+            e = edit.add_effect(p, "a", fx.GRAPH)
+            e["overscan"] = reach
+            nid = edit.add_graph_node(p, "a", e["id"], {"type": "source", "kind": source})
+            e["sources"][nid].update({"compound": dict(kind="compound", compound_id="cc", cmp_w=w, cmp_h=h), "image": dict(kind="image", image=still, img_w=w, img_h=h)}[source],
+                                     cx=0.0, cy=0.0, w=1.0, h=1.0)
+            turn = edit.add_graph_node(p, "a", e["id"], {"type": "filter", "ref": "builtin:nodes/rotate"})
+            edit.connect_graph(p, "a", e["id"], nid, turn, "src")
+            edit.connect_graph(p, "a", e["id"], turn, next(k for k, d in e["graph"]["nodes"].items() if d["type"] == ng.OUTPUT), "src")
+            return p
+
+        def pixels(im):
+            im = im.convertToFormat(QImage.Format_RGBA8888)
+            return np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width() * 4].astype(int)
+        for cls in (render.Renderer,) + ((glrender.GLRenderer,) if HAVE_GL else ()):
+            for reach in (0, 50, "auto"):
+                with self.subTest(cls.__name__, reach=reach):
+                    r = cls()
+                    a, b = (pixels(r.render(outer(kind, reach), 0, w, h)) for kind in ("compound", "image"))
+                    self.assertEqual(r.errors, [])
+                    self.assertGreater(b[:, 0::4].max() - b[:, 0::4].min(), 20)          # (the vignette is there)
+                    self.assertLessEqual(np.abs(a - b).max(), 4)
+
+
+    def test_engines_in_one_another(self):
+        import numpy as np
+        try:
+            a, b = fx.Engine(), fx.Engine()
+        except Exception as exc:
+            self.skipTest(f"no OpenGL: {exc}")
+        d, grey = fx.get("builtin:invert"), np.full((8, 8, 4), 255, np.uint8)
+        grey[..., :3] = 60
+        for size in (8, 16):                                       # (another size: new textures)
+            pic = np.resize(grey, (size, size, 4))
+            run = lambda eng: int(eng.run(d, {q.name: q.default for q in d.params}, pic)[0, 0, 0])      # noqa: E731
+            with a.current():
+                got = [run(a)]
+                with b.current():
+                    got += [run(b), run(a), run(b)]
+                got.append(run(a))
+                with self.assertRaises(KeyError), b.current():
+                    raise KeyError
+                a.ctx.texture((4, 4), 4).release()
+                got.append(run(a))
+            self.assertEqual(got, [195] * 6)
+        self.assertIsNone(fx._innermost.engine)
+
+
 class GraphEditTests(unittest.TestCase):
     def setUp(self):
         self.p = proj()
