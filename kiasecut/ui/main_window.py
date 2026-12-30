@@ -3550,7 +3550,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         elif group.startswith("place:"):
             label = tr("圖片位置")
         elif group.startswith("fxsrc:"):
-            label = tr("效果來源位置")
+            label = tr("編輯路徑") if "paths" in values else tr("效果來源位置")
         elif group == "multi":                          # a built-in asset or a 文字框 resized: size and place
             label = tr("編輯路徑") if "paths" in (values.get("asset") or {}) else tr("調整大小")
         elif group.startswith("fx:"):

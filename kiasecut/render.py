@@ -792,11 +792,25 @@ class Renderer:
             return nodegraph.asset_of(node, nid, e["params"], t, get=vals.getter(nid)), vals.placed(src, nid)      # (a position / size / turn something is linked into)
         q, src = self.once(("asset", id(e), nid, t, tuple(disp), fps), read)     # (the same for the shape and for each of its paints)
         q = dict(q)
+        if nodegraph.is_drawn_path(node):
+            q["paths"] = src.get("paths") or []
+            if not q["paths"]:
+                return None if paint else (self.asset(dict(q, w=1, h=1, fill=False, stroke_on=False), 1, 1), dict(src, w=1e-3, h=1e-3))
         v = lambda k: curves.value(src.get(k, 1.0), t)
         sw, sh = max(round(v("w") * disp[0], 2), 1), max(round(v("h") * disp[1], 2), 1)
         ratio = v("fit") if "fit" in src else 0.0
         if ratio > 0:                                    # (比例: the shape keeps its proportions inside the frame; 0 stretches it to the frame)
             sw, sh = (round(x, 2) for x in nodegraph.fitted(sw, sh, ratio))
+        src = nodegraph.centred(src, sw, sh, disp, t)
+        if nodegraph.is_drawn_path(node):                # (its picture is as big as what is drawn: that may go past the clip, or fill little of it)
+            px = [{"nodes": [[(n[0] - 0.5) * sw, (n[1] - 0.5) * sh, n[2] * sw, n[3] * sh, n[4] * sw, n[5] * sh] for n in s["nodes"]],
+                   "closed": s["closed"]} for s in q["paths"]]
+            fit = assets.path_params(px)[0]
+            q["paths"], sw, sh = fit["paths"], fit["w"], fit["h"]
+            a, b = px[0]["nodes"][0], fit["paths"][0]["nodes"][0]       # (the same point in both: where the middle of the picture is)
+            at = QTransform().rotate(curves.value(src.get("rotation", 0.0), t)).map(QPointF(a[0] + (0.5 - b[0]) * sw, a[1] + (0.5 - b[1]) * sh))
+            src = dict(src, cx=curves.value(src.get("cx", 0.0), t) + at.x() * 2 / max(disp[0], 1e-6),
+                       cy=curves.value(src.get("cy", 0.0), t) - at.y() * 2 / max(disp[1], 1e-6))
         q["w"], q["h"] = sw, sh
         clear = "#00000000"                              # (hidden paint keeps the outline's reach: the same size for every variant)
         if paint == "fill":
@@ -811,7 +825,6 @@ class Renderer:
         if paint == "stroke" and not assets.stroked(q):
             return None
         reach = 2 * assets.overflow(q)
-        src = nodegraph.centred(src, sw, sh, disp, t)
         placed = dict(src, w=(sw + reach) / max(disp[0], 1e-6), h=(sh + reach) / max(disp[1], 1e-6))
         return self.asset(q, sw, sh), placed
 
@@ -1361,6 +1374,10 @@ class Renderer:
             sw, sh = max(v("w", 1.0) * disp[0], 1.0), max(v("h", 1.0) * disp[1], 1.0)
             ratio = v("fit") if "fit" in src else 0.0
             sw, sh = nodegraph.fitted(sw, sh, ratio)
+            if nodegraph.is_drawn_path(node):
+                if not src.get("paths"):
+                    return []
+                q = dict(q, paths=src["paths"])
             local = placing(sw, sh)
             return vector.anchored([self.asset_outline(q, sw, sh).mapped(local)], local.map(QPointF(0, 0)))
         if nodegraph.is_text(node):

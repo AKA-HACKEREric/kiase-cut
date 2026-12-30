@@ -474,8 +474,7 @@ class Tools(QObject):
         try:
             pv.shape_end()
             pv.pencil_end()
-            if pv.pen is not None:
-                pv._pen_finish() if pv.pen["edit"] is None else pv.pen_end()
+            pv.pen_stop()
             self.tool = tool
             if tool in self.shapes:
                 pv.shape_begin(self.shapes[tool])

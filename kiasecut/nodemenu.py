@@ -38,6 +38,7 @@ INPUT = [
 
 VECTOR = [SHAPES, node("文字", type=ng.SOURCE, kind="text"), node("SVG 圖片", type=ng.SOURCE, kind="image", svg=True),
           SEP,
+          node("路徑（用鋼筆、鉛筆畫）", type=ng.SOURCE, kind="shape", asset={"key": ng.DRAWN}),
           node("線", type=ng.SOURCE, kind="vector", op="line"),
           node("螺旋線", type=ng.SOURCE, kind="vector", op="spiral"),
           menu("組合", [node("相加（把多個矢量疊在一起）", type=ng.SOURCE, kind="vector", op="add"),
@@ -397,6 +398,7 @@ NODE_ALIASES = {
     "vector/spiral": "spiral curve spiral 螺旋",
     "vector/pathfinder": "pathfinder divide trim merge crop minus back unite flatten 路徑管理員 分割 裁切 合併 平面化 扁平化",
     "vector/tile": "tile tiling pattern repeat brick hexagon honeycomb tessellate wallpaper 平鋪 鋪滿 拼貼 圖樣 磁磚 磚塊 蜂巢 重複",
+    "source/path": "path pen pencil draw drawing freehand bezier line curve stroke 路徑 鋼筆 鉛筆 手繪 畫 線 曲線",
     "vector/slice": "slice shatter fracture cut pieces shards random glass crack 切片 切割 碎片 碎裂 玻璃 裂開 隨機",
     "vector/carry": "move pieces along path line flow push attract shards displace 碎片 移動 沿線 流動 推開 吸 散開",
     "vector/noise": "roughen wiggle noise displace jitter 雜訊",
@@ -413,6 +415,8 @@ NODE_ALIASES = {
 def node_key(node):
     """A node that is no filter as NODE_ALIASES names it: its type, a source's "source/kind", a vector node's "vector/op"."""
     if node.get("type") == ng.SOURCE:
+        if ng.is_drawn_path(node):
+            return "source/path"
         if node.get("kind") == "vector":
             return "vector/" + str(node.get("op", ""))
         return "source/" + ("svg" if node.get("svg") else str(node.get("kind", "")))

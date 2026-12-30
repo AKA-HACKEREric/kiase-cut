@@ -21,6 +21,8 @@ edit (paramsCommitted, group "multi": the paths, the frame they fill and where i
 A 路徑 mask (masks.PATH) is drawn and edited the same way in mask mode (the 遮罩 tab open): P with a clip whose mask is not a
 path draws a new one (maskPathDrawn: the parts across the clip, 0 - 1), P or Enter on one whose mask is a path edits its
 nodes (pen["mask"]: paramsCommitted, group "mask", {"paths": the parts across the mask's frame, 0 - 1, y down}).
+While a 路徑 node is selected in the node editor (drawn_node_box) both the pen and the pencil draw into it: the parts it has can be
+changed and every click on nothing starts another (pen["node"]: as a mask's, its group the node's source, "fxsrc:<effect>:<node>").
 
 A bar over the preview's bottom edge sets the kind of the selected points (the last one while drawing): 角點, 自動, 對齊 (handles in
 line, any lengths), 自由 (independent; a 7th value 1 on the node), 向量 (handles toward the neighbours) - keys 1 - 5 in that
@@ -40,7 +42,7 @@ from PySide6.QtGui import QCursor
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
-from .. import assets, curves, masks, shortcuts, vector
+from .. import assets, curves, masks, nodegraph, shortcuts, vector
 from ..i18n import N_, tr
 
 PEN_COLOR = "#00eeff"
@@ -307,6 +309,8 @@ class PenMixin:
 
     def pen_begin(self, mask_for=None):
         """Start drawing a new path (mask_for: a clip id - the path becomes that clip's 路徑 mask; only in mask mode)."""
+        if mask_for is None and self.pen_edit_node():
+            return True
         if not self.interactive or not self.view or self.pen is not None or self.drag is not None or (self.mask_mode and not mask_for):
             return False
         self.shape_end()
@@ -375,6 +379,42 @@ class PenMixin:
         self.update()
         return True
 
+    def drawn_node_box(self):
+        """The selected clip's box while a 路徑 node of one of its node effects is what mask mode places, or None."""
+        box = self.selected_box()
+        if box is None or not self.mask_mode or self.multi() or not self.mask_group.startswith("fxsrc:") or getattr(box, "locked", False):
+            return None
+        node = self._source_node(box.clip)
+        return box if node is not None and nodegraph.is_drawn_path(node) else None
+
+    def pen_edit_node(self):
+        """The pen on the 路徑 node that is selected: what it holds, and more drawn into it."""
+        box = self.drawn_node_box()
+        if box is None or not self.interactive or self.pen is not None or self.drag is not None:
+            return False
+        self.shape_end()
+        self.pencil_end()
+        self.pen = {"paths": [], "cur": None, "edit": box.clip["id"], "box": box, "sel": set(), "drag": None, "hover": None,
+                    "mask": True, "node": self.mask_group}
+        self._pen_load(box)
+        self.setCursor(Qt.CrossCursor)
+        self._show_penbar()
+        self.penToggled.emit(True)
+        self.update()
+        return True
+
+    def pen_stop(self):
+        """The tool put away: a new path is kept (it becomes a clip), and so is one being drawn into a node."""
+        pen = self.pen
+        if pen is None:
+            return
+        if pen["edit"] is None:
+            self._pen_finish()
+            return
+        if pen.get("node") and pen["cur"] is not None and pen["drag"] is None:
+            self._pen_finish()
+        self.pen_end()
+
     def pen_end(self):
         d = self.pen["drag"] if self.pen is not None else None
         if d is not None and d.get("live"):             # (ended in the middle of a drag: what it showed is put back)
@@ -410,10 +450,16 @@ class PenMixin:
         pen["sel"] = {(pi, ni) for pi, ni in pen["sel"] if pi < len(paths) and ni < len(paths[pi]["nodes"])}
 
     def _pen_load_mask(self, box):
-        """A 路徑 mask's parts (across its frame, 0 - 1) in canvas px."""
-        xf, fw, fh = self.mask_frame(box)
+        """A 路徑 mask's parts (across its frame, 0 - 1) in canvas px; a 路徑 node's."""
+        pen = self.pen
+        pen["paths"], pen["box"] = self._parts_on_canvas(box, self.mask_of(box.clip) if pen.get("node") else box.clip["mask"]), box
+        pen["sel"] = {(pi, ni) for pi, ni in pen["sel"] if pi < len(pen["paths"]) and ni < len(pen["paths"][pi]["nodes"])}
+
+    def _parts_on_canvas(self, box, held):
+        """The parts `held` (a 路徑 mask, a 路徑 node's source) has across its frame, in canvas px."""
+        xf, fw, fh = self.mask_frame(box, held)
         paths = []
-        for sub in curves.value(box.clip["mask"].get("paths"), box.t) or []:
+        for sub in curves.value(held.get("paths"), box.t) or []:
             nodes = []
             for n in sub["nodes"]:
                 lx, ly = (n[0] - 0.5) * fw, (n[1] - 0.5) * fh
@@ -422,9 +468,7 @@ class PenMixin:
                 o = xf.map(QPointF(lx + n[4] * fw, ly + n[5] * fh)) - c
                 nodes.append([c.x(), c.y(), i.x(), i.y(), o.x(), o.y()] + list(n[6:]))
             paths.append({"nodes": nodes, "closed": bool(sub["closed"])})
-        pen = self.pen
-        pen["paths"], pen["box"] = paths, box
-        pen["sel"] = {(pi, ni) for pi, ni in pen["sel"] if pi < len(paths) and ni < len(paths[pi]["nodes"])}
+        return paths
 
     @staticmethod
     def _across(paths, xf, fw, fh):
@@ -448,7 +492,7 @@ class PenMixin:
         box = next((b for b in self.visible_boxes() if b.clip["id"] == pen["edit"]), None)
         m = box.clip.get("mask") if box is not None else None
         if box is None or box.clip["id"] != self.selected_id or (
-                pen.get("mask") and not (m and curves.value(m.get("kind"), box.t) == masks.PATH)):       # (a mask undone or removed under the pen)
+                pen["node"] != self.mask_group or self.drawn_node_box() is None if pen.get("node") else pen.get("mask") and not (m and curves.value(m.get("kind"), box.t) == masks.PATH)):       # (a mask undone or removed under the pen)
             self.pen_end()
             return
         self._pen_load(box)
@@ -472,7 +516,9 @@ class PenMixin:
             if pen["cur"] is not None:
                 self._pen_unflip()
                 pen["cur"] = None
-                pen["paths"] = self._pen_tidy() or pen["paths"]
+                pen["paths"] = self._pen_tidy() or ([] if pen.get("node") else pen["paths"])
+                if pen.get("node"):
+                    pen["sel"] = set()
                 self._pen_commit()
             self.update()
             return
@@ -504,8 +550,10 @@ class PenMixin:
         pen = self.pen
         box = pen["box"]
         if pen.get("mask"):
-            xf, fw, fh = self.mask_frame(box)
+            xf, fw, fh = self.mask_frame(box, self.mask_of(box.clip) if pen.get("node") else None)
             got = self._across([s for s in pen["paths"] if len(s["nodes"]) >= 2], xf, fw, fh)
+            if pen.get("node"):
+                return (pen["node"], {"paths": got}) if got is not None else None
             return ("mask", {"paths": got}) if got else None
         inv, ok = box.cxf().inverted()                  # (the nodes are where it shows: back through its groups too)
         paths = [s for s in pen["paths"] if len(s["nodes"]) >= 2]
@@ -701,6 +749,13 @@ class PenMixin:
         at = self._pen_point_at(m, k)
         if at is not None and not mods & (Qt.AltModifier | Qt.ControlModifier | Qt.ShiftModifier):
             pen["first"] = ("point",) + at
+        if hit is None and pen.get("node") and not mods & Qt.ShiftModifier:      # (into a node: any click on nothing begins another part)
+            p = self._pen_snap(m, mods)
+            paths.append({"nodes": [[p.x(), p.y(), 0.0, 0.0, 0.0, 0.0]], "closed": False})
+            pen.update(cur=len(paths) - 1, floor=0, flip=None, redo=[], sel={(len(paths) - 1, 0)})
+            pen["drag"] = {"kind": "new", "p": len(paths) - 1, "i": 0, "m0": m, "moved": False}
+            self.update()
+            return
         if hit is None:
             # (Shift on empty space: a drag boxes points in, added to the selection; a click without a drag starts a new
             # part there - pen_release)
@@ -1118,13 +1173,43 @@ class PenMixin:
             nodes = [n for ni, n in enumerate(sub["nodes"]) if (pi, ni) not in pen["sel"]]
             if len(nodes) >= 2:
                 keep.append({"nodes": nodes, "closed": sub["closed"] and len(nodes) > 2})
-        if keep:
+        if keep or pen.get("node"):
             pen["paths"] = keep
             pen["sel"] = set()
             self._pen_commit()
         self.update()
 
     # -- painting -------------------------------------------------------------------------------------------------------
+    def paint_drawn_node(self, p, k):
+        """What the selected 路徑 node holds, whether or not it is linked to anything yet; how to draw into it while it is empty."""
+        box = self.drawn_node_box()
+        if box is None:
+            return
+        parts = self.pen["paths"] if self.pen is not None else self._parts_on_canvas(box, self.mask_of(box.clip))
+        if self.pen is None:
+            p.setBrush(Qt.NoBrush)
+            for color, width in (("#111114", 3), (PEN_COLOR, 1.5)):
+                p.setPen(QPen(QColor(color), width * k))
+                for sub in parts:
+                    p.drawPath(painter_path(sub["nodes"], sub["closed"]))
+        if self.pen is not None or self.pencil is not None:
+            says = tr("畫進「路徑」節點")
+        elif not parts:
+            says = tr("{pen} 用鋼筆、{pencil} 用鉛筆，直接在這裡畫").format(pen=shortcuts.text("preview.pen"), pencil=shortcuts.text("preview.pencil"))
+        else:
+            return
+        f = p.font()
+        f.setPixelSize(max(1, round(13 * k)))
+        p.setFont(f)
+        at = p.transform().inverted()[0].map(QPointF(self._ruler_inset() + 10, self._ruler_inset() + 10))
+        r = QRectF(at.x(), at.y(), p.fontMetrics().horizontalAdvance(says) + 16 * k, 24 * k)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(28, 28, 32, 235))
+        p.drawRoundedRect(r, 3 * k, 3 * k)
+        p.setPen(QColor(PEN_COLOR))
+        p.drawText(r, Qt.AlignCenter, says)
+        p.setBrush(Qt.NoBrush)
+
     def paint_pen(self, p, k):
         pen = self.pen
         p.setBrush(Qt.NoBrush)

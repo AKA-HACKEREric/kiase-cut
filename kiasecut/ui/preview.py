@@ -706,7 +706,10 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self._view_changed()
 
     def set_mask_mode(self, on, group="mask"):
-        if self.pen is not None and (self.pen.get("mask") or self.pen.get("mask_for")) and (not on or group != "mask"):
+        if self.pen is not None and self.pen.get("node"):
+            if not on or group != self.pen["node"]:      # (another node, another clip: what was drawn into this one stays in it)
+                self.pen_stop()
+        elif self.pen is not None and (self.pen.get("mask") or self.pen.get("mask_for")) and (not on or group != "mask"):
             self.pen_end()                               # (a 路徑 mask is drawn and edited in mask mode only)
         self.mask_mode, self.mask_group = on, group
         self.update()
@@ -820,10 +823,11 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         return {"anchor_x": round(at[0], 5), "anchor_y": round(at[1], 5),
                 "cx": round(spot.x() / (g.dw / 2), 5), "cy": round(-spot.y() / (g.dh / 2), 5)}
 
-    def mask_frame(self, box):
+    def mask_frame(self, box, m=None):
         """(transform from the clip's 路徑 mask frame - centre origin, y down, clip px - to the canvas, its width, height); a
-        clip inside moved, scaled or turned groups (lifted): onto the preview's canvas, through its groups' transforms."""
-        geo = MaskGeo(unlift(box))
+        clip inside moved, scaled or turned groups (lifted): onto the preview's canvas, through its groups' transforms. m: another mask than the
+        clip's own (a node's source: mask_of)."""
+        geo = MaskGeo(unlift(box), m)
         xf = geo.xf * box.pxf if getattr(box, "pxf", None) is not None else geo.xf
         return xf, 2 * geo.hw, 2 * geo.hh
 
@@ -1186,7 +1190,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             return act
         if pen and self.interactive and self.pen is None and self.drag is None:
             return self.pen_begin
-        if hit("preview.pencil") and self.interactive and self.pencil is None and self.drag is None and not self.mask_mode:
+        if hit("preview.pencil") and self.interactive and self.pencil is None and self.drag is None and (not self.mask_mode or self.drawn_node_box() is not None):
             return self.pencil_begin
         if k in (Qt.Key_Return, Qt.Key_Enter) and not mods and self.pen_can_edit():
             return self.pen_edit
@@ -2341,6 +2345,7 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 p.restore()
             else:
                 self._paint_transform(p, box, k)
+        self.paint_drawn_node(p, k)
         if self.track_view is not None:
             self.paint_track(p, k)
         if self.drag and self.drag["kind"] == "zoombox" and self.drag["moved"]:

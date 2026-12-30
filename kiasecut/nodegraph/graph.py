@@ -338,6 +338,14 @@ def is_asset(node):
     return node.get("type") == SOURCE and node.get("kind") == "shape" and bool((node.get("asset") or {}).get("key"))
 
 
+DRAWN = "path.pen"                                 # (the 路徑 node: what the pen and the pencil drew in it is its source's "paths")
+
+
+def is_drawn_path(node):
+    """Whether node is a 路徑: a shape node of paths drawn on the preview (its source's "paths", across its frame 0 - 1, y down)."""
+    return is_asset(node) and node["asset"]["key"] == DRAWN
+
+
 def asset_groups(family):
     """([own fields], [fill fields], [stroke fields]) a shape of this family can be edited by."""
     fields = [f for f in assets.fields_of(family) if f not in ASSET_SKIP]
@@ -358,6 +366,8 @@ def asset_def(node):
         return hit
     preset = assets.get(a["key"])
     base = assets.make(preset, "#ffffff", "#000000", 1920, 1080) if preset else {}
+    if a["key"] == DRAWN:                          # (a line to start with, as one the pen draws is: white, round)
+        base.update(fill=False, stroke_on=True, stroke_align="center", join="round", stroke_line_cap="round", stroke_color="#ffffff")
     family = base.get("family") or a.get("family") or "rect"
     main, fill, stroke = asset_groups(family)
     params, panels = [], []

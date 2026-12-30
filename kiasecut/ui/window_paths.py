@@ -19,7 +19,7 @@ class PathsWindow:
                 if not self.preview.pen_edit():
                     self.pen_btn.setChecked(False)
         elif self.preview.pen is not None:
-            self.preview._pen_finish() if self.preview.pen["edit"] is None else self.preview.pen_end()
+            self.preview.pen_stop()
 
     def toggle_pencil(self):
         """The 鉛筆 button: start the pencil, or end the tool."""
