@@ -104,7 +104,7 @@ class ShownClipTests(unittest.TestCase):
         from kiasecut import edit
         ed, history, eff, ids, show = self.make()
         eid = eff()["id"]
-        do = lambda fn, *a: history.do("調整", fn, "pic", eid, *a)
+        do = lambda fn, *a: history.do("調整", fn, "pic", *(() if fn is edit.set_param else (eid,)), *a)      # noqa: E731
         do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "vector", "op": "carry"})
         do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "vector", "op": "line"})
         do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "vector", "op": "move"})
@@ -122,16 +122,25 @@ class ShownClipTests(unittest.TestCase):
         self.assertNotIn("follow", rows())
         ed.paramEdited.emit(eid, ng.param_key(go, "way"), "沿著線")
         self.assertNotIn("angle", rows())
-        for picture in (inp, ids["exposure"], through):         # (the clip's own picture, one worked out, one that went through a path node)
+        do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "image"})
+        image = next(n for n, d in eff()["graph"]["nodes"].items() if d.get("kind") == "image")
+        lines = {"way", "follow", "width", "soft"}
+        for picture in (inp, ids["exposure"], image):           # (the clip's own picture, one worked out, a file)
             with self.subTest(picture):
-                if picture == through:
-                    nid = do(edit.add_graph_node, {"type": ng.SOURCE, "kind": "image", "path": "g.png"})
-                    nid = next(n for n, d in eff()["graph"]["nodes"].items() if d.get("kind") == "image")
-                    do(edit.connect_graph, nid, through, "v1")
                 do(edit.connect_graph, picture, go, sock)
                 show()
                 self.assertIn("angle", rows())
-                self.assertFalse({"way", "follow", "width", "soft"} & rows())
+                self.assertFalse(lines & rows())
+        do(edit.set_param, f"fxsrc:{eid}:{image}", "image", "way.svg", 0)       # (another file, the graph as it was: an SVG is lines)
+        self.assertEqual(eff()["sources"][image]["image"], "way.svg")
+        show()
+        self.assertTrue(lines <= rows())
+        self.assertNotIn("angle", rows())
+        do(edit.set_param, f"fxsrc:{eid}:{image}", "image", "g.png", 0)
+        do(edit.connect_graph, image, through, "v1")
+        do(edit.connect_graph, through, go, sock)               # (what comes out of a path node may be the picture or not: all of them)
+        show()
+        self.assertTrue(lines | {"angle"} <= rows())
         do(edit.connect_graph, line, go, sock)
         show()
         self.assertIn("way", rows())
