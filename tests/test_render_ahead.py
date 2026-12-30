@@ -590,8 +590,8 @@ class ManyPictures(unittest.TestCase):
             return real(mips, n)
         self.patch(render.Mips, "_make", made)
 
-    def patch(self, what, name, value):
-        p = mock.patch.object(what, name, value)
+    def patch(self, what, name, value, create=False):
+        p = mock.patch.object(what, name, value, create=create)
         p.start()
         self.addCleanup(p.stop)
 
@@ -621,7 +621,7 @@ class ManyPictures(unittest.TestCase):
         got = self.frames(r)
         self.assertEqual(sorted(self.decoded), self.pics)
         self.assertEqual(len(r.gl.textures), 8)                      # (they were sent anew when decoded anew, and the old ones stayed)
-        self.assertLessEqual(r.images_bytes[0], 3 * self.ONE)        # (the card has them: not kept twice)
+        self.assertLessEqual(r.images_bytes[0], 3 * self.ONE)        # (IMAGES_OVER times two: the card has them, they are not all kept twice)
         for a, b in zip(got, want):
             self.assertTrue((a == b).all())
 
@@ -631,8 +631,8 @@ class ManyPictures(unittest.TestCase):
         self.addCleanup(r.close)
         want = self.frames(r)
         self.no_room()
-        self.patch(glrender, "TEX_MOST_BYTES", 4 * self.ONE)         # (a texture is 4/3 of its picture: three of them)
-        self.patch(glrender, "FINISH_BYTES", self.ONE)
+        self.patch(glrender, "TEX_MOST_BYTES", 4 * self.ONE, create=True)         # (a texture is 4/3 of its picture: three of them)
+        self.patch(glrender, "FINISH_BYTES", self.ONE, create=True)
         r = glrender.GLRenderer()
         self.addCleanup(r.close)
         self.decoded.clear()
@@ -648,7 +648,7 @@ class ManyPictures(unittest.TestCase):
         self.addCleanup(r.close)
         want = self.frames(r)
         self.no_room()
-        self.patch(render, "IMAGES_MOST", 4 * self.ONE)
+        self.patch(render, "IMAGES_MOST", 4 * self.ONE, create=True)
         r = render.Renderer()
         self.addCleanup(r.close)
         self.decoded.clear()
@@ -659,19 +659,44 @@ class ManyPictures(unittest.TestCase):
             self.assertTrue((a == b).all())
 
     @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
-    def test_a_file_replaced_by_another_is_not_drawn_from_the_old_texture(self):
-        self.no_room()
+    def test_a_file_replaced_while_its_clip_is_away_is_read_again(self):
+        """The decoded picture is let go meanwhile, the texture is not."""
         path = os.path.join(self.dir.name, "changing.png")
         shutil.copyfile(self.pics[0], path)
         r, proj = glrender.GLRenderer(), self.project([path])
         self.addCleanup(r.close)
-        first = self.frames(r, 1, proj)[0]
+        proj["tracks"][0]["clips"][0]["duration_us"] = S
+        proj["tracks"].append({"id": "more", "name": "", "kind": "video", "clips": [clip("end", self.pics[7], 0, 2 * S, scale=0.1)]})
+        first = pixels(r.render(proj, 0, W, H))
+        r.let_go(path)
+        for i in range(31, 36):
+            r.render(proj, i, W, H)
+        same = pixels(r.render(proj, 0, W, H))
+        self.assertTrue((same == first).all())
+        self.assertEqual(self.decoded.count(path), 1)                # (the same file: the card has it)
+        for i in range(31, 36):
+            r.render(proj, i, W, H)
         shutil.copyfile(self.pics[4], path)
         os.utime(path, ns=(1, 1))
-        r.images.clear()                                 # (read again, for whatever reason)
-        r.images_bytes[0] = 0
-        r.file_sizes.clear()
-        self.assertFalse((self.frames(r, 1, proj)[0] == first).all())
+        self.assertFalse((pixels(r.render(proj, 0, W, H)) == first).all())
+        self.assertEqual(self.decoded.count(path), 2)
+
+    @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")
+    def test_a_little_over_the_budget_what_is_drawn_stays_decoded(self):
+        """(another size of it, when it is zoomed, is made from it: not read from the file while playing)"""
+        self.patch(render, "IMAGE_CACHE_BYTES", round(6.7 * self.ONE))       # eight: 1.2 times over
+        self.patch(glrender, "TEX_CACHE_BYTES", 2 * self.ONE)
+        r, proj = glrender.GLRenderer(), self.project()
+        self.addCleanup(r.close)
+        self.frames(r, 5, proj)
+        self.assertEqual(sorted(r.images), self.pics)
+        for t in proj["tracks"]:
+            t["clips"][0]["transform"]["scale"] = 0.15
+        reads = []
+        real = render.upright.load
+        self.patch(render.upright, "load", lambda p: reads.append(p) or real(p))
+        self.frames(r, 1, proj)
+        self.assertEqual(reads, [])
 
 
 @unittest.skipUnless(HAVE_GL, "needs OpenGL 3.3")

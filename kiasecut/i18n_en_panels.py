@@ -585,7 +585,6 @@ TEXTS = {
     "timeline|參考": "Ref",
     "替換素材": "Replace media",
     "替換素材（{n} 個）": "Replace media ({n})",
-    "{n} 個素材：接在後面": "{n} items: one after another",
     "{n} 個素材：接在後面（按 Alt 上下疊放）": "{n} items: one after another (hold Alt: stacked)",
     "{n} 個素材：上下疊放": "{n} items: stacked",
     "遮罩用 · {name}": "Mask only · {name}",

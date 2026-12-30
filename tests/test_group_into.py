@@ -286,7 +286,23 @@ class IntoGroupUiTests(unittest.TestCase):
         self.assertIsNotNone(tl._into_lane(pos))
         self.assertIsNone(tl._into_lane(pos, [self.g["id"]]))                # never into itself
         tl.dropEvent(QDropEvent(pos, Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
-        self.assertEqual(got, [(["m9"], [], self.g["id"], ln["track"]["id"], int(1.5 * S))])
+        self.assertEqual(got, [(["m9"], [], self.g["id"], ln["track"]["id"], int(1.5 * S), True)])
+        md.setData(MEDIA_MIME, b"m8,m9")
+        for mods in (Qt.NoModifier, Qt.AltModifier):                         # several: one after another, with Alt stacked, as beside a group
+            tl.dropEvent(QDropEvent(pos, Qt.CopyAction, md, Qt.LeftButton, mods))
+        self.assertEqual([(g[0], g[5]) for g in got[1:]], [(["m8", "m9"], True), (["m8", "m9"], False)])
+
+    def test_several_dropped_on_a_lane_go_in_one_after_another(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from kiasecut.ui.main_window import MainWindow
+        win = SimpleNamespace(proj=self.p, container=lambda: self.p, place_media_many=mock.Mock(), drop_files=mock.Mock(), library=mock.Mock())
+        win._place_idents = lambda *a: MainWindow._place_idents(win, *a)
+        for across in (True, False):
+            MainWindow.group_drop(win, ["m8", "m9"], [], self.g["id"], "", S, across)
+            self.assertEqual(win.place_media_many.call_args.args, (["m8", "m9"], "", S, across))
+            MainWindow.group_drop(win, [], ["a.png", "b.png"], self.g["id"], "", S, across)
+            self.assertEqual(win.drop_files.call_args.args[2], ("", S, across))
 
     def test_timeline_lane_trim_past_the_group(self):
         from PySide6.QtCore import QPoint, Qt

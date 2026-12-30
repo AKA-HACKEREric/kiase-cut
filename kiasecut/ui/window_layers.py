@@ -349,11 +349,11 @@ class LayersWindow:
         self.seek_when_loaded = round(end / US * self.fps)      # (the player has the old length until the edit reaches it: on_loaded)
         self.seek(self.seek_when_loaded)
 
-    def _place_idents(self, idents, tid, start):
+    def _place_idents(self, idents, tid, start, across=False):
         """Media / assets / compounds by their drag idents, onto the level at start."""
         media = [i for i in idents if i.startswith("m")]
         if len(media) > 1:
-            self.place_media_many(media, tid, start, False)
+            self.place_media_many(media, tid, start, across)
         else:
             for ident in idents:
                 if ident.startswith("cmp:"):
@@ -449,16 +449,16 @@ class LayersWindow:
             self.timeline._layout()
             self.timeline.update()
 
-    def group_drop(self, idents, paths, gid, track_id, start):
+    def group_drop(self, idents, paths, gid, track_id, start, across=False):
         """Media dropped on an open group's lane: placed, then moved into the group there."""
         if not self.proj:
             return
         before = {c["id"] for c in project.walk_clips(self.container()["tracks"])}
         self.group_drop_at = (gid, track_id, start, before, time.monotonic())
         if paths:
-            self.drop_files(paths, self.library.current_folder(), ("", start, False))
+            self.drop_files(paths, self.library.current_folder(), ("", start, across))
             return
-        self._place_idents(idents, "", start)
+        self._place_idents(idents, "", start, across)
         self.group_drop_at = None
 
     def _place_into_group(self):

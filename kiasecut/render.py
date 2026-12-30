@@ -162,6 +162,8 @@ class Mips:
     def _make(self, n):
         bigger = [m for m in self.levels if m < n]
         had_whole = 0 in self.levels
+        if not bigger:
+            self.stamp = upright.stamp(upright.path_of(self.path))
         if not bigger and n and self.partial:
             r = upright.reader(self.path)
             w, h = self.sizes[n]
@@ -170,13 +172,12 @@ class Mips:
             if not im.isNull():
                 return to_srgb(im).convertToFormat(QImage.Format_ARGB32_Premultiplied)
         if not bigger:
-            stamp = upright.stamp(upright.path_of(self.path))
             src = upright.load(self.path)
             if src.isNull():
                 self.broken = True
                 self.levels[0] = self._missing()
                 return self.levels[0]
-            upright.note_read(self.path, stamp)
+            upright.note_read(self.path, self.stamp)
             self.levels[0] = to_srgb(src).convertToFormat(QImage.Format_ARGB32_Premultiplied)
             bigger = [0]
         m = max(bigger)

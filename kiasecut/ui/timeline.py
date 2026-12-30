@@ -455,7 +455,7 @@ class Timeline(_Surface):
     trackPaint = Signal(str, list, bool, str, int)   # flag, track ids, on, the drag's undo key, tracks it has set so far
     tracksReordered = Signal(list)                   # every track id of the level, in the new order on screen
     intoGroupRequested = Signal(list, str, str, int)  # clip ids, group id, its track id, start (level time)
-    groupDropped = Signal(list, list, str, str, int)  # media idents, file paths, group id, its track id, start
+    groupDropped = Signal(list, list, str, str, int, bool)  # media idents, file paths, group id, its track id, start, across (_across)
     clipAction = Signal(str, str)                    # action, clip id
     paramBind = Signal(str, str, list)               # inside a component: parameter id ("": new), prop, clip ids
     paramUnbind = Signal(list)                       # inside a component: [(clip id, prop)] let go
@@ -1993,8 +1993,7 @@ class Timeline(_Surface):
                 n, across = self.drop_many
                 p.setPen(theme.q("tl_guide"))
                 p.drawText(QPointF(dx + 6, RULER_H + 14),
-                           (tr("{n} 個素材：接在後面") if self.stacks() else tr("{n} 個素材：接在後面（按 Alt 上下疊放）")).format(n=n) if across
-                           else tr("{n} 個素材：上下疊放").format(n=n))
+                           tr("{n} 個素材：接在後面（按 Alt 上下疊放）").format(n=n) if across else tr("{n} 個素材：上下疊放").format(n=n))
         p.setPen(QPen(theme.q("marker"), 1))                     # where a drag has snapped
         for t in self._snap_guides():
             gx = self._x(t / US)
@@ -3607,8 +3606,8 @@ class Timeline(_Surface):
 
     def _across(self, e):
         """Whether several media dropped together go one after another: they do, and with Alt on top of one another (a hundred photos
-        dragged in at once were a hundred layers, all of them drawn for every frame); in a still compound the other way round."""
-        return self._alt(e) == self.stacks()
+        dragged in at once were a hundred layers, all of them drawn for every frame); never in a still compound."""
+        return not self._alt(e) and not self.stacks()
 
     def _replace_target(self, pos):
         """The clip whose source media dropped at pos with Alt would replace."""
@@ -3698,7 +3697,7 @@ class Timeline(_Surface):
             paths = [] if ids else self._file_paths(md)
             if ids or paths:
                 self.groupDropped.emit(ids, paths, ln["group"]["id"], ln["track"]["id"],
-                                       int(round(self.on_frame(max(0.0, self._sec(pos.x())) * US))))
+                                       int(round(self.on_frame(max(0.0, self._sec(pos.x())) * US))), self._across(e))
                 e.acceptProposedAction()
             self.update()
             return
@@ -3707,7 +3706,7 @@ class Timeline(_Surface):
         start = int(round(self.on_frame(max(0.0, self._sec(pos.x())) * US))) if self.proj else 0
         if not e.mimeData().hasFormat(MEDIA_MIME):           # files from the file manager
             paths = self._file_paths(e.mimeData())
-            if paths:                                         # (stacked, or one after another with Alt)
+            if paths:                                         # (one after another, or stacked with Alt)
                 self.filesDropped.emit(paths, tid, start, self._across(e))
                 e.acceptProposedAction()
             self.update()

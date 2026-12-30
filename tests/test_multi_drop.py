@@ -133,7 +133,7 @@ class TimelineDropTests(unittest.TestCase):
         self.tl.stacks = lambda: True
         self.drop("ma,mb", 10)
         self.drop("ma,mb", 10, Qt.KeyboardModifier.AltModifier)
-        self.assertEqual([g[3] for g in self.got], [False, True])
+        self.assertEqual([g[3] for g in self.got], [False, False])
 
     def test_one_item_with_alt_still_replaces(self):
         self.drop("ma", 1, Qt.KeyboardModifier.AltModifier)

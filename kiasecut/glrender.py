@@ -1555,19 +1555,30 @@ class GLRenderer(render.Renderer):
         """(texture, straight alpha, what picture it is) of picture file path for w x h px. It is known by its name and level, not by the
         decoded picture: that is let go when the pictures' memory is full, and the texture was not found again then - a frame of
         sixty photos decoded and sent every one of them anew, every frame, and the ones sent before stayed too. once: textures
-        that do not fit on the card (TEX_MOST_BYTES) are added there, for the caller to let go of when it has drawn."""
+        that do not fit on the card (TEX_MOST_BYTES) are added there, for the caller to let go of when it has drawn.
+        (A JPEG's smaller level read from the file and one made from a bigger level differ by a few shades, and have the same key:
+        which of them is drawn depended on what was in memory before too.)"""
         gl = self.gl
-        key = self.file_key(path, w, h)
+        key, mips = self.file_key(path, w, h), self.images.get(path)
+        if key in gl.textures and mips is None and gl.tex_frame[key][0] < gl.frame_no - 1 \
+                and upright.stamp(upright.path_of(path)) != key[3]:
+            del self.file_sizes[path]                    # (not drawn for a while, and replaced by another file since: read again)
+            key = None
         hit = gl.kept(key) if key is not None else None
         if hit is not None:
+            if mips is not None:                         # (what it is made from is in use as well: another size is quickly made from it)
+                self.images[path] = self.images.pop(path)
+                self.images_now.add(path)
+                if key[2] in mips.levels:
+                    mips.used[key[2]] = self.images_frame
             return (*hit, key)
         pic = self.image(path, w, h)
         levels, key = self.images.get(path), self.file_key(path, w, h)
         if key is None or (levels is not None and levels.levels.get(levels.level_for(w, h)) is not pic):
             return (*gl.picture(pic, mipmap=True), pic.cacheKey())       # (it cannot be read, or is a smaller level for now: by the picture itself)
         hit = gl.picture(pic, mipmap=True, key=key)
-        if self.images_bytes[0] > render.IMAGE_CACHE_BYTES:
-            self.let_go(path)                            # (the card has it)
+        if self.images_bytes[0] > render.IMAGE_CACHE_BYTES * render.IMAGES_OVER:
+            self.let_go(path)                            # (the card has it. Not sooner: fit_images keeps what a frame draws up to there)
         if gl.tex_bytes > TEX_MOST_BYTES:
             once.append(key)
         return (*hit, key)
