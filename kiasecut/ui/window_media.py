@@ -275,7 +275,7 @@ class MediaWindow:
     def drop_files(self, paths, folder, place=None):
         """Files (or folders of them) dragged in: they join the media library where they are,
         and the timeline too when dropped there
-        (place = (track id, start us, across): stacked, or one after another with Alt)."""
+        (place = (track id, start us, across): one after another, or stacked with Alt)."""
         if place is not None:
             self.watch_added()
         designs = [p for p in paths if features.has_design() and kdesign.is_file(p) and os.path.isfile(p)]
@@ -510,8 +510,8 @@ class MediaWindow:
 
     @_adds_clips
     def place_media_many(self, item_ids, track_id, start_us, across):
-        """Several media items dragged together: stacked on tracks of their own, or (Alt,
-        across) one after another; one undo step, and they end up selected."""
+        """Several media items dragged together: one after another (across), or (Alt)
+        stacked on tracks of their own; one undo step, and they end up selected."""
         if not self.proj:
             return
         items = []

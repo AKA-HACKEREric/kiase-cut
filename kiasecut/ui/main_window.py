@@ -967,6 +967,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         # timeline with its toolbar and the compound breadcrumb
         self.timeline = Timeline(selection=self.session.selection)    # (its selection is the session's)
         self.timeline.level_stamp = self.project_stamp
+        self.timeline.stacks = self.editing_static
         tl = self.timeline
         tl.seekRequested.connect(lambda f: self.seek(f, follow=False))     # the user is looking there
         tl.viewMovedByHand.connect(lambda: self.playing and self.follow_btn.setChecked(False))   # (no longer followed)

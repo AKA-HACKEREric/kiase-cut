@@ -96,7 +96,7 @@ GUIDES_START = {
 <li>Drag a file from the Media panel onto the timeline and let go. It becomes a <b>clip</b>.</li>
 <li>Or: put the playhead where you want it and double-click the media; it is added at the playhead.</li>
 </ol>
-<p>Several media dragged at once are stacked at the same time; hold Alt while dragging to put them one after another.</p>
+<p>Several media dragged at once go one after another; hold Alt while dragging to stack them at the same time. In a still clip they are stacked.</p>
 <h3>Clips and tracks</h3>
 <p>The rows across the timeline are <b>tracks</b>. There are two kinds:</p>
 <ul>

@@ -460,7 +460,7 @@ class Timeline(_Surface):
     paramBind = Signal(str, str, list)               # inside a component: parameter id ("": new), prop, clip ids
     paramUnbind = Signal(list)                       # inside a component: [(clip id, prop)] let go
     mediaDropped = Signal(str, str, int)             # library item id, track id or "", start us
-    mediaManyDropped = Signal(list, str, int, bool)  # library item ids, track id or "", start us, across (Alt)
+    mediaManyDropped = Signal(list, str, int, bool)  # library item ids, track id or "", start us, across (_across)
     compoundDropped = Signal(str, str, int)          # compound id, track id or "", start us
     assetDropped = Signal(str, str, int)             # built-in asset ("asset:…"), track id or "", start us
     soundFxDropped = Signal(str, str)                # what SFXLIB_MIME carries (JSON), the clip with sound it was dropped on
@@ -468,7 +468,7 @@ class Timeline(_Surface):
     transitionDropped = Signal(str, str)             # what TRANSITION_MIME carries, the clip whose junction (its start) it was dropped on
     transitionPicked = Signal(str)                   # the clip whose transition's block is picked ("": none)
     transitionAction = Signal(str, str, object)      # "duration" (us) | "align" | "sound" | "remove", that clip, the value
-    filesDropped = Signal(list, str, int, bool)      # file manager paths, track id or "", start us, across (Alt)
+    filesDropped = Signal(list, str, int, bool)      # file manager paths, track id or "", start us, across (_across)
     replaceDropped = Signal(str, str)                # media id (library item, "cmp:<id>" or "asset:…"), clip id: Alt + drop
     newTrackRequested = Signal(str, int, bool)       # clip id, start us, on top (else bottom)
     besideRequested = Signal(str, int, str)          # clip id, start us, the track whose spot was taken: a new one next to it
@@ -554,6 +554,7 @@ class Timeline(_Surface):
         self.open_groups = set()                   # ids of the groups shown open (their lanes)
         self.into_lane = None                      # the open group's lane a drag or drop would go into
         self.drop_many = None                      # (count, across) while several media items hover
+        self.stacks = lambda: False                # whether several media dropped together go on top of one another (in a still compound, which has no time)
         self.tops = []                             # y of each row (on screen)
         self.auto = AutoLanes(self)                # 自動化線
         self.vzoom = 1.0                           # track height factor
@@ -1992,7 +1993,8 @@ class Timeline(_Surface):
                 n, across = self.drop_many
                 p.setPen(theme.q("tl_guide"))
                 p.drawText(QPointF(dx + 6, RULER_H + 14),
-                           tr("{n} 個素材：接在後面").format(n=n) if across else tr("{n} 個素材：上下疊放（按 Alt 接在後面）").format(n=n))
+                           (tr("{n} 個素材：接在後面") if self.stacks() else tr("{n} 個素材：接在後面（按 Alt 上下疊放）")).format(n=n) if across
+                           else tr("{n} 個素材：上下疊放").format(n=n))
         p.setPen(QPen(theme.q("marker"), 1))                     # where a drag has snapped
         for t in self._snap_guides():
             gx = self._x(t / US)
@@ -3562,7 +3564,7 @@ class Timeline(_Surface):
             self.drop_at = (self._drop_row(pos.y()), max(0.0, self._sec(pos.x())) * US)
             md = e.mimeData()
             n = len(self._media_ids(md)) if md.hasFormat(MEDIA_MIME) else len(self._file_paths(md))
-            self.drop_many = (n, self._alt(e)) if n > 1 else None
+            self.drop_many = (n, self._across(e)) if n > 1 else None
             self.drop_replace = self._alt(e) and e.mimeData().hasFormat(MEDIA_MIME) and n <= 1
             if e.mimeData().hasFormat(SFXLIB_MIME):
                 self.drop_clip = self._sound_target(pos)
@@ -3602,6 +3604,11 @@ class Timeline(_Surface):
     @staticmethod
     def _alt(e):
         return bool((e.modifiers() | QApplication.queryKeyboardModifiers()) & Qt.AltModifier)
+
+    def _across(self, e):
+        """Whether several media dropped together go one after another: they do, and with Alt on top of one another (a hundred photos
+        dragged in at once were a hundred layers, all of them drawn for every frame); in a still compound the other way round."""
+        return self._alt(e) == self.stacks()
 
     def _replace_target(self, pos):
         """The clip whose source media dropped at pos with Alt would replace."""
@@ -3701,12 +3708,12 @@ class Timeline(_Surface):
         if not e.mimeData().hasFormat(MEDIA_MIME):           # files from the file manager
             paths = self._file_paths(e.mimeData())
             if paths:                                         # (stacked, or one after another with Alt)
-                self.filesDropped.emit(paths, tid, start, self._alt(e))
+                self.filesDropped.emit(paths, tid, start, self._across(e))
                 e.acceptProposedAction()
             self.update()
             return
         if many:                                         # several library items: one edit
-            self.mediaManyDropped.emit(many, tid, start, self._alt(e))
+            self.mediaManyDropped.emit(many, tid, start, self._across(e))
             e.acceptProposedAction()
             self.update()
             return
