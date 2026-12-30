@@ -449,6 +449,19 @@ class NodeTests(unittest.TestCase):
                 self.assertEqual(r.errors, [])
                 self.assertIsNone(r.taking)
 
+    def test_outlines_are_worked_out_once_a_frame(self):
+        """Path nodes that take no picture of the graph: asking whether they changed and drawing them is one and the same work."""
+        for r in self.renderers():
+            with self.subTest(type(r).__name__):
+                p, eff, (cut, go, last, socks) = self.taken()
+                g = eff["graph"]
+                ln = next(n for n, d in g["nodes"].items() if d.get("op") == "line")
+                edit.connect_graph(p, "c1", eff["id"], ln, cut, "v1")
+                self.assertFalse(ng.cuts_picture(g))
+                with mock.patch.object(r, "_vector_source", side_effect=r._vector_source) as worked:
+                    r.render(p, 0, W, H)
+                self.assertEqual(worked.call_count, 1)
+
     def test_measuring_a_cut_picture_is_no_error(self):
         for r in self.renderers():
             with self.subTest(type(r).__name__):

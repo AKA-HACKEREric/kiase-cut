@@ -1559,7 +1559,8 @@ class Renderer:
         """(picture, the source to place it by) of a vector node of a node effect: its outlines drawn over the whole clip at `unit`
         render px per canvas px (a few thousand px at most)."""
         given = tuple((k, im.cacheKey()) for k, (im, _s) in self.pics.items() if k[0] == id(e))
-        return self.once(("vector", id(e), nid, t, tuple(disp), unit, fps, given, self.taking is not None and self.taking.drawing), lambda: self._vector_source(e, nid, t, disp, unit, fps))
+        drawn = self.taking is not None and self.taking.drawing and nodegraph.cuts_picture(e["graph"])     # (a missing picture is said then only)
+        return self.once(("vector", id(e), nid, t, tuple(disp), unit, fps, given, drawn), lambda: self._vector_source(e, nid, t, disp, unit, fps))
 
     def _vector_source(self, e, nid, t, disp, unit, fps):
         graph = nodegraph.flatten(e["graph"])
