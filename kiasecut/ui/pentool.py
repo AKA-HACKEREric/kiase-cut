@@ -39,7 +39,7 @@ import math
 
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QCursor
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
 from .. import assets, curves, masks, nodegraph, shortcuts, vector
@@ -426,9 +426,9 @@ class PenMixin:
 
     def pen_end(self):
         d = self.pen["drag"] if self.pen is not None else None
+        self.pen = None                                 # (first: the scene that is shown again asks for the tool)
         if d is not None and d.get("live"):             # (ended in the middle of a drag: what it showed is put back)
             self.grabCancelled.emit()
-        self.pen = None
         self.guides = []
         self.unsetCursor()
         if getattr(self, "penbar", None) is not None:
@@ -463,13 +463,14 @@ class PenMixin:
         pen = self.pen
         held = self.mask_of(box.clip) if pen.get("node") else box.clip["mask"]
         pen["paths"], pen["box"], pen["held"] = self._parts_on_canvas(box, held), box, held.get("paths")
+        pen["frame"] = self.mask_frame(box, held)
         pen["sel"] = {(pi, ni) for pi, ni in pen["sel"] if pi < len(pen["paths"]) and ni < len(pen["paths"][pi]["nodes"])}
 
     def _parts_on_canvas(self, box, held):
         """The parts `held` (a 路徑 mask, a 路徑 node's source) has across its frame, in canvas px."""
         xf, fw, fh = self.mask_frame(box, held)
         paths = []
-        for sub in curves.value(held.get("paths"), box.t) or []:
+        for sub in nodegraph.drawn_parts({"paths": curves.value(held.get("paths"), box.t)}):
             nodes = []
             for n in sub["nodes"]:
                 lx, ly = (n[0] - 0.5) * fw, (n[1] - 0.5) * fh
@@ -477,7 +478,7 @@ class PenMixin:
                 i = xf.map(QPointF(lx + n[2] * fw, ly + n[3] * fh)) - c
                 o = xf.map(QPointF(lx + n[4] * fw, ly + n[5] * fh)) - c
                 nodes.append([c.x(), c.y(), i.x(), i.y(), o.x(), o.y()] + list(n[6:]))
-            paths.append({"nodes": nodes, "closed": bool(sub["closed"])})
+            paths.append({"nodes": nodes, "closed": bool(sub.get("closed"))})
         return paths
 
     @staticmethod
@@ -492,7 +493,7 @@ class PenMixin:
 
     def pen_reload(self):
         """The scene changed (an edit was made): an edited path takes the clip's paths again, or the tool ends if it went."""
-        if self.pencil is not None and self.pencil.get("node") and self.drawn_node_box() is None:
+        if self.pencil is not None and self.pencil.get("node") and not self.can_draw_node():
             self.pencil_end()                            # (its node went)
         if self.pen is not None and self.pen.get("node") and self.pen["edit"] == self.selected_id and not self._pen_node_kept():
             return
@@ -514,12 +515,13 @@ class PenMixin:
     def _pen_node_kept(self):
         """pen_reload of a pen in a 路徑 node while a part is being drawn: whether there is more to do."""
         pen, box = self.pen, self.drawn_node_box()
-        if box is None:                                  # (the node, or its effect, went from under the pen)
+        if not self.can_draw_node():                     # (the node, or its effect, went from under the pen; or the clip was turned)
             self.pen_end()
             return False
         if pen["cur"] is None or pen["drag"] is not None:
             return True
-        now = self.mask_of(box.clip).get("paths")
+        held = self.mask_of(box.clip)
+        now, frame = held.get("paths"), self.mask_frame(box, held)
         if now is not pen["held"] and now != pen["held"]:        # (an undo meanwhile: what is there now, and the part if it is a new one)
             part = None if pen.get("floor") else pen["paths"][pen["cur"]]
             pen["cur"], pen["flip"], pen["sel"] = None, None, set()
@@ -528,6 +530,12 @@ class PenMixin:
                 pen["paths"].append(part)
                 pen["cur"] = len(pen["paths"]) - 1
             self.update()
+        elif frame != pen["frame"]:                      # (the playhead moved, and with it the clip or the node: the points go along)
+            old, inv = pen["frame"], pen["frame"][0].inverted()
+            if inv[1] and old[1] > 1e-9 and old[2] > 1e-9:
+                to = inv[0] * QTransform.fromScale(frame[1] / old[1], frame[2] / old[2]) * frame[0]
+                pen["paths"], pen["box"], pen["frame"] = mapped(pen["paths"], to), box, frame
+                self.update()
         return False
 
     # -- finishing ------------------------------------------------------------------------------------------------------
@@ -1224,16 +1232,28 @@ class PenMixin:
         held = self.mask_of(box.clip)
         parts = held.get("paths")
         if self.pen is None and parts:
-            at = self.mask_frame(box, held)
-            if self._drawn_kept is None or self._drawn_kept[0] is not parts or self._drawn_kept[1] != at:      # (painted at every move of the mouse)
-                lines = QPainterPath()
-                for sub in self._parts_on_canvas(box, held):
-                    lines.addPath(painter_path(sub["nodes"], sub["closed"]))
-                self._drawn_kept = parts, at, lines
-            p.setBrush(Qt.NoBrush)
-            for color, width in (("#111114", 3), (PEN_COLOR, 1.5)):
-                p.setPen(QPen(QColor(color), width * k))
-                p.drawPath(self._drawn_kept[2])
+            dev, dpr = p.device(), p.device().devicePixelRatioF()
+            at = (self.mask_frame(box, held), p.transform(), dev.width(), dev.height(), dpr)
+            if self._drawn_kept is None or self._drawn_kept[0] is not parts or self._drawn_kept[1] != at:
+                pic = QPixmap(max(1, round(dev.width() * dpr)), max(1, round(dev.height() * dpr)))      # (kept: this is painted at every move of the mouse)
+                pic.setDevicePixelRatio(dpr)
+                pic.fill(Qt.transparent)
+                lines = [painter_path(sub["nodes"], sub["closed"]) for sub in self._parts_on_canvas(box, held)]
+                q = QPainter(pic)
+                try:
+                    q.setRenderHint(QPainter.Antialiasing)
+                    q.setTransform(p.transform())
+                    for color, width in (("#111114", 3), (PEN_COLOR, 1.5)):
+                        q.setPen(QPen(QColor(color), width * k))
+                        for line in lines:
+                            q.drawPath(line)
+                finally:
+                    q.end()
+                self._drawn_kept = parts, at, pic
+            p.save()
+            p.resetTransform()
+            p.drawPixmap(0, 0, self._drawn_kept[2])
+            p.restore()
         if not self.can_draw_node():
             says = tr("後面有「透視」，片段又轉過或翻過：不能在這裡畫")
         elif self.pen is not None or self.pencil is not None:

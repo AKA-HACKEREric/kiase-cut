@@ -34,6 +34,7 @@ reference and the fallback.
 """
 import bisect
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -829,7 +830,12 @@ class Renderer:
         if nodegraph.is_drawn_path(node) and sum(len(s["nodes"]) for s in q["paths"]) > self.DRAWN_MAX:
             pw, ph = sw + reach, sh + reach
             k = min(max(unit, 1.0), MAX_VECTOR_PX / max(pw, ph, 1.0))
-            return vector.render([self.asset_outline(q, sw, sh)], max(1, round(pw * k)), max(1, round(ph * k)), k), placed
+            key = ("drawn", hashlib.sha1(repr(sorted(q.items())).encode()).digest(), round(pw * k), round(ph * k))
+            im = self.images.get(key)
+            if im is None:
+                im = vector.render([self.asset_outline(q, sw, sh)], max(1, round(pw * k)), max(1, round(ph * k)), k)
+                self.keep_image(key, im)
+            return im, placed
         return self.asset(q, sw, sh), placed
 
     DRAWN_MAX = 8000                  # (points of a 路徑 node: Qt draws nothing of an SVG path of 10 000 or so, and says nothing)

@@ -100,6 +100,9 @@ class DrawnTests(unittest.TestCase):
                 self.assertAlmostEqual(x0, W * 0.1 - 4, delta=2)
                 self.assertAlmostEqual(y0, H * 0.2 - 4, delta=2)
                 self.assertAlmostEqual(y1, H * 0.8 + 4, delta=2)
+                with mock.patch.object(render.vector, "render", side_effect=AssertionError("drawn again")):
+                    r.render(p, 100_000, W, H)
+                self.assertEqual(r.errors, [])
 
     def test_through_a_path_node_it_is_the_same(self):
         """Its picture and its outline agree, moved and turned too."""
@@ -256,6 +259,48 @@ class DrawingTests(unittest.TestCase):
         win.apply("x", lambda lvl: edit.remove_effect(lvl, "a", self.eid))
         B.run_for(0.1)
         self.assertIsNone(self.pv.pencil)
+
+    def test_the_node_deleted_while_a_point_is_dragged(self):
+        win = self.window()
+        self.pv.pen_begin()
+        self.draw((100, 100), (300, 100))
+        self.pv._pen_finish()
+        mouse(self.pv, "press", (300, 100))
+        mouse(self.pv, "move", (300, 150))
+        self.pv._pen_live_now()
+        with mock.patch.object(self.pv, "pen_end", side_effect=self.pv.pen_end) as ended:
+            win.apply("x", lambda lvl: edit.remove_graph_node(lvl, "a", self.eid, self.nid))
+            B.run_for(0.1)
+        self.assertLessEqual(ended.call_count, 1)
+        self.assertIsNone(self.pv.pen)
+
+    def test_the_lines_are_painted_once(self):
+        from kiasecut.ui import pentool
+        self.window()
+        self.pv.pencil_begin()
+        self.stroke((100, 100), (300, 100))
+        self.pv.pencil_end()
+        B.run_for(0.3)
+        self.pv.grab()
+        before = self.pv.grab().toImage()
+        with mock.patch.object(pentool, "painter_path", side_effect=pentool.painter_path) as made:
+            self.assertEqual(self.pv.grab().toImage(), before)
+        self.assertEqual(made.call_count, 0)
+
+    def test_the_playhead_moves_in_the_middle_of_a_part(self):
+        win = self.window()
+        win.apply("x", lambda lvl: edit.set_keys(lvl, "a", f"fxsrc:{self.eid}:{self.nid}", "cx", [[0, 0.0, 0, 0, 0, 0], [2_000_000, 0.5, 0, 0, 0, 0]]))
+        self.pv.pen_begin()
+        self.draw((100, 100), (200, 100))
+        win.seek(60)
+        B.run_for(0.3)
+        moved = self.pv.pen["paths"][-1]["nodes"][0][0]
+        self.assertAlmostEqual(moved, 100 + 0.25 * W, delta=2)
+        self.draw((400, 100))
+        self.pv._pen_finish()
+        got = [n[0] * W for n in self.parts()[0]["nodes"]]
+        for a, b in zip(got, (100, 200, 400 - 0.25 * W)):
+            self.assertAlmostEqual(a, b, delta=2)
 
     def test_the_pencil_ends_with_its_node(self):
         win = self.window()
