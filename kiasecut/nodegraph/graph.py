@@ -431,6 +431,7 @@ TILE_FLIPS = ("不翻", "左右", "上下", "左右和上下")                  
 TILE_EDGES = ("沿範圍裁切", "碰到的整塊留著", "只留完整的")                                                  # (vector.TILE_EDGES)
 SLICE_CUTS = ("直線亂切", "碎玻璃", "曲線亂切")                                                                # (slices.CUTS)
 CARRY_WAYS = ("沿著線", "單一方向", "往線的兩側推開", "被線吸過去")                                              # (slices.WAYS)
+PICTURE_OPS = ("slice", "carry")                                                                      # path nodes that take any picture too, as its frame filled with it
 _vecop_defs = {}
 
 
@@ -497,6 +498,25 @@ def number_output(node, out=""):
 def is_measure(node):
     """Whether node is a 路徑量測: a vector node that gives a number (of the outlines linked into it), not an outline."""
     return is_vecop(node) and node.get("op") == "measure"
+
+
+def cuts_picture(graph):
+    """Whether a path node of graph (PICTURE_OPS) is given a picture that is worked out in the graph, not a source node's."""
+    nodes = graph.get("nodes") or {}
+    asks = [i for i, n in nodes.items() if is_vecop(n) and n.get("op") in PICTURE_OPS]
+    if not asks:
+        return False
+    into = {(l["to"], l["socket"]): l["from"] for l in graph.get("links") or []}
+    for (to, sock), f in into.items():
+        if to not in asks or sock.startswith(PARAM):
+            continue
+        seen = set()
+        while f in nodes and nodes[f]["type"] == REROUTE and f not in seen:
+            seen.add(f)
+            f = into.get((f, "src"))
+        if f in nodes and nodes[f]["type"] in (INPUT, FILTER):
+            return True
+    return False
 
 
 def vecop_items(node):

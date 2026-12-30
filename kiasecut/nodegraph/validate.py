@@ -274,6 +274,8 @@ def mismatch(src, dst, single=True):
         return None
     words = lambda: tr("{a}不能接到{b}").format(a=kind_name(src.kind), b=kind_name(b))
     if b == K.OUTLINE:                                             # (outlines: from what has an outline)
+        if dst.pictures and (a == K.IMAGE or a in PICTURE_LIKE and not single):
+            return None
         return None if a == K.OUTLINE or src.outline else tr("矢量節點只能接形狀、文字、圖片、影片、複合片段、軌道或別的矢量節點")
     if a == K.OUTLINE:                                             # (a path node's outlines drawn: a picture where pictures are read)
         a = K.IMAGE

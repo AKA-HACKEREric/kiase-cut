@@ -309,6 +309,113 @@ class NodeTests(unittest.TestCase):
                 self.assertGreater(still[mid][..., 0].min(), 250)
                 self.assertLess(gone[mid][..., 0].mean(), 40)
 
+    def taken(self, before=(), tf=None, pic=None, view=(W, H), **carry):
+        """A picture clip whose own picture (輸入), through the filters `before`, is cut and moved along a line."""
+        c = clip("c1", 0, 4 * S)
+        im = QImage(pic or self.pic)
+        c["media"] = {"path": pic or self.pic, "width": im.width(), "height": im.height()}
+        c["transform"].update(tf or {})
+        p = {"width": view[0], "height": view[1], "fps": 30, "duration_us": 4 * S, "compounds": {}, "tracks": [{"id": "t0", "kind": "video", "name": "v", "clips": [c]}]}
+        eff = edit.add_effect(p, "c1", fx.GRAPH)
+        g = eff["graph"]
+        add = lambda d: edit.add_graph_node(p, "c1", eff["id"], d)
+        last = next(n for n, d in g["nodes"].items() if d["type"] == ng.INPUT)
+        for ref in before:
+            f = add({"type": "filter", "ref": ref})
+            edit.connect_graph(p, "c1", eff["id"], last, f, "src")
+            last = f
+        cut, go, ln = (add({"type": "source", "kind": "vector", "op": op}) for op in ("slice", "carry", "line"))
+        eff["params"][ng.param_key(ln, "angle")] = 90.0
+        for k, v in carry.items():
+            eff["params"][ng.param_key(go, k)] = v
+        socks = ng.vecop_sockets(g["nodes"][go])
+        out = next(n for n, d in g["nodes"].items() if d["type"] == ng.OUTPUT)
+        for a, b, s in ((last, cut, "v1"), (cut, go, socks[0]), (ln, go, socks[1]), (go, out, "src")):
+            edit.connect_graph(p, "c1", eff["id"], a, b, s)
+        self.assertEqual(ng.validate.errors(g), [])
+        return p, eff, (cut, go, last, socks)
+
+    def lopsided(self):
+        path = os.path.join(self.dir, "lop.png")
+        im = QImage(W, H, QImage.Format_RGB32)
+        im.fill(QColor("#203040"))
+        p = QPainter(im)
+        p.fillRect(40, 30, 200, 60, QColor("#ff2020"))
+        p.fillRect(420, 250, 160, 80, QColor("#20ff20"))
+        p.end()
+        im.save(path)
+        return path
+
+    def renderers(self):
+        r = render.Renderer()
+        return ([r] if r.engine() is not None else []) + ([glrender.GLRenderer()] if HAVE_GL else [])
+
+    def test_the_clip_itself_is_cut_and_looks_the_same_until_it_moves(self):
+        pic = self.lopsided()
+        for tf in ({}, {"scale": 0.6, "x": 0.3, "y": -0.2}, {"scale": 1.7, "x": 0.4}, {"scale": 0.8, "rotation": 30.0}):
+            for r in self.renderers():
+                with self.subTest(type(r).__name__, tf=tf):
+                    p = self.taken(tf=tf, pic=pic, progress=0.0)[0]
+                    got = pixels(r.render(p, 0, W, H))
+                    self.assertFalse(r.errors)
+                    p["tracks"][0]["clips"][0]["effects"] = []
+                    want = pixels(r.render(p, 0, W, H))
+                    off = np.abs(got - want).max(axis=2)
+                    self.assertLess((off > 40).mean(), 0.0 if not tf else 0.02) if tf else self.assertLessEqual(off.max(), 1)
+
+    def test_the_clip_itself_opens(self):
+        for r in self.renderers():
+            with self.subTest(type(r).__name__):
+                got = pixels(r.render(self.taken(way=slices.WAYS[2], distance=80.0, soft=0.0, width=160.0)[0], 0, W, H))
+                self.assertLess(got[100:260, W // 2 - 20:W // 2 + 20, 0].mean(), 40)
+                self.assertGreater(got[100:260, 20:60, 0].min(), 250)
+
+    def test_after_other_nodes(self):
+        for r in self.renderers():
+            with self.subTest(type(r).__name__):
+                got = pixels(r.render(self.taken(before=("builtin:invert",), progress=0.0)[0], 0, W, H))
+                self.assertFalse(r.errors)
+                self.assertLess(got[..., :3].max(), 5)                    # (white, turned black before it was cut)
+
+    def test_a_picture_made_in_the_graph_says_which_move(self):
+        pic = self.lopsided()
+        for r in self.renderers():
+            with self.subTest(type(r).__name__):
+                p, eff, (cut, go, last, socks) = self.taken(pic=pic, distance=500.0, angle=0.0)
+                eff["params"].update({ng.param_key(cut, "smallest"): 8.0, ng.param_key(cut, "biggest"): 20.0})
+                edit.connect_graph(p, "c1", eff["id"], last, go, socks[1])
+                got = pixels(r.render(p, 0, W, H))
+                self.assertFalse(r.errors)
+                self.assertLess((got[270:310, 470:530, 1] > 200).mean(), 0.2)      # (the bright green went)
+                self.assertGreater((got[150:200, 20:200, 3] > 200).mean(), 0.9)
+
+    def test_a_clip_partly_off_the_canvas_is_cut_whole(self):
+        """The cuts are the clip's own: moving it does not cut it anew, and what is brought in from off the canvas is there."""
+        for r in self.renderers():
+            with self.subTest(type(r).__name__):
+                p = self.taken(tf={"x": 1.0}, way=slices.WAYS[1], angle=180.0, distance=200.0, width=5000.0, soft=0.0)[0]
+                got = pixels(r.render(p, 0, W, H))
+                self.assertGreater(got[100:260, 330:600, 0].mean(), 200)
+
+    def test_the_same_clip_is_read_back_once_and_others_each_time(self):
+        if not HAVE_GL:
+            self.skipTest("no OpenGL")
+        p, run = self.taken()[0], sys.modules["kiasecut.nodegraph.evaluate"]
+        r = glrender.GLRenderer()
+        r.render(p, 0, W, H)
+        with mock.patch.object(run, "read_rgba8", side_effect=run.read_rgba8) as read, \
+                mock.patch.object(vector, "render", side_effect=vector.render) as drawn:
+            for f in range(1, 5):
+                r.render(p, f, W, H)
+        self.assertEqual((read.call_count, drawn.call_count), (0, 0))
+        self.assertEqual(r.pics, {})
+
+    def test_path_nodes_in_a_row_are_drawn_as_one_picture(self):
+        for r in self.renderers():
+            with self.subTest(type(r).__name__), mock.patch.object(vector, "render", side_effect=vector.render) as drawn:
+                r.render(self.project()[0], 0, W, H)
+                self.assertEqual(drawn.call_count, 1)
+
     def test_a_frame_that_stays_the_same_is_drawn_once(self):
         view = self.project()[0]
         r = glrender.GLRenderer() if HAVE_GL else render.Renderer()
