@@ -77,6 +77,11 @@ from .srgb import to_srgb  # noqa: E402,F401  (pictures in sRGB: srgb.py)
 WHOLE_KEPT_PX = 4_000_000        # a picture of more px than this is not kept whole once a smaller level of it is made (Mips)
 
 
+def level_for(sizes, w, h):
+    """The number of the smallest of a picture's levels (Mips.sizes) at least w x h (0, the whole picture, when none is)."""
+    return next((i for i in range(len(sizes) - 1, -1, -1) if sizes[i][0] >= w and sizes[i][1] >= h), 0)
+
+
 class Mips:
     """A picture file's mip levels: its size halved n times (level n), while both sides are
     over 64 px. Each is decoded when it is first needed: a JPEG straight at that level's size
@@ -85,6 +90,7 @@ class Mips:
 
     def __init__(self, path):
         self.path = path
+        self.stamp = upright.stamp(upright.path_of(path))      # (upright.stamp of the file as it was read: glrender keeps textures by it)
         self.levels = {}            # n -> QImage (premultiplied)
         r = upright.reader(path)
         s = r.size()
@@ -108,9 +114,7 @@ class Mips:
         return im
 
     def level_for(self, w, h):
-        """The number of the smallest level at least w x h (0, the whole picture, when none is)."""
-        return next((i for i in range(len(self.sizes) - 1, -1, -1)
-                     if self.sizes[i][0] >= w and self.sizes[i][1] >= h), 0)
+        return level_for(self.sizes, w, h)
 
     def at(self, w, h, now=0):
         """The smallest level at least w x h (the whole picture when none is); now: the frame it is drawn at."""
@@ -201,6 +205,7 @@ AHEAD_LEFT_FRAMES = 4            # a picture nothing has wanted for this many fr
 AHEAD_KEPT_FRAMES = 30           # ... and one whose clip has been showing this long without drawing it
 STAND_IN = os.environ.get("KIASECUT_STANDIN", "1") != "0"     # (Renderer.image; 0: a played frame waits for its pictures' levels too)
 TINT_SQUEEZED = 4                # (Renderer.tint_picture) a side of a shape's picture this many times what shows of it is drawn smaller
+IMAGES_MOST = sysmem.scaled(2 << 30, 512 << 20)       # (Renderer.let_go) pictures past this are not kept, even for the frame that draws them
 IMAGES_OVER = 1.5                # the pictures the frame before drew are kept until the cache is this many times its budget
 
 
@@ -536,6 +541,7 @@ class Renderer:
         self.tween = tween.Frames(lambda *a: self.video_frame(*a) if self.video_frame else None)   # 補格, backwards play
         self.video_shown = None     # (path, source_us) is told of every video clip drawn, also where no picture is read for it (an export's readers: showing)
         self.images = {}            # path -> Mips; (path or asset, size) -> QImage
+        self.file_sizes = {}        # path -> (Mips.sizes, Mips.stamp) of the picture files read (they stay when the picture itself is let go)
         self.images_bytes = [0]     # what they hold (keep_image)
         self.ahead = None           # Ahead: pictures being decoded before their frame (look_ahead), made when first needed
         self.images_now = set()     # the keys of images used while this frame is drawn (begin): those are not dropped
@@ -1631,6 +1637,17 @@ class Renderer:
         self.images_now.add(key)
         self.fit_images()
 
+    def let_go(self, key):
+        """Forget picture `key` now (whoever draws it still holds it)."""
+        v = self.images.pop(key, None)
+        if v is None:
+            return
+        if isinstance(v, Mips):
+            v.tally = None
+            self.images_bytes[0] -= v.bytes
+        else:
+            self.images_bytes[0] -= v.sizeInBytes()
+
     def fit_images(self):
         """Drop pictures until the cache is within IMAGE_FILES and IMAGE_CACHE_BYTES. First the levels of a picture file
         that have not been drawn for two frames while another of its levels has (one that was zoomed into for a moment
@@ -1723,9 +1740,20 @@ class Renderer:
         im = levels.at(w, h, now)
         if levels.broken:
             upright.got(path, None)
+            self.file_sizes.pop(path, None)
+        else:
+            self.file_sizes[path] = (levels.sizes, levels.stamp)
         if self.images_bytes[0] > IMAGE_CACHE_BYTES:      # (it made another level)
             self.fit_images()
+        if self.images_bytes[0] > IMAGES_MOST:
+            # (a frame of hundreds of big pictures: what it draws is never dropped above, and it took all the memory there is. Those kept
+            #  stay, and this one is decoded for each frame: the longest unused going instead, every one would be, every time)
+            self.let_go(path)
         return im
+
+    def has_picture(self, path, w, h):
+        """Whether picture file path is ready to be drawn at w x h px (look_ahead)."""
+        return path in self.images
 
     def look_ahead(self, tracks, W, H, fps, t_us, ppu, depth=0):
         """The pictures the image clips of a level will ask for within AHEAD_US of t_us - and those showing now, after a
@@ -1780,7 +1808,10 @@ class Renderer:
                 self.ahead = Ahead()
             bw, bh = project.picture_size(c, W, H, t=t)
             pl = c.get("place") or {}
-            self.ahead.want(path, bw * abs(sx) * ppu * pl.get("w", 1.0), bh * abs(sy) * ppu * pl.get("h", 1.0),
+            w, h = bw * abs(sx) * ppu * pl.get("w", 1.0), bh * abs(sy) * ppu * pl.get("h", 1.0)
+            if self.has_picture(path, w, h):
+                continue
+            self.ahead.want(path, w, h,
                             max(0.0, (start - t_us) * fps / US), far=start - t_us > AHEAD_US)
 
     def text(self, spec, scale, canvas_h):
