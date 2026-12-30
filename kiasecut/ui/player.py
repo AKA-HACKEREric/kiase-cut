@@ -938,6 +938,9 @@ class Worker(QObject):
             at, key = int((now - self.live_at) * v["fps"]), None
         span = self.cache._span(pos)
         kept = self.cache.get(pos, key) if key is not None else None
+        unsure = None
+        if self.exact and key is not None and self._stored():
+            unsure = kept if kept is not None else self.store.get(pos, key, span)       # (what the disk has: looked at below)
         if self.exact and kept is not None and framestore.is_lossy(kept):
             kept = None
             self.cache.forget(pos)                       # (the exact one takes its place)
@@ -987,6 +990,8 @@ class Worker(QObject):
                     keep.setText("margin", repr(margin))
                     if self.holed or self.renderer.errors:
                         keep.setText("holed", "1")               # (not one for the disk)
+                    if unsure is not None and not keep.text("holed") and framestore.is_lossy(unsure) and not framestore.alike(unsure, keep):
+                        self._distrust(key)
                     self.cache.put(pos, key, keep, self._low_memory)
                     self.keep_pending = True
         if kept is not None:
@@ -1066,6 +1071,13 @@ class Worker(QObject):
         self.store_took = time.monotonic() - began
         self._tell_store()
         self._send_bar(force=True)
+
+    def _distrust(self, key):
+        """The frame drawn again is not what the disk had for it: all it has for this view goes, there and in memory."""
+        self.store.distrust(key)
+        for p in [p for p, (_k, img, _n) in self.cache.frames.items() if framestore.is_lossy(img)]:
+            self.cache.drop(p, p + 1)
+        self.fill_pending = True
 
     def _tell_store(self):
         """Say, once, why frames are not kept on disk any more."""

@@ -18,23 +18,32 @@ import concurrent.futures
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import struct
 import sys
+import time
 import zlib
 
+import numpy as np
+from PySide6.QtCore import Qt, qVersion
 from PySide6.QtGui import QImage
 
 from . import cachelimit, fonts, framecache, fx, upright
 
+UNTOLD = (b"viz", b"nodes/names") + framecache.HEARING       # in a clip: what it shows is not all told (a sound, the project's and the tracks' names)
 KIND = "frames"                          # the folder in the project's cache (cachelimit.KINDS)
 NAME = re.compile(r"([0-9a-f]{32})-([0-9a-f]{8})-(\d+)\.frame")
 MAGIC = b"KCF1"
 QUALITY = 95
-SLOW_S = 0.025                           # drawn quicker than this a frame is not kept: reading it takes about 0.015 s
+SLOW_S = 0.04                            # drawn quicker than this a frame is not kept: reading it takes about 0.015 s, one full of detail more
 SHARE = 0.5                              # of the caches' limit on disk: the most this project's frames take
 AHEAD = 3                                # frames read before they are shown, while playing
+LEFT_S = 3600                            # a file begun this long ago and never finished was left by a program that ended
+UNLIKE = 24                              # (alike) of 255: what the JPEG does to a picture is far under it
+HEAD_MOST = 4096
+SVG_MOST = 32 << 20
 FORMATS = {"RGBA8888": QImage.Format_RGBA8888, "RGBA8888_Premultiplied": QImage.Format_RGBA8888_Premultiplied,
            "RGBX8888": QImage.Format_RGBX8888}
 _NAMES = {v: k for k, v in FORMATS.items()}
@@ -56,17 +65,24 @@ def pack(img, took, margin):
     return MAGIC + struct.pack("<I", len(head)) + head + out.getvalue() + clear
 
 
-def unpack(data):
-    """The QImage of a frame's file (its text "lossy", "took" and "margin" set), or None when it is not a whole one."""
+def unpack(data, geometry=None):
+    """The QImage of a frame's file (its text "lossy", "took" and "margin" set), or None when it is not a whole one, or not as big as one
+    drawn so (geometry: width, height, margin) can be. The file may have come with somebody else's project."""
     from PIL import Image
     try:
         if data[:4] != MAGIC:
             return None
         n = struct.unpack("<I", data[4:8])[0]
-        head = json.loads(data[8:8 + n])
-        at, w, h = 8 + n, int(head["w"]), int(head["h"])
-        if len(data) != at + head["rgb"] + head["alpha"]:
+        if n > HEAD_MOST:
             return None
+        head = json.loads(data[8:8 + n])
+        at, w, h, took, margin = 8 + n, int(head["w"]), int(head["h"]), float(head["took"]), head["margin"]
+        if len(data) != at + head["rgb"] + head["alpha"] or not math.isfinite(took) or not math.isfinite(margin) or w < 1 or h < 1:
+            return None
+        if geometry is not None:
+            round_it = 1 + 2 * max(0.0, float(geometry[2]))
+            if w > geometry[0] * round_it + 8 or h > geometry[1] * round_it + 8:
+                return None
         with Image.open(io.BytesIO(data[at:at + head["rgb"]]), formats=["JPEG"]) as im:
             if im.size != (w, h):
                 return None
@@ -74,12 +90,18 @@ def unpack(data):
         if head["alpha"]:
             plane = zlib.decompressobj().decompress(data[at + head["rgb"]:], w * h)
             im.putalpha(Image.frombytes("L", (w, h), plane))
-        img = QImage(im.tobytes(), w, h, w * 4, FORMATS[head["format"]]).copy()
-    except (ValueError, KeyError, TypeError, OSError, struct.error, zlib.error, Image.DecompressionBombError):
+        raw = im.tobytes()
+        if head["alpha"] and head["format"] == "RGBA8888_Premultiplied":       # (the JPEG gave some more colour than they have opacity)
+            a = np.frombuffer(raw, np.uint8).reshape(h, w, 4).copy()
+            np.minimum(a[..., :3], a[..., 3:], out=a[..., :3])
+            raw = a.tobytes()
+        img = QImage(raw, w, h, w * 4, FORMATS[head["format"]]).copy()
+    except (ValueError, KeyError, TypeError, AttributeError, OSError, OverflowError, RecursionError, MemoryError, struct.error, zlib.error,
+            Image.DecompressionBombError):
         return None                                  # (cut short, or damaged: drawn, and written, again)
     img.setText("lossy", "1")
-    img.setText("took", repr(head["took"]))
-    img.setText("margin", repr(head["margin"]))
+    img.setText("took", repr(took))
+    img.setText("margin", repr(margin))
     return img
 
 
@@ -87,10 +109,36 @@ def is_lossy(img):
     return img.text("lossy") == "1"
 
 
+def alike(a, b):
+    """Whether two pictures of one frame show the same (looked at small: a JPEG's own faults even out)."""
+    if a.size() != b.size():
+        return False
+    small = [np.frombuffer(bytes(i.scaled(64, 36, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_RGBA8888_Premultiplied)
+                                 .constBits()), np.uint8).astype(int) for i in (a, b)]
+    return int(abs(small[0] - small[1]).max()) <= UNLIKE
+
+
+_svgs = {}                               # SVG file -> (its stamp, whether it shows another file)
+
+
+def _links_out(path, stamp):
+    """Whether an SVG file shows pictures of other files (which this does not look at)."""
+    got = _svgs.get(path)
+    if got is None or got[0] != stamp:
+        try:
+            with open(path, "rb") as fh:
+                text = fh.read(SVG_MOST + 1)
+            links = len(text) > SVG_MOST or re.search(rb"href\s*=\s*[\"'](?!\s*(?:#|data:))|@import|url\(\s*[\"']?(?!\s*(?:#|data:))", text) is not None
+        except OSError:
+            links = True
+        got = _svgs[path] = (stamp, links)
+    return got[1]
+
+
 def _program():
     """What draws the pictures: the program's files and its effects', by size and time."""
     top = os.path.dirname(os.path.abspath(__file__))
-    parts = []
+    parts = [qVersion()]
     for folder, dirs, files in os.walk(top):
         dirs[:] = sorted(d for d in dirs if d not in ("__pycache__", "ui"))
         parts += [(os.path.relpath(p, top), upright.stamp(p)) for p in (os.path.join(folder, f) for f in sorted(files))]
@@ -124,6 +172,8 @@ class FrameStore:
         self.first = {}                      # file -> its stamp when it was first looked at: one replaced since may still be drawn from memory
         self.program = None                  # (fx.generation, _program()) as of then
         self.fonts = None                    # (what tells that they may have changed, _fonts())
+        self.reads = {}                      # cover -> [(file, its stamp)] of what its clips read
+        self.told_full = False
         self.error = None                    # why nothing is written any more (OSError, or "full"), told once by the player
         self.stopped = False
         self._reading = collections.OrderedDict()       # path -> future (ahead)
@@ -138,10 +188,13 @@ class FrameStore:
     # what is where ------------------------------------------------------------------------
     def follow(self, view, cache, cache_dir):
         """Work out what covers each frame of view (cache: the FrameCache, set to the same view)."""
-        folder = os.path.join(cache_dir, KIND) if cache_dir else None
+        # (a project not saved yet: its folder is not found again)
+        folder = os.path.join(cache_dir, KIND) if cache_dir and os.path.basename(os.path.dirname(cache_dir)) != "unsaved" else None
         if folder != self.folder:
             self.folder, self.stopped = folder, False
             self._look()
+        elif self.told_full:
+            self.stopped = False                     # (what filled it may be of another state now, and go: _room)
         self.view = view
         if self.program is None or self.program[0] != fx.generation:      # (an effect's file was read again: it may be another)
             self.program = (fx.generation, _program())
@@ -154,6 +207,7 @@ class FrameStore:
     def _look(self):
         self.index, self.bytes = {}, 0
         self._reading.clear()
+        now = time.time()
         try:
             with os.scandir(self.folder or "") as it:
                 for e in it:
@@ -162,14 +216,17 @@ class FrameStore:
                         size = e.stat().st_size
                         self.index.setdefault((m[1], m[2]), {})[int(m[3])] = size
                         self.bytes += size
+                    elif e.name.endswith(".part") and NAME.fullmatch(e.name[:-5]) and now - e.stat().st_mtime > LEFT_S:
+                        os.remove(e.path)
         except FileNotFoundError:
             pass                                     # (nothing kept yet)
         except OSError as exc:
             self.error, self.stopped = exc, True
 
     def _covers(self, view, cache):
-        if any(isinstance(p, dict) and p.get("sound") for p in view.get("rack") or ()):       # (a sound anything may follow)
-            return []
+        self.reads = {}
+        if any(isinstance(p, dict) and (p.get("sound") or p.get("track")) for p in view.get("rack") or ()):
+            return []                                # (a sound, or a clip's motion tracking - wherever that is -, anything may follow)
         by_id, compounds = {}, view.get("compounds") or {}
         for t in view.get("tracks") or ():
             for c in t.get("clips") or ():
@@ -184,7 +241,7 @@ class FrameStore:
                 e = framecache._clip(c, now, (), again)
                 files.update(_paths(e))
                 names.update(k for k in (*framecache._names(e.hay, compounds, ids), *(c.get("variant_comps") or ())) if k in compounds)
-                good = good and b"viz" not in e.hay and not any(w in e.hay for w in framecache.HEARING)
+                good = good and not any(w in e.hay for w in UNTOLD)
             return files, names, good
 
         def clip(c):
@@ -214,14 +271,17 @@ class FrameStore:
 
         level = hashlib.blake2b(repr(sorted((str(k), v) for k, v in cache.clips.items())).encode(), digest_size=16).digest()
         marks, parts = collections.defaultdict(lambda: ([], [])), {}
+        read = {}                                    # (clip -> [(file, stamp)])
         for key, (lo, hi, sig) in cache.clips.items():
             c = by_id.get(key[1] if isinstance(key, tuple) and key[0] == "transition" else key)
             files, good = clip(c) if c is not None else (set(), False)
             told = [(p, stamp(p)) for p in sorted(files)]
-            good = good and all(self.first[p] == s for p, s in told)
+            good = good and all(self.first[p] == s for p, s in told) \
+                and not any(p.lower().endswith((".svg", ".svgz")) and _links_out(p, s) for p, s in told)
             if c is not None and (c.get("expr") or c.get("links")):         # (what it follows may be anywhere on the level)
                 sig = sig + level
             parts[key] = (rank.get(cache.on_track.get(key), -1), lo, sig, repr(told)) if good else None
+            read[key] = told
             marks[lo - framecache.PAD][0].append(key)
             marks[max(hi, lo) + framecache.PAD][1].append(key)
         out, live = [], set()
@@ -233,6 +293,8 @@ class FrameStore:
                 shown = [parts[k] for k in live]
                 cover = None if None in shown else hashlib.blake2b(
                     self.program[1] + self.fonts[1] + cache.whole + repr(sorted(shown)).encode(), digest_size=16).hexdigest()
+                if cover is not None:
+                    self.reads[cover] = [f for k in live for f in read[k]]
                 out.append((at, ends[i + 1], cover))
         return out
 
@@ -284,14 +346,20 @@ class FrameStore:
         return os.path.join(self.folder, "{}-{}-{}.frame".format(*found))
 
     @staticmethod
-    def _read(path):
+    def _read(path, geometry=None):
         try:
             with open(path, "rb") as fh:
                 data = fh.read()
             os.utime(path)                           # (used now: cachelimit lets the longest unused go first)
         except OSError:
             return None                              # (let go for the limit, or by the user)
-        return unpack(data)
+        img = unpack(data, geometry)
+        if img is None:
+            try:
+                os.remove(path)                      # (damaged: one of this module's by its name)
+            except OSError:
+                pass                                 # (looked at again another time, and drawn all the same)
+        return img
 
     def get(self, pos, geometry, span=None):
         """The picture kept for frame pos (is_lossy), or None."""
@@ -300,7 +368,7 @@ class FrameStore:
             return None
         path = self._path(found)
         job = self._reading.pop(path, None)
-        img = job.result() if job is not None else self._read(path)
+        img = job.result() if job is not None else self._read(path, geometry)
         if img is None:
             self._gone(found)
         return img
@@ -314,7 +382,7 @@ class FrameStore:
             if path not in self._reading:
                 if self._pool is None:
                     self._pool = concurrent.futures.ThreadPoolExecutor(2, thread_name_prefix="framestore")
-                self._reading[path] = self._pool.submit(self._read, path)
+                self._reading[path] = self._pool.submit(self._read, path, geometry)
 
     # writing ------------------------------------------------------------------------------
     def wants(self, pos, geometry, took, span=None):
@@ -327,9 +395,12 @@ class FrameStore:
         cover = self._cover(pos)
         if cover is None or self.stopped:
             return False
+        if any(p in upright.unread or upright.stamp(p) != s for p, s in self.reads.get(cover, ())):
+            return False                             # (a file that could not be read, or is another by now: what was drawn may not be its)
         data = pack(img, took, margin)
         if not self._room(len(data)):
-            self.error, self.stopped = "full", True
+            self.error = None if self.told_full else "full"
+            self.stopped = self.told_full = True
             return False
         found = (cover, self._how(geometry), pos)
         path = self._path(found)
@@ -384,10 +455,18 @@ class FrameStore:
             self._reading.pop(self._path(found), None)
             self._remove(found)
 
+    def distrust(self, geometry):
+        """A frame kept for the view followed was not what it shows: the others drawn so may be as wrong. They are deleted."""
+        how = self._how(geometry)
+        self._reading.clear()
+        for cover in {s[2] for s in self.stretches}:
+            for p in list(self.index.get((cover, how), ())):
+                self._remove((cover, how, p))
+
     def clear(self):
         """Delete every frame kept for this project."""
         self._reading.clear()
         for key in list(self.index):
             for pos in list(self.index.get(key, ())):
                 self._remove((*key, pos))
-        self.stopped = False
+        self.stopped = self.told_full = False

@@ -17,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QLinearGradient, QPainter  # noqa: E402
 
-from kiasecut import cachelimit, framecache, framestore, sysmem  # noqa: E402
+from kiasecut import cachelimit, framecache, framestore, sysmem, upright  # noqa: E402
 from test_framecache import S, shape, view  # noqa: E402
 
 APP = QGuiApplication.instance() or QGuiApplication([])
@@ -81,12 +81,45 @@ class Files(Base):
         data = framestore.pack(picture(clear=True), 0.25, 0.0)
         for bad in (b"", data[:3], data[:40], data[:-1], b"XXXX" + data[4:], data[:8] + b"\0" * (len(data) - 8), data + b"1"):
             self.assertIsNone(framestore.unpack(bad))
+        def headed(head, n=None):
+            head = head if isinstance(head, bytes) else json.dumps(head).encode()
+            return b"KCF1" + (len(head) if n is None else n).to_bytes(4, "little") + head + data[8 + int.from_bytes(data[4:8], "little"):]
+        good = json.loads(data[8:8 + int.from_bytes(data[4:8], "little")])
+        self.assertIsNotNone(framestore.unpack(headed(good)))
+        for bad in ({k: v for k, v in good.items() if k != "margin"}, dict(good, w=float("inf")), dict(good, took=float("nan")), dict(good, w=0),
+                    dict(good, margin=None), dict(good, format="x"), b"[" * 4000, [1], b"[" * 100000):
+            self.assertIsNone(framestore.unpack(headed(bad)), str(bad)[:60])
+        self.assertIsNone(framestore.unpack(headed(good, 1 << 31)))
+        self.assertIsNotNone(framestore.unpack(data, (320, 180, 0.0, False)))
+        self.assertIsNone(framestore.unpack(data, (160, 90, 0.0, False)))          # (bigger than any drawn so)
         s, _c = self.full(view())
         name = next(n for n in os.listdir(s.folder) if n.endswith("-7.frame"))
         with open(os.path.join(s.folder, name), "wb") as fh:
             fh.write(b"KCF1")
         self.assertIsNone(s.get(7, KEY))
         self.assertTrue(s.wants(7, KEY, 0.1))                        # (drawn and written again)
+        self.assertNotIn(name, os.listdir(s.folder))
+
+    def test_no_colour_beyond_its_opacity(self):
+        img = QImage(320, 180, QImage.Format_RGBA8888_Premultiplied)
+        img.fill(0)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(QColor(255, 255, 255))
+        p.drawEllipse(60, 20, 140, 140)
+        p.end()
+        a = pixels(framestore.unpack(framestore.pack(img, 0.1, 0.0)))
+        self.assertTrue((a[..., :3] <= a[..., 3:]).all())
+
+    def test_what_a_program_that_ended_left_unfinished(self):
+        s, c = self.full(view())
+        name = os.path.join(s.folder, sorted(os.listdir(s.folder))[0])
+        for path, age in ((name + ".part", 9999), (name.replace("-0.", "-200.") + ".part", 5), (os.path.join(s.folder, "mine.part"), 9999)):
+            shutil.copyfile(name, path)
+            os.utime(path, (time.time() - age,) * 2)
+        self.store(view())
+        self.assertEqual(sorted(n for n in os.listdir(s.folder) if n.endswith(".part")),
+                         sorted([os.path.basename(name).replace("-0.", "-200.") + ".part", "mine.part"]))
 
 
 class Found(Base):
@@ -162,6 +195,32 @@ class Found(Base):
         self.assertFalse(s.wants(5, KEY, 0.1))
         self.assertFalse(s.put(5, KEY, picture(), 0.1, 0.0))
 
+    def test_a_file_replaced_after_it_was_looked_up(self):
+        path, v = self.with_file()
+        s, _c = self.store(v)
+        os.utime(path, ns=(5, 5))
+        self.assertFalse(s.put(5, KEY, picture(), 0.1, 0.0))
+        self.assertTrue(s.put(60, KEY, picture(), 0.1, 0.0))
+
+    def test_a_file_that_could_not_be_read(self):
+        """(a network drive away for a moment: a magenta picture stands in for it, and nothing is said)"""
+        path, v = self.with_file()
+        s, _c = self.store(v)
+        self.addCleanup(upright.unread.discard, path)
+        upright.got(path, None)
+        self.assertFalse(s.put(5, KEY, picture(), 0.1, 0.0))
+        self.assertTrue(s.put(60, KEY, picture(), 0.1, 0.0))
+
+    def test_an_svg_that_shows_other_files(self):
+        path, v = self.with_file()
+        v["tracks"][0]["clips"][0]["media"]["path"] = svg = os.path.join(self.dir, "a.svg")
+        for inside, good in (('<use href="#a"/><image href="data:x"/>', True), ('<image xlink:href="inner.png"/>', False),
+                             ("<style>a{fill:url( #g )}</style>", True), ("<style>a{fill:url('b.png')}</style>", False)):
+            with open(svg, "w") as fh:
+                fh.write(f"<svg>{inside}</svg>")
+            s, _c = self.store(v)
+            self.assertEqual(s.wants(5, KEY, 1.0), good, inside)
+
     def test_a_file_inside_compounds(self):
         path, v = self.with_file()
         inner = v["tracks"][0]["clips"].pop(0)
@@ -186,9 +245,19 @@ class Found(Base):
         s, _c = self.store(v)
         self.assertFalse(s.wants(5, KEY, 1.0))
         self.assertTrue(s.wants(60, KEY, 1.0))
-        v["rack"] = [{"id": "p", "sound": {"id": "x"}}]
+        for p in ({"id": "p", "sound": {"id": "x"}}, {"id": "p", "track": {"clip": "b"}}):       # (what a clip's tracking gives is told nowhere)
+            v["rack"] = [p]
+            s, _c = self.store(v)
+            self.assertFalse(s.wants(60, KEY, 1.0))
+        v = view()
+        v["tracks"][0]["clips"][0]["effects"] = [{"graph": {"nodes": {"1": {"type": "filter", "ref": "builtin:nodes/names"}}}}]
         s, _c = self.store(v)
-        self.assertFalse(s.wants(60, KEY, 1.0))
+        self.assertFalse(s.wants(5, KEY, 1.0))                       # (the project's name is not in it)
+
+    def test_a_project_not_saved_yet(self):
+        self.cache_dir = os.path.join(self.dir, "unsaved", "0123456789")
+        s, _c = self.store(view())
+        self.assertFalse(s.wants(5, KEY, 1.0))
 
     def test_one_frame_stands_for_a_still_stretch(self):
         v = view()
@@ -228,6 +297,14 @@ class Room(Base):
                 self.assertTrue(s.put(p, KEY, picture(), 0.1, 0.0))
             self.assertFalse(s.put(10, KEY, picture(), 0.1, 0.0))
             self.assertEqual((s.error, s.stopped), ("full", True))
+            s.error = None
+            w = view()
+            w["width"] = 960                                         # (another state: what was kept can go)
+            self.show(s, c, w)
+            for p in range(10):
+                self.assertTrue(s.put(p, KEY, picture(), 0.1, 0.0))
+            self.assertFalse(s.put(10, KEY, picture(), 0.1, 0.0))
+            self.assertIsNone(s.error)                               # (said once)
         self.assertEqual(sorted(s.positions(KEY)), list(range(10)))
         names = [n for n in os.listdir(s.folder)]
         self.assertEqual(s.bytes, sum(os.path.getsize(os.path.join(s.folder, n)) for n in names))
@@ -342,6 +419,27 @@ class Player(Base):
         self.run_worker(view(), 80, lambda: len(self.shown) >= 2, act=play)
         self.assertTrue(any(s[1] for s in self.shown[2:-1]))
         self.assertEqual(self.shown[-1][0], self.shown[-2][0])       # (where it stopped, itself)
+
+    def test_a_wrong_picture_on_the_disk_goes_with_those_drawn_with_it(self):
+        self.run_worker(view(), 80, lambda: len(self.files()) == 20)
+        folder = os.path.join(self.cache_dir, framestore.KIND)
+        for n in self.files():
+            with open(os.path.join(folder, n), "rb") as fh:
+                img = framestore.unpack(fh.read())
+            img.fill(QColor(0, 255, 0))
+            with open(os.path.join(folder, n), "wb") as fh:
+                fh.write(framestore.pack(img, 0.1, 0.0))
+        self.run_worker(view(), 80, lambda: len(self.shown) >= 2 and len(self.files()) == 20 and self.bars and self.bars[-1] == [(80, 100)]
+                        and not any(self.green(n) for n in self.files()))
+        self.assertEqual([s[:2] for s in self.shown], [(80, True), (80, False)])
+
+    def green(self, name):
+        try:
+            with open(os.path.join(self.cache_dir, framestore.KIND, name), "rb") as fh:
+                img = framestore.unpack(fh.read())
+        except FileNotFoundError:
+            return True
+        return img is None or (pixels(img)[..., 1] > 200).all()
 
     def test_cleared(self):
         self.run_worker(view(), 80, lambda: len(self.files()) == 20)
