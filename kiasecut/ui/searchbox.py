@@ -104,7 +104,8 @@ class Steer(QObject):
         self.box = box
 
     def eventFilter(self, _o, ev):
-        if "box" not in vars(self):                         # (being let go of: Python's collector has emptied it, Qt still sends it what happens)
+        box = vars(self).get("box")
+        if box is None or "search" not in vars(box):        # (being let go of: Python's collector has emptied one of them, Qt still sends what happens)
             return False
         if ev.type() == QEvent.FocusOut:
             QTimer.singleShot(0, self.box.take_focus)       # (the menu moved the focus off the box, to its list or itself: back at once)
@@ -240,7 +241,7 @@ class SearchBox:
         QTimer.singleShot(0, self.take_focus)
 
     def take_focus(self):
-        if shiboken6.isValid(self.search) and (self.menu.isVisible() or winmenu.is_open(self.menu)) and not self.search.hasFocus():
+        if "search" in vars(self) and shiboken6.isValid(self.search) and (self.menu.isVisible() or winmenu.is_open(self.menu)) and not self.search.hasFocus():
             self.menu.setActiveAction(self.box)
             self.search.setFocus(Qt.OtherFocusReason)
 

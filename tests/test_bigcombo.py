@@ -77,8 +77,15 @@ class SteerTests(unittest.TestCase):
         menu = QMenu()
         box = searchbox.SearchBox(menu, lambda p: None)
         for kind in (QEvent.FocusOut, QEvent.Hide):
-            vars(box._steer).clear()
-            self.assertFalse(box._steer.eventFilter(menu, QEvent(kind)))
+            steer = searchbox.Steer(box)
+            vars(steer).clear()
+            self.assertFalse(steer.eventFilter(menu, QEvent(kind)))
+            steer = searchbox.Steer(box)
+            kept = dict(vars(box))
+            vars(box).clear()                                   # (the box itself first)
+            self.assertFalse(steer.eventFilter(menu, QEvent(kind)))
+            box.take_focus()                                    # (asked for before)
+            vars(box).update(kept)
 
 
 class NoItemsTests(unittest.TestCase):

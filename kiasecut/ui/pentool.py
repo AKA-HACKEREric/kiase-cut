@@ -1229,6 +1229,7 @@ class PenMixin:
         """What the selected 路徑 node holds, whether or not it is linked to anything yet; how to draw into it while it is empty."""
         box = self.drawn_node_box()
         if box is None:
+            self._drawn_kept = None
             return
         held = self.mask_of(box.clip)
         parts = held.get("paths")
