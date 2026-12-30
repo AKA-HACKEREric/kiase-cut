@@ -4756,7 +4756,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         menuanim.enabled = v["menu_anim"]
         s.setValue("preview_proxy", v["preview_proxy"])
         proxies.enabled = v["preview_proxy"]
-        for k in ("ram_cache", "ram_idle", "ram_share"):
+        for k in ("ram_cache", "ram_idle", "ram_share", "disk_cache"):
             s.setValue(k, v[k])
         self.apply_ram_cache()
         s.setValue("cache_limit", v["cache_limit"])

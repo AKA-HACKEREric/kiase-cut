@@ -14,7 +14,7 @@ import time
 from . import sysmem
 from .i18n import tr
 
-KINDS = ("audio", "peaks", "proxy", "text")        # (folders of a project's cache that are only copies of what can be made again)
+KINDS = ("audio", "peaks", "proxy", "text", "frames")        # (folders of a project's cache that are only copies of what can be made again)
 DEFAULT_GB = 10
 RECENT_S = 600                                      # not removed for the limit when used in the last ten minutes (the project being worked on)
 EVERY_S = 60                                        # the limit is looked at no more often than this

@@ -86,7 +86,7 @@ class _Clip:
     """A clip as signatures() reads it: .digest of all it holds (its compound's content left out), .hay - every string and
     dict key in it, between zero bytes (what it names is looked for there, not in megabytes of keyframes) - and, for the
     compound ids last asked about (.keys): .names (those it mentions), .viz, .hears, .empty."""
-    __slots__ = ("held", "digest", "hay", "keys", "names", "viz", "hears", "empty")
+    __slots__ = ("held", "digest", "hay", "keys", "names", "viz", "hears", "empty", "paths")
 
 
 def _plain(keys):
@@ -136,7 +136,7 @@ def _clip(c, now, without=(), again=True):
             got.held = [v for _k, v in items]         # (kept: an id is not given to another object meanwhile)
             got.digest = _digest(_blob(own))
             got.hay = _hay(own)
-            got.keys = None
+            got.keys = got.paths = None               # (paths: the files it names, framestore)
             if was is not None and (was.digest != got.digest or was.hay != got.hay):
                 raise AssertionError(f"a shared copy of clip {c.get('id')} was written into")
         now[ident] = got
@@ -326,6 +326,7 @@ class FrameCache:
         self.frames = collections.OrderedDict()     # pos -> (geometry, picture, bytes), least recently used first
         self.bytes = 0
         self.whole = None
+        self.generation = 0                   # (of the effects' files, as set_view was told)
         self.clips = {}
         self.order, self.on_track = [], {}
         self.changed = True                   # what is kept changed since the last look (the timeline's bar)
@@ -349,8 +350,8 @@ class FrameCache:
 
     def set_view(self, view, generation=0):
         """Drop what a new project state changes (see the module's text)."""
-        whole, clips, order, on_track = signatures(view, generation)
-        if whole != self.whole:
+        whole, clips, order, on_track = signatures(view)
+        if whole != self.whole or generation != self.generation:
             self.clear()
         else:
             moved = _reordered(self.order, order)
@@ -361,6 +362,7 @@ class FrameCache:
                     spans += [s[:2] for s in (a, b) if s is not None]
             self._drop_spans([(lo - PAD, hi + PAD) for lo, hi in spans])
         self.whole, self.clips, self.order, self.on_track = whole, clips, order, on_track
+        self.generation = generation
         try:
             from . import render, stillspans
             still = stillspans.frame_spans(view, render.frame_count(view))

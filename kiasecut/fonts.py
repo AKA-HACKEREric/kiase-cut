@@ -219,6 +219,11 @@ def changed():
     _changes += 1
 
 
+def changes():
+    """How many times they did (changed)."""
+    return _changes
+
+
 # -- font map ----------------------------------------------------------------------------------------
 _map = {}
 _map_key = ""
