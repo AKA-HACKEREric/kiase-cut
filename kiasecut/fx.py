@@ -20,6 +20,7 @@ import os
 import re
 import shlex
 import sys
+import threading
 import time
 
 import numpy as np
@@ -1599,6 +1600,13 @@ LEVEL_BYTES = sysmem.scaled(768 << 20, 160 << 20)    # ... and at most this much
 LEVEL_DTYPE = sysmem.scaled("f4", "f2")    # (32-bit floats are 33 MB each at 1080p: half of that on a tablet)
 
 
+class _Innermost(threading.local):
+    engine = None                             # the Engine whose current() this thread is in, the innermost
+
+
+_innermost = _Innermost()
+
+
 class Engine:
     """Runs filters on the GPU (any OpenGL 3.3 context; a hidden one is made, or the GPU
     compositor's own is shared: glrender.py)."""
@@ -1611,7 +1619,6 @@ class Engine:
         if ctx is None:
             mgl, ctx = make_context()
         self.mgl, self.ctx = mgl, ctx
-        self.inside = False                   # (whether current() is on)
         quad = np.array([-1, -1, 1, -1, -1, 1, 1, 1], dtype="f4")
         self.quad = self.ctx.buffer(quad.tobytes())
         self.programs = {}
@@ -1626,15 +1633,16 @@ class Engine:
         """This engine's context, whatever else the thread uses. One in another is the outer one's: moderngl's EGL context keeps one place
         to go back to, so a `with ctx` in another ended with none current, and the outer one could make nothing more (a node effect
         that draws a compound in the middle of its own drawing, whose clips have effects: "cannot create texture")."""
-        if self.inside:
+        outer = _innermost.engine
+        if outer is self:
             yield
             return
-        with self.ctx:
-            self.inside = True
+        with self.ctx:                           # (another engine's was current in between: this one's has to be again)
+            _innermost.engine = self
             try:
                 yield
             finally:
-                self.inside = False
+                _innermost.engine = outer
 
     def _program(self, d, sampled=(), baked=()):
         key = (d.key(), sampled, baked)

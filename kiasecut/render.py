@@ -2268,6 +2268,7 @@ class Renderer:
         falls then as it does in the export. can: whether it can work so (not fx.by_place)."""
         kept = eng.overscan, eng.place
         space = world, w, h
+        eng.overscan = None                      # (a compound drawn as a source of a node graph: that graph's own reach is not its effects')
         if can and self.frame is not None and self.frame[0] == (w, h):
             at = self.frame[1]
             ov = (at.width() / w, at.height() / h, at.x() / w, at.y() / h)

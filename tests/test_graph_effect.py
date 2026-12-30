@@ -63,6 +63,61 @@ class CompoundSourceTests(unittest.TestCase):
                         self.assertLessEqual(np.abs(np.subtract(got, want)).max(), 1)
 
 
+    def test_effects_in_a_compound_source_do_not_take_the_graphs_reach(self):
+        """A compound as a source looks as the picture of it does, however much more than its clip the graph draws (延伸範圍)."""
+        import numpy as np
+        from PySide6.QtGui import QImage
+        from kiasecut import glrender
+        w, h = 160, 90
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+
+        def saved(im, name):
+            path = os.path.join(folder, name)
+            im.save(path)
+            return path
+        grey = QImage(w, h, QImage.Format_ARGB32)
+        grey.fill(0xFFC0C0C0)
+
+        def clip(cid, path):
+            return {"id": cid, "type": "image", "name": cid, "start_us": 0, "duration_us": 4 * S, "source_start_us": 0,
+                    "media": {"path": path, "width": w, "height": h},
+                    "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+
+        def level(c):
+            p = project.new(w, h, 30)
+            p["tracks"] = [{"id": "t", "kind": "video", "name": "V", "clips": [c]}]
+            return p
+        inside = level(clip("in", saved(grey, "grey.png")))
+        edit.add_effect(inside, "in", "builtin:vignette")
+        still = saved(render.Renderer().render(inside, 0, w, h), "still.png")
+
+        def outer(source, reach):
+            p = level(clip("a", os.path.join(folder, "grey.png")))
+            p["compounds"] = {"cc": {"id": "cc", "name": "cc", "width": w, "height": h, "fps": 30, "duration_us": 4 * S, "tracks": inside["tracks"]}}
+            e = edit.add_effect(p, "a", fx.GRAPH)
+            e["overscan"] = reach
+            nid = edit.add_graph_node(p, "a", e["id"], {"type": "source", "kind": source})
+            e["sources"][nid].update({"compound": dict(kind="compound", compound_id="cc", cmp_w=w, cmp_h=h), "image": dict(kind="image", image=still, img_w=w, img_h=h)}[source],
+                                     cx=0.0, cy=0.0, w=1.0, h=1.0)
+            turn = edit.add_graph_node(p, "a", e["id"], {"type": "filter", "ref": "builtin:nodes/rotate"})
+            edit.connect_graph(p, "a", e["id"], nid, turn, "src")
+            edit.connect_graph(p, "a", e["id"], turn, next(k for k, d in e["graph"]["nodes"].items() if d["type"] == ng.OUTPUT), "src")
+            return p
+
+        def pixels(im):
+            im = im.convertToFormat(QImage.Format_RGBA8888)
+            return np.frombuffer(im.constBits(), np.uint8).reshape(im.height(), im.bytesPerLine())[:, :im.width() * 4].astype(int)
+        for cls in (render.Renderer,) + ((glrender.GLRenderer,) if HAVE_GL else ()):
+            for reach in (0, 50, "auto"):
+                with self.subTest(cls.__name__, reach=reach):
+                    r = cls()
+                    a, b = (pixels(r.render(outer(kind, reach), 0, w, h)) for kind in ("compound", "image"))
+                    self.assertEqual(r.errors, [])
+                    self.assertGreater(b[:, 0::4].max() - b[:, 0::4].min(), 20)          # (the vignette is there)
+                    self.assertLessEqual(np.abs(a - b).max(), 4)
+
+
 class GraphEditTests(unittest.TestCase):
     def setUp(self):
         self.p = proj()
