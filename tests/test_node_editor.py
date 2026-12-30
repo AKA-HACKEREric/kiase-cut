@@ -146,6 +146,15 @@ class ShownClipTests(unittest.TestCase):
         self.assertIn("way", rows())
         self.assertNotIn("angle", rows())
 
+    def test_a_picture_moves_pieces_from_outside_a_group_too(self):
+        for picture, said in (({"type": ng.SOURCE, "kind": "image"}, "picture"), ({"type": ng.SOURCE, "kind": "vector", "op": "line"}, None)):
+            g = {"nodes": {"a": picture, "b": {"type": ng.SOURCE, "kind": "vector", "op": "carry"}}, "links": []}
+            g["links"].append({"from": "a", "to": "b", "socket": ng.vecop_sockets(g["nodes"]["b"])[1]})
+            self.assertEqual(ng.carried_by(g).get("b"), said)
+            ng.make_group(g, ["b"])
+            self.assertTrue(any(n["type"] == ng.GROUP for n in g["nodes"].values()))
+            self.assertEqual(ng.carried_by(g).get("b"), said)
+
     def test_a_number_typed_or_dragged_can_be_undone(self):
         read = lambda e, nid: e["params"][nid + ".exposure"]
         for scrub in (False, True):

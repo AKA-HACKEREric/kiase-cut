@@ -533,6 +533,7 @@ def carried_by(graph, svgs=()):
     if not asks:
         return {}
     from . import kinds, validate
+    graph = flatten(graph)                                      # (one in a group is given what is linked into the group)
     nodes, read = graph["nodes"], validate.reader(graph)
     media = lambda i, n: n.get("type") == SOURCE and n.get("kind") in ("image", "video", "compound", "track") and i not in svgs      # noqa: E731
     out = {}
