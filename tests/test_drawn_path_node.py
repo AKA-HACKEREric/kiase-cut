@@ -302,6 +302,28 @@ class DrawingTests(unittest.TestCase):
         for a, b in zip(got, (100, 200, 400 - 0.25 * W)):
             self.assertAlmostEqual(a, b, delta=2)
 
+    def test_a_point_put_back_after_the_playhead_moved(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QKeyEvent
+        win = self.window()
+        win.apply("x", lambda lvl: edit.set_keys(lvl, "a", f"fxsrc:{self.eid}:{self.nid}", "cx", [[0, 0.0, 0, 0, 0, 0], [2_000_000, 0.5, 0, 0, 0, 0]]))
+        self.pv.pen_begin()
+        self.draw((100, 100), (200, 100), (300, 100))
+        self.pv._pen_back()
+        win.seek(60)
+        B.run_for(0.3)
+        self.pv._pen_forward()
+        self.assertAlmostEqual(self.pv.pen["paths"][-1]["nodes"][2][0], 300 + 0.25 * W, delta=2)
+
+    def test_the_lines_kept_go_with_the_node(self):
+        win = self.window()
+        self.pv.pencil_begin()
+        self.stroke((100, 100), (300, 100))
+        self.pv.grab()
+        self.assertIsNotNone(self.pv._drawn_kept)
+        win.on_node_selected(self.eid, "")
+        self.assertIsNone(self.pv._drawn_kept)
+
     def test_the_pencil_ends_with_its_node(self):
         win = self.window()
         self.pv.pencil_begin()
