@@ -745,10 +745,13 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
             and nodes[l["from"]]["type"] != SOUND_SOURCE and not is_cpu_only(nodes[l["from"]])     # (the node and the output it gives; words, sounds and values worked out on the CPU are no picture,
             and not (nodes[l["from"]]["type"] == REROUTE and nodes[l["to"]]["type"] != REROUTE     # nor is an effect parameter a 繞線 hands on)
                      and vals.from_parameter((l["from"], "")))}
+    round_to = {}                                             # (output of a zone of outlines) -> what goes into it, where a path node in it or before it takes a picture:
     if zoned:                                                 # (a 迴圈區域 of outlines was not unrolled: its output is drawn from the
         for n, node in nodes.items():                         # outlines the renderer works out, as a path node is - _outline_zone)
             if _outline_zone(node):
-                feed.pop((n, "src"), None)
+                f = feed.pop((n, "src"), None)
+                if f is not None and outlines is not None and cuts_picture(graph):      # (that picture has to be worked out)
+                    round_to[n] = f
     view = viewed(graph) if viewer else None
     if view and (view[0] not in nodes or nodes[view[0]]["type"] in (PARAMS, FRAME, OUTPUT, VIEWER)):
         view = None
@@ -757,6 +760,8 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
     reach, todo = set(), [view[0] if view else out]
     feeds_of = {}                                             # consumer -> the pictures that feed it
     for (to, _s), f in feed.items():
+        feeds_of.setdefault(to, []).append(f)
+    for to, f in round_to.items():
         feeds_of.setdefault(to, []).append(f)
     while todo:                                               # (only the nodes the result comes from: a control of any other is not read)
         n = todo.pop()
@@ -1173,6 +1178,8 @@ def _evaluate(eng, graph, params, src_tex, w, h, alloc, free, t=0, duration=1, f
                 finally:
                     if give:
                         give()
+            if outlines is not None:
+                outlines.drawing = True
             for m, sock, f in taken.get(n, ()):
                 if f in made:
                     outlines.give(m, sock, sigs.get(f), lambda f=f: taken_rows(made[f][0]))
@@ -1336,8 +1343,9 @@ def _sign(n, node, feed, sigs, values, w, h, unit, time, prog, frame, stamp, inp
         sigs[(n, "")] = _digest(*parts)
     elif _outline_zone(node):
         what = stamp(n) if stamp is not None else None
-        if what is not None:
-            sigs[(n, "")] = _digest("zone", what, w, h, unit)
+        given = [sigs.get(f) for (to, sock), f in feed.items() if to == n and sock.startswith(_TAKEN)]
+        if what is not None and None not in given:
+            sigs[(n, "")] = _digest("zone", what, w, h, unit, *given)
     elif kind == FILTER:
         d = fx.for_node(node)
         names = [o for o, _ in outputs(node)]

@@ -410,6 +410,48 @@ class NodeTests(unittest.TestCase):
         self.assertEqual((read.call_count, drawn.call_count), (0, 0))
         self.assertEqual(r.pics, {})
 
+    def test_in_and_before_a_loop(self):
+        """A 迴圈區域 that the slices go round in, or that cuts them itself, is drawn from the picture too."""
+        pic = self.lopsided()
+        for inside in (False, True):
+            for r in self.renderers():
+                with self.subTest(type(r).__name__, inside=inside):
+                    p, eff, (cut, go, last, socks) = self.taken(pic=pic, progress=0.0)
+                    g = eff["graph"]
+                    out = next(n for n, d in g["nodes"].items() if d["type"] == ng.OUTPUT)
+                    start = edit.add_graph_node(p, "c1", eff["id"], {"type": "filter", "ref": ng.LOOP_IN})
+                    end = next(n for n, d in g["nodes"].items() if d.get("ref") == ng.LOOP_OUT)
+                    if inside:
+                        ways = ((last, start), (start, cut, "v1"), (cut, end), (end, out))
+                    else:
+                        still = edit.add_graph_node(p, "c1", eff["id"], {"type": "source", "kind": "vector", "op": "move"})
+                        eff["params"].update({ng.param_key(still, "offset"): [0.0, 0.0]})
+                        ways = ((last, cut, "v1"), (cut, start), (start, still, "v1"), (still, end), (end, out))
+                    for a, b, *s in ways:
+                        edit.connect_graph(p, "c1", eff["id"], a, b, s[0] if s else "src")
+                    self.assertEqual(ng.validate.errors(g), [])
+                    got = pixels(r.render(p, 0, W, H))
+                    self.assertFalse(r.errors)
+                    p["tracks"][0]["clips"][0]["effects"] = []
+                    self.assertLessEqual(np.abs(got - pixels(r.render(p, 0, W, H))).max(), 1)
+
+    def test_many_clips_that_stand_still_are_kept(self):
+        if not HAVE_GL:
+            self.skipTest("no OpenGL")
+        p, run = self.taken()[0], sys.modules["kiasecut.nodegraph.evaluate"]
+        clips = p["tracks"][0]["clips"]
+        p["tracks"] = []
+        for i in range(9):
+            c = copy.deepcopy(clips[0])
+            c["id"], c["effects"][0]["id"] = f"c{i}", f"e{i}"
+            c["transform"].update(scale=0.2, x=-0.8 + i * 0.2)
+            p["tracks"].append({"id": f"t{i}", "kind": "video", "name": "v", "clips": [c]})
+        r = glrender.GLRenderer()
+        r.render(p, 0, W, H)
+        with mock.patch.object(run, "read_rgba8", side_effect=run.read_rgba8) as read:
+            r.render(p, 1, W, H)
+        self.assertEqual(read.call_count, 0)
+
     def test_path_nodes_in_a_row_are_drawn_as_one_picture(self):
         for r in self.renderers():
             with self.subTest(type(r).__name__), mock.patch.object(vector, "render", side_effect=vector.render) as drawn:

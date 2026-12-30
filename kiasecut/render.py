@@ -592,6 +592,7 @@ class Renderer:
         self.cache_dir = None       # the project's cache: where the sound a visualizer looks at is decoded to
         self._probe = None
         self.pics = {}              # (id of an effect, path node, socket) -> (QImage, whether it is the same while its signature is): PicturesTaken
+        self.taking = None          # the PicturesTaken of the node effect being worked out
         self.pics_kept = {}         # (effect's id, node, socket) -> (signature, QImage) of those, from one frame to the next
         self.margins = {}           # fxreach.margins_left, while the effects of a clip given room round its picture run
         self.draft = False          # a layer is being dragged: 套用至背景 with a big reach worked out smaller (draft_factor)
@@ -1395,6 +1396,8 @@ class Renderer:
         path = QPainterPath()
         path.addRect(QRectF(-disp[0] / 2, -disp[1] / 2, disp[0], disp[1]))
         if got is None:
+            if self.taking is not None and self.taking.e is e and self.taking.drawing:
+                self.errors.append(tr("節點效果：「{name}」拿不到接進來的圖像").format(name=tr(dict(nodegraph.VECOPS)[graph["nodes"][nid]["op"]])))
             return [vector.Layer(path, (1.0, 1.0, 1.0, 1.0))]
         brush = QBrush(got[0])
         brush.setTransform(QTransform().translate(-disp[0] / 2, -disp[1] / 2).scale(disp[0] / got[0].width(), disp[1] / got[0].height()))
@@ -1567,6 +1570,7 @@ class Renderer:
         """The pictures effect e's path nodes took are done with (PicturesTaken)."""
         for k in [k for k in self.pics if k[0] == id(e)]:
             del self.pics[k]
+        self.taking = None
 
     def keep_image(self, key, im):
         """images[key] = im, the ones longest unused dropped past IMAGE_FILES of them or IMAGE_CACHE_BYTES of
@@ -3335,10 +3339,12 @@ def matte_coverage(mask, t, disp, wt, W, H, img):
 class PicturesTaken:
     """What a node graph's evaluator needs to hand path nodes the pictures worked out in it (nodegraph.evaluate's outlines): the size of
     the clip's frame in px, the map from that to the picture, and give()."""
-    KEEP = 6
+    KEEP_BYTES = sysmem.scaled(256 << 20, 64 << 20)             # of Renderer.pics_kept (one 1080p picture is 8 MB)
+    drawing = False                                             # (whether the nodes are being drawn: a picture not given by then is missing)
 
     def __init__(self, renderer, e, t, disp, unit, space):
         self.r, self.e = renderer, e
+        renderer.taking = self
         k = min(max(unit, 1e-3), MAX_VECTOR_PX / max(disp[0], disp[1], 1.0))      # (as _vector_source draws)
         self.size = max(1, round(disp[0] * k)), max(1, round(disp[1] * k))
         inv, ok = QTransform(*source_map({}, t, disp, *space)).inverted()
@@ -3349,6 +3355,7 @@ class PicturesTaken:
         r, key = self.r, (self.e["id"], nid, sock)
         had = r.pics_kept.get(key)
         if sig is not None and had is not None and had[0] == (sig, self.size):
+            r.pics_kept[key] = r.pics_kept.pop(key)
             r.pics[(id(self.e), nid, sock)] = had[1], True
             return
         rows = read()
@@ -3359,8 +3366,9 @@ class PicturesTaken:
         r.pics_kept.pop(key, None)
         if sig is not None:
             r.pics_kept[key] = (sig, self.size), img
-            while len(r.pics_kept) > self.KEEP:
-                r.pics_kept.pop(next(iter(r.pics_kept)))
+            size = sum(im.sizeInBytes() for _s, im in r.pics_kept.values())
+            while len(r.pics_kept) > 1 and size > self.KEEP_BYTES:
+                size -= r.pics_kept.pop(next(iter(r.pics_kept)))[1].sizeInBytes()
         r.pics[(id(self.e), nid, sock)] = img, sig is not None
 
 

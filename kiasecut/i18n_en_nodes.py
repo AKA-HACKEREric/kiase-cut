@@ -782,6 +782,7 @@ TEXTS = {
     "路徑管理員（分割、剪除、合併…）": "Pathfinder (divide, trim, unite…)",
     "全部合成一個": "Unite",
     "隨機切片": "Random Slices",
+    "節點效果：「{name}」拿不到接進來的圖像": "Node effect: “{name}” is not given the picture linked into it",
     "隨機切片（切成大小不一的碎片）": "Random Slices (pieces of any size)",
     "直線亂切": "Straight lines",
     "曲線亂切": "Curves",
