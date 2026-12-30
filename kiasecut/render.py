@@ -3104,7 +3104,7 @@ class Renderer:
         sources = e.get("sources") or {}
         pool = nodegraph.Pool(eng)
         texs = []
-        with eng.ctx:
+        with eng.current():
             def upload(a):
                 tex = eng.ctx.texture((a.shape[1], a.shape[0]), 4, np.ascontiguousarray(a).tobytes())
                 tex.filter = (eng.mgl.LINEAR, eng.mgl.LINEAR)

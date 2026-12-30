@@ -19,6 +19,50 @@ APP = QApplication.instance() or QApplication([])
 RED, BLUE, WHITE, BLACK = (255, 0, 0), (0, 0, 255), (255, 255, 255), (0, 0, 0)
 
 
+class CompoundSourceTests(unittest.TestCase):
+    def test_a_compound_source_whose_clip_has_an_effect(self):
+        """The compound is drawn in the middle of the graph's own drawing: its effects must not let go of the graph's OpenGL context."""
+        import numpy as np
+        from PySide6.QtGui import QImage
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "red.png")
+        im = QImage(W, H, QImage.Format_ARGB32)
+        im.fill(0xFFFF0000)
+        im.save(path)
+
+        def picture(cid):
+            return {"id": cid, "type": "image", "name": cid, "start_us": 0, "duration_us": 4 * S, "source_start_us": 0,
+                    "media": {"path": path, "width": W, "height": H},
+                    "transform": {"x": 0.0, "y": 0.0, "scale": 1.0, "rotation": 0.0, "opacity": 1.0}}
+        for inner in ("builtin:invert", fx.GRAPH, None):
+            p = project.new(W, H, 30)
+            p["tracks"] = [{"id": "t", "kind": "video", "name": "V", "clips": [picture("a")]}]
+            comp = {"id": "cc", "name": "cc", "width": W, "height": H, "fps": 30, "duration_us": 4 * S,
+                    "tracks": [{"id": "q", "kind": "video", "name": "v", "clips": [picture("in")]}]}
+            p["compounds"] = {"cc": comp}
+            if inner:
+                made = edit.add_effect({"tracks": comp["tracks"]}, "in", inner)
+                if inner == fx.GRAPH:
+                    g = made["graph"]
+                    n = edit.add_graph_node({"tracks": comp["tracks"]}, "in", made["id"], {"type": "filter", "ref": "builtin:invert"})
+                    i, o = (next(k for k, d in g["nodes"].items() if d["type"] == what) for what in (ng.INPUT, ng.OUTPUT))
+                    edit.connect_graph({"tracks": comp["tracks"]}, "in", made["id"], i, n, "src")
+                    edit.connect_graph({"tracks": comp["tracks"]}, "in", made["id"], n, o, "src")
+            e = edit.add_effect(p, "a", fx.GRAPH)
+            nid = edit.add_graph_node(p, "a", e["id"], {"type": "source", "kind": "compound"})
+            e["sources"][nid].update(kind="compound", compound_id="cc", cmp_w=W, cmp_h=H, cx=0.0, cy=0.0, w=1.0, h=1.0)
+            edit.connect_graph(p, "a", e["id"], nid, next(k for k, d in e["graph"]["nodes"].items() if d["type"] == ng.OUTPUT), "src")
+            want = (0, 255, 255) if inner else RED
+            for cls in (render.Renderer,) + ((__import__("kiasecut.glrender").glrender.GLRenderer,) if HAVE_GL else ()):
+                with self.subTest(cls.__name__, inner=inner):
+                    r = cls()
+                    for frame in (0, 1):
+                        got = rgb(r.render(p, frame, W, H), W // 2, H // 2)
+                        self.assertEqual(r.errors, [])
+                        self.assertLessEqual(np.abs(np.subtract(got, want)).max(), 1)
+
+
 class GraphEditTests(unittest.TestCase):
     def setUp(self):
         self.p = proj()

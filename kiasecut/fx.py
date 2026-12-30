@@ -12,6 +12,7 @@ a number parameter (float, 使用遮罩) gets its number times the picture's bri
 (SAMPLED_NUMBER), the number itself where the picture does not reach or is see-through. OpenGL contexts belong to the thread that made them, so every thread
 that filters (the preview worker, the export) makes its own Engine.
 """
+import contextlib
 import glob
 import hashlib
 import math
@@ -1610,6 +1611,7 @@ class Engine:
         if ctx is None:
             mgl, ctx = make_context()
         self.mgl, self.ctx = mgl, ctx
+        self.inside = False                   # (whether current() is on)
         quad = np.array([-1, -1, 1, -1, -1, 1, 1, 1], dtype="f4")
         self.quad = self.ctx.buffer(quad.tobytes())
         self.programs = {}
@@ -1618,6 +1620,21 @@ class Engine:
         self.targets = {}            # (w, h) -> [(texture, fbo)] x 3
         self.mid_targets = {}        # (w, h) -> [(texture, fbo)] x 2, 16-bit floats (@precision float)
         self.level_targets = {}      # (filter key, pass, w, h) -> (texture, fbo): a pass of @levels (16-bit floats, kept)
+
+    @contextlib.contextmanager
+    def current(self):
+        """This engine's context, whatever else the thread uses. One in another is the outer one's: moderngl's EGL context keeps one place
+        to go back to, so a `with ctx` in another ended with none current, and the outer one could make nothing more (a node effect
+        that draws a compound in the middle of its own drawing, whose clips have effects: "cannot create texture")."""
+        if self.inside:
+            yield
+            return
+        with self.ctx:
+            self.inside = True
+            try:
+                yield
+            finally:
+                self.inside = False
 
     def _program(self, d, sampled=(), baked=()):
         key = (d.key(), sampled, baked)
@@ -1802,7 +1819,7 @@ class Engine:
         for the shader}; unit: rgba's px per canvas px (see run_tex); sources {colour param:
         (picture as such an array, map)} (see run_tex). Returns the same kind of array."""
         h, w = rgba.shape[:2]
-        with self.ctx:                           # this engine's context, whatever else the thread uses
+        with self.current():
             (ta, _), _, _ = self._targets(w, h)
             ta.write(np.ascontiguousarray(rgba).tobytes())
             texs = {}
