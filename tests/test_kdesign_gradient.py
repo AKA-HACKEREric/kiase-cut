@@ -111,6 +111,30 @@ class GradientHandleTests(unittest.TestCase):
         self.assertAlmostEqual(geo[5] - geo[1], (geo1[5] - geo1[1]) / 2, delta=0.02)
         self.assertAlmostEqual(geo[2] - geo[0], geo1[2] - geo1[0], delta=0.005)
 
+    def test_shift_in_the_middle_of_a_drag_counts_from_where_it_began(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QMouseEvent
+        self.open("radial")
+        h, pv = self.w.canvas.gradient, self.w.preview
+        _t, _g, geo0, _st, pts = h.state()
+        got = []
+        for keys in ((1, 1, 1), (0, 0, 1), (0, 0, 0), (0, 1, 0)):                # (Shift held at each move)
+            for name in ("side", "to"):
+                a, c = pts[name], pts["from"]
+                QTest.mousePress(pv, Qt.LeftButton, Qt.NoModifier, a.toPoint())
+                for f, held in zip((0.9, 0.7, 0.5), keys):
+                    q = c + (a - c) * f
+                    QApplication.sendEvent(pv, QMouseEvent(QEvent.MouseMove, q, pv.mapToGlobal(q), Qt.NoButton, Qt.LeftButton,
+                                                           Qt.ShiftModifier if held else Qt.NoModifier))
+                got.append([round(v, 6) for v in h.drag["geo"]])
+                h.drag["geo"] = list(geo0)
+                h._write(h.drag["target"], geo0, h.drag["stops"], h.drag["gtype"])
+                QTest.mouseRelease(pv, Qt.LeftButton, Qt.NoModifier, a.toPoint())
+                shots.settle()
+        self.assertEqual(got[2:4], got[:2])
+        self.assertEqual(got[6:], got[4:6])
+        self.assertNotEqual(got[0], got[4])
+
     def test_a_radial_gradient_sizes_as_a_whole(self):
         """Without Shift, a radius handle sizes both axes together: the ellipse keeps its shape."""
         self.open("radial")

@@ -816,7 +816,7 @@ class PenMixin:
             _, pi, ni, which = hit
             pen["sel"] = {(pi, ni)}
             pen["drag"] = {"kind": "handle", "p": pi, "i": ni, "which": which, "moved": False, "m0": m,
-                           "mirror": is_smooth(paths[pi]["nodes"][ni])}
+                           "mirror": is_smooth(paths[pi]["nodes"][ni]), "n0": list(paths[pi]["nodes"][ni])}
         elif hit[0] == "node":
             _, pi, ni = hit
             sub = paths[pi]
@@ -899,6 +899,7 @@ class PenMixin:
                 node[0], node[1] = x0 + dx, y0 + dy
         else:
             dx, dy = self._pen_handle_to(m, n, e.modifiers())
+            n[2:6] = d["n0"][2:6]                                   # (the other one as it was before the drag: Alt leaves it there)
             set_handle(n, d["which"], dx, dy, d["mirror"] and not alt)
         if pen["edit"] is not None:                                 # the clip is drawn as it will be (not an edit yet)
             self._pen_live()

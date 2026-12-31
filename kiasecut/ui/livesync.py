@@ -62,6 +62,11 @@ class LiveSync(QObject):
         except (edit.EditError, KeyError, TypeError, AttributeError):
             return None
 
+    def now(self, name):
+        """The value as the project has it, at the playhead (a number; None: there is none)."""
+        v = curves.value(self._param(name), self._time(name) or 0)
+        return v if isinstance(v, (int, float)) else None
+
     def _recordable(self, name):
         return curves.is_animated(self._param(name)) and self._time(name) is not None
 
@@ -128,7 +133,18 @@ class LiveSync(QObject):
     def cancel(self, source, but=()):
         """A source gave its change up: its values are the project's again, and nothing of them is recorded. but: the ids of
         clips whose values it goes on with."""
-        gone = set(self.holds.release_source(source, but))
+        self._gone(set(self.holds.release_source(source, but)))
+
+    def only(self, items, source):
+        """source's drag changes items and nothing else now: what it changed before - another key was held then - is the project's
+        again (a corner dragged moves the clip too, with Alt it does not). Returns the names of those."""
+        names = {i[:3] for i in items}
+        gone = self.holds.release([n for n, h in self.holds.values.items() if h.source == source and n not in names])
+        self._gone(set(gone))
+        return gone
+
+    def _gone(self, gone):
+        """The values named gone are let go without an edit: nothing of them is recorded."""
         if gone & self.session:
             self.session -= gone
             for n in gone:
