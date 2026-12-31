@@ -632,6 +632,19 @@ def snap_angle(deg, free):
     return r if abs(deg - r) <= ANGLE_SNAP else deg
 
 
+_STEPS = ((1, 0), (math.sqrt(0.5), math.sqrt(0.5)), (0, 1), (-math.sqrt(0.5), math.sqrt(0.5)))
+
+
+def step45(dx, dy, most=None):
+    """(dx, dy) turned to the nearest 45 degrees, as long as it was - or no further across than most (px, None: any)."""
+    i = round(math.atan2(dy, dx) / (math.pi / 4)) % 8
+    r = math.hypot(dx, dy) * (1 if i < 4 else -1)
+    ux, uy = _STEPS[i % 4]
+    if most is not None and ux and abs(r * ux) > most:
+        r = math.copysign(most / abs(ux), r)
+    return r * ux, r * uy
+
+
 _NEXT = {}                          # id(rects) -> (rects, its starts sorted, each one's next along): _next_along
 
 

@@ -42,7 +42,7 @@ from PySide6.QtGui import QCursor
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
-from .. import assets, curves, masks, nodegraph, shortcuts, vector
+from .. import assets, canvasgeo, curves, masks, nodegraph, shortcuts, vector
 from ..i18n import N_, tr
 
 PEN_COLOR = "#00eeff"
@@ -626,10 +626,8 @@ class PenMixin:
     @staticmethod
     def _pen_step(pt, ox, oy):
         """pt at the nearest 45° step round (ox, oy)."""
-        dx, dy = pt.x() - ox, pt.y() - oy
-        ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
-        r = math.hypot(dx, dy)
-        return QPointF(ox + r * math.cos(ang), oy + r * math.sin(ang))
+        dx, dy = canvasgeo.step45(pt.x() - ox, pt.y() - oy)
+        return QPointF(ox + dx, oy + dy)
 
     def _pen_whole(self, pt, mods):
         if self.whole_px and not mods & Qt.ControlModifier:
