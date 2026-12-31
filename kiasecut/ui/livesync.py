@@ -133,24 +133,20 @@ class LiveSync(QObject):
     def cancel(self, source, but=()):
         """A source gave its change up: its values are the project's again, and nothing of them is recorded. but: the ids of
         clips whose values it goes on with."""
-        self._gone(set(self.holds.release_source(source, but)))
-
-    def only(self, items, source):
-        """source's drag changes items and nothing else now: what it changed before - another key was held then - is the project's
-        again (a corner dragged moves the clip too, with Alt it does not). Returns the names of those."""
-        names = {i[:3] for i in items}
-        gone = self.holds.release([n for n, h in self.holds.values.items() if h.source == source and n not in names])
-        self._gone(set(gone))
-        return gone
-
-    def _gone(self, gone):
-        """The values named gone are let go without an edit: nothing of them is recorded."""
+        gone = set(self.holds.release_source(source, but))
         if gone & self.session:
             self.session -= gone
             for n in gone:
                 self.tracks.pop(n, None)
             if not self.session:
                 self.recording = self.dragged = False
+
+    def only(self, items, source):
+        """source's drag changes items and nothing else now: what it changed before - another key was held then - is the project's
+        again (a corner dragged moves the clip too, with Alt it does not). Returns the names of those. What was recorded of them stays:
+        the drag may go back to changing them, and what it does not change at its end is not written (finish)."""
+        names = {i[:3] for i in items}
+        return self.holds.release([n for n, h in self.holds.values.items() if h.source == source and n not in names])
 
     def clear(self):
         """Another project: nothing held belongs to it."""

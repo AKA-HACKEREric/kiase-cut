@@ -3323,14 +3323,19 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         inv, _ = g.cxf.inverted()                              # (on a 透視's plane: back through it, to the flat picture)
         p0, p1 = inv.map(d["m0"]), inv.map(m)
         if kind == "move":
+            across = self._one_way(m.x() - d["m0"].x(), m.y() - d["m0"].y(), e.modifiers())      # Shift: one direction only, of the canvas
+            upright = abs(g.cxf.m12()) < 1e-9 and abs(g.cxf.m21()) < 1e-9
+            if across is not None:
+                p1 = inv.map(QPointF(m.x(), d["m0"].y()) if across else QPointF(d["m0"].x(), m.y()))
             ox, oy = g.off[0] / (g.dw / 2), -g.off[1] / (g.dh / 2)    # (the centre is what snaps; cx / cy place the anchor)
             centre = copy.copy(g)
             centre.cx, centre.cy = g.cx + ox, g.cy + oy
             vals = self._snap_mask("move", {"cx": round(centre.cx + (p1.x() - p0.x()) / (g.dw / 2), 5),
                                             "cy": round(centre.cy - (p1.y() - p0.y()) / (g.dh / 2), 5)},
-                                   centre, box, bool(e.modifiers() & Qt.AltModifier))
-            across = self._one_way((p1.x() - p0.x()), (p1.y() - p0.y()), e.modifiers())
-            return "mask", {"cx": g.cx if across is False else round(vals["cx"] - ox, 5), "cy": g.cy if across else round(vals["cy"] - oy, 5)}
+                                   centre, box, bool(e.modifiers() & Qt.AltModifier) or (across is not None and not upright))       # (settled, a turned one would leave its line)
+            if across is not None and upright:
+                return "mask", {"cx": round(vals["cx"] - ox, 5) if across else g.cx, "cy": g.cy if across else round(vals["cy"] - oy, 5)}
+            return "mask", {"cx": round(vals["cx"] - ox, 5), "cy": round(vals["cy"] - oy, 5)}
         if kind == "source_anchor":
             linv, _ = g.local.inverted()
             return "mask", self._source_anchor_values(g, linv.map(p1), bool(e.modifiers() & Qt.ControlModifier))

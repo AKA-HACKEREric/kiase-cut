@@ -5,13 +5,14 @@ import itertools
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("KIASECUT_NO_WIKI_DEMOS", "1")
 
-from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent, QMouseEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
@@ -101,7 +102,88 @@ class CanvasTests(unittest.TestCase):
         self.win.cancel_live("panel")
 
 
+    def test_recording_goes_on_through_a_key(self):
+        """While playing: Alt touched in the middle of a drag does not lose what was recorded before it."""
+        from kiasecut import curves
+        cid, win = self.scene(**PLAIN), self.win
+        win.apply("x", lambda lvl: edit.find(lvl, cid)[1]["transform"].update(x={"keys": [[0, 0.0, 0, 0, 0, 0], [2_000_000, 0.0, 0, 0, 0, 0]]}))
+        self.pick(cid)
+        got = []
+        for alt in ((), (8, 9)):
+            pv, at = win.preview, [0]
+            with mock.patch.object(type(win), "clip_time", lambda _s, _c: at[0]), mock.patch.object(type(win), "held_down", lambda _s: True):
+                win.playing = True
+                try:
+                    a = self.HANDLES["move"](pv.selected_box())
+                    mouse(pv, "press", a)
+                    for i in range(1, 17):
+                        at[0] = i * 40_000
+                        mouse(pv, "move", a + QPointF(6 * i, 0), CTRL | ALT if i in alt else CTRL)
+                    win.sync.finish()
+                finally:
+                    win.playing = False
+            keys = self.clip(cid)["transform"]["x"]
+            got.append([round(curves.value(keys, i * 40_000), 3) for i in range(1, 17)])
+            mouse(pv, "release", a, CTRL)
+            win.cancel_live("preview")
+            win.do_undo()
+            self.pick(cid)
+        self.assertGreater(got[0][7], got[0][1])
+        for a, b in zip(*got):
+            self.assertAlmostEqual(a, b, delta=0.01)
+
+    def test_a_mask_on_a_turned_clip_goes_across_the_screen(self):
+        from kiasecut import canvasgeo
+        cid = self.scene(rotation=30.0, **PLAIN)
+        self.win.apply("x", lambda lvl: edit.set_mask(lvl, cid, "circle"))
+        self.pick(cid)
+        self.win.mask_panel.set_mask_edit(True)
+        self.addCleanup(self.win.mask_panel.set_mask_edit, False)
+        pv = self.win.preview
+
+        def middle():
+            g = canvasgeo.MaskGeo(pv.mask_box(pv.selected_box()), pv.mask_of(self.clip(cid)))
+            return g.cxf.map(QPointF(g.cx * g.dw / 2, -g.cy * g.dh / 2))
+        a = middle()
+        mouse(pv, "press", a)
+        mouse(pv, "move", a + QPointF(30, 10))
+        mouse(pv, "move", a + QPointF(60, 20), SHIFT)
+        mouse(pv, "release", a + QPointF(60, 20), SHIFT)
+        b = middle()
+        self.assertAlmostEqual(b.x() - a.x(), 60, delta=0.5)
+        self.assertAlmostEqual(b.y() - a.y(), 0, delta=0.5)
+
+
 class AtOnceTests(unittest.TestCase):
+    def test_a_number_box_and_after_a_drop(self):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QDragEnterEvent
+        from PySide6.QtWidgets import QSpinBox
+        from kiasecut.ui import spindrag
+        app = QApplication.instance()
+        dragkeys.install()
+        spindrag.install()
+        box = QSpinBox(maximum=100)
+        self.addCleanup(box.deleteLater)
+        box.setAcceptDrops(True)                                 # (a window has it in any case)
+        box.show()
+        le = box.lineEdit()
+
+        def send(kind, y, buttons):
+            p = QPointF(5, y)
+            app.sendEvent(le, QMouseEvent(kind, p, le.mapToGlobal(p), Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton, buttons, NO))
+        send(QEvent.MouseButtonPress, 8, Qt.LeftButton)
+        send(QEvent.MouseMove, 0, Qt.LeftButton)
+        send(QEvent.MouseMove, -32, Qt.LeftButton)
+        plain = box.value()
+        app.sendEvent(le, QKeyEvent(QEvent.KeyPress, Qt.Key_Control, NO))
+        self.assertGreater(box.value(), plain)                   # (tens of steps, at once)
+        app.sendEvent(le, QKeyEvent(QEvent.KeyRelease, Qt.Key_Control, CTRL))
+        self.assertEqual(box.value(), plain)
+        app.sendEvent(box, QDragEnterEvent(QPoint(1, 1), Qt.CopyAction, QMimeData(), Qt.LeftButton, NO))       # (Qt's own drag begins: no release comes)
+        self.assertIsNone(dragkeys._last)
+        send(QEvent.MouseButtonRelease, -32, Qt.NoButton)
+
     def test_a_key_counts_without_a_move(self):
         got = []
 
