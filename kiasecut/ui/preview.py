@@ -3217,6 +3217,12 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.mask_guides = [self._mask_line(box, g, ax, v) for ax, v in guides]
         return vals
 
+    @staticmethod
+    def _one_way(dx, dy, mods):
+        """With Shift held a move keeps to one direction, whichever way it has gone further from where it began: whether that is across.
+        None without it."""
+        return abs(dx) >= abs(dy) if mods & Qt.ShiftModifier else None
+
     def _values(self, e, m):
         """(group, {key: value}) for the drag at canvas point m."""
         d = self.drag
@@ -3229,6 +3235,9 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             dx, dy = m.x() - d["x0"], m.y() - d["y0"]
             boxes = d.get("boxes") or [box]
             d["dup"] = bool(e.modifiers() & Qt.AltModifier)    # Alt: copies move, the clips stay
+            across = self._one_way(dx, dy, e.modifiers()) if not d.get("axis") else None      # Shift: one direction only
+            if across is not None:
+                dx, dy = (dx, 0.0) if across else (0.0, dy)
             many = len(boxes) > 1
             if many:                                           # (a clip on a path slides along it alone, never with the others)
                 boxes = [b for b in boxes if not getattr(b, "followed", False)]
@@ -3243,6 +3252,9 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 if self.whole_px:                              # (its left / top edge on a whole px)
                     l, _r, t, _b = self._union(boxes)
                     dx, dy = round(l + dx) - l, round(t + dy) - t
+            if across is not None:
+                dx, dy = (dx, 0.0) if across else (0.0, dy)
+                self.guides = [g for g in self.guides if (abs(g[1].y() - g[2].y()) < 1e-6 if g[0] == "gap" else g[0] == "x") == across]
             if d.get("modal"):                                 # (G: X / Y keep it to one way, a typed number is the way)
                 axis = d["axis"]
                 if typed is not None:
@@ -3317,7 +3329,8 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             vals = self._snap_mask("move", {"cx": round(centre.cx + (p1.x() - p0.x()) / (g.dw / 2), 5),
                                             "cy": round(centre.cy - (p1.y() - p0.y()) / (g.dh / 2), 5)},
                                    centre, box, bool(e.modifiers() & Qt.AltModifier))
-            return "mask", {"cx": round(vals["cx"] - ox, 5), "cy": round(vals["cy"] - oy, 5)}
+            across = self._one_way((p1.x() - p0.x()), (p1.y() - p0.y()), e.modifiers())
+            return "mask", {"cx": g.cx if across is False else round(vals["cx"] - ox, 5), "cy": g.cy if across else round(vals["cy"] - oy, 5)}
         if kind == "source_anchor":
             linv, _ = g.local.inverted()
             return "mask", self._source_anchor_values(g, linv.map(p1), bool(e.modifiers() & Qt.ControlModifier))
