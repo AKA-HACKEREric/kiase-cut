@@ -369,6 +369,43 @@ class MultiSelect(unittest.TestCase):
                 self.assertEqual(tuple(n[2:6]), want)
             self.assertEqual(pentool.node_type(n), kind)
 
+    def test_a_point_changed_at_one_key_still_moves_between_them(self):
+        from kiasecut import curves
+        a = [{"nodes": [[0, 0, -9, 0, 9, 0], [100, 0, 0, 0, 0, 0]], "closed": False}]
+        for mark in (pentool.FREE, pentool.UNEVEN):
+            b = [{"nodes": [[10, 20, -9, 0, 9, 0, mark], [100, 0, 0, 0, 0, 0]], "closed": False}]
+            self.assertEqual(curves.blend(a, b, 0.5)[0]["nodes"][0], [5, 10, -9, 0, 9, 0])
+            self.assertEqual(curves.blend(b, a, 0.5)[0]["nodes"][0], [5, 10, -9, 0, 9, 0, mark])
+            self.assertEqual(curves.blend(a, b, 1.0)[0]["nodes"][0], b[0]["nodes"][0])
+            c = [{"nodes": [[0, 0, -9, 0, 9, 0, 3.0 - mark], [100, 0, 0, 0, 0, 0]], "closed": False}]
+            self.assertEqual(curves.blend(b, c, 0.5)[0]["nodes"][0][6], mark)        # (never something in between)
+
+    def test_types_at_the_odd_places(self):
+        n = [0, 0, -100, 0, 60, 60]                                          # (free only by its angle, dragged into line: still free)
+        pentool.set_handle(n, "out", 100, 0, pentool.node_type(n))
+        self.assertEqual(pentool.node_type(n), "free")
+        for kind in ("mirrored", "aligned"):                                 # (there and back to one place)
+            ns = [[0, 0, 0, 0, 0, 0], [300, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]]
+            pentool.set_type(ns, False, 1, kind)
+            self.assertEqual(pentool.node_type(ns[1]), kind)
+            self.assertAlmostEqual(ns[1][2], 0)
+        pv = self.pv
+        pv.pen["paths"][1:] = [{"nodes": [[0, 0, 0, 0, 0, 0], [50, 0, 0, 0, 0, 0]], "closed": False}]
+        pv.pen["paths"][0]["closed"] = True
+        pv.pen["sel"] = {(0, 0), (1, 0)}
+        self.assertEqual(pv.pen_state()[1:], (True, True))                   # (the line cannot be closed: it is about the other one)
+        pv.pen["paths"][1:] = [{"nodes": [[0, 0, 0, 0, 0, 0]], "closed": False}]
+        pv.pen["sel"] = {(1, 0)}
+        self.assertEqual(pv.pen_state(), (set(), False, False))              # (a lone point)
+
+    def test_closing_a_path_while_drawing_on_ends_the_drawing(self):
+        pv = self.pv
+        pv.pen["paths"][0]["closed"] = False
+        pv.pen["sel"], pv.pen["cur"] = set(), 0
+        pv.pen_toggle_closed()
+        self.assertTrue(pv.pen["paths"][0]["closed"])
+        self.assertIsNone(pv.pen["cur"])
+
     def test_the_bar_shows_what_the_points_are(self):
         pv = self.pv
         bar = pentool.PenBar(pv)

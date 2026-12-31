@@ -113,8 +113,17 @@ def blend(x, y, f):
     if isinstance(x, dict) and isinstance(y, dict) and x.keys() == y.keys():
         if any(len(x[k]) != len(y[k]) for k in x if isinstance(x[k], list) and isinstance(y[k], list)):
             return y if f >= 1.0 else x
-        return {k: blend(x[k], y[k], f) for k in x}
+        return {k: _blend_nodes(x[k], y[k], f) if k == "nodes" else blend(x[k], y[k], f) for k in x}
     return y if f >= 1.0 else x
+
+
+def _blend_nodes(xs, ys, f):
+    """A path's nodes mixed: where they are and their handles; what a point is (its 7th value, which not every node has) is x's
+    until y's key."""
+    if not (isinstance(xs, list) and isinstance(ys, list)):
+        return blend(xs, ys, f)
+    return [blend(p[:6], q[:6], f) + (q if f >= 1.0 else p)[6:] if isinstance(p, list) and isinstance(q, list) else blend(p, q, f)
+            for p, q in zip(xs, ys)]
 
 
 def _solve(x0, x1, x2, x3, t):

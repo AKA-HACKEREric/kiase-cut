@@ -155,8 +155,11 @@ def auto_handles(nodes, closed, i):
     a, b = prev or n, nxt or n
     tx, ty = b[0] - a[0], b[1] - a[1]
     ln = math.hypot(tx, ty)
-    if ln < 1e-9:
-        return
+    if ln < 1e-9:                                                # (both at one place, there and back: across the way there)
+        tx, ty = n[1] - a[1], a[0] - n[0]
+        ln = math.hypot(tx, ty)
+        if ln < 1e-9:
+            return
     tx, ty = tx / ln, ty / ln
     lin = math.hypot(n[0] - prev[0], n[1] - prev[1]) / 3 if prev else 0.0
     lout = math.hypot(nxt[0] - n[0], nxt[1] - n[1]) / 3 if nxt else 0.0
@@ -220,7 +223,8 @@ def toggle_smooth(nodes, closed, i):
 
 def set_handle(n, which, dx, dy, kind):
     """Handle `which` ("in" / "out") of node n, which was `kind` (node_type) when it was taken hold of, to offset (dx, dy): the other one turns
-    to stay in line ("aligned": as long as it was, "mirrored": as long as this one), else it stays."""
+    to stay in line ("aligned": as long as it was, "mirrored": as long as this one), else it stays, and the point is 獨立 from then on, also
+    when the two happen to be in line (None: Alt is held)."""
     a, b = (2, 4) if which == "in" else (4, 2)
     n[a], n[a + 1] = dx, dy
     if kind == "mirrored":
@@ -230,6 +234,8 @@ def set_handle(n, which, dx, dy, kind):
         if own > 1e-9:
             n[b], n[b + 1] = -dx / own * ln, -dy / own * ln
         n[6:] = [UNEVEN]
+    elif kind in (None, "free"):
+        n[6:] = [FREE]
 
 
 def reversed_path(sub):
@@ -1178,19 +1184,33 @@ class PenMixin:
     def _pen_targets(self):
         """The points the toolbar is about: the selected ones, or the last one of the path being drawn."""
         pen = self.pen
-        if pen["sel"]:
-            return {(pi, ni) for pi, ni in pen["sel"] if pi < len(pen["paths"]) and ni < len(pen["paths"][pi]["nodes"])}
-        n = len(pen["paths"][pen["cur"]]["nodes"]) if pen["cur"] is not None else 0
-        return {(pen["cur"], n - 1)} if n else set()
+        picked = pen["sel"] or ({(pen["cur"], len(pen["paths"][pen["cur"]]["nodes"]) - 1)} if pen["cur"] is not None else set())
+        got = set()
+        for pi, ni in picked:
+            nodes = pen["paths"][pi]["nodes"] if pi < len(pen["paths"]) else []
+            if 0 <= ni < len(nodes) and (len(nodes) > 1 or any(nodes[ni][2:6])):       # (a lone point without handles has no kind)
+                got.add((pi, ni))
+        return got
+
+    def _pen_closable(self):
+        """The paths the toolbar's 封閉 is about: those holding a selected point, the one being drawn, or the only one."""
+        pen = self.pen
+        idx = {pi for pi, _ in pen["sel"]} or ({pen["cur"]} if pen["cur"] is not None else set(range(len(pen["paths"])))
+                                               if len(pen["paths"]) == 1 else set())
+        subs = [pen["paths"][pi] for pi in idx if pi < len(pen["paths"])]
+        return [sub for sub in subs if len(sub["nodes"]) > 2 or sub["closed"]]
 
     def pen_set_type(self, kind):
         """The toolbar's point types: the selected points (while drawing: the last one) become that kind."""
         pen, targets = self.pen, self._pen_targets()
         if not targets:
             return
+        before = [list(pen["paths"][pi]["nodes"][ni]) for pi, ni in targets]
         for pi, ni in targets:
             sub = pen["paths"][pi]
             set_type(sub["nodes"], sub["closed"], ni, kind)
+        if before == [pen["paths"][pi]["nodes"][ni] for pi, ni in targets]:
+            return
         if pen["edit"] is not None and pen["cur"] is None:
             self._pen_commit()
         self.update()
@@ -1198,9 +1218,7 @@ class PenMixin:
     def pen_toggle_closed(self):
         """The toolbar's 封閉 / 開口: the paths holding a selected point (the only one, or the one being drawn) are closed or opened."""
         pen = self.pen
-        idx = {pi for pi, _ in pen["sel"]} or ({pen["cur"]} if pen["cur"] is not None else set(range(len(pen["paths"])))
-                                               if len(pen["paths"]) == 1 else set())
-        subs = [pen["paths"][pi] for pi in idx if len(pen["paths"][pi]["nodes"]) > 2 or pen["paths"][pi]["closed"]]
+        subs = self._pen_closable()
         if not subs:
             return
         on = not all(sub["closed"] for sub in subs)
@@ -1209,8 +1227,10 @@ class PenMixin:
         if pen["edit"] is None:
             if on:
                 self._pen_finish()
-        elif pen["cur"] is None:
-            self._pen_commit()
+        else:
+            pen["cur"] = None if on else pen["cur"]             # (closed: nothing more is drawn onto it)
+            if pen["cur"] is None:
+                self._pen_commit()
         self.update()
 
     def pen_state(self):
@@ -1220,10 +1240,8 @@ class PenMixin:
         if pen is None:
             return set(), False, False
         kinds = {node_type(pen["paths"][pi]["nodes"][ni]) for pi, ni in self._pen_targets()}
-        idx = {pi for pi, _ in pen["sel"]} or ({pen["cur"]} if pen["cur"] is not None else set(range(len(pen["paths"]))))
-        subs = [pen["paths"][pi] for pi in idx if pi < len(pen["paths"])]
-        can = (bool(pen["sel"]) or len(subs) == 1) and any(len(sub["nodes"]) > 2 or sub["closed"] for sub in subs)
-        return kinds, can, bool(subs) and all(sub["closed"] for sub in subs)
+        subs = self._pen_closable()
+        return kinds, bool(subs), bool(subs) and all(sub["closed"] for sub in subs)
 
     def _pen_clear_or_end(self):
         if self.pen["sel"]:

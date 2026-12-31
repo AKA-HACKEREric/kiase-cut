@@ -347,7 +347,7 @@ With two or more selected, "Space evenly" makes the gaps between neighboring cli
 <tr><td>1</td><td>Straight</td><td>No handles: straight on both sides</td></tr>
 <tr><td>2</td><td>Mirrored</td><td>The two handles in a straight line and as long as each other: drag one and the other changes with it</td></tr>
 <tr><td>3</td><td>Asymmetric</td><td>The two handles in a straight line, each its own length: drag one and the other only turns with it</td></tr>
-<tr><td>4</td><td>Disconnected</td><td>Each handle on its own, for a sharp point. A straight point keeps its shape: the handles lie on the lines until you drag them</td></tr>
+<tr><td>4</td><td>Disconnected</td><td>Each handle on its own, for a sharp point. Coming from a straight point, the handles lie on the straight lines until you drag them</td></tr>
 </table>
 <p>With points of different types selected, none is lit. The button at the far right is lit when the path is <b>closed</b>; press it again to open it.</p>
 <h3>Path operations</h3>
