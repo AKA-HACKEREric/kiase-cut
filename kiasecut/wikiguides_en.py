@@ -341,16 +341,15 @@ With two or more selected, "Space evenly" makes the gaps between neighboring cli
 <li>Enter or Esc finishes; clicking another clip also finishes and selects that clip. Every action is one undo step.</li>
 </ul>
 <h3>The point type bar</h3>
-<p>While the pen tool is on, a bar along the bottom of the preview sets the type of the selected points (while drawing, the last one); the number keys <b>1</b>–<b>5</b> do the same (not the numpad's, which move the view):</p>
+<p>While the pen tool is on there is a row of buttons above the preview. The lit one is what the selected points (while drawing: the last one) are now; click another to change them, or press <b>1</b>–<b>4</b> (not on the numeric keypad, which moves the view):</p>
 <table border="1" cellspacing="0" cellpadding="4">
 <tr><th>Key</th><th>Type</th><th>Meaning</th></tr>
-<tr><td>1</td><td>Corner</td><td>No handles</td></tr>
-<tr><td>2</td><td>Auto</td><td>The handles follow the line between the points before and after, each a third as long (applied once; they are not worked out again later)</td></tr>
-<tr><td>3</td><td>Aligned</td><td>The two handles stay in a straight line and can differ in length</td></tr>
-<tr><td>4</td><td>Free</td><td>Each handle is on its own</td></tr>
-<tr><td>5</td><td>Vector</td><td>The handles point at the neighboring points</td></tr>
+<tr><td>1</td><td>Straight</td><td>No handles: straight on both sides</td></tr>
+<tr><td>2</td><td>Mirrored</td><td>The two handles in a straight line and as long as each other: drag one and the other changes with it</td></tr>
+<tr><td>3</td><td>Asymmetric</td><td>The two handles in a straight line, each its own length: drag one and the other only turns with it</td></tr>
+<tr><td>4</td><td>Disconnected</td><td>Each handle on its own, for a sharp point. A straight point keeps its shape: the handles lie on the lines until you drag them</td></tr>
 </table>
-<p>The button at the far right switches the path between <b>closed and open</b>.</p>
+<p>With points of different types selected, none is lit. The button at the far right is lit when the path is <b>closed</b>; press it again to open it.</p>
 <h3>Path operations</h3>
 <p>Select two or more shapes or paths and use Edit ▸ Path operations (or right-click) to <b>union, subtract, intersect or exclude</b> them; you get a new path clip that replaces the originals (one undo step). The lowest one is the base: subtracting takes the ones above away from it. With curved shapes such as circles and stars, the result becomes many short straight segments.</p>
 <h3>Convert to path</h3>

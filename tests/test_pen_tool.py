@@ -1,5 +1,6 @@
 """The pen tool: path assets (nodes stored across their box), drawing a path, editing its nodes."""
 import copy
+import math
 import os
 import shutil
 import sys
@@ -342,11 +343,59 @@ class MultiSelect(unittest.TestCase):
         self.apply()
         self.assertEqual(len(edit.find(self.p, "k0")[1]["asset"]["paths"]), 2)
 
+    def test_every_type_looks_and_drags_its_own_way(self):
+        nodes = lambda: [[0, 0, 0, 0, 0, 0], [300, -300, 0, 0, 0, 0], [900, 0, 0, 0, 0, 0]]
+        got = {}
+        for kind, _tip in pentool.TYPES:
+            for i in range(3):                                               # (an end of an open path too)
+                ns = nodes()
+                pentool.set_type(ns, False, i, kind)
+                self.assertEqual(pentool.node_type(ns[i]), kind, (kind, i))
+                got[kind, i] = tuple(round(v, 3) for v in ns[i][2:6])
+                for other, _t in pentool.TYPES:                              # (from any to any)
+                    ms = [list(n) for n in ns]
+                    pentool.set_type(ms, False, i, other)
+                    self.assertEqual(pentool.node_type(ms[i]), other, (kind, other, i))
+        self.assertEqual(len({got[k, 1] for k, _t in pentool.TYPES}), 4)     # (four buttons, four pictures)
+        for kind, want in (("mirrored", (-50, -20, 50, 20)), ("aligned", None), ("free", (-100, 100, 50, 20))):
+            ns = nodes()
+            pentool.set_type(ns, False, 1, kind)
+            n, was = ns[1], math.hypot(*ns[1][2:4])
+            pentool.set_handle(n, "out", 50, 20, pentool.node_type(n))
+            if want is None:
+                self.assertAlmostEqual(math.hypot(*n[2:4]), was)             # (turned, as long as it was)
+                self.assertAlmostEqual(n[2] * 20 - n[3] * 50, 0)
+            else:
+                self.assertEqual(tuple(n[2:6]), want)
+            self.assertEqual(pentool.node_type(n), kind)
+
+    def test_the_bar_shows_what_the_points_are(self):
+        pv = self.pv
+        bar = pentool.PenBar(pv)
+        lit = lambda: [k for k, b in bar.buttons.items() if b.isChecked()]
+        pv.pen["sel"] = set()
+        bar.refresh()
+        self.assertEqual((lit(), bar.buttons["corner"].isEnabled()), ([], False))
+        pv.pen["sel"] = {(0, 1)}
+        bar.refresh()
+        for kind, _tip in pentool.TYPES:
+            bar.buttons[kind].click()
+            self.assertEqual(lit(), [kind])
+            bar.buttons[kind].click()                                        # (once more: it stays lit)
+            self.assertEqual(lit(), [kind])
+        pv.pen["sel"] = {(0, 0), (0, 1)}
+        bar.refresh()
+        self.assertEqual(lit(), [])                                          # (a straight one and a disconnected one)
+        bar.toggle.click()
+        self.assertEqual(lit(), ["closed"])
+        bar.toggle.click()
+        self.assertEqual(lit(), [])
+
     def test_types_and_open_close(self):
         pv = self.pv
         pv.pen["sel"] = {(0, 1)}
-        pv.pen_set_type("auto")
-        self.assertTrue(pentool.is_smooth(pv.pen["paths"][0]["nodes"][1]))
+        pv.pen_set_type("mirrored")
+        self.assertEqual(pentool.node_type(pv.pen["paths"][0]["nodes"][1]), "mirrored")
         pv.pen_set_type("free")
         n = pv.pen["paths"][0]["nodes"][1]
         self.assertFalse(pentool.is_smooth(n))
@@ -356,12 +405,16 @@ class MultiSelect(unittest.TestCase):
         pv.pen["sel"] = {(0, 1)}
         pv.pen_set_type("aligned")
         n = pv.pen["paths"][0]["nodes"][1]
-        self.assertTrue(pentool.is_smooth(n) and len(n) == 6)
-        pv.pen_set_type("vector")
-        n = pv.pen["paths"][0]["nodes"][1]
-        self.assertAlmostEqual(n[2], (400 - 800) / 3, delta=0.5)
+        self.assertEqual(pentool.node_type(n), "aligned")                    # (though its handles are equal)
+        self.apply()
+        self.assertEqual(pentool.node_type(pv.pen["paths"][0]["nodes"][1]), "aligned")
+        pv.pen["sel"] = {(0, 1)}
         pv.pen_set_type("corner")
         self.assertEqual(pv.pen["paths"][0]["nodes"][1][2:], [0.0, 0.0, 0.0, 0.0])
+        pv.pen_set_type("free")                                              # (handles on the lines to its neighbours: the shape stays)
+        n = pv.pen["paths"][0]["nodes"][1]
+        self.assertAlmostEqual(n[2], (400 - 800) / 3, delta=0.5)
+        self.assertEqual(pentool.node_type(n), "free")
         pv.pen_toggle_closed()
         self.apply()
         self.assertTrue(edit.find(self.p, "k0")[1]["asset"]["paths"][0]["closed"])
@@ -584,7 +637,7 @@ class LiveWhileDragging(unittest.TestCase):
 
 
 class TypeKeys(unittest.TestCase):
-    def test_1_to_5_set_the_kind_of_the_selected_point(self):
+    def test_1_to_4_set_the_kind_of_the_selected_point(self):
         _p, pv = scene((100, 100))
         pv.resize(1000, 600)
         pv.pen_begin()
@@ -594,14 +647,14 @@ class TypeKeys(unittest.TestCase):
         key = lambda k, mods=Qt.NoModifier: pv.pen_key(QKeyEvent(QEvent.KeyPress, k, mods))
         node = lambda: pv.pen["paths"][0]["nodes"][2]                      # (while drawing: the last point)
         key(Qt.Key_2)()
-        self.assertTrue(pentool.is_smooth(pv.pen["paths"][0]["nodes"][2]) or any(node()[2:6]))
+        self.assertEqual(pentool.node_type(node()), "mirrored")
+        key(Qt.Key_3)()
+        self.assertEqual(pentool.node_type(node()), "aligned")
         key(Qt.Key_4)()
         self.assertEqual(node()[6:], [1.0])
         key(Qt.Key_1)()
         self.assertEqual(node()[2:], [0, 0, 0, 0])
-        key(Qt.Key_5)()
-        self.assertTrue(any(node()[2:4]))
-        self.assertIsNone(key(Qt.Key_6))
+        self.assertIsNone(key(Qt.Key_5))
         self.assertIsNone(key(Qt.Key_1, Qt.KeypadModifier))               # (the numpad moves the view)
 
 
