@@ -176,6 +176,8 @@ class BezierDragTests(unittest.TestCase):
         move(f.at(0.1, 0.7), Qt.ShiftModifier)                             # nearly up: right over it
         self.assertEqual(f.v[0], 0.0)
         self.assertGreater(f.v[1], 0.6)
+        move(f.at(0.95, -1.4), Qt.ShiftModifier)                           # past the bottom: shorter, still at 45 degrees
+        self.assertEqual(f.v[:2], [0.5, -0.5])
         move(start + QPoint(30, -60))                                      # no Shift: free
         self.assertGreater(f.v[0], 0.42)
         self.assertGreater(f.v[1], 0.0)

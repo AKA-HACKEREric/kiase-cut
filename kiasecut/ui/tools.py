@@ -160,7 +160,9 @@ class BezierField(QWidget):
         if e.modifiers() & Qt.ShiftModifier:                # Shift: 45 degree steps round the end it belongs to, as the pen's
             end, side_ = self.drag, 1 if self.drag == 0 else -1
             ux, uy = canvasgeo.step45(side_ * max(0.0, side_ * (x - end)), y - end, 1.0)
-            x, y = end + ux, min(1.5, max(-0.5, end + uy))
+            room = 1.5 - end if uy > 0 else end + 0.5
+            k = min(1.0, room / abs(uy)) if uy else 1.0     # (past the top or bottom: shorter, still along its step)
+            x, y = end + ux * k, end + uy * k
         self.v[2 * self.drag:2 * self.drag + 2] = [round(x, 3), round(y, 3)]
         self.update()
         self.changed.emit(list(self.v))
