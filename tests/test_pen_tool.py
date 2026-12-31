@@ -103,6 +103,24 @@ class Draw(unittest.TestCase):
         self.assertAlmostEqual(nodes[1][4], 200, delta=2)
         self.assertAlmostEqual(nodes[1][2], -200, delta=2)
 
+    def test_alt_in_the_middle_of_a_handles_drag_leaves_the_other_one_where_it_was(self):
+        pv = self.pv
+        pv.pen_begin()
+        for a, b in (((300, 300), (300, 300)), ((900, 400), (1100, 400))):
+            mouse(pv, "press", a)
+            mouse(pv, "move", b)
+            mouse(pv, "release", b)
+        n = pv.pen["paths"][0]["nodes"][1]
+        was = list(n)
+        pv.pen["cur"] = None
+        mouse(pv, "press", (1100, 400))
+        self.assertEqual(pv.pen["drag"]["kind"], "handle")
+        mouse(pv, "move", (1050, 600), mods=Qt.ControlModifier)
+        self.assertNotEqual(n[2:4], was[2:4])                    # (a smooth point: the other one turns with it)
+        mouse(pv, "move", (1040, 610), mods=Qt.ControlModifier | Qt.AltModifier)
+        self.assertEqual(n[2:4], was[2:4])
+        self.assertNotEqual(n[4:6], was[4:6])
+
     def test_close_on_the_first_point(self):
         pv = self.pv
         pv.pen_begin()

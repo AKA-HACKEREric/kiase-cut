@@ -298,6 +298,19 @@ class LaneTests(Window):
         x, y = self.auto._handle_xy(self.auto._of(s.lane), after["keys"][i], side)
         self.drag(QPointF(x, y), QPointF(x + 30, y))
         self.assertGreater(self.get("pan")["keys"][0][4], after["keys"][0][4])
+        # Shift: across or up and down alone, the other as it was before the drag - also pressed only in the middle of it
+        for by, moves, stays in ((QPointF(-25, 9), 4, 5), (QPointF(9, -25), 5, 4)):
+            for late in (False, True):
+                k = self.get("pan")["keys"][0]
+                at = QPointF(*self.auto._handle_xy(self.auto._of(s.lane), k, side))
+                self.mouse(QEvent.MouseButtonPress, at)
+                self.mouse(QEvent.MouseMove, at + by / 2, Qt.NoModifier if late else Qt.ShiftModifier)
+                self.mouse(QEvent.MouseMove, at + by, Qt.ShiftModifier)
+                self.mouse(QEvent.MouseButtonRelease, at + by, Qt.ShiftModifier)
+                now = self.get("pan")["keys"][0]
+                self.assertEqual(now[stays], k[stays])
+                self.assertNotAlmostEqual(now[moves], k[moves], places=3)
+                self.win.do_undo()
 
     def test_a_box_picks_points_of_several_lanes(self):
         a, b = self.lane("gain"), self.lane("pan")

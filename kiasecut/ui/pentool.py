@@ -42,7 +42,7 @@ from PySide6.QtGui import QCursor
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
-from .. import assets, curves, masks, nodegraph, shortcuts, vector
+from .. import assets, canvasgeo, curves, masks, nodegraph, shortcuts, vector
 from ..i18n import N_, tr
 
 PEN_COLOR = "#00eeff"
@@ -626,10 +626,8 @@ class PenMixin:
     @staticmethod
     def _pen_step(pt, ox, oy):
         """pt at the nearest 45° step round (ox, oy)."""
-        dx, dy = pt.x() - ox, pt.y() - oy
-        ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
-        r = math.hypot(dx, dy)
-        return QPointF(ox + r * math.cos(ang), oy + r * math.sin(ang))
+        dx, dy = canvasgeo.step45(pt.x() - ox, pt.y() - oy)
+        return QPointF(ox + dx, oy + dy)
 
     def _pen_whole(self, pt, mods):
         if self.whole_px and not mods & Qt.ControlModifier:
@@ -816,7 +814,7 @@ class PenMixin:
             _, pi, ni, which = hit
             pen["sel"] = {(pi, ni)}
             pen["drag"] = {"kind": "handle", "p": pi, "i": ni, "which": which, "moved": False, "m0": m,
-                           "mirror": is_smooth(paths[pi]["nodes"][ni])}
+                           "mirror": is_smooth(paths[pi]["nodes"][ni]), "n0": list(paths[pi]["nodes"][ni])}
         elif hit[0] == "node":
             _, pi, ni = hit
             sub = paths[pi]
@@ -899,6 +897,7 @@ class PenMixin:
                 node[0], node[1] = x0 + dx, y0 + dy
         else:
             dx, dy = self._pen_handle_to(m, n, e.modifiers())
+            n[2:6] = d["n0"][2:6]                                   # (the other one as it was before the drag: Alt leaves it there)
             set_handle(n, d["which"], dx, dy, d["mirror"] and not alt)
         if pen["edit"] is not None:                                 # the clip is drawn as it will be (not an edit yet)
             self._pen_live()

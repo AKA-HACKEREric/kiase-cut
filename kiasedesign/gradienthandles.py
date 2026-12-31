@@ -149,7 +149,7 @@ class GradientHandles(QObject):
                 return True
             if isinstance(what, tuple):
                 t["select"](what[1])
-            self.drag = {"what": what, "geo": list(geo), "stops": stops, "gtype": gtype, "target": t,
+            self.drag = {"what": what, "geo": list(geo), "geo0": list(geo), "stops": stops, "gtype": gtype, "target": t,
                          "stop": stops[what[1]] if isinstance(what, tuple) else None}
             return True
         if et == QEvent.MouseMove and self.drag is not None:
@@ -169,7 +169,7 @@ class GradientHandles(QObject):
         """(apart - Shift held: a radial / diamond / angular gradient's to or side changes that axis alone; else both axes
         grow and shrink together, its shape kept)"""
         d = self.drag
-        t, geo, gtype = d["target"], d["geo"], d["gtype"]
+        t, geo, gtype = d["target"], list(d["geo0"]), d["gtype"]        # (from where it was at the press, however it went since)
         w, h = t["size"]
         fx, fy = self._frac(t, pos)
         what = d["what"]
@@ -208,6 +208,7 @@ class GradientHandles(QObject):
         if gtype == "linear":                              # (side kept square to the line: what turning it again needs)
             ax, ay = (geo[2] - geo[0]) * w, (geo[3] - geo[1]) * h
             geo[4], geo[5] = geo[0] - ay / w, geo[1] + ax / h
+        d["geo"] = geo
         self._write(t, geo, d["stops"], gtype)
         self.canvas.preview.update()
 

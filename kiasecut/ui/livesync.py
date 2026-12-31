@@ -62,6 +62,11 @@ class LiveSync(QObject):
         except (edit.EditError, KeyError, TypeError, AttributeError):
             return None
 
+    def now(self, name):
+        """The value as the project has it, at the playhead (a number; None: there is none)."""
+        v = curves.value(self._param(name), self._time(name) or 0)
+        return v if isinstance(v, (int, float)) else None
+
     def _recordable(self, name):
         return curves.is_animated(self._param(name)) and self._time(name) is not None
 
@@ -135,6 +140,13 @@ class LiveSync(QObject):
                 self.tracks.pop(n, None)
             if not self.session:
                 self.recording = self.dragged = False
+
+    def only(self, items, source):
+        """source's drag changes items and nothing else now: what it changed before - another key was held then - is the project's
+        again (a corner dragged moves the clip too, with Alt it does not). Returns the names of those. What was recorded of them stays:
+        the drag may go back to changing them, and what it does not change at its end is not written (finish)."""
+        names = {i[:3] for i in items}
+        return self.holds.release([n for n, h in self.holds.values.items() if h.source == source and n not in names])
 
     def clear(self):
         """Another project: nothing held belongs to it."""
