@@ -101,10 +101,11 @@ GUIDES_EDIT = {
 <li>The ◆ beside a field is for keyframes (see "[[guide:keyframes|Keyframes]]").</li>
 </ul>
 <h3>What Ctrl, Shift and Alt do</h3>
+<p>They may be pressed in the middle of a drag: everything is worked out from how it was before the drag, and letting go gives back what it is without the key.</p>
 <table border="1" cellspacing="0" cellpadding="4">
 <tr><th>Hold</th><th>While dragging or scaling</th><th>While clicking</th></tr>
 <tr><td>Ctrl</td><td>No snapping for now (the other way round in the node editor: Ctrl switches grid snapping for the moment)</td><td>Add to / remove from the selection</td></tr>
-<tr><td>Shift</td><td>Keeps proportions when scaling; rotates in steps of 15°; fine steps in number fields</td><td>Add to / remove from the selection</td></tr>
+<tr><td>Shift</td><td>Moves only across or only up and down; keeps proportions when scaling; rotates in steps of 15°; fine steps in number fields</td><td>Add to / remove from the selection</td></tr>
 <tr><td>Alt</td><td>Dragging a clip duplicates it; scaling is about the center</td><td>—</td></tr>
 </table>
 <h3>Common shortcuts</h3>
@@ -268,7 +269,7 @@ an offset and ends (round or flat); a dot is as large as the outline is wide. A 
 <p>The preview shows the result of the current frame and is the most direct place to arrange clips. The Properties panel lists every value of the selected clip.</p>
 <h3>Working directly in the preview</h3>
 <ul>
-<li>Click a clip to select it; drag to move it. While moving, it snaps to the frame's center lines and edges, other clips' centers and edges, and equal spacing (pink marks). Hold Ctrl to stop snapping for now.</li>
+<li>Click a clip to select it; drag to move it. While moving, it snaps to the frame's center lines and edges, other clips' centers and edges, and equal spacing (pink marks). Hold Ctrl to stop snapping for now, Shift to move only across or only up and down.</li>
 <li>Drag a square at a corner or side to scale, with the opposite corner or side staying put; hold Alt to scale about the center, Ctrl to stop snapping. With width and height linked, corners keep the proportions; unlinked, corners move freely (Shift keeps the proportions) and sides change only their own direction.</li>
 <li>Drag the dot above to rotate; it holds near right angles. Hold Shift for steps of 15°.</li>
 <li>Dragging with Alt <b>duplicates</b>: the original stays and the copy goes where you let go.</li>
@@ -340,16 +341,15 @@ With two or more selected, "Space evenly" makes the gaps between neighboring cli
 <li>Enter or Esc finishes; clicking another clip also finishes and selects that clip. Every action is one undo step.</li>
 </ul>
 <h3>The point type bar</h3>
-<p>While the pen tool is on, a bar along the bottom of the preview sets the type of the selected points (while drawing, the last one); the number keys <b>1</b>–<b>5</b> do the same (not the numpad's, which move the view):</p>
+<p>While the pen tool is on there is a row of buttons above the preview. The lit one is what the selected points (while drawing: the last one) are now; click another to change them, or press <b>1</b>–<b>4</b> (not on the numeric keypad, which moves the view):</p>
 <table border="1" cellspacing="0" cellpadding="4">
 <tr><th>Key</th><th>Type</th><th>Meaning</th></tr>
-<tr><td>1</td><td>Corner</td><td>No handles</td></tr>
-<tr><td>2</td><td>Auto</td><td>The handles follow the line between the points before and after, each a third as long (applied once; they are not worked out again later)</td></tr>
-<tr><td>3</td><td>Aligned</td><td>The two handles stay in a straight line and can differ in length</td></tr>
-<tr><td>4</td><td>Free</td><td>Each handle is on its own</td></tr>
-<tr><td>5</td><td>Vector</td><td>The handles point at the neighboring points</td></tr>
+<tr><td>1</td><td>Straight</td><td>No handles: straight on both sides</td></tr>
+<tr><td>2</td><td>Mirrored</td><td>The two handles in a straight line and as long as each other: drag one and the other changes with it</td></tr>
+<tr><td>3</td><td>Asymmetric</td><td>The two handles in a straight line, each its own length: drag one and the other only turns with it</td></tr>
+<tr><td>4</td><td>Disconnected</td><td>Each handle on its own, for a sharp point. Coming from a straight point, the handles lie on the straight lines until you drag them</td></tr>
 </table>
-<p>The button at the far right switches the path between <b>closed and open</b>.</p>
+<p>With points of different types selected, none is lit. The button at the far right is lit when the path is <b>closed</b>; press it again to open it.</p>
 <h3>Path operations</h3>
 <p>Select two or more shapes or paths and use Edit ▸ Path operations (or right-click) to <b>union, subtract, intersect or exclude</b> them; you get a new path clip that replaces the originals (one undo step). The lowest one is the base: subtracting takes the ones above away from it. With curved shapes such as circles and stars, the result becomes many short straight segments.</p>
 <h3>Convert to path</h3>
@@ -503,7 +503,7 @@ Compounds and groups are mixed inside first, then come outside as one clip. What
 <li><b>Choosing parameters</b>: right-click the "Auto" button, a bus's or the Master's row, or a lane's name, and tick volume, pan, mute, send levels or any effect's parameters (◆ marks those that have keyframes). The same is in the right-click menus of track headers, mixer strip names and effect parameters. Open lanes also show on the Edit page.</li>
 <li><b>Adding and deleting points</b>: double-click to add a point, double-click a point to delete it. Drag a box over empty space to select many points (across several lanes too), Ctrl+click to add to the selection, Delete to remove them, Ctrl+C and Ctrl+V to copy them to the playhead.</li>
 <li><b>Moving</b>: points snap to frames, clip edges and the playhead; hold Ctrl for no snapping, Shift to move in one direction only. Drag the line between two points to move both up or down. On a lane with no points, dragging the line changes its value.</li>
-<li><b>Curves</b>: hold Alt and drag the line between two points to bend it; selected bent points show handles for fine adjustment. The right-click menu has linear, ease in, ease out, ease in and out and hold, and lets you type a value.</li>
+<li><b>Curves</b>: hold Alt and drag the line between two points to bend it; selected bent points show handles for fine adjustment (Shift: across or up and down alone; Alt: one side alone). The right-click menu has linear, ease in, ease out, ease in and out and hold, and lets you type a value.</li>
 <li>Drag a lane's lower edge to change its height; ✕ only hides it, the keyframes stay.</li>
 </ul>
 <h3>Recording while playing</h3>

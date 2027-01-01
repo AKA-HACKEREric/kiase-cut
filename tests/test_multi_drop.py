@@ -121,13 +121,19 @@ class TimelineDropTests(unittest.TestCase):
 
     def test_several_go_as_one_drop(self):
         self.drop("ma,mb", 10)
-        self.assertEqual(self.got, [(["ma", "mb"], "t0", 10 * US, False)])
+        self.assertEqual(self.got, [(["ma", "mb"], "t0", 10 * US, True)])       # (one after another)
         self.assertEqual(self.single, [])
 
-    def test_alt_lines_them_up_instead_of_replacing(self):
+    def test_alt_stacks_them_instead_of_replacing(self):
         self.drop("ma,mb", 1, Qt.KeyboardModifier.AltModifier)                  # over clip c1
-        self.assertEqual(self.got, [(["ma", "mb"], "t0", 1 * US, True)])
+        self.assertEqual(self.got, [(["ma", "mb"], "t0", 1 * US, False)])
         self.assertEqual(self.replaced, [])
+
+    def test_in_a_still_compound_they_are_stacked(self):
+        self.tl.stacks = lambda: True
+        self.drop("ma,mb", 10)
+        self.drop("ma,mb", 10, Qt.KeyboardModifier.AltModifier)
+        self.assertEqual([g[3] for g in self.got], [False, False])
 
     def test_one_item_with_alt_still_replaces(self):
         self.drop("ma", 1, Qt.KeyboardModifier.AltModifier)
@@ -145,9 +151,9 @@ class TimelineDropTests(unittest.TestCase):
         return files
 
     def test_files_from_the_file_manager_carry_alt(self):
-        self.assertEqual(self.drop_files(["a.png", "b.png"])[0][1:], ("t1", 10 * US, False))
+        self.assertEqual(self.drop_files(["a.png", "b.png"])[0][1:], ("t1", 10 * US, True))
         self.assertEqual(self.drop_files(["a.png", "b.png"], Qt.KeyboardModifier.AltModifier)[0][1:],
-                         ("t1", 10 * US, True))
+                         ("t1", 10 * US, False))
 
 
 class FileManagerDropTests(unittest.TestCase):
@@ -182,7 +188,7 @@ class FileManagerDropTests(unittest.TestCase):
     def import_(self, across):
         MainWindow.import_files(self.win, self.files, None, ("t1", 10 * S, across))
 
-    def test_stacked_by_default(self):
+    def test_stacked_with_alt(self):
         self.import_(False)
         got = self.placed()
         self.assertEqual([s for _t, _n, s in got], [10 * S] * 3)
@@ -193,7 +199,7 @@ class FileManagerDropTests(unittest.TestCase):
         self.h.undo()
         self.assertEqual(self.placed(), [])
 
-    def test_across_with_alt(self):
+    def test_across_by_default(self):
         self.import_(True)
         d = library.IMAGE_DEFAULT_US
         self.assertEqual(self.placed(), [("t1", "a.png", 10 * S), ("t1", "b.png", 10 * S + d),

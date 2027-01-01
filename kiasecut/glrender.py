@@ -53,6 +53,8 @@ FREE_LAYER_MOST = sysmem.scaled(1536 << 20, 192 << 20)       # (... while a fram
 GRAPH_CACHE_BYTES = sysmem.scaled(384 << 20, 128 << 20)        # (the pictures of node effects' costly nodes kept between frames: nodegraph.Cache)
 FRAME_MATTE_BYTES = sysmem.scaled(256 << 20, 48 << 20)       # (the mask pictures kept while a frame is drawn: GLRenderer._gl_matte)
 TEX_CACHE_BYTES = sysmem.scaled(768 << 20, 96 << 20)          # (of the card's memory: animated texts are a new picture every frame)
+TEX_MOST_BYTES = sysmem.scaled(3 << 30, 512 << 20)           # (... no picture file is kept there past this, even for the frame that draws it: GLRenderer.file_texture)
+FINISH_BYTES = 256 << 20         # (... and of those not kept, the card is waited for after this much: what it was told to let go of is really gone then)
 _budgets_fitted = False
 
 
@@ -60,7 +62,7 @@ def fit_budgets(info):
     """On a card with no memory of its own (sysmem.shared_gpu: an Intel chip in the processor...) every texture and layer is the
     system's memory, on top of the pictures they were made from: the caches sized for a card of its own are made smaller (between
     those and a tablet's). Done once, at the first context."""
-    global _budgets_fitted, FREE_LAYER_BYTES, FREE_LAYER_MOST, GRAPH_CACHE_BYTES, TEX_CACHE_BYTES, FRAME_MATTE_BYTES
+    global _budgets_fitted, FREE_LAYER_BYTES, FREE_LAYER_MOST, GRAPH_CACHE_BYTES, TEX_CACHE_BYTES, FRAME_MATTE_BYTES, TEX_MOST_BYTES
     if _budgets_fitted:
         return
     _budgets_fitted = True
@@ -69,6 +71,8 @@ def fit_budgets(info):
     FREE_LAYER_BYTES, FREE_LAYER_MOST = 128 << 20, 512 << 20
     GRAPH_CACHE_BYTES, TEX_CACHE_BYTES = 192 << 20, 256 << 20
     FRAME_MATTE_BYTES = 128 << 20
+    memory = sysmem.available()
+    TEX_MOST_BYTES = min(TEX_MOST_BYTES, max(512 << 20, memory[1] // 5 if memory else 0))      # (a fifth of all there is)
     render.IMAGE_CACHE_BYTES, render.TEXT_CACHE_BYTES = 384 << 20, 96 << 20
     render.AHEAD_BYTES = 256 << 20       # (96 MB: the pictures a part of the project opens with did not fit, and the rest were decoded in the frame that drew them - 0.9 s)
     fx.TARGET_SIZES, fx.LEVEL_TARGETS, fx.LEVEL_BYTES = 5, 64, 256 << 20
@@ -322,6 +326,7 @@ class GL:
         self.shadows = None             # shadows.Maps, made when a light first casts shadows
         self.textures = {}              # QImage cacheKey -> texture (pictures, texts)
         self.tex_bytes = 0
+        self.passing = 0                # bytes of textures let go of since the card was last waited for (let_go)
         self.tex_frame = {}             # the same keys -> (self.frame_no when last drawn, its bytes)
         self.frame_no = 0
         self.moving = {}                # (w, h) -> [texture], reused every frame (video frames)
@@ -349,9 +354,31 @@ class GL:
         tex.write(img.constBits())                    # (32-bit rows are never padded; no copy: a video frame is 8 MB at 1080p)
         return img.format() in (QImage.Format_RGBA8888, QImage.Format_ARGB32)    # straight alpha?
 
-    def picture(self, img, mipmap=False):
-        """(texture, straight alpha) of a QImage that stays the same (pictures, texts)."""
-        key = (img.cacheKey(), mipmap)
+    def kept(self, key):
+        """The (texture, straight alpha) kept under key, as drawn in this frame, or None."""
+        hit = self.textures.pop(key, None)
+        if hit is not None:
+            self.tex_frame[key] = (self.frame_no, self.tex_frame[key][1])
+            self.textures[key] = hit                  # (most recently used last)
+        return hit
+
+    def let_go(self, key):
+        """Release the texture kept under key: what is drawn with it has been asked for."""
+        hit = self.textures.pop(key, None)
+        if hit is None:
+            return
+        size = self.tex_frame.pop(key)[1]
+        self.tex_bytes -= size
+        hit[0].release()
+        self.passing += size
+        if self.passing > FINISH_BYTES:               # (the card frees it once it has drawn: hundreds in one frame were all held till its end)
+            self.passing = 0
+            gpusync.finish(self.ctx)
+
+    def picture(self, img, mipmap=False, key=None):
+        """(texture, straight alpha) of a QImage that stays the same (pictures, texts). key: what it is kept under, when that says better
+        than the QImage itself what picture it is (a file's level, decoded again: GLRenderer.file_texture)."""
+        key = key or (img.cacheKey(), mipmap)
         hit = self.textures.pop(key, None)
         if hit is None:
             tex = self.ctx.texture((img.width(), img.height()), 4)
@@ -1524,7 +1551,57 @@ class GLRenderer(render.Renderer):
         finally:
             gl.release(out)
 
+    def file_texture(self, path, w, h, once):
+        """(texture, straight alpha, what picture it is) of picture file path for w x h px. It is known by its name and level, not by the
+        decoded picture: that is let go when the pictures' memory is full, and the texture was not found again then - a frame of
+        sixty photos decoded and sent every one of them anew, every frame, and the ones sent before stayed too. once: textures
+        that do not fit on the card (TEX_MOST_BYTES) are added there, for the caller to let go of when it has drawn.
+        (A JPEG's smaller level read from the file and one made from a bigger level differ by a few shades, and have the same key:
+        which of them is drawn depended on what was in memory before too.)"""
+        gl = self.gl
+        key, mips = self.file_key(path, w, h), self.images.get(path)
+        if key in gl.textures and mips is None and gl.tex_frame[key][0] < gl.frame_no - 1 \
+                and upright.stamp(upright.path_of(path)) != key[3]:
+            del self.file_sizes[path]                    # (not drawn for a while, and replaced by another file since: read again)
+            key = None
+        hit = gl.kept(key) if key is not None else None
+        if hit is not None:
+            if mips is not None:
+                if key[2] in mips.levels:                # (the level drawn is in use as well: another size is quickly made from it)
+                    self.images[path] = self.images.pop(path)
+                    self.images_now.add(path)
+                    mips.used[key[2]] = self.images_frame
+                if self.images_bytes[0] > render.IMAGE_CACHE_BYTES:
+                    self.fit_images()
+            return (*hit, key)
+        pic = self.image(path, w, h)
+        levels, key = self.images.get(path), self.file_key(path, w, h)
+        if key is None or (levels is not None and levels.levels.get(levels.level_for(w, h)) is not pic):
+            return (*gl.picture(pic, mipmap=True), pic.cacheKey())       # (it cannot be read, or is a smaller level for now: by the picture itself)
+        hit = gl.picture(pic, mipmap=True, key=key)
+        if self.images_bytes[0] > render.IMAGE_CACHE_BYTES * render.IMAGES_OVER:
+            self.let_go(path)                            # (the card has it. Not sooner: fit_images keeps what a frame draws up to there)
+        if gl.tex_bytes > TEX_MOST_BYTES:
+            once.append(key)
+        return (*hit, key)
+
+    def file_key(self, path, w, h):
+        """What the texture of picture file path for w x h px is kept under, or None (not read yet, or not to be read)."""
+        got = self.file_sizes.get(path)
+        return None if got is None else ("file", path, render.level_for(got[0], w, h), got[1])
+
+    def has_picture(self, path, w, h):
+        return path in self.images or self.file_key(path, w, h) in self.gl.textures
+
     def gl_clip(self, tgt, base, c, W, H, fps, t_us, ppu):
+        once = []                                       # (file_texture)
+        try:
+            self._gl_clip(tgt, base, c, W, H, fps, t_us, ppu, once)
+        finally:
+            for key in once:
+                self.gl.let_go(key)
+
+    def _gl_clip(self, tgt, base, c, W, H, fps, t_us, ppu, once):
         gl = self.gl
         tf = c.get("transform") or {}
         t = project.stepped(c, t_us - c["start_us"])           # (降低幀數: in steps)
@@ -1606,13 +1683,16 @@ class GLRenderer(render.Renderer):
                 made_of = pic.cacheKey()
             elif kind == "image":
                 pl = c.get("place") or {}
-                pic = self.image(upright.picture(m, m["path"]), tw * pl.get("w", 1.0), th * pl.get("h", 1.0))
+                size = tw * pl.get("w", 1.0), th * pl.get("h", 1.0)
                 if render.svgimage.is_svg(m["path"]):
+                    pic = self.image(upright.picture(m, m["path"]), *size)
                     got = self.pathfx_svg(c, m["path"], bw, bh, tw, t, fps, (W, H, ppu))
                     if got:
                         pic, rect = got
-                tex, straight = gl.picture(pic, mipmap=True)
-                made_of = pic.cacheKey()
+                    tex, straight = gl.picture(pic, mipmap=True)
+                    made_of = pic.cacheKey()
+                else:
+                    tex, straight, made_of = self.file_texture(upright.picture(m, m["path"]), *size, once)
             else:
                 pic = self.clip_video(c, upright.picture(m, m["path"]), t, max(1, round(tw)), max(1, round(th)))
                 if pic is None:

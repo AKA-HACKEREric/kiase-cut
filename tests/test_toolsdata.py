@@ -151,7 +151,7 @@ class BezierPlayTests(unittest.TestCase):
 
 
 class BezierDragTests(unittest.TestCase):
-    def test_shift_keeps_a_handle_to_one_direction(self):
+    def test_shift_turns_a_handle_in_steps_of_45_degrees(self):
         from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
         from PySide6.QtGui import QMouseEvent
         from PySide6.QtTest import QTest
@@ -167,17 +167,27 @@ class BezierDragTests(unittest.TestCase):
             f.mouseMoveEvent(QMouseEvent(QEvent.MouseMove, QPointF(to), f.mapToGlobal(QPointF(to)), Qt.NoButton,
                                          Qt.LeftButton, mods))
         QTest.mousePress(f, Qt.LeftButton, Qt.NoModifier, start)
-        move(start + QPoint(30, -10), Qt.ShiftModifier)                    # mostly across: the height stays
+        move(start + QPoint(30, -10), Qt.ShiftModifier)                    # nearly level: level with the start
         self.assertGreater(f.v[0], 0.42)
         self.assertEqual(f.v[1], 0.0)
-        move(start + QPoint(5, -60), Qt.ShiftModifier)                     # mostly up: the place across stays
-        self.assertEqual(f.v[0], 0.42)
-        self.assertGreater(f.v[1], 0.0)
+        move(f.at(0.5, 0.4), Qt.ShiftModifier)
+        self.assertGreater(f.v[0], 0.4)
+        self.assertAlmostEqual(f.v[0], f.v[1], places=2)
+        move(f.at(0.1, 0.7), Qt.ShiftModifier)                             # nearly up: right over it
+        self.assertEqual(f.v[0], 0.0)
+        self.assertGreater(f.v[1], 0.6)
+        move(f.at(0.95, -1.4), Qt.ShiftModifier)                           # past the bottom: shorter, still at 45 degrees
+        self.assertEqual(f.v[:2], [0.5, -0.5])
         move(start + QPoint(30, -60))                                      # no Shift: free
         self.assertGreater(f.v[0], 0.42)
         self.assertGreater(f.v[1], 0.0)
         QTest.mouseRelease(f, Qt.LeftButton, Qt.NoModifier, start)
         self.assertEqual(f.v[2:], [0.58, 1.0])                             # (the other handle did not move)
+        QTest.mousePress(f, Qt.LeftButton, Qt.NoModifier, f.at(0.58, 1.0).toPoint())
+        move(f.at(0.5, 0.6), Qt.ShiftModifier)                             # the other one: round the end
+        self.assertAlmostEqual(1 - f.v[2], 1 - f.v[3], places=2)
+        self.assertGreater(1 - f.v[2], 0.4)
+        QTest.mouseRelease(f, Qt.LeftButton, Qt.NoModifier, start)
 
 
 if __name__ == "__main__":

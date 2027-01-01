@@ -3217,6 +3217,12 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         self.mask_guides = [self._mask_line(box, g, ax, v) for ax, v in guides]
         return vals
 
+    @staticmethod
+    def _one_way(dx, dy, mods):
+        """With Shift held a move keeps to one direction, whichever way it has gone further from where it began: whether that is across.
+        None without it."""
+        return abs(dx) >= abs(dy) if mods & Qt.ShiftModifier else None
+
     def _values(self, e, m):
         """(group, {key: value}) for the drag at canvas point m."""
         d = self.drag
@@ -3229,6 +3235,9 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
             dx, dy = m.x() - d["x0"], m.y() - d["y0"]
             boxes = d.get("boxes") or [box]
             d["dup"] = bool(e.modifiers() & Qt.AltModifier)    # Alt: copies move, the clips stay
+            across = self._one_way(dx, dy, e.modifiers()) if not d.get("axis") else None      # Shift: one direction only
+            if across is not None:
+                dx, dy = (dx, 0.0) if across else (0.0, dy)
             many = len(boxes) > 1
             if many:                                           # (a clip on a path slides along it alone, never with the others)
                 boxes = [b for b in boxes if not getattr(b, "followed", False)]
@@ -3243,6 +3252,9 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
                 if self.whole_px:                              # (its left / top edge on a whole px)
                     l, _r, t, _b = self._union(boxes)
                     dx, dy = round(l + dx) - l, round(t + dy) - t
+            if across is not None:
+                dx, dy = (dx, 0.0) if across else (0.0, dy)
+                self.guides = [g for g in self.guides if (abs(g[1].y() - g[2].y()) < 1e-6 if g[0] == "gap" else g[0] == "x") == across]
             if d.get("modal"):                                 # (G: X / Y keep it to one way, a typed number is the way)
                 axis = d["axis"]
                 if typed is not None:
@@ -3311,12 +3323,18 @@ class Preview(TrackMixin, ShapeHandlesMixin, PenMixin, PencilMixin, _Surface):
         inv, _ = g.cxf.inverted()                              # (on a 透視's plane: back through it, to the flat picture)
         p0, p1 = inv.map(d["m0"]), inv.map(m)
         if kind == "move":
+            across = self._one_way(m.x() - d["m0"].x(), m.y() - d["m0"].y(), e.modifiers())      # Shift: one direction only, of the canvas
+            upright = abs(g.cxf.m12()) < 1e-9 and abs(g.cxf.m21()) < 1e-9
+            if across is not None:
+                p1 = inv.map(QPointF(m.x(), d["m0"].y()) if across else QPointF(d["m0"].x(), m.y()))
             ox, oy = g.off[0] / (g.dw / 2), -g.off[1] / (g.dh / 2)    # (the centre is what snaps; cx / cy place the anchor)
             centre = copy.copy(g)
             centre.cx, centre.cy = g.cx + ox, g.cy + oy
             vals = self._snap_mask("move", {"cx": round(centre.cx + (p1.x() - p0.x()) / (g.dw / 2), 5),
                                             "cy": round(centre.cy - (p1.y() - p0.y()) / (g.dh / 2), 5)},
-                                   centre, box, bool(e.modifiers() & Qt.AltModifier))
+                                   centre, box, bool(e.modifiers() & Qt.AltModifier) or (across is not None and not upright))       # (settled, a turned one would leave its line)
+            if across is not None and upright:
+                return "mask", {"cx": round(vals["cx"] - ox, 5) if across else g.cx, "cy": g.cy if across else round(vals["cy"] - oy, 5)}
             return "mask", {"cx": round(vals["cx"] - ox, 5), "cy": round(vals["cy"] - oy, 5)}
         if kind == "source_anchor":
             linv, _ = g.local.inverted()

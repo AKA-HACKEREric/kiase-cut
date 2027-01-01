@@ -1431,8 +1431,13 @@ class Canvas(SessionCanvas):
             dx, dy = (pos.x() - d["at"].x()) / k, (pos.y() - d["at"].y()) / k
             bx, by, w, h = d["was"]
             if d["kind"] == "move":
+                across = abs(dx) >= abs(dy) if e.modifiers() & Qt.ShiftModifier else None      # (Shift: one direction only, as a layer's drag)
+                if across is not None:
+                    dx, dy = (dx, 0) if across else (0, dy)
                 if not free:                                     # (its edges and middle settle on the other artboards')
                     dx, dy, d["guides"] = self.snap_rect((bx + dx, by + dy, w, h), d.get("kids") or [d["kid"]], dx, dy)
+                if across is not None:
+                    dx, dy = (dx, 0) if across else (0, dy)
                 d["rect"] = (round(bx + dx), round(by + dy), w, h)
                 d["rects"] = [(round(x0 + dx), round(y0 + dy), w0, h0) for x0, y0, w0, h0 in d.get("all_was") or [d["was"]]]
             else:

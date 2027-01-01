@@ -46,7 +46,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QThread, Signa
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import QAudioFormat, QAudioSink, QMediaDevices
 
-from .. import framecache, fx, glrender, gpu, gpuinfo, mltlib, project, proxies, render, sharedgl, startsahead, stillspans, stretch, sysmem, upright, videoreader
+from .. import framecache, framestore, fx, glrender, gpu, gpuinfo, mltlib, project, proxies, render, sharedgl, startsahead, stillspans, stretch, sysmem, upright, videoreader
 from ..i18n import tr
 from . import habits
 from ..audiomix import CHANNELS, RATE, Mixer
@@ -71,6 +71,7 @@ SCRUB_STEP = 2              # a stopped picture this many frames or fewer from t
 KEPT_MOST = 1 << 30         # the source pictures kept for dragging take at most this much (and a fifth of the RAM preview's share)
 HEARD_AHEAD_S = 0.5         # the sound displays' clock runs on from the last picture at most this long (a picture that hangs)
 CACHE_SHARE = 0.25          # RAM 預覽快取: the share of the system's memory its frames may take (設定)
+STORE_QUICK_S = 0.004        # what is on disk is looked up at once after an edit when that took less the last time
 KEEP_PLAYED = 0.5           # a picture drawn while playing goes into the RAM preview only when it took more than this share of its time on screen
 CACHE_BAR_S = 0.1           # the timeline's bar of kept frames is sent at most this often
 INPUT_REST_S = 0.4          # drawing ahead waits until the user has left the mouse and the keys alone this long
@@ -199,7 +200,14 @@ class Worker(QObject):
         self.prefetch = None        # those, to stream ahead once the playhead rests (seek prefetch)
         self.kept_limit = kept_share(cache_limit())             # the source pictures kept for dragging (scrub.py): a part of the RAM preview's share
         self.cache = framecache.FrameCache(cache_limit() - self.kept_limit)       # RAM 預覽快取 (framecache.py), on the worker thread
-        self.cache_cfg = None       # (on, draw ahead while resting, share of the memory) asked for by the UI, not taken yet
+        self.store = framestore.FrameStore()        # 預覽存到硬碟 (framestore.py), on the worker thread
+        self.lossy = False          # the picture shown is one read from the disk (or was): the exact one is drawn once it rests
+        self.lossy_at = 0           # the frame that was
+        self.store_took = 0.0       # seconds looking up what is on disk took last
+        self.exact = False          # that is being drawn: nothing read from the disk will do
+        self.holed = False          # a video picture of the frame being drawn could not be had: the frame is not kept on disk
+        self.keep_pending = False   # frames of the RAM preview may still have to go to the disk
+        self.cache_cfg = None       # (on, draw ahead while resting, share of the memory, on disk too) asked for by the UI, not taken yet
         self.cache_on = True
         self.cache_idle = True      # the frames after the playhead are drawn ahead while it rests
         self.cache_gen = fx.generation
@@ -287,17 +295,17 @@ class Worker(QObject):
                 self.want = self.pos
                 self.cv.notify()
 
-    def set_cache(self, on, idle, share):
+    def set_cache(self, on, idle, share, disk=False):
         """RAM 預覽快取: keep the frames drawn (on), draw the next ones while the playhead rests (idle), in up to share
-        of the system's memory."""
+        of the system's memory; disk: the slow ones also in the project's cache (framestore.py)."""
         with self.cv:
-            self.cache_cfg = (bool(on), bool(idle), float(share))
+            self.cache_cfg = (bool(on), bool(idle), float(share), bool(disk))
             self.cv.notify()
 
-    def clear_cache(self):
-        """Forget every frame of the RAM preview."""
+    def clear_cache(self, disk=True):
+        """Forget every frame of the preview, in memory and (disk) on disk."""
         with self.cv:
-            self.drop_request = "all"
+            self.drop_request = "all" if disk or self.drop_request == "all" else "memory"
             self.cv.notify()
 
     def recompute_frame(self):
@@ -483,6 +491,12 @@ class Worker(QObject):
             self.cv.notify()
 
     # worker thread -----------------------------------------------------------------------
+    def _video_or_hole(self, path, us, w, h):
+        """_video, and whether there was one (holed)."""
+        img = self._video(path, us, w, h)
+        self.holed = self.holed or img is None
+        return img
+
     def _video(self, path, us, w, h):
         """A video picture: from a streaming reader while playing (videoreader.py), from the
         engine for a single jump."""
@@ -542,7 +556,7 @@ class Worker(QObject):
                             break
                         self.cv.wait(left)
                         continue
-                    later = self.prefetch or self.rough or self.approx or self.fill_pending or self.scrub
+                    later = self.prefetch or self.rough or self.approx or self.lossy or self.fill_pending or self.keep_pending or self.scrub
                     if later and not self.cv.wait(PREFETCH_REST_S):
                         break                           # resting there: stream ahead, the picture at its size, frames drawn ahead (below)
                     if not later:
@@ -571,7 +585,8 @@ class Worker(QObject):
                 self.kept_limit = kept_share(cache_limit(cfg[2]), cfg[0])
                 self.readers.kept.set_limit(self.kept_limit)
                 self.cache.set_limit(cache_limit(cfg[2]) - self.kept_limit if cfg[0] else 0)
-                self.fill_pending = True
+                self.store.on = cfg[0] and cfg[3]
+                self.fill_pending = self.keep_pending = True
                 self._send_bar(force=True)
             if drop:
                 try:
@@ -588,19 +603,26 @@ class Worker(QObject):
                     self.failed.emit(f"{type(exc).__name__}: {exc}")
                 continue
             if rest:
-                if (self.rough or self.approx) and self.view is not None:   # (a drag's smaller picture, or key frames: now at its size, the frames themselves)
+                if (self.rough or self.approx or self.lossy) and self.view is not None:   # (a drag's smaller picture, key frames, a JPEG: now at its size, the frames themselves)
+                    self.exact = self.lossy
+                    if self.lossy:
+                        self.pos = self.lossy_at            # (playing stopped after it: the frame shown, not the one that was next)
                     try:
                         self._show_still(sharp=True)
                     except Exception as exc:
-                        self.rough = self.approx = False
+                        self.rough = self.approx = self.lossy = False
                         self.failed.emit(f"{type(exc).__name__}: {exc}")
+                    finally:
+                        self.exact = False
                 if self.scrub is not None and time.monotonic() - self.scrub_at > SCRUB_IDLE_S:
                     self._close_scrub()
                 self._prefetch()
                 try:
+                    self._follow_store()
+                    self._keep_on_disk()
                     self._fill_ahead()
                 except Exception as exc:
-                    self.fill_pending = False
+                    self.fill_pending = self.keep_pending = False
                     self.failed.emit(tr("RAM 預覽：{name}: {exc}").format(name=type(exc).__name__, exc=exc))
                 continue
             try:
@@ -612,7 +634,7 @@ class Worker(QObject):
                     self.length = self.pos = 0
                     self.stat = self.recent = self.real_fps = self.filling = None
                     self.asked, self.prefetch, self.rough, self.fill_pending = [], None, False, False
-                    self.approx = False
+                    self.approx = self.lossy = self.keep_pending = False
                     want = None
                     self._send_bar(force=True)
                 elif new:
@@ -621,9 +643,11 @@ class Worker(QObject):
                     self.view = view
                     self.cache.set_view(view, fx.generation)
                     self.cache_gen = fx.generation
-                    self.fill_pending = True
-                    self._send_bar()
+                    self.fill_pending = self.keep_pending = True
                     self.cache_dir = self.renderer.cache_dir = cache
+                    if first or self.store_took < STORE_QUICK_S:       # (else once it rests: not for every step of a drag)
+                        self._follow_store()
+                    self._send_bar()
                     self.readers.proxy_dir = os.path.join(cache, "proxy") if cache else None     # 預覽代理檔 (proxies.py)
                     proxies.used(video_ranges(view))
                     if self.mixer is None or self.mixer.dir != os.path.join(cache, "audio"):   # (設定 > 緩存位置)
@@ -642,6 +666,7 @@ class Worker(QObject):
                     self._restart_fps()
                     if playing:
                         self._close_scrub()
+                        self._follow_store()
                         sink, out = self._start_sink(sink)
                         self.t0 = time.monotonic()
                         self.shown_n = self.audio_n = 0
@@ -688,16 +713,24 @@ class Worker(QObject):
         self.side, jobs = {}, list(self.side.values())          # (a save just before closing)
         self._run_side(jobs)
         self.readers.close()
+        self.store.close()
         if self.engine:
             self.engine.close()
 
     def _forget(self, what):
-        if what == "all":
+        if what in ("all", "memory"):
             self.cache.clear()
+            if what == "all":
+                self.store.clear()
+            self.store.view = None                      # (looked up again: _follow_store)
             self.readers.kept.clear()
             self.fill_pending = True
         else:
             self.cache.forget(self.pos)
+            if self._stored():
+                key = self._cache_key(*self._geometry())
+                if key is not None:
+                    self.store.forget(self.pos, key, self.cache._span(self.pos))
             graphs = getattr(self.renderer, "graph_cache", None)
             if graphs is not None:
                 with gpu.ui_lock, self.renderer.gl.ctx:
@@ -745,7 +778,7 @@ class Worker(QObject):
 
     def _renderer(self):
         """The GPU compositor when GPU acceleration is on (and works here), else QPainter."""
-        r = glrender.make(self._video, shared=sharedgl.ENABLED) if gpu.enabled else render.Renderer(self._video)
+        r = glrender.make(self._video_or_hole, shared=sharedgl.ENABLED) if gpu.enabled else render.Renderer(self._video_or_hole)
         r.cache_dir = getattr(self, "cache_dir", None)           # (the sound an Audio Visualizer looks at)
         if isinstance(r, glrender.GLRenderer):
             try:
@@ -885,7 +918,7 @@ class Worker(QObject):
         """In place of _show while nothing is to be computed: only where the playhead is is told. What was kept may
         have just been let go by an edit, so the timeline's bar is sent all the same."""
         self.stat, self.rough, self.prefetch = None, False, None
-        self.approx = False
+        self.approx = self.lossy = False
         self.skipped.emit(pos)
         self._send_bar()
 
@@ -904,13 +937,28 @@ class Worker(QObject):
             if self.live_at is None:
                 self.live_at = now
             at, key = int((now - self.live_at) * v["fps"]), None
+        span = self.cache._span(pos)
         kept = self.cache.get(pos, key) if key is not None else None
-        self.asked = []
+        unsure = None
+        if self.exact and key is not None and self._stored():
+            unsure = kept if kept is not None else self.store.get(pos, key, span)       # (what the disk has: looked at below)
+        if self.exact and kept is not None and framestore.is_lossy(kept):
+            kept = None
+            self.cache.forget(pos)                       # (the exact one takes its place)
+        if kept is None and key is not None and not self.exact and self._stored():
+            kept = self.store.get(pos, key, span)
+            if kept is not None and self.cache.room_for(kept.sizeInBytes()):
+                self.cache.put(pos, key, kept, self._low_memory)
+        if self.playing and key is not None and self._stored():
+            nexts = [(p, self.cache._span(p)) for p in (self._next(pos, i * self.step()) for i in range(1, framestore.AHEAD + 1))]
+            self.store.ahead([(p, s) for p, s in nexts if not self.cache.has(p, key)], key)
+        self.lossy, self.lossy_at = kept is not None and framestore.is_lossy(kept), pos
+        self.holed = False
         shown = img = took = None
         self.readers.next_frame()
         if self.playing:
             self.starts.look(self.readers, v, pos, w / v["width"], self.renderer.tween, self.loop[1] if self.loop else None,
-                             (lambda f: self.cache.has(f, key)) if key is not None else None)
+                             (lambda f: self._has(f, key)) if key is not None else None)
         with gpu.ui_lock:                                # (the layer list renders thumbnails on the UI thread: never both at once)
             if kept is not None:
                 img = kept
@@ -940,7 +988,13 @@ class Worker(QObject):
                 if key is not None and self._worth_keeping(took) and not self.approx and not self.renderer.stood_in:      # (a key frame in place of a frame is not the frame's picture; nor is a picture's smaller level in place of its own)
                     keep = img if shown is None else self.renderer.read_frame(shown)
                     keep.setText("took", repr(took))
+                    keep.setText("margin", repr(margin))
+                    if self.holed or self.renderer.errors:
+                        keep.setText("holed", "1")               # (not one for the disk)
+                    if unsure is not None and not keep.text("holed") and framestore.is_lossy(unsure) and not framestore.alike(unsure, keep):
+                        self._distrust()
                     self.cache.put(pos, key, keep, self._low_memory)
+                    self.keep_pending = True
         if kept is not None:
             took = self._took_of(kept)
         else:
@@ -994,10 +1048,64 @@ class Worker(QObject):
             key = self._cache_key(*self._geometry())
         except Exception:
             key = None
-        bar = framecache.runs(self.cache.positions(key), self.step()) if key is not None else []
+        have = self.cache.positions(key) if key is not None else []
+        if key is not None and self._stored():
+            have = set(have).union(self.store.positions(key, self.cache.still))
+        bar = framecache.runs(have, self.step())
         if bar != self.bar_sent:
             self.bar_sent = bar
             self.cacheChanged.emit(bar)
+
+    def _stored(self):
+        """Whether what is on disk is known for the view shown."""
+        return self.store.on and self.store.view is self.view and self.view is not None
+
+    def _has(self, pos, key):
+        return self.cache.has(pos, key) or (self._stored() and self.store.has(pos, key, self.cache._span(pos)))
+
+    def _follow_store(self):
+        """Have the frames on disk looked up for the view shown."""
+        if not self.store.on or self.view is None or self._stored() or self.view.get("live"):
+            return
+        began = time.monotonic()
+        self.store.follow(self.view, self.cache, self.cache_dir)
+        self.store_took = time.monotonic() - began
+        self._tell_store()
+        self._send_bar(force=True)
+
+    def _distrust(self):
+        """The frame drawn again is not what the disk had for it: all it has for this view goes, there and in memory."""
+        self.store.distrust()
+        for p in [p for p, (_k, img, _n) in self.cache.frames.items() if framestore.is_lossy(img)]:
+            self.cache.drop(p, p + 1)
+        self.fill_pending = True
+
+    def _tell_store(self):
+        """Say, once, why frames are not kept on disk any more."""
+        exc, self.store.error = self.store.error, None
+        if exc == "full":
+            self.failed.emit(tr("預覽存到硬碟：沒有空間了，之後畫的畫面先不存"))
+        elif exc is not None:
+            self.failed.emit(tr("預覽存到硬碟：{exc}").format(exc=exc))
+
+    def _keep_on_disk(self):
+        """While the playhead rests: write the frames of the RAM preview that were slow to draw. Anything asked for, or the user
+        at work, stops it (it goes on once that is over)."""
+        if not self.keep_pending or not self._stored() or self.exporting:
+            self.keep_pending = False                    # (the next view, or 設定, asks again)
+            return
+        for pos, (key, img, _n) in list(self.cache.frames.items()):
+            if self._busy() or self._input_going():
+                return
+            self._write(pos, key, img)
+        self.keep_pending = False
+        self._tell_store()
+
+    def _write(self, pos, key, img):
+        took = self._took_of(img)
+        if framestore.is_lossy(img) or img.text("holed") or not self.store.wants(pos, key, took, self.cache._span(pos)):
+            return
+        self.store.put(pos, key, img, took, key[2])
 
     def _busy(self):
         return bool(self.quit or self.new_view or self.want is not None or self.playing or self.cache_cfg is not None
@@ -1036,15 +1144,25 @@ class Worker(QObject):
                 if not self.cache.room_for(w * h * 4) or self._low_memory(w * h * 4):
                     break                                    # (what the system has left too: never drop kept frames to draw ahead)
                 self.filling = (p, i, len(order))
+                got = self.store.get(p, key, self.cache._span(p)) if self._stored() else None
+                if got is not None:
+                    self.cache.put(p, key, got)
+                    self._send_bar()
+                    continue
                 self.readers.next_frame()
+                self.holed = False
                 with gpu.ui_lock:
                     began = time.monotonic()
                     img = self.renderer.render(self.view, p, w, h, margin=margin) if margin else self.renderer.render(self.view, p, w, h)
                     took = time.monotonic() - began
                 img.setText("margin", repr(margin))
                 img.setText("took", repr(took))
+                if self.holed or self.renderer.errors:
+                    img.setText("holed", "1")
                 self.renderer.errors.clear()                 # (they show when the frame itself is shown)
                 self.cache.put(p, key, img)                  # (no halving when memory runs short: drawing ahead stops above)
+                if self._stored():
+                    self._write(p, key, img)
                 self._send_bar()
         finally:
             self.asked = asked

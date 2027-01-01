@@ -404,7 +404,7 @@ class WriteTests(WindowTest):
             "markerMoved": ("mark", 2 * S), "markerAction": ("delete", "mark"), "volumeEdited": ("snd", 0.5), "moveRequested": ("svg", S, "plain1"),
             "trimRequested": ("svg", "end", 2 * S), "trimManyRequested": (["svg"], "end", -S), "trackAction": ("delete", "plain1"),
             "trackPaint": ("hidden", ["plain1"], True, "k", 0), "tracksReordered": (order[1:3][::-1] + order[3:] + order[:1],),
-            "intoGroupRequested": (["svg"], "group", self.lane, 0), "groupDropped": ([item], [], "group", self.lane, 0), "clipAction": ("delete", "svg"),
+            "intoGroupRequested": (["svg"], "group", self.lane, 0), "groupDropped": ([item], [], "group", self.lane, 0, True), "clipAction": ("delete", "svg"),
             "mediaDropped": (item, "", 0), "mediaManyDropped": ([item, item], "", 0, False), "compoundDropped": ("still", "", 0),
             "assetDropped": (shape, "", 0), "filesDropped": (files, "", 0, False), "replaceDropped": (item, "svg"),
             "transitionDropped": ("builtin:fade", "words2"), "overlapRequested": ("words2", 3 * S, "plain0"),
@@ -432,7 +432,7 @@ class WriteTests(WindowTest):
             what += [("dropped on a clip", kind, one, lambda m=media: tl.replaceDropped.emit(m, "svg")),
                      ("dropped on the picture", kind, one, lambda m=media: win.preview_drop([m], [], 0.5, 0.5, "")),
                      ("dropped on the layers", kind, one, lambda m=media: win.layer_drop([m], [], 0))]
-        what += [("files", "on a group", one, lambda: tl.groupDropped.emit([], files, "group", self.lane, 0)),
+        what += [("files", "on a group", one, lambda: tl.groupDropped.emit([], files, "group", self.lane, 0, True)),
                  ("files", "on the picture", one, lambda: win.preview_drop([], files, 0.5, 0.5, "")),
                  ("files", "on the layers", one, lambda: win.layer_drop([], files, 0))]
         self.addCleanup(QGuiApplication.clipboard().clear)                     # (what is on it at the end is freed after Python is gone)

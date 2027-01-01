@@ -9,7 +9,7 @@ that are open show.
 A double-click adds a point (on a point: takes it away). Points are dragged along the time (onto frames, clips' edges, the
 playhead ...: Ctrl free of them) and up and down (Shift: one of the two); a drag over empty space selects points, Ctrl / Shift
 adds to them, Delete removes them. The line between two points is dragged up and down with both of them, with Alt it is bent;
-bent points show their handles while selected (Alt: one side alone). A lane with no points is one flat line: the
+bent points show their handles while selected (Alt: one side alone, Shift: across or up and down alone). A lane with no points is one flat line: the
 parameter's plain value. The right button's menu has the curve's shapes, a number to type and copying.
 
 The timeline hands its mouse to press / move / release here while the pointer is in a lane, and asks for the room the lanes
@@ -492,6 +492,11 @@ class AutoLanes(QObject):
         else:
             dt = max(min(dt, -1.0), keys[i - 1][0] - q[0])
         dv = s.spec.value_at(self._unit(s, pos.y())) - q[1]
+        if mods & Qt.ShiftModifier:                              # (one direction only, whichever way it has gone further: the other as it was)
+            if abs(pos.x() - d["x0"]) >= abs(pos.y() - d["y0"]):
+                dv = q[side + 1]
+            else:
+                dt = q[side]
         q[side], q[side + 1] = dt, dv
         if was[1] is not None and abs(was[0] - was[1]) <= 1e-3 * max(abs(was[0]), abs(was[1]), 1e-12) and not mods & Qt.AltModifier:
             q[other + 1] = dv / dt * q[other]                    # (a smooth point stays smooth)

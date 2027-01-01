@@ -7,7 +7,7 @@ can be compared; without it they share one axis in the inspector's units.
 Click a keyframe to select it; Ctrl / Shift + click adds or removes keyframes, dragging on
 empty space draws a selection box, Ctrl+A selects all. Dragging a selected keyframe moves
 the whole selection (time snaps to frames; hold Shift to move along the time only, Alt along the values
-only; a handle with Shift keeps to the one direction - across or up and down - it has gone further). The round
+only; a handle with Shift goes in steps of 45 degrees round its keyframe). The round
 handles shape the ease of a selected keyframe. Double-click adds a keyframe to the nearest
 curve, Delete removes the selection, Ctrl+D clears it. The wheel moves the view up and
 down, Shift+wheel left and right, Ctrl+wheel zooms time around the mouse, Alt+wheel zooms
@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (QCheckBox, QFormLayout, QGridLayout, QHBoxLayout,
                                QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
 from .. import shortcuts, theme
-from .. import assets, components, curves, edit, fx, layoutrun, project, soundfx, textanim, textvars
+from .. import assets, canvasgeo, components, curves, edit, fx, layoutrun, project, soundfx, textanim, textvars
 from ..i18n import N_, tr
 from . import mousebind, touch, viewglide, wheel
 from .inspector import PARAMS, PLACE_ROWS, SpinBox
@@ -919,11 +919,12 @@ class CurveCanvas(QWidget):
             else:
                 v = self.vv(ci, self.p_of(pos.y(), ci))
                 dt, dv = t - k[0], v - k[1]
-            if e.modifiers() & Qt.ShiftModifier and not d.get("speed"):   # Shift: one direction only - whichever way it has gone further
-                if abs(pos.x() - d["pos"].x()) >= abs(pos.y() - d["pos"].y()):
-                    dv = d["o"][1]                          # (across: the height stays)
-                else:
-                    dt = d["o"][0]                          # (up or down: the length stays)
+            if e.modifiers() & Qt.ShiftModifier and not d.get("speed") and not c["color"]:      # Shift: 45 degree steps round its key, as the pen's
+                at, side = self.key_point(ci, i), 1 if right else -1
+                ux, uy = canvasgeo.step45(side * max(0.0, side * (pos.x() - at.x())), pos.y() - at.y(),
+                                          abs(self.x(keys[i + side][0]) - at.x()))
+                dt = self.t_of(at.x() + ux) - k[0] if ux else 0.0
+                dv = self.vv(ci, self.p_of(at.y() + uy, ci)) - k[1] if uy else 0.0
             if right:
                 k[4] = min(max(dt, 0), keys[i + 1][0] - k[0])
                 k[5] = 0.0 if c["color"] else dv

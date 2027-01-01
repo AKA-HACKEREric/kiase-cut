@@ -110,14 +110,15 @@ class SettingsWindow:
             return recovery.LIMIT
 
     def ram_cache_settings(self):
-        """RAM 預覽快取 as 設定 has it: {ram_cache, ram_idle, ram_share (%)}."""
+        """RAM 預覽快取 as 設定 has it: {ram_cache, ram_idle, ram_share (%), disk_cache}."""
         s = self.settings()
-        on = lambda k: str(s.value(k, True)).lower() not in ("false", "0")
+        on = lambda k, default=True: str(s.value(k, default)).lower() not in ("false", "0")
         try:
             share = min(75, max(5, int(s.value("ram_share", 25))))
         except (TypeError, ValueError):
             share = 25
-        return {"ram_cache": on("ram_cache"), "ram_idle": on("ram_idle"), "ram_share": share}
+        return {"ram_cache": on("ram_cache"), "ram_idle": on("ram_idle"), "ram_share": share,
+                "disk_cache": on("disk_cache", sys.platform != "android")}
 
     def cache_limit_gb(self):
         """設定 > 緩存大小上限 in GB (0: none)."""
@@ -133,7 +134,7 @@ class SettingsWindow:
 
     def apply_ram_cache(self):
         v = self.ram_cache_settings()
-        self.player.worker.set_cache(v["ram_cache"], v["ram_idle"], v["ram_share"] / 100)
+        self.player.worker.set_cache(v["ram_cache"], v["ram_idle"], v["ram_share"] / 100, v["disk_cache"])
 
     def default_export_dir(self):
         """設定 > 匯出預設位置 ("" = each project's Exports folder)."""

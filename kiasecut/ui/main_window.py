@@ -297,6 +297,9 @@ def edit_rate(proj):
 LAYER_THUMB_WAIT_MS = 200
 
 
+LINKED = ("scale", "scale_y") + project.CORNERS          # keep a ratio (or are one): worked out from what the project has, not from a drag
+
+
 class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaWindow, LibraryWindow, NumbersWindow,
                  KeysWindow, ProjectWindow, ExportWindow, SoundWindow, TextWindow, TransitionsWindow, LayoutsWindow,
                  MasksWindow, SettingsWindow, PlayWindow, QMainWindow):
@@ -967,6 +970,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         # timeline with its toolbar and the compound breadcrumb
         self.timeline = Timeline(selection=self.session.selection)    # (its selection is the session's)
         self.timeline.level_stamp = self.project_stamp
+        self.timeline.stacks = self.editing_static
         tl = self.timeline
         tl.seekRequested.connect(lambda f: self.seek(f, follow=False))     # the user is looking there
         tl.viewMovedByHand.connect(lambda: self.playing and self.follow_btn.setChecked(False))   # (no longer followed)
@@ -4516,7 +4520,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             if group == "transform" and key in project.PIVOT_KEYS and cid != ids[0] and isinstance(value, (int, float)):
                 vals = {key: self.pivot_across(ids[0], c, times, key, value)}
             if group == "transform" and key in ("scale", "scale_y") + project.CORNERS:
-                holder = self.sync.holds.clip(c, times[cid]).get("transform") or {}
+                holder = self.sync.holds.clip(c, times[cid], LINKED).get("transform") or {}
                 vals = edit.with_linked_radius(holder, edit.with_linked_scale(holder, vals, times[cid]))
             out += [(cid, group, k, v) for k, v in vals.items()]
         return out
@@ -4525,7 +4529,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         """The same of a drag on the canvas: {key: value} of clip cid's group ("multi": of
         several groups), as the clip's own numbers."""
         level, t, out = self.container(), self.clip_time(cid), []
-        c = self.sync.holds.clip(edit.find(level, cid)[1], t)
+        c = self.sync.holds.clip(edit.find(level, cid)[1], t, LINKED)
         for g, vals in (values.items() if group == "multi" else [(group, values)]):
             if self.group_pivot_control.takes(cid, g, vals):
                 vals = self.group_pivot_control.numbers(cid, vals)
@@ -4560,11 +4564,14 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
             items = self.canvas_items(cid, group, values)
         except edit.EditError:                           # (the clip is gone - undone, deleted by a key - while it was dragged)
             return
+        self.sync.holds.dups = {}
+        back = self.sync.only(items, "preview")
         self.sync.change(items, "preview")
         self.push_view()
         parts = {}
-        for _cid, g, k, v in items:
-            parts.setdefault(g, {})[k] = v
+        for g, k, v in [(g, k, self.sync.now((c, g, k))) for c, g, k in back if c == cid] + [i[1:] for i in items]:
+            if v is not None:
+                parts.setdefault(g, {})[k] = v
         for panel in (self.inspector, self.mask_panel, self.effects):   # the numbers follow the drag
             for g, vals in parts.items():
                 panel.show_live(cid, g, vals)
@@ -4573,11 +4580,14 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def live_moves(self, moves):
         """While several clips are dragged on the canvas: draw them there without editing yet."""
         items = self.move_items(moves)
+        self.sync.holds.dups = {}
+        back = self.sync.only(items, "preview")
         self.sync.change(items, "preview")
         self.push_view()
         parts = {}
-        for cid, _g, k, v in items:
-            parts.setdefault(cid, {})[k] = v
+        for cid, k, v in [(c, k, self.sync.now((c, g, k))) for c, g, k in back if g == "transform"] + [(i[0], *i[2:]) for i in items]:
+            if v is not None:
+                parts.setdefault(cid, {})[k] = v
         for cid, vals in parts.items():
             self.inspector.show_live(cid, "transform", vals)
         self.show_held()
@@ -4585,8 +4595,13 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
     def live_dup(self, moves):
         """While copies are Alt-dragged on the canvas: the clips stay, their copies are drawn
         moved, on top of everything (not an edit yet)."""
+        back = self.sync.only((), "preview")               # (dragged without Alt until now: they go back to where they were)
         self.sync.holds.dups = dict(moves)
         self.push_view()
+        if back:
+            for cid, g, k in back:
+                self.inspector.show_live(cid, g, {k: v for v in [self.sync.now((cid, g, k))] if v is not None})
+            self.show_held()
 
     _add_dups = staticmethod(liveedit.add_dups)
 
@@ -4755,7 +4770,7 @@ class MainWindow(NodesWindow, CompoundsWindow, LayersWindow, PathsWindow, MediaW
         menuanim.enabled = v["menu_anim"]
         s.setValue("preview_proxy", v["preview_proxy"])
         proxies.enabled = v["preview_proxy"]
-        for k in ("ram_cache", "ram_idle", "ram_share"):
+        for k in ("ram_cache", "ram_idle", "ram_share", "disk_cache"):
             s.setValue(k, v[k])
         self.apply_ram_cache()
         s.setValue("cache_limit", v["cache_limit"])

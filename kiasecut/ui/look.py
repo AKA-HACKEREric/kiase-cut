@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractScrollArea, QComboBox, QFrame, QListView
                                QStyleOptionMenuItem, QStyleOptionProgressBar, QStyleOptionTab, QStyleOptionToolButton, QMenuBar, QTabBar)
 
 from .. import theme
-from . import bigcombo, branchdrag, ctrlwheel, motion, smoothscroll, spindrag, symbolfont, touchsize, wheel, wrapkeep
+from . import bigcombo, branchdrag, ctrlwheel, dragkeys, motion, smoothscroll, spindrag, symbolfont, touchsize, wheel, wrapkeep
 
 FILES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "look").replace("\\", "/")
 FRAME = "#404042"         # Breeze's frame around scroll areas, spin boxes and tool buttons
@@ -541,5 +541,6 @@ def apply(app, sheet=True):
     if sheet:
         finish()
     ctrlwheel.install()                                   # (Ctrl + the wheel over a value changes it)
+    dragkeys.install()                                    # (Shift, Ctrl, Alt in the middle of a drag count at once)
     spindrag.install()                                    # (a drag up / down on any number box changes it)
     branchdrag.install()                                  # (a drag from a tree's arrow opens / closes every row passed)

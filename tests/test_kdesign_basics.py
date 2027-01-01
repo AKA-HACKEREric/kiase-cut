@@ -57,6 +57,29 @@ class Base(unittest.TestCase):
 
 
 class KeyTests(Base):
+    def test_alt_in_the_middle_of_a_drag_leaves_the_layer_where_it_was(self):
+        from PySide6.QtCore import QEvent, QPointF
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtWidgets import QApplication
+        s, pv = self.w.session, self.w.preview
+        self.pick("Rectangle")
+        cid, was = named(self.w, "Rectangle")["id"], dict(named(self.w, "Rectangle")["transform"])
+        b, r = pv.selected_box(), pv._rect()
+        at = QPointF(r.x() + b.cx / pv.W * r.width(), r.y() + b.cy / pv.H * r.height())
+
+        def send(kind, by, mods):
+            q = at + QPointF(by, 0)
+            press = kind != QEvent.MouseMove
+            QApplication.sendEvent(pv, QMouseEvent(kind, q, pv.mapToGlobal(q), Qt.LeftButton if press else Qt.NoButton,
+                                                   Qt.NoButton if kind == QEvent.MouseButtonRelease else Qt.LeftButton, mods))
+        send(QEvent.MouseButtonPress, 0, Qt.NoModifier)
+        send(QEvent.MouseMove, 20, Qt.NoModifier)
+        self.assertIsNotNone(s.live)
+        for kind in (QEvent.MouseMove, QEvent.MouseButtonRelease):
+            send(kind, 40, Qt.AltModifier)
+            self.assertIsNone(s.live)
+        self.assertEqual(s.clip(cid)["transform"], was)
+
     def test_copy_paste_and_cut(self):
         s = self.w.session
         self.pick("Rectangle")

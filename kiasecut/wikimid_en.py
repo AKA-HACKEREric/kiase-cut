@@ -104,7 +104,7 @@ GUIDES_MID = {
 <ul>
 <li>Tick the parameters to show in the list on the left; Normalize stretches every curve to the same height for comparing; Rows gives each parameter a row; Speed shows how fast the value changes.</li>
 <li>Click a keyframe to select it (Ctrl / Shift add, drag a box on empty space); drag to change its time and value (Shift: time only, Alt: value only); double-click adds one, Delete removes.</li>
-<li>The round handles beside a selected keyframe set the speed: dragging them is easing.</li>
+<li>The round handles beside a selected keyframe set the speed: dragging them is easing. Hold Shift for steps of 45° (level, slanting, upright).</li>
 <li>The buttons below apply at once: Linear, Ease in, Ease out, Ease in-out, Back; the Easing menu has more (Sine, Quad, Cubic…); or type a CSS <code>cubic-bezier(…)</code> and press Apply. My curves are the ones saved in Tools ▸ cubic-bezier editor.</li>
 <li>Keys: {{key:curve.left|←}} / {{key:curve.right|→}} move the selected keyframes by a frame, {{key:curve.up|↑}} / {{key:curve.down|↓}} by a step of value; with Shift ({{key:curve.left10|Shift+←}} / {{key:curve.right10|→|Shift+Right}}, {{key:curve.up10|Shift+↑}} / {{key:curve.down10|Shift+↓}}) ten at a time. {{key:curve.copy|Ctrl+C}} copies, {{key:curve.paste|Ctrl+V}} pastes at the playhead.</li>
 <li>With several clips selected, tick Edit together: the other clips' keyframes on the same parameter, less than a frame apart, change with them (each keeping its own difference in value).</li>

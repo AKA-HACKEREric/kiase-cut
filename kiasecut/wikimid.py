@@ -106,7 +106,7 @@ GUIDES_MID = {
 <ul>
 <li>左邊的清單勾要看的參數；「正規化」把每條拉到一樣高，方便比較；「分行」讓每個參數一行；「速度」看變化的快慢。</li>
 <li>點關鍵幀選取（Ctrl／Shift 加選，空白處拖框選）；拖動改時間和數值（Shift 只動時間、Alt 只動數值）；雙擊加一個，Delete 刪除。</li>
-<li>選取的關鍵幀旁邊的圓形把手決定快慢：拖它就是在調緩動。</li>
+<li>選取的關鍵幀旁邊的圓形把手決定快慢：拖它就是在調緩動；按住 Shift 每 45° 停一格（水平、斜的、垂直）。</li>
 <li>下面的按鈕直接套用：線性、緩入、緩出、緩入緩出、回彈；「緩動」選單有更多（Sine、Quad、Cubic…）；也可以打 CSS 的 <code>cubic-bezier(…)</code> 再按「套用」。「我的曲線」是在 工具 ▸ cubic-bezier 編輯器 存的。</li>
 <li>鍵盤：{{key:curve.left|←}}／{{key:curve.right|→}} 把選取的關鍵幀移一格，{{key:curve.up|↑}}／{{key:curve.down|↓}} 改一格數值；加 Shift（{{key:curve.left10|Shift+←}}／{{key:curve.right10|→|Shift+Right}}、{{key:curve.up10|Shift+↑}}／{{key:curve.down10|Shift+↓}}）一次十格。{{key:curve.copy|Ctrl+C}} 複製、{{key:curve.paste|Ctrl+V}} 貼到播放頭。</li>
 <li>選了好幾個片段時勾「一起修改」，其他片段在同一個參數、差不到一格的關鍵幀會跟著一起改（各自保留自己的數值差）。</li>

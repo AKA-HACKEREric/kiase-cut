@@ -117,7 +117,7 @@ class TextWindow:
         vector.forget_fonts()
         mesh.forget_fonts()
         if self.proj is not None:
-            self.player.worker.clear_cache()         # (the RAM preview's frames do not say which fonts drew them)
+            self.player.worker.clear_cache(disk=False)         # (the RAM preview's frames do not say which fonts drew them; those on disk do)
             self.rebuild()
             self.refresh_inspector()
             self.timeline.update()
@@ -211,7 +211,7 @@ class TextWindow:
         fonts.use_map(mapping)
         self.dirty = True
         self._update_title()
-        self.player.worker.clear_cache()             # (the RAM preview's frames do not say which fonts drew them)
+        self.player.worker.clear_cache(disk=False)             # (the RAM preview's frames do not say which fonts drew them; those on disk do)
         self.rebuild()
         self.refresh_inspector()
         self.timeline.update()

@@ -24,9 +24,9 @@ nodes (pen["mask"]: paramsCommitted, group "mask", {"paths": the parts across th
 While a 路徑 node is selected in the node editor (drawn_node_box) both the pen and the pencil draw into it: the parts it has can be
 changed and every click on nothing starts another (pen["node"]: as a mask's, its group the node's source, "fxsrc:<effect>:<node>").
 
-A bar over the preview's bottom edge sets the kind of the selected points (the last one while drawing): 角點, 自動, 對齊 (handles in
-line, any lengths), 自由 (independent; a 7th value 1 on the node), 向量 (handles toward the neighbours) - keys 1 - 5 in that
-order (not the numpad's, which move the view) - and 封閉 / 開口 for their path.
+A bar above the preview sets the kind of the selected points (the last one while drawing): 直角 (no handles), 對稱 (handles in line, as
+long as each other), 不對稱 (in line, any lengths; a 7th value 2 on the node where they are equal all the same), 獨立 (each on its own; a 7th value 1) -
+keys 1 - 4 in that order (not the numpad's, which move the view) - and 封閉 for their path. The one that is lit is what they are now.
 
 Nodes here are [x, y, in dx, in dy, out dx, out dy] in canvas px (the handles as offsets from their point); a path is
 {"nodes": [...], "closed": bool}. For a clip inside moved, scaled or turned groups (a lifted box, preview.lift) they are on
@@ -37,12 +37,12 @@ through the inverse into the clip's own frame. With the selection inside a group
 """
 import math
 
-from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QCursor
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
 
-from .. import assets, curves, masks, nodegraph, shortcuts, vector
+from .. import assets, canvasgeo, curves, masks, nodegraph, shortcuts, vector
 from ..i18n import N_, tr
 
 PEN_COLOR = "#00eeff"
@@ -133,8 +133,8 @@ def mapped(paths, xf):
 
 
 def is_smooth(n):
-    """Whether the handles of node n are held in line (a 對齊 / 自動 point): in line, opposite ways, and not set 自由."""
-    if len(n) > 6 and n[6]:
+    """Whether the handles of node n are held in line (a 對稱 / 不對稱 point): in line, opposite ways, and not set 獨立."""
+    if len(n) > 6 and n[6] == FREE:
         return False
     ix, iy, ox, oy = n[2:6]
     li, lo = math.hypot(ix, iy), math.hypot(ox, oy)
@@ -155,58 +155,87 @@ def auto_handles(nodes, closed, i):
     a, b = prev or n, nxt or n
     tx, ty = b[0] - a[0], b[1] - a[1]
     ln = math.hypot(tx, ty)
-    if ln < 1e-9:
-        return
+    if ln < 1e-9:                                                # (both at one place, there and back: across the way there)
+        tx, ty = n[1] - a[1], a[0] - n[0]
+        ln = math.hypot(tx, ty)
+        if ln < 1e-9:
+            return
     tx, ty = tx / ln, ty / ln
     lin = math.hypot(n[0] - prev[0], n[1] - prev[1]) / 3 if prev else 0.0
     lout = math.hypot(nxt[0] - n[0], nxt[1] - n[1]) / 3 if nxt else 0.0
     n[2:6] = [-tx * lin, -ty * lin, tx * lout, ty * lout]
 
 
-TYPES = (("corner", N_("角點：沒有把手")), ("auto", N_("自動：把手順著前後兩點的連線")), ("aligned", N_("對齊：兩邊把手成一直線，各自可長可短")),
-         ("free", N_("自由：兩邊把手各自獨立")), ("vector", N_("向量：把手指向前後的點")))
+# what a point is (Lunacy's four), and the 7th value of a node that says what its handles do not
+TYPES = (("corner", N_("直角：沒有把手")), ("mirrored", N_("對稱：兩邊把手成一直線、一樣長")),
+         ("aligned", N_("不對稱：兩邊把手成一直線，各自可長可短")), ("free", N_("獨立：兩邊把手各自動")))
+FREE, UNEVEN = 1.0, 2.0
+
+
+def node_type(n):
+    """Which of TYPES node n is: by its handles, but for one set 獨立 whose handles are in line and one set 不對稱 that has them equal."""
+    if not any(n[2:6]):
+        return "corner"
+    if not is_smooth(n):
+        return "free"
+    li, lo = math.hypot(n[2], n[3]), math.hypot(n[4], n[5])
+    return "mirrored" if abs(li - lo) <= 0.05 + 5e-3 * max(li, lo) and not (len(n) > 6 and n[6] == UNEVEN) else "aligned"
 
 
 def set_type(nodes, closed, i, kind):
-    """Node i made a corner / auto / aligned / free / vector point (the handles it has are kept where that can be)."""
+    """Node i made one of TYPES: the handles it has are kept where that can be, one without gets some that show what it is now."""
     n = nodes[i]
     prev, nxt = _neighbours(nodes, closed, i)
     del n[6:]
     if kind == "corner":
         n[2:6] = [0.0, 0.0, 0.0, 0.0]
-    elif kind == "auto":
+        return
+    if kind == "free":
+        if not any(n[2:6]):                                     # (on the lines to its neighbours: nothing bends until one is dragged)
+            n[2:6] = [(prev[0] - n[0]) / 3 if prev else 0.0, (prev[1] - n[1]) / 3 if prev else 0.0,
+                      (nxt[0] - n[0]) / 3 if nxt else 0.0, (nxt[1] - n[1]) / 3 if nxt else 0.0]
+        n.append(FREE)
+        return
+    if not any(n[2:6]):
         auto_handles(nodes, closed, i)
-    elif kind == "vector":
-        n[2:6] = [(prev[0] - n[0]) / 3 if prev else 0.0, (prev[1] - n[1]) / 3 if prev else 0.0,
-                  (nxt[0] - n[0]) / 3 if nxt else 0.0, (nxt[1] - n[1]) / 3 if nxt else 0.0]
-        n.append(1.0)
+    li, lo = math.hypot(n[2], n[3]), math.hypot(n[4], n[5])
+    if max(li, lo) < 1e-9:
+        return                                                  # (nothing beside it to go by)
+    ux, uy = (n[4] / lo, n[5] / lo) if lo >= li else (-n[2] / li, -n[3] / li)       # (the longer handle sets the line)
+    li, lo = li if li > 1e-9 else lo, lo if lo > 1e-9 else li   # (an end of an open path has one: the other like it)
+    if kind == "mirrored":
+        li = lo = (li + lo) / 2
     else:
-        if not any(n[2:6]):
-            auto_handles(nodes, closed, i)
-        if kind == "free":
-            n.append(1.0)
-        else:                                                   # aligned: the longer handle sets the line
-            li, lo = math.hypot(n[2], n[3]), math.hypot(n[4], n[5])
-            if lo >= li and lo > 1e-9:
-                n[2], n[3] = -n[4] / lo * li, -n[5] / lo * li
-            elif li > 1e-9:
-                n[4], n[5] = -n[2] / li * lo, -n[3] / li * lo
+        n.append(UNEVEN)
+    n[2:6] = [-ux * li, -uy * li, ux * lo, uy * lo]
 
 
 def toggle_smooth(nodes, closed, i):
-    """Alt+click on a point: one with handles becomes a corner (no handles), a corner a smooth one (自動)."""
+    """Alt+click on a point: one with handles becomes a corner (no handles), a corner a smooth one, its handles along the line between
+    its neighbours, a third of the way to each."""
     n = nodes[i]
-    set_type(nodes, closed, i, "corner" if any(n[2:6]) else "auto")
+    if any(n[2:6]):
+        set_type(nodes, closed, i, "corner")
+    else:
+        del n[6:]
+        auto_handles(nodes, closed, i)
 
 
-def set_handle(n, which, dx, dy, mirror):
-    """Handle `which` ("in" / "out") of node n to offset (dx, dy); mirror: the other one turns to stay in line (its length kept)."""
+def set_handle(n, which, dx, dy, kind):
+    """Handle `which` ("in" / "out") of node n, which was `kind` (node_type) when it was taken hold of, to offset (dx, dy): the other one turns
+    to stay in line ("aligned": as long as it was, "mirrored": as long as this one), else it stays, and the point is 獨立 from then on, also
+    when the two happen to be in line (None: Alt is held)."""
     a, b = (2, 4) if which == "in" else (4, 2)
     n[a], n[a + 1] = dx, dy
-    if mirror:
+    if kind == "mirrored":
+        n[b], n[b + 1] = -dx, -dy
+    elif kind == "aligned":
         ln, own = math.hypot(n[b], n[b + 1]), math.hypot(dx, dy)
         if own > 1e-9:
             n[b], n[b + 1] = -dx / own * ln, -dy / own * ln
+        n[6:] = [UNEVEN]
+    elif kind in (None, "free"):
+        n[6:] = [FREE]
 
 
 def reversed_path(sub):
@@ -626,10 +655,8 @@ class PenMixin:
     @staticmethod
     def _pen_step(pt, ox, oy):
         """pt at the nearest 45° step round (ox, oy)."""
-        dx, dy = pt.x() - ox, pt.y() - oy
-        ang = round(math.atan2(dy, dx) / (math.pi / 4)) * math.pi / 4
-        r = math.hypot(dx, dy)
-        return QPointF(ox + r * math.cos(ang), oy + r * math.sin(ang))
+        dx, dy = canvasgeo.step45(pt.x() - ox, pt.y() - oy)
+        return QPointF(ox + dx, oy + dy)
 
     def _pen_whole(self, pt, mods):
         if self.whole_px and not mods & Qt.ControlModifier:
@@ -816,7 +843,7 @@ class PenMixin:
             _, pi, ni, which = hit
             pen["sel"] = {(pi, ni)}
             pen["drag"] = {"kind": "handle", "p": pi, "i": ni, "which": which, "moved": False, "m0": m,
-                           "mirror": is_smooth(paths[pi]["nodes"][ni])}
+                           "type": node_type(paths[pi]["nodes"][ni]), "n0": list(paths[pi]["nodes"][ni])}
         elif hit[0] == "node":
             _, pi, ni = hit
             sub = paths[pi]
@@ -899,7 +926,8 @@ class PenMixin:
                 node[0], node[1] = x0 + dx, y0 + dy
         else:
             dx, dy = self._pen_handle_to(m, n, e.modifiers())
-            set_handle(n, d["which"], dx, dy, d["mirror"] and not alt)
+            n[2:] = d["n0"][2:]                                   # (the other one as it was before the drag: Alt leaves it there)
+            set_handle(n, d["which"], dx, dy, None if alt else d["type"])
         if pen["edit"] is not None:                                 # the clip is drawn as it will be (not an edit yet)
             self._pen_live()
         self.update()
@@ -910,7 +938,7 @@ class PenMixin:
         nodes = self.pen["paths"][d["p"]]["nodes"]
         a, b = nodes[d["i"]], nodes[d["j"]]
         a0, b0 = d["orig"]
-        smooth = (is_smooth(a0), is_smooth(b0))
+        kinds = (node_type(a0), node_type(b0))
         if not (a0[4] or a0[5] or b0[2] or b0[3]):
             a0, b0 = list(a0), list(b0)
             a0[4], a0[5] = (b0[0] - a0[0]) / 3, (b0[1] - a0[1]) / 3
@@ -919,8 +947,8 @@ class PenMixin:
         w = 1 / (3 * max(0.1, min(0.9, t)) * (1 - max(0.1, min(0.9, t))))
         dx, dy = (m.x() - d["m0"].x()) * w, (m.y() - d["m0"].y()) * w
         a[2:6], b[2:6] = a0[2:6], b0[2:6]
-        set_handle(a, "out", a0[4] + dx, a0[5] + dy, smooth[0])
-        set_handle(b, "in", b0[2] + dx, b0[3] + dy, smooth[1])
+        set_handle(a, "out", a0[4] + dx, a0[5] + dy, kinds[0])
+        set_handle(b, "in", b0[2] + dx, b0[3] + dy, kinds[1])
 
     def _pen_handle_to(self, m, n, mods):
         """The offset from node n of the handle dragged to canvas point m: Shift keeps a 45° step, else it settles on the lines
@@ -1153,17 +1181,36 @@ class PenMixin:
         if on:
             d["space_m"] = QPointF(*self._to_canvas(QPointF(self.mapFromGlobal(QCursor.pos()))))
 
+    def _pen_targets(self):
+        """The points the toolbar is about: the selected ones, or the last one of the path being drawn."""
+        pen = self.pen
+        picked = pen["sel"] or ({(pen["cur"], len(pen["paths"][pen["cur"]]["nodes"]) - 1)} if pen["cur"] is not None else set())
+        got = set()
+        for pi, ni in picked:
+            nodes = pen["paths"][pi]["nodes"] if pi < len(pen["paths"]) else []
+            if 0 <= ni < len(nodes) and (len(nodes) > 1 or any(nodes[ni][2:6])):       # (a lone point without handles has no kind)
+                got.add((pi, ni))
+        return got
+
+    def _pen_closable(self):
+        """The paths the toolbar's 封閉 is about: those holding a selected point, the one being drawn, or the only one."""
+        pen = self.pen
+        idx = {pi for pi, _ in pen["sel"]} or ({pen["cur"]} if pen["cur"] is not None else set(range(len(pen["paths"])))
+                                               if len(pen["paths"]) == 1 else set())
+        subs = [pen["paths"][pi] for pi in idx if pi < len(pen["paths"])]
+        return [sub for sub in subs if len(sub["nodes"]) > 2 or sub["closed"]]
+
     def pen_set_type(self, kind):
         """The toolbar's point types: the selected points (while drawing: the last one) become that kind."""
-        pen = self.pen
-        targets = set(pen["sel"])
-        if not targets and pen["cur"] is not None and pen["paths"][pen["cur"]]["nodes"]:
-            targets = {(pen["cur"], len(pen["paths"][pen["cur"]]["nodes"]) - 1)}
+        pen, targets = self.pen, self._pen_targets()
         if not targets:
             return
+        before = [list(pen["paths"][pi]["nodes"][ni]) for pi, ni in targets]
         for pi, ni in targets:
             sub = pen["paths"][pi]
             set_type(sub["nodes"], sub["closed"], ni, kind)
+        if before == [pen["paths"][pi]["nodes"][ni] for pi, ni in targets]:
+            return
         if pen["edit"] is not None and pen["cur"] is None:
             self._pen_commit()
         self.update()
@@ -1171,9 +1218,7 @@ class PenMixin:
     def pen_toggle_closed(self):
         """The toolbar's 封閉 / 開口: the paths holding a selected point (the only one, or the one being drawn) are closed or opened."""
         pen = self.pen
-        idx = {pi for pi, _ in pen["sel"]} or ({pen["cur"]} if pen["cur"] is not None else set(range(len(pen["paths"])))
-                                               if len(pen["paths"]) == 1 else set())
-        subs = [pen["paths"][pi] for pi in idx if len(pen["paths"][pi]["nodes"]) > 2 or pen["paths"][pi]["closed"]]
+        subs = self._pen_closable()
         if not subs:
             return
         on = not all(sub["closed"] for sub in subs)
@@ -1182,18 +1227,21 @@ class PenMixin:
         if pen["edit"] is None:
             if on:
                 self._pen_finish()
-        elif pen["cur"] is None:
-            self._pen_commit()
+        else:
+            pen["cur"] = None if on else pen["cur"]             # (closed: nothing more is drawn onto it)
+            if pen["cur"] is None:
+                self._pen_commit()
         self.update()
 
     def pen_state(self):
-        """(whether there is a point to give a kind to, whether the path in question is closed) for the toolbar."""
+        """(the kinds of the points in question - the selected ones, the last one while drawing -, whether their path can be closed or
+        opened, whether it is closed) for the toolbar."""
         pen = self.pen
         if pen is None:
-            return False, False
-        has = bool(pen["sel"]) or (pen["cur"] is not None and bool(pen["paths"][pen["cur"]]["nodes"]))
-        idx = {pi for pi, _ in pen["sel"]} or ({pen["cur"]} if pen["cur"] is not None else set(range(len(pen["paths"]))))
-        return has, bool(idx) and all(pen["paths"][pi]["closed"] for pi in idx if pi < len(pen["paths"]))
+            return set(), False, False
+        kinds = {node_type(pen["paths"][pi]["nodes"][ni]) for pi, ni in self._pen_targets()}
+        subs = self._pen_closable()
+        return kinds, bool(subs), bool(subs) and all(sub["closed"] for sub in subs)
 
     def _pen_clear_or_end(self):
         if self.pen["sel"]:
@@ -1345,60 +1393,61 @@ class PenMixin:
 
 
 # -- the toolbar over the preview while the tool is on ----------------------------------------------------------------------------
-def _icon(kind):
-    """A 28 px picture of a point type (or "open" / "closed"): the path in white, the point a square, its handles round."""
-    pm = QPixmap(28, 28)
+def _picture(kind, px, dpr, faded):
+    """A point type (or "closed") drawn in px: the path in white, its handles in the pen's colour with round ends, the point a square."""
+    pm = QPixmap(round(px * dpr), round(px * dpr))
+    pm.setDevicePixelRatio(dpr)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    c = QColor("#e8e8ec")
-    pt = QPointF(14, 14)
+    p.scale(px / 24, px / 24)
+    white, blue = QColor("#f0f0f3"), QColor(PEN_COLOR)
     line = QPainterPath()
-    if kind == "corner":
-        line.moveTo(3, 22); line.lineTo(14, 8); line.lineTo(25, 22)
-        hs = []
-    elif kind == "auto":
-        line.moveTo(3, 20); line.cubicTo(8, 6, 20, 6, 25, 20)
-        hs = [QPointF(8, 8), QPointF(20, 8)]
-    elif kind == "aligned":
-        line.moveTo(3, 21); line.cubicTo(7, 8, 12, 10, 14, 14); line.cubicTo(17, 18, 21, 8, 25, 18)
-        hs = [QPointF(8, 11), QPointF(20, 17)]
-    elif kind == "free":
-        line.moveTo(3, 21); line.cubicTo(5, 5, 10, 9, 14, 14); line.cubicTo(18, 19, 21, 9, 25, 21)
-        hs = [QPointF(6, 7), QPointF(21, 11)]
-    elif kind == "vector":
-        line.moveTo(3, 22); line.lineTo(14, 8); line.lineTo(25, 22)
-        hs = [QPointF(8.5, 15), QPointF(19.5, 15)]
-    elif kind == "open":
-        line.moveTo(5, 22); line.lineTo(5, 6); line.lineTo(23, 6); line.lineTo(23, 22)
-        hs = []
-        pt = None
-    else:                                           # closed
-        line.moveTo(5, 22); line.lineTo(5, 6); line.lineTo(23, 6); line.lineTo(23, 22); line.closeSubpath()
-        hs = []
-        pt = None
-    p.setPen(QPen(c, 1.6))
+    pt, ends = QPointF(12, 8), ()
+    if kind == "corner":                            # (two straight lines)
+        pt = QPointF(12, 5)
+        line.moveTo(3, 20); line.lineTo(pt); line.lineTo(21, 20)
+    elif kind == "mirrored":                        # (an arch, level handles as long as each other)
+        line.moveTo(3, 21); line.cubicTo(3, 12, 6, 8, 12, 8); line.cubicTo(18, 8, 21, 12, 21, 21)
+        ends = QPointF(3, 8), QPointF(21, 8)
+    elif kind == "aligned":                         # (one short, one long, in line)
+        pt = QPointF(9, 9)
+        line.moveTo(3, 21); line.cubicTo(3, 15, 5, 11, 9, 9); line.cubicTo(15, 6, 21, 10, 21, 21)
+        ends = QPointF(4, 11.5), QPointF(21, 3)
+    elif kind == "free":                            # (a cusp, a handle each way)
+        pt = QPointF(12, 14)
+        line.moveTo(3, 21); line.cubicTo(3, 12, 7, 6, 12, 14); line.cubicTo(17, 6, 21, 12, 21, 21)
+        ends = QPointF(5, 4), QPointF(19, 4)
+    else:                                           # closed: a loop back to its first point
+        pt = QPointF(5, 18)
+        line.moveTo(5, 18); line.lineTo(8, 5); line.lineTo(20, 8); line.lineTo(18, 19); line.closeSubpath()
+    p.setPen(QPen(white, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     p.drawPath(line)
-    if pt is not None:
-        for h in hs:
-            p.setPen(QPen(QColor(PEN_COLOR), 1))
-            p.drawLine(pt, h)
-            p.setBrush(c)
-            p.drawEllipse(h, 2, 2)
-        p.setPen(QPen(QColor("#111114"), 1))
-        p.setBrush(QColor(PEN_COLOR))
-        p.drawRect(QRectF(pt.x() - 3, pt.y() - 3, 6, 6))
-    else:
-        p.setBrush(c)
-        for q in ((5, 22), (23, 22)) if kind == "open" else ((5, 6), (23, 6)):
-            p.drawRect(QRectF(q[0] - 2.5, q[1] - 2.5, 5, 5))
+    for h in ends:
+        p.setPen(QPen(blue, 1.2))
+        p.drawLine(pt, h)
+        p.setPen(Qt.NoPen)
+        p.setBrush(blue)
+        p.drawEllipse(h, 2.2, 2.2)
+    p.setPen(QPen(QColor("#111114"), 0.8))
+    p.setBrush(white)
+    p.drawRect(QRectF(pt.x() - 2.6, pt.y() - 2.6, 5.2, 5.2))
+    if faded:                                       # (as one picture: parts lying over each other do not show through)
+        p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+        p.fillRect(QRectF(0, 0, 24, 24), QColor(0, 0, 0, 75))
     p.end()
-    return QIcon(pm)
+    return pm
+
+
+def _icon(kind, px, dpr):
+    icon = QIcon(_picture(kind, px, dpr, False))
+    icon.addPixmap(_picture(kind, px, dpr, True), QIcon.Disabled)
+    return icon
 
 
 class PenBar(QWidget):
-    """Point types (as Blender's handle types) and 封閉 / 開口 for the selected points: in the bar above the preview (parent: the
-    bar) or, without one, floating over the preview's bottom edge."""
+    """What the selected points are (TYPES) and whether their path is 封閉, the ones that hold lit, a click on another makes them that: in the
+    bar above the preview (parent: the bar) or, without one, floating over the preview's bottom edge."""
 
     def __init__(self, preview, parent=None):
         super().__init__(parent or preview)
@@ -1407,25 +1456,31 @@ class PenBar(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setStyleSheet(("PenBar { background: rgba(28, 28, 32, 235); border: 1px solid #4a4a52; border-radius: 4px; }"
                             if parent is None else "PenBar { background: transparent; }") +
-                           "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 3px; }"
-                           "QPushButton:hover { background: #3a3a42; } QPushButton:disabled { opacity: 0.4; }")
+                           "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 0; }"
+                           "QPushButton:hover { background: #3a3a42; } QPushButton:checked { background: #17474d; border-color: %s; }" % PEN_COLOR)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(5, 4, 5, 4) if parent is None else lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(2)
+        lay.setSpacing(3)
         self.buttons = {}
         for n, (kind, tip) in enumerate(TYPES, 1):
             tip = f"{tr(tip)} ({n})"                    # (its number key, see PenMixin.pen_key)
-            self._add(lay, kind, tip, lambda _=False, k=kind: preview.pen_set_type(k))
+            self._add(lay, kind, tip, lambda _=False, k=kind: self._press(preview.pen_set_type, k))
         lay.addSpacing(8)
-        self.toggle = self._add(lay, "open", "", lambda _=False: preview.pen_toggle_closed())
+        self.toggle = self._add(lay, "closed", tr("封閉：終點接回起點"), lambda _=False: self._press(preview.pen_toggle_closed))
         self.setFocusPolicy(Qt.NoFocus)
         preview.update_penbar = self.refresh
 
+    def _press(self, fn, *args):
+        fn(*args)
+        self.refresh()                                  # (a click has turned the button itself on or off: it shows what is)
+
     def _add(self, lay, kind, tip, fn):
         b = QPushButton()
+        b.setCheckable(True)
         b.setFixedSize(self.size_px, self.size_px - 2)
-        b.setIcon(_icon(kind))
-        b.setIconSize(b.size() * 0.85)
+        px = self.size_px - 6
+        b.setIcon(_icon(kind, px, self.devicePixelRatioF()))
+        b.setIconSize(QSize(px, px))
         b.setToolTip(tip)
         b.setFocusPolicy(Qt.NoFocus)
         b.clicked.connect(fn)
@@ -1434,11 +1489,12 @@ class PenBar(QWidget):
         return b
 
     def refresh(self):
-        has, closed = self.pv.pen_state()
+        kinds, can, closed = self.pv.pen_state()
         for kind, _tip in TYPES:
-            self.buttons[kind].setEnabled(has)
-        self.toggle.setIcon(_icon("closed" if closed else "open"))
-        self.toggle.setToolTip(tr("路徑目前是封閉的：按一下開口（拿掉最後一段）") if closed else tr("路徑目前是開口的：按一下封閉（接回起點）"))
+            self.buttons[kind].setEnabled(bool(kinds))
+            self.buttons[kind].setChecked(kinds == {kind})       # (points of several kinds: none)
+        self.toggle.setEnabled(can)
+        self.toggle.setChecked(closed)
 
     def showEvent(self, e):
         super().showEvent(e)

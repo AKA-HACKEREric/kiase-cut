@@ -137,12 +137,12 @@ class Holds:
         return out
 
     # -- what the panels and the canvas see ------------------------------------------------------
-    def clip(self, c, t):
+    def clip(self, c, t, but=()):
         """Clip c as it shows with the values over it (a copy only where one is), at its own time t; keyframed
-        values stay keyframed, with a key at t. c itself when none is of it."""
+        values stay keyframed, with a key at t. c itself when none is of it. but: keys of its transform left as the project has them."""
         if c is None:
             return None
-        mine = [(g, k, h) for (cid, g, k), h in self.values.items() if cid == c["id"]]
+        mine = [(g, k, h) for (cid, g, k), h in self.values.items() if cid == c["id"] and not (g == "transform" and k in but)]
         if not mine:
             return c
         out, copied = dict(c), set()

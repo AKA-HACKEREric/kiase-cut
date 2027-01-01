@@ -568,6 +568,7 @@ class SessionCanvas(QObject):
         pv.groupPicked.connect(lambda c: sel({c["id"]}, c["id"]) if c else None)
         pv.paramsLive.connect(lambda cid, g, vals: session.set_live((cid, g, vals)))
         pv.movesLive.connect(lambda moves: session.set_live((moves,)))
+        pv.dupLive.connect(lambda _moves: session.set_live(None))       # (Alt: the layers stay where they were; no copies here)
         pv.paramsCommitted.connect(self.on_params)
         pv.movesCommitted.connect(self.on_moves)
         pv.textEdited.connect(self.on_text)

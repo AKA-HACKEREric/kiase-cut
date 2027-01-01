@@ -176,6 +176,7 @@ GUIDES_BASIC = {
 </ul>
 <h3>RAM preview cache</h3>
 <p>Drawn frames stay in memory, so they show at once when played again or scrubbed to. The <b>green line</b> under the timeline's ruler shows what is ready. While nothing plays, KiaseCut draws the frames after the playhead (or the chosen range) ahead of time. How much memory it may use is set in [[set:system/ram_share|Settings… ▸ System]].</p>
+<p>Frames that are slow to draw are kept on disk too (in the project's cache), so they need not be drawn again the next time the project is opened. They are compressed while playing; once it stops, the exact frame takes their place.</p>
 <h3>A big cache</h3>
 <p>Waveforms, proxies and drawn pictures are kept in the project's cache. When it takes too much room, File ▸ Clear project cache… removes them; your media and the project are untouched, and they are made again when needed.</p>
 <h3>Still choppy</h3>

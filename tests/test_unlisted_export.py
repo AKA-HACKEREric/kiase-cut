@@ -63,6 +63,7 @@ class WindowExportTests(files.Unlisted):
             p.start()
             self.addCleanup(p.stop)
         self.win = MainWindow()
+        self.addCleanup(self.win.player.shutdown)        # (closed alone it goes on: it drew the frame it rested on while the next test forgot what is known of the file)
         self.addCleanup(self.win.close)
         self.addCleanup(setattr, self.win, "dirty", False)
         self.win.relink = lambda pr: True
